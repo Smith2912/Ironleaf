@@ -205,6 +205,10 @@ impl GlobalStructureCache {
 
             chunks.push((initial_x, initial_z));
 
+            // Vanilla forks a biome-search generator for every position, even
+            // when no preferred biome is found. Preserve the parent RNG order.
+            let _ = random.next_i64();
+
             angle += (PI * 2.0) / f64::from(spread);
             position_in_circle += 1;
 
@@ -431,6 +435,74 @@ mod tests {
         let (x, z) = get_start_chunk_random_spread(&random, 123, 1, 1, 14357620);
         assert_eq!(x, 5);
         assert_eq!(z, 4);
+    }
+
+    #[test]
+    fn stronghold_rings_without_biomes_preserve_fork_draw_order() {
+        let placement = pumpkin_data::structures::ConcentricRingsStructurePlacement {
+            distance: 32,
+            spread: 3,
+            count: 8,
+            preferred_biomes: "#minecraft:stronghold_biased_to",
+        };
+        // Reference-traced arithmetic fixtures; actual 26.3 JVM comparison is
+        // still required. The second position already detects the missing fork.
+        for (seed, expected) in [
+            (
+                0,
+                [
+                    (-13, -106),
+                    (121, 52),
+                    (-92, 69),
+                    (-75, -342),
+                    (223, -203),
+                    (278, 89),
+                    (69, 316),
+                    (-213, 194),
+                ],
+            ),
+            (
+                1,
+                [
+                    (-14, -120),
+                    (105, 45),
+                    (-71, 53),
+                    (-170, -313),
+                    (163, -266),
+                    (303, 8),
+                    (138, 254),
+                    (-174, 284),
+                ],
+            ),
+            (
+                -1,
+                [
+                    (-11, 88),
+                    (-97, -73),
+                    (140, -60),
+                    (-201, 272),
+                    (-326, -37),
+                    (-132, -302),
+                    (175, -236),
+                    (297, 34),
+                ],
+            ),
+        ] {
+            assert_eq!(
+                GlobalStructureCache::calculate_strongholds_without_biomes(seed, &placement),
+                expected,
+                "seed {seed}",
+            );
+        }
+        // Legacy initialization masks to 48 bits, including signed seed edges.
+        assert_eq!(
+            GlobalStructureCache::calculate_strongholds_without_biomes(i64::MIN, &placement),
+            GlobalStructureCache::calculate_strongholds_without_biomes(0, &placement),
+        );
+        assert_eq!(
+            GlobalStructureCache::calculate_strongholds_without_biomes(i64::MAX, &placement),
+            GlobalStructureCache::calculate_strongholds_without_biomes(-1, &placement),
+        );
     }
 
     #[test]
