@@ -34,6 +34,11 @@ original README is preserved as `README.pumpkin.md`, and roadmap, provenance,
 and branch/review guidance are added. All eight inherited workflow definitions
 are preserved byte-for-byte under `.github/workflows/` with `.disabled` appended
 to their names. They are reference documents, not active GitHub workflows.
+The inherited `.github/dependabot.yml` is likewise preserved with `.disabled`
+appended. Its initial upload automatically started three GitHub dependency-update
+metadata jobs; cancellation was requested before archiving the configuration.
+No generated dependency change was merged. This archive prevents future
+scheduled dependency updates without changing repository security settings.
 Existing license texts, copyright notices, assets attribution, and crate license
 declarations are preserved. The root GPLv3 license does not supersede third-party
 asset terms or permissively licensed plugin components.
@@ -43,5 +48,6 @@ for the checked private-key, GitHub-token, AWS-access-key, or private-machine-pa
 patterns. This is a scoped content audit, not a complete security assessment.
 Upstream NBT assets and committed `.chunk` test fixtures are retained; they are
 not local runtime saves or player records. Operational evidence and audit scripts
-remain outside the repository. No build, CI run, server/client launch, or new
-vanilla comparison was performed for this import.
+remain outside the repository. No repository build, server/client launch, or new
+vanilla comparison was performed for this import. The inherited build workflows
+never became active.

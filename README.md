@@ -37,9 +37,12 @@ It contains no local executables, Cargo caches, runtime worlds, player data,
 keys, operational logs, decompiled Java references, or Minecraft JARs. Pending
 worldgen, entity, player/inventory, diagnostic, and SDK work is not imported.
 
-Inherited GitHub workflow definitions are retained with `.disabled` extensions
-for reference, so this import does not launch CI, publishing, or mirroring.
-No build or server/client launch was performed as part of this import.
+Inherited GitHub workflow definitions and Dependabot configuration are retained
+with `.disabled` extensions for reference. Build, publishing, mirroring, and
+scheduled dependency-update configurations are inactive. GitHub automatically
+started three dependency metadata jobs during the initial upload before the
+Dependabot configuration was archived; see [PROVENANCE.md](PROVENANCE.md).
+No repository build or server/client launch was performed as part of this import.
 
 For upstream architecture and contribution conventions, see [AGENTS.md](AGENTS.md)
 and [CONTRIBUTING.md](CONTRIBUTING.md). Build instructions and upstream feature
