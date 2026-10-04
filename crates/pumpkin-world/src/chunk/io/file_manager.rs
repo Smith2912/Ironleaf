@@ -519,3 +519,63 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, thread};
+
+    use pumpkin_util::math::vector2::Vector2;
+
+    use super::ChunkSerializerLazyLoader;
+    use crate::chunk::{
+        ChunkEntityData,
+        format::anvil::AnvilChunkFile,
+        io::{ChunkSerializer, LoadedData},
+    };
+
+    #[test]
+    fn entity_region_loader_on_small_stack() {
+        // Exercise the actual lazy loader on less stack than its former 675 KiB probe.
+        thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let directory = tempfile::tempdir().expect("temporary region directory");
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("I/O runtime");
+                runtime.block_on(async {
+                    for (name, contents) in [
+                        ("missing.mca", None),
+                        ("empty.mca", Some(Vec::new())),
+                        ("header.mca", Some(vec![0; 8192])),
+                    ] {
+                        let path = directory.path().join(name);
+                        if let Some(bytes) = contents {
+                            tokio::fs::write(&path, bytes)
+                                .await
+                                .expect("region fixture");
+                        }
+                        let loader =
+                            ChunkSerializerLazyLoader::<AnvilChunkFile<ChunkEntityData>>::new(path);
+                        let region = loader.get().await.expect("load empty entity region");
+                        let cached = loader.get().await.expect("reuse entity region");
+                        assert!(Arc::ptr_eq(&region, &cached));
+                        let (send, mut receive) = tokio::sync::mpsc::channel(1);
+                        region
+                            .read()
+                            .await
+                            .get_chunks(vec![Vector2::new(0, 0)], send)
+                            .await;
+                        assert!(matches!(
+                            receive.recv().await,
+                            Some(LoadedData::Missing(position)) if position == Vector2::new(0, 0)
+                        ));
+                    }
+                });
+            })
+            .expect("small-stack loader thread")
+            .join()
+            .expect("loader completed without overflowing");
+    }
+}

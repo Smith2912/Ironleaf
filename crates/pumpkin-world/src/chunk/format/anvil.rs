@@ -111,7 +111,7 @@ struct AnvilChunkMetadata {
 }
 
 pub struct AnvilChunkFile<S: SingleChunkDataSerializer> {
-    chunks_data: [Option<AnvilChunkMetadata>; CHUNK_COUNT],
+    chunks_data: Box<[Option<AnvilChunkMetadata>]>,
     end_sector: u32,
     write_action: Mutex<WriteAction>,
 
@@ -491,11 +491,11 @@ impl<S: SingleChunkDataSerializer> AnvilChunkFile<S> {
     }
 }
 
-#[expect(clippy::large_stack_arrays)]
 impl<S: SingleChunkDataSerializer> Default for AnvilChunkFile<S> {
     fn default() -> Self {
         Self {
-            chunks_data: [const { None }; CHUNK_COUNT],
+            // Build on the heap: an inline region table inflates the async loader's stack frames.
+            chunks_data: std::iter::repeat_with(|| None).take(CHUNK_COUNT).collect(),
             write_action: Mutex::new(WriteAction::Pass),
             // Two sectors for offset + timestamp
             end_sector: 2,
@@ -1344,10 +1344,11 @@ mod tests {
  */
 #[cfg(test)]
 mod tests {
-    use super::{AnvilChunkFile, Compression, CompressionError, SECTOR_BYTES};
-    use crate::chunk::ChunkData;
-    use crate::chunk::io::ChunkSerializer;
+    use super::{AnvilChunkFile, CHUNK_COUNT, Compression, CompressionError, SECTOR_BYTES};
+    use crate::chunk::io::{ChunkSerializer, LoadedData};
+    use crate::chunk::{ChunkData, ChunkEntityData};
     use bytes::{BufMut, Bytes, BytesMut};
+    use pumpkin_util::math::vector2::Vector2;
 
     /// A region file whose first location entry is `location`, whose other
     /// 1023 entries are absent, and whose single payload sector starts with
@@ -1410,5 +1411,45 @@ mod tests {
             Compression::Custom.decompress_data(b"chunk data"),
             Err(CompressionError::UnknownCompression)
         ));
+    }
+
+    #[tokio::test]
+    async fn legacy_entity_region_preserves_payload_and_last_slot() {
+        // Named Java NBT at (31,31), containing one entity with a known ID.
+        let payload = b"\x0a\x00\x00\x0b\x00\x08Position\x00\x00\x00\x02\x00\x00\x00\x1f\x00\x00\x00\x1f\x09\x00\x08Entities\x0a\x00\x00\x00\x01\x08\x00\x02id\x00\x0dminecraft:pig\x00\x00";
+        let mut fixture = BytesMut::zeroed(SECTOR_BYTES * 3);
+        let last = CHUNK_COUNT - 1;
+        fixture[last * 4..last * 4 + 4].copy_from_slice(&0x0000_0201u32.to_be_bytes());
+        let timestamp = SECTOR_BYTES + last * 4;
+        fixture[timestamp..timestamp + 4].copy_from_slice(&1234u32.to_be_bytes());
+        let mut record = BytesMut::new();
+        record.put_u32(u32::try_from(payload.len() + 1).expect("small NBT fixture"));
+        record.put_u8(3);
+        record.extend_from_slice(payload);
+        fixture[SECTOR_BYTES * 2..SECTOR_BYTES * 2 + record.len()].copy_from_slice(&record);
+        let fixture = fixture.freeze();
+        let region = AnvilChunkFile::<ChunkEntityData>::read(fixture.clone())
+            .expect("legacy uncompressed entity region");
+        let (send, mut receive) = tokio::sync::mpsc::channel(1);
+        region.get_chunks(vec![Vector2::new(31, 31)], send).await;
+        let Some(LoadedData::Loaded(chunk)) = receive.recv().await else {
+            panic!("entity chunk in the last region slot must load");
+        };
+        let (entity_count, entity_id_matches) = {
+            let entities = chunk.data.lock().expect("entity NBT lock");
+            (
+                entities.len(),
+                entities[0].get_string("id") == Some("minecraft:pig"),
+            )
+        };
+        assert_eq!(entity_count, 1);
+        assert!(entity_id_matches);
+        let directory = tempfile::tempdir().expect("temporary region directory");
+        let path = directory.path().join("r.0.0.mca");
+        region.write_all(&path).await.expect("write legacy region");
+        assert_eq!(
+            tokio::fs::read(path).await.expect("written region"),
+            fixture
+        );
     }
 }
