@@ -179,7 +179,7 @@ impl RandomImpl for Xoroshiro {
         let mut m = l.wrapping_mul(bound as u64);
         let mut n = m & 0xFFFF_FFFF;
         if n < bound as u64 {
-            let i = ((!bound).wrapping_add(1) as u64) % (bound as u64);
+            let i = u64::from(bound.wrapping_neg() as u32) % (bound as u64);
             while n < i {
                 l = (self.next_i32() as u64) & 0xFFFF_FFFF;
                 m = l.wrapping_mul(bound as u64);
@@ -345,6 +345,92 @@ mod tests {
         ];
         for value in values {
             assert_eq!(xoroshiro.next_bounded_i32(0xFFFFFF), value);
+        }
+    }
+
+    #[test]
+    fn bounded_i32_rejection_boundary() {
+        // Reference-traced 26.3 fixtures, not executed JVM results. For bound 7
+        // the unsigned 32-bit rejection threshold is 4 (the old u64 one is 2).
+        // These states produce fractional products 0 through 6, respectively.
+        for (hi, first_low, expected, next) in [
+            (0x0000000000008000, 0, 0, 0x2200084101248401),
+            (0xb6db800000005b6d, 3067833783, 4, 0xd7919f88bc8c5e73),
+            (0x6db70000000036db, 1840700270, 1, 0xb5234ad2777938ab),
+            (0x2492800000001249, 613566757, 5, 0x966dee523284cd2d),
+            (0xdb6e000000006db6, 3681400540, 6, 0xe94048fc522e2492),
+            (0x9249800000004924, 2454267027, 4, 0x9b805b52e6c96db7),
+            (0x4925000000002492, 1227133514, 2, 0x4dc06da97b64b6dc),
+        ] {
+            let mut probe = Xoroshiro::new(0, hi);
+            assert_eq!(probe.next_i32() as u32, first_low);
+
+            let mut random = Xoroshiro::new(0, hi);
+            assert_eq!(random.next_bounded_i32(7), expected, "state hi={hi:x}");
+            // Detect accepting a rejected draw or consuming an extra draw.
+            assert_eq!(random.next_i64() as u64, next, "state hi={hi:x}");
+        }
+    }
+
+    #[test]
+    fn bounded_i32_max_bound_rejection_boundary() {
+        // At i32::MAX, Java's threshold is 2; the old 64-bit threshold is 4.
+        // Check below, at, and above the actual threshold.
+        for (hi, expected, next) in [
+            (0xffff800000003fff, 938483710, 0xf8007fe060ed3643),
+            (0xffff000000007fff, 2147483646, 0x101effd0dfe07ffd),
+            (0xfffe800000003fff, 1073741822, 0x080e7fc84fe03ffc),
+        ] {
+            let mut random = Xoroshiro::new(0, hi);
+            assert_eq!(
+                random.next_bounded_i32(i32::MAX),
+                expected,
+                "state hi={hi:x}"
+            );
+            assert_eq!(random.next_i64() as u64, next, "state hi={hi:x}");
+        }
+    }
+
+    #[test]
+    fn bounded_i32_seed_boundaries() {
+        // Each case starts from a fresh seed. Include power-of-two bounds,
+        // signed seed edges, and seed 19 requiring three draws at 2^30 + 1.
+        for (seed, bound, expected, next) in [
+            (0, 1, 0, 0xccbc22d72e97c372),
+            (0, 2, 1, 0xccbc22d72e97c372),
+            (0, 7, 6, 0xccbc22d72e97c372),
+            (0, 256, 246, 0xccbc22d72e97c372),
+            (0, 1073741824, 1033622623, 0xccbc22d72e97c372),
+            (0, 1073741825, 1033622624, 0xccbc22d72e97c372),
+            (0, 2147483647, 2067245246, 0xccbc22d72e97c372),
+            (1, 1073741825, 433641087, 0x5988f20331d7eb8a),
+            (
+                18446744073709551615u64,
+                1073741825,
+                710787445,
+                0xf3f229bc77c85f24,
+            ),
+            (
+                9223372036854775808,
+                1073741825,
+                1033550602,
+                0x396b0437a7d21b35,
+            ),
+            (
+                9223372036854775807,
+                2147483647,
+                890840294,
+                0xab5b89cdbc849ede,
+            ),
+            (19, 1073741825, 188877260, 0xf26ede965cf61793),
+        ] {
+            let mut random = Xoroshiro::from_seed(seed);
+            assert_eq!(
+                random.next_bounded_i32(bound),
+                expected,
+                "seed={seed} bound={bound}"
+            );
+            assert_eq!(random.next_i64() as u64, next, "seed={seed} bound={bound}");
         }
     }
 
