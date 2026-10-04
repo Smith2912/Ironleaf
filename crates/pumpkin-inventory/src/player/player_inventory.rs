@@ -210,11 +210,20 @@ impl PlayerInventory {
                     .entity_equipment
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let current = equipment.get(slot_type);
+                let mut current = equipment.get(slot_type);
                 if current.is_empty() {
-                    equipment.put(slot_type, stack);
-                    return 0;
+                    current = stack.copy_with_count(0);
                 }
+                // Inventory.addResource also merges into existing off-hand stacks.
+                let count_left = current
+                    .get_max_stack_size()
+                    .saturating_sub(current.item_count);
+                let count_min = stack.item_count.min(count_left);
+                if count_min != 0 {
+                    current.increment(count_min);
+                    equipment.put(slot_type, current);
+                }
+                return (stack.item_count - count_min) as usize;
             }
             return stack.item_count as usize;
         }
@@ -618,5 +627,201 @@ impl PlayerInventory {
     /// Gets the currently selected hotbar slot index.
     pub fn get_selected_slot(&self) -> u8 {
         self.selected_slot.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::data_component::DataComponent;
+    use pumpkin_data::data_component_impl::MaxStackSizeImpl;
+
+    fn inventory() -> PlayerInventory {
+        PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(FxHashMap::from_iter([(
+                PlayerInventory::OFF_HAND_SLOT,
+                EquipmentSlot::OFF_HAND,
+            )])),
+        )
+    }
+
+    #[test]
+    fn off_hand_merges_before_other_main_slots() {
+        let inventory = inventory();
+        inventory.set_selected_slot(3);
+        inventory.set_slot(0, ItemStack::new(10, &Item::STONE));
+        inventory.set_slot(
+            PlayerInventory::OFF_HAND_SLOT,
+            ItemStack::new(60, &Item::STONE),
+        );
+        let mut incoming = ItemStack::new(3, &Item::STONE);
+
+        assert!(inventory.insert_stack_anywhere(&mut incoming));
+        assert!(incoming.is_empty());
+        assert_eq!(inventory.off_hand_item().item_count, 63);
+        assert_eq!(inventory.get_slot(0).item_count, 10);
+        assert!(inventory.get_slot(3).is_empty());
+    }
+
+    #[test]
+    fn selected_stack_then_off_hand_then_main_receive_overflow() {
+        let inventory = inventory();
+        inventory.set_selected_slot(3);
+        inventory.set_slot(3, ItemStack::new(63, &Item::STONE));
+        inventory.set_slot(0, ItemStack::new(10, &Item::STONE));
+        inventory.set_slot(
+            PlayerInventory::OFF_HAND_SLOT,
+            ItemStack::new(62, &Item::STONE),
+        );
+        let mut incoming = ItemStack::new(5, &Item::STONE);
+
+        assert!(inventory.insert_stack_anywhere(&mut incoming));
+        assert!(incoming.is_empty());
+        assert_eq!(inventory.get_slot(3).item_count, 64);
+        assert_eq!(inventory.off_hand_item().item_count, 64);
+        assert_eq!(inventory.get_slot(0).item_count, 12);
+    }
+
+    #[test]
+    fn full_main_inventory_retains_only_off_hand_overflow() {
+        let inventory = inventory();
+        for slot in 0..PlayerInventory::MAIN_SIZE {
+            inventory.set_slot(slot, ItemStack::new(64, &Item::STONE));
+        }
+        inventory.set_slot(
+            PlayerInventory::OFF_HAND_SLOT,
+            ItemStack::new(63, &Item::STONE),
+        );
+        let mut incoming = ItemStack::new(5, &Item::STONE);
+
+        assert!(inventory.insert_stack_anywhere(&mut incoming));
+        assert_eq!(incoming.item_count, 4);
+        assert_eq!(inventory.off_hand_item().item_count, 64);
+        assert!(!inventory.insert_stack_anywhere(&mut incoming));
+        assert_eq!(incoming.item_count, 4);
+        for slot in 0..PlayerInventory::MAIN_SIZE {
+            assert_eq!(inventory.get_slot(slot).item_count, 64);
+        }
+    }
+
+    #[test]
+    fn off_hand_merge_respects_component_stack_limit() {
+        let inventory = inventory();
+        let capped = ItemStack::new_with_component(
+            15,
+            &Item::STONE,
+            vec![(
+                DataComponent::MaxStackSize,
+                Some(Box::new(MaxStackSizeImpl { size: 16 })),
+            )],
+        );
+        inventory.set_slot(PlayerInventory::OFF_HAND_SLOT, capped.clone());
+        let mut incoming = capped.copy_with_count(3);
+
+        assert!(inventory.insert_stack_anywhere(&mut incoming));
+        assert!(incoming.is_empty());
+        let off_hand = inventory.off_hand_item();
+        assert_eq!(off_hand.item_count, 16);
+        assert!(off_hand.are_items_and_components_equal(&capped));
+        let main = inventory.get_slot(0);
+        assert_eq!(main.item_count, 2);
+        assert!(main.are_items_and_components_equal(&capped));
+    }
+
+    #[test]
+    fn different_components_do_not_merge_into_off_hand() {
+        let inventory = inventory();
+        let capped = ItemStack::new_with_component(
+            15,
+            &Item::STONE,
+            vec![(
+                DataComponent::MaxStackSize,
+                Some(Box::new(MaxStackSizeImpl { size: 16 })),
+            )],
+        );
+        inventory.set_slot(PlayerInventory::OFF_HAND_SLOT, capped.clone());
+        let mut incoming = ItemStack::new(3, &Item::STONE);
+
+        assert!(inventory.insert_stack_anywhere(&mut incoming));
+        assert!(incoming.is_empty());
+        let off_hand = inventory.off_hand_item();
+        assert_eq!(off_hand.item_count, 15);
+        assert!(off_hand.are_items_and_components_equal(&capped));
+        assert_eq!(inventory.get_slot(0).item_count, 3);
+    }
+
+    #[test]
+    fn explicit_empty_off_hand_insertion_caps_count_and_preserves_remainder() {
+        let inventory = inventory();
+        let mut incoming = ItemStack::new(65, &Item::STONE);
+
+        assert!(inventory.insert_stack(PlayerInventory::OFF_HAND_SLOT as i16, &mut incoming));
+        assert_eq!(inventory.off_hand_item().item_count, 64);
+        assert_eq!(incoming.item_count, 1);
+        assert!(inventory.get_slot(0).is_empty());
+    }
+
+    #[test]
+    fn explicit_full_or_over_capacity_equipment_preserves_both_stacks() {
+        let inventory = PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(FxHashMap::from_iter([
+                (PlayerInventory::OFF_HAND_SLOT, EquipmentSlot::OFF_HAND),
+                (39, EquipmentSlot::HEAD),
+            ])),
+        );
+        for slot in [PlayerInventory::OFF_HAND_SLOT, 39] {
+            for (limit, count) in [(64, 64), (64, 65), (64, 255), (16, 16), (16, 17)] {
+                let destination = ItemStack::new_with_component(
+                    count,
+                    &Item::STONE,
+                    vec![(
+                        DataComponent::MaxStackSize,
+                        Some(Box::new(MaxStackSizeImpl { size: limit })),
+                    )],
+                );
+                inventory.set_slot(slot, destination.clone());
+                let mut incoming = destination.copy_with_count(5);
+                let incoming_uid = incoming.uid;
+                for _ in 0..2 {
+                    assert!(!inventory.insert_stack(slot as i16, &mut incoming));
+                    let remaining = inventory.get_slot(slot);
+                    assert_eq!(remaining.item_count, count);
+                    assert_eq!(incoming.item_count, 5);
+                    assert_eq!(
+                        u16::from(remaining.item_count) + u16::from(incoming.item_count),
+                        u16::from(count) + 5
+                    );
+                    assert!(remaining.are_items_and_components_equal(&destination));
+                    assert!(incoming.are_items_and_components_equal(&destination));
+                    assert_eq!(remaining.uid, destination.uid);
+                    assert_eq!(incoming.uid, incoming_uid);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_insertion_skips_over_capacity_off_hand_and_terminates_when_full() {
+        let inventory = inventory();
+        inventory.set_slot(
+            PlayerInventory::OFF_HAND_SLOT,
+            ItemStack::new(65, &Item::STONE),
+        );
+        let mut incoming = ItemStack::new(5, &Item::STONE);
+
+        assert!(inventory.insert_stack_anywhere(&mut incoming));
+        assert!(incoming.is_empty());
+        assert_eq!(inventory.off_hand_item().item_count, 65);
+        assert_eq!(inventory.get_slot(0).item_count, 5);
+
+        for slot in 0..PlayerInventory::MAIN_SIZE {
+            inventory.set_slot(slot, ItemStack::new(64, &Item::STONE));
+        }
+        let mut incoming = ItemStack::new(5, &Item::STONE);
+        assert!(!inventory.insert_stack_anywhere(&mut incoming));
+        assert_eq!(incoming.item_count, 5);
+        assert_eq!(inventory.off_hand_item().item_count, 65);
     }
 }
