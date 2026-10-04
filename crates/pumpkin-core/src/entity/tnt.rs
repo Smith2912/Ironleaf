@@ -65,6 +65,16 @@ impl TNTEntity {
     pub fn random_short_fuse(fuse: u32) -> u32 {
         rand::random_range(0..(fuse / 4).max(1)) + fuse / 8
     }
+
+    /// Vanilla `Entity.applyGravity`: update delta movement before moving, unless
+    /// `NoGravity` is set. Movement can leave the stored velocity unchanged.
+    fn apply_gravity(velocity: &AtomicCell<Vector3<f64>>, no_gravity: bool, gravity: f64) {
+        if !no_gravity && gravity != 0.0 {
+            let mut motion = velocity.load();
+            motion.y -= gravity;
+            velocity.store(motion);
+        }
+    }
 }
 
 impl EntityBase for TNTEntity {
@@ -94,10 +104,12 @@ impl EntityBase for TNTEntity {
     fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
         let entity = &self.entity;
 
-        let mut velo = entity.velocity.load();
-        velo.y -= self.get_gravity();
-
-        entity.move_entity(caller, velo);
+        Self::apply_gravity(
+            &entity.velocity,
+            entity.has_no_gravity(),
+            self.get_gravity(),
+        );
+        entity.move_entity(caller, entity.velocity.load());
         entity.tick_block_collisions(caller);
 
         // Read back what actually happened instead of reusing the pre-move value:
@@ -168,5 +180,40 @@ impl EntityBase for TNTEntity {
 
     fn cast_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gravity_is_stored_before_movement() {
+        let velocity = AtomicCell::new(Vector3::new(0.02, 0.2, -0.02));
+
+        TNTEntity::apply_gravity(&velocity, false, 0.04);
+        let motion = velocity.load();
+        assert!((motion.y - 0.16).abs() < 1.0e-15);
+        assert_eq!(motion.x, 0.02);
+        assert_eq!(motion.z, -0.02);
+
+        // With no collision response overwriting velocity, the next step must
+        // use the stored delta movement, rather than the original launch impulse.
+        TNTEntity::apply_gravity(&velocity, false, 0.04);
+        assert!((velocity.load().y - 0.12).abs() < 1.0e-15);
+    }
+
+    #[test]
+    fn no_gravity_preserves_motion_and_can_be_cleared() {
+        let initial = Vector3::new(0.02, 0.2, -0.02);
+        let velocity = AtomicCell::new(initial);
+
+        for _ in 0..3 {
+            TNTEntity::apply_gravity(&velocity, true, 0.04);
+            assert_eq!(velocity.load(), initial);
+        }
+
+        TNTEntity::apply_gravity(&velocity, false, 0.04);
+        assert!((velocity.load().y - 0.16).abs() < 1.0e-15);
     }
 }
