@@ -196,6 +196,7 @@ impl PlayerDataStorage {
 mod tests {
     use super::{PlayerDataError, PlayerDataStorage};
     use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_nbt::tag::NbtTag;
     use std::fs;
     use std::io::{self, Read, Write};
     use std::path::Path;
@@ -300,6 +301,41 @@ mod tests {
 
         storage.save_player_data(&PLAYER, fixture(2))?;
         assert_eq!(storage.load_player_data(&PLAYER)?.1, fixture(2));
+        assert_eq!(entries(directory.path())?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn player_save_named_end_rejection_preserves_previous_save() -> TestResult {
+        let directory = tempdir()?;
+        let storage = PlayerDataStorage::new(directory.path(), true);
+        storage.save_player_data(&PLAYER, fixture(1))?;
+        let destination = storage.get_player_data_path(&PLAYER);
+        let original = fs::read(&destination)?;
+        let foreign = directory.path().join(format!(".{PLAYER}.foreign.tmp"));
+        fs::write(&foreign, b"unowned sentinel")?;
+        let before = entries(directory.path())?;
+
+        let mut components = NbtCompound::new();
+        components.put("minecraft:attribute_modifiers", NbtTag::End);
+        let mut invalid = fixture(2);
+        invalid.put_compound("components", components);
+        let result = storage.save_player_data(&PLAYER, invalid.clone());
+        assert!(matches!(result, Err(PlayerDataError::Nbt(ref message))
+            if message.contains("named end tag")));
+        assert_eq!(fs::read(&destination)?, original);
+        assert_eq!(storage.load_player_data(&PLAYER)?.1, fixture(1));
+        assert_eq!(fs::read(&foreign)?, b"unowned sentinel");
+        assert_eq!(entries(directory.path())?, before);
+
+        let mut writer_called = false;
+        let result = storage.save_with_writer_for_test(&PLAYER, invalid, |_, _| {
+            writer_called = true;
+            Ok(())
+        });
+        assert!(matches!(result, Err(PlayerDataError::Nbt(_))));
+        assert!(!writer_called);
+        assert_eq!(fs::read(&destination)?, original);
         assert_eq!(entries(directory.path())?, before);
         Ok(())
     }

@@ -120,7 +120,17 @@ impl NbtCompound {
     }
 
     /// Serializes the compound's entries followed by an end tag.
+    ///
+    /// Named end tags are rejected before this compound's entries are written.
+    /// A nested rejection can leave enclosing headers and earlier entries written.
     pub fn serialize_content<W: NbtWriteHelper>(self, w: &mut W) -> Result<(), Error> {
+        if self
+            .child_tags
+            .values()
+            .any(|tag| matches!(tag, NbtTag::End))
+        {
+            return Err(Error::UnsupportedType("named end tag".to_owned()));
+        }
         for (name, tag) in self.child_tags {
             w.write_u8(tag.get_type_id())?;
             w.write_string(&name)?;
@@ -474,7 +484,74 @@ impl Display for NbtTag {
 #[cfg(test)]
 mod tests {
     use super::NbtCompound;
+    use crate::{Error, Nbt, serializer::NbtWriteHelperJava, tag::NbtTag};
     use uuid::Uuid;
+
+    #[test]
+    fn compound_named_end_valid_literal_bytes() -> Result<(), Error> {
+        let mut empty = Vec::new();
+        NbtCompound::new().serialize_content(&mut NbtWriteHelperJava::new(&mut empty))?;
+        assert_eq!(empty, [0]);
+
+        let mut integer = NbtCompound::new();
+        integer.put_int("x", 7);
+        let mut content = Vec::new();
+        integer
+            .clone()
+            .serialize_content(&mut NbtWriteHelperJava::new(&mut content))?;
+        assert_eq!(content, [3, 0, 1, b'x', 0, 0, 0, 7, 0]);
+        assert_eq!(
+            Nbt::new(String::new(), integer).write().as_ref(),
+            [10, 0, 0, 3, 0, 1, b'x', 0, 0, 0, 7, 0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn compound_named_end_rejected_before_any_entry() {
+        for name in ["bad", ""] {
+            let mut compound = NbtCompound::new();
+            compound.put_int("valid_neighbor", 7);
+            compound.put(name, NbtTag::End);
+            let mut bytes = vec![0xaa];
+            let result = compound.serialize_content(&mut NbtWriteHelperJava::new(&mut bytes));
+            assert!(matches!(result, Err(Error::UnsupportedType(ref message))
+                if message == "named end tag"));
+            assert_eq!(bytes, [0xaa]);
+        }
+    }
+
+    #[test]
+    fn compound_named_end_nested_rejection_preserves_only_outer_header() {
+        let mut nested = NbtCompound::new();
+        nested.put("bad", NbtTag::End);
+        let mut root = NbtCompound::new();
+        root.put_compound("nested", nested);
+        let mut bytes = Vec::new();
+        let result = root.serialize_content(&mut NbtWriteHelperJava::new(&mut bytes));
+        assert!(matches!(result, Err(Error::UnsupportedType(ref message))
+            if message == "named end tag"));
+        assert_eq!(bytes, [10, 0, 6, b'n', b'e', b's', b't', b'e', b'd']);
+    }
+
+    #[test]
+    fn compound_named_end_empty_list_and_nested_controls() -> Result<(), Error> {
+        let mut list = NbtCompound::new();
+        list.put_list("empty", Vec::new());
+        let mut bytes = Vec::new();
+        list.serialize_content(&mut NbtWriteHelperJava::new(&mut bytes))?;
+        assert_eq!(
+            bytes,
+            [9, 0, 5, b'e', b'm', b'p', b't', b'y', 0, 0, 0, 0, 0, 0]
+        );
+
+        let mut root = NbtCompound::new();
+        root.put_compound("nested", NbtCompound::new());
+        bytes.clear();
+        root.serialize_content(&mut NbtWriteHelperJava::new(&mut bytes))?;
+        assert_eq!(bytes, [10, 0, 6, b'n', b'e', b's', b't', b'e', b'd', 0, 0]);
+        Ok(())
+    }
 
     #[test]
     fn uuid_int_array_round_trip() {
