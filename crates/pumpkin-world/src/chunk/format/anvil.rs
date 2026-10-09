@@ -258,11 +258,11 @@ impl AnvilChunkData {
             ));
         };
 
-        if length > bytes.len() {
+        if declared_length > bytes.len() {
             return Err(ChunkReadingError::ParsingError(
                 ChunkParsingError::ErrorDeserializingChunk(format!(
                     "Chunk length is greater than available bytes ({} vs {})",
-                    length,
+                    declared_length,
                     bytes.len()
                 )),
             ));
@@ -1398,6 +1398,27 @@ mod tests {
     }
 
     #[test]
+    fn a_chunk_length_includes_the_compression_byte_at_the_sector_boundary() {
+        let max_length = u32::try_from(SECTOR_BYTES - 4).expect("sector length");
+        let file =
+            AnvilChunkFile::<ChunkData>::read(region_with_first_location((2 << 8) | 1, max_length))
+                .expect("a record filling its sector is well formed");
+        let metadata = file.chunks_data[0].as_ref().expect("first chunk");
+        assert_eq!(
+            metadata.serialized_data.compressed_data.len(),
+            SECTOR_BYTES - 5
+        );
+    }
+
+    #[test]
+    fn a_chunk_length_one_byte_beyond_the_sector_is_an_error() {
+        let length = u32::try_from(SECTOR_BYTES - 3).expect("sector length");
+        let file =
+            AnvilChunkFile::<ChunkData>::read(region_with_first_location((2 << 8) | 1, length));
+        assert!(file.is_err());
+    }
+
+    #[test]
     fn custom_compression_returns_unknown_compression_error() {
         assert!(matches!(
             Compression::Custom.compress_data(b"chunk data", 6),
@@ -1451,5 +1472,109 @@ mod tests {
             tokio::fs::read(path).await.expect("written region"),
             fixture
         );
+    }
+}
+
+// Prepared only: integrator may append this module to an owned Anvil candidate.
+// No adapted decoder or altered production types. These tests call the real region reader.
+#[cfg(test)]
+mod independent_review {
+    use super::AnvilChunkFile;
+    use crate::chunk::io::ChunkSerializer;
+    use crate::chunk::{ChunkData, ChunkReadingError, CompressionError};
+    use bytes::Bytes;
+
+    fn region(slot: usize, declared: u32, marker: u8) -> Bytes {
+        let mut disk = vec![0; 12288];
+        disk[slot * 4..slot * 4 + 4].copy_from_slice(&0x00000201_u32.to_be_bytes());
+        let stamp = 4096 + slot * 4;
+        disk[stamp..stamp + 4].copy_from_slice(&1234_u32.to_be_bytes());
+        disk[8192..8196].copy_from_slice(&declared.to_be_bytes());
+        disk[8196] = marker;
+        disk[8197..].fill(0x5a);
+        Bytes::from(disk)
+    }
+
+    #[test]
+    fn independent_disk_record_boundaries_first_and_last_slot() {
+        // Literal expectations are disk-format facts, not computed by production sizing.
+        for slot in [0, 1023] {
+            for (declaration, expected_payload) in [
+                (0, None),
+                (1, Some(0)),
+                (4092, Some(4091)),
+                (4093, None),
+                (4094, None),
+                (u32::MAX, None),
+            ] {
+                let parsed = AnvilChunkFile::<ChunkData>::read(region(slot, declaration, 3));
+                match expected_payload {
+                    Some(payload_length) => {
+                        let file = parsed.expect("valid framing");
+                        let record = file.chunks_data[slot].as_ref().expect("occupied slot");
+                        assert_eq!(record.timestamp, 1234);
+                        assert_eq!(record.file_sector_offset, 2);
+                        assert_eq!(file.end_sector, 3);
+                        assert!(record.serialized_data.compression.is_none());
+                        assert_eq!(
+                            record.serialized_data.compressed_data.as_ref(),
+                            vec![0x5a; payload_length].as_slice()
+                        );
+                        assert_eq!(file.chunks_data.iter().flatten().count(), 1);
+                    }
+                    None => assert!(matches!(parsed, Err(ChunkReadingError::ParsingError(_)))),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn independent_region_caller_guards() {
+        assert!(AnvilChunkFile::<ChunkData>::read(Bytes::new()).is_ok());
+        for byte_count in [1, 8191] {
+            assert!(matches!(
+                AnvilChunkFile::<ChunkData>::read(Bytes::from(vec![0; byte_count])),
+                Err(ChunkReadingError::InvalidHeader)
+            ));
+        }
+        assert!(AnvilChunkFile::<ChunkData>::read(Bytes::from(vec![0; 8192])).is_ok());
+        for byte_count in [8192, 12287] {
+            let fixture = region(0, 1, 3).slice(..byte_count);
+            assert!(matches!(
+                AnvilChunkFile::<ChunkData>::read(fixture),
+                Err(ChunkReadingError::ParsingError(_))
+            ));
+        }
+        for location in [0x00000001_u32, 0x00000101, 0x00000200] {
+            let mut fixture = region(0, 4093, 3).to_vec();
+            fixture[..4].copy_from_slice(&location.to_be_bytes());
+            let file =
+                AnvilChunkFile::<ChunkData>::read(Bytes::from(fixture)).expect("absent location");
+            assert!(file.chunks_data.iter().all(Option::is_none));
+        }
+        for location in [0x00000202_u32, 0xffffff01] {
+            let mut fixture = region(0, 1, 3).to_vec();
+            fixture[..4].copy_from_slice(&location.to_be_bytes());
+            assert!(matches!(
+                AnvilChunkFile::<ChunkData>::read(Bytes::from(fixture)),
+                Err(ChunkReadingError::ParsingError(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn independent_compression_marker_framing() {
+        // Parser acceptance is distinct from decompression or valid chunk NBT.
+        for marker in [1, 2, 3, 4, 127] {
+            assert!(AnvilChunkFile::<ChunkData>::read(region(0, 1, marker)).is_ok());
+        }
+        for marker in [0, 5, 128, 129, 130, 131, 132, 255] {
+            assert!(matches!(
+                AnvilChunkFile::<ChunkData>::read(region(0, 1, marker)),
+                Err(ChunkReadingError::Compression(
+                    CompressionError::UnknownCompression
+                ))
+            ));
+        }
     }
 }
