@@ -1,7 +1,10 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use futures::future::join_all;
@@ -24,7 +27,8 @@ use super::{ChunkSerializer, FileIO, LoadedData, run_blocking};
 ///
 /// ### Concurrency model
 ///
-/// * `file_locks` — one `Arc<RwLock<S>>` per on-disk file, created lazily.
+/// * `file_locks` — one cached serializer with an `RwLock<S>` per on-disk file,
+///   created lazily. Pending disk writes keep its cached bytes alive.
 ///   All readers/writers for the same region file share this lock, so there
 ///   are never two concurrent writers for the same file.
 /// * `watchers` — a ref-count per path.  While a path has active watchers the
@@ -52,7 +56,14 @@ pub(crate) trait PathFromLevelFolder {
 struct ChunkSerializerLazyLoader<S: ChunkSerializer<WriteBackend = PathBuf>> {
     path: PathBuf,
     /// Initialised at most once; subsequent calls reuse the same Arc.
-    internal: OnceCell<Arc<RwLock<S>>>,
+    internal: OnceCell<Arc<CachedSerializer<S>>>,
+}
+
+struct CachedSerializer<S: ChunkSerializer<WriteBackend = PathBuf>> {
+    serializer: RwLock<S>,
+    // Set before updating under the write-lock; clear only after a successful
+    // disk write while the serializer guard still excludes later updates.
+    pending_flush: AtomicBool,
 }
 
 impl<S: ChunkSerializer<WriteBackend = PathBuf> + 'static> ChunkSerializerLazyLoader<S> {
@@ -64,7 +75,7 @@ impl<S: ChunkSerializer<WriteBackend = PathBuf> + 'static> ChunkSerializerLazyLo
     }
 
     /// Returns `true` only when no outside caller still holds a clone of this
-    /// loader *or* the inner serializer.
+    /// loader *or* the inner serializer, and no disk write is pending.
     ///
     /// # Safety requirement
     /// **Must be called while the write-lock on the parent `file_locks` map is
@@ -76,18 +87,20 @@ impl<S: ChunkSerializer<WriteBackend = PathBuf> + 'static> ChunkSerializerLazyLo
         if Arc::strong_count(loader) > 1 {
             return false;
         }
-        loader
-            .internal
-            .get()
-            .is_none_or(|arc| Arc::strong_count(arc) == 1)
+        loader.internal.get().is_none_or(|arc| {
+            Arc::strong_count(arc) == 1 && !arc.pending_flush.load(Ordering::Acquire)
+        })
     }
 
     /// Returns the serializer, initialising it from disk on the first call.
-    async fn get(&self) -> Result<Arc<RwLock<S>>, ChunkReadingError> {
+    async fn get(&self) -> Result<Arc<CachedSerializer<S>>, ChunkReadingError> {
         self.internal
             .get_or_try_init(|| async {
                 let serializer = self.read_from_disk().await?;
-                Ok(Arc::new(RwLock::new(serializer)))
+                Ok(Arc::new(CachedSerializer {
+                    serializer: RwLock::new(serializer),
+                    pending_flush: AtomicBool::new(false),
+                }))
             })
             .await
             .cloned()
@@ -139,7 +152,10 @@ impl<S: ChunkSerializer<WriteBackend = PathBuf>> ChunkFileManager<S> {
     ///
     /// Uses an optimistic read-first pattern: in the common case (cache hit)
     /// we never need a write-lock on the map.
-    async fn get_serializer(&self, path: &Path) -> Result<Arc<RwLock<S>>, ChunkReadingError> {
+    async fn get_serializer(
+        &self,
+        path: &Path,
+    ) -> Result<Arc<CachedSerializer<S>>, ChunkReadingError> {
         {
             let locks = self.file_locks.read().await;
             if let Some(loader) = locks.get(path) {
@@ -167,7 +183,8 @@ impl<S: ChunkSerializer<WriteBackend = PathBuf>> ChunkFileManager<S> {
     ///
     /// The entry is only removed when *both* conditions hold:
     /// 1. No watcher still references the path.
-    /// 2. No other `Arc` clone is live (ensured via `can_remove`).
+    /// 2. No other `Arc` clone is live and no disk write is pending
+    ///    (ensured via `can_remove`).
     async fn maybe_evict(&self, path: &PathBuf) {
         // Check watchers independently of file_locks to honour lock ordering.
         let still_watched = {
@@ -304,7 +321,7 @@ where
 
                 // Hold the read lock only for the duration of `get_chunks`.
                 let read = async move {
-                    let serializer = chunk_serializer.read().await;
+                    let serializer = chunk_serializer.serializer.read().await;
                     serializer.get_chunks(chunks, send).await;
                 };
 
@@ -357,7 +374,7 @@ where
                 };
 
                 {
-                    let mut writer = chunk_serializer.write().await;
+                    let mut writer = chunk_serializer.serializer.write().await;
                     for chunk in &chunk_locks {
                         // Clear before serialization so mutations during the update
                         // can mark the chunk dirty again. This load/store pair is
@@ -365,12 +382,18 @@ where
                         let was_dirty = chunk.is_dirty();
                         chunk.mark_dirty(false);
 
-                        if was_dirty
-                            && let Err(err) =
+                        if was_dirty {
+                            // Retain even if an update fails or is cancelled after
+                            // publishing only part of its serialized data.
+                            chunk_serializer
+                                .pending_flush
+                                .store(true, Ordering::Release);
+                            if let Err(err) =
                                 writer.update_chunk(chunk.clone(), &self.chunk_config).await
-                        {
-                            chunk.mark_dirty(true);
-                            return Err(err);
+                            {
+                                chunk.mark_dirty(true);
+                                return Err(err);
+                            }
                         }
                     }
                     // Write-lock released here — flush can proceed under a read-lock.
@@ -389,12 +412,15 @@ where
                     // A read-lock suffices for `write()` since we have already
                     // applied all mutations above.
                     {
-                        let serializer = chunk_serializer.read().await;
+                        let serializer = chunk_serializer.serializer.read().await;
                         debug!("Flushing {} to disk", path.display());
                         serializer
                             .write(&path)
                             .await
                             .map_err(ChunkWritingError::IoError)?;
+                        chunk_serializer
+                            .pending_flush
+                            .store(false, Ordering::Release);
                         // Read-lock released here.
                     };
 
@@ -433,7 +459,7 @@ where
                 // Acquiring + immediately dropping the write-lock acts as a
                 // barrier: it can only succeed once all current lock holders
                 // have released their guards.
-                let _guard = serializer_arc.write().await;
+                let _guard = serializer_arc.serializer.write().await;
             }
         });
 
@@ -706,6 +732,342 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
+    struct CacheControl {
+        fail_write: AtomicBool,
+        pause_update: AtomicBool,
+        update_started: tokio::sync::Notify,
+        resume_update: tokio::sync::Notify,
+        pause_write: AtomicBool,
+        write_started: tokio::sync::Notify,
+        resume_write: tokio::sync::Notify,
+    }
+
+    #[derive(Default)]
+    struct CacheSerializer {
+        payload: Vec<u8>,
+        control: Option<Arc<CacheControl>>,
+    }
+
+    impl ChunkSerializer for CacheSerializer {
+        type Data = RetryChunk;
+        type WriteBackend = PathBuf;
+        type ChunkConfig = Arc<CacheControl>;
+
+        fn get_chunk_key(_chunk: &Vector2<i32>) -> String {
+            "retry.region".into()
+        }
+
+        fn should_write(&self, is_watched: bool) -> bool {
+            !is_watched
+        }
+
+        async fn write(&self, path: &PathBuf) -> Result<(), std::io::Error> {
+            if let Some(control) = &self.control {
+                if control.fail_write.swap(false, Ordering::Relaxed) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "injected cache write failure",
+                    ));
+                }
+                if control.pause_write.swap(false, Ordering::Relaxed) {
+                    control.write_started.notify_one();
+                    control.resume_write.notified().await;
+                }
+            }
+            tokio::fs::write(path, &self.payload).await
+        }
+
+        fn read(bytes: Bytes) -> Result<Self, ChunkReadingError> {
+            Ok(Self {
+                payload: bytes.to_vec(),
+                control: None,
+            })
+        }
+
+        async fn update_chunk(
+            &mut self,
+            chunk: Arc<Self::Data>,
+            control: &Self::ChunkConfig,
+        ) -> Result<(), ChunkWritingError> {
+            chunk.update_attempts.fetch_add(1, Ordering::Relaxed);
+            self.payload.clone_from(&chunk.payload);
+            self.control = Some(control.clone());
+            if control.pause_update.swap(false, Ordering::Relaxed) {
+                control.update_started.notify_one();
+                control.resume_update.notified().await;
+            }
+            Ok(())
+        }
+
+        async fn get_chunks(
+            &self,
+            chunks: Vec<Vector2<i32>>,
+            stream: tokio::sync::mpsc::Sender<LoadedData<Self::Data, ChunkReadingError>>,
+        ) {
+            for _ in chunks {
+                let _ = stream
+                    .send(LoadedData::Loaded(RetryChunk {
+                        dirty: AtomicBool::new(false),
+                        update_attempts: AtomicUsize::new(0),
+                        payload: self.payload.clone(),
+                    }))
+                    .await;
+            }
+        }
+    }
+
+    async fn cached_payload(
+        manager: &ChunkFileManager<CacheSerializer>,
+        folder: &LevelFolder,
+    ) -> Vec<u8> {
+        let (send, mut recv) = tokio::sync::mpsc::channel(1);
+        manager
+            .fetch_chunks(folder, &[Vector2::new(0, 0)], send)
+            .await;
+        let Some(LoadedData::Loaded(chunk)) = recv.recv().await else {
+            panic!("synthetic cache payload must load");
+        };
+        assert!(!chunk.is_dirty());
+        chunk.payload.clone()
+    }
+
+    #[tokio::test]
+    async fn region_cache_failed_write_survives_fetch_and_retries() {
+        let directory = tempfile::tempdir().expect("temporary cache directory");
+        let folder = retry_folder(directory.path());
+        let path = directory.path().join("retry.region");
+        tokio::fs::write(&path, [0x41])
+            .await
+            .expect("old disk payload");
+        let control = Arc::new(CacheControl::default());
+        control.fail_write.store(true, Ordering::Relaxed);
+        let manager = ChunkFileManager::<CacheSerializer>::new(control);
+        let chunk = retry_chunk();
+
+        let result = manager
+            .save_chunks(&folder, vec![(Vector2::new(0, 0), chunk.clone())])
+            .await;
+        assert!(matches!(result, Err(ChunkWritingError::IoError(err))
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                && err.to_string() == "injected cache write failure"));
+        assert!(!chunk.is_dirty());
+        let initialized = Arc::downgrade(
+            &manager
+                .get_serializer(&path)
+                .await
+                .expect("cached serializer"),
+        );
+        assert_eq!(
+            cached_payload(&manager, &folder).await,
+            [0x49, 0x4c, 0x01, 0xfe]
+        );
+        assert!(
+            initialized.upgrade().is_some(),
+            "fetch must retain pending bytes"
+        );
+        assert_eq!(
+            tokio::fs::read(&path).await.expect("old disk bytes"),
+            [0x41]
+        );
+
+        manager
+            .save_chunks(&folder, vec![(Vector2::new(0, 0), chunk.clone())])
+            .await
+            .expect("explicit retry flushes cached bytes");
+        assert_eq!(chunk.update_attempts.load(Ordering::Relaxed), 1);
+        assert!(
+            initialized.upgrade().is_none(),
+            "successful flush permits eviction"
+        );
+        assert_eq!(
+            tokio::fs::read(&path).await.expect("new disk bytes"),
+            [0x49, 0x4c, 0x01, 0xfe]
+        );
+        assert_eq!(
+            cached_payload(&manager, &folder).await,
+            [0x49, 0x4c, 0x01, 0xfe]
+        );
+        assert!(manager.file_locks.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn region_cache_watched_save_survives_unwatch_and_clear() {
+        for clear_all in [false, true] {
+            let directory = tempfile::tempdir().expect("temporary cache directory");
+            let folder = retry_folder(directory.path());
+            let path = directory.path().join("retry.region");
+            tokio::fs::write(&path, [0x41])
+                .await
+                .expect("old disk payload");
+            let manager = ChunkFileManager::<CacheSerializer>::new(Arc::default());
+            let position = Vector2::new(0, 0);
+            manager.watch_chunks(&folder, &[position]).await;
+            let chunk = retry_chunk();
+            manager
+                .save_chunks(&folder, vec![(position, chunk.clone())])
+                .await
+                .expect("cache-only save");
+            let initialized = Arc::downgrade(
+                &manager
+                    .get_serializer(&path)
+                    .await
+                    .expect("cached serializer"),
+            );
+            if clear_all {
+                manager.clear_watched_chunks().await;
+            } else {
+                manager.unwatch_chunks(&folder, &[position]).await;
+            }
+            assert!(
+                initialized.upgrade().is_some(),
+                "unwatch must retain pending bytes"
+            );
+            assert_eq!(
+                tokio::fs::read(&path).await.expect("unflushed disk bytes"),
+                [0x41]
+            );
+            assert_eq!(
+                cached_payload(&manager, &folder).await,
+                [0x49, 0x4c, 0x01, 0xfe]
+            );
+            manager
+                .save_chunks(&folder, vec![(position, chunk)])
+                .await
+                .expect("explicit flush after unwatch");
+            assert!(initialized.upgrade().is_none());
+            assert_eq!(
+                tokio::fs::read(&path).await.expect("flushed disk bytes"),
+                [0x49, 0x4c, 0x01, 0xfe]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn region_cache_clean_read_and_successful_write_evict() {
+        let directory = tempfile::tempdir().expect("temporary cache directory");
+        let folder = retry_folder(directory.path());
+        let path = directory.path().join("retry.region");
+        tokio::fs::write(&path, [0x41])
+            .await
+            .expect("old disk payload");
+        let manager = ChunkFileManager::<CacheSerializer>::new(Arc::default());
+        assert_eq!(cached_payload(&manager, &folder).await, [0x41]);
+        assert!(manager.file_locks.read().await.is_empty());
+        manager
+            .save_chunks(&folder, vec![(Vector2::new(0, 0), retry_chunk())])
+            .await
+            .expect("normal disk save");
+        assert!(manager.file_locks.read().await.is_empty());
+        assert_eq!(
+            cached_payload(&manager, &folder).await,
+            [0x49, 0x4c, 0x01, 0xfe]
+        );
+        assert!(manager.file_locks.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn region_cache_cancelled_update_retains_published_bytes() {
+        let directory = tempfile::tempdir().expect("temporary cache directory");
+        let folder = Arc::new(retry_folder(directory.path()));
+        let control = Arc::new(CacheControl::default());
+        control.pause_update.store(true, Ordering::Relaxed);
+        let manager = Arc::new(ChunkFileManager::<CacheSerializer>::new(control.clone()));
+        let chunk = retry_chunk();
+        let task = {
+            let manager = manager.clone();
+            let folder = folder.clone();
+            let chunk = chunk.clone();
+            tokio::spawn(async move {
+                manager
+                    .save_chunks(&folder, vec![(Vector2::new(0, 0), chunk)])
+                    .await
+            })
+        };
+        control.update_started.notified().await;
+        task.abort();
+        assert!(
+            task.await
+                .expect_err("save task is cancelled")
+                .is_cancelled()
+        );
+        assert_eq!(
+            cached_payload(&manager, &folder).await,
+            [0x49, 0x4c, 0x01, 0xfe]
+        );
+        assert_eq!(manager.file_locks.read().await.len(), 1);
+        manager
+            .save_chunks(&folder, vec![(Vector2::new(0, 0), chunk)])
+            .await
+            .expect("flush after cancellation");
+        assert!(manager.file_locks.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn region_cache_completed_flush_cannot_clear_later_update() {
+        let directory = tempfile::tempdir().expect("temporary cache directory");
+        let folder = Arc::new(retry_folder(directory.path()));
+        let path = directory.path().join("retry.region");
+        let control = Arc::new(CacheControl::default());
+        control.pause_write.store(true, Ordering::Relaxed);
+        let manager = Arc::new(ChunkFileManager::<CacheSerializer>::new(control.clone()));
+        let first = {
+            let manager = manager.clone();
+            let folder = folder.clone();
+            tokio::spawn(async move {
+                manager
+                    .save_chunks(&folder, vec![(Vector2::new(0, 0), retry_chunk())])
+                    .await
+            })
+        };
+        control.write_started.notified().await;
+        manager.watch_chunks(&folder, &[Vector2::new(0, 0)]).await;
+        let newer = Arc::new(RetryChunk {
+            dirty: AtomicBool::new(true),
+            update_attempts: AtomicUsize::new(0),
+            payload: vec![0x43],
+        });
+        let second_started = Arc::new(tokio::sync::Notify::new());
+        let second = {
+            let manager = manager.clone();
+            let folder = folder.clone();
+            let newer = newer.clone();
+            let second_started = second_started.clone();
+            tokio::spawn(async move {
+                second_started.notify_one();
+                manager
+                    .save_chunks(&folder, vec![(Vector2::new(0, 0), newer)])
+                    .await
+            })
+        };
+        second_started.notified().await;
+        control.resume_write.notify_one();
+        first
+            .await
+            .expect("first save task")
+            .expect("first disk flush");
+        second
+            .await
+            .expect("second save task")
+            .expect("later watched update");
+        manager.clear_watched_chunks().await;
+        assert_eq!(cached_payload(&manager, &folder).await, [0x43]);
+        assert_eq!(manager.file_locks.read().await.len(), 1);
+        assert_eq!(
+            tokio::fs::read(&path).await.expect("first flush bytes"),
+            [0x49, 0x4c, 0x01, 0xfe]
+        );
+        manager
+            .save_chunks(&folder, vec![(Vector2::new(0, 0), newer)])
+            .await
+            .expect("flush later update");
+        assert!(manager.file_locks.read().await.is_empty());
+        assert_eq!(
+            tokio::fs::read(path).await.expect("latest disk bytes"),
+            [0x43]
+        );
+    }
+
     #[test]
     fn entity_region_loader_on_small_stack() {
         // Exercise the actual lazy loader on less stack than its former 675 KiB probe.
@@ -736,6 +1098,7 @@ mod tests {
                         assert!(Arc::ptr_eq(&region, &cached));
                         let (send, mut receive) = tokio::sync::mpsc::channel(1);
                         region
+                            .serializer
                             .read()
                             .await
                             .get_chunks(vec![Vector2::new(0, 0)], send)
