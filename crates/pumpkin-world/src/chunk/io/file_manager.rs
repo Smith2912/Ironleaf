@@ -359,16 +359,18 @@ where
                 {
                     let mut writer = chunk_serializer.write().await;
                     for chunk in &chunk_locks {
-                        // Atomically snapshot and clear the dirty flag before we
-                        // write so that any mutation that races in *during* this
-                        // serialisation round will mark dirty again correctly.
+                        // Clear before serialization so mutations during the update
+                        // can mark the chunk dirty again. This load/store pair is
+                        // not an atomic snapshot of the dirty flag.
                         let was_dirty = chunk.is_dirty();
                         chunk.mark_dirty(false);
 
-                        if was_dirty {
-                            writer
-                                .update_chunk(chunk.clone(), &self.chunk_config)
-                                .await?;
+                        if was_dirty
+                            && let Err(err) =
+                                writer.update_chunk(chunk.clone(), &self.chunk_config).await
+                        {
+                            chunk.mark_dirty(true);
+                            return Err(err);
                         }
                     }
                     // Write-lock released here — flush can proceed under a read-lock.
@@ -522,16 +524,187 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, thread};
+    use std::{
+        path::PathBuf,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+        thread,
+    };
 
+    use bytes::Bytes;
     use pumpkin_util::math::vector2::Vector2;
 
-    use super::ChunkSerializerLazyLoader;
+    use super::{ChunkFileManager, ChunkSerializerLazyLoader, PathFromLevelFolder};
     use crate::chunk::{
-        ChunkEntityData,
+        ChunkEntityData, ChunkReadingError, ChunkWritingError,
         format::anvil::AnvilChunkFile,
-        io::{ChunkSerializer, LoadedData},
+        io::{ChunkSerializer, Dirtiable, FileIO, LoadedData},
     };
+    use crate::level::LevelFolder;
+
+    struct RetryChunk {
+        dirty: AtomicBool,
+        update_attempts: AtomicUsize,
+        payload: Vec<u8>,
+    }
+
+    impl Dirtiable for RetryChunk {
+        fn is_dirty(&self) -> bool {
+            self.dirty.load(Ordering::Relaxed)
+        }
+
+        fn mark_dirty(&self, flag: bool) {
+            self.dirty.store(flag, Ordering::Relaxed);
+        }
+    }
+
+    impl PathFromLevelFolder for RetryChunk {
+        fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf {
+            folder.region_folder.join(file_name)
+        }
+    }
+
+    #[derive(Default)]
+    struct RetrySerializer {
+        payload: Vec<u8>,
+    }
+
+    impl ChunkSerializer for RetrySerializer {
+        type Data = RetryChunk;
+        type WriteBackend = PathBuf;
+        type ChunkConfig = AtomicBool;
+
+        fn get_chunk_key(_chunk: &Vector2<i32>) -> String {
+            "retry.region".into()
+        }
+
+        fn should_write(&self, is_watched: bool) -> bool {
+            !is_watched
+        }
+
+        async fn write(&self, path: &PathBuf) -> Result<(), std::io::Error> {
+            tokio::fs::write(path, &self.payload).await
+        }
+
+        fn read(bytes: Bytes) -> Result<Self, ChunkReadingError> {
+            Ok(Self {
+                payload: bytes.to_vec(),
+            })
+        }
+
+        async fn update_chunk(
+            &mut self,
+            chunk: Arc<Self::Data>,
+            fail_next: &AtomicBool,
+        ) -> Result<(), ChunkWritingError> {
+            chunk.update_attempts.fetch_add(1, Ordering::Relaxed);
+            if fail_next.swap(false, Ordering::Relaxed) {
+                return Err(ChunkWritingError::ChunkSerializingError(
+                    "injected update failure".into(),
+                ));
+            }
+            self.payload.clone_from(&chunk.payload);
+            Ok(())
+        }
+
+        async fn get_chunks(
+            &self,
+            chunks: Vec<Vector2<i32>>,
+            stream: tokio::sync::mpsc::Sender<LoadedData<Self::Data, ChunkReadingError>>,
+        ) {
+            for position in chunks {
+                let _ = stream.send(LoadedData::Missing(position)).await;
+            }
+        }
+    }
+
+    fn retry_folder(directory: &std::path::Path) -> LevelFolder {
+        LevelFolder {
+            root_folder: directory.into(),
+            dim_folder: directory.into(),
+            region_folder: directory.into(),
+            entities_folder: directory.into(),
+            poi_folder: directory.into(),
+        }
+    }
+
+    fn retry_chunk() -> Arc<RetryChunk> {
+        Arc::new(RetryChunk {
+            dirty: AtomicBool::new(true),
+            update_attempts: AtomicUsize::new(0),
+            payload: vec![0x49, 0x4c, 0x01, 0xfe],
+        })
+    }
+
+    #[tokio::test]
+    async fn region_save_retry_after_update_failure() {
+        let directory = tempfile::tempdir().expect("temporary region directory");
+        let folder = retry_folder(directory.path());
+        let manager = ChunkFileManager::<RetrySerializer>::new(AtomicBool::new(true));
+        let chunk = retry_chunk();
+        let position = Vector2::new(0, 0);
+        let path = folder.region_folder.join("retry.region");
+
+        let result = manager
+            .save_chunks(&folder, vec![(position, chunk.clone())])
+            .await;
+        assert!(matches!(
+            result,
+            Err(ChunkWritingError::ChunkSerializingError(message))
+                if message == "injected update failure"
+        ));
+        assert!(chunk.is_dirty(), "failed update must remain retryable");
+        assert_eq!(chunk.update_attempts.load(Ordering::Relaxed), 1);
+        assert!(!path.exists(), "failed update must not flush a region");
+
+        manager
+            .save_chunks(&folder, vec![(position, chunk.clone())])
+            .await
+            .expect("retry saves the same chunk");
+        assert!(!chunk.is_dirty());
+        assert_eq!(chunk.update_attempts.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            tokio::fs::read(path).await.expect("flushed retry payload"),
+            [0x49, 0x4c, 0x01, 0xfe]
+        );
+    }
+
+    #[tokio::test]
+    async fn region_save_retry_success_control() {
+        let directory = tempfile::tempdir().expect("temporary region directory");
+        let folder = retry_folder(directory.path());
+        let manager = ChunkFileManager::<RetrySerializer>::new(AtomicBool::new(false));
+        let chunk = retry_chunk();
+        let position = Vector2::new(0, 0);
+        let path = folder.region_folder.join("retry.region");
+
+        manager
+            .save_chunks(&folder, vec![(position, chunk.clone())])
+            .await
+            .expect("successful update saves normally");
+        assert!(!chunk.is_dirty());
+        assert_eq!(chunk.update_attempts.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            tokio::fs::read(&path)
+                .await
+                .expect("flushed control payload"),
+            [0x49, 0x4c, 0x01, 0xfe]
+        );
+
+        manager
+            .save_chunks(&folder, vec![(position, chunk.clone())])
+            .await
+            .expect("clean chunk preserves the saved region");
+        assert_eq!(chunk.update_attempts.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            tokio::fs::read(path)
+                .await
+                .expect("preserved control payload"),
+            [0x49, 0x4c, 0x01, 0xfe]
+        );
+    }
 
     #[test]
     fn entity_region_loader_on_small_stack() {
