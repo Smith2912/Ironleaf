@@ -1486,9 +1486,9 @@ mod independent_review {
 
     fn region(slot: usize, declared: u32, marker: u8) -> Bytes {
         let mut disk = vec![0; 12288];
-        disk[slot * 4..slot * 4 + 4].copy_from_slice(&0x00000201_u32.to_be_bytes());
+        disk[slot * 4..slot * 4 + 4].copy_from_slice(&0x00000201u32.to_be_bytes());
         let stamp = 4096 + slot * 4;
-        disk[stamp..stamp + 4].copy_from_slice(&1234_u32.to_be_bytes());
+        disk[stamp..stamp + 4].copy_from_slice(&1234u32.to_be_bytes());
         disk[8192..8196].copy_from_slice(&declared.to_be_bytes());
         disk[8196] = marker;
         disk[8197..].fill(0x5a);
@@ -1545,14 +1545,14 @@ mod independent_review {
                 Err(ChunkReadingError::ParsingError(_))
             ));
         }
-        for location in [0x00000001_u32, 0x00000101, 0x00000200] {
+        for location in [0x00000001u32, 0x00000101, 0x00000200] {
             let mut fixture = region(0, 4093, 3).to_vec();
             fixture[..4].copy_from_slice(&location.to_be_bytes());
             let file =
                 AnvilChunkFile::<ChunkData>::read(Bytes::from(fixture)).expect("absent location");
             assert!(file.chunks_data.iter().all(Option::is_none));
         }
-        for location in [0x00000202_u32, 0xffffff01] {
+        for location in [0x00000202u32, 0xffffff01] {
             let mut fixture = region(0, 1, 3).to_vec();
             fixture[..4].copy_from_slice(&location.to_be_bytes());
             assert!(matches!(
