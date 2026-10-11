@@ -15,7 +15,10 @@ acknowledged even though no source was imported. Existing dirty storage paths
 were observed through Git status only. A Git fetch was blocked by approval review
 because it would download inherited implementation blobs; the approved alternative
 is a blank local repository plus a newly authored remote tree with baseline
-ancestry. No clone/fetch succeeded. Old code remains in remote ancestor history;
+ancestry. No baseline clone/fetch succeeded. After publication, a fetch limited
+to the authored rewrite head at depth one was approved to synchronize local Git
+metadata; it downloaded only this reviewed replacement tree, not ancestor trees.
+Old code remains in remote ancestor history;
 the replacement tree does not contain it.
 
 ## Specifications consulted on 2026-10-11

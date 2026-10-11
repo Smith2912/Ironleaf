@@ -2,6 +2,9 @@
 
 Candidate: the authored tree on rewrite/ironleaf-original-foundation-20261011.
 Remote ancestry baseline: reviewed main 6b553ead0b476cd25d76955b0638b362c6035997.
+First remote checkpoint: 4fc38ded80172e68c9f77f6c100f1fee6af960c0, tree
+0c50c571c4d781ecd4dee9537762547fdb5ec2b9 matched the staged local tree exactly.
+The later documentation checkpoint records post-publication synchronization.
 Toolchain already installed: rustc 1.97.1 (8bab26f4f 2026-07-14), cargo 1.97.1.
 No external dependencies or software were installed.
 
