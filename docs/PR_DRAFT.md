@@ -1,11 +1,33 @@
+<!-- Follow the Conventional Commits spec: <https://www.conventionalcommits.org/en/v1.0.0/> -->
+<!-- Empty or bad descriptions are not welcome. Don't waste my time -->
+
 ## Description
 
-Original trusted actor-body occupancy gates prepared item/world placement under exact integer geometry and explicit boundary contact policy. Missing live body mappings fail closed; empty mappings are explicit nonblocking policy. Aggregate actor revision and world step revalidate before readonly inspection and joint preparation; errors preserve both owners and inline proposal custody.
+Original body-aware movement now validates the full linear swept volume against
+resident admitted world shapes. A connected path additionally checks all other
+live actors as stationary admitted bodies. Missing geometry/residency, stale
+actor/world authority and bounded work exhaustion refuse the whole movement.
+Exact contact and rational-time/index tie policies are explicit host decisions.
+Readonly capture and fresh validation precede the guarded actor-position commit;
+inventory/world state remain intact and errors retain proposal custody inline.
 
-The serial occupied queue now captures current observations for each request after earlier commits, retains original intents/per-request metadata and failed action proposals, and reserves full result storage before effects. Later failures preserve earlier successes. Compile-time retained-value/count ceilings and compiler-text size/allocation evidence constrain custody growth without a runtime probe or input-sized stack array. Total runtime stack headroom, vanilla geometry, authentication and durability remain unverified/blocked; M23 unrun and partial persistent receipts explicit.
+This isolated original rewrite is separate from the preserved Pumpkin baseline.
+Java26.3 behavioral compatibility remains the goal; these integer-cell policies,
+geometry and fixtures do not demonstrate vanilla physics or full compatibility.
+Authentication and recovery/loading remain blocked. Human review/PR opening is
+separate; no main merge, release or deployment is requested by this draft.
 
-## Validation
+## Testing
 
-Four-team independent source/fixture review found no production correction. Formatting/check, offline two-job all-target checking, --no-run linking and warnings-denied Clippy passed. Fifteen new M33/M34 bodies compile only,391 total with390 Windows-enabled and one Unix-only. Fixture moved-error/import/unused-constant issues corrected before final compilation. Compiler LLVM text records432-byte proposals,480-byte failures and592-byte occupied rows. No tests/helpers/geometry/FS scenarios/runtime/auth/install/credentials/Railway/main merge/agent PR.
+Four teams independently review source and fixture bodies. Only formatting,
+offline two-job compilation, fixture linking with --no-run and warnings-denied
+Clippy are permitted. M35 eleven new source bodies passed these compiler gates;
+M36 eight new bodies also passed;410 authored/409 Windows-enabled plus one Unix-only. See M36_INTEGRATION.md for evidence.
+Compiler LLVM text provides retained value widths without executing a probe.
+No tests, helpers, geometry, callbacks, filesystem scenarios, runtime, auth,
+server/client/oracle or gameplay executed. Current unrun build hash and inputs
+are recorded honestly; ordinary compile/link rebuilding is permitted.
+
+Please follow our [Coding Guidelines](https://github.com/Pumpkin-MC/Pumpkin/blob/master/CONTRIBUTING.md#coding-guidelines)
 
 > This description was drafted by an AI agent (Codex, GPT-6).

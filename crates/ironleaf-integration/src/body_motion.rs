@@ -120,6 +120,9 @@ fn authority(
 }
 
 impl<'a> BodyMotionProposal<'a> {
+    pub(crate) fn actor_handle(&self) -> ActorHandle {
+        self.handle
+    }
     pub fn inspection(&self) -> SweepReport {
         self.sweep
     }

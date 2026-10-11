@@ -711,3 +711,21 @@ Build inputs are reviewed workspace source, unchanged Cargo manifests/lock,
 installed Rust1.97.1/MSVC, offline dev/test, two jobs, incremental disabled.
 Auth failclosed/recovery Unsupported/loading blocked; no installs/dependencies,
 credentials, Railway/main/PR actions. Runtime behavior and parity remain unverified.
+
+## M36 compile-only evidence - 2026-10-11
+
+Formatting/check, offline all-target checking, --no-run linking and Clippy with
+warnings denied passed on Windows Rust1.97.1/MSVC, incremental disabled, two jobs.
+Eight new fixture bodies compile only;410 authored,409 Windows-enabled plus one
+retained Unix-only. Four-team source review found no required behavioral fix;
+unused production import removed before final checks. Compiler LLVM text records
+connected proposal384/failure448 bytes, each enforced1024-byte value ceiling.
+M36_INTEGRATION.md records source/build hashes, preserved baselines, finite swept
+movement bounds, original contact/tie/charge/stage policies and next milestone.
+No execution of any fixture/helper/geometry/FS scenario/callback/runtime/network.
+Current unrun324608-byte status exe SHA256D2FD3EFE6CAD1E9642D518C0A6E7ACA6474C80ACB05CCAB5C42A7760010D0586;
+ordinary rebuild/link permitted and source preserved. Build reviewed workspace,
+unchanged Cargo manifests/lock, installed Rust1.97.1/MSVC offline dev/test, twojobs,
+incrementaldisabled. Auth failclosed, recoveryUnsupported/loadingblocked. No
+installs/dependencies/credentials/Railway/main/PR actions. Runtime behavior,
+physical memory/timing, real auth, durability and vanilla parity remain unverified.

@@ -33,6 +33,10 @@ impl SweepFraction {
     pub fn denominator(self) -> u64 {
         self.denominator
     }
+    pub(crate) fn less(self, other: Self) -> bool {
+        i128::from(self.numerator) * i128::from(other.denominator)
+            < i128::from(other.numerator) * i128::from(self.denominator)
+    }
     fn from_time(time: Time) -> Self {
         let numerator = time.numerator as u64;
         let denominator = time.denominator as u64;
@@ -366,4 +370,18 @@ fn intersection(
         TouchPolicy::Allows if entry.less(exit) => Some(entry),
         _ => None,
     }
+}
+
+// Internal callers validate i32 cell corners, bounded admitted offsets and
+// <=64-cell Manhattan translations first. Differences fit <2^43, nonzero
+// denominators <=65536, and i128 cross-products are safe. Not a public parser.
+pub(crate) fn box_translation_time(
+    min: [i64; 3],
+    max: [i64; 3],
+    delta_ticks: [i64; 3],
+    fixed_min: [i64; 3],
+    fixed_max: [i64; 3],
+    touch: TouchPolicy,
+) -> Option<SweepFraction> {
+    intersection(min, max, delta_ticks, fixed_min, fixed_max, touch).map(SweepFraction::from_time)
 }
