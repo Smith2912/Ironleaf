@@ -77,7 +77,8 @@ Rust/Cargo1.99 formatting, locked offline all-target checking, fixture linkage
 with --no-run and warnings-denied Clippy passed with CARGO_INCREMENTAL=0 and at
 most two compiler jobs. Serial original execution used the M51 bounded resource/
 timeout policy and a fresh owned TMPDIR. These local observations establish
-original parser/stream behavior; the updated official/candidate matrix is pending.
+original parser/stream behavior; at M53 validation the updated official/candidate
+matrix was pending. The subsequent parent report follows.
 No test sockets, account calls, host/reference process, crypto/provider operation,
 dependency or software installation ran here.
 
@@ -87,3 +88,13 @@ reviewed and ran the pipeline. Finite parent wire evidence and original fixture
 inputs are the only new reference inputs; no game implementation, JAR, extracted
 data/assets/registry, secret or license/dependency change was copied. Publication
 remains on the isolated rewrite branch with an expected-remote-SHA lease.
+
+## Subsequent parent-reported scoped regression
+
+Parent later reported all15 cases (14matrix plus-1) passing against exact candidate
+`392b3691005bb89734ccac89fcc1fd93225880af` and the same official26.3 artifact.
+Packet sequences/EOF matched with no timeout, partial or unexpected data; known
+configured/serialized JSON differences remain. The separate-executor provenance,
+finite cases and artifact location are recorded in
+[M54_COHERENT_IDENTITY_PERSISTENCE.md](M54_COHERENT_IDENTITY_PERSISTENCE.md).
+No local reference launch or broader gameplay/authentication parity is implied.

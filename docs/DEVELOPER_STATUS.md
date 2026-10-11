@@ -84,3 +84,12 @@ validity and authentication remain unresolved. No client join is enabled.
 
 The separate Pumpkin baseline, main/review branches, old local edits and Railway
 remain preserved. No merge, release, deployment, new credential or dependency.
+
+M54 adds bounded one-chunk combined world/actor/identity file persistence with
+shared epoch acknowledgement and fresh-barrier reload/reconnect guards. All598
+original tests passed;22 new bodies, offline check/link/Clippy and four-team source
+review passed. This is API sync evidence, not crash safety or verified identity.
+See [M54 evidence and remaining gates](M54_COHERENT_IDENTITY_PERSISTENCE.md).
+Parent separately reports the15-case M53 status regression passing at392b369;
+reference artifacts remain in the separate executor. Native pinned crypto inputs,
+authenticated connection/configuration/play and acceptance gates remain closed.

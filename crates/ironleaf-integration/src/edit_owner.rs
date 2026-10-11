@@ -51,6 +51,7 @@ pub enum EditError {
     GenerationMismatch { expected: u64, actual: u64 },
     StaleCheckpoint,
     SnapshotUnavailable,
+    SnapshotCapture(SnapshotCaptureError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +70,9 @@ impl PreparedCheckpoint {
     }
     pub fn expected_generation(&self) -> Option<u64> {
         self.expected_generation
+    }
+    pub(crate) fn into_snapshot(self) -> ChunkSnapshot {
+        self.snapshot
     }
 }
 
@@ -254,6 +258,48 @@ impl ChunkEditor {
             revision: self.revision,
             expected_generation: self.persisted_generation,
         })
+    }
+
+    /// Fallible bounded capture for a combined owner; legacy checkpoint unchanged.
+    pub(crate) fn prepare_coherent_checkpoint(&self) -> Result<PreparedCheckpoint, EditError> {
+        let snapshot = self
+            .world
+            .try_snapshot_chunk(
+                self.position,
+                self.maximum_entries.min(MAXIMUM_STAGED_WORLD_ENTRIES),
+            )
+            .map_err(EditError::SnapshotCapture)?;
+        Ok(PreparedCheckpoint {
+            snapshot,
+            revision: self.revision,
+            expected_generation: self.persisted_generation,
+        })
+    }
+
+    /// Pre-I/O check under exclusive combined-owner custody, using bounded capture.
+    pub(crate) fn validate_coherent_checkpoint(
+        &self,
+        checkpoint: &PreparedCheckpoint,
+    ) -> Result<(), EditError> {
+        if checkpoint.snapshot.position != self.position
+            || checkpoint.revision != self.revision
+            || checkpoint.expected_generation != self.persisted_generation
+        {
+            return Err(EditError::StaleCheckpoint);
+        }
+        let current = self.prepare_coherent_checkpoint()?;
+        if checkpoint.snapshot != current.snapshot {
+            return Err(EditError::StaleCheckpoint);
+        }
+        Ok(())
+    }
+
+    /// Infallible post-publication acknowledgement. Caller must prevalidate all
+    /// owners and the nonzero shared generation, retaining exclusive custody
+    /// through I/O. This does not touch legacy per-record storage or allocate.
+    pub(crate) fn acknowledge_coherent_checkpoint(&mut self, generation: u64, durable: bool) {
+        self.persisted_generation = Some(generation);
+        self.dirty = !durable;
     }
 
     /// Call before external I/O. Content equality also rejects tokens from an

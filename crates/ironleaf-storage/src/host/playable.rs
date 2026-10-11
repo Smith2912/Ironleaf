@@ -1,0 +1,581 @@
+//! One combined original checkpoint namespace under the existing trusted-root lock.
+//! Sync acknowledgements establish no crash recovery, authentication or parity.
+use super::{
+    CommitReport, Durability, HostError, HostStore, IoStage, check_file_bound,
+    directory_durability, io_error,
+};
+use crate::playable::{
+    PlayableError, PlayableLimits, PlayableRecord, decode_playable_record, encode_playable_record,
+};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::Path,
+};
+
+const MAGIC: &[u8; 5] = b"ILPF\x01";
+const HEADER: usize = 13;
+const ATTEMPTS: usize = 128;
+const TARGET: &str = "playable.ilpf";
+const TEMP: &str = "playable.ilpf.tmp";
+
+#[derive(Debug)]
+pub enum PlayableHostError {
+    Host(HostError),
+    Codec(PlayableError),
+    Missing,
+    InvalidGeneration,
+    WorldMismatch,
+    DirectoryUnconfirmed,
+    AttemptLimit,
+    LoadSync(io::Error),
+    /// Rename was attempted; reconcile manually rather than assuming no change.
+    OutcomeUncertain(io::Error),
+}
+impl From<HostError> for PlayableHostError {
+    fn from(error: HostError) -> Self {
+        Self::Host(error)
+    }
+}
+impl From<PlayableError> for PlayableHostError {
+    fn from(error: PlayableError) -> Self {
+        Self::Codec(error)
+    }
+}
+
+/// Issued only by this combined file owner after actual publication or load sync.
+#[derive(Debug)]
+pub struct PlayableReceipt {
+    world_id: [u8; 16],
+    report: CommitReport,
+}
+impl PlayableReceipt {
+    pub fn world_id(&self) -> [u8; 16] {
+        self.world_id
+    }
+    pub fn generation(&self) -> u64 {
+        self.report.generation
+    }
+    pub fn durability(&self) -> Durability {
+        self.report.durability
+    }
+}
+#[derive(Debug)]
+pub struct LoadedPlayable {
+    record: PlayableRecord,
+    receipt: PlayableReceipt,
+}
+impl LoadedPlayable {
+    pub fn record(&self) -> &PlayableRecord {
+        &self.record
+    }
+    pub fn receipt(&self) -> &PlayableReceipt {
+        &self.receipt
+    }
+    pub fn into_parts(self) -> (PlayableRecord, PlayableReceipt) {
+        (self.record, self.receipt)
+    }
+}
+
+enum Fault {
+    None,
+    #[cfg(test)]
+    PartialTemp,
+    #[cfg(test)]
+    BeforeRename,
+    #[cfg(test)]
+    Unconfirmed,
+    #[cfg(test)]
+    RenameUncertain,
+}
+
+fn absent_temp(path: &Path) -> Result<(), PlayableHostError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            Err(HostError::UnsafePath.into())
+        }
+        Ok(_) => Err(HostError::TempExists.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(IoStage::TempMetadata, error).into()),
+    }
+}
+fn bound(limits: PlayableLimits) -> Result<usize, PlayableHostError> {
+    if limits.maximum_bytes > 1_048_576 {
+        return Err(PlayableError::InvalidLimits.into());
+    }
+    limits
+        .maximum_bytes
+        .checked_add(HEADER)
+        .and_then(|v| v.checked_add(1))
+        .ok_or(HostError::LimitsOverflow.into())
+}
+fn read_opened(file: &mut File, maximum: usize) -> Result<Vec<u8>, PlayableHostError> {
+    check_file_bound(
+        &file
+            .metadata()
+            .map_err(|e| io_error(IoStage::OpenedMetadata, e))?,
+        maximum - 1,
+    )?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(maximum)
+        .map_err(|_| HostError::AllocationCapacity)?;
+    bytes.resize(maximum, 0);
+    let mut used = 0;
+    for _ in 0..ATTEMPTS {
+        match file.read(&mut bytes[used..]) {
+            Ok(0) => {
+                bytes.truncate(used);
+                return Ok(bytes);
+            }
+            Ok(count) => {
+                used += count;
+                if used == maximum {
+                    return Err(HostError::FileLimit.into());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(io_error(IoStage::TargetRead, e).into()),
+        }
+    }
+    Err(PlayableHostError::AttemptLimit)
+}
+fn decode(
+    bytes: &[u8],
+    limits: PlayableLimits,
+) -> Result<(u64, PlayableRecord), PlayableHostError> {
+    if bytes.len() < HEADER {
+        return Err(HostError::Envelope(super::EnvelopeError::Truncated).into());
+    }
+    if &bytes[..5] != MAGIC {
+        return Err(HostError::Envelope(super::EnvelopeError::InvalidMagic).into());
+    }
+    let mut epoch = [0; 8];
+    epoch.copy_from_slice(&bytes[5..HEADER]);
+    let generation = u64::from_be_bytes(epoch);
+    if generation == 0 {
+        return Err(PlayableHostError::InvalidGeneration);
+    }
+    Ok((
+        generation,
+        decode_playable_record(&bytes[HEADER..], limits)?,
+    ))
+}
+
+impl HostStore {
+    fn open_playable(
+        &self,
+        limits: PlayableLimits,
+    ) -> Result<Option<(File, u64, PlayableRecord)>, PlayableHostError> {
+        let maximum = bound(limits)?;
+        absent_temp(&self.root.join(TEMP))?;
+        let target = self.root.join(TARGET);
+        let metadata = match fs::symlink_metadata(&target) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_error(IoStage::TargetMetadata, e).into()),
+        };
+        check_file_bound(&metadata, maximum - 1)?;
+        let mut file = File::open(target).map_err(|e| io_error(IoStage::TargetOpen, e))?;
+        let bytes = read_opened(&mut file, maximum)?;
+        let (generation, record) = decode(&bytes, limits)?;
+        Ok(Some((file, generation, record)))
+    }
+
+    /// No fallback to legacy independent records. Expected identity and epoch are
+    /// explicit trusted host inputs; fresh file+directory sync precedes receipt.
+    pub fn load_playable(
+        &self,
+        world_id: [u8; 16],
+        expected_generation: u64,
+        limits: PlayableLimits,
+    ) -> Result<LoadedPlayable, PlayableHostError> {
+        if expected_generation == 0 {
+            return Err(PlayableHostError::InvalidGeneration);
+        }
+        let (file, generation, record) = self
+            .open_playable(limits)?
+            .ok_or(PlayableHostError::Missing)?;
+        if record.world_id != world_id {
+            return Err(PlayableHostError::WorldMismatch);
+        }
+        if generation != expected_generation {
+            return Err(HostError::GenerationConflict {
+                expected: Some(expected_generation),
+                actual: Some(generation),
+            }
+            .into());
+        }
+        file.sync_all().map_err(PlayableHostError::LoadSync)?;
+        let durability = directory_durability(&self.root);
+        if durability != Durability::FileAndDirectorySynced {
+            return Err(PlayableHostError::DirectoryUnconfirmed);
+        }
+        Ok(LoadedPlayable {
+            record,
+            receipt: PlayableReceipt {
+                world_id,
+                report: CommitReport {
+                    generation,
+                    durability,
+                },
+            },
+        })
+    }
+
+    pub fn commit_playable(
+        &mut self,
+        record: &PlayableRecord,
+        expected_generation: Option<u64>,
+        limits: PlayableLimits,
+    ) -> Result<PlayableReceipt, PlayableHostError> {
+        self.commit_playable_inner(record, expected_generation, limits, Fault::None)
+    }
+    fn commit_playable_inner(
+        &mut self,
+        record: &PlayableRecord,
+        expected: Option<u64>,
+        limits: PlayableLimits,
+        fault: Fault,
+    ) -> Result<PlayableReceipt, PlayableHostError> {
+        let existing = self.open_playable(limits)?;
+        let actual = existing.as_ref().map(|(_, epoch, _)| *epoch);
+        if expected != actual {
+            return Err(HostError::GenerationConflict { expected, actual }.into());
+        }
+        if existing
+            .as_ref()
+            .is_some_and(|(_, _, prior)| prior.world_id != record.world_id)
+        {
+            return Err(PlayableHostError::WorldMismatch);
+        }
+        let generation = actual
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(HostError::GenerationOverflow)?;
+        let body = encode_playable_record(record, limits)?;
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(body.len() + HEADER)
+            .map_err(|_| HostError::AllocationCapacity)?;
+        output.extend_from_slice(MAGIC);
+        output.extend_from_slice(&generation.to_be_bytes());
+        output.extend_from_slice(&body);
+        let temporary = self.root.join(TEMP);
+        absent_temp(&temporary)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|e| io_error(IoStage::TempCreate, e))?;
+        #[cfg(test)]
+        if matches!(fault, Fault::PartialTemp) {
+            file.write_all(&output[..5])
+                .map_err(|e| io_error(IoStage::TempWrite, e))?;
+            return Err(io_error(
+                IoStage::TempWrite,
+                io::Error::other("injected partial write"),
+            )
+            .into());
+        }
+        let mut written = 0;
+        for _ in 0..ATTEMPTS {
+            match file.write(&output[written..]) {
+                Ok(0) => {
+                    return Err(io_error(
+                        IoStage::TempWrite,
+                        io::Error::from(io::ErrorKind::WriteZero),
+                    )
+                    .into());
+                }
+                Ok(count) => {
+                    written += count;
+                    if written == output.len() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(io_error(IoStage::TempWrite, e).into()),
+            }
+        }
+        if written != output.len() {
+            return Err(PlayableHostError::AttemptLimit);
+        }
+        file.flush().map_err(|e| io_error(IoStage::TempFlush, e))?;
+        file.sync_all()
+            .map_err(|e| io_error(IoStage::TempSync, e))?;
+        drop(file);
+        #[cfg(test)]
+        if matches!(fault, Fault::BeforeRename) {
+            return Err(io_error(
+                IoStage::TempSync,
+                io::Error::other("injected before rename"),
+            )
+            .into());
+        }
+        // Private simulation of an indeterminate rename result. This injected
+        // path proves refusal and performs no rename or real FS ambiguity.
+        #[cfg(test)]
+        if matches!(fault, Fault::RenameUncertain) {
+            return Err(PlayableHostError::OutcomeUncertain(io::Error::other(
+                "simulated uncertain rename result",
+            )));
+        }
+        fs::rename(&temporary, self.root.join(TARGET))
+            .map_err(PlayableHostError::OutcomeUncertain)?;
+        let durability = directory_durability(&self.root);
+        #[cfg(test)]
+        let durability = if matches!(fault, Fault::Unconfirmed) {
+            Durability::DirectoryUnconfirmed
+        } else {
+            durability
+        };
+        #[cfg(not(test))]
+        let _ = fault;
+        Ok(PlayableReceipt {
+            world_id: record.world_id,
+            report: CommitReport {
+                generation,
+                durability,
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        RecordLimits,
+        actors::{ActorRecord, ActorRecordLimits},
+    };
+    use ironleaf_model::{BlockState, ChunkPos};
+    use ironleaf_world::{ChunkSnapshot, snapshot::SnapshotLimits};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const LIMITS: PlayableLimits = PlayableLimits {
+        maximum_bytes: 256,
+        maximum_identities: 1,
+        world: SnapshotLimits {
+            maximum_bytes: 64,
+            maximum_entries: 4,
+        },
+        actors: ActorRecordLimits {
+            maximum_bytes: 64,
+            maximum_actors: 1,
+            maximum_slots_per_actor: 1,
+            maximum_total_slots: 1,
+        },
+    };
+    static SERIAL: AtomicU64 = AtomicU64::new(1);
+    struct Root(PathBuf);
+    impl Root {
+        fn new() -> Result<Self, String> {
+            let parent = fs::canonicalize(std::env::temp_dir()).map_err(show)?;
+            for _ in 0..32 {
+                let id = SERIAL.fetch_add(1, Ordering::Relaxed);
+                let path = parent.join(format!(
+                    "ironleaf-playable-host-{}-{id}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Ok(Self(path)),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(show(e)),
+                }
+            }
+            Err("fixture creation bound exhausted".into())
+        }
+        fn store(&self) -> Result<HostStore, String> {
+            HostStore::open(
+                &self.0,
+                RecordLimits {
+                    maximum_bytes: 256,
+                    maximum_entries: 4,
+                },
+            )
+            .map_err(show)
+        }
+    }
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn show(error: impl std::fmt::Debug) -> String {
+        format!("{error:?}")
+    }
+    fn record() -> PlayableRecord {
+        PlayableRecord {
+            world_id: [3; 16],
+            world: ChunkSnapshot {
+                position: ChunkPos { x: 0, z: 0 },
+                default_state: BlockState(0),
+                entries: vec![],
+            },
+            actors: ActorRecord { entries: vec![] },
+            identities: vec![],
+        }
+    }
+
+    #[test]
+    fn combined_checkpoint_receipts_bind_content_epoch_and_namespace() -> Result<(), String> {
+        let root = Root::new()?;
+        let mut store = root.store()?;
+        let original = record();
+        assert!(matches!(
+            store.load_playable(original.world_id, 1, LIMITS),
+            Err(PlayableHostError::Missing)
+        ));
+        let receipt = store
+            .commit_playable(&original, None, LIMITS)
+            .map_err(show)?;
+        assert_eq!(receipt.generation(), 1);
+        let changed = PlayableRecord {
+            world: ChunkSnapshot {
+                default_state: BlockState(9),
+                ..original.world.clone()
+            },
+            ..original.clone()
+        };
+        assert!(matches!(
+            store.commit_playable(&changed, None, LIMITS),
+            Err(PlayableHostError::Host(
+                HostError::GenerationConflict { .. }
+            ))
+        ));
+        assert!(matches!(
+            store.commit_playable(
+                &PlayableRecord {
+                    world_id: [4; 16],
+                    ..original.clone()
+                },
+                Some(1),
+                LIMITS
+            ),
+            Err(PlayableHostError::WorldMismatch)
+        ));
+        assert!(matches!(
+            store.load_playable([4; 16], 1, LIMITS),
+            Err(PlayableHostError::WorldMismatch)
+        ));
+        assert!(matches!(
+            store.load_playable(original.world_id, 0, LIMITS),
+            Err(PlayableHostError::InvalidGeneration)
+        ));
+        assert!(matches!(
+            store.load_playable(original.world_id, 2, LIMITS),
+            Err(PlayableHostError::Host(
+                HostError::GenerationConflict { .. }
+            ))
+        ));
+        match store.load_playable(original.world_id, 1, LIMITS) {
+            Ok(loaded) => {
+                assert_eq!(loaded.record(), &original);
+                assert_eq!(
+                    loaded.receipt().durability(),
+                    Durability::FileAndDirectorySynced
+                );
+                let (record, proof) = loaded.into_parts();
+                assert_eq!(record, original);
+                assert_eq!(proof.world_id(), record.world_id);
+                assert_eq!(proof.generation(), 1);
+            }
+            // This fresh barrier is independent of the earlier commit barrier.
+            Err(PlayableHostError::DirectoryUnconfirmed) => {}
+            Err(e) => return Err(show(e)),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn prepublication_faults_preserve_target_and_retained_temp_blocks_operations()
+    -> Result<(), String> {
+        for fault in [Fault::PartialTemp, Fault::BeforeRename] {
+            let root = Root::new()?;
+            let mut store = root.store()?;
+            let original = record();
+            store
+                .commit_playable(&original, None, LIMITS)
+                .map_err(show)?;
+            let before = fs::read(root.0.join(TARGET)).map_err(show)?;
+            assert!(
+                store
+                    .commit_playable_inner(&original, Some(1), LIMITS, fault)
+                    .is_err()
+            );
+            assert_eq!(fs::read(root.0.join(TARGET)).map_err(show)?, before);
+            assert!(root.0.join(TEMP).is_file());
+            assert!(matches!(
+                store.load_playable(original.world_id, 1, LIMITS),
+                Err(PlayableHostError::Host(HostError::TempExists))
+            ));
+            assert!(matches!(
+                store.commit_playable(&original, Some(1), LIMITS),
+                Err(PlayableHostError::Host(HostError::TempExists))
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unconfirmed_publication_exposes_visible_epoch_without_durable_receipt() -> Result<(), String>
+    {
+        let root = Root::new()?;
+        let mut store = root.store()?;
+        let original = record();
+        let receipt = store
+            .commit_playable_inner(&original, None, LIMITS, Fault::Unconfirmed)
+            .map_err(show)?;
+        assert_eq!(receipt.generation(), 1);
+        assert_eq!(receipt.durability(), Durability::DirectoryUnconfirmed);
+        assert!(!root.0.join(TEMP).exists());
+        let bytes = fs::read(root.0.join(TARGET)).map_err(show)?;
+        let (epoch, decoded) = decode(&bytes, LIMITS).map_err(show)?;
+        assert_eq!(epoch, 1);
+        assert_eq!(decoded, original);
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_and_unsafe_namespace_never_synthesizes_replacement() -> Result<(), String> {
+        let root = Root::new()?;
+        let mut store = root.store()?;
+        let original = record();
+        fs::write(root.0.join(TARGET), b"ILPF\x01\0").map_err(show)?;
+        assert!(store.load_playable(original.world_id, 1, LIMITS).is_err());
+        assert!(store.commit_playable(&original, None, LIMITS).is_err());
+        assert_eq!(fs::read(root.0.join(TARGET)).map_err(show)?, b"ILPF\x01\0");
+        fs::remove_file(root.0.join(TARGET)).map_err(show)?;
+        fs::create_dir(root.0.join(TEMP)).map_err(show)?;
+        assert!(matches!(
+            store.commit_playable(&original, None, LIMITS),
+            Err(PlayableHostError::Host(HostError::UnsafePath))
+        ));
+        assert!(!root.0.join(TARGET).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn simulated_uncertain_rename_retains_temp_and_blocks_automatic_reload() -> Result<(), String> {
+        let root = Root::new()?;
+        let mut store = root.store()?;
+        let original = record();
+        store
+            .commit_playable(&original, None, LIMITS)
+            .map_err(show)?;
+        let before = fs::read(root.0.join(TARGET)).map_err(show)?;
+        assert!(matches!(
+            store.commit_playable_inner(&original, Some(1), LIMITS, Fault::RenameUncertain),
+            Err(PlayableHostError::OutcomeUncertain(_))
+        ));
+        assert_eq!(fs::read(root.0.join(TARGET)).map_err(show)?, before);
+        assert!(root.0.join(TEMP).is_file());
+        assert!(matches!(
+            store.load_playable(original.world_id, 1, LIMITS),
+            Err(PlayableHostError::Host(HostError::TempExists))
+        ));
+        Ok(())
+    }
+}

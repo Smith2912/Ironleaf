@@ -579,6 +579,13 @@ impl Actors {
         Ok(())
     }
 
+    /// Exclusive combined owner prevalidates both payloads before host publication.
+    /// Afterwards acknowledgement changes metadata without allocation or rejection.
+    pub(crate) fn acknowledge_coherent_checkpoint(&mut self, generation: u64, durable: bool) {
+        self.persisted_generation = Some(generation);
+        self.dirty = !durable;
+    }
+
     // Incoming inventory stays recoverable inline; no error-path allocation.
     #[allow(clippy::result_large_err)]
     pub fn admit(&mut self, actor: ActorAdmission) -> Result<ActorHandle, ActorAdmissionError> {

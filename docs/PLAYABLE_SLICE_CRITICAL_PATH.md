@@ -51,3 +51,10 @@ stable host identity/actor snapshot custody described above. These are tested
 original primitives, not completed rows 3 or 5: compatible sections/bootstrap and
 a single coherent durable identity/actor file owner still need implementation and
 evidence. Two separately saved files would not establish a coherent restart.
+
+M54 now implements the bounded one-chunk identity-file owner: world, actors and
+complete trusted identity mapping share one replacement/epoch, with uncertainty
+freeze and explicit current sync-barrier reload. This removes the independent
+record publication gap for that slice. Dynamic identity admission, multi-chunk
+combined persistence and crash recovery remain absent; existing grants require
+host revocation. [Evidence and limits](M54_COHERENT_IDENTITY_PERSISTENCE.md).

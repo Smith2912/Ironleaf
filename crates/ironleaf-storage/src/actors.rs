@@ -218,6 +218,14 @@ fn stack(reader: &mut Reader<'_>, maximum: u32) -> Result<Option<StoredStack>, A
 }
 
 /// Validate the entire byte record and all nested counts before any allocation.
+/// Complete validation of encoded actor bytes without allocation.
+pub fn validate_encoded_actor_record(
+    input: &[u8],
+    limits: ActorRecordLimits,
+) -> Result<(), ActorRecordError> {
+    scan(input, limits)
+}
+
 fn scan(input: &[u8], limits: ActorRecordLimits) -> Result<(), ActorRecordError> {
     if input.len() > limits.maximum_bytes {
         return Err(ActorRecordError::ByteLimit);

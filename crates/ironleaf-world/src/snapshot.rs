@@ -69,19 +69,30 @@ fn validate_entry(
     Ok(())
 }
 
+/// Validate all shape, ordering and size constraints without allocation.
+/// Returns the exact encoded byte length; does not sort or mutate the snapshot.
+pub fn validate_snapshot(
+    snapshot: &ChunkSnapshot,
+    limits: SnapshotLimits,
+) -> Result<usize, CodecError> {
+    let size = encoded_size(snapshot.entries.len(), limits)?;
+    u32::try_from(snapshot.entries.len()).map_err(|_| CodecError::SizeOverflow)?;
+    let mut previous = None;
+    for &(position, state) in &snapshot.entries {
+        validate_entry(position, state, snapshot.default_state, previous)?;
+        previous = Some(position);
+    }
+    Ok(size)
+}
+
 /// Encode canonical entries without sorting or modifying the input snapshot.
 /// Validate logical and byte bounds plus all entries before allocating output.
 pub fn encode_snapshot(
     snapshot: &ChunkSnapshot,
     limits: SnapshotLimits,
 ) -> Result<Vec<u8>, CodecError> {
-    let size = encoded_size(snapshot.entries.len(), limits)?;
+    let size = validate_snapshot(snapshot, limits)?;
     let count = u32::try_from(snapshot.entries.len()).map_err(|_| CodecError::SizeOverflow)?;
-    let mut previous = None;
-    for &(position, state) in &snapshot.entries {
-        validate_entry(position, state, snapshot.default_state, previous)?;
-        previous = Some(position);
-    }
     let mut output = Vec::new();
     output
         .try_reserve_exact(size)
@@ -111,9 +122,8 @@ fn field<const N: usize>(input: &[u8], offset: usize) -> Result<[u8; N], CodecEr
         .map_err(|_| CodecError::Truncated)
 }
 
-/// Decode exactly one complete buffer; no trailing bytes or store mutation.
-/// Header, count, exact size and limits are checked before staging allocation.
-pub fn decode_snapshot(input: &[u8], limits: SnapshotLimits) -> Result<ChunkSnapshot, CodecError> {
+/// Validate the complete encoded snapshot, including all entries, without allocation.
+pub fn validate_encoded_snapshot(input: &[u8], limits: SnapshotLimits) -> Result<(), CodecError> {
     if input.len() > limits.maximum_bytes {
         return Err(CodecError::ByteLimit);
     }
@@ -131,10 +141,6 @@ pub fn decode_snapshot(input: &[u8], limits: SnapshotLimits) -> Result<ChunkSnap
     if flags != 0 {
         return Err(CodecError::UnsupportedFlags { flags });
     }
-    let position = ChunkPos {
-        x: i32::from_be_bytes(field(input, 8)?),
-        z: i32::from_be_bytes(field(input, 12)?),
-    };
     let default_state = BlockState(u32::from_be_bytes(field(input, 16)?));
     let count = usize::try_from(u32::from_be_bytes(field(input, 20)?))
         .map_err(|_| CodecError::SizeOverflow)?;
@@ -145,10 +151,6 @@ pub fn decode_snapshot(input: &[u8], limits: SnapshotLimits) -> Result<ChunkSnap
             actual: input.len(),
         });
     }
-    let mut entries = Vec::new();
-    entries
-        .try_reserve_exact(count)
-        .map_err(|_| CodecError::AllocationCapacity)?;
     let mut previous = None;
     for bytes in input[HEADER_BYTES..].chunks_exact(ENTRY_BYTES) {
         let position = LocalBlockPos {
@@ -158,8 +160,35 @@ pub fn decode_snapshot(input: &[u8], limits: SnapshotLimits) -> Result<ChunkSnap
         };
         let state = BlockState(u32::from_be_bytes(field(bytes, 6)?));
         validate_entry(position, state, default_state, previous)?;
-        entries.push((position, state));
         previous = Some(position);
+    }
+    Ok(())
+}
+
+/// Decode exactly one complete buffer; no trailing bytes or store mutation.
+/// Full validation of all bytes precedes the fallible owned staging allocation.
+pub fn decode_snapshot(input: &[u8], limits: SnapshotLimits) -> Result<ChunkSnapshot, CodecError> {
+    validate_encoded_snapshot(input, limits)?;
+    let position = ChunkPos {
+        x: i32::from_be_bytes(field(input, 8)?),
+        z: i32::from_be_bytes(field(input, 12)?),
+    };
+    let default_state = BlockState(u32::from_be_bytes(field(input, 16)?));
+    let count = usize::try_from(u32::from_be_bytes(field(input, 20)?))
+        .map_err(|_| CodecError::SizeOverflow)?;
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(count)
+        .map_err(|_| CodecError::AllocationCapacity)?;
+    for bytes in input[HEADER_BYTES..].chunks_exact(ENTRY_BYTES) {
+        entries.push((
+            LocalBlockPos {
+                x: bytes[0],
+                y: i32::from_be_bytes(field(bytes, 1)?),
+                z: bytes[5],
+            },
+            BlockState(u32::from_be_bytes(field(bytes, 6)?)),
+        ));
     }
     Ok(ChunkSnapshot {
         position,
