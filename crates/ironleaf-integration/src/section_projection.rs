@@ -89,7 +89,7 @@ impl StateRegistryMap {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
-    fn get(&self, state: BlockState) -> Option<ProjectedStateId> {
+    pub(crate) fn get(&self, state: BlockState) -> Option<ProjectedStateId> {
         self.entries
             .iter()
             .find(|entry| entry.state == state)

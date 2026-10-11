@@ -1,5 +1,10 @@
 # Architecture and milestone plan
 
+The 2026-10-11 cloud continuation approval supersedes historical compile-only
+validation restrictions for bounded isolated original tests. Those observations
+are recorded separately in M51_CLOUD_VALIDATION.md; they establish no reference
+comparison, authenticated connection or playable-server acceptance.
+
 ## Objective and definition of 1:1
 
 The first compatibility comparator is the owner's requested Java Edition 26.3.
@@ -23,8 +28,9 @@ than silently called equivalent. Resource-hardening policies may deliberately
 reject some input; those remain named differences until reviewed.
 
 An implemented scenario remains unverified until evidence covers its full chain.
-Current compile-only authority allows no runtime parity claim. User-run checks
-will eventually supply observations; no oracle is launched by agents. A finite
+Bounded isolated original tests supply local observations under the cloud
+continuation approval, but allow no runtime parity claim. User-run interactive
+checks remain separate; no oracle is launched in this step. A finite
 scenario set cannot establish universal parity. No supported gameplay coverage
 exists at this milestone.
 

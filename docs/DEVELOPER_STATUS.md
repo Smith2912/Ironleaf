@@ -45,7 +45,8 @@ M46 computes original bounded block light under explicit host emission/attenuati
 
 M47 owns bounded complete-frame allocations with private tokens and checked front offsets. Retained Vec capacity is released only at whole completion; terminal discard reports local byte totals. M48 schedules borrowed output owners/transports under finite shared write budgets and fair rotation. M49 hands whole-completion receipts to caller buffers and exposes bounded queued/partial progress under opaque owner generations. These are local reports, not peer-processing proof. M50 now adds exact two-record keepalive/teleport correlation with permanent generation claims and explicit cancellation/expiry/closure. Its clock/ID policy is original; executable integration is absent. Authentication and phase activation remain closed.
 
-Compiler evidence covers ten workspace crates with offline all-target checking,
+Before cloud continuation, desktop compiler evidence covered ten workspace crates
+with offline all-target checking,
 fixture linking using --no-run and Clippy warnings denied through M50's 545 authored
 fixture bodies, 544 Windows-enabled and one retained Unix-only source body.
 Twelve new M50 scripted source bodies compiled and linked without execution.
@@ -53,8 +54,22 @@ Current M50 evidence is recorded in M50_INTEGRATION.md, including the ordinarily
 geometry, filesystem scenario, executable, server/client/oracle or network ran.
 Compilation and source review establish no runtime acceptance or speed/parity.
 
-The rewrite remains unplayable. Move/transfer and resident-admission assertions
-are source/compile evidence and cannot replace user in-game acceptance. Next
+M51 cloud continuation executes bounded isolated original tests under the owner's
+new approval. The Linux M50/handoff baseline passed all 545 tests, including the
+Unix-only fixture. Rust/Cargo1.99 compilation, fixture linkage and Clippy are
+separate evidence from test execution; no reference/server/account interaction
+occurred. See M51_CLOUD_VALIDATION.md for final counts and exact limits.
+
+M51 adds a bounded original flat slab with explicit caller context/state mappings,
+plus private paired stable host identity/actor snapshots and fresh reconnect
+handles. Snapshot custody supplies no identity file codec or durable coherent
+restart path; that remains a concrete next persistence gate. Mapping declarations
+are opaque, not lawful registry membership or compatible section encoding.
+Authentication, configuration/play activation and a real playable host remain
+closed.
+
+The rewrite remains unplayable. Original move/transfer and resident-admission
+fixtures now pass bounded Linux tests but cannot replace user in-game acceptance. Next
 development work is evidence-backed bootstrap and compatible play/chunk
 output alongside secure login. Registry contents/omission, sequencing, component
 validity and authentication remain unresolved. No client join is enabled.

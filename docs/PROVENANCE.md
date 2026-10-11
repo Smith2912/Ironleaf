@@ -1,5 +1,16 @@
 # Provenance and dependencies
 
+M51 cloud continuation adds independently specified bounded flat initialization,
+explicit opaque caller mapping/context custody and paired host identity/actor
+snapshots. All fixture inputs are original fictional declarations; no game
+implementation/data, decompiled source, JAR, assets, secret or dependency was
+imported. Prior exposure below remains accurate. The owner's later execution
+approval enabled bounded isolated original tests: baseline545 and final562 passed
+on Linux, distinct from reference parity or interactive acceptance. Four-team
+review, exact scope and remaining durability/authentication gates are recorded in
+M51_CLOUD_VALIDATION.md. Narrow MSRV-aware deprecation allowances preserve existing
+atomic behavior and package/license inputs.
+
 This is independently authored code in a separate workspace, not a claim of
 legal clean-room development. The broader Ironleaf project previously developed
 and reviewed a Pumpkin fork, so prior reference exposure in project work exists.
