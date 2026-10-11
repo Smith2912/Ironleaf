@@ -299,3 +299,7 @@ See M16_GENERATION.md, M16_GENERATION_INTEGRATION.md and DEVELOPMENT_BLOCKERS.md
 ## M17 resident generation and provider boundary
 
 Session snapshot admission checks vacancy, aggregate capacity and editor validity before probing the host; existing records are rejected. The generation adapter clips staging capacity before allocation and installs a dirty resident only on validated absence. Explicit checkpoint/unload/finish custody is retained. The separate borrowed authentication seam validates request limits, exact attempt correlation and identity equality. It has no provider implementation, invocation or login-success consumer; availability and Verified flags are assertions. See M17_SESSION_GENERATION.md and M17_AUTH_CONTRACT.md.
+
+## M18 connected scheduling and queued simulation
+
+GenerationScheduler owns the session, reserved job slots and private staged snapshots. Process-local nonwrapping tokens separate job attempts; duplicates, staging entry limits and caller sample/draw credits gate work. Stage is synchronous; commit rechecks custody and uses a bounded fallible copy so failures retain staged work. Arbitrary mutable session access explicitly cancels all jobs first. A bounded command FIFO then submits to the existing resident step contract, retaining intent on whole-step rejection and consuming accepted individual outcomes. No automatic generation commit, checkpoint, server loop or login activation.

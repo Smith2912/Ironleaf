@@ -2,9 +2,11 @@
 pub mod checkpoint;
 pub mod edit_owner;
 pub mod generation;
+pub mod generation_jobs;
 pub mod lifecycle;
 pub mod movement;
 pub mod session;
+pub mod session_queue;
 
 use ironleaf_model::{BlockPos, BlockState, BlockWorld};
 use ironleaf_nbt::views::{RootView, view_exact};
@@ -169,6 +171,20 @@ pub fn enqueue_internal_frame(
     input: &[u8],
     limits: FrameLimits,
     queue: &mut BlockCommandQueue,
+) -> Result<Option<usize>, IntegrationError> {
+    let Some((consumed, command)) = decode_internal_frame(input, limits)? else {
+        return Ok(None);
+    };
+    queue.push(command).map_err(IntegrationError::Queue)?;
+    Ok(Some(consumed))
+}
+
+/// Validate one original internal frame before resident command-queue admission.
+/// Rejected admission returns no consumption acknowledgement; caller retains input.
+pub fn enqueue_internal_session_frame(
+    input: &[u8],
+    limits: FrameLimits,
+    queue: &mut session_queue::SessionCommandQueue,
 ) -> Result<Option<usize>, IntegrationError> {
     let Some((consumed, command)) = decode_internal_frame(input, limits)? else {
         return Ok(None);

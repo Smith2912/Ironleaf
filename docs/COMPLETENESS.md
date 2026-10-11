@@ -123,3 +123,7 @@ capacity/conflict checks, while pure auth-provider assertions remain fail-closed
 ## M17 scope
 
 Staged original generation now enters WorldSession under aggregate limits and existing-record rejection. Six connected source fixtures cover motion/edit/checkpoint/reload and failure custody. Pure provider planning/correlation has four source fixtures and leaves authentication blocked. No runtime, service or vanilla behavior evidence follows. Next safe slice: bounded deterministic generation scheduling/cancellation with caller work credits; modern auth and configuration/play still need developer evidence.
+
+## M18 scope
+
+Bounded generation staging/commit/cancellation now owns the resident lifecycle. Tokens reject stale/foreign jobs, constructor and finish errors retain the complete owner, and duplicate/capacity/budget rejection is explicit. Resident command FIFO connects generated terrain to ordered edits under the existing per-command outcome contract. Original policies and source/compile evidence do not establish runtime correctness, persistence or vanilla/gameplay parity. Next safe work includes bounded actor/intent custody over existing movement/inventory contracts; release rules require separate evidence.

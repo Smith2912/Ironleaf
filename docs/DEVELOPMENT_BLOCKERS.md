@@ -40,7 +40,7 @@ These need evidence/work, not a generic request for the user to say proceed:
 
 1. Extend the M17 bounded generation-to-resident editing/checkpoint/movement integration,
    preserving dirty ownership, aggregate capacity and explicit conflict rejection.
-2. Add bounded deterministic generation job queues, cancellation and caller-tick
+2. Extend the M18 bounded deterministic generation job queues, cancellation and caller-tick
    scheduling with explicit work credits; no wall-clock or server execution needed.
 3. Extend public-spec numeric/noise primitives independently, with literal authored
    vectors and explicit original terrain policy; avoid guessed vanilla pipelines.
@@ -53,3 +53,9 @@ Every milestone requires independent source/provenance review and compile-only
 checks. No fake 1:1 claim follows from fixture source, compilation or a checklist
 marked verified by a caller. Do not add operator helpers merely to evade a real
 protocol/world integration requirement.
+
+## M18 evidence needed next
+
+Current scheduler and resident command work needs no user answer. Auth research must supply exact release-specific challenge/service request and response schemas, identity/error rules and encryption/compression activation boundaries before selecting a reviewed crypto/HTTP composition. Configuration/play needs an ordered minimal bootstrap and lawful registry/dimension admission contract before packet integration. Worldgen needs independently evidenced PRNG ownership, seed/call order and numeric/noise pipeline; original M16 terrain supplies none of those release facts.
+
+Safe next slices remain bounded actor/intent custody using existing movement and inventory primitives, and finer generation continuation/aggregate scheduling policies with explicit credits. Current stages are synchronous full attempts; no fairness, deadline or physical memory guarantee has been observed. A future user runtime request must identify an executable candidate and concrete observable scenario. This library milestone launches no server and cannot supply those observations.

@@ -193,3 +193,7 @@ accurate; no legal clean-room, vanilla terrain or observed numeric parity claim.
 ## M17 original integration and interface
 
 Session-generation custody and authentication planning/correlation were independently authored from internal requirements. No new public source, game implementation/data, dependency or licence import was needed. Existing parent historical/auth evidence retains its weaker scope and custody. Four-team source review and ten new authored fixture bodies provide source evidence only; no provider, filesystem fixture or test execution occurred. Flags named Verified are caller assertions, not legal, cryptographic or compatibility proof.
+
+## M18 original custody and intent
+
+Scheduler and resident command queue are independently authored internal policies using existing original generation/session contracts and Rust std. No new protocol facts, external source, game implementation/data or dependency was imported. Private job IDs and conservative work-credit policy make no game behavior claim. Fixtures are authored statements, never captured runtime output. No tests, callbacks, filesystem scenarios, threads, service/network/authentication or helper execution. Prior public-spec exposure remains documented and no legal clean-room claim is made.

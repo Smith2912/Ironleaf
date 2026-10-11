@@ -564,3 +564,27 @@ being authored separately and is not exported or published in M16.
 Final formatting/check, offline all-target workspace compilation, test-source linking with --no-run and clippy with warnings denied passed on installed Windows Rust1.97.1 with two jobs and CARGO_INCREMENTAL=0. Nine crates,239 authored test functions,238 Windows-enabled; one existing Unix-only fixture remains source-only. Six resident-generation and four pure auth fixture bodies compiled and never executed. Independent production/fixture reviews found no required correction. No provider/callback/test/runtime/game/server/client/Java/oracle/auth/crypto/HTTP or filesystem scenario execution; no installs, new dependencies, credentials, deployment, main merge or agent-opened PR.
 
 Generation/session limits, explicit dirty custody and exact provider response correlation remain original policies. Compile/source review proves neither vanilla terrain, numeric/runtime parity, fairness, persistence durability nor authenticated identity. Login remains blocked, and no real provider or runnable game server is supplied. M16 was separately published before M17.
+
+## M18 compile-only evidence - 2026-10-11
+
+Final cargo fmt/check, offline workspace all-target compilation, --no-run fixture
+linking and clippy with warnings denied passed using installed Windows Rust1.97.1,
+two jobs and CARGO_INCREMENTAL=0. Nine crates,253 authored test functions,
+252 Windows-enabled; the existing Unix-only body remains source-only. Nine
+scheduler and five resident-command/frame fixture bodies compiled and never ran.
+Independent production and fixture source reviews found no required correction.
+
+Source fixtures cover constructor/finish owner recovery, duplicate/backpressure,
+foreign and stale tokens, budget preflight versus charged failures, staged entry
+limits, competing commits and host corruption, explicit lifecycle invalidation,
+collision/edit/checkpoint custody, whole-step queue rejection, ordered individual
+outcomes, empty/unloaded steps and original frame admission. Bounded host/allocator
+work remains outside generation draw credits. No fairness, wall-time, recoverable
+BTreeMap OOM, crash durability or vanilla compatibility proof follows.
+
+No tests, helpers, callbacks, provider/auth/crypto/HTTP, threads, sockets, servers,
+clients, Java/oracle/gameplay or filesystem scenarios executed. No installs, new
+dependencies, credentials, deployment, main merge or agent-opened PR. Original
+terrain stays distinct from vanilla and LoginGate remains blocked. Current safe
+work requires no new user answer; DEVELOPMENT_BLOCKERS records concrete future
+owner inputs and developer research gates separately.

@@ -764,3 +764,42 @@ source consistency do not prove vanilla generation, authentication or runtime
 interoperability. No external implementation, decompiled code, full schema data or
 assets were read or imported; existing provenance/license and unresolved gates
 remain.
+
+## M18 scheduler custody and caller-command simulation seam
+
+Added nine source fixture bodies in `integration/tests/generation_jobs.rs` and
+`M18_SIMULATION_INTEGRATION.md`. They cover inline returned owner on constructor
+or finish failure, bounded duplicate/admission intent, pending/staged/committed
+cancellation, globally unique foreign/stale tokens, atomic work preflight versus
+charged generation failure, conservative successful credit reservation, staged
+entry bounds and release, failed host commit preservation, mutable-session access
+invalidation, unavailable point movement before commit and collision/CAS/token/
+checkpoint/reload after commit. The ninth fixture stages two individually fitting
+snapshots against aggregate resident capacity equal to their larger positive entry
+count: first commit succeeds, second retains its stage after aggregate rejection,
+and the prior dirty checkpoint token remains unchanged.
+
+Read-only scheduler production review found no required correction. Fixed job
+storage is reserved before ownership succeeds; private global checked token IDs
+are never wrapped or reused. Stage credits are precharged and failures preserve
+pending state; AlreadyStaged preserves the stage. Commit reserves its transient
+copy fallibly before consuming admission, removes the job only on success, and
+rechecks resident/disk conditions. Mutable session escape explicitly clears every
+job before returning access. Finish and failed construction return entire custody.
+Read-only review of the lead's SessionCommandQueue, internal frame-enqueue helper
+and five connected bodies found
+no correction: whole-step failure preserves FIFO and session; accepted ordered
+commands consume even per-command errors; explicit mutation access invalidates
+remaining jobs; generated resident edits remain dirty and revisioned. Incomplete,
+malformed and backpressured original internal frames preserve queued intent;
+decode completes before admission and enqueuing advances no simulation state.
+Nine scheduler plus five queue bodies make fourteen connected source fixtures.
+
+World independently reviewed all nine scheduler bodies and final additions without
+a finding; protocol review requested. Source roots have bounded32
+exclusive acquisition attempts and cleanup only owned paths. No compiler, test,
+filesystem fixture, callback, program, network, auth or crypto executed by this
+team. The lead owns compile-only checks/publication. Pending/staged terrain is not
+resident; original point movement and commands connect only after commit and
+explicit access. Original contracts and prior allocator/provenance/license/runtime
+limits remain; no game data, external implementation or decompiled code was used.

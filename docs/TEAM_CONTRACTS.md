@@ -235,3 +235,7 @@ limits remain. No game registry, height/noise/biome pipeline or implicit I/O.
 ## M17 contracts
 
 Readonly capacity establishes no host absence or reservation. Owned snapshot admission validates before host read and preserves resident/session state on returned errors; staged snapshots are consumed. Generation clips actual entry capacity before allocation. Auth borrowed limits and binding/identity equality establish shape/correlation only. Ten evidence flags default Unverified; CallerAssertedContractComplete and CheckedProviderClaim never authorize LoginGate advancement. No provider method is invoked.
+
+## M18 scheduler and command contracts
+
+Private synchronous generation spends reserved worst-case draw credits, including failed attempts, while WorkLimit preflight preserves credits. Staged entry capacity is separate from resident admission and does not reserve it. Failed commit retains snapshot/token; successful commit invalidates the job and preserves dirty session custody. Global process-local issuance rejects foreign/stale tokens without relying on guessed owner names. Mutable access cancels all jobs before any borrow. Queue whole-step rejection preserves FIFO; accepted per-command failures are consumed and earlier effects remain. No cancellation rolls back accepted world effects.

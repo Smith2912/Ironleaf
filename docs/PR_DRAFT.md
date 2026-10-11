@@ -1,24 +1,28 @@
 ## Description
 
-M17 connects original bounded terrain to WorldSession snapshot admission. Vacancy,
-aggregate capacity and snapshot validation precede host reads; existing records
-are rejected and new residents retain explicit dirty/checkpoint/unload custody.
-The separate pure authentication contract validates borrowed request limits,
-attempt correlation and exact claimed identity. Its evidence flags and provider
-verdicts are assertions; no provider is implemented/invoked and LoginGate stays blocked.
+M18 connects bounded original terrain jobs to resident world custody and queued
+simulation. Admission rejects duplicate positions and job backpressure. Private
+staging charges conservative sample/draw credits; explicit commit rechecks world
+and host capacity, retaining the stage on failure. Cancellation discards private
+work only and never unloads committed residents. Private nonwrapping process-local
+tokens reject stale and foreign jobs. Failed construction/finish returns the owner.
 
-M16, separately published, adds public-spec Java numeric arithmetic and original
-column terrain. Neither milestone claims vanilla generation or Java26.3 parity.
-The independent Rust rewrite remains isolated from preserved main/review/Railway.
+Mutable session access reports cancellation of remaining jobs before lifecycle
+changes. A bounded resident command FIFO and original frame adapter then route
+ordered edits through existing session steps. Whole-step rejection retains intent;
+accepted per-command conflicts/failures are consumed without batch rollback.
+No vanilla terrain, player physics, packet mapping, async fairness or Java26.3
+compatibility is claimed. Authentication stays blocked.
 
 ## Validation
 
-Independent source review, formatting, offline two-job all-target compilation,
---no-run test-source linking and clippy passed.239 authored fixture bodies,
-238 Windows-enabled and one Unix-only source. Ten new M17 fixtures compiled only.
-No runtime, tests, provider/crypto/auth/network/filesystem scenarios or Java/game
-oracle executed; no installs, new dependencies, credentials or deployment.
-Human owns PR opening and runtime acceptance. Modern auth/configuration/play and
-lawful game data remain unresolved; safe original development can continue.
+Independent source reviews, formatting, offline two-job all-target compilation,
+--no-run test-source linking and clippy passed.253 authored fixture bodies,
+252 Windows-enabled; one Unix-only source. Fourteen new fixture bodies compiled
+and never executed. No runtime/test/helper/provider/auth/crypto/network/filesystem
+scenarios, installs, new dependencies, credentials or deployment. Main/review/old
+fork/Railway remain preserved. Human owns PR opening and runtime acceptance.
+Exact auth/configuration/play and lawful game-data evidence remain unresolved;
+current original development can continue without another generic proceed.
 
 > This description was drafted by an AI agent (Codex, GPT-6).

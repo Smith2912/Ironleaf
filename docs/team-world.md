@@ -445,3 +445,23 @@ found no required correction. Protocol and simulation production/docs reviews fo
 none. Error precedence, retained tokens/accounting, conditional durability handling,
 existing-record preservation and complete dirty finish custody match production.
 Owned M17 sources/docs frozen; no tests/filesystem fixtures/compiler executed here.
+
+## M18 bounded original generation scheduler
+
+Authored integration/src/generation_jobs.rs and M18_GENERATION_JOBS.md. Scheduler
+owns session custody, fixed reserved job slots and bounded retained staged entries;
+global checked atomic private tokens reject stale/foreign use without terrain seed
+effects. Stage precharges conservative full sample/draw credits before synchronous
+generation and clips entry caps; commit fallible-copy preserves stage on failed
+admission. Explicit cancellation precedes mutable lifecycle access, successful
+commit invalidates job tokens without unloading residents, and failed constructor/
+finish returns full owned custody inline. Logical work/memory bounds and their
+transient/editor/host/atomic-contention exclusions documented. No compiler, tests,
+filesystem fixtures, runtime, helper, threads, imports or installs executed here.
+
+M18 final independent read-only review of eight scheduler fixture bodies found no
+required correction; root/protocol production review also found none. Clarified
+stage error docs to distinguish existing Staged preflight preservation from Pending
+generation-attempt preservation. Reviewed lead SessionCommandQueue source with no
+finding: whole-step rejection retains FIFO, successful step consumes all outcomes.
+Owned M18 source/docs final frozen; no execution or compilation by this team.

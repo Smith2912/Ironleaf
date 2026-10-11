@@ -380,3 +380,35 @@ and four authored authentication-contract fixture bodies were independently read
 with no required correction; all-asserted shape/correlation still leaves the real
 LoginGate blocked. Source fixtures are not authentication/replay/crypto evidence;
 compile validation remains lead-owned. M16 is separately published.
+
+## M18 scheduler and connected queue review addendum
+
+[M18_REVIEW.md](M18_REVIEW.md) records independent read-only scheduler/queue,
+module/contracts, internal-frame enqueue helper and nine scheduler plus five
+connected queue fixture bodies (fourteen total).
+No production blocker or pending required fixture correction remains. An owner
+corrected stage-state documentation to distinguish attempted Pending failures
+from preflight AlreadyStaged preserving staging. Global checked process-local
+tokens reject stale/foreign jobs; issuance never wraps and mutable session access
+invalidates all jobs before lifecycle changes. Inline constructor/finish errors
+retain consumed/blocked ownership; caller Drop/process loss remains outside it.
+
+Stage charges256 sample and configured maximum-draw credits before each full
+synchronous generation attempt, without failure refunds. Success actual-work
+counts differ from conservative charges. Commit fallibly copies bounded staging,
+rechecks snapshot/session/host absence and retains original staging on error;
+cancel cannot undo a committed dirty resident. Logical staging/copy/host limits
+and allocator/atomic contention/CPU costs remain separate from generation credit.
+Whole-step queue rejection retains FIFO; accepted per-command failures consume
+intent without batch rollback. Cancellation and later queued mutation are separate.
+Latest source assertions cover competing staged commits preserving a failed stage
+and prior dirty resident, conservative 512-draw charges versus 256 actual draws,
+staged-only unavailable terrain, and incomplete/malformed/full-queue frame input
+preserving pending intent. Consumed-byte acknowledgement follows successful
+queue push only; the literal 22-byte envelope is original internal wire.
+
+No compiler, tests/filesystem fixtures, runtime/provider/HTTP/callback, installation
+or new research was performed by this worker. Authentication stays fail-closed and
+terrain remains original. DEVELOPMENT_BLOCKERS evidence needs were reread and
+require no generic user approval for current pure work; exact auth/config/play/
+lawful-data/worldgen and authorized runtime observation gates remain unchanged.

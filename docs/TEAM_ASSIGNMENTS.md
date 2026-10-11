@@ -142,3 +142,7 @@ source; auth source is not exported or included in the M16 publication.
 ## M17 ownership
 
 World owns session admission/generation integration and its contract; simulation owns six independent connected fixture bodies. Protocol owns pure auth source/contract/evidence ledger. Lead owns auth export and four fixture bodies, shared documentation, compile-only checks and isolated publication. Independent production and fixture reviews found no required correction. No runtime or provider invocation.
+
+## M18 ownership
+
+World owns generation scheduler production/contracts. Simulation owns independent connected job fixtures and simulation integration evidence. Lead owns resident command queue, five fixture bodies, module exports, shared docs and final compile/publication. Protocol reviews production/fixtures/custody and records bounds/gates. Existing agents/models reused under the explicit four-team authorization. No execution by any team.
