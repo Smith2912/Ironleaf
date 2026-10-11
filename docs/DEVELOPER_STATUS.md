@@ -17,9 +17,12 @@ host policies, not verified Minecraft physics or inventory behavior.
 
 Java work includes an opt-in handshake/status candidate, stream/connection
 ownership and socket-free driver contracts, bounded login and configuration
-payload codecs and an unrun status-only executable. M39 covers nine serverbound
-and thirteen clientbound configuration roles as pinned reference candidates;
-component disconnect and disputed/unsupplied roles remain unsupported. Login
+payload codecs and an unrun status-only executable. M39/M41 cover nine serverbound
+and eighteen clientbound configuration roles as pinned reference candidates;
+component disconnect and disputed dialog/custom-click/server-link roles remain
+unsupported. Nested registry/tag/pack/report parsing uses shared entry/text/NBT
+byte/node/work caps, explicit Boolean presence and borrowed structural NBT. A
+pure first-frame helper supplies no negotiation or phase-switch permission. Login
 stays fail closed: codecs and host-issued bindings do not authenticate players.
 Configuration/play transitions, compatible
 registries/chunk streaming, full entities/worldgen/lighting and gameplay are not
@@ -33,17 +36,17 @@ Successful admission installs one actor and its body mapping together under
 exclusive borrows. It creates no binding, authentication or Minecraft entity ID.
 
 Compiler evidence covers ten workspace crates with offline all-target checking,
-fixture linking using --no-run and Clippy warnings denied. The final candidate has451 authored
-fixture bodies,450 Windows-enabled and one retained Unix-only source body.
-Ten new M39 and thirteen new M40 bodies compiled and linked without execution.
-Exact evidence is recorded in M39_INTEGRATION.md and M40_INTEGRATION.md. No fixture, helper,
+fixture linking using --no-run and Clippy warnings denied. The final candidate has464 authored
+fixture bodies,463 Windows-enabled and one retained Unix-only source body.
+Thirteen new M41 bodies compiled and linked without execution.
+Exact current evidence is recorded in M41_INTEGRATION.md. No fixture, helper,
 geometry, filesystem scenario, executable, server/client/oracle or network ran.
 Compilation and source review establish no runtime acceptance or speed/parity.
 
 The rewrite remains unplayable. Move/transfer and resident-admission assertions
 are source/compile evidence and cannot replace user in-game acceptance. Next
-development work is a bounded pure nested configuration subset from the additional
-M41_CONFIG_FACTS_RELAY, then evidence-backed bootstrap and compatible play/chunk
+development work is the reviewed M42 resident-section projection using explicit
+caller-supplied opaque IDs, then evidence-backed bootstrap and compatible play/chunk
 output alongside secure login. Registry contents/omission, sequencing, component
 validity and authentication remain unresolved. No client join is enabled.
 

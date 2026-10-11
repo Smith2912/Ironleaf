@@ -152,3 +152,11 @@ it creates no authenticated player or Minecraft entity/chunk output. Move/transf
 or admission fixtures are source evidence, never substitutes for user in-game
 acceptance. The next playable-path work needs registry/tag/resource/component
 layout facts, secure login implementation/evidence and compatible play output.
+## M41 nested payload progress
+
+The additional finite relay now has pure bounded registry/tag/pack/report codecs
+and an explicit first-frame helper. They validate structural NBT/text and preserve
+duplicate ordering, without installing registries, accepting packs or enabling
+finish. Consult M41_REQUIREMENTS/EVIDENCE/INTEGRATION for current limits. Actual
+bootstrap contents/order/omission, component meaning, server-link details,
+dialog/custom-click disputes, secure login and compatible play remain unresolved.

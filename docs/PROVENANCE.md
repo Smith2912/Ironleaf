@@ -44,7 +44,7 @@ as verified references. No region implementation was authored.
 | Baseline governance docs and PR template | Smith2912/Ironleaf reviewed main, inherited from Pumpkin | Retained verbatim with upstream names and links; governed by original project notices |
 | Wire vectors/specification concepts | wiki.vg / #mcdevs historical protocol documentation | Attribution and source links retained; no copied implementation code |
 | Rust standard library/toolchain | Existing installed Rust distribution | Standard-library runtime only; upstream MIT/Apache-2.0 licensing and distribution notices remain applicable |
-| Cargo registry or Git dependencies | None | No downloads, vendoring or new dependencies |
+| Cargo registry or Git dependencies | None | No downloads, vendoring or external dependencies |
 
 No assets, JARs, extracted data, generated vanilla registries or Pumpkin source
 files are retained in this tree. Before adding any dependency, record exact
@@ -283,3 +283,20 @@ Pumpkin/game implementation, extracted data/assets, external dependency, new
 protocol value or credential imported. Eight independently authored fixture bodies
 compiled without execution. Prior exposure, retained attribution/licences and
 no legal clean-room/parity claim remain unchanged.
+
+## M39-M41 configuration facts and original nested codecs
+
+Bounded parent-provided facts and exact pinned derived reference custody are
+recorded in M39_CONFIGURATION_EVIDENCE.md and M41_CONFIG_FACTS_RELAY.md. No whole
+schema, game implementation, generated registry data or assets were fetched or
+imported. Independently authored borrowed codecs and a pure first-frame adapter
+reuse only this original tree's wire and NBT infrastructure. M40 actor/body
+admission uses original geometry and custody contracts. Prior project reference
+exposure and retained attribution remain unchanged; no legal clean-room claim.
+
+M41 adds an internal path dependency from ironleaf-java0.1.0 to this workspace's
+ironleaf-nbt0.1.0, GPL-3.0-only, original reviewed source. This reuses the existing
+standard-library-only implementation; there is no Cargo registry/Git dependency,
+external download, vendoring or software install. The boundary permits structural
+borrowed NBT validation with explicit limits, never authenticated identity,
+semantic components, actual registry membership or enabled configuration finish.

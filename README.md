@@ -91,3 +91,7 @@ from a finite pinned fact relay; negotiation and login stay blocked. M40 adds
 [guarded resident actor admission](docs/M40_RESIDENT_ACTOR_ADMISSION.md), coupling
 host actor/inventory custody to resident world and body geometry. These are steps
 toward a playable path, without authenticated joins or compatible play output.
+M41 adds [bounded nested configuration payloads](docs/M41_REQUIREMENTS.md) and a
+[pure first-frame helper](docs/M41_FRAME_CONTRACT.md). Registry/tag/pack/report
+fields share aggregate bounds; borrowed structural NBT proves no component or
+registry semantics. Authentication, bootstrap and finish remain blocked.

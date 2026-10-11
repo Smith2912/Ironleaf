@@ -2,6 +2,8 @@
 pub mod auth_contract;
 pub mod candidate;
 pub mod configuration;
+pub mod configuration_frame;
+pub mod configuration_nested;
 pub mod connections;
 pub mod driver;
 pub mod login;
