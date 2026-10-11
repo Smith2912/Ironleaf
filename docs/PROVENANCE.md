@@ -213,3 +213,7 @@ Actor record/envelope layouts, restore revision custody and coordinated per-reco
 ## M22 original host authority boundary
 
 Private binding registry generations, unique host-key/actor associations and dispatch-time token resolution are original policies over existing authored actor/intent interfaces. Host keys are opaque and establish no UUID/auth-service identity. Bindings and tokens are not serialized or restored; no public implementation, game data, dependency or credentials were imported. The original ID2 payload remains operation-only. Source scenarios are authored prospective assertions and not runtime observations or legal clean-room evidence.
+
+## M23 original status host
+
+The configuration, std nonblocking adapter and timed loop were independently authored over existing original Java candidate/stream/driver/connection code. This adds only path dependencies on existing GPL-3.0-only ironleaf-java and (fixture source) ironleaf-wire; no external packages, implementation, game archives/assets/data or credentials were imported. Protocol facts retain M11's pinned provenance and uncertainty rather than claiming additional release evidence. Eight fixture bodies are prospective authored scripts and were never executed. Existing prior exposure remains accurately documented; no legal clean-room claim.

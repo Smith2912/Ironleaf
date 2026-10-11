@@ -139,3 +139,7 @@ Connected generated-terrain/actor/intent/movement/inventory behavior now has a b
 ## M21 and M22 scope
 
 Original actor snapshot/restore and ordered world/actor checkpoints now report per-record partial commits; there is no cross-record atomic transaction, crash qualification or Minecraft save schema. Fresh restored actor owners invalidate old handles and bindings. Host-issued binding tokens are checked at each synchronous FIFO dispatch; revocation/disconnect and regrant invalidate queued old authority. The direct M20 handle queue remains trusted internal work and supplies no player revocation contract. Actual online authentication, permissions integrated with release lifecycle, Java26.3 gameplay and Bedrock mapping remain absent and unverified.
+
+## M23 scope
+
+A compiled opt-in status-only executable now connects bounded protocol owners to nonblocking std TCP source. Default/help/config rejection precede listening; literal loopback and fixed work/connection/buffer/lifetime bounds are explicit. Timed cleanup allows existing request processing for bounded grace, then cancels pending owners. No socket, callback, executable, client or fixture was executed. Status acceptance, OS timing/cleanup, gameplay/authentication and Java/Bedrock compatibility remain unverified. This closes the library-only status source gap without adding a runnable gameplay server.

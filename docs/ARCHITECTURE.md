@@ -311,3 +311,7 @@ Reserved slots own original position, bounded inventory and revision. Private pr
 ## M20 intent-to-actor path
 
 A fixed thirteen-byte original operation parser yields requested movement or same-actor transfer only. The host supplies private handle/revision binding externally. Reserved FIFO dispatch checks batch cap, step overflow, checked aggregate query credits, available operations and complete result reservation before effects. Accepted attempts execute serially; stale/failed actor operations emit outcomes and consume intent without rolling back earlier success. Fixed caller collision policy uses resident reads only. Original ID2 frame admission acknowledges only successful queue push, not actor success. No parsing-based identity, permission or authentic player binding is supplied.
+
+## M23 executable source path
+
+The opt-in status host connects std nonblocking TCP to ConnectionManager -> TransportDriver -> CandidateStream -> Java26_3StatusCandidate. It supplies fixed connection/buffer/work bounds, absolute connection expiry and timed admission-stop/grace/cancellation. This executable remains separate from simulation/world/gameplay. It recognizes status request/pong only and rejects login/transfer without invoking authentication. An actual Windows binary is compile evidence only; no observed client/server interoperability follows.

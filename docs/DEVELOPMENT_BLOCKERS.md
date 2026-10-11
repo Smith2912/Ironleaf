@@ -77,3 +77,7 @@ Original bounded actor records and coordinated world/actor receipts now exist. T
 ## M22 authority scope and next evidence
 
 Pure host-issued player-key associations, revocation and dispatch-time lookup now exist. They are not real authenticated player identities or externally integrated permission decisions. No generic answer is needed for additional original contract work. Connecting a socket still requires exact release authentication/challenge/service/error evidence, reviewed bounded crypto/HTTP composition, explicit real identity admission and configuration/play registry/entity/inventory sequencing. User-owned runtime acceptance remains unperformed; compile-only libraries provide no runnable compatible server. Persistence next needs an original journal/manifest policy and explicit crash recovery evidence before any cross-record transaction claim.
+
+## M23 executable acceptance candidate
+
+The opt-in ironleaf-status-host binary is built but has never been launched. M23_STATUS_HOST.md records the exact future user-run loopback command and observable acceptance gates: experimental status/pong, login/transfer rejection, absolute connection expiry and automatic timed shutdown. User owns all runtime acceptance. Compile/source review supplies no port/firewall/TCP/OS scheduling/client interoperability evidence. Actual online authentication, configuration/play registry/bootstrap and shared gameplay remain blocked by existing release evidence/authority gates. No Railway or current baseline change is needed for this candidate.

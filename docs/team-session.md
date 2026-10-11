@@ -512,3 +512,26 @@ Counter/MAX/allocation faults remain source-only, not fixture-forced evidence.
 Logical bounds supply no physical heap/CPU/fairness claim. Login remains blocked;
 actual authenticated host binding, release lifecycle and lawful-data/runtime
 acceptance gates remain unchanged. M20 direct dispatch stays trusted internal-only.
+
+## M23 status executable source review addendum
+
+[M23_REVIEW.md](M23_REVIEW.md) records config/main/transport/runtime and connected
+candidate/stream/driver/manager source review. Authored eight prospective fixture
+bodies: three pure launch, two synthetic I/O mapping and three scripted manager
+status paths. World/lead independently reviewed without required correction.
+Literal existing protocol777 handshake, signed-min ping, partial writes, explicit
+experimental zero-player JSON, unsupported login/transfer, cap8 rejected transport
+custody and queued-output cancellation are source assertions only.
+
+Private opt-in config rejects before socket APIs; default/help never bind. Fixed
+logical manager/work bounds, nonblocking one-call mapping, absolute age, bounded
+admission grace/cancel/retire and counter saturation match reviewed contracts.
+Grace still permits full driver reads/writes on existing connections; no concurrent
+deadline, peer receipt, physical memory or graceful Ctrl+C proof follows. Runtime
+getter/import mismatch was corrected before final review; no pending correction.
+
+No executable/socket, callbacks/providers, tests/filesystem fixtures, compiler,
+network/service request, installation, research or deployment was performed by
+this worker. Lead compile-only evidence is separate. Existing narrow derived
+candidate provenance, owner runtime acceptance and authentication/gameplay/release
+evidence gates remain unchanged. This milestone includes no further storage design.
