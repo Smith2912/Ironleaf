@@ -27,7 +27,8 @@ body catalogs are immutable handle-specific host policy; movement must not silen
 invent vanilla dimensions, collision resolution, stepping or missing geometry.
 Cross-actor movement collision also needs an explicit bounded policy.
 
-M23 source/executable remain unchanged and unrun. Auth stays fail-closed; recovery
+M23 source is unchanged and all artifacts unrun. All-target linking rebuilt the
+existing executable; see M34_ARTIFACT_RECONCILIATION.md. Auth stays fail-closed; recovery
 capability Unsupported and loading blocked. Persistent partial receipts remain
 explicit. No tests/helpers/geometry/callbacks/providers/FS scenarios/runtime/network/
 auth/game/oracle/install/dependency/credential/Railway/main merge/release/agent PR.

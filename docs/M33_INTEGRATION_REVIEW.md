@@ -25,7 +25,9 @@ retain original intent and failed action proposal, and reserve all result storag
 before effects. It must have its own retained-row/count budget. M34 drafts remain
 outside Cargo/Git until this milestone's separate publication is verified.
 
-Original host body/item/shape policy establishes no vanilla parity. M23 remains
-unchanged and unrun; authentication fail-closed and recovery/loading unsupported.
+Original host body/item/shape policy establishes no vanilla parity. M23 source
+remains unchanged and all artifacts unrun; all-target linking rebuilt the existing
+executable (see M34_ARTIFACT_RECONCILIATION.md). Authentication stays fail-closed;
+recovery/loading remain unsupported.
 Existing ordered persistent partial receipts remain explicit. No installs,
 dependencies, credentials, Railway changes, main merges, releases or agent PRs.
