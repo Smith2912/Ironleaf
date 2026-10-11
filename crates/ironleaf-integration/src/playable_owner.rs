@@ -30,6 +30,7 @@ pub enum PlayableOwnerError {
     Frozen,
     Unconfirmed,
     GenerationMismatch,
+    GenerationOverflow,
     RevisionMismatch,
     UnknownIdentity,
     WrongChunk,
@@ -125,6 +126,8 @@ impl PlayableOwner {
 
     /// Explicit current sync barrier, expected namespace and epoch qualify this
     /// staged load. It does not attest a previous shutdown or crash recovery.
+    /// A confirmed final epoch remains readable, but rejects every mutation and
+    /// further checkpoint with GenerationOverflow before any live or host effect.
     pub fn load(
         store: HostStore,
         world_id: [u8; 16],
@@ -192,6 +195,10 @@ impl PlayableOwner {
     fn mutable(&self) -> Result<(), PlayableOwnerError> {
         if self.frozen {
             Err(PlayableOwnerError::Frozen)
+        } else if self.generation == Some(u64::MAX) {
+            // The confirmed terminal snapshot remains readable, but no live
+            // mutation may create state that can never receive a new epoch.
+            Err(PlayableOwnerError::GenerationOverflow)
         } else {
             Ok(())
         }

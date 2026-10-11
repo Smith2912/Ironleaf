@@ -167,3 +167,14 @@ never successful official identity verification. Once finite Join branches and
 ordered fields are reviewed, the next source slice may be its pure bounded codec;
 active configuration/play still requires the independent authentication, lawful
 semantic-data, compression and bootstrap gates.
+
+## Parent-reported execution prerequisite failure (2026-10-11)
+
+The separate reference worker stopped before launch: loopback-only external-network
+and DNS containment was unavailable. Parent reports network namespace creation
+returned Operation not permitted, user-namespace/bubblewrap UID mapping was
+read-only, and capabilities were zero. These are parent-reported executor facts,
+not checks performed in this source workspace. No new packets or oracle run were
+observed. Offline-mode configuration alone was correctly treated as insufficient
+containment. Parent owns prerequisite repair; no privilege/security bypass or
+guessed bootstrap follows. All proposed observations above remain unexecuted.

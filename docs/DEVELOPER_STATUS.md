@@ -114,3 +114,12 @@ synthetic offline Login feasibility in the parent's separate contained executor,
 then bounded configuration-order metadata and complete small Join vectors if
 reachable. No real account, reference launch, guessed game data or play activation
 occurred here. OpenSSL acquisition remains paused pending permission confirmation.
+
+M57 rejects mutations/checkpoints before effects when the coherent saved epoch is
+u64::MAX, preserving the confirmed snapshot as read-only and allowing the final
+MAX-1 publication. All626 original tests/103 nonempty binaries and offline build
+checks passed, including two populated owned-filesystem regression paths and
+four-team review. [Evidence](M57_TERMINAL_PLAYABLE_EPOCH.md). Parent reports the
+reference executor blocked before launch by missing external-network/DNS
+containment; no new wire facts exist. OpenSSL retry remains paused pending setup
+permission confirmation. No auth, movement validation or client join is enabled.
