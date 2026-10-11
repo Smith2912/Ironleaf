@@ -1,0 +1,209 @@
+//! Original trusted-operator survival assembly. Network admission remains closed.
+//! No packet, authentication, registry or persistence claim is made by this owner.
+use ironleaf_integration::{
+    actors::{ActorError, ActorState, ActorView},
+    edit_owner::ChunkEditor,
+    flat_initialization::FlatContext,
+    fractional_survival::{
+        FractionalAction, FractionalError, FractionalFailure, FractionalMove, FractionalSurvival,
+    },
+};
+use ironleaf_model::{BlockPos, BlockState};
+use ironleaf_sim::inventory::ItemId;
+
+pub const MAXIMUM_OPERATOR_BYTES: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OperatorIntent {
+    Move {
+        actor_revision: u64,
+        position: [f64; 3],
+    },
+    Place {
+        actor_revision: u64,
+        world_revision: u64,
+        position: BlockPos,
+        expected: BlockState,
+    },
+    Break {
+        actor_revision: u64,
+        world_revision: u64,
+        position: BlockPos,
+        expected: BlockState,
+    },
+}
+
+#[derive(Debug)]
+pub enum SliceOutcome {
+    Moved(FractionalMove),
+    Placed(FractionalAction),
+    Broken(FractionalAction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperatorParseError {
+    InputLimit,
+    InvalidCommand,
+    InvalidNumber,
+    NonFinite,
+}
+
+#[derive(Debug)]
+pub enum SliceInputError {
+    Parse(OperatorParseError),
+    Action(FractionalFailure),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkRefusal {
+    AuthenticationUnavailable,
+}
+
+#[derive(Debug)]
+pub struct SliceHost {
+    owner: FractionalSurvival,
+}
+
+impl SliceHost {
+    /// Consumes the original world initializer's staged pair and caller assertions.
+    /// These opaque state/item rules do not establish lawful Java registry inputs.
+    pub fn new(
+        world_output: (ChunkEditor, ActorState),
+        context: FlatContext,
+        fill: BlockState,
+        item: ItemId,
+    ) -> Result<Self, FractionalError> {
+        let (editor, actor) = world_output;
+        Ok(Self {
+            owner: FractionalSurvival::new(editor, actor, context, fill, item)?,
+        })
+    }
+
+    pub fn editor(&self) -> &ChunkEditor {
+        self.owner.editor()
+    }
+    pub fn actor(&self) -> Result<ActorView<'_>, ActorError> {
+        self.owner.actor()
+    }
+    pub fn position(&self) -> [f64; 3] {
+        self.owner.position()
+    }
+    pub fn accepted_actions(&self) -> u16 {
+        self.owner.accepted_actions()
+    }
+
+    /// Trusted operator route only. The controller validates revisions, geometry,
+    /// lifetime allowance and atomic inventory/world staging before publication.
+    pub fn handle(&mut self, intent: OperatorIntent) -> Result<SliceOutcome, FractionalFailure> {
+        match intent {
+            OperatorIntent::Move {
+                actor_revision,
+                position,
+            } => self
+                .owner
+                .move_to(actor_revision, position)
+                .map(SliceOutcome::Moved),
+            OperatorIntent::Place {
+                actor_revision,
+                world_revision,
+                position,
+                expected,
+            } => self
+                .owner
+                .place(actor_revision, world_revision, position, expected)
+                .map(SliceOutcome::Placed),
+            OperatorIntent::Break {
+                actor_revision,
+                world_revision,
+                position,
+                expected,
+            } => self
+                .owner
+                .break_block(actor_revision, world_revision, position, expected)
+                .map(SliceOutcome::Broken),
+        }
+    }
+
+    /// Parses exactly one bounded operator command before applying any effects.
+    pub fn operator_input(&mut self, input: &[u8]) -> Result<SliceOutcome, SliceInputError> {
+        let intent = parse_operator(input).map_err(SliceInputError::Parse)?;
+        self.handle(intent).map_err(SliceInputError::Action)
+    }
+
+    /// Refuses every network input before decoding or touching the model. This
+    /// route has no authentication consumer, activation toggle or promotion hook.
+    pub fn network_input(&self, _input: &[u8]) -> Result<(), NetworkRefusal> {
+        Err(NetworkRefusal::AuthenticationUnavailable)
+    }
+}
+
+/// Single-line ASCII operator syntax (no batch, callbacks or allocating token queue):
+/// `move actor_revision x y z`; `place|break actor_revision world_revision x y z state`.
+/// Fractional coordinates must be finite; further physical rules belong to the owner.
+pub fn parse_operator(input: &[u8]) -> Result<OperatorIntent, OperatorParseError> {
+    if input.len() > MAXIMUM_OPERATOR_BYTES {
+        return Err(OperatorParseError::InputLimit);
+    }
+    if input
+        .iter()
+        .any(|b| !b.is_ascii() || (b.is_ascii_control() && *b != b'\t'))
+    {
+        return Err(OperatorParseError::InvalidCommand);
+    }
+    let input = std::str::from_utf8(input).map_err(|_| OperatorParseError::InvalidCommand)?;
+    let mut fields = input.split_ascii_whitespace();
+    let command = fields.next().ok_or(OperatorParseError::InvalidCommand)?;
+    let actor_revision = number(fields.next())?;
+    let intent = match command {
+        "move" => {
+            let position: [f64; 3] = [
+                number(fields.next())?,
+                number(fields.next())?,
+                number(fields.next())?,
+            ];
+            if position.iter().any(|value| !value.is_finite()) {
+                return Err(OperatorParseError::NonFinite);
+            }
+            OperatorIntent::Move {
+                actor_revision,
+                position,
+            }
+        }
+        "place" | "break" => {
+            let world_revision = number(fields.next())?;
+            let position = BlockPos {
+                x: number(fields.next())?,
+                y: number(fields.next())?,
+                z: number(fields.next())?,
+            };
+            let expected = BlockState(number(fields.next())?);
+            if command == "place" {
+                OperatorIntent::Place {
+                    actor_revision,
+                    world_revision,
+                    position,
+                    expected,
+                }
+            } else {
+                OperatorIntent::Break {
+                    actor_revision,
+                    world_revision,
+                    position,
+                    expected,
+                }
+            }
+        }
+        _ => return Err(OperatorParseError::InvalidCommand),
+    };
+    if fields.next().is_some() {
+        return Err(OperatorParseError::InvalidCommand);
+    }
+    Ok(intent)
+}
+
+fn number<T: std::str::FromStr>(field: Option<&str>) -> Result<T, OperatorParseError> {
+    field
+        .ok_or(OperatorParseError::InvalidCommand)?
+        .parse()
+        .map_err(|_| OperatorParseError::InvalidNumber)
+}

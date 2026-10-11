@@ -10,6 +10,7 @@ dependencies = [
  "ironleaf-model",
  "ironleaf-sim",
  "ironleaf-storage",
+ "ironleaf-world",
 ]
 
 [[package]]

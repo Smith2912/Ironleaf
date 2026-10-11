@@ -1,7 +1,8 @@
 //! Bounded original operator application over world edits and host persistence.
-//! Library-only: caller retains lifecycle ownership; no Minecraft command mapping.
+//! Caller-owned library and finite assembly-check binary; no Minecraft command mapping.
 pub mod parser;
 pub mod runner;
+pub mod slice;
 use ironleaf_integration::lifecycle::{LifecycleError, UnloadPolicy, UnloadReport};
 use ironleaf_model::{BlockState, ChunkPos};
 use ironleaf_sim::{BlockCommand, BlockEvent};

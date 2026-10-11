@@ -15,6 +15,7 @@ pub mod coordinated_checkpoint;
 pub mod edit_owner;
 pub mod editor_section_projection;
 pub mod flat_initialization;
+pub mod fractional_survival;
 pub mod generation;
 pub mod generation_jobs;
 pub mod item_placement;
@@ -37,6 +38,7 @@ pub mod section_palette;
 pub mod section_projection;
 pub mod session;
 pub mod session_queue;
+pub mod survival_slice;
 
 use ironleaf_model::{BlockPos, BlockState, BlockWorld};
 use ironleaf_nbt::views::{RootView, view_exact};

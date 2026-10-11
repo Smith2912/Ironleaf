@@ -101,3 +101,13 @@ and bounded original response-byte staging. It leaves native/provider/API,
 application implicit-rejection composition, HTTPS graph/service identity and
 exact cipher/compression cutovers as separate gates. No live LoginGate consumer,
 cryptographic operation or session-validation request is introduced.
+
+M61 connects a concrete one-chunk/eight-item starter to original fractional
+ground movement and atomic placement/debit, no-drop breaking and boundary
+correction reports. A bounded trusted-operator host seam exercises actual model
+mutations; a finite executable assembly check runs with network gameplay always
+refused. Only established position acceptance/correction layouts gain finite
+typed adapters. Movement/action and block/ack/inventory wire facts still need
+targeted relay, independently of auth and lawful bootstrap/chunk data. All654
+original tests passed; this is neither client acceptance nor durable behavior.
+[Contracts and exact execution evidence](M61_INTEGRATION.md).

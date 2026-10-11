@@ -11,6 +11,7 @@ ironleaf-integration = { path = "../ironleaf-integration" }
 ironleaf-model = { path = "../ironleaf-model" }
 ironleaf-sim = { path = "../ironleaf-sim" }
 ironleaf-storage = { path = "../ironleaf-storage" }
+ironleaf-world = { path = "../ironleaf-world" }
 
 [lints]
 workspace = true

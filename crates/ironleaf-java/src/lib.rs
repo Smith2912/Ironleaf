@@ -1,4 +1,5 @@
 //! Experimental and reference-backed candidate status parsing; no release support or sockets.
+pub mod action_position;
 pub mod auth_contract;
 pub mod candidate;
 pub mod configuration;
