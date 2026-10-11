@@ -168,10 +168,13 @@ fn coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_mod
         Err(BootstrapError::OutputPending)
     ));
     let packets = drain(&mut owner);
-    assert_eq!(packets.len(), 10);
+    assert_eq!(packets.len(), 16);
     assert_eq!(
         packets.iter().map(|p| p.id()).collect::<Vec<_>>(),
-        [0x32, 0x41, 0x6b, 0x49, 0x27, 0x60, 0x12, 0x0c, 0x2e, 0x0b]
+        [
+            0x32, 0x0a, 0x41, 0x6b, 0x49, 0x2c, 0x73, 0x63, 0x27, 0x82, 0x83, 0x60, 0x12, 0x0c,
+            0x2e, 0x0b
+        ]
     );
     assert_eq!(
         packets.iter().map(|p| p.as_bytes().len()).sum::<usize>(),
@@ -191,13 +194,13 @@ fn coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_mod
     assert_eq!(join.fields().spawn.current_mode, 0);
     assert_eq!(join.fields().spawn.previous_mode, None);
     assert!(join.fields().online_mode);
-    assert_eq!(packets[4].as_bytes(), [13, 0, 0, 0, 0]);
-    assert!(packets[7].as_bytes().is_empty());
-    assert_eq!(packets[9].as_bytes(), [1]);
+    assert_eq!(packets[8].as_bytes(), [13, 0, 0, 0, 0]);
+    assert!(packets[13].as_bytes().is_empty());
+    assert_eq!(packets[15].as_bytes(), [1]);
     assert_eq!(
         decode_state(
             0x41,
-            packets[1].as_bytes(),
+            packets[2].as_bytes(),
             BootstrapStateLimits {
                 maximum_payload_bytes: 16
             }
@@ -212,7 +215,7 @@ fn coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_mod
     assert_eq!(
         decode_state(
             0x60,
-            packets[5].as_bytes(),
+            packets[11].as_bytes(),
             BootstrapStateLimits {
                 maximum_payload_bytes: 16
             }
@@ -223,7 +226,7 @@ fn coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_mod
     assert_eq!(join.fields().chunk_radius, 1);
     assert!(!packets.iter().any(|p| p.id() == 0x61 || p.id() == 0x6a));
     let pos = teleport::decode_correction(
-        packets[3].as_bytes(),
+        packets[4].as_bytes(),
         TeleportLimits {
             maximum_payload_bytes: 80,
         },

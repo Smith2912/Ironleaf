@@ -15,10 +15,14 @@ use ironleaf_java::{
     bootstrap_state::{BootstrapState, BootstrapStateError, BootstrapStateLimits, encode_state},
     core_profile::{CandidateCoreProfile, CoreProfileError},
     join::{CommonSpawnInfo, JoinError, JoinFields, JoinInput, JoinLimits, encode_join},
+    level_setup::{
+        Border, ClockList, LevelError, LevelLimits, LevelSetup, WorldClock, encode_level,
+    },
+    packed_position,
 };
 
 pub const MAXIMUM_BOOTSTRAP_BYTES: usize = 262_144;
-pub const BOOTSTRAP_PACKETS: usize = 10;
+pub const BOOTSTRAP_PACKETS: usize = 16;
 #[derive(Debug, Clone, Copy)]
 pub struct BootstrapSpec {
     pub player_id: i32,
@@ -47,6 +51,7 @@ pub enum BootstrapError {
     Chunk(CandidateChunkError),
     Gameplay(GameplaySliceError),
     State(BootstrapStateError),
+    Level(LevelError),
 }
 #[derive(Debug)]
 pub struct BootstrapPacket {
@@ -141,6 +146,87 @@ impl CandidateBootstrap {
         let biome = profile
             .id("minecraft:worldgen/biome", "minecraft:plains")
             .map_err(BootstrapError::Profile)?;
+        // Original one-chunk initialization policies. These are display/setup
+        // values, not a ticking clock, border enforcement or client acceptance.
+        // Use the same model cell as the initial authoritative player position.
+        let spawn = host.actor().map_err(|_| BootstrapError::Context)?.position;
+        let packed_spawn = packed_position::pack(spawn.x, spawn.y, spawn.z)
+            .map_err(|_| BootstrapError::Context)?;
+        let center = host.editor().position();
+        let clock_registry = profile
+            .registries()
+            .iter()
+            .find(|registry| registry.registry == "minecraft:world_clock")
+            .ok_or(BootstrapError::Context)?;
+        if clock_registry.entries.len() > 4 {
+            return Err(BootstrapError::Context);
+        }
+        let mut clocks = [WorldClock {
+            id: 0,
+            total_ticks: 0,
+            partial_ticks: 0.0,
+            rate: 0.0,
+        }; 4];
+        for (clock, entry) in clocks.iter_mut().zip(clock_registry.entries) {
+            clock.id = profile
+                .id("minecraft:world_clock", entry)
+                .map_err(BootstrapError::Profile)?
+                .wire_id();
+        }
+        let level_limits = LevelLimits {
+            maximum_payload_bytes: 256,
+        };
+        let difficulty = encode_level(
+            &LevelSetup::Difficulty {
+                difficulty: 2,
+                locked: false,
+            },
+            level_limits,
+        )
+        .map_err(BootstrapError::Level)?;
+        let border = encode_level(
+            &LevelSetup::Border(Border {
+                center_x: f64::from(center.x) * 16.0 + 8.0,
+                center_z: f64::from(center.z) * 16.0 + 8.0,
+                current_size: 16.0,
+                target_size: 16.0,
+                remaining_ticks: 0,
+                absolute_maximum: 33_554_432,
+                warning_blocks: 0,
+                warning_ticks: 0,
+            }),
+            level_limits,
+        )
+        .map_err(BootstrapError::Level)?;
+        let clocks = encode_level(
+            &LevelSetup::Clocks {
+                game_time: 0,
+                clocks: ClockList::new(&clocks[..clock_registry.entries.len()])
+                    .map_err(BootstrapError::Level)?,
+            },
+            level_limits,
+        )
+        .map_err(BootstrapError::Level)?;
+        let default_spawn = encode_level(
+            &LevelSetup::DefaultSpawn {
+                dimension: "minecraft:overworld",
+                packed_position: packed_spawn,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            level_limits,
+        )
+        .map_err(BootstrapError::Level)?;
+        let tick_rate = encode_level(
+            &LevelSetup::TickRate {
+                rate: 20.0,
+                frozen: false,
+            },
+            level_limits,
+        )
+        .map_err(BootstrapError::Level)?;
+        let tick_steps =
+            encode_level(&LevelSetup::TickSteps(0), level_limits).map_err(BootstrapError::Level)?;
         let mut staged_credits = *credits;
         let chunk = render_candidate_chunk(
             host.editor(),
@@ -243,10 +329,16 @@ impl CandidateBootstrap {
         let bytes = payload_bytes(
             &[
                 join.len(),
+                difficulty.as_bytes().len(),
                 abilities.as_bytes().len(),
                 selected.as_bytes().len(),
                 position.as_bytes().len(),
+                border.as_bytes().len(),
+                clocks.as_bytes().len(),
+                default_spawn.as_bytes().len(),
                 loading.len(),
+                tick_rate.as_bytes().len(),
+                tick_steps.as_bytes().len(),
                 cache.as_bytes().len(),
                 inventory.as_bytes().len(),
                 0,
@@ -265,11 +357,17 @@ impl CandidateBootstrap {
             id: 0x32,
             bytes: join,
         });
+        packets.push(BootstrapPacket::copy(0x0a, difficulty.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x41, abilities.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x6b, selected.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x49, position.as_bytes())?);
+        packets.push(BootstrapPacket::copy(0x2c, border.as_bytes())?);
+        packets.push(BootstrapPacket::copy(0x73, clocks.as_bytes())?);
+        packets.push(BootstrapPacket::copy(0x63, default_spawn.as_bytes())?);
         // Relayed GameEvent loading13/f32zero, one explicit chunk batch.
         packets.push(BootstrapPacket::copy(0x27, &loading)?);
+        packets.push(BootstrapPacket::copy(0x82, tick_rate.as_bytes())?);
+        packets.push(BootstrapPacket::copy(0x83, tick_steps.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x60, cache.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x12, inventory.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x0c, &[])?);

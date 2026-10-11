@@ -163,3 +163,19 @@ tests passed. Known difficulty/world-border/clocks/default-spawn/tick-rate roles
 and omission/active-client evidence remain concrete bootstrap work, alongside
 closed authentication/native/HTTP/cipher/transport gates.
 [Integration and validation receipt](M67_BOOTSTRAP_STATE_INTEGRATION.md).
+
+
+## M68 level setup checkpoint
+
+The coherent candidate now stages16 initial roles including difficulty, stationary
+one-chunk border, all selected profile clock holders with a paused baseline,
+checked model-cell default spawn and tick controls. Held health remains separate.
+See [finite facts](M68_LEVEL_SETUP_FACTS_RELAY.md) and
+[assembly/validation](M68_LEVEL_SETUP_INTEGRATION.md). All766 original tests pass;
+this does not prove active configuration or client bootstrap acceptance.
+
+The [unchanged HTTP qualification relay](M68_HTTP_QUALIFICATION_RELAY.md) records
+parent-only runtime fixtures and unresolved DNS/NSS termination, head allocation
+and cooperative cancellation semantics. Actual JSON/identity binding, native
+startup/query/RNG/cipher qualification and admission remain separate gates.
+The new native and JSON work is isolated source outside the production graph.

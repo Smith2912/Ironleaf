@@ -15,6 +15,7 @@ pub mod driver;
 pub mod gameplay;
 pub mod gameplay_inventory;
 pub mod join;
+pub mod level_setup;
 pub mod login;
 pub mod login_gate;
 pub mod packed_position;
