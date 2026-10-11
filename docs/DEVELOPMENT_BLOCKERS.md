@@ -81,3 +81,7 @@ Pure host-issued player-key associations, revocation and dispatch-time lookup no
 ## M23 executable acceptance candidate
 
 The opt-in ironleaf-status-host binary is built but has never been launched. M23_STATUS_HOST.md records the exact future user-run loopback command and observable acceptance gates: experimental status/pong, login/transfer rejection, absolute connection expiry and automatic timed shutdown. User owns all runtime acceptance. Compile/source review supplies no port/firewall/TCP/OS scheduling/client interoperability evidence. Actual online authentication, configuration/play registry/bootstrap and shared gameplay remain blocked by existing release evidence/authority gates. No Railway or current baseline change is needed for this candidate.
+
+## M24 proposed recovery implementation gates
+
+Before implementation, freeze bounded plan/mark layouts and errors, raw-envelope capture/immutable encode/exact-compare APIs, durable nonreused transaction issuance, explicit recovery admission and platform sync capability. Current Windows directory-unconfirmed behavior cannot satisfy the stronger proposed commit sequence. M24 offers no automatic replay/deletion/rollback/repair. Its bounded classification and explicit operator inspection are design, not recovery execution evidence. Status host runtime acceptance remains separate and user-owned.

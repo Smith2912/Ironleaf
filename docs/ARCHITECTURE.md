@@ -315,3 +315,7 @@ A fixed thirteen-byte original operation parser yields requested movement or sam
 ## M23 executable source path
 
 The opt-in status host connects std nonblocking TCP to ConnectionManager -> TransportDriver -> CandidateStream -> Java26_3StatusCandidate. It supplies fixed connection/buffer/work bounds, absolute connection expiry and timed admission-stop/grace/cancellation. This executable remains separate from simulation/world/gameplay. It recognizes status request/pong only and rejects login/transfer without invoking authentication. An actual Windows binary is compile evidence only; no observed client/server interoperability follows.
+
+## M24 proposed recovery boundary
+
+A future journal owner would retain bounded exact BEFORE/AFTER envelopes for at most two chunks plus actors, publish immutable create_new plan evidence before target changes, then record an exact-plan mark after observed AFTER state and required sync acknowledgements. Recovery would classify bounded evidence rather than silently replay or delete it. Current decoded HostStore reads and per-record generation commits do not implement exact raw identity or a journal; stronger directory acknowledgements are unavailable on the current Windows path. The proposal establishes no cross-record transaction or crash consistency.

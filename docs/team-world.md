@@ -545,3 +545,21 @@ also found none. Fourteen bodies total. Pending-token dispatch resolves current
 grant and actorowner before mutation, so explicit revocation/reconnect/restoration
 cannot retarget old intent; admission acknowledgment grants no authentication.
 All owned binding sources/tests/docs frozen, no compiler/test/callback/runtime.
+
+## M24 recovery contract design only, alongside M23
+
+Authored M24_RECOVERY_CONTRACT.md as proposed/unimplemented original bounded plan/
+mark custody, exact BEFORE/AFTER envelope identity rather than generation-only or
+unreviewed hash assumptions, explicit partial/unknown/conflict classification and
+operator-only quarantine/adoption. Actual M21 per-record receipts remain independent;
+required raw-byte compare and stronger plan/mark sync APIs are not present. Windows
+current directory-unconfirmed behavior cannot satisfy proposed durablemark policy.
+Retention/work/scan/report quotas failclosed without pruning/replay/data deletion.
+No Rust/API/fixtures, filescenarios/tests/compiler/runtime/socket/implementationread.
+
+M24 design final freeze: direct final create_new publication replaces ambiguous
+rename/no-clobber wording after root review; partial-final files remain InvalidEvidence
+for inspection. Proposed checksum-free mark carries full exact bounded plan bytes,
+with any compact digest substitution separately review-gated. No recovery implementation,
+layout/API freeze, durability validation or execution claimed. M23 source/fixture
+review evidence relayed to protocol separately; this append belongs to M24 publication.

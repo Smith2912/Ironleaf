@@ -1,11 +1,11 @@
 ## Description
 
-M23 adds an opt-in experimental Java status-only executable using existing bounded candidate/stream/driver/connection owners and standard-library nonblocking TCP. It defaults disabled, requires a literal loopback bind, caps live connections/work/buffers and uses absolute connection expiry plus timed admission-stop/grace/cancellation. Status explicitly identifies Experimental Ironleaf; login/transfer are closed and no authentication/gameplay handler is enabled.
+M24 documents an original proposed bounded journal/manifest recovery contract for M21 world/actor checkpoints: exact raw BEFORE/AFTER identity, immutable create_new plan/mark evidence, ordered partial receipts, retained partial/corrupt files and bounded operator inspection. It adds no Rust API or recovery execution. Required raw capture/encode/compare, durable namespace issuance and platform directory-sync capability remain unimplemented; the current Windows mode cannot meet the stronger proposed sequence.
 
-The actual binary and eight prospective fixture bodies compile, but no socket or runtime was exercised. Grace continues input/output on existing connections; Ctrl+C remains OS termination. Logical resource/deadline bounds do not establish physical memory, wall time, client interoperability or gameplay compatibility. Future user-run command and limitations are in M23_STATUS_HOST.md.
+M23 separately supplies the compiled opt-in loopback experimental status-only executable. No socket was bound and no runtime acceptance, authentication/gameplay compatibility, cross-record atomicity or crash durability is claimed. No automatic deletion/rollback/repair/replay or operator mutation occurs.
 
 ## Validation
 
-Four-team source review, formatting, offline two-job all-target compilation, --no-run linking, Clippy and actual binary build passed.306 authored functions,305 Windows-enabled and one Unix-only source; eight new bodies never executed. No installs/external dependencies/credentials/socket binding/server/client/auth/provider/FS scenarios/Railway/deployment/merge/PR opening. Main, review and old fork preserved. M24 recovery proposal will be published separately.
+World-authored design independently reviewed by root/protocol/simulation; no remaining correction. Documentation diff check passed. Rust source and dependencies unchanged from M23's compile-only checks and actual binary build; no repeat compiler or fixtures were needed. No tests/runtime/socket/FS scenarios/credentials/install/Railway/deployment/merge/PR opening.
 
 > This description was drafted by an AI agent (Codex, GPT-6).

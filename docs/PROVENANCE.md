@@ -217,3 +217,7 @@ Private binding registry generations, unique host-key/actor associations and dis
 ## M23 original status host
 
 The configuration, std nonblocking adapter and timed loop were independently authored over existing original Java candidate/stream/driver/connection code. This adds only path dependencies on existing GPL-3.0-only ironleaf-java and (fixture source) ironleaf-wire; no external packages, implementation, game archives/assets/data or credentials were imported. Protocol facts retain M11's pinned provenance and uncertainty rather than claiming additional release evidence. Eight fixture bodies are prospective authored scripts and were never executed. Existing prior exposure remains accurately documented; no legal clean-room claim.
+
+## M24 design-only recovery provenance
+
+The manifest/mark custody, exact byte identity, retention quotas and inspection classifications are independently authored proposed internal policies over M21 receipts. No external recovery implementation, game source/data, dependency, hash algorithm or credentials were imported. No Rust or fixture API was added and no runtime/FS scenario or compiler was executed for this document-only milestone. Prior exposure remains accurate; there is no legal clean-room or durability/compatibility claim.
