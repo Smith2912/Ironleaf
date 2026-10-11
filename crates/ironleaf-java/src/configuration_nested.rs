@@ -1,4 +1,5 @@
 //! Original borrowed nested configuration subset; structural NBT is not registry/component meaning.
+pub mod builder;
 use core::fmt;
 use ironleaf_nbt::{
     NbtError, NbtLimits, RootMode, parse_prefix,

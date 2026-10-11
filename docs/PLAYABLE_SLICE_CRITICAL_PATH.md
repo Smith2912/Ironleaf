@@ -58,3 +58,12 @@ freeze and explicit current sync-barrier reload. This removes the independent
 record publication gap for that slice. Dynamic identity admission, multi-chunk
 combined persistence and crash recovery remain absent; existing grants require
 host revocation. [Evidence and limits](M54_COHERENT_IDENTITY_PERSISTENCE.md).
+
+M55 supplies actual typed registry/tag payload construction and an isolated finite
+configuration exchange with partial-output/Finish-ack custody. Required26.3 ordering,
+semantic data and authenticated/bootstrap activation remain unverified. The next
+concrete wire handoff is the complete JoinGame0x32 layout including previous-mode
+absence/presence. [Finite fact contract](MINIMAL_JOIN_FACT_CONTRACT.md) lists exact
+data, bootstrap, section/light and cipher gates. Workspace-local OpenSSL3.5.9 is
+approved but acquisition is denied by managed official-host egress; no native or
+crypto adapter qualification follows yet.

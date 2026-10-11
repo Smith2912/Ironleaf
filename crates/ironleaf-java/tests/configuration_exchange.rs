@@ -1,0 +1,398 @@
+//! Fictional original configuration transcripts, with no socket/auth/game execution.
+use ironleaf_java::{
+    configuration::{
+        self, ClientInformation, ClientboundConfiguration, ConfigurationLimits, Identifiers,
+        ServerboundConfiguration,
+    },
+    configuration_exchange::{
+        ConfigurationExchange, ExchangeError, ExchangeEvent, ExchangeLimits, ExchangePhase,
+    },
+    configuration_frame::CandidateConfigurationPayload,
+    configuration_nested::{self, NestedLimits},
+};
+use ironleaf_nbt::NbtLimits;
+use ironleaf_wire::frame::{FrameLimits, encode_uncompressed};
+const REGISTRY: &[u8] = &[1, b'r', 1, 1, b'a', 1, 10, 0];
+const TAGS: &[u8] = &[1, 1, b'r', 1, 1, b't', 1, 0];
+fn limits() -> ExchangeLimits {
+    ExchangeLimits {
+        frame: FrameLimits {
+            maximum_body_bytes: 1024,
+            maximum_length_prefix_bytes: 3,
+        },
+        simple: ConfigurationLimits {
+            maximum_payload_bytes: 1024,
+            maximum_rest_bytes: 1024,
+            maximum_cookie_bytes: 512,
+            maximum_list_entries: 64,
+        },
+        nested: NestedLimits {
+            maximum_payload_bytes: 1024,
+            maximum_entries: 64,
+            maximum_text_bytes: 512,
+            maximum_nbt_bytes: 512,
+            maximum_nbt_nodes: 64,
+            maximum_work_units: 100000,
+            nbt: NbtLimits {
+                maximum_bytes: 512,
+                maximum_depth: 8,
+                maximum_tags: 64,
+                maximum_collection_length: 64,
+                maximum_string_bytes: 256,
+            },
+        },
+        maximum_plan_frames: 32,
+        maximum_queued_bytes: 1024,
+        maximum_inbound_frames: 64,
+        maximum_validation_work: 1_048_576,
+    }
+}
+fn show(e: impl std::fmt::Debug) -> String {
+    format!("{e:?}")
+}
+fn nested(id: i32, bytes: &[u8]) -> Result<CandidateConfigurationPayload<'_>, String> {
+    configuration_nested::decode_clientbound(id, bytes, limits().nested)
+        .map(CandidateConfigurationPayload::Nested)
+        .map_err(show)
+}
+fn exchange() -> Result<ConfigurationExchange, String> {
+    ConfigurationExchange::new(&[nested(7, REGISTRY)?], limits()).map_err(show)
+}
+fn drain(exchange: &mut ConfigurationExchange) -> Result<Vec<u8>, String> {
+    let bytes = exchange.peek_output().ok_or("no output")?.to_vec();
+    exchange.consume_written(bytes.len()).map_err(show)?;
+    Ok(bytes)
+}
+fn settings() -> Result<Vec<u8>, String> {
+    let packet = ServerboundConfiguration::ClientInformation(ClientInformation {
+        language: "en",
+        view_distance: 2,
+        chat_visibility: 0,
+        chat_colors: true,
+        model_customization: 0,
+        main_hand: 1,
+        text_filtering: false,
+        allows_listing: true,
+        particles: 0,
+    });
+    let body = configuration::encode_serverbound(&packet, limits().simple).map_err(show)?;
+    encode_uncompressed(packet.id(), &body, limits().frame).map_err(show)
+}
+
+#[test]
+fn exact_empty_offer_declared_data_and_finish_complete_only_after_drain() -> Result<(), String> {
+    let mut exchange = exchange()?;
+    assert_eq!(exchange.phase(), ExchangePhase::SendingOffer);
+    assert_eq!(exchange.peek_output(), Some(&[2, 0x0f, 0][..]));
+    assert_eq!(exchange.consume_written(4), Err(ExchangeError::WriteCount));
+    exchange.consume_written(2).map_err(show)?;
+    assert_eq!(
+        exchange.receive(&[2, 7, 0]).err(),
+        Some(ExchangeError::UnexpectedPacket)
+    );
+    assert_eq!(exchange.accepted_frames(), 0);
+    exchange.consume_written(1).map_err(show)?;
+    let step = exchange.receive(&[2, 7, 0]).map_err(show)?.ok_or("reply")?;
+    assert!(matches!(step.event, ExchangeEvent::KnownPacksAccepted));
+    assert_eq!(step.consumed, 3);
+    let expected = [&[9, 7][..], REGISTRY, &[1, 3][..]].concat();
+    assert_eq!(exchange.peek_output(), Some(expected.as_slice()));
+    exchange.consume_written(expected.len() - 1).map_err(show)?;
+    assert_eq!(
+        exchange.receive(&[1, 3]).err(),
+        Some(ExchangeError::UnexpectedPacket)
+    );
+    exchange.consume_written(1).map_err(show)?;
+    assert_eq!(exchange.phase(), ExchangePhase::AwaitFinishAck);
+    let finish = exchange.receive(&[1, 3]).map_err(show)?.ok_or("ack")?;
+    assert!(matches!(finish.event, ExchangeEvent::FinishAcknowledged));
+    assert_eq!(exchange.phase(), ExchangePhase::CandidateComplete);
+    assert_eq!(exchange.accepted_frames(), 2);
+    assert_eq!(
+        exchange.receive(&[1, 3]).err(),
+        Some(ExchangeError::Complete)
+    );
+    assert_eq!(exchange.consume_written(0), Err(ExchangeError::NoOutput));
+    Ok(())
+}
+
+#[test]
+fn incomplete_coalesced_and_selected_pack_inputs_preserve_unaccepted_state() -> Result<(), String> {
+    let mut exchange = exchange()?;
+    drain(&mut exchange)?;
+    for input in [&[][..], &[2][..], &[2, 7][..]] {
+        assert!(exchange.receive(input).map_err(show)?.is_none());
+        assert_eq!(exchange.accepted_frames(), 0);
+    }
+    let selected = [8, 7, 1, 1, b'x', 1, b'y', 1, b'z'];
+    assert_eq!(
+        exchange.receive(&selected).err(),
+        Some(ExchangeError::SelectedPacks)
+    );
+    assert_eq!(
+        exchange.receive(&[3, 7, 0, 0]).err(),
+        Some(ExchangeError::Simple(
+            configuration::ConfigurationError::TrailingPayload
+        ))
+    );
+    assert_eq!(
+        exchange.receive(&[1, 3]).err(),
+        Some(ExchangeError::UnexpectedPacket)
+    );
+    assert_eq!(exchange.phase(), ExchangePhase::AwaitKnownPacks);
+    assert_eq!(exchange.accepted_frames(), 0);
+    let coalesced = [2, 7, 0, 1, 3];
+    assert_eq!(
+        exchange
+            .receive(&coalesced)
+            .map_err(show)?
+            .ok_or("reply")?
+            .consumed,
+        3
+    );
+    assert_eq!(exchange.phase(), ExchangePhase::SendingDataAndFinish);
+    assert_eq!(
+        exchange.receive(&coalesced[3..]).err(),
+        Some(ExchangeError::UnexpectedPacket)
+    );
+    drain(&mut exchange)?;
+    assert!(exchange.receive(&coalesced[3..]).map_err(show)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn optional_client_information_is_borrowed_nonprogress_and_lifetime_bounded() -> Result<(), String>
+{
+    let mut policy = limits();
+    policy.maximum_inbound_frames = 3;
+    let mut exchange = ConfigurationExchange::new(&[nested(7, REGISTRY)?], policy).map_err(show)?;
+    drain(&mut exchange)?;
+    let input = settings()?;
+    let step = exchange.receive(&input).map_err(show)?.ok_or("settings")?;
+    let ExchangeEvent::ClientInformation(info) = step.event else {
+        return Err("settings event".into());
+    };
+    assert_eq!(info.language, "en");
+    assert!(
+        info.language.as_ptr() >= input.as_ptr()
+            && info.language.as_ptr() < input.as_ptr().wrapping_add(input.len())
+    );
+    assert_eq!(exchange.phase(), ExchangePhase::AwaitKnownPacks);
+    exchange.receive(&[2, 7, 0]).map_err(show)?;
+    drain(&mut exchange)?;
+    exchange.receive(&input).map_err(show)?;
+    assert_eq!(exchange.phase(), ExchangePhase::AwaitFinishAck);
+    assert_eq!(exchange.accepted_frames(), 3);
+    assert_eq!(
+        exchange.receive(&[1, 3]).err(),
+        Some(ExchangeError::InboundLimit)
+    );
+    assert_eq!(exchange.phase(), ExchangePhase::AwaitFinishAck);
+    Ok(())
+}
+
+#[test]
+fn plan_order_presence_duplicate_names_and_tag_domains_are_explicit_policy() -> Result<(), String> {
+    let valid = nested(7, REGISTRY)?;
+    let tags = nested(0x0e, TAGS)?;
+    let features = CandidateConfigurationPayload::Simple(ClientboundConfiguration::Features(
+        Identifiers::from_encoded(&[0], 64).map_err(show)?,
+    ));
+    assert!(ConfigurationExchange::new(&[features, valid, tags], limits()).is_ok());
+    for plan in [
+        vec![],
+        vec![features],
+        vec![tags, valid],
+        vec![valid, features],
+        vec![valid, tags, valid],
+        vec![valid, valid],
+    ] {
+        assert!(ConfigurationExchange::new(&plan, limits()).is_err());
+    }
+    let missing = [1, b'r', 1, 1, b'a', 0];
+    assert_eq!(
+        ConfigurationExchange::new(&[nested(7, &missing)?], limits()).err(),
+        Some(ExchangeError::MissingRegistryValue)
+    );
+    let duplicate = [1, b'r', 2, 1, b'a', 1, 10, 0, 1, b'a', 1, 10, 0];
+    assert_eq!(
+        ConfigurationExchange::new(&[nested(7, &duplicate)?], limits()).err(),
+        Some(ExchangeError::DuplicateName)
+    );
+    for (bytes, error) in [
+        (
+            &[1, 1, b'x', 1, 1, b't', 1, 0][..],
+            ExchangeError::UnknownTagRegistry,
+        ),
+        (
+            &[1, 1, b'r', 1, 1, b't', 1, 1][..],
+            ExchangeError::InvalidTagId,
+        ),
+        (
+            &[1, 1, b'r', 1, 1, b't', 1, 0xff, 0xff, 0xff, 0xff, 0x0f][..],
+            ExchangeError::InvalidTagId,
+        ),
+        (
+            &[1, 1, b'r', 2, 1, b't', 0, 1, b't', 0][..],
+            ExchangeError::DuplicateName,
+        ),
+        (
+            &[2, 1, b'r', 0, 1, b'r', 0][..],
+            ExchangeError::DuplicateName,
+        ),
+    ] {
+        assert_eq!(
+            ConfigurationExchange::new(&[valid, nested(0x0e, bytes)?], limits()).err(),
+            Some(error)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn exact_aggregate_limits_and_semantic_work_preflight_fail_closed() -> Result<(), String> {
+    let plan = [nested(7, REGISTRY)?];
+    let mut exact = limits();
+    exact.maximum_plan_frames = 1;
+    exact.maximum_queued_bytes = 15;
+    exact.maximum_inbound_frames = 2;
+    assert!(ConfigurationExchange::new(&plan, exact).is_ok());
+    exact.maximum_queued_bytes = 14;
+    assert_eq!(
+        ConfigurationExchange::new(&plan, exact).err(),
+        Some(ExchangeError::QueueLimit)
+    );
+    let mut policy = limits();
+    policy.maximum_plan_frames = 0;
+    assert_eq!(
+        ConfigurationExchange::new(&plan, policy).err(),
+        Some(ExchangeError::PlanLimit)
+    );
+    policy = limits();
+    policy.maximum_validation_work = 0;
+    assert_eq!(
+        ConfigurationExchange::new(&plan, policy).err(),
+        Some(ExchangeError::WorkLimit)
+    );
+    for policy in [
+        ExchangeLimits {
+            maximum_plan_frames: 33,
+            ..limits()
+        },
+        ExchangeLimits {
+            maximum_queued_bytes: 1_048_577,
+            ..limits()
+        },
+        ExchangeLimits {
+            maximum_inbound_frames: 65,
+            ..limits()
+        },
+        ExchangeLimits {
+            maximum_inbound_frames: 1,
+            ..limits()
+        },
+        ExchangeLimits {
+            maximum_validation_work: 1_048_577,
+            ..limits()
+        },
+    ] {
+        assert_eq!(
+            ConfigurationExchange::new(&plan, policy).err(),
+            Some(ExchangeError::InvalidLimits)
+        );
+    }
+    let captured = nested(7, REGISTRY)?;
+    let mut current = limits();
+    current.nested.maximum_entries = 0;
+    assert!(matches!(
+        ConfigurationExchange::new(&[captured], current),
+        Err(ExchangeError::Nested(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn typed_host_registry_and_tags_flow_through_framing_and_exact_partial_drain() -> Result<(), String>
+{
+    use ironleaf_java::configuration_frame::decode_candidate_clientbound_configuration_frame;
+    use ironleaf_java::configuration_nested::{ClientboundNested, NbtValue, builder::*};
+    let value = NbtValue::from_encoded(&[10, 0], limits().nested).map_err(show)?;
+    let entries = [RegistryEntryInput {
+        name: "entry",
+        value,
+    }];
+    let registry = encode_registry_data(
+        RegistryInput {
+            registry: "fictional",
+            entries: &entries,
+        },
+        limits().nested,
+    )
+    .map_err(show)?;
+    let tags = [TagInput {
+        name: "test",
+        entries: &[0],
+    }];
+    let groups = [TagGroupInput {
+        registry: "fictional",
+        tags: &tags,
+    }];
+    let tag_bytes = encode_tags(TagsInput { groups: &groups }, limits().nested).map_err(show)?;
+    let mut owner = ConfigurationExchange::new(
+        &[nested(7, &registry)?, nested(0x0e, &tag_bytes)?],
+        limits(),
+    )
+    .map_err(show)?;
+    assert_eq!(drain(&mut owner)?, [2, 15, 0]);
+    owner
+        .receive(&[2, 7, 0])
+        .map_err(show)?
+        .ok_or("known packs")?;
+    let expected = owner.peek_output().ok_or("output")?.len();
+    assert!(expected < 128);
+    let mut written = Vec::new();
+    for _ in 0..expected {
+        written.push(owner.peek_output().ok_or("remaining")?[0]);
+        owner.consume_written(1).map_err(show)?;
+    }
+    assert_eq!(owner.phase(), ExchangePhase::AwaitFinishAck);
+    let mut offset = 0;
+    for role in [7, 0x0e, 3] {
+        let frame = decode_candidate_clientbound_configuration_frame(
+            &written[offset..],
+            limits().frame,
+            limits().simple,
+            limits().nested,
+        )
+        .map_err(show)?
+        .ok_or("decoded output")?;
+        match (role, frame.payload) {
+            (
+                7,
+                CandidateConfigurationPayload::Nested(ClientboundNested::RegistryData {
+                    registry,
+                    entries,
+                }),
+            ) => {
+                assert_eq!(registry, "fictional");
+                let entry = entries.iter().next().ok_or("entry")?.map_err(show)?;
+                assert_eq!(entry.name, "entry");
+                assert_eq!(entry.value.ok_or("present")?.bytes(), [10, 0]);
+            }
+            (0x0e, CandidateConfigurationPayload::Nested(ClientboundNested::Tags(groups))) => {
+                let group = groups.iter().next().ok_or("group")?.map_err(show)?;
+                assert_eq!(group.registry, "fictional");
+                let tag = group.tags.iter().next().ok_or("tag")?.map_err(show)?;
+                assert_eq!(tag.name, "test");
+                assert_eq!(tag.entries.iter().next().ok_or("id")?.map_err(show)?, 0);
+            }
+            (3, CandidateConfigurationPayload::Simple(ClientboundConfiguration::Finish)) => {}
+            _ => return Err("unexpected output role".into()),
+        }
+        offset += frame.consumed;
+    }
+    assert_eq!(offset, written.len());
+    owner.receive(&[1, 3]).map_err(show)?.ok_or("finish ack")?;
+    assert_eq!(owner.phase(), ExchangePhase::CandidateComplete);
+    Ok(())
+}

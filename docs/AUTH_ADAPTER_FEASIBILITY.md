@@ -85,3 +85,16 @@ and Windows TLS-provider build inputs. Report any needed installation before
 changing the host. Even a successful compile-only adapter would leave LoginGate,
 configuration and play activation closed pending release-specific facts,
 side-channel review and separately authorized runtime evidence.
+
+## Later cloud-native approval and acquisition blocker
+
+The owner explicitly approved workspace-local official OpenSSL3.5.9 installation.
+Normal executor HTTPS to openssl-library.org then failed proxy CONNECT403; the
+managed acquisition path stopped before archive download, build or qualification.
+Installed Debian3.5.7 remains preserved. The
+[precise scoped plan and publisher digest](OPENSSL_WORKSPACE_INSTALL_PLAN.md)
+separate approved installation, verified publisher metadata, pending downloaded
+hash verification and native/link/provider/application qualification. No binding,
+HTTPS graph, lockfile or authentication gate changed in M55. The
+[minimal join fact contract](MINIMAL_JOIN_FACT_CONTRACT.md) records unresolved
+release-specific authentication and encrypted/compressed transition inputs.

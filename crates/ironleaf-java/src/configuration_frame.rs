@@ -65,3 +65,64 @@ pub fn decode_candidate_clientbound_configuration_frame(
         payload,
     }))
 }
+
+/// Borrowed validated first serverbound candidate frame; no phase authority.
+#[derive(Debug, Clone, Copy)]
+pub struct CandidateServerboundConfigurationFrame<'a> {
+    pub consumed: usize,
+    pub payload: crate::configuration::ServerboundConfiguration<'a>,
+}
+
+pub fn decode_candidate_serverbound_configuration_frame(
+    input: &[u8],
+    frame: FrameLimits,
+    simple: ConfigurationLimits,
+) -> Result<Option<CandidateServerboundConfigurationFrame<'_>>, CandidateConfigurationFrameError> {
+    simple
+        .validate()
+        .map_err(CandidateConfigurationFrameError::Simple)?;
+    let Some(packet) =
+        decode_uncompressed(input, frame).map_err(CandidateConfigurationFrameError::Wire)?
+    else {
+        return Ok(None);
+    };
+    let payload = crate::configuration::decode_serverbound(packet.id, packet.payload, simple)
+        .map_err(CandidateConfigurationFrameError::Simple)?;
+    Ok(Some(CandidateServerboundConfigurationFrame {
+        consumed: packet.consumed,
+        payload,
+    }))
+}
+
+/// Encode one established candidate packet role with explicit policy for both
+/// families. Payload validation precedes framing; it establishes no send permit.
+pub fn encode_candidate_clientbound_configuration_frame(
+    packet: &CandidateConfigurationPayload<'_>,
+    frame: FrameLimits,
+    simple: ConfigurationLimits,
+    nested: NestedLimits,
+) -> Result<Vec<u8>, CandidateConfigurationFrameError> {
+    simple
+        .validate()
+        .map_err(CandidateConfigurationFrameError::Simple)?;
+    nested
+        .validate()
+        .map_err(CandidateConfigurationFrameError::Nested)?;
+    let (id, payload) = match packet {
+        CandidateConfigurationPayload::Simple(value) => (
+            value.id(),
+            crate::configuration::encode_clientbound(value, simple)
+                .map_err(CandidateConfigurationFrameError::Simple)?,
+        ),
+        CandidateConfigurationPayload::Nested(value) => (
+            value.id(),
+            crate::configuration_nested::encode_clientbound(value, nested)
+                .map_err(CandidateConfigurationFrameError::Nested)?,
+        ),
+    };
+    ironleaf_wire::frame::encode_uncompressed(id, &payload, frame)
+        .map_err(CandidateConfigurationFrameError::Wire)
+}
+
+const _: () =
+    assert!(core::mem::size_of::<CandidateServerboundConfigurationFrame<'static>>() <= 512);

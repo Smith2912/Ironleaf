@@ -1,4 +1,4 @@
-//! Pure first-frame assertions, compiled/linked only; no transport or phase runs.
+//! Pure bounded first-frame assertions; no socket, authentication or reference process.
 use ironleaf_java::{
     configuration::{ClientboundConfiguration, ConfigurationError, ConfigurationLimits},
     configuration_frame::*,
@@ -149,5 +149,99 @@ fn both_policies_validate_before_incomplete_or_other_family_input() -> Result<()
         CandidateConfigurationPayload::Simple(ClientboundConfiguration::KeepAlive(i64::MIN))
     ));
     assert_eq!(value.consumed, frame.len());
+    Ok(())
+}
+
+#[test]
+fn framed_encoding_matches_literal_finish_offer_and_nested_registry_roles() -> Result<(), String> {
+    let empty = ironleaf_java::configuration::KnownPacks::from_encoded(&[0], 0).map_err(show)?;
+    for (packet, expected) in [
+        (ClientboundConfiguration::Finish, vec![1, 3]),
+        (ClientboundConfiguration::KnownPacks(empty), vec![2, 15, 0]),
+    ] {
+        assert_eq!(
+            encode_candidate_clientbound_configuration_frame(
+                &CandidateConfigurationPayload::Simple(packet),
+                FRAME,
+                simple(),
+                nested()
+            )
+            .map_err(show)?,
+            expected
+        );
+    }
+    // Original fictional registry entry with present unnamed empty compound.
+    let payload = [1, b'r', 1, 1, b'e', 1, 10, 0];
+    let packet = ironleaf_java::configuration_nested::decode_clientbound(7, &payload, nested())
+        .map_err(show)?;
+    assert_eq!(
+        encode_candidate_clientbound_configuration_frame(
+            &CandidateConfigurationPayload::Nested(packet),
+            FRAME,
+            simple(),
+            nested()
+        )
+        .map_err(show)?,
+        [9, 7, 1, b'r', 1, 1, b'e', 1, 10, 0]
+    );
+    assert!(
+        encode_candidate_clientbound_configuration_frame(
+            &CandidateConfigurationPayload::Simple(ClientboundConfiguration::Finish),
+            FRAME,
+            simple(),
+            ironleaf_java::configuration_nested::NestedLimits {
+                maximum_payload_bytes: 0,
+                ..nested()
+            }
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn serverbound_first_frame_retains_fragments_coalesced_tail_and_rejects_trailing_ack()
+-> Result<(), String> {
+    let input = [2, 7, 0, 1, 3];
+    for end in 0..3 {
+        assert!(
+            decode_candidate_serverbound_configuration_frame(&input[..end], FRAME, simple())
+                .map_err(show)?
+                .is_none()
+        );
+    }
+    let first = decode_candidate_serverbound_configuration_frame(&input, FRAME, simple())
+        .map_err(show)?
+        .ok_or("first")?;
+    assert_eq!(first.consumed, 3);
+    assert!(
+        matches!(first.payload,ironleaf_java::configuration::ServerboundConfiguration::KnownPacks(packs) if packs.is_empty())
+    );
+    let second =
+        decode_candidate_serverbound_configuration_frame(&input[first.consumed..], FRAME, simple())
+            .map_err(show)?
+            .ok_or("ack")?;
+    assert_eq!(second.consumed, 2);
+    assert!(matches!(
+        second.payload,
+        ironleaf_java::configuration::ServerboundConfiguration::FinishAcknowledged
+    ));
+    assert!(matches!(
+        decode_candidate_serverbound_configuration_frame(&[2, 3, 0], FRAME, simple()),
+        Err(CandidateConfigurationFrameError::Simple(
+            ConfigurationError::TrailingPayload
+        ))
+    ));
+    assert!(
+        decode_candidate_serverbound_configuration_frame(
+            &[],
+            FRAME,
+            ConfigurationLimits {
+                maximum_payload_bytes: 0,
+                ..simple()
+            }
+        )
+        .is_err()
+    );
     Ok(())
 }
