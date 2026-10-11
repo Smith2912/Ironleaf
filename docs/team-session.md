@@ -650,3 +650,7 @@ separate from this worker's source-only review and no execution. Evidence frozen
 ## M29 lead-recorded milestone evidence
 
 Protocol team authored eight original pure geometry fixture bodies and independently reviewed source/contracts; world/simulation/lead reviews found no required correction. Lead corrected no production behavior; a caller-copy assertion resolved the fixture lint. Compile/link/lint passed; none ran. M30 connected placement fixtures remain outside Cargo/Git until this milestone is published.
+
+## M30 lead-recorded milestone evidence
+
+Protocol team authored eight connected original placement bodies and independently read final source/contracts. World/simulation/lead reviews found no required correction. Current-grant replay, exact reselection, captured expected-target conflicts and rejected proposal custody are source contracts. Compile/link/lint passed; no fixtures or filesystem helpers ran.

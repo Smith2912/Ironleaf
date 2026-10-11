@@ -655,3 +655,7 @@ prototypepromotion/compile belongsparent. No source/helper/runtime execution.
 ## M29 lead-recorded milestone evidence
 
 World team authored private bounded shape catalog, exact cell-center geometry and resident-only wrapper, with numeric/ownership/work proof; independent fixture/lead/protocol/simulation review found no required production correction. Eight new bodies compile only. No imported game shapes/data or observation/mutation/recovery execution.
+
+## M30 lead-recorded milestone evidence
+
+World team independently reviewed final selected-placement source, eight connected bodies and custody/owner/dirty/CAS contracts. No required correction. Original full reselection and unchanged target expectation separate geometry refusal from ordinary empty-shape target conflict. Actor/inventory state unchanged. Lead compile-only checks passed; no storage/observation/recovery or gameplay execution.

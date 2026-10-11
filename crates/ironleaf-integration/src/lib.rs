@@ -14,6 +14,7 @@ pub mod generation;
 pub mod generation_jobs;
 pub mod lifecycle;
 pub mod movement;
+pub mod placement;
 pub mod recovery_plan;
 pub mod recovery_receipts;
 pub mod resident_interactions;

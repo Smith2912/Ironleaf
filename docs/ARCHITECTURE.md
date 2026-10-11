@@ -339,3 +339,7 @@ BoundBlockIntentQueue keeps pending grants unresolved until a synchronous immuta
 ## M29 host-shape observations
 
 A private ShapeCatalog copies fully validated host AABBs for opaque states, with explicit empty mappings and typed unknown states. Cell-center segments use 1024 ticks/cell, per-axis delta <=65536 and a checked conservative bounding region <=4096 cells. Exact rational slabs select nearest hits with lexicographic cell/box and X/Y/Z face ties. Resident queries never load, edit or save. Whole region/max-box credits precede all reads; even off-segment missing candidates reject. M30 separately proposes current authority, private owner-bound proposals and complete reselection before explicit placement CAS.
+
+## M30 explicit selected placement
+
+Untrusted PlacementIntent carries only host token, expected actor revision and delta; trusted PlacementPolicy/catalog are separate. Readonly proposal checks actor authority/residency, segment/target reach, checked outward-face adjacency and host replaceability. Its private non-Clone state binds original intent, exact hit, catalog borrow, copied policy, target expectation and session owner. Consuming apply rejects foreign owner before debit, revalidates current grant/actor and full selection under exclusive world access, then calls one M27 CAS without refreshing expected target state. Preaccepted rejection returns proposal inline; read work stays spent, while accepted dispatch consumes action/proposal even for individual conflict. No actor/inventory mutation or post-effect result allocation occurs.

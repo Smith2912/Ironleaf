@@ -241,3 +241,7 @@ The pending block queue, immutable grant/actor admission, original caller-select
 ## M29 original geometry policy
 
 The catalog, local tick unit, conservative region enumeration, rational slab intersection and deterministic tie/credit rules were independently authored from mathematical requirements and existing original resident contracts. No external geometry/game implementation, Minecraft shape/registry data, archive, assets, new package or protocol value was read/imported. Eight independent pure in-memory bodies were compiled, never executed. Prior exposure/retained attribution remain unchanged; no legal clean-room or vanilla compatibility claim. M30 production/test drafts stayed outside Cargo/Git until M29 publication.
+
+## M30 original selected placement policy
+
+The readonly proposal, private catalog/policy/world-owner evidence, repeated live actor/grant checks, full exact reselection and captured target CAS were independently authored over existing original M22/M27/M29 contracts. Production and eight fixture drafts remained outside Cargo/Git until exact M29 publication was verified, then were promoted for compile-only evidence. No Minecraft shape/registry/assets/implementation, external package, credential or new protocol/version fact was imported. Prior exposure and retained attribution are unchanged; no legal clean-room, authenticated gameplay, runtime acceptance or vanilla parity claim.

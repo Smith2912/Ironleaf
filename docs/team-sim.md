@@ -861,3 +861,7 @@ Eight prospective bodies cover revocation/regrant/foreign registry, retired acto
 ## M29 lead-recorded milestone evidence
 
 Simulation team reviewed exact integer bounds, closed slabs, deterministic ties, full conservative region admission and all eight independent fixture bodies. No required production correction. Lead compile/link/lint passed, source-only evidence. M30 proposal authority/reselection/CAS requirements are original design, not runtime/parity evidence.
+
+## M30 lead-recorded milestone evidence
+
+Simulation team independently reviewed private owner/catalog/policy evidence, whole-hit reselection, widened reach, credit/retry accounting and all eight source fixtures. No required correction; exact3/4 hit and three/six/nine-cell allowance assertions are prospective. Lead compile/link/lint passed; no actor/world/FS/geometry scenario execution.

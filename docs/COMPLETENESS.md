@@ -163,3 +163,7 @@ Current host grants and revocation now gate original resident block CAS through 
 ## M29 scope
 
 Original bounded selection geometry and host shape ownership now exist. Eight authored fixture bodies compile only; no geometry query has executed. Opaque states never infer shapes. Empty mapped shapes, missing mappings and unavailable residents are distinct. Fixed cell-center origin and conservative whole bounding-volume inspection are original policies; long diagonal queries can exceed the volume cap even below the delta cap. Collision occupancy, eye position, block tags, packet mapping and vanilla ray/shape parity remain absent. M30 is requirements only at this milestone.
+
+## M30 scope
+
+Original selected placement now connects validated host shapes to live grant/revision checks and explicit CAS with owner-bound proposal custody. Eight prospective connected bodies compile only. Revocation or changed complete hit refuses action; an empty-shape target state change can produce ordinary captured-expectation CAS conflict. Changed writes alone dirty world and add seven notices. Inventory, actor revisions and grants are unchanged. No survival item cost, body collision, multi-block rule, Minecraft shape provenance, authenticated play or vanilla placement parity follows. A joint actor/world mutation contract is needed for inventory-consuming placement.

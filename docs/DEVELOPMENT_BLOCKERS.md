@@ -109,3 +109,7 @@ Host-bound pending block requests now connect live grant/revocation, actor revis
 ## M29 next placement seam
 
 Bounded original selection now provides exact hits from admitted host shapes. Next is M30's owner-bound readonly placement proposal, checked outward-face target, current binding/revision/reach checks and later complete reselection before captured target CAS. It must reject revocation and changed nearer geometry between selection/action. Shapes remain original host data; no Minecraft catalog was admitted. Inventory-consuming placement still needs a separate atomic actor/world contract; vanilla parity, authentication and Unsupported durability/recovery remain blocked or unverified.
+
+## M30 next concrete obstacle
+
+World-only selected placement is now implemented with full reselection, current grant/revision/reach and target CAS. Adding item consumption via independent actor/world calls could leave partial effects. The next safe step is a bounded in-memory prepared joint transaction binding actor/world owners, grant generation, actor revision, geometry, inventory slot expectation and target expectation; reserve all fallible storage/notices/reports before either commit, preserve both owners on rejection and advance both dirty revisions exactly once on changed success. See M30_INTEGRATION_REVIEW.md. This is original-policy design work, separate from missing runtime evidence, Minecraft shape/registry admission, network authentication and Unsupported persistence recovery.

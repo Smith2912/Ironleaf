@@ -1,11 +1,11 @@
 ## Description
 
-Original bounded segment selection now queries an admitted private host shape catalog. Exact fixed-tick slabs, closed endpoints and deterministic ties distinguish explicit empty shapes from unknown states/residents. The conservative entire bounding region must be known, including off-segment cells. Selection never edits, loads or saves.
+Original bounded exact segment selection now reads a private admitted host shape catalog, with closed endpoints and deterministic ties. Missing residents or mappings reject the full conservative candidate region. Selected placement captures readonly evidence in a private world-owner-bound proposal. Explicit action revalidates the current host grant, actor revision/residency/reach and the complete selection before one captured-expectation CAS; revoked grants and changed nearer geometry refuse action.
 
-M30's reviewed design specifies a private owner-bound proposal, current binding/actor/reach checks and full later reselection before target CAS. Its implementation/fixture drafts remain outside Cargo/Git in M29. These are original host policies; no game shape data, authenticated gameplay or vanilla selection parity is enabled. Unsupported persistence recovery and M23's unrun status-only binary remain unchanged.
+Preaccepted action errors return proposal custody with spent readonly work retained. Accepted attempts consume the proposal even for target CAS conflict; changed writes alone dirty world and publish seven notices. Actor inventory/revision is unchanged. These are original host policies, not game shapes, survival rules, network authentication or vanilla compatibility. Inventory-consuming placement requires a joint actor/world transaction contract; persistence recovery staysUnsupported and M23 remains unrun.
 
 ## Validation
 
-Four-team source review found no remaining correction. Formatting/check, offline two-job all-target compilation, --no-run linking and warnings-denied Clippy passed after a narrow fixture copy assertion fixed an unused-assignment lint. Eight new pure geometry fixture bodies compiled, none executed;348 authored bodies,347 Windows-enabled plus one Unix-only. No tests/query/provider/helper/FS scenario/runtime/auth/credentials/install/Railway/merge/PR opening.
+Four-team source/fixture/contracts review found no remaining correction. Formatting/check, offline two-job all-target compilation, --no-run fixture linking and warnings-denied Clippy passed separately for M29/M30. Sixteen new authored bodies compiled, none executed;356 total authored bodies,355 Windows-enabled plus one Unix-only. M29's initial fixture-copy unused-assignment lint was fixed and checks repeated. No geometry/query/provider/helper/FS scenario/runtime/auth/credentials/installs/Railway/main merge/PR opening.
 
 > This description was drafted by an AI agent (Codex, GPT-6).
