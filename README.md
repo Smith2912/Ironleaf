@@ -102,3 +102,5 @@ M43 adds an [original bounded palette container](docs/M43_PALETTE_CONTRACT.md) o
 M44 adds [bounded candidate play payloads](docs/M44_PLAY_CONTRACT.md) and [pure outbound framing](docs/M44_FRAME_CONTRACT.md) for keepalive, position and opaque chunk/light outer data. [Compiler evidence](docs/M44_INTEGRATION.md) records thirteen new unrun bodies and the typed-builder/section/bootstrap gaps.
 
 M45 adds [typed bounded chunk outer construction](docs/M45_CHUNK_BUILDER_CONTRACT.md) connected to candidate framing. Ten new bodies compile only. The [capability map](docs/REMAINING_CAPABILITIES.md) names concrete remaining server features and evidence gates; M46 proceeds with original world light computation.
+
+M46 adds [original bounded resident block light](docs/M46_LIGHT_CONTRACT.md), computing a finite local fixed point from explicit host properties and historical faces. Seven new bodies compile only. [Evidence](docs/M46_INTEGRATION.md) preserves the wire/skylight/registry/activation gates and identifies bounded output delivery as the next source gap.

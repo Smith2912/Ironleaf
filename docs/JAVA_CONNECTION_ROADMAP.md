@@ -171,3 +171,7 @@ A finite pinned relay supports pure keepalive, position/acceptance and opaque ch
 ## M45 typed outer construction
 
 Explicit host fields now construct validated candidate chunk outer payloads and frames without a pre-encoded input. Opaque sections, registry/dimension/light semantics and activation stay gated. The next source operation computes original bounded block light under declared host policies; concrete remaining executable capabilities are in REMAINING_CAPABILITIES.md.
+
+## M46 concrete world-light computation
+
+Original local block light is now derived from explicit host emission/attenuation and historical boundary values, with bounded preallocation/propagation and immutable owner custody. It supplies no modern light masks or packed update bytes. Stateful output delivery remains a concrete network gap; compatible section/light/dimension/registry facts, bootstrap and authenticated admission remain release gates.

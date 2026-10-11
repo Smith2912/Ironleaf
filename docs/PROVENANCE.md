@@ -316,3 +316,7 @@ Parent finite relay cites pinned mj41/Dallas schemas and authored BungeeCord/Neo
 ## M45 typed outer construction
 
 Typed construction reuses the finite M44 factual relay and original crate-private bounded NBT budget/validator. Ten authored fixture bodies and complete source received four-team review; a fixture borrowing error was compiler-diagnosed and repaired with immutable inputs. No implementation/schema/registry/asset data was fetched/imported, dependencies/licenses changed or runtime executed. Prior exposure and compatibility/clean-room limitations remain unchanged.
+
+## M46 independently specified light computation
+
+The finite monotone solver follows an explicitly independent original contract over original resident world APIs and fictional host-provided state properties/boundaries. Seven prospective fixtures and production received four-team source review; the compiler identified fixture integer annotations subsequently repaired. No external implementation, protocol data, registry contents, assets or archive was read/imported for this algorithm. No dependencies/licenses changed or runtime executed; no Minecraft lighting or legal clean-room claim follows.
