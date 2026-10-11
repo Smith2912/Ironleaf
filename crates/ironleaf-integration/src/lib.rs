@@ -12,6 +12,8 @@ pub mod generation;
 pub mod generation_jobs;
 pub mod lifecycle;
 pub mod movement;
+pub mod recovery_plan;
+pub mod recovery_receipts;
 pub mod session;
 pub mod session_queue;
 

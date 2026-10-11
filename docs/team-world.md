@@ -563,3 +563,31 @@ for inspection. Proposed checksum-free mark carries full exact bounded plan byte
 with any compact digest substitution separately review-gated. No recovery implementation,
 layout/API freeze, durability validation or execution claimed. M23 source/fixture
 review evidence relayed to protocol separately; this append belongs to M24 publication.
+
+## M25 pure bounded journal representation
+
+Authored storage/src/journal.rs and M25_JOURNAL.md: borrowed exact BEFORE/AFTER
+ILCF/ILAF envelopes, original ILJP/ILJM version-one framing, at most two sorted
+chunks plus exactly one final Actors record, checked successor generations and
+full-plan mark identity. Complete framing/order/count/retention/trailing scans
+precede descriptor allocation; nested existing pure body decoders may allocate
+bounded temporary records. Marks validate ordered receipts but establish no
+filesystem action or durability proof. No capture/compare/publication/issuance,
+recovery, quarantine, deletion or replay operation is implemented. No compiler,
+tests, filesystem scenario, socket, callback, runtime, install or imported source.
+Source/docs ready for independent review; parent owns compile-only verification.
+
+M25 independent source review: root receipt bridge/two fixture bodies preserve
+Failed visible receipts and NotAttempted unknown visibility, correlate reported
+AFTER generations, and only add directory-unconfirmed blocked reasons. Six planner
+fixtures reviewed for exact raw identity, observations/history/caps and blocked
+proposals; two helper-shadowing source compile issues relayed to their owner.
+Five protocol journal fixture bodies reviewed literal42/61/68-byte layouts,
+borrowed byte identity, truncation/caps/order/generations and caller receipt flags
+without required correction. No helper, callback, test or compiler was executed.
+
+M25 final freeze: planner owner renamed make_plan and all calls, resolving both
+shadowing issues; six final fixtures and planner contract now reviewed without
+remaining correction. Root journal source review found none; five codec plus six
+planner plus two receipt-bridge bodies total13, source reviewed only. Parent may
+format/compile. Owned journal source and documentation are frozen.

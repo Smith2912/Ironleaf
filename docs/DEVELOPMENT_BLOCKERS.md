@@ -85,3 +85,9 @@ The opt-in ironleaf-status-host binary is built but has never been launched. M23
 ## M24 proposed recovery implementation gates
 
 Before implementation, freeze bounded plan/mark layouts and errors, raw-envelope capture/immutable encode/exact-compare APIs, durable nonreused transaction issuance, explicit recovery admission and platform sync capability. Current Windows directory-unconfirmed behavior cannot satisfy the stronger proposed commit sequence. M24 offers no automatic replay/deletion/rollback/repair. Its bounded classification and explicit operator inspection are design, not recovery execution evidence. Status host runtime acceptance remains separate and user-owned.
+
+## M25 implemented subset and next filesystem capability
+
+Pure bounded ILJP/ILJM validation, observation planning and M21 receipt integration now exist. All classifications flag the filesystem adapter unimplemented and block loading; no caller label unlocks execution. Next adapter work needs bounded trusted-root raw-envelope capture with metadata/open caps and oversize sentinel, immutable staged envelope encoding, exact BEFORE-byte comparison coupled to a cooperating-writer lock, create_new final plan/mark publication retaining partial files, and durable nonreused transaction issuance. None is implemented by M25. Path safety, writer exclusion and snapshot isolation need concrete contracts.
+
+The existing Windows std path cannot supply the stronger file-and-directory sync sequence proposed by M24. DirectoryUnconfirmed remains uncertainty; CallerReportedApiAvailable and acknowledgement labels are caller observations, not verified capability. A reviewed platform boundary must report unavailable honestly. No automatic deletion, rollback, repair or replay follows. Runtime/crash qualification remain user-owned and unperformed; M23 remains unchanged and unrun.

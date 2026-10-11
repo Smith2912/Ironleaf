@@ -535,3 +535,27 @@ network/service request, installation, research or deployment was performed by
 this worker. Lead compile-only evidence is separate. Existing narrow derived
 candidate provenance, owner runtime acceptance and authentication/gameplay/release
 evidence gates remain unchanged. This milestone includes no further storage design.
+
+## M25 pure journal/planner source review addendum
+
+[M25_REVIEW.md](M25_REVIEW.md) records final independent review of the bounded
+borrowed journal/mark codec, pure observation planner and coordinated receipt
+bridge. Authored five journal fixture bodies and reviewed six planner plus two
+receipt bodies (thirteen total). World independently reviewed the five journal
+bodies without required correction. No remaining source finding was identified.
+
+Complete structural scan and nested validation, checked generation succession,
+exact envelope/plan equality, independent byte/count caps and actual descriptor
+reservation match the reviewed contract. Allocation errors remain resource errors.
+Caller acknowledgement/capability and receipt durability labels are not proof.
+Every planner decision still blocks loading and retains evidence/dirty owners;
+filesystem-adapter-unimplemented and adapter-needed remain unconditional. The
+receipt bridge preserves failed-visible commits and NotAttempted separately,
+adding directory uncertainty without inventing durable plan/mark acknowledgement.
+
+This worker executed no compiler, fixture/helper, runtime, filesystem scenario,
+socket/status executable, callback/provider, authentication or network operation.
+No external source or data was retrieved/imported. Parent compile-only evidence
+is separate. Filesystem publication, raw host recheck, durable namespace issuance,
+recovery execution and crash/runtime acceptance remain unimplemented gates; no
+automatic repair/delete/replay or cross-record atomicity is claimed.

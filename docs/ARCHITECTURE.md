@@ -319,3 +319,7 @@ The opt-in status host connects std nonblocking TCP to ConnectionManager -> Tran
 ## M24 proposed recovery boundary
 
 A future journal owner would retain bounded exact BEFORE/AFTER envelopes for at most two chunks plus actors, publish immutable create_new plan evidence before target changes, then record an exact-plan mark after observed AFTER state and required sync acknowledgements. Recovery would classify bounded evidence rather than silently replay or delete it. Current decoded HostStore reads and per-record generation commits do not implement exact raw identity or a journal; stronger directory acknowledgements are unavailable on the current Windows path. The proposal establishes no cross-record transaction or crash consistency.
+
+## M25 pure journal boundary
+
+Storage supplies original ILJP/ILJM borrowed codecs for at most two canonical chunks plus mandatory actors, bounded retained BEFORE/AFTER envelopes and exact next-generation validation. Integration consumes explicit raw observations and caller capability labels to classify identity and inspection needs; M21 partial receipts preserve visible failures and NotAttempted distinctions. Every decision blocks loading and flags the missing filesystem adapter. No discovery, write, deletion, replay, repair or owner mutation is implemented. Nested body validators allocate bounded temporary records; logical byte accounting is not a total heap or CPU deadline guarantee.

@@ -143,3 +143,7 @@ Original actor snapshot/restore and ordered world/actor checkpoints now report p
 ## M23 scope
 
 A compiled opt-in status-only executable now connects bounded protocol owners to nonblocking std TCP source. Default/help/config rejection precede listening; literal loopback and fixed work/connection/buffer/lifetime bounds are explicit. Timed cleanup allows existing request processing for bounded grace, then cancels pending owners. No socket, callback, executable, client or fixture was executed. Status acceptance, OS timing/cleanup, gameplay/authentication and Java/Bedrock compatibility remain unverified. This closes the library-only status source gap without adding a runnable gameplay server.
+
+## M25 scope
+
+Pure bounded journal representation, complete raw identity validation and recovery-decision planning are implemented, including M21 partial receipts. Thirteen prospective fixture bodies compile; none ran. All outcomes retain evidence/dirty owners and block loading until the filesystem adapter exists. No journal publication, durable namespace issuance, recovery execution, atomicity, crash consistency or Java/Bedrock behavior is established. M23 source and built executable remain unchanged and unrun.

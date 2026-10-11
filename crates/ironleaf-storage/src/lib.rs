@@ -2,6 +2,7 @@
 
 pub mod actors;
 pub mod host;
+pub mod journal;
 
 use ironleaf_model::{BlockState, ChunkPos};
 use ironleaf_nbt::{

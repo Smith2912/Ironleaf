@@ -221,3 +221,7 @@ The configuration, std nonblocking adapter and timed loop were independently aut
 ## M24 design-only recovery provenance
 
 The manifest/mark custody, exact byte identity, retention quotas and inspection classifications are independently authored proposed internal policies over M21 receipts. No external recovery implementation, game source/data, dependency, hash algorithm or credentials were imported. No Rust or fixture API was added and no runtime/FS scenario or compiler was executed for this document-only milestone. Prior exposure remains accurate; there is no legal clean-room or durability/compatibility claim.
+
+## M25 original pure recovery implementation
+
+ILJP/ILJM layouts, bounded raw observation classifications and M21 receipt integration are independently authored internal policies from the reviewed M24 contract. No game data, implementation, decompiled source, external dependency, hash algorithm or credentials were imported. Thirteen fixture bodies are prospective source assertions compiled but never executed. Prior exposure remains accurately documented; no legal clean-room, Minecraft save compatibility or crash-durability claim follows.
