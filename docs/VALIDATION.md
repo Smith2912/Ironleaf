@@ -588,3 +588,9 @@ dependencies, credentials, deployment, main merge or agent-opened PR. Original
 terrain stays distinct from vanilla and LoginGate remains blocked. Current safe
 work requires no new user answer; DEVELOPMENT_BLOCKERS records concrete future
 owner inputs and developer research gates separately.
+
+## M19 compile-only evidence - 2026-10-11
+
+Final formatting/check, offline all-target compilation, --no-run fixture linking and clippy with warnings denied passed on installed Windows Rust1.97.1 with two jobs and CARGO_INCREMENTAL=0. Nine crates,259 authored test functions,258 Windows-enabled; one existing Unix-only fixture remains source-only. Six independent actor fixture bodies compiled and never executed. Source reviews found no required correction. Scoped move_actor argument and inline admission-error allowances preserve explicit policy/custody boundaries; no broad lint relaxation.
+
+Admission/retirement/handle/revision/inventory/loaded-world motion assertions are source evidence only. Counter exhaustion, allocation failure, runtime physics, persistence, permissions and release interoperability remain unverified. No tests, helpers, callbacks, filesystem scenarios, runtime, network/auth/crypto/HTTP, servers/clients/oracles/gameplay, installs, new dependencies, credentials or deployment. M20 source remains unexported and its fixtures outside Cargo discovery until this milestone is separately published.

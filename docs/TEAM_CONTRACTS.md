@@ -239,3 +239,7 @@ Readonly capacity establishes no host absence or reservation. Owned snapshot adm
 ## M18 scheduler and command contracts
 
 Private synchronous generation spends reserved worst-case draw credits, including failed attempts, while WorkLimit preflight preserves credits. Staged entry capacity is separate from resident admission and does not reserve it. Failed commit retains snapshot/token; successful commit invalidates the job and preserves dirty session custody. Global process-local issuance rejects foreign/stale tokens without relying on guessed owner names. Mutable access cancels all jobs before any borrow. Queue whole-step rejection preserves FIFO; accepted per-command failures are consumed and earlier effects remain. No cancellation rolls back accepted world effects.
+
+## M19 actor contract
+
+Actor admission errors retain the consumed incoming inventory. Private owner/slot/generation handles select only occupied current custody; exhausted counters do not wrap. Both operations check exact revision and checked successor before mutation/callback. Returned failures preserve position/inventory/revision, while successful blocked or zero-delta motion advances revision. Readonly view grants no mutable escape; retire returns owned state without retaining revision. No parsed input establishes identity or access permission, and caller collision effects remain outside rollback.

@@ -146,3 +146,7 @@ World owns session admission/generation integration and its contract; simulation
 ## M18 ownership
 
 World owns generation scheduler production/contracts. Simulation owns independent connected job fixtures and simulation integration evidence. Lead owns resident command queue, five fixture bodies, module exports, shared docs and final compile/publication. Protocol reviews production/fixtures/custody and records bounds/gates. Existing agents/models reused under the explicit four-team authorization. No execution by any team.
+
+## M19 ownership
+
+World owns actors production and custody contract; lead owns six independent actor fixture bodies, export, shared evidence and compilation/publication. Protocol independently reviews production/contracts/fixtures and freezes M19-only evidence. Simulation authors the separate M20 intent boundary in staging until M19 publishes. Existing four agents/models reused; no test/runtime/callback execution.

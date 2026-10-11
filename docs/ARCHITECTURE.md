@@ -303,3 +303,7 @@ Session snapshot admission checks vacancy, aggregate capacity and editor validit
 ## M18 connected scheduling and queued simulation
 
 GenerationScheduler owns the session, reserved job slots and private staged snapshots. Process-local nonwrapping tokens separate job attempts; duplicates, staging entry limits and caller sample/draw credits gate work. Stage is synchronous; commit rechecks custody and uses a bounded fallible copy so failures retain staged work. Arbitrary mutable session access explicitly cancels all jobs first. A bounded command FIFO then submits to the existing resident step contract, retaining intent on whole-step rejection and consuming accepted individual outcomes. No automatic generation commit, checkpoint, server loop or login activation.
+
+## M19 authoritative actors
+
+Reserved slots own original position, bounded inventory and revision. Private process-owner/slot/generation handles reject retired/reused/foreign selection. Rejected admission returns complete incoming state; retirement returns it once. Exact revision and overflow preflight precede resident motion or inventory transfer. Returned failures preserve actor state; successful operations advance revision even for blocked/no-position-change movement. Actor and world custody remain separate: motion neither mutates world nor advances its step, and world checkpoint does not persist actors. No handle parsing, authentication or permissions.

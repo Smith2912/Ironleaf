@@ -465,3 +465,21 @@ stage error docs to distinguish existing Staged preflight preservation from Pend
 generation-attempt preservation. Reviewed lead SessionCommandQueue source with no
 finding: whole-step rejection retains FIFO, successful step consumes all outcomes.
 Owned M18 source/docs final frozen; no execution or compilation by this team.
+
+## M19 bounded actor custody
+
+Authored actors.rs and M19_ACTORS.md: bounded fixed slots own position/inventory,
+global checked private owner handles plus nonwrapping slot generations, returned
+incoming state on failed admission and exact-once retirement. Expected revision and
+checkedincrement precede callbacks/mutation; existing staged motion and atomic
+inventory transfer preserve state on returned errors. Successful blocked/unchanged
+motion increments revision by original policy. Shared view exposes no mutation,
+no identity/permission/persistence or vanilla gameplay claim. Lead owns independent
+fixtures/module/compile; protocol review. No callback/test/compiler/runtime/helper/
+filesystem fixture/gamecode/import/install executed by this team.
+
+M19 final independent read-only review of six lead actor fixtures found no required
+correction; protocol production/fixture review found none. Scoped move_actor-only
+too_many_arguments allowance approved by lead preserves the explicit API. Numeric
+overflow/exhaustion guards source-reviewed, not fixture-forced. Owned sources/docs
+frozen for lead compile/publication; no test/callback/compiler execution here.

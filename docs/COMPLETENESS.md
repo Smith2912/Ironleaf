@@ -127,3 +127,7 @@ Staged original generation now enters WorldSession under aggregate limits and ex
 ## M18 scope
 
 Bounded generation staging/commit/cancellation now owns the resident lifecycle. Tokens reject stale/foreign jobs, constructor and finish errors retain the complete owner, and duplicate/capacity/budget rejection is explicit. Resident command FIFO connects generated terrain to ordered edits under the existing per-command outcome contract. Original policies and source/compile evidence do not establish runtime correctness, persistence or vanilla/gameplay parity. Next safe work includes bounded actor/intent custody over existing movement/inventory contracts; release rules require separate evidence.
+
+## M19 scope
+
+Bounded authoritative actor ownership now connects original resident point movement and inventory transfer. Six independent source fixtures compile only. No actor persistence, entity/gameplay packet mapping, vanilla physics, network identity or permission system is claimed. Original success-revision policy rejects duplicate old-revision attempts. M20 is being authored separately as bounded requested-intent parsing/dispatch; it is not exported or included in M19.

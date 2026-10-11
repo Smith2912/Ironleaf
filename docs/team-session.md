@@ -412,3 +412,22 @@ or new research was performed by this worker. Authentication stays fail-closed a
 terrain remains original. DEVELOPMENT_BLOCKERS evidence needs were reread and
 require no generic user approval for current pure work; exact auth/config/play/
 lawful-data/worldgen and authorized runtime observation gates remain unchanged.
+
+## M19 actor ownership review addendum
+
+[M19_REVIEW.md](M19_REVIEW.md) records read-only actor production/contract,
+movement/inventory primitive and six lead fixture-body review without a required
+correction. Private process-local checked owner IDs and admission generations
+reject foreign/stale/reused handles; rejected admission returns complete incoming
+inventory inline. Retirement returns state once. Exact expected revision and next
+revision overflow checks precede callbacks or inventory mutation; returned errors
+preserve state, while successful blocked motion deliberately advances revision.
+Generated terrain integration leaves session step and dirty checkpoint token
+unchanged. Exhaustion/allocation/MAX revision branches are source-reviewed only.
+
+No compiler, runtime, tests/filesystem scenarios, callback/provider execution,
+external research or imports were performed by this reviewer. Logical actor and
+inventory caps are not physical memory or callback work quotas. Explicit caller
+retirement handles custody; Drop/process loss remains outside preservation.
+Authentication, permissions, actor persistence and exact-release parity remain
+unsupported. M20 intent review is separate and is not included in this milestone.

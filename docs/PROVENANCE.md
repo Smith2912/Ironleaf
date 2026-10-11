@@ -197,3 +197,7 @@ Session-generation custody and authentication planning/correlation were independ
 ## M18 original custody and intent
 
 Scheduler and resident command queue are independently authored internal policies using existing original generation/session contracts and Rust std. No new protocol facts, external source, game implementation/data or dependency was imported. Private job IDs and conservative work-credit policy make no game behavior claim. Fixtures are authored statements, never captured runtime output. No tests, callbacks, filesystem scenarios, threads, service/network/authentication or helper execution. Prior public-spec exposure remains documented and no legal clean-room claim is made.
+
+## M19 authoritative custody
+
+Actor ownership, handle generations and revision policy are independently authored internal contracts using existing original resident movement and inventory primitives and Rust std. No new external implementation, game data, dependency, identity or permission schema was imported. Six fixtures are authored source, never runtime captures. Existing original physics/collision/terrain and public-spec exposure limits remain accurate. No legal clean-room or vanilla/parity claim.

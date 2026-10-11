@@ -1,28 +1,21 @@
 ## Description
 
-M18 connects bounded original terrain jobs to resident world custody and queued
-simulation. Admission rejects duplicate positions and job backpressure. Private
-staging charges conservative sample/draw credits; explicit commit rechecks world
-and host capacity, retaining the stage on failure. Cancellation discards private
-work only and never unloads committed residents. Private nonwrapping process-local
-tokens reject stale and foreign jobs. Failed construction/finish returns the owner.
-
-Mutable session access reports cancellation of remaining jobs before lifecycle
-changes. A bounded resident command FIFO and original frame adapter then route
-ordered edits through existing session steps. Whole-step rejection retains intent;
-accepted per-command conflicts/failures are consumed without batch rollback.
-No vanilla terrain, player physics, packet mapping, async fairness or Java26.3
-compatibility is claimed. Authentication stays blocked.
+M19 adds original bounded authoritative actor custody over resident point movement
+and atomic inventory transfer. Private owner/slot/generation handles reject stale
+and foreign actors; admission rejection returns incoming inventory intact. Both
+operations preflight exact revision and checked successor. Returned failures retain
+position, inventory and revision; successful blocked movement still advances revision.
+Retirement returns owned state once. Handles are trusted host selectors and confer
+no network identity or permissions. World checkpoints do not persist actors.
 
 ## Validation
 
-Independent source reviews, formatting, offline two-job all-target compilation,
---no-run test-source linking and clippy passed.253 authored fixture bodies,
-252 Windows-enabled; one Unix-only source. Fourteen new fixture bodies compiled
-and never executed. No runtime/test/helper/provider/auth/crypto/network/filesystem
-scenarios, installs, new dependencies, credentials or deployment. Main/review/old
-fork/Railway remain preserved. Human owns PR opening and runtime acceptance.
-Exact auth/configuration/play and lawful game-data evidence remain unresolved;
-current original development can continue without another generic proceed.
+Independent source review, formatting, offline two-job all-target compilation,
+--no-run fixture linking and clippy passed.259 authored test functions,
+258 Windows-enabled; one Unix-only source. Six new fixtures compiled and never ran.
+No callbacks/tests/runtime/network/authentication/filesystem scenarios, new
+dependencies, installs or deployment. Main/review/old fork/Railway remain preserved.
+Original movement/terrain and permission/persistence/release gaps remain explicit.
+Human opens PRs and owns runtime acceptance. M20 intent work is separate and unexported.
 
 > This description was drafted by an AI agent (Codex, GPT-6).
