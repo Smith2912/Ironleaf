@@ -206,6 +206,104 @@ struct Slot {
     actor: Option<ResidentActor>,
 }
 
+/// Exclusive incoming custody. The predicted handle is not live until commit;
+/// cancelling recovers the complete incoming inventory without owner changes.
+#[must_use = "commit admission explicitly or cancel to recover incoming custody"]
+#[derive(Debug)]
+pub struct PreparedActorAdmission<'a> {
+    slot: &'a mut Slot,
+    count: &'a mut usize,
+    change_revision: &'a mut u64,
+    dirty: &'a mut bool,
+    actor: ActorAdmission,
+    handle: ActorHandle,
+    next_count: usize,
+    next_change_revision: u64,
+}
+impl PreparedActorAdmission<'_> {
+    pub fn handle(&self) -> ActorHandle {
+        self.handle
+    }
+    pub fn cancel(self) -> ActorAdmission {
+        self.actor
+    }
+    /// Every check is complete; no lookup, allocation, query or callback follows.
+    pub fn commit(self) -> ActorHandle {
+        self.slot.generation = self.handle.generation;
+        self.slot.actor = Some(ResidentActor {
+            state: self.actor,
+            revision: 0,
+        });
+        *self.count = self.next_count;
+        *self.change_revision = self.next_change_revision;
+        *self.dirty = true;
+        self.handle
+    }
+}
+const _: () = assert!(core::mem::size_of::<PreparedActorAdmission<'static>>() <= 512);
+
+#[cfg(test)]
+mod admission_counter_contract {
+    use super::*;
+    #[test]
+    fn admission_exhaustion_preserves_vacancy_metadata_and_incoming_inventory() -> Result<(), String>
+    {
+        let mut actors = Actors::new(ActorLimits {
+            maximum_actors: 1,
+            maximum_inventory_slots: 1,
+            maximum_stack_count: 10,
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let mut inventory = Inventory::new(1, 1, 10).map_err(|e| format!("{e:?}"))?;
+        let expected = Stack::new(ItemId(3), 2).map_err(|e| format!("{e:?}"))?;
+        inventory
+            .set_slot(0, Some(expected))
+            .map_err(|e| format!("{e:?}"))?;
+        let actor = ActorState {
+            position: BlockPos { x: 0, y: 0, z: 0 },
+            inventory,
+        };
+        actors.slots[0].generation = u64::MAX;
+        actors.dirty = false;
+        actors.persisted_generation = Some(1);
+        let error = match actors.prepare_admission(actor) {
+            Err(error) => error,
+            Ok(_) => return Err("expected generation exhaustion".into()),
+        };
+        assert_eq!(error.error, ActorError::GenerationExhausted);
+        assert_eq!(
+            (
+                actors.count,
+                actors.change_revision,
+                actors.dirty,
+                actors.persisted_generation
+            ),
+            (0, 0, false, Some(1))
+        );
+        assert_eq!(error.actor.inventory.slots(), &[Some(expected)]);
+        actors.slots[0].generation = 0;
+        actors.change_revision = u64::MAX;
+        let error = match actors.prepare_admission(error.actor) {
+            Err(error) => error,
+            Ok(_) => return Err("expected change exhaustion".into()),
+        };
+        assert_eq!(error.error, ActorError::ChangeRevisionOverflow);
+        assert_eq!(
+            (
+                actors.slots[0].generation,
+                actors.count,
+                actors.change_revision,
+                actors.dirty,
+                actors.persisted_generation
+            ),
+            (0, 0, u64::MAX, false, Some(1))
+        );
+        assert!(actors.slots[0].actor.is_none());
+        assert_eq!(error.actor.inventory.slots(), &[Some(expected)]);
+        Ok(())
+    }
+}
+
 #[must_use = "retire actors to recover owned inventory before dropping custody"]
 #[derive(Debug)]
 pub struct Actors {
@@ -483,6 +581,16 @@ impl Actors {
     // Incoming inventory stays recoverable inline; no error-path allocation.
     #[allow(clippy::result_large_err)]
     pub fn admit(&mut self, actor: ActorAdmission) -> Result<ActorHandle, ActorAdmissionError> {
+        self.prepare_admission(actor)
+            .map(PreparedActorAdmission::commit)
+    }
+
+    /// Prepares trusted host admission without publishing a live handle or actor.
+    /// Drop discards incoming custody only; use cancel to recover it explicitly.
+    pub fn prepare_admission(
+        &mut self,
+        actor: ActorAdmission,
+    ) -> Result<PreparedActorAdmission<'_>, ActorAdmissionError> {
         let result = self.admission_slot(&actor);
         let index = match result {
             Ok(index) => index,
@@ -498,17 +606,29 @@ impl Actors {
             Ok(revision) => revision,
             Err(error) => return Err(ActorAdmissionError { actor, error }),
         };
-        self.slots[index].generation = generation;
-        self.slots[index].actor = Some(ResidentActor {
-            state: actor,
-            revision: 0,
-        });
-        self.count += 1; // Vacant bounded slot ensures count is representable.
-        self.changed(change_revision);
-        Ok(ActorHandle {
+        let next_count = match self.count.checked_add(1) {
+            Some(count) if count <= self.limits.maximum_actors => count,
+            _ => {
+                return Err(ActorAdmissionError {
+                    actor,
+                    error: ActorError::Capacity,
+                });
+            }
+        };
+        let handle = ActorHandle {
             owner: self.owner,
             slot: index,
             generation,
+        };
+        Ok(PreparedActorAdmission {
+            slot: &mut self.slots[index],
+            count: &mut self.count,
+            change_revision: &mut self.change_revision,
+            dirty: &mut self.dirty,
+            actor,
+            handle,
+            next_count,
+            next_change_revision: change_revision,
         })
     }
 

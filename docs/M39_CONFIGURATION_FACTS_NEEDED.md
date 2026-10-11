@@ -62,3 +62,9 @@ unsupported structured component. The exact remaining requests are:
 
 These require bounded layout/prose facts, not registry assets or generated data.
 Current helpers do not establish negotiation, authentication or playable join.
+
+A subsequent parent relay supplies agreed registry/tag/pack/report payload facts
+in [M41_CONFIG_FACTS_RELAY.md](M41_CONFIG_FACTS_RELAY.md). That later custody record
+supersedes the unsupplied-layout entries above; M39 production remains unchanged.
+Nested codecs are the next slice. Bootstrap order, contents/omission, component
+semantics and disputed dialog/custom-click remain unresolved.

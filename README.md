@@ -85,3 +85,9 @@ M33 adds [trusted actor-body occupancy](docs/M33_OCCUPANCY.md) before [joint ite
 M34 connects [bounded occupied placement dispatch](docs/M34_OCCUPIED_QUEUE.md) to fresh per-request actor/world observations and retained original intent/proposal custody. Six new bodies compile only. [Static occupied-row evidence](docs/M34_COMPILER_SIZE_REPORT.md) records592-byte rows and enforced per-batch payload limits.
 
 M37 adds [serial collision-motion intents](docs/M37_COLLISION_QUEUE.md) with finite shared batch geometry/work pools and explicit pending/failure custody. M38 connects [body-aware motion and inventory intents](docs/M38_BODY_ACTOR_INTENTS.md) through original bounded frame admission. Fresh authority/revisions are checked per request after prior accepted effects. See [developer status](docs/DEVELOPER_STATUS.md) for actual compiler coverage, unexecuted acceptance candidate and playable/login limitations; milestone numbers do not measure percent complete.
+
+M39 adds [pure bounded configuration payload codecs](docs/M39_REQUIREMENTS.md)
+from a finite pinned fact relay; negotiation and login stay blocked. M40 adds
+[guarded resident actor admission](docs/M40_RESIDENT_ACTOR_ADMISSION.md), coupling
+host actor/inventory custody to resident world and body geometry. These are steps
+toward a playable path, without authenticated joins or compatible play output.

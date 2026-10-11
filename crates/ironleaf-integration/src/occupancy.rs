@@ -44,6 +44,7 @@ struct OwnedBody {
 pub struct BodyCatalog {
     entries: Vec<OwnedBody>,
     maximum_boxes: usize,
+    limits: BodyCatalogLimits,
 }
 impl BodyCatalog {
     pub fn new(
@@ -99,6 +100,68 @@ impl BodyCatalog {
         Ok(Self {
             entries: owned,
             maximum_boxes,
+            limits,
+        })
+    }
+    /// Stages a complete immutable copy under the original configured bounds.
+    /// Neither the input mapping nor an actor owner is mutated on refusal.
+    pub fn with_added_body(
+        &self,
+        handle: ActorHandle,
+        boxes: &[BodyBox],
+    ) -> Result<Self, BodyCatalogError> {
+        if self.entries.iter().any(|entry| entry.handle == handle) {
+            return Err(BodyCatalogError::DuplicateActor);
+        }
+        let count = self
+            .entries
+            .len()
+            .checked_add(1)
+            .ok_or(BodyCatalogError::EntryLimit)?;
+        if count > self.limits.maximum_entries {
+            return Err(BodyCatalogError::EntryLimit);
+        }
+        if boxes.len() > self.limits.maximum_boxes_per_actor {
+            return Err(BodyCatalogError::BoxLimit);
+        }
+        for shape in boxes {
+            for axis in 0..3 {
+                if shape.min[axis] >= shape.max[axis]
+                    || shape.min[axis] < -MAXIMUM_BODY_OFFSET_TICKS
+                    || shape.max[axis] > MAXIMUM_BODY_OFFSET_TICKS
+                {
+                    return Err(BodyCatalogError::InvalidBox);
+                }
+            }
+        }
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(count)
+            .map_err(|_| BodyCatalogError::AllocationCapacity)?;
+        for entry in &self.entries {
+            let mut copied = Vec::new();
+            copied
+                .try_reserve_exact(entry.boxes.len())
+                .map_err(|_| BodyCatalogError::AllocationCapacity)?;
+            copied.extend_from_slice(&entry.boxes);
+            entries.push(OwnedBody {
+                handle: entry.handle,
+                boxes: copied,
+            });
+        }
+        let mut added = Vec::new();
+        added
+            .try_reserve_exact(boxes.len())
+            .map_err(|_| BodyCatalogError::AllocationCapacity)?;
+        added.extend_from_slice(boxes);
+        entries.push(OwnedBody {
+            handle,
+            boxes: added,
+        });
+        Ok(Self {
+            entries,
+            maximum_boxes: self.maximum_boxes.max(boxes.len()),
+            limits: self.limits,
         })
     }
     /// None is missing policy; an empty slice explicitly admits no blocking body.

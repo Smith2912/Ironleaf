@@ -140,3 +140,15 @@ or partial-write negotiation activation order. Old1.12.2 UUID-string success and
 direct-play transitions are deliberately excluded. Keep the gate blocked while
 security dependencies and host/transport verification are unresolved; no custom
 crypto or security claim follows from primitive library calls.
+
+## Current M39 progress and unresolved playable path
+
+Pure candidate payload codecs now cover nineSB/thirteenCB configuration roles
+from a bounded pinned fact relay. They establish no negotiation, bootstrap order,
+mandatory registry contents or table switch. Consult M39_CONFIGURATION_EVIDENCE
+and M39_CONFIGURATION_FACTS_NEEDED for exact implemented roles and missing fields.
+M40 resident actor admission connects host state/body geometry to world residency;
+it creates no authenticated player or Minecraft entity/chunk output. Move/transfer
+or admission fixtures are source evidence, never substitutes for user in-game
+acceptance. The next playable-path work needs registry/tag/resource/component
+layout facts, secure login implementation/evidence and compatible play output.
