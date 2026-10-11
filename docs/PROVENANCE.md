@@ -19,6 +19,15 @@ docs/governance/PULL_REQUEST_TEMPLATE.baseline.md; the active template is now
 newly authored project guidance. See [M58 evidence](M58_PROPRIETARY_SCOPE_TRANSITION.md).
 
 
+M60 adds an original bounded opaque response-body collector and fictional
+negative fixtures, with no HTTP, JSON, crypto or identity implementation. Root
+and protocol team viewed public general-purpose OpenSSL binding/API and reqwest
+documentation and RustSec advisories for the linked implementation plan; no
+library code was copied or dependency resolved. Read-only local native metadata
+is distinguished from linked/runtime qualification. No game implementation,
+registry/schema/archive/asset, credential or live-service response was imported.
+Proprietary scope, historical grants and retained third-party notices remain.
+
 M59 independently extends the isolated configuration exchange from finite
 parent-relayed Java 26.3 role/count/order observations, attributed with their
 limits in M59_CONFIGURATION_PREAMBLE.md. New regression inputs are original

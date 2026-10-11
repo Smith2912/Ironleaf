@@ -11,6 +11,7 @@ pub mod login;
 pub mod login_gate;
 pub mod profile;
 pub mod session;
+pub mod session_response_body;
 pub mod status;
 pub mod stream;
 pub use session::{Phase, Session, SessionError, SessionEvent, SessionStep};

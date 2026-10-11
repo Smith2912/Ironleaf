@@ -98,3 +98,12 @@ hash verification and native/link/provider/application qualification. No binding
 HTTPS graph, lockfile or authentication gate changed in M55. The
 [minimal join fact contract](MINIMAL_JOIN_FACT_CONTRACT.md) records unresolved
 release-specific authentication and encrypted/compressed transition inputs.
+
+## M60 implementation sequence and original body staging
+
+[M60's plan](M60_AUTH_ADAPTER_IMPLEMENTATION_PLAN.md) separates installed metadata,
+pinned native/provider qualification, binding API coverage, application rejection
+composition, exact cipher/compression cutovers, bounded HTTPS and verified identity.
+The context-qualified RSA/provider-query wrapper path remains a design gate.
+Only an original dependency-independent streamed-body collector is implemented;
+no native adapter, HTTP client, dependency graph or activation capability is added.

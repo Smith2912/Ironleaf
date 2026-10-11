@@ -95,3 +95,9 @@ it does not establish mandatory order or supply actual semantic registries/tags.
 [Evidence and limits](M59_CONFIGURATION_PREAMBLE.md). The parent's separate
 bootstrap/mode experiment remains the source of pending facts; previous-mode
 ambiguity and authenticated live activation are still unresolved.
+
+M60 supplies [the concrete authenticated adapter plan](M60_AUTH_ADAPTER_IMPLEMENTATION_PLAN.md)
+and bounded original response-byte staging. It leaves native/provider/API,
+application implicit-rejection composition, HTTPS graph/service identity and
+exact cipher/compression cutovers as separate gates. No live LoginGate consumer,
+cryptographic operation or session-validation request is introduced.
