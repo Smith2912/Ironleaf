@@ -10,6 +10,7 @@ use ironleaf_integration::{
     survival_slice::initialize_survival_slice,
 };
 use ironleaf_java::{
+    bootstrap_state::{BootstrapState, BootstrapStateLimits, decode_state},
     gameplay::{self, GameplayLimits, Movement, PlayerAction, ServerboundGameplay, UseItemOn},
     gameplay_inventory::{InventoryLimits, InventoryPayload, decode_inventory_payload},
     join::{JoinLimits, decode_join},
@@ -167,10 +168,10 @@ fn coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_mod
         Err(BootstrapError::OutputPending)
     ));
     let packets = drain(&mut owner);
-    assert_eq!(packets.len(), 8);
+    assert_eq!(packets.len(), 10);
     assert_eq!(
         packets.iter().map(|p| p.id()).collect::<Vec<_>>(),
-        [0x32, 0x49, 0x27, 0x0c, 0x2e, 0x0b, 0x12, 0x6b]
+        [0x32, 0x41, 0x6b, 0x49, 0x27, 0x60, 0x12, 0x0c, 0x2e, 0x0b]
     );
     assert_eq!(
         packets.iter().map(|p| p.as_bytes().len()).sum::<usize>(),
@@ -190,11 +191,39 @@ fn coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_mod
     assert_eq!(join.fields().spawn.current_mode, 0);
     assert_eq!(join.fields().spawn.previous_mode, None);
     assert!(join.fields().online_mode);
-    assert_eq!(packets[2].as_bytes(), [13, 0, 0, 0, 0]);
-    assert!(packets[3].as_bytes().is_empty());
-    assert_eq!(packets[5].as_bytes(), [1]);
+    assert_eq!(packets[4].as_bytes(), [13, 0, 0, 0, 0]);
+    assert!(packets[7].as_bytes().is_empty());
+    assert_eq!(packets[9].as_bytes(), [1]);
+    assert_eq!(
+        decode_state(
+            0x41,
+            packets[1].as_bytes(),
+            BootstrapStateLimits {
+                maximum_payload_bytes: 16
+            }
+        )
+        .map_err(show)?,
+        BootstrapState::Abilities {
+            flags: 0,
+            fly_speed: 0.05,
+            walk_speed: 0.1
+        }
+    );
+    assert_eq!(
+        decode_state(
+            0x60,
+            packets[5].as_bytes(),
+            BootstrapStateLimits {
+                maximum_payload_bytes: 16
+            }
+        )
+        .map_err(show)?,
+        BootstrapState::CacheCenter { x: 0, z: 0 }
+    );
+    assert_eq!(join.fields().chunk_radius, 1);
+    assert!(!packets.iter().any(|p| p.id() == 0x61 || p.id() == 0x6a));
     let pos = teleport::decode_correction(
-        packets[1].as_bytes(),
+        packets[3].as_bytes(),
         TeleportLimits {
             maximum_payload_bytes: 80,
         },
@@ -209,10 +238,84 @@ fn coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_mod
     ));
     load(&mut owner)?;
     assert!(owner.ready_for_actions());
+    assert_eq!(owner.staged_bytes(), owner.initial_bytes() + 9);
+    assert!(owner.tick().map_err(show)?);
+    assert!(matches!(owner.tick(), Err(BootstrapError::OutputPending)));
+    assert!(matches!(
+        owner.trusted_payload(0x2c, &[]),
+        Err(BootstrapError::OutputPending)
+    ));
+    let health = drain(&mut owner);
+    assert_eq!(health.len(), 1);
+    assert_eq!(health[0].id(), 0x6a);
+    assert_eq!(
+        health[0].as_bytes(),
+        [0x41, 0xa0, 0, 0, 20, 0x40, 0xa0, 0, 0]
+    );
+    assert!(!owner.tick().map_err(show)?);
+    assert!(drain(&mut owner).is_empty());
     assert_eq!(
         owner.network_input(&[0]),
         Err(NetworkRefusal::AuthenticationUnavailable)
     );
+    Ok(())
+}
+#[test]
+fn health_waits_for_explicit_loaded_receipt_without_changing_actor_or_world() -> Result<(), String>
+{
+    let mut owner = fixture()?;
+    drain(&mut owner);
+    let id = owner.gameplay().pending_teleport().ok_or("pending")?.id();
+    let position = owner.gameplay().host().position();
+    ack(&mut owner, id, position)?;
+    owner
+        .trusted_payload(0x0b, &9.0_f32.to_be_bytes())
+        .map_err(show)?;
+    let before = (
+        owner.gameplay().host().position(),
+        owner.gameplay().host().editor().revision(),
+        owner.gameplay().host().actor().map_err(show)?.revision,
+        owner.gameplay().accepted_inputs(),
+        owner.gameplay().host().accepted_actions(),
+    );
+    // Original listener calls never substitute for an explicit loaded receipt.
+    // This is not a reference player-tick or rendered-terrain observation.
+    for _ in 0..61 {
+        assert!(matches!(owner.tick(), Err(BootstrapError::LoadingPending)));
+    }
+    assert!(!owner.loaded());
+    assert!(drain(&mut owner).is_empty());
+    owner.trusted_payload(0x2c, &[]).map_err(show)?;
+    assert!(owner.tick().map_err(show)?);
+    let packets = drain(&mut owner);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(
+        decode_state(
+            packets[0].id(),
+            packets[0].as_bytes(),
+            BootstrapStateLimits {
+                maximum_payload_bytes: 16
+            }
+        )
+        .map_err(show)?,
+        BootstrapState::Health {
+            health: 20.0,
+            food: 20,
+            saturation: 5.0
+        }
+    );
+    assert_eq!(
+        before,
+        (
+            owner.gameplay().host().position(),
+            owner.gameplay().host().editor().revision(),
+            owner.gameplay().host().actor().map_err(show)?.revision,
+            owner.gameplay().accepted_inputs(),
+            owner.gameplay().host().accepted_actions(),
+        )
+    );
+    assert!(!owner.tick().map_err(show)?);
+    assert!(drain(&mut owner).is_empty());
     Ok(())
 }
 #[test]
@@ -312,9 +415,10 @@ fn whole_bootstrap_action_break_and_deferred_receipt_use_actual_inventory() -> R
     assert_eq!(owner.gameplay().pending_ack(), Some(3));
     assert!(owner.tick().map_err(show)?);
     let receipt = drain(&mut owner);
-    assert_eq!(receipt.len(), 1);
+    assert_eq!(receipt.len(), 2);
     assert_eq!(receipt[0].id(), 0x04);
     assert_eq!(receipt[0].as_bytes(), [3]);
+    assert_eq!(receipt[1].id(), 0x6a);
     let before = owner.gameplay().accepted_inputs();
     assert!(
         send(
@@ -379,7 +483,7 @@ fn matching_teleport_id_cannot_authorize_remote_coordinates_or_skip_loading() ->
 fn bootstrap_aggregate_failure_and_invalid_controls_leave_external_credits_or_flags_unchanged()
 -> Result<(), String> {
     let owner = fixture()?;
-    let exact = owner.initial_bytes();
+    let exact = owner.staged_bytes();
     for cap in [0, exact - 1, MAXIMUM_BOOTSTRAP_BYTES + 1] {
         let mut credits = budget();
         let original = credits;

@@ -1,5 +1,9 @@
 # M65 bounded trusted bootstrap and actions
 
+Historical M65 receipt. [M67](M67_BOOTSTRAP_STATE_INTEGRATION.md) subsequently
+adds abilities/cache center, corrects selected-role ordering and stages later
+health without an initial radius packet. Authentication stays closed.
+
 Join, teleport, pending custody and coordinate actions now connect to one owned
 original host through CandidateBootstrap. Network admission stays closed. This
 is a partial trusted payload assembly, not a complete playable bootstrap.

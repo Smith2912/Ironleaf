@@ -12,12 +12,13 @@ use crate::{
 };
 use ironleaf_integration::section_projection::ProjectionCredits;
 use ironleaf_java::{
+    bootstrap_state::{BootstrapState, BootstrapStateError, BootstrapStateLimits, encode_state},
     core_profile::{CandidateCoreProfile, CoreProfileError},
     join::{CommonSpawnInfo, JoinError, JoinFields, JoinInput, JoinLimits, encode_join},
 };
 
 pub const MAXIMUM_BOOTSTRAP_BYTES: usize = 262_144;
-pub const BOOTSTRAP_PACKETS: usize = 8;
+pub const BOOTSTRAP_PACKETS: usize = 10;
 #[derive(Debug, Clone, Copy)]
 pub struct BootstrapSpec {
     pub player_id: i32,
@@ -45,6 +46,7 @@ pub enum BootstrapError {
     Join(JoinError),
     Chunk(CandidateChunkError),
     Gameplay(GameplaySliceError),
+    State(BootstrapStateError),
 }
 #[derive(Debug)]
 pub struct BootstrapPacket {
@@ -100,6 +102,9 @@ pub struct CandidateBootstrap {
     gameplay: GameplaySlice,
     packets: Vec<BootstrapPacket>,
     initial_bytes: usize,
+    staged_bytes: usize,
+    health: Option<BootstrapPacket>,
+    health_ready: bool,
     batch_received: bool,
     loaded: bool,
 }
@@ -199,15 +204,59 @@ impl CandidateBootstrap {
         if position.id != 0x49 {
             return Err(BootstrapError::Mapping);
         }
-        let bytes = join.len()
-            + chunk.payload().len()
-            + position.as_bytes().len()
-            + inventory.as_bytes().len()
-            + selected.as_bytes().len()
-            + 6;
-        if bytes > limits.maximum_bytes {
-            return Err(BootstrapError::OutputLimit);
-        }
+        let state_limits = BootstrapStateLimits {
+            maximum_payload_bytes: 16,
+        };
+        // Explicit original survival initialization. Speeds match the relayed
+        // scalar defaults; they do not change the ground-only movement model.
+        let abilities = encode_state(
+            &BootstrapState::Abilities {
+                flags: 0,
+                fly_speed: 0.05,
+                walk_speed: 0.1,
+            },
+            state_limits,
+        )
+        .map_err(BootstrapError::State)?;
+        let center = gameplay.host().editor().position();
+        let cache = encode_state(
+            &BootstrapState::CacheCenter {
+                x: center.x,
+                z: center.z,
+            },
+            state_limits,
+        )
+        .map_err(BootstrapError::State)?;
+        // The slice has no damage/hunger mechanics. This one-time original
+        // initialized display baseline is not ongoing survival simulation.
+        let health = encode_state(
+            &BootstrapState::Health {
+                health: 20.0,
+                food: 20,
+                saturation: 5.0,
+            },
+            state_limits,
+        )
+        .map_err(BootstrapError::State)?;
+        let loading = [13, 0, 0, 0, 0];
+        let finish = [1];
+        let bytes = payload_bytes(
+            &[
+                join.len(),
+                abilities.as_bytes().len(),
+                selected.as_bytes().len(),
+                position.as_bytes().len(),
+                loading.len(),
+                cache.as_bytes().len(),
+                inventory.as_bytes().len(),
+                0,
+                chunk.payload().len(),
+                finish.len(),
+            ],
+            limits.maximum_bytes,
+        )?;
+        let staged_bytes = payload_bytes(&[bytes, health.as_bytes().len()], limits.maximum_bytes)?;
+        let health = BootstrapPacket::copy(0x6a, health.as_bytes())?;
         let mut packets = Vec::new();
         packets
             .try_reserve_exact(BOOTSTRAP_PACKETS)
@@ -216,22 +265,27 @@ impl CandidateBootstrap {
             id: 0x32,
             bytes: join,
         });
+        packets.push(BootstrapPacket::copy(0x41, abilities.as_bytes())?);
+        packets.push(BootstrapPacket::copy(0x6b, selected.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x49, position.as_bytes())?);
         // Relayed GameEvent loading13/f32zero, one explicit chunk batch.
-        packets.push(BootstrapPacket::copy(0x27, &[13, 0, 0, 0, 0])?);
+        packets.push(BootstrapPacket::copy(0x27, &loading)?);
+        packets.push(BootstrapPacket::copy(0x60, cache.as_bytes())?);
+        packets.push(BootstrapPacket::copy(0x12, inventory.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x0c, &[])?);
         packets.push(BootstrapPacket {
             id: 0x2e,
             bytes: chunk.into_payload(),
         });
-        packets.push(BootstrapPacket::copy(0x0b, &[1])?);
-        packets.push(BootstrapPacket::copy(0x12, inventory.as_bytes())?);
-        packets.push(BootstrapPacket::copy(0x6b, selected.as_bytes())?);
+        packets.push(BootstrapPacket::copy(0x0b, &finish)?);
         *credits = staged_credits;
         Ok(Self {
             gameplay,
             packets,
             initial_bytes: bytes,
+            staged_bytes,
+            health: Some(health),
+            health_ready: false,
             batch_received: false,
             loaded: false,
         })
@@ -242,8 +296,12 @@ impl CandidateBootstrap {
     pub fn initial_bytes(&self) -> usize {
         self.initial_bytes
     }
+    /// Includes the preencoded one-time health payload held for a loaded tick.
+    pub fn staged_bytes(&self) -> usize {
+        self.staged_bytes
+    }
     pub fn queued_bootstrap(&self) -> usize {
-        self.packets.len()
+        self.packets.len() + usize::from(self.health_ready)
     }
     pub fn batch_received(&self) -> bool {
         self.batch_received
@@ -263,26 +321,35 @@ impl CandidateBootstrap {
         if !self.packets.is_empty() {
             return Some(BootstrapOutput::Bootstrap(self.packets.remove(0)));
         }
-        self.gameplay.pop_output().map(BootstrapOutput::Gameplay)
+        if let Some(packet) = self.gameplay.pop_output() {
+            return Some(BootstrapOutput::Gameplay(packet));
+        }
+        if self.health_ready {
+            self.health_ready = false;
+            return self.health.take().map(BootstrapOutput::Bootstrap);
+        }
+        None
     }
     pub fn network_input(&self, bytes: &[u8]) -> Result<(), NetworkRefusal> {
         self.gameplay.network_input(bytes)
     }
     pub fn tick(&mut self) -> Result<bool, BootstrapError> {
-        if !self.packets.is_empty() {
+        if !self.packets.is_empty() || self.health_ready {
             return Err(BootstrapError::OutputPending);
         }
         if !self.ready_for_actions() {
             return Err(BootstrapError::LoadingPending);
         }
-        self.gameplay.tick().map_err(BootstrapError::Gameplay)
+        let output = self.gameplay.tick().map_err(BootstrapError::Gameplay)?;
+        self.health_ready = self.health.is_some();
+        Ok(output || self.health_ready)
     }
     pub fn trusted_payload(
         &mut self,
         id: i32,
         payload: &[u8],
     ) -> Result<BootstrapReport, BootstrapError> {
-        if !self.packets.is_empty() || self.gameplay.queued_outputs() != 0 {
+        if !self.packets.is_empty() || self.health_ready || self.gameplay.queued_outputs() != 0 {
             return Err(BootstrapError::OutputPending);
         }
         match id {
@@ -326,4 +393,18 @@ impl CandidateBootstrap {
             }
         }
     }
+}
+
+/// Callers supply a fixed list of locally encoded payload lengths. All sums are
+/// checked before packet copies and before caller credits are committed.
+fn payload_bytes(lengths: &[usize], maximum: usize) -> Result<usize, BootstrapError> {
+    lengths.iter().try_fold(0_usize, |sum, length| {
+        let total = sum
+            .checked_add(*length)
+            .ok_or(BootstrapError::OutputLimit)?;
+        if total > maximum {
+            return Err(BootstrapError::OutputLimit);
+        }
+        Ok(total)
+    })
 }

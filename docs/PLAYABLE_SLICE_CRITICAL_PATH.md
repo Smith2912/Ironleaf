@@ -153,3 +153,13 @@ teleport. Exact abilities/cache-center/radius/health layouts and mandatory order
 remain factual dependencies; the candidate is explicitly partial. All748 original
 tests passed. Authenticated network, qualified native/HTTP/cipher ownership and
 active-client acceptance remain closed. [Assembly receipt](M65_HOST_ASSEMBLY.md).
+
+M67 adds finite abilities/cache/health scalar codecs and a ten-role initial
+assembly tied to the actual chunk and authoritative position. Initial view radius
+stays in Join; radius-change61 is not sent initially. One preencoded health
+baseline is published on the first explicitly loaded trusted tick, without
+adding damage/hunger mechanics or a loading timeout fallback. All757 original
+tests passed. Known difficulty/world-border/clocks/default-spawn/tick-rate roles
+and omission/active-client evidence remain concrete bootstrap work, alongside
+closed authentication/native/HTTP/cipher/transport gates.
+[Integration and validation receipt](M67_BOOTSTRAP_STATE_INTEGRATION.md).
