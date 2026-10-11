@@ -253,3 +253,7 @@ Actor inventory staging, fallible bounded snapshot capture, private target-edito
 ## M32 original serial joint queue
 
 The bounded queue, inline outcome custody and eight connected fixture bodies were independently authored over original M31 contracts. Production/fixtures stayed outside Cargo/Git until exact M31 publication. No game source/data/registry, assets, new dependency, credential or protocol value was imported. Prior exposure and retained attribution remain unchanged; no legal clean-room, vanilla parity or runtime acceptance claim.
+
+## M33 original body occupancy and size audit
+
+Host-owned bounded body boxes, exact contact policy and revision-bound joint wrapper were independently authored over original contracts. Nine fixture bodies compile only. Compiler LLVM text supplied static value widths/allocation evidence without executing a probe. No game source/data/registry/assets, external dependency, credential or protocol fact was imported. Prior exposure and attribution unchanged; no legal clean-room or vanilla parity claim.

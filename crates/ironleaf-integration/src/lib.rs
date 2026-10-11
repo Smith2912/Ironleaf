@@ -16,10 +16,13 @@ pub mod item_placement;
 pub mod item_placement_queue;
 pub mod lifecycle;
 pub mod movement;
+pub mod occupancy;
+pub mod occupied_placement;
 pub mod placement;
 pub mod recovery_plan;
 pub mod recovery_receipts;
 pub mod resident_interactions;
+pub mod retained_sizes;
 pub mod session;
 pub mod session_queue;
 

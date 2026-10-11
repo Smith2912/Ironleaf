@@ -121,3 +121,7 @@ Joint changed-only item/world action is now implemented with private staged cust
 ## M32 next concrete obstacle
 
 Serial joint item-intent dispatch is implemented. Placement still lacks bounded actor-body occupancy checks: point actor positions and selection shapes do not prove replacement clearance. Next needs original admitted body shapes, bounded candidate inspection and current actor/world revision revalidation before joint staging. Authentication remains fail-closed, vanilla parity unverified and recovery capability Unsupported.
+
+## M33 next connected slice
+
+Occupancy-gated synchronous item placement is implemented. Next is serial occupied intent dispatch with fresh per-request actor/world observations, bounded preallocated outcome custody and its own retained-row budget. Body geometry is immutable host policy; movement remains point-based and body-aware movement, support/multi-block rules and vanilla admission remain absent. Auth/recovery gates unchanged.

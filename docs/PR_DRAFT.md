@@ -1,11 +1,11 @@
 ## Description
 
-Original item-cost placement stages inventory and target-world candidates before either owner changes. Authority, revision, geometry, exact stack/item/count, target expectation, accounting and reserved notices preflight before a direct commit without returned errors. Conflicts/no-change never debit items. Ordered partial checkpoint receipts remain explicit; in-memory returned-error atomicity adds no disk/crash guarantee.
+Original trusted actor-body occupancy now gates prepared item/world placement. Bounded immutable body boxes and replacement shapes use exact integer geometry with explicit face/edge/corner contact policy. Every live actor, including the placer, requires mapped geometry; explicit empty mappings are nonblocking. Inspection allocates nothing and leaves actor/world state unchanged. Aggregate actor revision and world step must still match before fresh inspection and existing joint authority/stack/geometry/target preparation.
 
-A bounded serial queue now observes current owners after earlier joint commits, retains original intents and per-request revision metadata, and returns failed action proposals inline for fresh retry. Whole admission reserves result storage before effects. Later failures preserve earlier successes. Host item/shape policy remains independent from wire claims; authentication stays fail-closed, vanilla parity unverified and M23 unrun.
+Returned failures preserve inline proposal custody before live changes. Scoped large-error allowances now have compile-time value/count budgets and exact installed-target compiler size/allocation evidence. Heap-backed rows and finite authored call chains avoid input-sized stack objects; total runtime stack headroom remains unverified. Existing partial persistent receipts stay explicit, auth/recovery gates unchanged and M23 unrun. Trusted original geometry establishes no vanilla parity.
 
 ## Validation
 
-Four-team independent source/fixture review found no remaining behavioral correction. Formatting/check, offline two-job all-target compilation, --no-run fixture linking and warnings-denied Clippy passed. Twenty new bodies across M31/M32 compile only, none execute;376 total,375 Windows-enabled plus one Unix-only. Missing fixture import corrected before M31 compile; M32 scoped enum-size allowance avoids postcommit failure allocation. No runtime, installs, credentials, Railway change, main merge or agent-opened PR.
+Four-team source review found no production correction; one fixture ownership match corrected before final compilation. Formatting/check, offline two-job all-target checking, --no-run linking and warnings-denied Clippy passed. Nine new bodies compile only,385 total with384 Windows-enabled and one Unix-only. Compiler LLVM text was inspected without executing a size probe. No tests/helpers/geometry/FS scenarios/runtime/auth/install/credentials/Railway/main merge/agent PR.
 
 > This description was drafted by an AI agent (Codex, GPT-6).

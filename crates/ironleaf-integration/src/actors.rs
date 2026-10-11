@@ -203,6 +203,14 @@ impl Actors {
     pub fn len(&self) -> usize {
         self.count
     }
+    /// Readonly physical scan bound, including vacant and exhausted slots.
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+    /// Readonly occupied actor count; distinct from the physical scan bound.
+    pub fn count(&self) -> usize {
+        self.count
+    }
     pub fn is_empty(&self) -> bool {
         self.count == 0
     }

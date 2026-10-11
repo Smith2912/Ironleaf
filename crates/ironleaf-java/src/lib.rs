@@ -11,3 +11,4 @@ pub mod status;
 pub mod stream;
 pub use session::{Phase, Session, SessionError, SessionEvent, SessionStep};
 pub use status::{StatusError, StatusInfo};
+pub mod retained_sizes;

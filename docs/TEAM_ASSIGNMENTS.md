@@ -166,3 +166,7 @@ World owns resident_interactions.rs and its contract. Simulation owns eight inde
 ## M31/M32 ownership
 
 Simulation owns M31 actor staging/counter source and its review; world owns snapshot/editor/session/notice guards and counter source; protocol owns connected requirements/fixtures/review. Lead owns joint wrapper/queue/export, full independent review, shared evidence, compile-only checks and publication. All four reused authorized teams reviewed M32 queue/eight fixtures. Worker files frozen before lead staging. No team executes tests/runtime/helpers/scenarios.
+
+## M33 ownership
+
+World owns occupancy source/contract; simulation owns additive actor scan getters, integration/Java retained-size assertions and audit; protocol owns nine connected fixtures/requirements/review. Lead owns occupied wrapper/exports, independent review, static compiler evidence, compile-only validation and publication. Existing four authorized teams retained. M34 production/fixture drafts stay outside Cargo/Git until exact M33 publication; workers execute no compiler/runtime.

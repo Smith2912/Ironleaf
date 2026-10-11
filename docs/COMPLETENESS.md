@@ -175,3 +175,7 @@ Original positive-item-cost placement now stages both inventory and world candid
 ## M32 scope
 
 Bounded serial joint placement now preserves original request and failed proposal custody, current per-request authority/revisions and earlier successful effects. Eight new source bodies compile only. No batch rollback, actor-body overlap policy, vanilla shape/item rules, authentication or disk atomicity is established.
+
+## M33 scope
+
+Original immutable body geometry, bounded readonly overlap/contact checks and occupied joint placement are implemented. Missing mappings fail closed; empty mappings are explicit nonblocking policy. Nine source bodies compile only. Object-size/count assertions and static compiler allocation review establish no runtime stack, vanilla body-rule, authenticated play or disk-atomicity guarantee.
