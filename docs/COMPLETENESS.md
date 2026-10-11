@@ -11,7 +11,7 @@ remain pending even as implementation proceeds.
 | Exact release/protocol identity | Verified official metadata: protocol 777, world data version 5023; profile fails closed | Passed check/clippy; test source compiled only | Identity established; schemas/runtime compatibility unverified |
 | Primitive VarInt/fixed-width/string encoding | Original bounded codecs | Passed check/clippy; test source compiled only | Historical generic spec only; policy differences unresolved |
 | Uncompressed framing | Borrowed decoder, bounded encoder | Initial library/test source checked | Unverified; version limits unresolved |
-| Compression/encryption/transport | Not implemented | N/A | Missing |
+| Compression/encryption/transport | Bounded original socket-free stream/driver/connection owner; compression/encryption and OS transport absent | M12-M14 compile/source evidence only | No network, fairness or liveness acceptance |
 | Status/login/configuration/authentication | Opt-in reference-backed Java26.3 handshake/status candidate plus generic experimental session; login/transfer/config/auth absent | M11 compile-only evidence | Derived schema layouts, prose-only caps; original policy gaps and runtime acceptance missing; full profile disabled |
 | Registries and data packs | Not implemented | N/A | Missing lawful release data provenance |
 | Chunk coordinate and resident state ownership | Original resident store plus validated snapshot restore | Passed check/clippy; test source compiled only | Not a vanilla world implementation |
@@ -84,3 +84,13 @@ Fragment/coalescence handling, caller work budgets, output backpressure/front ac
 ## M13 driver integration and remaining gates
 
 Socket-free read/process/write callback integration now shares per-call frame/work and IO operation/byte credits, clamps offered spans, tracks Pending and partial acknowledgement, and reports EOF/fault/drain. This supplies no OS networking, deadlines, connection admission, auth, compression, full packet profile or runtime acceptance. JAVA_CONNECTION_ROADMAP remains the concrete parallel sourcing plan. Next unblocked transport milestone is bounded/fair multi-connection admission/retirement and global/per-owner work accounting; actual listener/socket behavior remains separately unverified and unauthorized to run. No broad compatibility claim.
+
+## M14 ownership progress
+
+Fixed-slot admission, checked aggregate buffer/work caps, rotating sweep starts and
+explicit cancel/closed retirement now compose the candidate transport seam. Ten
+new authored fixtures compile only. No timers or OS sockets; fairness/liveness and
+network compatibility remain unverified. The next authorized milestone is bounded
+pure login codecs and a fail-closed authentication boundary from parent-supplied
+pinned derived layouts. Crypto/session-service/negotiation/configuration/play gates
+remain unresolved and unsupported; no offline shortcut enables login.

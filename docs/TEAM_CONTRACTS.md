@@ -206,3 +206,7 @@ Input admission is all-or-none; complete-frame byte/count budgets precede state 
 ## M13 contract
 
 Shared whole-call processing credits never reset inside IO loops. Operation credits include Pending/EOF/errors; positive read/write credits clamp callback spans before invocation. Pending retries onlyon nextdrive, otherdirectionmayprogress. Validfrontwritesacknowledgeonlyactualreportedbytes, no duplicateprefixes. Read0/oversized/write0/error faults abortownedstream; earlierexternalbytes cannotrollback. EOF/drain/Closed inheritance explicit. Callback implementation mustnonblocking/honorofferedspans; globalCPU/deadlines/concurrentconnections external. No OS socket/code/data imports.
+
+## M14 connection contract
+
+Fixed slots retain closed owners until explicit retirement. Rejected admission returns the transport; stale generation handles fail without owner mutation. Aggregate buffer credits are checked before allocation and per-owner drive credits are clamped against shared sweep credits. Every sweep visits a slot at most once, including vacant slots, and caller event capacity is checked before callbacks. Cancellation discards only owned queues with explicit reporting; acknowledged external bytes cannot be recalled. Source scheduling intent is not observed fairness or liveness.

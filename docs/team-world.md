@@ -352,3 +352,26 @@ Reviewed ten independent scripted driver fixture bodies without required correct
 fragmentation, partialfront acknowledgement, sharedcredits, Pending directionality,
 backpressure, EOF/fault boundaries and closednocallback assertions match source.
 Callbacks and test scripts were never executed by this team. M13 files frozen.
+
+## M14 bounded connection manager
+
+Authored java/src/connections.rs and M14_CONNECTIONS.md. Fixed slots privately own
+transport/driver pairs with validated stable generation handles. Rejected admission
+returns the transport; closed/unretired owners remain charged; only explicit closed
+retirement returns transport, checked generation exhaustion prevents handle reuse.
+Independent checked input/output/scratch/frame-slot totals and one simultaneous
+candidate transient allowance precede allocation. Caller bounded event storage and
+subtractive shared/local budgets support one visit per slot; partial cycles resume
+and full cycles rotate the next first owner. Checked discard preflight, original
+cancel/drain semantics and untouched event tail are explicit. Lead owns cancellation/
+wiring/compile; simulation fixtures; protocol review. No compiler/tests/callback/runtime/
+socket/filesystem operations, installs, implementation/data imports or deployment.
+
+Lead/protocol/simulation read-only production review found no required correction
+after full-cycle rotation. Reviewed ten independent manager fixtures with no behavioral
+finding; lead identified an expect_err lint issue for simulation to remove, and
+simulation reports explicit Result matching now replaces it. Exact aggregate/transient
+caps, returned admission ownership, stale generations, sparse/full
+cursor behavior, local/global usage, retirement/cancel and bounded event tails agree.
+The MAX-generation exhaustion branch was reviewed but not reached by public fixtures.
+No callbacks/tests/compiler execution by this team. M14 source/docs frozen.

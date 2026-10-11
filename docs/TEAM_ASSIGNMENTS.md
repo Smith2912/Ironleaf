@@ -116,3 +116,7 @@ World authored stream and contract; simulation authored independent stream vecto
 ## M13 ownership
 
 World authored callback driver/contracts; simulation authored independent scripted callback source fixtures and reviewed production; protocol independently reviewed driver/fixtures and next connection/security/data gates. Lead owns module wiring, cross-package review/shared evidence, offline compile-only validation and isolated publication. M12 is separately published before M13.
+
+## M14 ownership
+
+World authors connections.rs and contract; simulation authors independent manager fixture source; protocol reviews production/contracts/fixtures and records the review. Lead owns cancellation seam and module wiring, cross-package review, shared evidence, compile-only validation and publication. Four teams retain disjoint writes. M14 publishes before the parent-supplied bounded login codec milestone; no socket/runtime/security shortcut is authorized.

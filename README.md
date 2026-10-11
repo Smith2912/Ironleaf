@@ -41,3 +41,5 @@ M11 adds an explicitly opt-in [Java26.3 handshake/status candidate](docs/M11_HAN
 M12 adds a bounded [candidate stream owner](docs/M12_STREAM.md) for fragmented/coalesced input and acknowledged queued output, without I/O. [Java connection requirements](docs/JAVA_CONNECTION_ROADMAP.md) map the remaining login/configuration/play schema, security and lawful registry dependencies.
 
 M13 adds a [bounded socket-free callback driver](docs/M13_DRIVER.md), connecting caller read/write results to candidate stream ownership. Shared budgets, directional Pending, EOF and partial-write acknowledgement are explicit. No callback, socket or network scenario has executed.
+
+M14 adds [bounded connection ownership](docs/M14_CONNECTIONS.md): fixed admission slots, generation handles, aggregate buffer/work credits and round-robin sweeps. Closing, cancellation and explicit retirement keep transport custody visible. Fairness and liveness remain design claims pending user runtime checks.

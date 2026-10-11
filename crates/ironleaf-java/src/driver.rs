@@ -8,6 +8,12 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransportFault;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelReport {
+    pub discarded_input: usize,
+    pub discarded_output_bytes: usize,
+    pub discarded_output_frames: usize,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadResult {
     Bytes(usize),
     Pending,
@@ -97,6 +103,17 @@ impl TransportDriver {
 
     pub fn stream(&self) -> &CandidateStream {
         &self.stream
+    }
+
+    /// Explicit cancellation retains transport ownership with the caller.
+    pub fn cancel(&mut self) -> CancelReport {
+        let report = CancelReport {
+            discarded_input: self.stream.input_len(),
+            discarded_output_bytes: self.stream.output_bytes(),
+            discarded_output_frames: self.stream.queued_output_frames(),
+        };
+        self.stream.cancel();
+        report
     }
 
     fn fault(&mut self, fault: DriverFault, report: &mut DriveReport) {

@@ -486,3 +486,22 @@ mapping or OS transport implemented. JAVA_CONNECTION_ROADMAP provides the concre
 parallel schema/security/lawful-data path. Next bounded connection-owner scheduling
 is separate from later authorized socket integration and user acceptance. Existing
 derived-reference/provenance/rights caveats and original stream policies remain.
+
+## M14 compile-only evidence - 2026-10-11
+
+Formatting, offline workspace all-target check, test-source linking with --no-run,
+and clippy with warnings denied passed on installed Windows Rust1.97.1 using two
+jobs and CARGO_INCREMENTAL=0. Nine crates,203 authored test functions,202 enabled
+on Windows; the existing Unix-only fixture remains source-reviewed only. Ten new
+manager fixture bodies compiled; none executed. Four-team source reviews covered
+production, cancellation seam and all new fixtures with no remaining blocker.
+
+Aggregate reservations/transient accounting, admission ownership, stale handles,
+sparse/full-cycle cursor rotation, global/local credits, pending suppression,
+drain/cancel/explicit retirement, event capacity and arithmetic preflight are
+original policies described in M14_CONNECTIONS and its review. Logical lengths
+are bounded; physical allocator/transport memory and callback cost are excluded.
+No callback, tests, sockets, server, auth request, credentials, game/oracle, install,
+new dependency, Railway change or deployment. Fairness/liveness remain design and
+source claims, unverified at runtime. M14 is separately published before M15 login
+codecs; online authentication/security remains blocked rather than bypassed.

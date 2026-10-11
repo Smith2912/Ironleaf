@@ -154,3 +154,7 @@ Stream buffering/acknowledgement/error ownership is independently authored origi
 ## M13 original callback driver
 
 Independently authored socket-free driver composes M12ownership with caller-supplied transport trait under explicit bounded requirements. No externalimplementation/schema/game data/code lookup, newdependency or license import. Scripted callback fixtures are authored source, not capturedtraffic or runtime evidence. Existing generated-reference custody remainsunchanged; no legalclean-roomclaim. Sourcecompile agreement doesnotprove nonblocking OS/socket/client/server acceptance.
+
+## M14 original connection management
+
+Connection admission, reservations, generation handles, scheduling and retirement are independently authored original resource policies. No new external source, implementation, game data, dependency or licence is imported. Cancellation is explicit discard of owned queues, with no external-byte rollback or OS shutdown claim. Authored scripted fixtures are compile/source evidence only. Prior reference exposure remains recorded; no legal clean-room or observed fairness/liveness claim.

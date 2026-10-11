@@ -1,5 +1,6 @@
 //! Experimental and reference-backed candidate status parsing; no release support or sockets.
 pub mod candidate;
+pub mod connections;
 pub mod driver;
 pub mod profile;
 pub mod session;

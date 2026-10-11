@@ -48,6 +48,7 @@ pub enum StreamCloseReason {
     InputEof,
     PongComplete,
     TransportFault,
+    Cancelled,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessStop {
@@ -205,6 +206,15 @@ impl CandidateStream {
         self.unsent_bytes = 0;
         self.retained_bytes = 0;
         self.close_reason = Some(StreamCloseReason::TransportFault);
+    }
+
+    /// Explicitly discard owned buffers; acknowledged external bytes cannot roll back.
+    pub fn cancel(&mut self) {
+        self.input.clear();
+        self.output.clear();
+        self.unsent_bytes = 0;
+        self.retained_bytes = 0;
+        self.close_reason = Some(StreamCloseReason::Cancelled);
     }
 
     fn closing_stop(&self) -> ProcessStop {

@@ -306,3 +306,28 @@ remain unchanged and can progress in parallel. No socket, test, callback,
 filesystem scenario, runtime, compiler, installation or new schema fetch was
 performed by this worker; scripted source and compilation cannot establish an
 actual Java connection, login/configuration/play or security compatibility.
+
+## M14 connection ownership review addendum
+
+[M14_CONNECTIONS_REVIEW.md](M14_CONNECTIONS_REVIEW.md) records independent
+read-only manager/module/contract, cancellation and ten scripted fixture reviews.
+No source blocker or required fixture correction remains. Checked aggregate
+logical resident reservations precede allocation; separate serial transient
+allowance is explicit, excluding allocator/descriptor/caller/transport overhead.
+Every local credit clamps to remaining global credit. Slot visits are bounded;
+full cycles rotate the next first opportunity and partial cycles resume at the
+next slot, without claiming wall-time fairness or equal throughput.
+
+Rejected admission returns the supplied transport. Manager-local slot/generation
+handles reject stale owners; they are forgeable and not cross-manager identity.
+Explicit cancellation clears buffered logical credits, while closed/draining
+custody persists until permitted retirement returns the transport once. Generation
+overflow permanently exhausts a slot. Event/discard-counter preflight precedes
+cursor/callback mutation; only the reported event prefix is fresh.
+
+No compiler, test/callback/runtime, network/filesystem scenario, installation or
+new schema retrieval occurred in this worker's review. Parent steering selects
+M15 bounded login codecs with fail-closed transitions, replacing the deadline
+proposal; deadlines/host sockets and authentication/configuration/play/lawful-data
+compatibility remain separate gates. Source-only fixtures cannot prove runtime
+fairness, allocation failure or transport interoperability.

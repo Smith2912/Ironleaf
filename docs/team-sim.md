@@ -591,3 +591,40 @@ the driver cannot impose timing or undo arbitrary callback effects. This origina
 driver does not establish runtime interoperability, fairness, release acceptance
 or gameplay behavior. No external implementation, decompiled code, full dataset
 or game asset was read or imported; existing provenance/license remain.
+
+## M14 bounded connection ownership fixtures
+
+Added ten independent authored manager-script fixture bodies in
+`java/tests/connections.rs`. They cover aggregate reservations and the separate
+1320-byte transient allowance for the small fixture candidate, checked aggregate
+overflow and reduced-cap rejection, zero/full admission returning the unchanged
+transport without callbacks, stale handles and generation advancement, invalid
+handles, sparse-slot/zero-visit cursor behavior, complete-cycle starting-owner
+rotation with scarce global read credit, shared local/global byte/frame credits,
+pending one-visit behavior, clean output drain followed by explicit retirement,
+cancellation discarding buffered input/output while retaining transport ownership,
+event-slice capacity and discard-counter overflow rejection, untouched event
+suffixes and retirement exactly once. Allocation/generation-exhaustion fault
+injection remains unexecuted; no artificial public access to private slots exists.
+
+Read-only final production review found no required correction. Configuration,
+checked aggregate products and transient allowance precede table allocation;
+admission stages a bounded driver before inserting owned transport. Handle checks
+validate slot, live ownership and generation. Retirement requires a closed stream
+with no queued output; it returns the transport and advances or exhausts the slot
+generation. Fixed visits count vacant slots, visit each slot at most once, and
+complete cycles rotate the next start to share scarce aggregate opportunity.
+Partial sweeps retain the next unvisited cursor. Event and discard-counter capacity
+preflight precedes callbacks/cursor mutation; each driver's credit is clamped by
+both local limits and remaining aggregate credit. No ownership is implicitly
+retired or removed during sweep, cancellation or inspection.
+
+Lead, world and protocol fixture source reviews found no required correction.
+The lead's panic-helper lint concern was resolved
+with an explicit result match. No callbacks, tests, compiler, sockets, programs,
+client/server or filesystem fixtures executed by this team. The lead owns
+compile-only validation and publication. Fair visit opportunity does not guarantee
+transport timing or progress. M15 login facts replace the earlier time-policy
+proposal; no such policy implementation was written. All scripts and tests are
+original bounded source fixtures with no imported implementation, decompiled code,
+schema data or game assets. Existing provenance/license and runtime gates remain.
