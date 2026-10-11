@@ -247,3 +247,9 @@ Actor admission errors retain the consumed incoming inventory. Private owner/slo
 ## M20 requested intent contract
 
 Operation parsing is structural and allocates no identity or permissions. Trusted host handle/revision args are separate from input; handle possession still proves no authorization. Whole batch cap/step/query arithmetic/credits/results-reserve preflight precedes charging. Every accepted intent consumes one operation plus Move's conservative query allowance, even on stale or failed operations. Failed actor operations preserve authoritative state; earlier accepted success is not rolled back. Pending cancellation cannot reverse accepted effects. Caller-selected owner/world association remains external, and original frame acknowledgement refers only to queue admission.
+
+## M21 persistence and M22 binding contracts
+
+Actor mutation checks global snapshot revision before effects. Immutable checkpoints belong to exact owner/revision/generation; restore borrows validated data and issues fresh handles. Coordinator logical preflight precedes I/O, but host/codec/allocation errors can leave earlier record replacements visible. Stop-first failure and per-record receipts expose that custody without rollback or cross-record durability claims. Failed writes retain temporary record data for explicit inspection.
+
+Host player keys are opaque caller assertions. Private bindings require live actor handles, unique active player and actor, checked generations and explicit revoke/disconnect. Bound queues retain token rather than resolved actor, then resolve each dispatch. Revocation invalidates queued authority; restore/retirement prevents old actor handles retargeting a grant. The synchronous immutable registry borrow supports host revocation before advance, not concurrent interruption of accepted effects. Actual identity and permission establishment stay external and LoginGate remains blocked.

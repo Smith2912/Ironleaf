@@ -527,3 +527,21 @@ and coordinator source without correction: fourteen M21 bodies total. Fresh owne
 handles, prechecked revisions/tokens, uncertain durability and partial per-record
 receipts remain explicit, never cross-record atomic. All owned M21 files frozen;
 no tests, filesystem scenarios, compiler, helper or runtime execution by this team.
+
+## M22 original host-issued actor bindings
+
+Authored bindings.rs, four bindings.rs fixture bodies and M22_BINDINGS.md. Fixed
+reserved slots/private globallyowned checked generation tokens, liveActorpreflight,
+unique activeplayer/actor associations and explicit immediate revoke/disconnect.
+Stale/foreign tokens and retired/restored actorhandles cannot retarget a grant;
+lookup is registry-only and resolve checks liveActors. No persisted/authenticated
+identity, gamepermissions, automatic actor deletion or network grant path. Sim owns
+companion boundintentqueue/fixtures; lead module/compile, protocol review. No tests,
+callbacks, compiler, runtime, filesystem fixtures, helpers or source/data imports.
+
+M22 final read-only source review of eight companion queue fixtures plus root frame
+helper/two fixtures found no correction; root/protocol registry/fourfixture reviews
+also found none. Fourteen bodies total. Pending-token dispatch resolves current
+grant and actorowner before mutation, so explicit revocation/reconnect/restoration
+cannot retarget old intent; admission acknowledgment grants no authentication.
+All owned binding sources/tests/docs frozen, no compiler/test/callback/runtime.

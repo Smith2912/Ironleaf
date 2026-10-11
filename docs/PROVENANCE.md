@@ -209,3 +209,7 @@ The fixed operation payload, original internal ID2 envelope and conservative dis
 ## M21 original actor persistence
 
 Actor record/envelope layouts, restore revision custody and coordinated per-record save policy are independently authored internal formats. Storage adds a path dependency on the existing original ironleaf-wire crate, under the same GPL-3.0-only attribution; there are no new external dependencies or copied implementation/data. Four codec/host, six actor-owner and four coordinator fixture bodies are authored source, not executed observations. Prior exposure and public-spec limitations remain accurate; no legal clean-room or Minecraft save/durability compatibility claim.
+
+## M22 original host authority boundary
+
+Private binding registry generations, unique host-key/actor associations and dispatch-time token resolution are original policies over existing authored actor/intent interfaces. Host keys are opaque and establish no UUID/auth-service identity. Bindings and tokens are not serialized or restored; no public implementation, game data, dependency or credentials were imported. The original ID2 payload remains operation-only. Source scenarios are authored prospective assertions and not runtime observations or legal clean-room evidence.

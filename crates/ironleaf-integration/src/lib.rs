@@ -2,6 +2,9 @@
 pub mod actor_checkpoint;
 pub mod actor_intents;
 pub mod actors;
+pub mod bindings;
+pub mod bound_actor_frame;
+pub mod bound_actor_intents;
 pub mod checkpoint;
 pub mod coordinated_checkpoint;
 pub mod edit_owner;

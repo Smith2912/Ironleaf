@@ -486,3 +486,29 @@ research or imported game data/implementation was executed by this reviewer.
 Fixture assertions, forced fault/exhaustion branches and physical durability are
 distinct evidence. Existing finite authentication, permissions, lawful release data
 and exact-release save/gameplay/runtime gates remain unchanged.
+
+## M22 host binding and revocation review addendum
+
+[M22_REVIEW.md](M22_REVIEW.md) records read-only bindings, bound-intent queue,
+connected adapter, exports/contracts and fourteen prospective source bodies
+(four registry, eight queue, two frame) without a required correction. Checked
+global registry owner/private slot generations reject foreign/revoked/reused
+tokens. Live actor validation prevents retired/restored owners from retargeting
+grants; stale associations remain until explicit host revocation/disconnect.
+Opaque keys and per-registry uniqueness establish no global authenticated identity.
+
+Queued intent retains only binding token, expected revision and operation fields;
+dispatch resolves the current registry and actor before every actor effect.
+Whole-batch preflight preserves pending state on rejection. Accepted invalid/
+revoked/stale outcomes spend conservative credits and are consumed, while earlier
+success persists. Immutable registry borrowing makes this synchronous validation
+after host revocation, not concurrent interruption. Cancellation drops pending
+intent only. Frame tokens/revisions are host arguments; operation bytes and queue
+consumption acknowledgement never grant permission or promise actor success.
+
+No compiler, tests/filesystem scenarios, callback/provider/HTTP/runtime, new
+research or imported game data/implementation was executed by this reviewer.
+Counter/MAX/allocation faults remain source-only, not fixture-forced evidence.
+Logical bounds supply no physical heap/CPU/fairness claim. Login remains blocked;
+actual authenticated host binding, release lifecycle and lawful-data/runtime
+acceptance gates remain unchanged. M20 direct dispatch stays trusted internal-only.

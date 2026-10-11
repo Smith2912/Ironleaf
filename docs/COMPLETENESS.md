@@ -135,3 +135,7 @@ Bounded authoritative actor ownership now connects original resident point movem
 ## M20 scope
 
 Connected generated-terrain/actor/intent/movement/inventory behavior now has a bounded original queue, independent work reservations and explicit ordered outcomes. Nine dispatcher and two frame source fixtures compile only. Whole-batch rejection retains state; successful admission is pending intent and can later fail stale actor validation. Real network authority, actor persistence, vanilla physics/entity rules and release packet semantics remain absent. Source/compile checks establish none of those runtime properties.
+
+## M21 and M22 scope
+
+Original actor snapshot/restore and ordered world/actor checkpoints now report per-record partial commits; there is no cross-record atomic transaction, crash qualification or Minecraft save schema. Fresh restored actor owners invalidate old handles and bindings. Host-issued binding tokens are checked at each synchronous FIFO dispatch; revocation/disconnect and regrant invalidate queued old authority. The direct M20 handle queue remains trusted internal work and supplies no player revocation contract. Actual online authentication, permissions integrated with release lifecycle, Java26.3 gameplay and Bedrock mapping remain absent and unverified.
