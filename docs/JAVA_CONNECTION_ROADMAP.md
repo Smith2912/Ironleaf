@@ -183,3 +183,7 @@ Complete uncompressed frame allocations now have a bounded owner, private proces
 ## M48 bounded output-only scheduling
 
 Borrowed owners/transports now share finite per-visit and aggregate write pools under rotating visits; Pending is not retried in the same visit and transport faults terminally discard only their owner. No read, active phase or socket integration is added. Exact whole-cycle exhaustion rotates too, preventing repeated16/1 resource skew. The next original correlation owner requires explicit bounded whole-frame completion receipts; removal/stale tokens alone also occur on abort and prove nothing. Correlation would use host-selected exact IDs and explicit monotonic deadlines without applying raw position bits. Join previous-mode sentinel; section counts/order/registry widths/biomes/heights; light nibble/mask Y/required lengths; configuration registry/known-pack/bootstrap; and approved security/session-service dependency evidence remain independent release gates.
+
+## M49 explicit completion handoff
+
+Caller-buffer receipts now identify whole local frame acknowledgements separately from terminal discard, with preflighted initial-frame capacity and bounded owner-generation progress. Removed tokens alone prove nothing. Stateful keepalive/teleport correlation remains next; all security, configuration, registry, section/light and bootstrap evidence gates above remain unchanged.

@@ -36,6 +36,26 @@ pub struct DeliveryToken {
     owner: u64,
     sequence: u64,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionGeneration {
+    owner: u64,
+}
+impl core::fmt::Debug for ConnectionGeneration {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ConnectionGeneration")
+            .finish_non_exhaustive()
+    }
+}
+impl DeliveryToken {
+    pub fn belongs_to(self, generation: ConnectionGeneration) -> bool {
+        self.owner == generation.owner
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryProgress {
+    Queued { total_bytes: usize },
+    PartiallyWritten { written: usize, total_bytes: usize },
+}
 impl core::fmt::Debug for DeliveryToken {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("DeliveryToken").finish_non_exhaustive()
@@ -109,6 +129,31 @@ impl core::fmt::Debug for DeliveryFront<'_> {
     }
 }
 impl DeliveryOwner {
+    pub fn generation(&self) -> ConnectionGeneration {
+        ConnectionGeneration { owner: self.owner }
+    }
+    /// Local retained-row state only. Removed tokens never imply delivery.
+    pub fn progress(&self, token: DeliveryToken) -> Result<DeliveryProgress, DeliveryError> {
+        if !token.belongs_to(self.generation()) {
+            return Err(DeliveryError::ForeignToken);
+        }
+        let row = self
+            .rows
+            .iter()
+            .filter_map(Option::as_ref)
+            .find(|row| row.token == token)
+            .ok_or(DeliveryError::StaleToken)?;
+        if row.offset == 0 {
+            Ok(DeliveryProgress::Queued {
+                total_bytes: row.frame.len(),
+            })
+        } else {
+            Ok(DeliveryProgress::PartiallyWritten {
+                written: row.offset,
+                total_bytes: row.frame.len(),
+            })
+        }
+    }
     pub fn new(limits: DeliveryLimits) -> Result<Self, DeliveryError> {
         if !(1..=MAXIMUM_FRAMES).contains(&limits.maximum_frames)
             || !(1..=MAXIMUM_RETAINED_BYTES).contains(&limits.maximum_retained_bytes)

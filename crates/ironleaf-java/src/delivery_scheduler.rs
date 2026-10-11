@@ -1,5 +1,5 @@
 //! Original output-only borrowed scheduling; no phase or peer acknowledgement.
-use crate::delivery::{DeliveryOwner, DiscardReceipt};
+use crate::delivery::{DeliveryOwner, DeliveryReceipt, DiscardReceipt};
 use crate::driver::{CandidateTransport, WriteResult};
 
 pub const MAXIMUM_DELIVERY_SLOTS: usize = 64;
@@ -28,6 +28,17 @@ pub enum DeliverySweepError {
     SlotLimit,
     EventCapacity,
     InvalidBudget,
+    ReceiptCapacity,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameCompletion {
+    pub slot: usize,
+    pub receipt: DeliveryReceipt,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiptSweepReport {
+    pub sweep: DeliverySweepReport,
+    pub completed_frames: usize,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryWriteFault {
@@ -82,6 +93,26 @@ impl DeliveryScheduler {
         budget: DeliverySweepBudget,
         events: &mut [Option<DeliveryWriteEvent>],
     ) -> Result<DeliverySweepReport, DeliverySweepError> {
+        self.engine(slots, budget, events, None)
+            .map(|report| report.sweep)
+    }
+    /// Whole completion receipts are local caller reports, never peer proof.
+    pub fn sweep_with_receipts<T: CandidateTransport>(
+        &mut self,
+        slots: &mut [DeliverySlot<'_, T>],
+        budget: DeliverySweepBudget,
+        events: &mut [Option<DeliveryWriteEvent>],
+        receipts: &mut [Option<FrameCompletion>],
+    ) -> Result<ReceiptSweepReport, DeliverySweepError> {
+        self.engine(slots, budget, events, Some(receipts))
+    }
+    fn engine<T: CandidateTransport>(
+        &mut self,
+        slots: &mut [DeliverySlot<'_, T>],
+        budget: DeliverySweepBudget,
+        events: &mut [Option<DeliveryWriteEvent>],
+        mut receipts: Option<&mut [Option<FrameCompletion>]>,
+    ) -> Result<ReceiptSweepReport, DeliverySweepError> {
         if slots.len() > MAXIMUM_DELIVERY_SLOTS {
             return Err(DeliverySweepError::SlotLimit);
         }
@@ -97,6 +128,23 @@ impl DeliveryScheduler {
         if events.len() < visits {
             return Err(DeliverySweepError::EventCapacity);
         }
+        let start = if slots.is_empty() {
+            0
+        } else {
+            self.cursor % slots.len()
+        };
+        if let Some(receipts) = receipts.as_ref() {
+            let mut required = 0_usize;
+            for visit in 0..visits {
+                required = required
+                    .checked_add(slots[(start + visit) % slots.len()].owner.len())
+                    .ok_or(DeliverySweepError::ReceiptCapacity)?;
+            }
+            if receipts.len() < required {
+                return Err(DeliverySweepError::ReceiptCapacity);
+            }
+        }
+        let mut completed_frames = 0;
         let mut report = DeliverySweepReport {
             slots_visited: 0,
             events_written: 0,
@@ -109,9 +157,11 @@ impl DeliveryScheduler {
             || budget.aggregate.maximum_operations == 0
             || budget.aggregate.maximum_bytes == 0
         {
-            return Ok(report);
+            return Ok(ReceiptSweepReport {
+                sweep: report,
+                completed_frames,
+            });
         }
-        let start = self.cursor % slots.len();
         let mut operations = budget.aggregate.maximum_operations;
         let mut bytes = budget.aggregate.maximum_bytes;
         for (visit, event_cell) in events.iter_mut().take(visits).enumerate() {
@@ -122,6 +172,8 @@ impl DeliveryScheduler {
                 budget.per_connection,
                 &mut operations,
                 &mut bytes,
+                &mut receipts,
+                &mut completed_frames,
             );
             report.operations += event.operations;
             report.written += event.written;
@@ -135,13 +187,19 @@ impl DeliveryScheduler {
                 if visit + 1 == slots.len() {
                     self.cursor = (start + 1) % slots.len();
                 }
-                return Ok(report);
+                return Ok(ReceiptSweepReport {
+                    sweep: report,
+                    completed_frames,
+                });
             }
         }
         if visits == slots.len() {
             self.cursor = (start + 1) % slots.len();
         }
-        Ok(report)
+        Ok(ReceiptSweepReport {
+            sweep: report,
+            completed_frames,
+        })
     }
 }
 fn fault<T>(
@@ -159,6 +217,8 @@ fn write_visit<T: CandidateTransport>(
     per: WriteBudget,
     operations: &mut usize,
     bytes: &mut usize,
+    receipts: &mut Option<&mut [Option<FrameCompletion>]>,
+    completed_frames: &mut usize,
 ) -> DeliveryWriteEvent {
     let mut event = DeliveryWriteEvent {
         slot: index,
@@ -214,9 +274,23 @@ fn write_visit<T: CandidateTransport>(
                 local_bytes -= n;
                 *bytes -= n;
                 event.written += n;
-                if slot.owner.acknowledge(token, n).is_err() {
-                    fault(slot, &mut event, DeliveryWriteFault::Invariant);
-                    return event;
+                match slot.owner.acknowledge(token, n) {
+                    Err(_) => {
+                        fault(slot, &mut event, DeliveryWriteFault::Invariant);
+                        return event;
+                    }
+                    Ok(None) => {}
+                    Ok(Some(receipt)) => {
+                        // Safe borrowed owners cannot gain new frames during callbacks.
+                        // Whole completions are bounded by the initial preflight sum.
+                        if let Some(output) = receipts.as_deref_mut() {
+                            output[*completed_frames] = Some(FrameCompletion {
+                                slot: index,
+                                receipt,
+                            });
+                        }
+                        *completed_frames += 1;
+                    }
                 }
                 if slot.owner.is_empty() {
                     event.stop = DeliveryWriteStop::Drained;
