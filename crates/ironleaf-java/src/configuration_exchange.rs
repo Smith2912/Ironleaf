@@ -15,7 +15,7 @@ use ironleaf_wire::{
 };
 
 const MAX_BYTES: usize = 1_048_576;
-const MAX_PLAN: usize = 32;
+const MAX_PLAN: usize = 64;
 const MAX_INBOUND: usize = 64;
 const MAX_WORK: usize = 1_048_576;
 #[derive(Debug, Clone, Copy)]
@@ -23,7 +23,7 @@ pub struct ExchangeLimits {
     pub frame: FrameLimits,
     pub simple: ConfigurationLimits,
     pub nested: NestedLimits,
-    /// Caller data packets; fixed offer and finish are additional two frames.
+    /// Preamble plus caller data packets; fixed offer and finish add two frames.
     pub maximum_plan_frames: usize,
     pub maximum_queued_bytes: usize,
     pub maximum_inbound_frames: usize,
@@ -114,6 +114,21 @@ impl ConfigurationExchange {
         plan: &[CandidateConfigurationPayload<'_>],
         limits: ExchangeLimits,
     ) -> Result<Self, ExchangeError> {
+        Self::new_with_preamble(&[], plan, limits)
+    }
+
+    /// The optional caller-ordered preamble permits one opaque minecraft:brand
+    /// custom payload and one Features packet before the fixed empty-pack offer.
+    /// This narrow identifier/order policy is original, not a mandatory release
+    /// sequence or a validation of the brand payload's inner meaning. The legacy
+    /// constructor keeps Features in its existing post-reply plan position.
+    /// All preamble, offer and plan bytes share the queued-byte cap; the combined
+    /// caller packet count excludes only the fixed offer and Finish.
+    pub fn new_with_preamble(
+        preamble: &[CandidateConfigurationPayload<'_>],
+        plan: &[CandidateConfigurationPayload<'_>],
+        limits: ExchangeLimits,
+    ) -> Result<Self, ExchangeError> {
         limits.simple.validate().map_err(ExchangeError::Simple)?;
         limits.nested.validate().map_err(ExchangeError::Nested)?;
         if limits.maximum_plan_frames > MAX_PLAN
@@ -129,18 +144,78 @@ impl ConfigurationExchange {
         {
             return Err(ExchangeError::InvalidLimits);
         }
-        if plan.len() > limits.maximum_plan_frames {
+        let caller_frames = preamble
+            .len()
+            .checked_add(plan.len())
+            .ok_or(ExchangeError::PlanLimit)?;
+        if caller_frames > limits.maximum_plan_frames {
             return Err(ExchangeError::PlanLimit);
         }
-        let offer = encode_uncompressed(0x0f, &[0], limits.frame).map_err(ExchangeError::Wire)?;
+        if preamble.len() > 2 {
+            return Err(ExchangeError::InvalidPlan);
+        }
+        let fixed_offer =
+            encode_uncompressed(0x0f, &[0], limits.frame).map_err(ExchangeError::Wire)?;
         let finish = encode_uncompressed(3, &[], limits.frame).map_err(ExchangeError::Wire)?;
-        let mut total = offer
+        let mut total = fixed_offer
             .len()
             .checked_add(finish.len())
             .ok_or(ExchangeError::QueueLimit)?;
         if total > limits.maximum_queued_bytes {
             return Err(ExchangeError::QueueLimit);
         }
+        let mut preamble_frames = Vec::new();
+        preamble_frames
+            .try_reserve_exact(preamble.len())
+            .map_err(|_| ExchangeError::AllocationCapacity)?;
+        let mut brand_seen = false;
+        let mut preamble_features = false;
+        for packet in preamble {
+            let simple = match packet {
+                CandidateConfigurationPayload::Simple(
+                    value @ ClientboundConfiguration::CustomPayload { identifier, .. },
+                ) if *identifier == "minecraft:brand" && !brand_seen => {
+                    brand_seen = true;
+                    value
+                }
+                CandidateConfigurationPayload::Simple(
+                    value @ ClientboundConfiguration::Features(_),
+                ) if !preamble_features => {
+                    preamble_features = true;
+                    value
+                }
+                _ => return Err(ExchangeError::InvalidPlan),
+            };
+            let body = configuration::encode_clientbound(simple, limits.simple)
+                .map_err(ExchangeError::Simple)?;
+            let (_, id_bytes) = encode_varint(simple.id());
+            let frame_body = body
+                .len()
+                .checked_add(id_bytes)
+                .ok_or(ExchangeError::QueueLimit)?;
+            let (_, prefix_bytes) =
+                encode_varint(i32::try_from(frame_body).map_err(|_| ExchangeError::QueueLimit)?);
+            let frame_size = frame_body
+                .checked_add(prefix_bytes)
+                .ok_or(ExchangeError::QueueLimit)?;
+            total = total
+                .checked_add(frame_size)
+                .ok_or(ExchangeError::QueueLimit)?;
+            if total > limits.maximum_queued_bytes {
+                return Err(ExchangeError::QueueLimit);
+            }
+            let frame = encode_uncompressed(simple.id(), &body, limits.frame)
+                .map_err(ExchangeError::Wire)?;
+            preamble_frames.push(frame);
+        }
+        let mut offer = Vec::new();
+        offer
+            .try_reserve_exact(total - finish.len())
+            .map_err(|_| ExchangeError::AllocationCapacity)?;
+        for frame in preamble_frames {
+            offer.extend_from_slice(&frame);
+        }
+        offer.extend_from_slice(&fixed_offer);
         let mut frames = Vec::new();
         frames
             .try_reserve_exact(plan.len())
@@ -156,7 +231,7 @@ impl ConfigurationExchange {
                 match packet {
                     CandidateConfigurationPayload::Simple(ClientboundConfiguration::Features(
                         _,
-                    )) if index == 0 => (
+                    )) if index == 0 && !preamble_features => (
                         0x0d,
                         configuration::encode_clientbound(
                             match packet {

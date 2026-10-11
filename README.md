@@ -9,14 +9,18 @@ notices remain; no copyrightability or legal-clearance guarantee is claimed.
 This rewrite targets Java 26.3 first. It provides bounded library contracts,
 original simulation and persistence, configuration candidates and an opt-in
 experimental status-only host. It is not yet a playable or authenticated server.
-The latest implementation milestone is M57; 626 original tests passed across 103 nonempty
-binaries. Offline reference progression is separate parent-reported evidence,
+The latest implementation milestone is M59, which adds an explicit bounded
+configuration preamble while preserving the original offer-first constructor.
+All 631 original tests passed across 103 nonempty binaries.
+Offline reference progression is separate parent-reported evidence,
 not online authentication or client compatibility.
 
 Read [current status](docs/DEVELOPER_STATUS.md),
 [the playable critical path](docs/PLAYABLE_SLICE_CRITICAL_PATH.md),
 [architecture](docs/ARCHITECTURE.md) and [provenance](docs/PROVENANCE.md).
 See [the license transition evidence](docs/M58_PROPRIETARY_SCOPE_TRANSITION.md).
+See [configuration preamble evidence](docs/M59_CONFIGURATION_PREAMBLE.md) for
+the finite observation, original policy and executed validation.
 Historical milestone records state what was known and authorized at their time;
 current guidance is [AGENTS.md](AGENTS.md) and [BRANCH_REVIEW.md](BRANCH_REVIEW.md).
 Archived baseline governance is not active product guidance or deployment input.

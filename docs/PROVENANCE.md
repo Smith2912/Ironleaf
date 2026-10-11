@@ -19,6 +19,14 @@ docs/governance/PULL_REQUEST_TEMPLATE.baseline.md; the active template is now
 newly authored project guidance. See [M58 evidence](M58_PROPRIETARY_SCOPE_TRANSITION.md).
 
 
+M59 independently extends the isolated configuration exchange from finite
+parent-relayed Java 26.3 role/count/order observations, attributed with their
+limits in M59_CONFIGURATION_PREAMBLE.md. New regression inputs are original
+fictional registries and explicit opaque caller bytes, not captured registry/tag
+data. No game implementation, generated schema, archive, asset, credential,
+dependency or lockfile is imported. The proprietary scope, historical grants,
+third-party notices and prior exposure records remain unchanged.
+
 M53 independently extends candidate-only status behavior using three finite
 parent-relayed wire cases. Arbitrary decoded i32 status versions are explicitly
 an original bounded policy, not universally verified official behavior. Seven

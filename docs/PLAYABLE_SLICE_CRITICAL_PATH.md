@@ -86,3 +86,12 @@ four-team review. [Evidence](M57_TERMINAL_PLAYABLE_EPOCH.md). Parent reports the
 reference executor blocked before launch by missing external-network/DNS
 containment; no new wire facts exist. OpenSSL retry remains paused pending setup
 permission confirmation. No auth, movement validation or client join is enabled.
+
+M59 follows the parent's later contained offline configuration observation with
+an explicit caller-declared brand/Features preamble before the known-pack offer
+and a 64-caller-packet cap. The original offer-first constructor remains available.
+This admits the observed packet-count/order shape using fictional regression data;
+it does not establish mandatory order or supply actual semantic registries/tags.
+[Evidence and limits](M59_CONFIGURATION_PREAMBLE.md). The parent's separate
+bootstrap/mode experiment remains the source of pending facts; previous-mode
+ambiguity and authenticated live activation are still unresolved.

@@ -40,6 +40,14 @@ names, familiar older releases or a successful status-only exchange.
 | Chunk outer frame | Candidate CB0x2e typed outer builder: X/Z, heightmaps, opaque sections, block entities, masks and update arrays. | Compatible section/biome/heightmap/light semantics and required values; accepting opaque bytes does not supply them. |
 | Section containers | Manual candidate facts report two i16 counts; block/biome containers; width0 single ID/no words; bounded non-crossing words for other widths. | Count meanings, spatial and vertical order, widths/modes/cardinalities and exact wire serialization. Existing original M43 minimum-one-bit container is a different format. |
 
+The parent separately relayed one contained synthetic offline configuration
+sequence on 2026-10-11: brand CB01 and Features CB0d before KnownPacks CB0f,
+empty SB07 reply, 32 RegistryData CB07 packets, Tags CB0e, Finish CB03 and SB03.
+This supplies an observed order and count, not mandatory order, registry keys,
+schemas or tag membership. [M59's bounded preamble](M59_CONFIGURATION_PREAMBLE.md)
+supports caller-declared output of that shape while retaining the original
+offer-first constructor. No registry/tag bodies were transferred for this change.
+
 The packet observations and their limitations are recorded in
 [M39_CONFIGURATION_EVIDENCE.md](M39_CONFIGURATION_EVIDENCE.md),
 [M41_CONFIG_FACTS_RELAY.md](M41_CONFIG_FACTS_RELAY.md) and

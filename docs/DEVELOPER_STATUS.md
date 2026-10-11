@@ -133,3 +133,13 @@ and four-team changed-path review passed; no implementation or dependency change
 contained synthetic offline Login/Configuration/Join observation; full field
 review remains separate and establishes no online authentication or client parity.
 Main/review/default branch, history and Railway remain preserved.
+
+M59 adds an explicit bounded caller brand/Features preamble before the known-pack
+offer and raises the combined caller-packet cap to64. The original offer-first
+constructor and strict inbound policy remain available. Parent-relayed observed
+order/count supports this narrow admission change; no registry/tag bodies,
+mandatory order or semantic schemas are inferred. Previous-mode ambiguity and
+authenticated activation remain unresolved. All631 original tests/103 nonempty
+binaries and offline format/check/no-run linking/Clippy passed; five new authored
+regression bodies and complete source received four-team review.
+[Scope and evidence](M59_CONFIGURATION_PREAMBLE.md).

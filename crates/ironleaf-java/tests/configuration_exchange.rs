@@ -276,7 +276,7 @@ fn exact_aggregate_limits_and_semantic_work_preflight_fail_closed() -> Result<()
     );
     for policy in [
         ExchangeLimits {
-            maximum_plan_frames: 33,
+            maximum_plan_frames: 65,
             ..limits()
         },
         ExchangeLimits {
@@ -394,5 +394,320 @@ fn typed_host_registry_and_tags_flow_through_framing_and_exact_partial_drain() -
     assert_eq!(offset, written.len());
     owner.receive(&[1, 3]).map_err(show)?.ok_or("finish ack")?;
     assert_eq!(owner.phase(), ExchangePhase::CandidateComplete);
+    Ok(())
+}
+
+fn brand() -> CandidateConfigurationPayload<'static> {
+    CandidateConfigurationPayload::Simple(ClientboundConfiguration::CustomPayload {
+        identifier: "minecraft:brand",
+        payload: &[4, b'f', b'a', b'k', b'e'],
+    })
+}
+fn features() -> Result<CandidateConfigurationPayload<'static>, String> {
+    Ok(CandidateConfigurationPayload::Simple(
+        ClientboundConfiguration::Features(
+            Identifiers::from_encoded(&[1, 1, b'f'], 64).map_err(show)?,
+        ),
+    ))
+}
+
+#[test]
+fn fictional_32_registry_preamble_plan_has_exact_combined_frame_and_byte_caps() -> Result<(), String>
+{
+    use ironleaf_java::configuration_frame::decode_candidate_clientbound_configuration_frame;
+    use ironleaf_java::configuration_nested::ClientboundNested;
+    // Original fictional records, not captured registry contents or numeric IDs.
+    let bodies: Vec<Vec<u8>> = (0..32)
+        .map(|index| {
+            let name = format!("r{index:02}");
+            let mut body = vec![3];
+            body.extend_from_slice(name.as_bytes());
+            body.extend_from_slice(&[1, 1, b'a', 1, 10, 0]);
+            body
+        })
+        .collect();
+    let tag_body = [1, 3, b'r', b'0', b'0', 1, 1, b't', 1, 0];
+    let mut plan: Vec<_> = bodies
+        .iter()
+        .map(|body| nested(7, body))
+        .collect::<Result<_, _>>()?;
+    plan.push(nested(0x0e, &tag_body)?);
+    let prefix = [brand(), features()?];
+    let mut policy = limits();
+    policy.maximum_plan_frames = 35;
+    // Brand23 + Features5 + offer3 + 32 registry12 + Tags12 + Finish2.
+    policy.maximum_queued_bytes = 429;
+    let mut owner =
+        ConfigurationExchange::new_with_preamble(&prefix, &plan, policy).map_err(show)?;
+    let mut smaller = policy;
+    smaller.maximum_plan_frames = 34;
+    assert_eq!(
+        ConfigurationExchange::new_with_preamble(&prefix, &plan, smaller).err(),
+        Some(ExchangeError::PlanLimit)
+    );
+    smaller = policy;
+    smaller.maximum_queued_bytes = 428;
+    assert_eq!(
+        ConfigurationExchange::new_with_preamble(&prefix, &plan, smaller).err(),
+        Some(ExchangeError::QueueLimit)
+    );
+    let offer = drain(&mut owner)?;
+    let mut literal = vec![22, 1, 15];
+    literal.extend_from_slice(b"minecraft:brand");
+    literal.extend_from_slice(&[4, b'f', b'a', b'k', b'e', 4, 0x0d, 1, 1, b'f', 2, 0x0f, 0]);
+    assert_eq!(offer, literal);
+    owner.receive(&[2, 7, 0]).map_err(show)?.ok_or("packs")?;
+    let output = drain(&mut owner)?;
+    assert_eq!(offer.len() + output.len(), 429);
+    let mut offset = 0;
+    for index in 0..32 {
+        let frame = decode_candidate_clientbound_configuration_frame(
+            &output[offset..],
+            policy.frame,
+            policy.simple,
+            policy.nested,
+        )
+        .map_err(show)?
+        .ok_or("registry")?;
+        match frame.payload {
+            CandidateConfigurationPayload::Nested(ClientboundNested::RegistryData {
+                registry,
+                entries,
+            }) => {
+                assert_eq!(registry, format!("r{index:02}"));
+                assert_eq!(entries.len(), 1);
+                let entry = entries.iter().next().ok_or("entry")?.map_err(show)?;
+                assert_eq!(entry.name, "a");
+                assert_eq!(entry.value.ok_or("present")?.bytes(), [10, 0]);
+            }
+            _ => return Err("wrong registry role".into()),
+        }
+        offset += frame.consumed;
+    }
+    assert_eq!(
+        &output[offset..],
+        &[11, 0x0e, 1, 3, b'r', b'0', b'0', 1, 1, b't', 1, 0, 1, 3]
+    );
+    owner.receive(&[1, 3]).map_err(show)?.ok_or("ack")?;
+    assert_eq!(owner.phase(), ExchangePhase::CandidateComplete);
+    assert_eq!(owner.accepted_frames(), 2);
+    Ok(())
+}
+
+#[test]
+fn both_preamble_orders_require_whole_offer_drain_and_old_new_keeps_features_after_reply()
+-> Result<(), String> {
+    let registry = nested(7, REGISTRY)?;
+    for prefix in [[brand(), features()?], [features()?, brand()]] {
+        let mut owner = ConfigurationExchange::new_with_preamble(&prefix, &[registry], limits())
+            .map_err(show)?;
+        let initial = owner.peek_output().ok_or("offer")?.to_vec();
+        assert_eq!(initial.len(), 31);
+        assert_eq!(&initial[28..], &[2, 15, 0]);
+        assert_eq!(
+            initial[1],
+            match prefix[0] {
+                CandidateConfigurationPayload::Simple(ClientboundConfiguration::Features(_)) => 13,
+                _ => 1,
+            }
+        );
+        assert_eq!(owner.consume_written(32), Err(ExchangeError::WriteCount));
+        assert_eq!(owner.peek_output(), Some(initial.as_slice()));
+        owner.consume_written(28).map_err(show)?;
+        assert_eq!(owner.peek_output(), Some(&[2, 15, 0][..]));
+        assert_eq!(
+            owner.receive(&[2, 7, 0]).err(),
+            Some(ExchangeError::UnexpectedPacket)
+        );
+        assert_eq!(owner.accepted_frames(), 0);
+        owner.consume_written(2).map_err(show)?;
+        assert_eq!(owner.phase(), ExchangePhase::SendingOffer);
+        assert_eq!(
+            owner.receive(&[2, 7, 0]).err(),
+            Some(ExchangeError::UnexpectedPacket)
+        );
+        assert_eq!(owner.peek_output(), Some(&[0][..]));
+        owner.consume_written(1).map_err(show)?;
+        assert_eq!(owner.phase(), ExchangePhase::AwaitKnownPacks);
+        owner.receive(&[2, 7, 0]).map_err(show)?.ok_or("packs")?;
+        assert_eq!(
+            drain(&mut owner)?,
+            [&[9, 7][..], REGISTRY, &[1, 3]].concat()
+        );
+    }
+    let mut legacy =
+        ConfigurationExchange::new(&[features()?, registry], limits()).map_err(show)?;
+    assert_eq!(drain(&mut legacy)?, [2, 15, 0]);
+    legacy.receive(&[2, 7, 0]).map_err(show)?.ok_or("packs")?;
+    assert_eq!(
+        drain(&mut legacy)?,
+        [&[4, 13, 1, 1, b'f', 9, 7][..], REGISTRY, &[1, 3]].concat()
+    );
+    Ok(())
+}
+
+#[test]
+fn preamble_duplicates_channels_late_roles_and_current_policy_are_refused() -> Result<(), String> {
+    let registry = nested(7, REGISTRY)?;
+    let tags = nested(14, TAGS)?;
+    let other = CandidateConfigurationPayload::Simple(ClientboundConfiguration::CustomPayload {
+        identifier: "fictional:other",
+        payload: &[],
+    });
+    let finish = CandidateConfigurationPayload::Simple(ClientboundConfiguration::Finish);
+    for prefix in [
+        vec![brand(), brand()],
+        vec![features()?, features()?],
+        vec![brand(), features()?, brand()],
+        vec![other],
+        vec![registry],
+        vec![tags],
+        vec![finish],
+    ] {
+        assert_eq!(
+            ConfigurationExchange::new_with_preamble(&prefix, &[registry], limits()).err(),
+            Some(ExchangeError::InvalidPlan)
+        );
+    }
+    for plan in [
+        vec![brand(), registry],
+        vec![registry, brand()],
+        vec![registry, features()?],
+        vec![features()?, registry],
+    ] {
+        assert_eq!(
+            ConfigurationExchange::new_with_preamble(&[features()?], &plan, limits()).err(),
+            Some(ExchangeError::InvalidPlan)
+        );
+    }
+    let captured = features()?;
+    let mut policy = limits();
+    policy.simple.maximum_list_entries = 0;
+    assert_eq!(
+        ConfigurationExchange::new_with_preamble(&[captured], &[registry], policy).err(),
+        Some(ExchangeError::Simple(
+            configuration::ConfigurationError::ListLimit
+        ))
+    );
+    policy = limits();
+    policy.simple.maximum_rest_bytes = 4;
+    assert_eq!(
+        ConfigurationExchange::new_with_preamble(&[brand()], &[registry], policy).err(),
+        Some(ExchangeError::Simple(
+            configuration::ConfigurationError::RestLimit
+        ))
+    );
+    policy = limits();
+    policy.simple.maximum_payload_bytes = 20;
+    policy.simple.maximum_rest_bytes = 20;
+    policy.simple.maximum_cookie_bytes = 20;
+    assert_eq!(
+        ConfigurationExchange::new_with_preamble(&[brand()], &[registry], policy).err(),
+        Some(ExchangeError::Simple(
+            configuration::ConfigurationError::PayloadLimit
+        ))
+    );
+    policy = limits();
+    policy.frame.maximum_body_bytes = 21;
+    assert_eq!(
+        ConfigurationExchange::new_with_preamble(&[brand()], &[registry], policy).err(),
+        Some(ExchangeError::Wire(ironleaf_wire::WireError::LimitExceeded))
+    );
+    policy = limits();
+    policy.maximum_validation_work = 0;
+    assert_eq!(
+        ConfigurationExchange::new_with_preamble(&[brand(), features()?], &[registry], policy)
+            .err(),
+        Some(ExchangeError::WorkLimit)
+    );
+    Ok(())
+}
+
+#[test]
+fn combined_64_caller_frames_are_allowed_but_65_and_policy_overflow_are_refused()
+-> Result<(), String> {
+    let bodies: Vec<Vec<u8>> = (0..63)
+        .map(|index| {
+            let name = format!("e{index:03}");
+            let mut body = vec![4];
+            body.extend_from_slice(name.as_bytes());
+            body.push(0);
+            body
+        })
+        .collect();
+    let plan: Vec<_> = bodies
+        .iter()
+        .map(|body| nested(7, body))
+        .collect::<Result<_, _>>()?;
+    let mut policy = limits();
+    policy.maximum_plan_frames = 64;
+    assert!(
+        ConfigurationExchange::new_with_preamble(&[brand(), features()?], &plan[..62], policy)
+            .is_ok()
+    );
+    assert_eq!(
+        ConfigurationExchange::new_with_preamble(&[brand(), features()?], &plan, policy).err(),
+        Some(ExchangeError::PlanLimit)
+    );
+    policy.maximum_plan_frames = 65;
+    assert_eq!(
+        ConfigurationExchange::new_with_preamble(&[], &[nested(7, REGISTRY)?], policy).err(),
+        Some(ExchangeError::InvalidLimits)
+    );
+    Ok(())
+}
+
+#[test]
+fn unsupported_inbound_roles_preserve_all_active_phases_counts_and_output() -> Result<(), String> {
+    let mut owner =
+        ConfigurationExchange::new_with_preamble(&[brand()], &[nested(7, REGISTRY)?], limits())
+            .map_err(show)?;
+    // Independently authored exact frames, not captured peer requests.
+    let refused = [
+        vec![4, 1, 1, b'x', 0],                  // CookieResponse absent payload.
+        vec![3, 2, 1, b'x'],                     // CustomPayload opaque empty rest.
+        vec![9, 4, 0, 0, 0, 0, 0, 0, 0, 0],      // KeepAlive.
+        vec![5, 5, 0, 0, 0, 0],                  // Pong.
+        [&[18, 6][..], &[0; 16], &[0]].concat(), // ResourcePackResult.
+        vec![1, 9],                              // AcceptConduct.
+    ];
+    for phase in [
+        ExchangePhase::SendingOffer,
+        ExchangePhase::AwaitKnownPacks,
+        ExchangePhase::SendingDataAndFinish,
+        ExchangePhase::AwaitFinishAck,
+    ] {
+        assert_eq!(owner.phase(), phase);
+        let count = owner.accepted_frames();
+        let output = owner.peek_output().map(<[u8]>::to_vec);
+        for input in &refused {
+            assert_eq!(
+                owner.receive(input).err(),
+                Some(ExchangeError::UnexpectedPacket)
+            );
+            assert_eq!(owner.phase(), phase);
+            assert_eq!(owner.accepted_frames(), count);
+            assert_eq!(owner.peek_output(), output.as_deref());
+        }
+        assert_eq!(
+            owner.receive(&[1, 8]).err(),
+            Some(ExchangeError::Simple(
+                configuration::ConfigurationError::UnknownPacketId(8)
+            ))
+        );
+        assert!(owner.receive(&[1]).map_err(show)?.is_none());
+        assert_eq!(owner.phase(), phase);
+        assert_eq!(owner.accepted_frames(), count);
+        assert_eq!(owner.peek_output(), output.as_deref());
+        match phase {
+            ExchangePhase::SendingOffer | ExchangePhase::SendingDataAndFinish => {
+                drain(&mut owner)?;
+            }
+            ExchangePhase::AwaitKnownPacks => {
+                owner.receive(&[2, 7, 0]).map_err(show)?.ok_or("packs")?;
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
