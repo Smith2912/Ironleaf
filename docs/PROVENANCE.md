@@ -1,0 +1,56 @@
+# Provenance and dependencies
+
+This is independently authored code in a separate workspace, not a claim of
+legal clean-room development. The broader Ironleaf project previously developed
+and reviewed a Pumpkin fork, so prior reference exposure in project work exists.
+The precise exposure of earlier authors/agents is not reconstructed here. This
+task's implementation was authored by Codex from the owner's requirements and
+public format descriptions, without reading Pumpkin implementation files or
+decompiled Minecraft code to translate them.
+
+Read material: baseline AGENTS.md, BRANCH_REVIEW.md, CONTRIBUTING.md, PR template,
+repository/checkouts/branch metadata, and the architect skill. The agent policy
+includes descriptive implementation names and porting guidance; that exposure is
+acknowledged even though no source was imported. Existing dirty storage paths
+were observed through Git status only. A Git fetch was blocked by approval review
+because it would download inherited implementation blobs; the approved alternative
+is a blank local repository plus a newly authored remote tree with baseline
+ancestry. No clone/fetch succeeded. Old code remains in remote ancestor history;
+the replacement tree does not contain it.
+
+## Specifications consulted on 2026-10-11
+
+- [Historical wiki.vg Protocol, maintained by #mcdevs, archived by c4k3](https://c4k3.github.io/wiki.vg/Protocol.html#Data_types): fixed-width big-endian fields.
+- [VarInt description and published vectors](https://c4k3.github.io/wiki.vg/Protocol.html#VarInt_and_VarLong): signed groups and bounded representation. Test vectors carry #mcdevs attribution.
+- [Uncompressed packet envelope](https://c4k3.github.io/wiki.vg/Protocol.html#Without_compression): framing structure.
+
+The mirror explicitly describes Java 1.12.2. It is historical generic format
+evidence, not 26.3 release evidence. Its implementation pseudocode was present in
+the retrieved page; it was not copied or mechanically translated. New Rust code
+was authored for explicit borrowed parsing and allocation contracts. Attribution
+is retained to #mcdevs for the specification and known-byte vectors. Minecraft
+Wiki protocol/region pages were attempted but unavailable; they are not claimed
+as verified references. No region implementation was authored.
+
+## Material and license ledger
+
+| Material | Origin | Treatment |
+| --- | --- | --- |
+| New Rust code and project docs | Codex authored for Ironleaf in this task | GPL-3.0-only, continuing the project license; no relicensing claim |
+| LICENSE | Reviewed main, blob 3877ae0a7ff6f94ac222fd704e112723db776114 | GPL v3 text retained unchanged |
+| Baseline governance docs and PR template | Smith2912/Ironleaf reviewed main, inherited from Pumpkin | Retained verbatim with upstream names and links; governed by original project notices |
+| Wire vectors/specification concepts | wiki.vg / #mcdevs historical protocol documentation | Attribution and source links retained; no copied implementation code |
+| Rust standard library/toolchain | Existing installed Rust distribution | Standard-library runtime only; upstream MIT/Apache-2.0 licensing and distribution notices remain applicable |
+| Cargo registry or Git dependencies | None | No downloads, vendoring or new dependencies |
+
+No assets, JARs, extracted data, generated vanilla registries or Pumpkin source
+files are retained in this tree. Before adding any dependency, record exact
+version, origin, license, advisories and boundary impact. Before adding release
+data, record lawful provenance and the owner-reviewed schema evidence.
+
+The later team expansion used three real local workers with disjoint source
+ownership. World and simulation teams used the original shared contracts only;
+wire used the historical format description. Team-specific exposure and review
+are recorded in team-wire.md, team-world.md and team-sim.md. Integration reviewed
+every new source and connected their APIs. The official Java 26.3 announcement
+was subsequently consulted for the release dossier; no artifact download followed.

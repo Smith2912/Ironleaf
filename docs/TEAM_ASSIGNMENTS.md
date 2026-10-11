@@ -1,0 +1,24 @@
+# Team assignments and first integration
+
+All teams actually ran as local collaboration workers. They shared the separate
+rewrite workspace with strictly disjoint writes, not the inherited checkout.
+No source-copy permission or runtime authority was added by delegation.
+
+| Team | Local worker | Exclusive source ownership | First delivered milestone |
+| --- | --- | --- | --- |
+| Protocol/network | protocol_team | ironleaf-wire source/tests, team-wire.md | Bounded transactional UTF-8/UTF-16-policy reader, signed i32, wire review |
+| World/chunk/storage | world_team | ironleaf-world source/tests, team-world.md | Sparse bounded loaded chunks, negative coordinates, snapshots, capacity atomicity |
+| Gameplay/entities/inventory simulation | simulation_team | ironleaf-sim source/tests, team-sim.md | Ordered logical steps, compare-and-set outcomes, bounded atomic inventory transfers |
+| Integration/provenance/review | Lead | Cargo/lockfile, ironleaf-model, ironleaf-integration, shared docs | Frozen v0.1 contracts, connected internal slice, completeness/dossier, final compile checks/publication |
+
+Cross-team reviews were read-only. Wire reviewed integration; world reviewed
+simulation/inventory/integration; simulation reviewed world. Lead reviewed and
+integrated all source and preserved shared Cargo ownership. Teams completed the
+bounded first milestones, not Minecraft behavior or their entire named domains.
+
+Successor ownership is the same: protocol obtains a release-specific status/
+handshake dossier before mapping IDs; world can design bounded original snapshot
+restore/recovery contracts without claiming region-format parity; simulation can
+extend explicit internal command validation/lifecycle without inventing gameplay.
+Lead changes shared contracts only after consumer review and keeps the
+completeness matrix current. Prefer a new connected slice per milestone.

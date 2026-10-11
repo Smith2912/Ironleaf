@@ -1,0 +1,37 @@
+# Shared contract v0.1
+
+Integration owns root Cargo.toml, Cargo.lock, ironleaf-model, shared interfaces,
+governance, provenance, release matrix and publication. Workers own disjoint
+paths and cannot alter dependencies or each other's files. No runtime checks.
+Compile test source only. No new installations. No third-party implementations,
+decompiled source or extracted assets/data. Cite public specifications and record
+prior exposure in each team delivery. Shared contract revision requires lead
+review of all consumers before edits.
+
+`ironleaf-model` owns BlockPos (signed i32 world coordinates), ChunkPos (signed
+i32 x/z), opaque internal BlockState(u32), WorldError(Unavailable, Capacity),
+and BlockWorld. Each store represents one original dimension context; no
+dimension IDs or vanilla heights are guessed. BlockWorld reads never load or
+create state. A failed write leaves state unchanged; successful write returns
+the previous state. Internal BlockState values never claim vanilla registry IDs.
+
+World team owns `crates/ironleaf-world/src`, its tests, and docs/team-world.md.
+It implements bounded explicitly loaded sparse chunks and coordinate partition
+with Euclidean division at 16 cells, documented as original policy awaiting
+release evidence. No world generation parity or disk format claim.
+
+Simulation team owns `crates/ironleaf-sim/src`, its tests, docs/team-sim.md.
+It implements deterministic ordered compare-and-set block commands against
+BlockWorld, explicit tick advance, bounded command count and original bounded
+inventory transfers. No Minecraft gameplay parity or entity AI claim.
+
+Protocol team owns `crates/ironleaf-wire/src`, its tests, docs/team-wire.md.
+It reviews existing wire contracts, adds bounded explicitly UTF-16-measured
+UTF-8 string primitives and boundary cases; policies remain unverified 26.3.
+No version IDs, release packet schemas, compression or sockets without evidence.
+
+Integration's vertical slice uses an explicitly original internal command
+envelope, not a Minecraft packet: decode an uncompressed frame, read coordinates
+and expected/new opaque states, submit one simulation command to a preloaded
+world and observe an ordered event. Its test source is compiled, never executed.
+Cross-team review checks atomic failure, internal IDs and ownership boundaries.

@@ -1,0 +1,139 @@
+//! Original bounded sparse storage for one dimension context.
+//!
+//! The 16-cell horizontal partition is an original policy, not a claim of
+//! compatibility with a particular game release or persisted world format.
+
+use std::collections::BTreeMap;
+
+use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, WorldError};
+
+pub const CHUNK_WIDTH: i32 = 16;
+
+/// Local horizontal coordinates, with the world's signed vertical coordinate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LocalBlockPos {
+    pub x: u8,
+    pub y: i32,
+    pub z: u8,
+}
+
+/// Euclidean partition ensures negative positions belong to the proper chunk.
+pub fn chunk_position(position: BlockPos) -> ChunkPos {
+    ChunkPos {
+        x: position.x.div_euclid(CHUNK_WIDTH),
+        z: position.z.div_euclid(CHUNK_WIDTH),
+    }
+}
+
+pub fn local_position(position: BlockPos) -> LocalBlockPos {
+    LocalBlockPos {
+        x: position.x.rem_euclid(CHUNK_WIDTH) as u8,
+        y: position.y,
+        z: position.z.rem_euclid(CHUNK_WIDTH) as u8,
+    }
+}
+
+/// An owned, ordered view of one loaded chunk at the time of capture.
+/// Missing entries represent `default_state`; this is not a disk format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkSnapshot {
+    pub position: ChunkPos,
+    pub default_state: BlockState,
+    pub entries: Vec<(LocalBlockPos, BlockState)>,
+}
+
+#[derive(Debug)]
+pub struct ChunkStore {
+    default_state: BlockState,
+    max_chunks: usize,
+    max_entries_per_chunk: usize,
+    chunks: BTreeMap<ChunkPos, BTreeMap<LocalBlockPos, BlockState>>,
+}
+
+impl ChunkStore {
+    /// Limits include empty loaded chunks and non-default entries respectively.
+    /// Zero limits are valid. Loading and writing never perform disk I/O.
+    pub fn new(default_state: BlockState, max_chunks: usize, max_entries_per_chunk: usize) -> Self {
+        Self {
+            default_state,
+            max_chunks,
+            max_entries_per_chunk,
+            chunks: BTreeMap::new(),
+        }
+    }
+
+    pub fn default_state(&self) -> BlockState {
+        self.default_state
+    }
+
+    pub fn loaded_chunks(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub fn is_loaded(&self, position: ChunkPos) -> bool {
+        self.chunks.contains_key(&position)
+    }
+
+    /// Explicitly load an empty chunk. Returns false if already loaded.
+    /// Existing contents survive repeated loads, even when capacity is full.
+    pub fn load_chunk(&mut self, position: ChunkPos) -> Result<bool, WorldError> {
+        if self.is_loaded(position) {
+            return Ok(false);
+        }
+        if self.chunks.len() >= self.max_chunks {
+            return Err(WorldError::Capacity);
+        }
+        self.chunks.insert(position, BTreeMap::new());
+        Ok(true)
+    }
+
+    /// Explicitly discard a loaded chunk and its contents; returns whether present.
+    pub fn unload_chunk(&mut self, position: ChunkPos) -> bool {
+        self.chunks.remove(&position).is_some()
+    }
+
+    pub fn snapshot_chunk(&self, position: ChunkPos) -> Option<ChunkSnapshot> {
+        self.chunks.get(&position).map(|entries| ChunkSnapshot {
+            position,
+            default_state: self.default_state,
+            entries: entries.iter().map(|(&key, &value)| (key, value)).collect(),
+        })
+    }
+}
+
+impl BlockWorld for ChunkStore {
+    fn block(&self, position: BlockPos) -> Result<BlockState, WorldError> {
+        let chunk = self
+            .chunks
+            .get(&chunk_position(position))
+            .ok_or(WorldError::Unavailable)?;
+        Ok(chunk
+            .get(&local_position(position))
+            .copied()
+            .unwrap_or(self.default_state))
+    }
+
+    fn set_block(
+        &mut self,
+        position: BlockPos,
+        state: BlockState,
+    ) -> Result<BlockState, WorldError> {
+        let chunk = self
+            .chunks
+            .get_mut(&chunk_position(position))
+            .ok_or(WorldError::Unavailable)?;
+        let local = local_position(position);
+        let previous = chunk.get(&local).copied().unwrap_or(self.default_state);
+        if state == self.default_state {
+            chunk.remove(&local);
+        } else {
+            // Updating a present entry consumes no additional capacity.
+            // Check before mutation so policy failures preserve all contents.
+            if !chunk.contains_key(&local) && chunk.len() >= self.max_entries_per_chunk {
+                return Err(WorldError::Capacity);
+            }
+            chunk.insert(local, state);
+        }
+        Ok(previous)
+    }
+}

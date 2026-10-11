@@ -1,0 +1,114 @@
+# Architecture and milestone plan
+
+## Objective and definition of 1:1
+
+The first compatibility comparator is the owner's requested Java Edition 26.3.
+The official release announcement confirms that release label; exact build
+identity, protocol number, registry schema and wire limits remain unverified.
+Human-written code is not presumed inferior;
+existing implementation incompatibility has not been measured by this work.
+The rewrite is an ownership and design decision, not a proven speed improvement.
+
+For each supported scenario, 1:1 means the same observable accepted inputs,
+packet semantics, state transitions, tick ordering, numerical rounding, random
+stream effects, side effects, inventory/identity results, disconnect behavior,
+and persisted state/reload results as the exact comparator under matched initial
+state, seed, configuration and input sequence. Timing means logical tick timing
+unless a scenario explicitly includes wall-clock behavior. Equivalent bytes must
+be required where clients/formats depend on them; unstable IDs and permissible
+ordering need documented comparison rules. Every deviation is recorded rather
+than silently called equivalent. Resource-hardening policies may deliberately
+reject some input; those remain named differences until reviewed.
+
+An implemented scenario remains unverified until evidence covers its full chain.
+Current compile-only authority allows no runtime parity claim. User-run checks
+will eventually supply observations; no oracle is launched by agents. A finite
+scenario set cannot establish universal parity. No supported gameplay coverage
+exists at this milestone.
+
+## Proposed ownership and data flow
+
+```mermaid
+flowchart LR
+  J[Java adapter + version profile] --> Q[Bounded validated commands]
+  B[Later Bedrock adapter] --> Q
+  Q --> S[Simulation tick owner]
+  S --> W[World state]
+  W --> P[Storage snapshots + transactions]
+  S --> E[Ordered domain events]
+  E --> J
+  E --> B
+  M[Later mod capability host] --> Q
+  E --> M
+```
+
+`crates/ironleaf-wire` owns borrowed byte parsing,
+uncompressed frame encoding/decoding and the unresolved profile boundary.
+It has no sockets, file I/O, async runtime, world state or gameplay dependencies.
+The team expansion adds `ironleaf-model` shared contracts, `ironleaf-world`
+resident sparse chunk storage, `ironleaf-sim` ordered mutation/inventory policy,
+and `ironleaf-integration` an original internal envelope connecting them.
+These are original infrastructure, not Minecraft behavior implementations.
+Proposed further crates are `ironleaf-java` (stateful session translation),
+`ironleaf-storage` (format readers and transactional durability),
+`ironleaf-server` (lifecycle and resource budgets), later `ironleaf-bedrock` and
+`ironleaf-mod-host`. Add them when a cohesive vertical slice needs them, not as
+empty scaffolding. Networking never directly mutates simulation or disk state.
+
+The simulation owns ordered mutation. Network workers submit validated bounded
+commands; snapshots and events carry tick/revision identities. CPU jobs operate
+on snapshots and return proposed results checked for staleness at the owner.
+Ordering-sensitive work stays serial until measured evidence permits parallelism.
+Do not derive simulation identities from version-specific registry or packet IDs.
+
+Storage owns bounded NBT/region parsing, migrations and atomic commit/recovery.
+World owns in-memory state and explicit chunk lifetime; reads do not implicitly
+perform disk I/O. Required loads are commands with defined ordering, avoiding
+hidden side effects. Saves need snapshot consistency, identity persistence and
+crash recovery before any old-world migration claim.
+
+Each version profile will own protocol number evidence, state/direction packet
+maps, field schemas, registry mapping and framing limits. Unknown profiles fail
+closed. No implicit latest-version fallback. Bedrock translates its own identity,
+transport and prediction semantics into shared commands; differences that cannot
+be represented faithfully must be resolved before calling it equivalent.
+
+Mod capabilities come after stable simulation contracts. Versioned commands and
+ordered observation/cancellation points need explicit authority, quotas,
+lifecycle and persistence. No Pumpkin/Bukkit/Fabric compatibility is promised.
+
+## Contract-first milestones
+
+| Stage | Deliverable | Acceptance and unresolved gate |
+| --- | --- | --- |
+| M0, this change | Original bounded primitives, uncompressed framing, unresolved version boundary, chunk/simulation/inventory foundation and connected internal slice; provenance and design | Format, clippy and compile test source only; runtime behavior unverified |
+| M1 | Reviewed 26.3 specification dossier; state/direction maps, framing and string policies | Cite release-specific evidence and lawful provenance; no guessed IDs; compile schemas; human observations remain pending |
+| M2 | Bounded transport and status/login/configuration slice | Session transitions, authentication, encryption and compression budgets specified; compile; owner manually checks exact client and captures result when runnable |
+| M3 | Canonical world plus storage slice | Bounded format specs, explicit load/save/recovery contracts; compile; owner verifies save/reload on disposable worlds |
+| M4 | Small Java simulation slices: movement, inventory, block interaction, then entities/ticks | Each slice lists full ordering/side-effect chain and coverage; user supplies in-game evidence; no broad parity claim |
+| M5 | Broader Java behavior and performance characterization | Expand documented scenario coverage; performance improvements require separately authorized measurement |
+| M6 | Bedrock adapter to the same simulation | Transport/profile dossier and documented semantic differences; user verifies cross-edition scenarios |
+| M7 | Original mod API | Stable command/event capabilities, versioning, cancellation and persistence contracts; user validates mod lifecycle |
+
+M1 is the next bounded task. If public specifications cannot resolve 26.3 facts,
+record blockers and request user-provided lawful behavioral evidence rather than
+copying implementations or extracting data. Security checks cannot be used as
+permission to run tests under current instructions.
+
+## M0 public contracts and risks
+
+VarInt decode examines at most five bytes. It accepts nonminimal encodings,
+rejects overflow bits and never advances a reader on failure. Fixed-width reads
+are big endian. Raw `take` requires both requested length and application bound.
+Frame decode borrows a supplied slice, returns one frame and consumed length,
+and distinguishes incomplete transport from malformed packet ID within a complete
+frame. Encode checks sizes and uses fallible reservation before copying bytes.
+Frame caps are supplied application policy, not release constants. A transport
+must separately cap receive buffers, aggregate connections, work/time and output
+queues; a borrowed parser does not impose those budgets for its caller.
+
+Compression, encryption, strings, NBT, packet schemas and transport are absent.
+Strict VarInt overflow handling and caller-selected prefix/body limits are not
+verified 26.3 acceptance behavior. Uncompressed decoding must never be applied
+after compression negotiation. Version resolution always reports evidence
+required, preventing an unresolved release from being advertised as supported.

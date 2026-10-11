@@ -1,0 +1,52 @@
+# World team delivery
+
+This milestone supplies original in-memory sparse storage for one dimension
+context. `ChunkStore` implements shared contract v0.1 (`BlockWorld`), with explicit
+load/unload, a configured default internal state, maximum loaded chunk count and
+maximum non-default entries per chunk. Empty loaded chunks consume chunk capacity.
+Reads and writes to unloaded chunks return `Unavailable`. Policy capacity failures
+return `Capacity` before mutation. Updating or removing an existing entry works
+when a chunk is full, and setting the default state removes its sparse entry.
+
+The x/z partition uses Euclidean division by 16 and a remainder from 0 through 15.
+Thus world x=-1 belongs to chunk x=-1 at local x=15, and x=-16 belongs to chunk
+x=-1 at local x=0. Signed y coordinates are preserved, including both i32 extremes.
+The width 16 is an **original policy awaiting release evidence**, as specified in
+[TEAM_CONTRACTS.md](TEAM_CONTRACTS.md); this team consulted no public chunk-format
+specification. It claims no Minecraft storage-format or release compatibility.
+Ordered owned chunk snapshots capture default state plus explicit local entries;
+they perform no disk I/O and represent neither serialization nor a revision log.
+
+## Bounds and limits
+
+Zero capacities are valid. The caller selects finite usize limits; the store
+contains at most max_chunks * max_entries_per_chunk entries mathematically, but
+it never computes or allocates that product. Each operation allocates only on
+demand. A snapshot copies at most one chunk's entry bound. Allocator exhaustion
+uses the standard Rust allocator behavior and is not reported as WorldError.
+No automatic loading, disk persistence, world generation, dimension identity,
+vanilla block registry IDs, assumed vertical limits, lighting or parity exists.
+Unloading deliberately discards data; reloading starts with the configured default.
+
+## Evidence and review
+
+Eight authored test cases cover negative/extreme coordinates, explicit unloaded
+state, returned previous state, independent capacity limits, failure atomicity,
+replacement/removal at capacity, zero capacities, unload/reload and owned snapshots.
+Test source is intended for compile-only validation and must never be executed
+under this branch's instructions. Compile evidence is recorded by integration.
+Manual review confirmed each capacity check precedes mutation and no read path
+loads a chunk. All horizontal conversions derive from Euclidean remainders within
+0..16, so the u8 conversions cannot truncate. BTreeMap iteration makes snapshot
+entry ordering deterministic. There is no unsafe code, dependency or runtime hook.
+
+## Provenance
+
+Read sources: this branch's AGENTS.md, TEAM_CONTRACTS.md, PROVENANCE.md and the
+shared ironleaf-model contract. No Pumpkin/Minecraft implementation, decompiled
+code, extracted data, assets or JARs were read or copied in this team's work.
+The broader project has prior Pumpkin reference exposure, as acknowledged in
+[PROVENANCE.md](PROVENANCE.md); this delivery makes no legal clean-room claim.
+New Rust and documentation are originally authored for Ironleaf and follow the
+project's GPL-3.0-only policy. No external specification attribution is newly
+required because the partition width is explicitly original policy.

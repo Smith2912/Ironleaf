@@ -1,0 +1,21 @@
+# Original mutation envelope v0.1
+
+This envelope connects the current foundation crates; it is not a Minecraft
+packet or a Java/Bedrock registry mapping. Frame/body/prefix caps are supplied by
+the caller. Uncompressed frame ID zero identifies the single internal command.
+Payload is exactly five big-endian signed 32-bit fields: x, y, z, expected state,
+replacement state. Coordinates accept the complete signed range. State fields
+accept 0..=i32::MAX, a deliberate envelope subset of the internal u32 identity
+space. Extra payload bytes, negative states and unknown command IDs are errors.
+
+Complete payload validation happens before any simulation call. Partial transport
+input changes neither world nor tick. A valid command advances one logical tick;
+conflict or world failure is an ordered outcome rather than a protocol error.
+This is not whole-batch rollback or authorization logic. Caller supplies a
+preloaded world and has responsibility for dimension context, authority, input
+queue/receive budgets and event consumption. No socket/server exists.
+
+The compiled vertical test source connects negative-coordinate framing, parsing,
+ordered simulation, resident chunk mutation and conflict handling. Another source
+case guards malformed/incomplete input against tick changes. These assertions
+have not executed and do not establish runtime correctness or game compatibility.
