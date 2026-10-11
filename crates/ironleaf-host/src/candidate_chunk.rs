@@ -74,6 +74,9 @@ impl CandidateChunk {
     pub fn payload(&self) -> &[u8] {
         &self.payload
     }
+    pub fn into_payload(self) -> Vec<u8> {
+        self.payload
+    }
     pub fn context(&self) -> CandidateChunkContext {
         self.context
     }

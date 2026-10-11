@@ -1,5 +1,8 @@
 # M64 packed position and teleport facts
 
+Historical implementation status below. [M65](M65_HOST_ASSEMBLY.md) subsequently
+implements these finite teleport facts and trusted pending/action integration.
+
 Parent source-fact relay from immutable private reference
 70d6596173e53d4191e0b815ccc6f1af45bda098, version26.3/protocol777. No reference
 bodies, artifacts or runtime capture are imported. The independently constructed

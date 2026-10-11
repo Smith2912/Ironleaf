@@ -111,6 +111,9 @@ impl FractionalSurvival {
     pub fn editor(&self) -> &ChunkEditor {
         &self.editor
     }
+    pub fn context(&self) -> FlatContext {
+        self.context
+    }
     pub fn actor(&self) -> Result<ActorView<'_>, ActorError> {
         self.actors.view(self.handle)
     }

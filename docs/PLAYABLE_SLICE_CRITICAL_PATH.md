@@ -144,3 +144,12 @@ returned UUID/requested username; exact discovered destination selection and
 bounded form-query staging remain pure helpers. LoginGate stays closed. Full
 Join/GlobalPos, teleport processing, coordinate actions and actual qualified
 crypto/HTTP/transport remain concrete gates. [Contracts and validation receipt](M64_CHUNK_AUTH_INTEGRATION.md).
+
+M65 implements enclosing Join/GlobalPos and connects checked teleport/action
+payloads to the actual authoritative host, with staged corrections, block updates,
+inventory and receipt ACKs. Its eight-role candidate consumes one coherent chunk
+and host; actions require drained bootstrap, loading controls and model-accepted
+teleport. Exact abilities/cache-center/radius/health layouts and mandatory ordering
+remain factual dependencies; the candidate is explicitly partial. All748 original
+tests passed. Authenticated network, qualified native/HTTP/cipher ownership and
+active-client acceptance remain closed. [Assembly receipt](M65_HOST_ASSEMBLY.md).

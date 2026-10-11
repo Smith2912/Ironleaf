@@ -2,16 +2,20 @@
 //! Fixed payload handoff is not framing, socket delivery or authenticated send authority.
 use crate::slice::{NetworkRefusal, OperatorIntent, SliceHost, SliceOutcome};
 use ironleaf_integration::{
-    action_sequence::{ActionSequence, SequenceError},
+    action_sequence::{ActionDecision, ActionSequence, SequenceError},
     fractional_survival::FractionalFailure,
+    teleport_pending::{PendingTeleport, TeleportPending, TeleportPendingError},
 };
 use ironleaf_java::{
     gameplay::{self, ClientboundGameplay, GameplayLimits, ServerboundGameplay},
     gameplay_inventory::{
-        self, ContainerContent, InventoryLimits, InventoryPayload, InventoryStack, MENU_SLOTS,
+        self, ContainerContent, ContainerSlot, InventoryLimits, InventoryPayload, InventoryStack,
+        MENU_SLOTS,
     },
+    packed_position,
+    teleport::{self, TeleportAccept, TeleportCorrection, TeleportLimits, TeleportState},
 };
-use ironleaf_model::BlockState;
+use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::inventory::ItemId;
 
 pub const MAXIMUM_INPUTS: u16 = 256;
@@ -39,7 +43,9 @@ pub enum GameplaySliceError {
     CounterOverflow,
     ActorUnavailable,
     Unsupported,
-    PackedLayoutUnavailable,
+    PendingPosition,
+    Teleport(teleport::TeleportError),
+    Pending(TeleportPendingError),
     Gameplay(gameplay::GameplayError),
     Inventory(gameplay_inventory::InventoryCodecError),
     Sequence(SequenceError),
@@ -53,6 +59,24 @@ pub enum GameplayReport {
         flags: u8,
     },
     Selected(u8),
+    Teleport {
+        result: Result<SliceOutcome, FractionalFailure>,
+        pending_id: Option<i32>,
+    },
+    Action {
+        sequence: i32,
+        result: Result<Option<SliceOutcome>, ActionRefusal>,
+    },
+}
+
+#[derive(Debug)]
+pub enum ActionRefusal {
+    Sequence(SequenceError),
+    UnsupportedHand,
+    SelectedEmptySlot,
+    WorldBorder,
+    TargetUnavailable,
+    Model(FractionalFailure),
 }
 
 /// Fixed original payload custody, excluding packet ID/framing. Popping transfers
@@ -86,6 +110,35 @@ impl OutputPacket {
         packet.length = encoded.len();
         Ok(packet)
     }
+    fn correction(
+        id: i32,
+        position: [f64; 3],
+        rotation: [f32; 2],
+    ) -> Result<Self, GameplaySliceError> {
+        let encoded = teleport::encode_correction(
+            TeleportCorrection {
+                id,
+                state: TeleportState {
+                    position,
+                    delta: [0.0; 3],
+                    yaw: rotation[0],
+                    pitch: rotation[1],
+                },
+                flags: 0,
+            },
+            TeleportLimits {
+                maximum_payload_bytes: 80,
+            },
+        )
+        .map_err(GameplaySliceError::Teleport)?;
+        let mut packet = Self {
+            id: teleport::CORRECTION_ID,
+            ..Self::EMPTY
+        };
+        packet.bytes[..encoded.as_bytes().len()].copy_from_slice(encoded.as_bytes());
+        packet.length = encoded.as_bytes().len();
+        Ok(packet)
+    }
     fn gameplay(
         value: ClientboundGameplay,
         limits: GameplayLimits,
@@ -108,6 +161,7 @@ pub struct GameplaySlice {
     mapping: GameplayMapping,
     limits: GameplaySliceLimits,
     sequence: ActionSequence,
+    teleport: TeleportPending,
     rotation: [f32; 2],
     flags: u8,
     selected: u8,
@@ -137,6 +191,7 @@ impl GameplaySlice {
             mapping,
             limits,
             sequence: ActionSequence::new(),
+            teleport: TeleportPending::new(),
             rotation: [0.0; 2],
             flags: 0,
             selected: 0,
@@ -153,6 +208,9 @@ impl GameplaySlice {
         let mut owner = owner;
         owner.install(&[snapshot, selected]);
         Ok(owner)
+    }
+    pub fn mapping(&self) -> GameplayMapping {
+        self.mapping
     }
     pub fn host(&self) -> &SliceHost {
         &self.host
@@ -174,6 +232,9 @@ impl GameplaySlice {
     }
     pub fn pending_ack(&self) -> Option<i32> {
         self.sequence.pending_ack()
+    }
+    pub fn pending_teleport(&self) -> Option<PendingTeleport> {
+        self.teleport.pending()
     }
     pub fn queued_outputs(&self) -> usize {
         self.queued
@@ -228,9 +289,8 @@ impl GameplaySlice {
             self.limits.inventory,
         )
     }
-    /// Explicit listener tick only. No action receipt is generated while the
-    /// packed-coordinate gate is closed, so this slice currently produces no ack.
-    /// Preencode before consuming any future reviewed pending receipt.
+    /// Explicit listener tick only: a maximum receipt sequence, never success.
+    /// Preencode before consuming the pending receipt.
     pub fn tick(&mut self) -> Result<bool, GameplaySliceError> {
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
@@ -246,8 +306,413 @@ impl GameplaySlice {
         self.install(&[packet]);
         Ok(true)
     }
-    /// Original trusted-host fixture/adapter entry, never a network promotion.
-    /// Malformed payloads/backpressure do not consume any model or receipt state.
+    /// Queue the current authoritative position as an absolute correction. This
+    /// is caller-owned payload custody, not proof of delivery or login admission.
+    pub fn queue_initial_position(&mut self) -> Result<i32, GameplaySliceError> {
+        if self.queued != 0 {
+            return Err(GameplaySliceError::OutputPending);
+        }
+        let revision = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?
+            .revision;
+        let candidate = self
+            .teleport
+            .stage_new(
+                self.host.position(),
+                self.rotation,
+                revision,
+                self.host.editor().revision(),
+            )
+            .map_err(GameplaySliceError::Pending)?;
+        let pending = candidate.pending();
+        let packet =
+            OutputPacket::correction(pending.id(), pending.position(), pending.rotation())?;
+        candidate.commit();
+        self.install(&[packet]);
+        Ok(pending.id())
+    }
+    fn slot(&self, state: i32, count: u8) -> Result<OutputPacket, GameplaySliceError> {
+        OutputPacket::inventory(
+            &InventoryPayload::Slot(ContainerSlot {
+                state_id: state,
+                slot: 36,
+                stack: if count == 0 {
+                    None
+                } else {
+                    Some(InventoryStack {
+                        count,
+                        item_id: self.mapping.item_id,
+                    })
+                },
+            }),
+            self.limits.inventory,
+        )
+    }
+    fn block_id(&self, target: BlockPos) -> Option<i32> {
+        let context = self.host.context();
+        if target.y < context.minimum_y || target.y > context.maximum_y {
+            return None;
+        }
+        match self.host.editor().block(target).ok()? {
+            state if state == self.mapping.default_state => Some(self.mapping.default_id),
+            state if state == self.mapping.fill_state => Some(self.mapping.fill_id),
+            _ => None,
+        }
+    }
+    fn update(
+        &self,
+        packed_position: i64,
+        state_id: i32,
+    ) -> Result<OutputPacket, GameplaySliceError> {
+        OutputPacket::gameplay(
+            ClientboundGameplay::BlockUpdate {
+                packed_position,
+                state_id,
+            },
+            self.limits.gameplay,
+        )
+    }
+    /// Optional movement metadata is published only with the whole accepted
+    /// packet. Pitch clamp is original policy; flags remain advisory, not physics.
+    fn movement(
+        &mut self,
+        value: gameplay::Movement,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let revision = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?
+            .revision;
+        // Reserve/encode the possible refusal correction before touching the model.
+        let candidate = self
+            .teleport
+            .stage_new(
+                self.host.position(),
+                self.rotation,
+                revision,
+                self.host.editor().revision(),
+            )
+            .map_err(GameplaySliceError::Pending)?;
+        let pending = candidate.pending();
+        let correction =
+            OutputPacket::correction(pending.id(), pending.position(), pending.rotation())?;
+        let result = match value.position {
+            Some(position) => self
+                .host
+                .handle(OperatorIntent::Move {
+                    actor_revision: revision,
+                    position,
+                })
+                .map(Some),
+            None => Ok(None),
+        };
+        if result.is_ok() {
+            drop(candidate);
+            if let Some(rotation) = value.rotation {
+                self.rotation = [rotation[0], rotation[1].clamp(-90.0, 90.0)];
+            }
+            self.flags = value.flags;
+        } else {
+            candidate.commit();
+            self.install(&[correction]);
+        }
+        Ok(GameplayReport::Movement {
+            result,
+            position: self.host.position(),
+            rotation: self.rotation,
+            flags: self.flags,
+        })
+    }
+    fn acknowledge(&mut self, value: TeleportAccept) -> Result<GameplayReport, GameplaySliceError> {
+        let actor_revision = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?
+            .revision;
+        let world_revision = self.host.editor().revision();
+        // A fresh replacement is preencoded even on the success path. Terminal
+        // ID exhaustion conservatively refuses before any accepted model effect.
+        let replacement_id =
+            self.teleport
+                .last_id()
+                .checked_add(1)
+                .ok_or(GameplaySliceError::Pending(
+                    TeleportPendingError::IdExhausted,
+                ))?;
+        let position = self.host.position();
+        let rotation = self.rotation;
+        let correction = OutputPacket::correction(replacement_id, position, rotation)?;
+        let candidate = self
+            .teleport
+            .stage_ack(value.id, actor_revision, world_revision)
+            .map_err(GameplaySliceError::Pending)?;
+        let result = self.host.handle(OperatorIntent::Move {
+            actor_revision,
+            position: value.position,
+        });
+        if result.is_ok() {
+            candidate.commit();
+            self.rotation = [value.yaw, value.pitch.clamp(-90.0, 90.0)];
+        } else {
+            // Model refusal is unchanged. A replacement error changes neither
+            // old pending custody nor model; no fallible step follows success.
+            drop(candidate);
+            self.teleport
+                .stage_replacement(position, rotation, actor_revision, world_revision)
+                .map_err(GameplaySliceError::Pending)?
+                .commit();
+            self.install(&[correction]);
+        }
+        Ok(GameplayReport::Teleport {
+            result,
+            pending_id: self.teleport.pending().map(|p| p.id()),
+        })
+    }
+    fn action(
+        &mut self,
+        value: gameplay::PlayerAction,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let p = packed_position::unpack(value.packed_position);
+        let target = BlockPos {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+        };
+        let actor_revision = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?
+            .revision;
+        let world_revision = self.host.editor().revision();
+        // Validate without committing; exclusive guard dropped before output work.
+        let decision = match self.sequence.stage_action(
+            value.sequence,
+            value.action,
+            target,
+            actor_revision,
+            world_revision,
+        ) {
+            Ok(candidate) => {
+                let result = candidate.decision();
+                drop(candidate);
+                Ok(result)
+            }
+            Err(SequenceError::NegativeSequence) => {
+                return Err(GameplaySliceError::Sequence(
+                    SequenceError::NegativeSequence,
+                ));
+            }
+            Err(SequenceError::StaleSequence) => {
+                return Err(GameplaySliceError::Sequence(SequenceError::StaleSequence));
+            }
+            Err(error) => Err(error),
+        };
+        let current_id = self.block_id(target);
+        let current = current_id
+            .map(|id| self.update(value.packed_position, id))
+            .transpose()?;
+        let success = self.update(value.packed_position, self.mapping.default_id)?;
+        if let Err(error) = decision {
+            self.sequence
+                .stage_receipt(value.sequence)
+                .map_err(GameplaySliceError::Sequence)?
+                .commit();
+            if let Some(packet) = current {
+                self.install(&[packet]);
+            }
+            return Ok(GameplayReport::Action {
+                sequence: value.sequence,
+                result: Err(ActionRefusal::Sequence(error)),
+            });
+        }
+        let position = self.host.position();
+        let in_reach = [
+            (f64::from(target.x) - position[0]).abs(),
+            (f64::from(target.y) - position[1]).abs(),
+            (f64::from(target.z) - position[2]).abs(),
+        ]
+        .iter()
+        .all(|distance| *distance <= 3.0);
+        let context = self.host.context();
+        let in_action_boundary = target.y >= context.minimum_y
+            && target
+                .y
+                .checked_add(1)
+                .is_some_and(|head| head <= context.maximum_y);
+        if value.action != 2
+            && (current_id.is_none() || (value.action == 0 && (!in_reach || !in_action_boundary)))
+        {
+            self.sequence
+                .stage_receipt(value.sequence)
+                .map_err(GameplaySliceError::Sequence)?
+                .commit();
+            if let Some(packet) = current {
+                self.install(&[packet]);
+            }
+            return Ok(GameplayReport::Action {
+                sequence: value.sequence,
+                result: Err(ActionRefusal::TargetUnavailable),
+            });
+        }
+        let candidate = self
+            .sequence
+            .stage_action(
+                value.sequence,
+                value.action,
+                target,
+                actor_revision,
+                world_revision,
+            )
+            .map_err(GameplaySliceError::Sequence)?;
+        let result = match candidate.decision() {
+            ActionDecision::Break(_) => self
+                .host
+                .handle(OperatorIntent::Break {
+                    actor_revision,
+                    world_revision,
+                    position: target,
+                    expected: self.mapping.fill_state,
+                })
+                .map(Some)
+                .map_err(ActionRefusal::Model),
+            ActionDecision::Started | ActionDecision::Aborted => Ok(None),
+            _ => return Err(GameplaySliceError::Unsupported),
+        };
+        let changed = matches!(&result, Ok(Some(SliceOutcome::Broken(_))));
+        let refused = result.is_err();
+        candidate.commit();
+        if changed {
+            self.install(&[success]);
+        } else if let Some(packet) = current.filter(|_| refused) {
+            self.install(&[packet]);
+        }
+        Ok(GameplayReport::Action {
+            sequence: value.sequence,
+            result,
+        })
+    }
+    fn placement(
+        &mut self,
+        value: gameplay::UseItemOn,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        // Negative/stale requests cannot cause output, receipts, counters or work.
+        drop(
+            self.sequence
+                .stage_placement(value.sequence)
+                .map_err(GameplaySliceError::Sequence)?,
+        );
+        let p = packed_position::unpack(value.packed_position);
+        let hit = BlockPos {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+        };
+        let delta = match value.face {
+            0 => [0, -1, 0],
+            1 => [0, 1, 0],
+            2 => [0, 0, -1],
+            3 => [0, 0, 1],
+            4 => [-1, 0, 0],
+            5 => [1, 0, 0],
+            _ => return Err(GameplaySliceError::Unsupported),
+        };
+        let adjacent = hit
+            .x
+            .checked_add(delta[0])
+            .zip(hit.y.checked_add(delta[1]))
+            .zip(hit.z.checked_add(delta[2]))
+            .map(|((x, y), z)| BlockPos { x, y, z });
+        let packed = adjacent.and_then(|p| packed_position::pack(p.x, p.y, p.z).ok());
+        let hit_id = self.block_id(hit);
+        let adjacent_id = adjacent.and_then(|p| self.block_id(p));
+        let hit_packet = hit_id
+            .map(|id| self.update(value.packed_position, id))
+            .transpose()?;
+        let actual_packet = packed
+            .zip(adjacent_id)
+            .map(|(p, id)| self.update(p, id))
+            .transpose()?;
+        let success_packet = packed
+            .map(|p| self.update(p, self.mapping.fill_id))
+            .transpose()?;
+        let count = self.count()?;
+        let next_state = self
+            .inventory_state
+            .checked_add(1)
+            .ok_or(GameplaySliceError::CounterOverflow)?;
+        let success_slot = self.slot(next_state, count.saturating_sub(1))?;
+        let current_slot = self.slot(self.inventory_state, count)?;
+        let refusal = if value.hand != 0 {
+            Some(ActionRefusal::UnsupportedHand)
+        } else if self.selected != 0 {
+            Some(ActionRefusal::SelectedEmptySlot)
+        } else if value.world_border_hit {
+            Some(ActionRefusal::WorldBorder)
+        } else if hit_id != Some(self.mapping.fill_id) || adjacent_id.is_none() || packed.is_none()
+        {
+            Some(ActionRefusal::TargetUnavailable)
+        } else {
+            None
+        };
+        let actor_revision = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?
+            .revision;
+        let world_revision = self.host.editor().revision();
+        let placement_target = adjacent.unwrap_or(hit); // Unavailable branch refuses before use.
+        let candidate = self
+            .sequence
+            .stage_placement(value.sequence)
+            .map_err(GameplaySliceError::Sequence)?;
+        let result = match refusal {
+            Some(error) => Err(error),
+            None => self
+                .host
+                .handle(OperatorIntent::Place {
+                    actor_revision,
+                    world_revision,
+                    position: placement_target,
+                    expected: self.mapping.default_state,
+                })
+                .map(Some)
+                .map_err(ActionRefusal::Model),
+        };
+        let changed = matches!(&result, Ok(Some(SliceOutcome::Placed(_))));
+        candidate.commit();
+        self.sequence
+            .invalidate_world(self.host.editor().revision());
+        if changed {
+            self.inventory_state = next_state;
+        }
+        let mut packets = [OutputPacket::EMPTY; 3];
+        let mut length = 0;
+        if let Some(packet) = hit_packet {
+            packets[length] = packet;
+            length += 1;
+        }
+        if let Some(packet) = if changed {
+            success_packet
+        } else {
+            actual_packet
+        } {
+            packets[length] = packet;
+            length += 1;
+        }
+        packets[length] = if changed { success_slot } else { current_slot };
+        length += 1;
+        self.install(&packets[..length]);
+        Ok(GameplayReport::Action {
+            sequence: value.sequence,
+            result,
+        })
+    }
+    /// Trusted-host payload entry only. Malformed, stale, pending-position and
+    /// backpressured inputs consume no model/receipt state or input allowance.
+    /// Structurally accepted model/policy refusals count once, and may queue only
+    /// preencoded authoritative corrections. No output is a send/acceptance proof.
     pub fn trusted_payload(
         &mut self,
         id: i32,
@@ -259,49 +724,35 @@ impl GameplaySlice {
         if self.inputs == MAXIMUM_INPUTS {
             return Err(GameplaySliceError::InputLimit);
         }
-        let value = gameplay::decode_serverbound(id, payload, self.limits.gameplay)
-            .map_err(GameplaySliceError::Gameplay)?;
-        let report = match value {
-            ServerboundGameplay::Move(value) => {
-                let result = match value.position {
-                    Some(position) => {
-                        let revision = self
-                            .host
-                            .actor()
-                            .map_err(|_| GameplaySliceError::ActorUnavailable)?
-                            .revision;
-                        self.host
-                            .handle(OperatorIntent::Move {
-                                actor_revision: revision,
-                                position,
-                            })
-                            .map(Some)
-                    }
-                    None => Ok(None),
-                };
-                if result.is_ok() {
-                    self.rotation = value.rotation.unwrap_or(self.rotation);
-                    self.flags = value.flags;
-                }
-                GameplayReport::Movement {
-                    result,
-                    position: self.host.position(),
-                    rotation: self.rotation,
-                    flags: self.flags,
-                }
+        let report = if id == teleport::ACCEPT_ID {
+            let value = teleport::decode_accept(
+                payload,
+                TeleportLimits {
+                    maximum_payload_bytes: 80,
+                },
+            )
+            .map_err(GameplaySliceError::Teleport)?;
+            self.acknowledge(value)?
+        } else {
+            let value = gameplay::decode_serverbound(id, payload, self.limits.gameplay)
+                .map_err(GameplaySliceError::Gameplay)?;
+            if self.teleport.pending().is_some() {
+                return Err(GameplaySliceError::PendingPosition);
             }
-            ServerboundGameplay::SelectedSlot(slot) => {
-                let selected = slot as u8;
-                let packet = OutputPacket::inventory(
-                    &InventoryPayload::Selected(selected),
-                    self.limits.inventory,
-                )?;
-                self.selected = selected;
-                self.install(&[packet]);
-                GameplayReport::Selected(selected)
-            }
-            ServerboundGameplay::Action(_) | ServerboundGameplay::UseItemOn(_) => {
-                return Err(GameplaySliceError::PackedLayoutUnavailable);
+            match value {
+                ServerboundGameplay::Move(value) => self.movement(value)?,
+                ServerboundGameplay::SelectedSlot(slot) => {
+                    let selected = slot as u8;
+                    let packet = OutputPacket::inventory(
+                        &InventoryPayload::Selected(selected),
+                        self.limits.inventory,
+                    )?;
+                    self.selected = selected;
+                    self.install(&[packet]);
+                    GameplayReport::Selected(selected)
+                }
+                ServerboundGameplay::Action(value) => self.action(value)?,
+                ServerboundGameplay::UseItemOn(value) => self.placement(value)?,
             }
         };
         self.inputs += 1;

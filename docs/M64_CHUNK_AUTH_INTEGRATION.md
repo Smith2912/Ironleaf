@@ -1,5 +1,8 @@
 # M64 bounded candidate chunk and admission assertion correction
 
+Historical M64 receipt. [M65](M65_HOST_ASSEMBLY.md) subsequently supplies Join,
+teleport and trusted coordinate actions; authenticated network admission remains closed.
+
 The candidate chunk bridge renders a complete24-section,26-light-layer CB2e
 payload from one immutable original editor, selected core-pack scoped dimension
 and biome IDs, and explicit default/fill mappings. It retains coherent metadata

@@ -238,8 +238,7 @@ fn selected_empty_hotbar_and_finite_input_allowance_do_not_fabricate_inventory()
 }
 
 #[test]
-fn coordinate_roles_remain_closed_after_valid_codec_parse_without_receipt_or_effects()
--> Result<(), String> {
+fn network_coordinate_roles_remain_closed_without_receipt_or_effects() -> Result<(), String> {
     let mut owner = fixture(limits())?;
     drain(&mut owner);
     let before = owner.host().editor().prepare_checkpoint().map_err(show)?;
@@ -267,10 +266,10 @@ fn coordinate_roles_remain_closed_after_valid_codec_parse_without_receipt_or_eff
         }),
     ] {
         let bytes = gameplay::encode_serverbound(&value, limits().gameplay).map_err(show)?;
-        assert!(matches!(
-            owner.trusted_payload(value.id(), bytes.as_bytes()),
-            Err(GameplaySliceError::PackedLayoutUnavailable)
-        ));
+        assert_eq!(
+            owner.network_input(bytes.as_bytes()),
+            Err(NetworkRefusal::AuthenticationUnavailable)
+        );
         assert_eq!(
             owner.host().editor().prepare_checkpoint().map_err(show)?,
             before

@@ -82,6 +82,9 @@ impl SliceHost {
     pub fn editor(&self) -> &ChunkEditor {
         self.owner.editor()
     }
+    pub fn context(&self) -> FlatContext {
+        self.owner.context()
+    }
     pub fn actor(&self) -> Result<ActorView<'_>, ActorError> {
         self.owner.actor()
     }
