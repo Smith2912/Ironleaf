@@ -449,3 +449,40 @@ without committing it. These are original policies, not verified Minecraft seman
 Broad profiles/login/config/play remain disabled. JAVA_CONNECTION_ROADMAP identifies
 finite packet, auth/crypto/service/compression and registry/data gates in parallel.
 M12 is separately published before M13 socket-free callback-driver integration.
+
+## M13 compile-only evidence - 2026-10-11
+
+Final candidate passed cargo fmt --all -- --check, cargo check --workspace
+--all-targets --offline -j 2, cargo test --workspace --no-run --offline -j 2 and
+cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings with
+CARGO_INCREMENTAL=0 on Windows. Nine crates,193 authored test functions,192
+Windows-enabled compile/link; one existing Unix-only fixture remains source-only.
+Ten new scripted driver fixture bodies compiled and never executed; no callback,
+socket, server/client, oracle, filesystem scenario, test, operator action, install,
+dependency or deployment ran. M12 was separately published and exact SHA verified
+before M13 began. No remaining compiler/clippy/source blocker.
+
+World authored driver/contracts; simulation authored ten scripts and reviewed
+production; protocol independently reviewed driver/docs/fixtures and connection
+gates; lead wired module and reviewed final read/process/write/counter ownership.
+Source fixtures cover scratch/admission caps, fragment/coalescence, partial front
+writes/no duplicate bytes, shared process credits, independent operation/byte caps,
+Pending one-attempt directions, no reads under backpressure, clean/truncated EOF,
+invalid counts/zero writes/errors with prior acknowledged effects, and no I/O after
+closure. Callback implementations and assertions are authored source only, not
+external traffic or runtime evidence. No physical/network acknowledgement inferred.
+
+All processing credits are subtractively shared across loops. Read scratch is
+initialized and offered spans clamped; actual positive write counts advance only
+front offsets. Pending blocks a direction until the next drive; other bounded
+progress remains possible. Callback errors abort owned buffers and retain only
+valid reported counts, without rollback of external side effects. Nonblocking
+callbacks, deadlines, repeated drives and connection admission remain caller duties.
+Logical limits do not establish exact allocator/global CPU/time/heap quotas.
+
+Candidate state remains opt-in and broad release profiles fail closed. No
+login/transfer/authentication/compression/encryption/configuration/play/registry
+mapping or OS transport implemented. JAVA_CONNECTION_ROADMAP provides the concrete
+parallel schema/security/lawful-data path. Next bounded connection-owner scheduling
+is separate from later authorized socket integration and user acceptance. Existing
+derived-reference/provenance/rights caveats and original stream policies remain.

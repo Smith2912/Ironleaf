@@ -333,3 +333,22 @@ ten independent stream fixture bodies with no required correction: fragmentation
 coalesced exchange, exact budgets, retained credit/front acknowledgement, EOF/fatal
 distinctions, header versus payload error deferral and transport abort match source.
 No fixture execution; source/compile consistency is not transport runtime evidence.
+
+## M13 bounded socket-free callback driver
+
+Authored java/src/driver.rs and M13_DRIVER.md. Private stream plus initialized bounded
+scratch adapts trusted read/write callbacks without sockets/I/O dependencies. Shared
+per-call process/read/write credits, counted attempts before callbacks, clamped spans,
+valid-write-only acknowledgement, write priority and one Pending per direction per
+call preserve stream ownership. Reads require NeedInput; output may drain with zero
+process credit. Faults abort buffers with explicit per-call tags; prior acknowledged
+effects cannot roll back. Original stop precedence, EOF/drain and callback responsibility
+are documented. Protocol independent source review found no blocker. Lead owns wiring/
+compile, simulation scripted fixture source. No compiler/tests/callback/runtime/socket/
+filesystem operations, installs, implementation/data imports or deployment by this team.
+
+Lead/protocol/simulation read-only production review found no required correction.
+Reviewed ten independent scripted driver fixture bodies without required correction;
+fragmentation, partialfront acknowledgement, sharedcredits, Pending directionality,
+backpressure, EOF/fault boundaries and closednocallback assertions match source.
+Callbacks and test scripts were never executed by this team. M13 files frozen.

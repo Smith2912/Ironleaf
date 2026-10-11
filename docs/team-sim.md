@@ -558,3 +558,36 @@ These source fixtures prove no runtime release acceptance or transport behavior;
 the original strict candidate policies and M11 evidence confidence remain. No
 external implementation, decompiled code, schema data or game assets were read or
 imported here.
+
+## M13 caller-transport callback driver fixtures
+
+Added ten independent scripted fixture source bodies in `java/tests/driver.rs`.
+The scripts are bounded authored byte vectors and callback outcomes, with no
+socket, file, timer or imported capture. Source cases cover scratch construction
+bounds, fragmented/coalesced exchange, exact front offers after partial writes,
+shared per-call processing/read/write operation and byte budgets, zero processing
+budget read suppression, Pending direction suppression without same-call retry,
+backpressure read gating, clean EOF drain, truncated EOF discard, read/write
+faults, zero/oversized callback counts and already-closed no-callback behavior.
+Earlier valid externally acknowledged bytes remain visible after later fault.
+
+Read-only driver production review found no required correction. Private initialized
+scratch is bounded and constructed with fallible reservation. Processing precedes
+I/O, remaining processing budgets are shared across loop iterations, and output
+front writes take priority when permitted. Offered callback slices are clamped by
+scratch/input/front bounds and remaining byte credit. Operation credit is charged
+before each callback; only validated nonzero byte counts are charged to byte
+totals and acknowledged/pushed. Pending suppresses that direction for the call.
+No reads occur while processing budget or output backpressure prevents progress.
+Faults clear pending buffered state; prior external effects cannot be rolled back.
+The read-only stream accessor does not expose a mutable buffering escape.
+
+Independent world/protocol read-only reviews of all ten driver fixture bodies
+found no required correction. World driver-contract documentation was reviewed
+without a finding. No callbacks, tests, compiler, socket, client/server, program or
+filesystem fixture executed by this team. The lead owns compile-only validation
+and publication. Callbacks must honor offered spans and return without blocking;
+the driver cannot impose timing or undo arbitrary callback effects. This original
+driver does not establish runtime interoperability, fairness, release acceptance
+or gameplay behavior. No external implementation, decompiled code, full dataset
+or game asset was read or imported; existing provenance/license remain.

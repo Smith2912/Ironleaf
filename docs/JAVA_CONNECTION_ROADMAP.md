@@ -71,8 +71,12 @@ Transport needs bounded accept/read/write queues and concurrent connection count
 per-phase timeouts, half-close/EOF and backpressure ownership. Partial-write credit
 must reflect retained memory. Fatal errors must not replay/commit staged packets.
 Connection failure must not erase caller-owned world/session state or claim disk
-rollback after a visible checkpoint. M12's no-I/O stream is an integration seam,
-not a completed TCP/TLS/encrypted connection implementation.
+rollback after a visible checkpoint. M12's no-I/O stream and M13's bounded
+caller-callback driver provide an integration seam. Next, a bounded connection
+manager should define admission, fair shared work credits, per-phase deadlines
+and drain/fault retirement; a separately authorized nonblocking listener/socket
+adapter can then map host outcomes without hidden retries or unbounded queues.
+Neither current seam is a completed TCP/TLS/encrypted connection implementation.
 
 ## Lawful exact-release data and world prerequisites
 

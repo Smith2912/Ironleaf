@@ -287,3 +287,22 @@ These can advance alongside transport, but no packet numbers or crypto parameter
 are guessed and no implementation/data/service admission is authorized by the
 map. Broad target resolution and actual connection/login/play/worldgen parity
 remain unsupported; bounded candidate status is a separate evidence scope.
+
+## M13 bounded callback driver review addendum
+
+[M13_DRIVER_REVIEW.md](M13_DRIVER_REVIEW.md) records independent read-only review
+of driver production/module/contract and ten scripted fixture bodies. No source
+blocker or required fixture correction remains. Whole-call frame count/byte
+credit and separate read/write operation/byte caps are preserved across loops;
+offered spans are clamped and actual successful writes alone advance output.
+Pending suppresses a direction for that turn, backpressure suppresses reads,
+normal EOF drains and fatal faults abort owned buffers. Earlier admitted frames,
+callback reads and acknowledged external output cannot be rolled back.
+
+The roadmap transport paragraph now identifies a bounded connection manager
+with admission/fairness/deadlines/retirement, followed by separately authorized
+host nonblocking socket integration. Authentication/schema/lawful-data gates
+remain unchanged and can progress in parallel. No socket, test, callback,
+filesystem scenario, runtime, compiler, installation or new schema fetch was
+performed by this worker; scripted source and compilation cannot establish an
+actual Java connection, login/configuration/play or security compatibility.

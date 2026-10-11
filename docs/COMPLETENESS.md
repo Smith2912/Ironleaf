@@ -80,3 +80,7 @@ An explicit constructor now pins bounded reference-backed handshake/status layou
 ## M12 transport seam and next dependencies
 
 Fragment/coalescence handling, caller work budgets, output backpressure/front acknowledgements, EOF and explicit drain/fatal-close policy now exist as an original in-memory candidate stream. No sockets/timeouts/network acceptance. JAVA_CONNECTION_ROADMAP.md provides exact packet evidence categories and reviewed-crypto/service/privacy/compression/registry/data dependencies for original login->configuration->play. Candidate status remains opt-in; general profile selection disabled. Next socket-free callback driver must clamp offered bytes, count pending/error operations, preserve partial write offsets and share frame budgets across read/process/write loops.
+
+## M13 driver integration and remaining gates
+
+Socket-free read/process/write callback integration now shares per-call frame/work and IO operation/byte credits, clamps offered spans, tracks Pending and partial acknowledgement, and reports EOF/fault/drain. This supplies no OS networking, deadlines, connection admission, auth, compression, full packet profile or runtime acceptance. JAVA_CONNECTION_ROADMAP remains the concrete parallel sourcing plan. Next unblocked transport milestone is bounded/fair multi-connection admission/retirement and global/per-owner work accounting; actual listener/socket behavior remains separately unverified and unauthorized to run. No broad compatibility claim.

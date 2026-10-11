@@ -150,3 +150,7 @@ Parent explicitly approved bounded factual reference excerpts from pinned mj41/m
 ## M12 original stream and connection requirements
 
 Stream buffering/acknowledgement/error ownership is independently authored original policy around M11's candidate. No further source/dataset/code lookup, no new dependency/license import. Java connection requirements use existing bounded evidence custody and explicitly unfilled modern packet/security/registry contracts; no invented IDs/crypto parameters/data rights. Prior reference exposure remains unchanged; no legal clean-room or runtime compatibility claim.
+
+## M13 original callback driver
+
+Independently authored socket-free driver composes M12ownership with caller-supplied transport trait under explicit bounded requirements. No externalimplementation/schema/game data/code lookup, newdependency or license import. Scripted callback fixtures are authored source, not capturedtraffic or runtime evidence. Existing generated-reference custody remainsunchanged; no legalclean-roomclaim. Sourcecompile agreement doesnotprove nonblocking OS/socket/client/server acceptance.

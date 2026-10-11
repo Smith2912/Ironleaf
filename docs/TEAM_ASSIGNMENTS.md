@@ -112,3 +112,7 @@ Lead authored opt-in Java candidate/transfer recognition and module wiring; simu
 ## M12 ownership
 
 World authored stream and contract; simulation authored independent stream vectors and reviewed production; protocol reviewed stream/fixtures and authored Java connection requirements. Lead adds trivial state Clone/module export, reviews final source/contracts, maintains shared evidence, compiles only and publishes before M13 begins. No overlapping production/fixture writers.
+
+## M13 ownership
+
+World authored callback driver/contracts; simulation authored independent scripted callback source fixtures and reviewed production; protocol independently reviewed driver/fixtures and next connection/security/data gates. Lead owns module wiring, cross-package review/shared evidence, offline compile-only validation and isolated publication. M12 is separately published before M13.

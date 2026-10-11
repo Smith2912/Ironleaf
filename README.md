@@ -39,3 +39,5 @@ M10 connects [bounded original point movement](docs/MOVEMENT_CONTRACT.md) to res
 M11 adds an explicitly opt-in [Java26.3 handshake/status candidate](docs/M11_HANDSHAKE_STATUS.md) using bounded parent-supplied pinned schema facts. It recognizes login/transfer but rejects both. Strict matching, sequencing and pong echo remain documented original policies. General release/gameplay profile selection stays disabled; no sockets or user acceptance evidence exists.
 
 M12 adds a bounded [candidate stream owner](docs/M12_STREAM.md) for fragmented/coalesced input and acknowledged queued output, without I/O. [Java connection requirements](docs/JAVA_CONNECTION_ROADMAP.md) map the remaining login/configuration/play schema, security and lawful registry dependencies.
+
+M13 adds a [bounded socket-free callback driver](docs/M13_DRIVER.md), connecting caller read/write results to candidate stream ownership. Shared budgets, directional Pending, EOF and partial-write acknowledgement are explicit. No callback, socket or network scenario has executed.

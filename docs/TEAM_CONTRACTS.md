@@ -202,3 +202,7 @@ Parent-approved bounded field/encoding facts only, no fullschemas/datasets/code 
 ## M12 contract
 
 Input admission is all-or-none; complete-frame byte/count budgets precede state mutation. Candidate state is staged until actual output fits retained frame/byte credit. Partial front acknowledgements cannot refund retained credit until the complete frame is popped. No duplicate consumption; errors do not replay earlier accepted frames. EOF empty/pong preserves output for drain; truncated/malformed/fatal output conditions discard owned queues. Caller read/write/work concurrency and external acknowledged effects remain outside rollback. Explicit candidate policies not Minecraft acceptance claims.
+
+## M13 contract
+
+Shared whole-call processing credits never reset inside IO loops. Operation credits include Pending/EOF/errors; positive read/write credits clamp callback spans before invocation. Pending retries onlyon nextdrive, otherdirectionmayprogress. Validfrontwritesacknowledgeonlyactualreportedbytes, no duplicateprefixes. Read0/oversized/write0/error faults abortownedstream; earlierexternalbytes cannotrollback. EOF/drain/Closed inheritance explicit. Callback implementation mustnonblocking/honorofferedspans; globalCPU/deadlines/concurrentconnections external. No OS socket/code/data imports.
