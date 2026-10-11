@@ -460,3 +460,29 @@ No compiler, tests/filesystem scenarios, callbacks/providers/runtime/HTTP or new
 research were executed by this reviewer. Logical caps do not promise physical
 memory, CPU fairness, authentication or Minecraft parity. Existing finite release
 and lawful-data evidence gates remain unchanged.
+
+## M21 coordinated actor/world persistence review addendum
+
+[M21_REVIEW.md](M21_REVIEW.md) records independent read-only actor codec/HostStore,
+actor dirty/generation/token/restore, coordinated checkpoint and source contract
+review plus fourteen fixture bodies (four storage, six owner, four coordinated).
+No pending required correction remains. Actor encoded-count widths were confirmed
+in the first preparation pass before copies; checkpoint type import visibility was
+resolved by public reexports. Coordinator preflight is explicitly logical owner/
+revision/resident-set validation, not a guarantee that later record caps, encoders,
+allocations or I/O cannot fail.
+
+Same-lock fixed paths and bounded actor records retain corrupt target/temp bytes
+without repair; failed chunk/actor write/rename leaves owned temps for inspection.
+Fresh restore preserves actor data/revisions while replacing process-local handles
+and granting no bindings. Generation visibility and directory acknowledgement stay
+separate. Ordered independent commits stop on first returned error, retain prior
+receipts and mark later records NotAttempted; committed-owner rejection exposes
+its visible receipt and rename errors can be visibility-ambiguous. No cross-record
+transaction, rollback, deletion, blind retry or crash-consistency claim follows.
+
+No compiler, runtime, filesystem scenarios/tests, callback/provider/HTTP, external
+research or imported game data/implementation was executed by this reviewer.
+Fixture assertions, forced fault/exhaustion branches and physical durability are
+distinct evidence. Existing finite authentication, permissions, lawful release data
+and exact-release save/gameplay/runtime gates remain unchanged.

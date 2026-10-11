@@ -1,5 +1,6 @@
 //! Original in-memory Ironleaf chunk NBT record; no vanilla storage compatibility.
 
+pub mod actors;
 pub mod host;
 
 use ironleaf_model::{BlockState, ChunkPos};

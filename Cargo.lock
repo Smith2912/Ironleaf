@@ -55,6 +55,7 @@ version = "0.1.0"
 dependencies = [
  "ironleaf-model",
  "ironleaf-nbt",
+ "ironleaf-wire",
  "ironleaf-world",
 ]
 

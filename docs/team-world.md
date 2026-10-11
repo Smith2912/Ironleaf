@@ -506,3 +506,24 @@ without correction. Full decode/payload validation precedes queue admission and 
 successful admission acknowledges consumption; explicit host bindings are absent
 from wire bytes. Eleven M20 fixture bodies reviewed in total, all source only.
 Owned review docs frozen again; no runtime/compiler/callback/test execution.
+
+## M21 bounded actor record persistence
+
+Authored storage/actors.rs original ILAR body codec, host actor ILAF envelope read/
+commit methods, and M21_ACTOR_RECORDS.md. Complete structural/count/byte validation
+precedes codec allocations, exact actual reservation, sorted unique slots and strict
+stack/presence policies. Shared fixed trusted-root writerlock and actors.ilaf/.tmp
+paths, minhost/actorbytecaps, expectedgeneration, nonzero envelope, independent
+rename/durability receipts. Refactored chunk/actor replace helper retains owned
+temp data on write/sync/rename errors rather than automatic deletion; lock metadata
+cleanup separate. Existing host fixture assertions reviewed for policy consistency.
+No tests/compiler/callbacks/FSfixture/helper/runtime/import/install execution here.
+
+M21 delivery additionally includes four authored actor_records fixture source bodies
+and corrected historical HOST_PERSISTENCE temp-retention paragraphs under granted
+ownership. Protocol four-storage source review no correction. Independently reviewed
+six simulation actor checkpoint fixtures plus four lead coordinated receipt fixtures
+and coordinator source without correction: fourteen M21 bodies total. Fresh owner
+handles, prechecked revisions/tokens, uncertain durability and partial per-record
+receipts remain explicit, never cross-record atomic. All owned M21 files frozen;
+no tests, filesystem scenarios, compiler, helper or runtime execution by this team.

@@ -76,10 +76,11 @@ All record and byte/count validation plus encoding finish before temporary creat
 Commit exclusively creates the generated temporary with create_new, never replacing
 an existing leftover. It writes all bytes, flushes, syncs the file, closes the handle
 and calls same-directory std::fs::rename to replace the target. Errors before rename
-is invoked preserve the target. For failures after owned temporary creation, the
-closed owned temporary is removed best-effort; cleanup failure is not substituted
-for the primary error and may leave a blocking leftover. A preexisting temporary
-is never removed. File drop has no fallible close API; file sync is explicitly checked.
+is invoked preserve the target. Since M21, failures after owned temporary creation
+leave whatever temporary data remains for explicit recovery inspection; no automatic
+deletion, rollback or retry occurs. Rename itself can already have moved data in an
+uncertain error outcome. A preexisting temporary is never removed. File drop has no
+fallible close API; file sync is explicitly checked.
 
 Rename returns platform/OS errors tagged IoStage::TargetRename. Under ordinary stable
 local filesystem behavior, a failed sharing/permission rename preserves the old
@@ -107,8 +108,8 @@ HostError exposes logical path/limit/allocation/envelope/record/coordinate/gener
 errors and Io { stage, error }. IoStage identifies root metadata/canonicalization,
 lock creation, target metadata/open/opened metadata/read, temporary metadata/create/
 write/flush/sync and target rename. Directory-sync uncertainty is a successful commit
-status rather than a returned error. Lock/temp cleanup errors are deliberately
-best-effort and are not claimed absent. Expected generation should advance only from
+status rather than a returned error. Only owned lock-metadata cleanup is best-effort;
+record temporary data is retained on failures under the M21 policy. Expected generation should advance only from
 an acknowledged CommitReport; unknown rename outcomes require reconciliation.
 
 Seven authored test bodies include pure envelope corruption/truncation/overflow,

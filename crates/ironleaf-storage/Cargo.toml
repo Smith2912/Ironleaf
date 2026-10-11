@@ -10,6 +10,7 @@ publish.workspace = true
 ironleaf-model = { path = "../ironleaf-model" }
 ironleaf-world = { path = "../ironleaf-world" }
 ironleaf-nbt = { path = "../ironleaf-nbt" }
+ironleaf-wire = { path = "../ironleaf-wire" }
 
 [lints]
 workspace = true

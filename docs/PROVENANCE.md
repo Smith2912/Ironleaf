@@ -205,3 +205,7 @@ Actor ownership, handle generations and revision policy are independently author
 ## M20 internal intent and frame provenance
 
 The fixed operation payload, original internal ID2 envelope and conservative dispatcher reservations are original internal policies using existing authored bounded framing/actor contracts. They are not guessed game packet numbers or extracted layouts. No new external implementation, game data, dependency, identity or permission material was imported. Eleven source fixtures are authored examples rather than observed runtime/vanilla output. No tests, callback, helper, filesystem scenario, network/auth/crypto or game runtime executed; existing exposure and GPL-3.0-only attribution remain accurate.
+
+## M21 original actor persistence
+
+Actor record/envelope layouts, restore revision custody and coordinated per-record save policy are independently authored internal formats. Storage adds a path dependency on the existing original ironleaf-wire crate, under the same GPL-3.0-only attribution; there are no new external dependencies or copied implementation/data. Four codec/host, six actor-owner and four coordinator fixture bodies are authored source, not executed observations. Prior exposure and public-spec limitations remain accurate; no legal clean-room or Minecraft save/durability compatibility claim.

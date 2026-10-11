@@ -4,6 +4,9 @@ use ironleaf_model::{BlockPos, BlockState, ChunkPos, WorldError};
 use ironleaf_sim::{BlockCommand, BlockEvent, BlockOutcome};
 use ironleaf_storage::host::{CommitReport, HostError, HostStore};
 use ironleaf_world::{ChunkSnapshot, chunk_position};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_SESSION_OWNER: AtomicU64 = AtomicU64::new(1);
 
 use crate::{
     checkpoint::{self, CheckpointError},
@@ -21,6 +24,7 @@ pub struct SessionLimits {
 
 #[derive(Debug)]
 pub enum SessionError {
+    OwnerExhausted,
     InvalidLimits,
     AllocationCapacity,
     ResidentCapacity,
@@ -61,6 +65,7 @@ struct Resident {
 #[must_use = "finish the session or explicitly discard dirty residents before dropping it"]
 #[derive(Debug)]
 pub struct WorldSession {
+    checkpoint_owner: u64,
     store: HostStore,
     residents: Vec<Resident>,
     limits: SessionLimits,
@@ -83,7 +88,11 @@ impl WorldSession {
         residents
             .try_reserve_exact(limits.maximum_resident_chunks)
             .map_err(|_| SessionError::AllocationCapacity)?;
+        let checkpoint_owner = NEXT_SESSION_OWNER
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| SessionError::OwnerExhausted)?;
         Ok(Self {
+            checkpoint_owner,
             store,
             residents,
             limits,
@@ -110,6 +119,39 @@ impl WorldSession {
     }
     pub fn step(&self) -> u64 {
         self.step
+    }
+
+    pub(crate) fn checkpoint_owner(&self) -> u64 {
+        self.checkpoint_owner
+    }
+
+    pub fn resident_positions(&self) -> impl Iterator<Item = ChunkPos> + '_ {
+        self.residents
+            .iter()
+            .map(|resident| resident.editor.position())
+    }
+
+    pub(crate) fn actor_store(&mut self) -> &mut HostStore {
+        &mut self.store
+    }
+
+    /// Explicit validated read; never repairs records or grants actor authority.
+    pub fn read_stored_actors(
+        &self,
+        limits: ironleaf_storage::actors::ActorRecordLimits,
+    ) -> Result<Option<ironleaf_storage::host::StoredActors>, ironleaf_storage::host::HostActorError>
+    {
+        self.store.read_actors(limits)
+    }
+
+    pub(crate) fn validate_prepared_checkpoint(
+        &self,
+        prepared: &PreparedCheckpoint,
+    ) -> Result<(), SessionError> {
+        self.resident(prepared.snapshot().position)
+            .ok_or(SessionError::NotLoaded)?
+            .validate_checkpoint(prepared)
+            .map_err(SessionError::Edit)
     }
 
     /// Unloaded reads never consult disk or implicitly load a chunk.
