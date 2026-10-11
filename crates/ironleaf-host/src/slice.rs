@@ -88,6 +88,12 @@ impl SliceHost {
     pub fn position(&self) -> [f64; 3] {
         self.owner.position()
     }
+    pub fn fill_state(&self) -> BlockState {
+        self.owner.fill_state()
+    }
+    pub fn starter_item(&self) -> ItemId {
+        self.owner.starter_item()
+    }
     pub fn accepted_actions(&self) -> u16 {
         self.owner.accepted_actions()
     }

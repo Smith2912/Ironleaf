@@ -111,3 +111,17 @@ typed adapters. Movement/action and block/ack/inventory wire facts still need
 targeted relay, independently of auth and lawful bootstrap/chunk data. All654
 original tests passed; this is neither client acceptance nor durable behavior.
 [Contracts and exact execution evidence](M61_INTEGRATION.md).
+
+M62 adds strict finite gameplay/inventory codecs, independent staged receipt policy
+and a trusted movement/selection payload bridge to the actual fractional model.
+Initial container/selected payloads have bounded owned output custody. CB14 has a
+bounded slot-update codec; air0/stone item/state IDs1 are source-derived candidates. All682
+original tests and the finite fictional wire/model diagnostic passed. Packed
+coordinates, absolute correction semantics and typed component fields still require
+exact relay; coordinate wire actions refuse before effects. Authentication, lawful
+game data and active-client acceptance remain separate gates. This is partial wire
+integration, not a playable-server completion or supported playtest date.
+[Evidence and remaining factual gates](M62_GAMEPLAY_INTEGRATION.md).
+The [spawn/chunk follow-up](M62_SPAWN_CHUNK_FACTS_RELAY.md) records the full relayed
+serialization facts and existing logical-palette/light compatibility gaps before
+wire conversion. All19 synthetic envelopes are checked,17 typed/two unsupported.

@@ -1,4 +1,5 @@
 //! Original internal mutation envelope, never a Minecraft packet schema.
+pub mod action_sequence;
 pub mod actor_checkpoint;
 pub mod actor_intents;
 pub mod actors;

@@ -8,6 +8,8 @@ pub mod configuration_frame;
 pub mod configuration_nested;
 pub mod connections;
 pub mod driver;
+pub mod gameplay;
+pub mod gameplay_inventory;
 pub mod login;
 pub mod login_gate;
 pub mod profile;

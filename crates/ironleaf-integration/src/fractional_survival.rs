@@ -117,6 +117,12 @@ impl FractionalSurvival {
     pub fn position(&self) -> [f64; 3] {
         self.position
     }
+    pub fn fill_state(&self) -> BlockState {
+        self.fill
+    }
+    pub fn starter_item(&self) -> ItemId {
+        self.item
+    }
     pub fn accepted_actions(&self) -> u16 {
         self.actions
     }

@@ -1,0 +1,176 @@
+//! Fixed-size original break and deferred receipt policy informed by M62 facts.
+//! Strict sequence ordering and supported actions are original host policy.
+//! No authentication, timers, dig progress, drops or mutation-success proof.
+use ironleaf_model::BlockPos;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BreakAttempt {
+    pub target: BlockPos,
+    pub actor_revision: u64,
+    pub world_revision: u64,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionDecision {
+    Started,
+    Aborted,
+    Break(BreakAttempt),
+    Placement,
+    Receipt,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SequenceError {
+    NegativeSequence,
+    StaleSequence,
+    UnsupportedAction,
+    MissingAttempt,
+    TargetMismatch,
+    RevisionMismatch,
+}
+
+/// One current attempt and one maximum pending receipt; no queue or allocation.
+#[derive(Debug, Default)]
+pub struct ActionSequence {
+    last_sequence: Option<i32>,
+    pending_ack: Option<i32>,
+    attempt: Option<BreakAttempt>,
+}
+#[derive(Debug, Clone, Copy)]
+struct Candidate {
+    sequence: i32,
+    attempt: Option<BreakAttempt>,
+    decision: ActionDecision,
+}
+
+/// Exclusive fixed-size candidate. Dropping it preserves all tracking fields.
+/// The host stages this before model mutation, then commits the receipt even if
+/// that model operation refuses. An acknowledgement proves receipt, not success.
+#[must_use = "commit the accepted receipt after model handling or discard unchanged"]
+#[derive(Debug)]
+pub struct PreparedAction<'a> {
+    owner: &'a mut ActionSequence,
+    candidate: Candidate,
+}
+impl PreparedAction<'_> {
+    pub fn decision(&self) -> ActionDecision {
+        self.candidate.decision
+    }
+    pub fn sequence(&self) -> i32 {
+        self.candidate.sequence
+    }
+    /// No allocation, callback or returned error occurs after host model mutation.
+    pub fn commit(self) {
+        self.owner.last_sequence = Some(self.candidate.sequence);
+        self.owner.pending_ack = Some(self.candidate.sequence);
+        self.owner.attempt = self.candidate.attempt;
+    }
+}
+impl ActionSequence {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn last_sequence(&self) -> Option<i32> {
+        self.last_sequence
+    }
+    pub fn pending_ack(&self) -> Option<i32> {
+        self.pending_ack
+    }
+    pub fn attempt(&self) -> Option<BreakAttempt> {
+        self.attempt
+    }
+    fn validate_sequence(&self, sequence: i32) -> Result<(), SequenceError> {
+        if sequence < 0 {
+            return Err(SequenceError::NegativeSequence);
+        }
+        if self.last_sequence.is_some_and(|last| sequence <= last) {
+            return Err(SequenceError::StaleSequence);
+        }
+        Ok(())
+    }
+    pub fn stage_action(
+        &mut self,
+        sequence: i32,
+        status: u8,
+        target: BlockPos,
+        actor_revision: u64,
+        world_revision: u64,
+    ) -> Result<PreparedAction<'_>, SequenceError> {
+        self.validate_sequence(sequence)?;
+        let (attempt, decision) = match status {
+            0 => (
+                Some(BreakAttempt {
+                    target,
+                    actor_revision,
+                    world_revision,
+                }),
+                ActionDecision::Started,
+            ),
+            2 => (None, ActionDecision::Aborted),
+            3 => {
+                let attempt = self.attempt.ok_or(SequenceError::MissingAttempt)?;
+                if attempt.target != target {
+                    return Err(SequenceError::TargetMismatch);
+                }
+                if attempt.actor_revision != actor_revision
+                    || attempt.world_revision != world_revision
+                {
+                    return Err(SequenceError::RevisionMismatch);
+                }
+                (None, ActionDecision::Break(attempt))
+            }
+            _ => return Err(SequenceError::UnsupportedAction),
+        };
+        Ok(PreparedAction {
+            owner: self,
+            candidate: Candidate {
+                sequence,
+                attempt,
+                decision,
+            },
+        })
+    }
+    /// Record a parsed, sequence-valid request that host policy refuses (for
+    /// example an unsupported action or stale break target/revision). It changes
+    /// no attempt and proves no acceptance. Negative/stale sequences still fail.
+    pub fn stage_receipt(&mut self, sequence: i32) -> Result<PreparedAction<'_>, SequenceError> {
+        self.validate_sequence(sequence)?;
+        let attempt = self.attempt;
+        Ok(PreparedAction {
+            owner: self,
+            candidate: Candidate {
+                sequence,
+                attempt,
+                decision: ActionDecision::Receipt,
+            },
+        })
+    }
+    /// Stage a placement receipt without prematurely invalidating a break. The
+    /// host calls invalidate_world after model handling and receipt installation.
+    pub fn stage_placement(&mut self, sequence: i32) -> Result<PreparedAction<'_>, SequenceError> {
+        self.validate_sequence(sequence)?;
+        let attempt = self.attempt;
+        Ok(PreparedAction {
+            owner: self,
+            candidate: Candidate {
+                sequence,
+                attempt,
+                decision: ActionDecision::Placement,
+            },
+        })
+    }
+    /// A failed/no-change placement preserves the attempt. An actual new world
+    /// revision invalidates it. Actor revision changes are checked at STOP.
+    pub fn invalidate_world(&mut self, actual_revision: u64) {
+        if self
+            .attempt
+            .is_some_and(|attempt| attempt.world_revision != actual_revision)
+        {
+            self.attempt = None;
+        }
+    }
+    /// Explicit listener-tick consumption only; never automatic or success proof.
+    pub fn take_tick_ack(&mut self) -> Option<i32> {
+        self.pending_ack.take()
+    }
+}
+const _: () = assert!(core::mem::size_of::<ActionSequence>() <= 80);
+const _: () = assert!(core::mem::size_of::<PreparedAction<'static>>() <= 128);

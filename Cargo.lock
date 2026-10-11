@@ -7,6 +7,7 @@ name = "ironleaf-host"
 version = "0.1.0"
 dependencies = [
  "ironleaf-integration",
+ "ironleaf-java",
  "ironleaf-model",
  "ironleaf-sim",
  "ironleaf-storage",

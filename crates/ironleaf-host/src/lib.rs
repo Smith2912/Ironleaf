@@ -1,5 +1,6 @@
 //! Bounded original operator application over world edits and host persistence.
-//! Caller-owned library and finite assembly-check binary; no Minecraft command mapping.
+//! Caller-owned trusted payload routes and finite assembly check; no authenticated network gameplay.
+pub mod gameplay_slice;
 pub mod parser;
 pub mod runner;
 pub mod slice;
