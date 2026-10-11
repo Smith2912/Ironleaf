@@ -1,29 +1,33 @@
-# Original implementation branch
+# Original private Ironleaf implementation
 
-The inherited [agent policy](docs/governance/AGENTS.baseline.md) and
-[branch review policy](docs/governance/BRANCH_REVIEW.baseline.md) were read before
-this rewrite. Retained copies preserve upstream attribution and review history.
-The owner's explicit rewrite direction supersedes their source-porting,
-decompilation, extracted-data, source-layout, server-launch and test-run guidance
-for this branch. Runtime scope follows the owner's later approval below; inherited
-instructions grant no implementation imports or additional execution authority.
+The owner chose a private proprietary original product and confirmed that the
+rewrite is solely their project and AI-assisted work, with no outside developer,
+employer or contractor contribution owner. Follow the root LICENSE and
+THIRD_PARTY_NOTICES.md. Historical governance in docs/governance is an excluded
+archive, not current implementation or review guidance.
 
-- Author original implementations from documented requirements and cited public
-  protocol/format specifications. No Pumpkin code, decompiled source, JARs,
-  extracted assets or generated vanilla data in this tree.
-- Document prior reference exposure accurately; make no legal clean-room claim.
-- The owner explicitly authorized M2 metadata-only lookup in an existing official
-  archive: hash verification and version.json only, in memory. This exception
-  permits no class/source/asset inspection, extraction, import or execution.
-- The owner's 2026-10-11 cloud continuation approval permits bounded isolated
-  original unit/regression tests after source inspection, offline with owned
-  temporary roots and finite resource/time limits. No external calls, live
-  world/account interaction, server/reference launch, install or deployment in
-  this step. Interactive playtests remain user-owned; reference comparisons
-  await the parent's explicit environment/execution handoff.
-- Keep original work on the isolated rewrite branch. Preserve main, all review
-  branches and local changes. Parent owns Railway. No merges or public release.
-- Human opens PRs; agents prepare the inherited template and never open PRs or
-  post comments/reviews. Use scoped conventional commit subjects.
-- Audit the authored tree before publication. Keep bounds explicit, reject
-  malformed input, preserve licenses, and label all compatibility gaps.
+- Author original implementations and fixtures from approved requirements and
+  cited finite specifications/facts. No inherited Pumpkin implementation,
+  decompiled game source, JARs, extracted assets or generated registry datasets
+  in the active product or build/runtime graph.
+- Preserve accurate prior exposure, historical grants, attribution and third-party
+  notices. Make no legal clean-room, copyrightability or clearance guarantee.
+  Do not apply the proprietary notice to excluded archived or third-party material.
+- The owner authorized bounded isolated original unit/regression tests, offline,
+  with owned temporary roots and finite resource/time limits. Use at most two
+  compiler jobs; distinguish installed, compiled and runtime-validated evidence.
+  Game/reference/account execution and native work follow their exact task handoff;
+  this policy adds no execution or installation authority.
+- Keep work on the isolated rewrite branch. Verify the intended private destination
+  before every push. Keep crate publication disabled; do not publish source,
+  releases, CI artifacts or container images publicly.
+- Preserve main, review branches, local edits and Git history. Parent owns Railway.
+  No default-branch change, merge, deployment or baseline replacement is implied.
+- Human opens PRs; agents prepare the original template and never open PRs or post
+  comments/reviews. Use scoped conventional commit subjects and normal pushes.
+- Review every changed path, contracts, bounds and provenance before publication.
+  Reject malformed input and state compatibility gaps explicitly.
+
+The earlier metadata-only official archive inspection and finite reference
+observations remain documented in docs/PROVENANCE.md; they permit no implementation
+or dataset import. Existing explicit task authorization takes precedence here.

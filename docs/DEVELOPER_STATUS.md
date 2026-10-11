@@ -123,3 +123,13 @@ four-team review. [Evidence](M57_TERMINAL_PLAYABLE_EPOCH.md). Parent reports the
 reference executor blocked before launch by missing external-network/DNS
 containment; no new wire facts exist. OpenSSL retry remains paused pending setup
 permission confirmation. No auth, movement validation or client join is enabled.
+
+M58 applies the owner's private proprietary policy prospectively to original
+implementation/tests/docs, with exact third-party/archive exclusions and prior
+valid GPL grants preserved. All ten crates use the root license-file and retain
+publish=false. Metadata/package listing, offline build checks,626 original tests
+and four-team changed-path review passed; no implementation or dependency changed.
+[Scope and evidence](M58_PROPRIETARY_SCOPE_TRANSITION.md). Parent now reports a
+contained synthetic offline Login/Configuration/Join observation; full field
+review remains separate and establishes no online authentication or client parity.
+Main/review/default branch, history and Railway remain preserved.

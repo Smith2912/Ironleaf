@@ -1,5 +1,24 @@
 # Provenance and dependencies
 
+## Current forward-only license scope (2026-10-11)
+
+The owner explicitly chose private proprietary original implementation/tests/docs
+and confirmed that this rewrite is solely their project and AI-assisted work, with
+no outside developer, employer or contractor contribution owner. The root LICENSE
+now states that prospective policy; [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) identifies excluded
+archives, specifications/vectors and general-purpose dependencies. This statement
+does not establish copyrightability or legal clearance.
+
+The prior M57 revision 97028622bd123d0b6a1c9fbd9293f743ce168957 and earlier revisions
+retain their recorded GPL notices and valid grants. The following historical
+ledger/milestones describe those revisions, not the current original-code license.
+No inherited implementation is relicensed. Main/review branches and their history
+remain preserved. The previous LICENSE and active PR template were archived byte
+for byte as docs/governance/GPL-3.0.baseline.txt and
+docs/governance/PULL_REQUEST_TEMPLATE.baseline.md; the active template is now
+newly authored project guidance. See [M58 evidence](M58_PROPRIETARY_SCOPE_TRANSITION.md).
+
+
 M53 independently extends candidate-only status behavior using three finite
 parent-relayed wire cases. Arbitrary decoded i32 status versions are explicitly
 an original bounded policy, not universally verified official behavior. Seven

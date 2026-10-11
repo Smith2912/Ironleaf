@@ -1,8 +1,19 @@
-<!-- Follow the Conventional Commits spec: <https://www.conventionalcommits.org/en/v1.0.0/> -->
-<!-- Empty or bad descriptions are not welcome. Don't waste my time -->
+## Change
 
-## Description
+Describe the concrete problem, resulting behavior and relevant bounds.
 
-## Testing
+## Validation
 
-Please follow our [Coding Guidelines](https://github.com/Pumpkin-MC/Pumpkin/blob/master/CONTRIBUTING.md#coding-guidelines)
+Record source review and executed checks separately from compile-only or
+parent-reported evidence. Identify remaining limitations.
+
+## Provenance and license scope
+
+Confirm that new implementation and fixtures are original, preserve third-party
+notices and citations, and identify any excluded material or dependency change.
+Follow [project guidance](../AGENTS.md) and [review boundaries](../BRANCH_REVIEW.md).
+Source and artifacts remain private; this template grants no release authority.
+
+## Attribution
+
+Identify AI assistance when applicable.

@@ -1,33 +1,23 @@
-<!-- Follow the Conventional Commits spec: <https://www.conventionalcommits.org/en/v1.0.0/> -->
-<!-- Empty or bad descriptions are not welcome. Don't waste my time -->
+## Change
 
-## Description
+Apply the owner's private proprietary policy prospectively to original Ironleaf
+implementation, tests and project-authored docs. Use Cargo license-file metadata,
+keep all ten crates unpublished, preserve the exact previous GPL/template texts
+in an excluded historical archive and replace active guidance with original text.
+Earlier valid GPL grants, third-party notices, main/review history and deployment
+remain unchanged. This change asserts no copyrightability or clearance guarantee.
 
-The original rewrite now dispatches collision-aware movement serially against
-fresh authority and positions left by prior accepted moves. One finite batch
-ledger bounds authority, world geometry and actor geometry across all requests.
-Whole admission preserves pending work on refusal; accepted late failures retain
-proposal custody and earlier commits. Cancellation affects pending intent only.
+## Validation
 
-A connected mixed actor-intent queue orders guarded movement and checked inventory
-transfers with exact caller revisions, plus bounded original frame admission.
-Token/revision fields remain separate trusted host inputs. Original integer
-geometry/contact/tie policies establish no Minecraft physics or packet parity.
-The source/baseline remains isolated; login and recovery/loading stay blocked.
-Current developer status describes authored subsystems and playable limitations.
+Final manifest, build and original-test results are recorded in
+M58_PROPRIETARY_SCOPE_TRANSITION.md. No implementation or dependency changed.
 
-## Testing
+## Provenance and license scope
 
-Four-team independent production/helpers/fixture review found no required
-correction. Formatting/check, offline two-job all-target checking, fixture
-linking with --no-run and warnings-denied Clippy passed. Eighteen new M37/M38
-fixture bodies compile only;428 total,427 Windows-enabled plus one Unix-only.
-Compiler LLVM text records448-byte errors,528-byte rows and48-byte pending
-intents without executing a probe. M38_INTEGRATION.md records build inputs,
-current unrun executable hash, finite batch bounds and future acceptance criteria.
-No tests/helpers/geometry/callbacks/FS scenarios/binaries/network/localhost/auth/
-recovery/server/client/oracle/gameplay/install/credentials/Railway/main/PR actions.
+The owner confirmed sole project ownership with AI assistance. Exact exclusions
+and specification/standard-library notice treatment are in THIRD_PARTY_NOTICES.md.
+Prior exposure and historical licensing remain in PROVENANCE.md.
 
-Please follow our [Coding Guidelines](https://github.com/Pumpkin-MC/Pumpkin/blob/master/CONTRIBUTING.md#coding-guidelines)
+## Attribution
 
-> This description was drafted by an AI agent (Codex, GPT-6).
+Prepared with Codex (GPT-6) assistance. Human owns PR creation and deployment.
