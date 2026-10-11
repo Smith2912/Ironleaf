@@ -14,6 +14,7 @@ pub mod lifecycle;
 pub mod movement;
 pub mod recovery_plan;
 pub mod recovery_receipts;
+pub mod resident_interactions;
 pub mod session;
 pub mod session_queue;
 

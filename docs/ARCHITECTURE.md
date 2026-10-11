@@ -327,3 +327,7 @@ Storage supplies original ILJP/ILJM borrowed codecs for at most two canonical ch
 ## M26 observation capability
 
 A borrowed ObservationSession excludes other operations on its existing HostStore, selects generated chunk/actor/plan/mark paths, precharges bounded operation and byte credits and spends finite syscall-read credits including Interrupted. Private process-only session IDs bind immutable captured bytes or absence; recheck compares exact complete observations and retains current unknown/failure prefixes. It never validates game schemas or grants load/recovery rights. Publication capability is Unsupported on all platforms. No journal write, durable transaction issuance or atomic compare-and-replace exists. Original resident block interactions and a neighbor FIFO can progress independently, as proposed in M26_NEXT_GAMEPLAY.md.
+
+## M27 resident interaction path
+
+ResidentInteractions owns WorldSession and a reserved neighbor FIFO. Checked worst-case seven-per-command fanout and all adjacent coordinates precede the single ordered session step. Only actual changed writes append notices. Prefix drains reserve/charge work before resident queries and return at most one original support CAS proposal per notice without edits, loads or saves. Later explicit advances create further work; no recursive propagation occurs. Finish/cancellation preserve dirty ownership. Per-call and queue bounds do not prove global termination for repeated caller cycles. M28's separate reviewed design connects host grant/revocation admission to one filtered edit batch.

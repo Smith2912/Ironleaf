@@ -151,3 +151,7 @@ Pure bounded journal representation, complete raw identity validation and recove
 ## M26 scope
 
 Filesystem raw observation/recheck source now exists under the existing cooperating-writer lock; five prospective fixture bodies compile only. Capture/recheck I/O has never executed. Generated names, finite read attempts, retained failure prefixes and private same-session matching are source contracts. Exact equality is not codec validity, durable publication or recovery authority. The mutation/recovery adapter remains absent; unsupported capability leaves M25 loading blocked. Block interaction/neighbor scheduling is the recommended independent gameplay milestone, currently design only.
+
+## M27 scope
+
+Original resident block dependencies now connect generated terrain, ordered edits, neighbor observations, dirty tokens and point motion through a bounded owning layer. Eight fixture bodies compile only. Read-only support proposals do not edit, perform I/O or authorize a caller. Expected-state CAS handles stale proposals on later submission. Pending notices block owner finish; empty finish returns the dirty WorldSession to its own finish gate. Actor authority remains external until M28; no vanilla rules, light/fluid, geometry or authenticated gameplay compatibility follows.

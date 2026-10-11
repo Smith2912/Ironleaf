@@ -1,11 +1,11 @@
 ## Description
 
-M26 adds bounded raw filesystem observation and exact recheck while borrowing the existing cooperating-writer-locked HostStore. Generated target/plan/mark names, precharged operation/byte budgets, finite read-call credits and retained failure prefixes keep uncertainty explicit. Private captures bind to the same process-local session; exact matching grants no recovery or loading authority.
+M27 connects original resident edits to bounded ordered neighbor notices and read-only support proposals. Complete seven-per-command fanout/coordinate/allocation preflight precedes world edits; only actual changed writes create notices. Prefix drains charge bounded work and return CAS proposals for later explicit application. Pending and dirty owners remain recoverable on rejection and finish.
 
-Publication capability stays Unsupported. No journal mutation, deletion, automatic recovery or durable transaction issuance is added. Windows std cannot satisfy the stronger directory-sync contract. A separate reviewed proposal identifies bounded resident block interactions and neighbor work as the next useful gameplay subsystem. M23 source and binary hash remain unchanged and unrun; authentication and vanilla parity remain unverified.
+The original support policy supplies no vanilla block semantics or authentication. M28 host-bound edit requirements remain design-only here. M23 is unchanged/unrun; unsupported persistence capability cannot authorize filesystem recovery.
 
 ## Validation
 
-Four-team source review covers production and five prospective fixture bodies. Formatting/check, offline two-job all-target compilation, fixture linking with --no-run and Clippy with warnings denied passed. Ten crates,324 authored bodies,323 Windows-enabled plus one Unix-only source body. No adapter I/O, fixture/helpers/tests/runtime/socket/FS scenarios/credentials/install/Railway/deployment/merge/PR opening.
+Four-team source review found no remaining correction. Formatting/check, offline two-job all-target compilation, --no-run fixture linking and Clippy with warnings denied passed. Eight new source bodies compiled, none executed;332 authored bodies,331 Windows-enabled and one Unix-only source body. No tests/runtime/FS scenarios/auth/credentials/installs/Railway/merge/PR opening.
 
 > This description was drafted by an AI agent (Codex, GPT-6).

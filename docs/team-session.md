@@ -590,3 +590,26 @@ attribution). Lexical-scope fixture borrow release retains the scenario; review
 flagged its expected changed bytes also needing to be returned from that scope.
 No production behavior finding, execution or compilation by this worker.
 Final formatted `(appeared, changed)` scope return was reread and resolves the fixture finding; all assertions and borrow release are preserved. M26 review evidence is frozen with no remaining correction.
+
+## M27 resident interactions review addendum
+
+[M27_REVIEW.md](M27_REVIEW.md) records independent final read-only review of the
+resident interaction owner, producer contracts and eight prospective fixture
+bodies. No required correction remains. Pure conservative 7n fanout/coordinate
+preflight and fallible staging precede a single ordered world step; only its actual
+changed outcomes publish reserved FIFO notices, with duplicates preserved. Drain
+charges whole-prefix notice/query/proposal allowances before resident-only reads
+and returns CAS proposals for explicit later application, without world mutation.
+Supported/below-MIN fixture additions were independently checked against query
+counts. Pending finish and explicit cancellation preserve dirty session custody.
+
+[M28_BOUND_BLOCK_REQUIREMENTS.md](M28_BOUND_BLOCK_REQUIREMENTS.md) is a separate
+lead-approved design proposal, not an implementation: immutable live actor/binding
+checks, all-selected preflight, preallocated filtered commands/index mapping and
+one M27 step prevent per-intent whole-error ambiguity. Authentication remains
+blocked. Caller opaque states and support policy imply no vanilla rules/parity.
+
+No compiler, fixture/helper, filesystem scenario, callback, socket, runtime,
+network, authentication or external research/import was performed by this reviewer.
+Parent compile-only evidence is separate. Logical credits/reservations establish
+no physical heap quota, cumulative CPU deadline, termination or runtime acceptance.

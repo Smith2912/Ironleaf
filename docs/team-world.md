@@ -613,3 +613,22 @@ malformed-byte preservation. Root and protocol production reviews found none.
 Simulation original next-gameplay proposal reviewed without correction; no proposed
 interaction owner is implemented here. Owned observer source/docs frozen. No
 fixture/helper/compiler/runtime/filesystem operation was executed by this worker.
+
+## M27 original bounded resident interactions
+
+Authored resident_interactions.rs and M27_INTERACTIONS.md. Owner retains session plus
+reserved FIFO; checked7*commands fanout/all neighbor coordinates and allocation
+preflight beforeoneorderedapplystep; onlyownchangedresults createorderedduplicate
+notices. Shared crate-private purepreflight supports latertrusteddispatcher without
+forgeableeventadmission. Readonlydrain reserves wholeprefix1notice/2queries/1proposal
+credits beforequeries, no refunds, returnslaterexplicitCASproposals withactualexpected
+state; no autoapply/load/save/recursion. Cancelpending beforemutable session access;
+constructionfail/fullblockedfinish returnownersinline, emptyfinish returnsdirtysession
+custody. Logicalbounds, callercycles/dropresponsibility andoriginalpolicy limitsclear.
+Eight simulationfixture bodies read-only reviewed no correction; Supported/belowMIN
+branches source-only evidence noted. No compiler/tests/helpers/FSscenario/callback/
+socket/runtime or externalgameimplementation/data imports.
+
+M27 final fixture additions within the same eight bodies now cover Supported and
+belowMIN Boundary: remaining-five drain10queries/1proposal and MIN+1 four-notice
+prefix6queries with fourthtargetMIN error source-reviewed consistent. No execution.

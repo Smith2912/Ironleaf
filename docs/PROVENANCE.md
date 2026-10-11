@@ -229,3 +229,7 @@ ILJP/ILJM layouts, bounded raw observation classifications and M21 receipt integ
 ## M26 observation provenance
 
 The locked raw observation boundary, process-only capture identity, generated namespaces and finite read-work policy were authored from existing original HostStore and reviewed M24/M25 requirements. No external implementation, game data, source, dependencies or credentials were read/imported. Five filesystem fixture bodies and their helpers are prospective authored source compiled but never executed. The next gameplay proposal reads existing original session/CAS contracts only. Prior exposure and attribution remain unchanged; no legal clean-room or durability/parity claim.
+
+## M27 original gameplay policy
+
+The seven-target notification order, support policy and FIFO/credit/cancellation rules are independently authored over existing original resident CAS and generation contracts. Opaque states are host choices, not game registry/material identities. Eight source fixtures connect existing original terrain, dirty ownership and point movement; they were compiled but not executed. No game implementation/data, external dependency or new protocol/authentication evidence was imported. M28 requirements are an original future host-policy design; prior exposure and attribution remain unchanged.

@@ -158,3 +158,7 @@ Simulation owns fixed-field intent parser/queue/dispatch and nine connected fixt
 ## M26 ownership
 
 World owns host/observation.rs and its bounded observation contract. Protocol owns five independent prospective fixture bodies and review evidence. Simulation reviews production/fixtures and proposes the next original gameplay slice from existing source. Lead owns module export, independent source review, shared documentation, compile-only checks and publication. Existing four-team agents were reused under explicit parent authorization; no worker or lead runs filesystem scenarios, tests or runtime.
+
+## M27 and M28 ownership
+
+World owns resident_interactions.rs and its contract. Simulation owns eight independent connected fixture bodies and simulation review. Protocol reviews all production/fixtures/contracts and drafts separate M28 bound-block requirements. Lead owns module export, full independent source review, shared evidence, compile-only validation and publication. M28 prototype is authored outside Git/Cargo by lead; protocol owns its independent prospective fixtures, with world/simulation read-only review. Existing authorized four-team agents reused, no runtime execution.
