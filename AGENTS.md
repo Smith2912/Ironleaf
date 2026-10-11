@@ -12,6 +12,9 @@ import implementations or run runtime checks.
   protocol/format specifications. No Pumpkin code, decompiled source, JARs,
   extracted assets or generated vanilla data in this tree.
 - Document prior reference exposure accurately; make no legal clean-room claim.
+- The owner explicitly authorized M2 metadata-only lookup in an existing official
+  archive: hash verification and version.json only, in memory. This exception
+  permits no class/source/asset inspection, extraction, import or execution.
 - Compile checks only. Test source may compile but must not execute. No server,
   vanilla oracle, gameplay, automated join, install or deployment.
 - Keep original work on the isolated rewrite branch. Preserve main, all review

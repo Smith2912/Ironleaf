@@ -81,3 +81,23 @@ ordered output, full opaque u32 state values, zero limits, empty restore, partia
 new-chunk rejection and export/restore round trips. They must only be compiled;
 none were executed by this team. Integration records compile evidence. Source
 review confirms the live-map insertion occurs only after the validation loop.
+
+## M2 original internal snapshot codec
+
+Public `snapshot` module exposes the frozen `SnapshotLimits`, `encode_snapshot`
+and `decode_snapshot` API, with explicit `CodecError` results. The newly authored
+[INTERNAL_SNAPSHOT.md](INTERNAL_SNAPSHOT.md) documents the 24-byte ILCS v1 header,
+10-byte entries, exact length and canonical ordering policy. This is an internal
+memory serialization format with no vanilla persistence or release parity claim.
+Both paths bound count and checked byte size before allocation and use fallible
+Vec reservation. Encoder rejects noncanonical input instead of sorting; decoder
+checks header and exact size before allocation and rejects malformed entries.
+No store access or mutation exists in the codec. Restoration remains separately
+validated against the destination store's capacities and default-state identity.
+
+M2 test source covers round trips, complete numeric domains, signed y ordering,
+header bytes, corruption, all truncation prefixes, trailing data, hostile counts,
+byte/entry limits and noncanonical entries. Tests were authored only; this team
+performed neither compile nor execution, leaving compilation to integration.
+No dependency, shared model change, install, external implementation or extracted
+data was introduced. The owner's frozen format contract is the only new source.

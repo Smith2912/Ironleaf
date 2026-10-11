@@ -66,3 +66,14 @@ handshake/status and server-list ping format descriptions informed the
 independently authored experimental session. Caller-supplied schema values and
 synthetic test IDs are not release data. No Minecraft implementation examples
 were imported. Queue and memory snapshot restore remain original design.
+
+M2 used the explicitly authorized metadata-only archive route. Lead read the
+baseline metadata identity report and independently checked the existing official
+bundler's hash/size against a fresh official manifest, then read only nested
+version.json in memory. JAVA_26_3_DOSSIER.md records exact hashes and facts. No
+archive, classes, extracted assets, implementation or registries entered this
+tree. A bounded filename inventory of the baseline evidence directory exposed
+reference filenames; no inherited source/asset file contents were read. Protocol
+research's incidental search-result exposure is recorded in M2_PROTOCOL_RESEARCH.md.
+ILCS snapshot serialization is independently designed internal infrastructure,
+not a Minecraft storage format. No new third-party dependencies were added.

@@ -4,7 +4,8 @@
 
 The first compatibility comparator is the owner's requested Java Edition 26.3.
 The official release announcement confirms that release label; exact build
-identity, protocol number, registry schema and wire limits remain unverified.
+identity is anchored to verified official metadata: protocol 777 and world data
+version 5023. Packet schemas, registry schema and wire limits remain unverified.
 Human-written code is not presumed inferior;
 existing implementation incompatibility has not been measured by this work.
 The rewrite is an ownership and design decision, not a proven speed improvement.
@@ -53,7 +54,10 @@ M1 adds `ironleaf-java`, an experimental schema-driven handshake/status session
 without sockets, plus snapshot restore and a bounded simulation FIFO. Lead-owned
 profile validation has no built-in release mapping; target selection still
 requires evidence. See M1_HANDSHAKE_STATUS.md for exact policy boundaries.
-Proposed further crates are `ironleaf-java` (stateful session translation),
+M2 adds bounded internal snapshot serialization in the world crate and an atomic
+decode/restore integration boundary. No filesystem durability or Minecraft format
+is implemented. Release identity is a separate factual metadata API; it does not
+resolve a version profile. Proposed further crates are
 `ironleaf-storage` (format readers and transactional durability),
 `ironleaf-server` (lifecycle and resource budgets), later `ironleaf-bedrock` and
 `ironleaf-mod-host`. Add them when a cohesive vertical slice needs them, not as
@@ -85,16 +89,17 @@ lifecycle and persistence. No Pumpkin/Bukkit/Fabric compatibility is promised.
 
 | Stage | Deliverable | Acceptance and unresolved gate |
 | --- | --- | --- |
-| M0, this change | Original bounded primitives, uncompressed framing, unresolved version boundary, chunk/simulation/inventory foundation and connected internal slice; provenance and design | Format, clippy and compile test source only; runtime behavior unverified |
-| M1 | Reviewed 26.3 specification dossier; state/direction maps, framing and string policies | Cite release-specific evidence and lawful provenance; no guessed IDs; compile schemas; human observations remain pending |
-| M2 | Bounded transport and status/login/configuration slice | Session transitions, authentication, encryption and compression budgets specified; compile; owner manually checks exact client and captures result when runnable |
-| M3 | Canonical world plus storage slice | Bounded format specs, explicit load/save/recovery contracts; compile; owner verifies save/reload on disposable worlds |
+| M0 delivered | Original bounded codecs, chunk/simulation/inventory foundation and connected internal slice; provenance and design | Compile only; runtime behavior unverified |
+| M1 delivered | Experimental handshake/status, atomic resident restore and bounded FIFO | Compile only; no verified release schemas or sockets |
+| M2 delivered | Internal snapshot codec and decode/restore; official protocol/world metadata identity | Compile only; no vanilla format, durability or release schema claim |
+| M3 next | Bounded original NBT reader from cited public format contracts, plus continued Java status schema dossier | Exact type/depth/collection/string limits; compile conformance source only; no imported game data or vanilla schema claim |
+| Later transport/world slices | Release-supported status/login/configuration; canonical world and durable storage | Verified packet/format contracts first; authentication/encryption/compression/recovery budgets; human observations when runnable |
 | M4 | Small Java simulation slices: movement, inventory, block interaction, then entities/ticks | Each slice lists full ordering/side-effect chain and coverage; user supplies in-game evidence; no broad parity claim |
 | M5 | Broader Java behavior and performance characterization | Expand documented scenario coverage; performance improvements require separately authorized measurement |
 | M6 | Bedrock adapter to the same simulation | Transport/profile dossier and documented semantic differences; user verifies cross-edition scenarios |
 | M7 | Original mod API | Stable command/event capabilities, versioning, cancellation and persistence contracts; user validates mod lifecycle |
 
-M1 is the next bounded task. If public specifications cannot resolve 26.3 facts,
+M3 is the next bounded task. If public specifications cannot resolve 26.3 facts,
 record blockers and request user-provided lawful behavioral evidence rather than
 copying implementations or extracting data. Security checks cannot be used as
 permission to run tests under current instructions.
@@ -111,7 +116,7 @@ Frame caps are supplied application policy, not release constants. A transport
 must separately cap receive buffers, aggregate connections, work/time and output
 queues; a borrowed parser does not impose those budgets for its caller.
 
-Compression, encryption, strings, NBT, packet schemas and transport are absent.
+Compression, encryption, NBT, release-specific packet schemas and transport are absent.
 Strict VarInt overflow handling and caller-selected prefix/body limits are not
 verified 26.3 acceptance behavior. Uncompressed decoding must never be applied
 after compression negotiation. Version resolution always reports evidence

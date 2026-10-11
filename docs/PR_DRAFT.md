@@ -1,10 +1,15 @@
 ## Description
 
-Adds an original, bounded experimental handshake/status session to the separate
-Ironleaf rewrite tree. Callers supply its schema; Java 26.3 fails closed until
-release-specific protocol facts are verified. The session checks complete packet
-payloads and response budgets before committing a state transition. An atomic
-resident snapshot restore and bounded command FIFO extend the shared domain slice.
+Adds a bounded internal chunk snapshot codec and atomic decode/restore boundary
+to the original Ironleaf tree. Its versioned ILCS layout preserves complete
+signed coordinate and opaque state domains, rejects malformed/noncanonical input,
+and caps bytes and entries before fallible allocation. It performs no file I/O
+and claims no NBT/Anvil compatibility or durability.
+
+Verified official metadata establishes Java 26.3 protocol 777 and world data
+version 5023 through a separate identity API. Supported profile selection still
+fails closed because packet schemas are unverified. The experimental session
+remains caller-profiled.
 
 The imported fork previously provided a server; this branch provides six library
 crates and an architecture plan, without a runnable server.
@@ -18,7 +23,7 @@ this tree and must not be merged as an ordinary compatibility fix.
 
 ## Testing
 
-Formatting, workspace/all-target compilation, compilation/linking of 50 test
+Formatting, workspace/all-target compilation, compilation/linking of 60 test
 functions with `--no-run`, and clippy with warnings denied passed. Four teams
 completed implementation and cross-review. See docs/VALIDATION.md for commands,
 review findings and their resolution.

@@ -76,3 +76,24 @@ rejection, malformed UTF-8, truncated fields, trailing fields, address/text caps
 count validation, JSON escaping and exact outgoing caps, and frame-prefix/body
 preflight rejection with unchanged phase. Test bodies were not run. Compilation
 is delegated to integration; no runtime compatibility evidence is claimed.
+
+## M2 research addendum
+
+[M2_PROTOCOL_RESEARCH.md](M2_PROTOCOL_RESEARCH.md) records the official release
+announcement, release schema evidence requirements, unresolved fields/IDs/limits
+and a proposed later human status-only observation scenario. The 26.3 release
+announcement supplies no client handshake/status schema, and its management
+protocol changes are outside this session. RFC 8259 supplies JSON syntax evidence
+only. The Minecraft Wiki protocol page could not be verified due to access limits.
+
+M2 search results incidentally exposed a Pumpkin conceptual networking snippet
+and a decompiled-class hit with a few package/import lines. Neither page was
+opened, no full implementation was reviewed, and the snippets were not used or
+copied. This updates the exposure record for research after the M1 implementation;
+it does not change M1 authorship. No release profile was enabled or code modified.
+
+Read-only M2 review found no blocking bounds issue in the world's original
+snapshot codec: input byte count, decoded entry count, checked exact size and
+canonical entries are validated with fallible staging allocation and no live
+mutation. Lead-owned release identity metadata is separate from the still
+unresolved packet profile. Details and limitations are in the research report.

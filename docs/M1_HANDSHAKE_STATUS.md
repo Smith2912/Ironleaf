@@ -10,7 +10,8 @@ The [server-list ping document](https://c4k3.github.io/wiki.vg/Server_List_Ping.
 describes the version/player/description JSON object and historical lifecycle.
 These old documents do not establish 26.3 mappings. No implementation examples
 or external source are copied. Public release metadata is recorded separately
-in JAVA_26_3_DOSSIER.md; no protocol number was obtained there.
+in JAVA_26_3_DOSSIER.md; no protocol number was obtained during M1. M2 subsequently
+verified identity 777 via official version metadata, without proving schemas.
 
 ## Independent profile boundary
 

@@ -9,8 +9,8 @@ a default enabled whitelist, and version-history information in level.dat.
 These observations anchor the target and identify specification work; they do
 not supply the multiplayer wire protocol number or packet schemas.
 
-Release identity is therefore anchored to a public official announcement, while
-protocol number, registries, wire limits and behavioral details remain unresolved.
+Release identity is anchored to the announcement and now independently verified
+official archive metadata. Registries, wire limits and behavior remain unresolved.
 No game artifact was downloaded. The official version manifest was inaccessible
 through the web reader; a later read-only JSON request succeeded through the
 authorized executor.
@@ -37,7 +37,7 @@ values and synthetic source-test values do not imply verified release support.
 | Fact | Status | Required deliverable |
 | --- | --- | --- |
 | Target release label | Official announcement retrieved | Keep exact comparator label and release date |
-| Protocol number | Unresolved | Cited release-specific public wire specification or user-supplied lawful observation |
+| Protocol number | Verified official embedded metadata: 777 | Identity only; no inferred packet mappings |
 | Handshake/status/login/configuration/play schemas | Unresolved | State, direction, ID, fields, limits and transitions dossier |
 | Compression/encryption negotiation | Unresolved | State changes, envelope rules, thresholds and quotas |
 | Unicode and malformed input acceptance | Unresolved | Release-specific acceptance policy; current strict policies documented as unverified |
@@ -51,3 +51,28 @@ The next protocol milestone is the release-specific handshake/status dossier;
 world and simulation teams can continue original bounded infrastructure while
 that evidence is gathered. Java release-specific implementation is blocked where
 required facts are missing; the foundation is not described as compatible.
+
+## M2 metadata-only verification, 2026-10-11
+
+The owner authorized reading non-code version metadata from the existing official
+server archive. A fresh read of the official index and linked release JSON above
+was compared against the user-owned bundler's actual bytes: size 62,294,556 and
+SHA-1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c` match its download descriptor.
+Actual SHA-256: `d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64`.
+Artifact provenance: [official server descriptor URL](https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar).
+This link identifies provenance; this rewrite did not download the archive.
+
+Only `version.json` within ZIP entry
+`META-INF/versions/26.3/server-26.3.jar` was read as metadata, using bounded
+in-memory ZIP streams. Metadata entry SHA-256:
+`70444a856374443fbd57e4b23e9acfdd50309b25906ced3e3cf658abf25dd3ae`.
+Fields: id/name `26.3`, protocol_version `777`, world_version `5023`, java_version
+`25`, stable `true`, series_id `main`, build_time `2026-09-15T07:20:48-04:00`.
+Pack version: resource 97.1, data 121.0. No classes, assets or implementation
+were inspected, no files extracted, and no Java program ran. The archive remains
+outside this tree. Prior metadata-only baseline evidence agreed with these facts.
+
+`release_identity(Target::Java26_3)` now exposes the verified protocol/world
+numbers separately. `resolve` and `schema_for_target` still fail closed: identity
+does not prove packet layout, framing limits, transition or malformed-input policy.
+See M2_PROTOCOL_RESEARCH.md for remaining release-specific schema gates.

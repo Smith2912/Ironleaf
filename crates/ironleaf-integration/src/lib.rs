@@ -8,6 +8,10 @@ use ironleaf_wire::{
     frame::{FrameLimits, decode_uncompressed},
     primitive::Reader,
 };
+use ironleaf_world::{
+    ChunkStore, SnapshotError,
+    snapshot::{CodecError, SnapshotLimits, decode_snapshot},
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum IntegrationError {
@@ -17,6 +21,21 @@ pub enum IntegrationError {
     NegativeInternalState,
     Simulation(AdvanceError),
     Queue(QueueError),
+    SnapshotCodec(CodecError),
+    SnapshotRestore(SnapshotError),
+}
+
+/// Decodes exactly one bounded internal snapshot, then atomically restores it.
+/// No filesystem I/O, simulation tick advance or queue mutation occurs here.
+pub fn restore_internal_snapshot(
+    input: &[u8],
+    limits: SnapshotLimits,
+    world: &mut ChunkStore,
+) -> Result<(), IntegrationError> {
+    let snapshot = decode_snapshot(input, limits).map_err(IntegrationError::SnapshotCodec)?;
+    world
+        .restore_chunk(&snapshot)
+        .map_err(IntegrationError::SnapshotRestore)
 }
 
 /// Parses exactly one original command and submits it as one logical step.

@@ -31,3 +31,13 @@ the bounded FIFO. Lead owns profile validation, the queued restore integration,
 metadata research, shared Cargo changes and publication. Snapshot/queue/status
 source reviews remain read-only across team boundaries. No network endpoint or
 server was created, and no test source executed.
+
+## M2 delivered ownership
+
+The same workers resumed: world authored the internal ILCS codec and seven test
+bodies; simulation reviewed its bounds, ordering and restore/queue interaction;
+protocol researched release schemas and reviewed codec/identity separation.
+Lead independently verified metadata only, added the factual identity API and
+decode/restore slice, reviewed every changed source, compiled and published.
+No server, client, test execution or deployment occurred. Numeric identity is
+established; release packet schemas remain unresolved.

@@ -60,3 +60,23 @@ queue feeding Simulation, preserving queue on preflight step rejection. No
 unbounded draining or new gameplay rules. Integration will connect restore and
 queue to the internal slice and compile session source separately. Cross-review
 is read-only. All test bodies remain unexecuted.
+
+## M2 internal snapshot and release identity
+
+World owns snapshot codec source/tests and INTERNAL_SNAPSHOT.md. Lead owns the
+integration decode/restore boundary and factual release metadata API. Protocol
+owns M2_PROTOCOL_RESEARCH.md; simulation independently reviews snapshot bounds.
+No networking, runtime tests or disk writer is introduced.
+
+Original snapshot v1 has a 24-byte big-endian header: ILCS magic, u16 version 1,
+u16 reserved flags 0, i32 chunk x/z, u32 opaque default state and u32 entry count.
+Each 10-byte entry is u8 local x, i32 y, u8 local z and u32 opaque state.
+Require exact input length, x/z below 16, strictly increasing (x,y,z) order,
+non-default unique entries and checked byte/count bounds before allocation.
+SnapshotLimits maximum_bytes/maximum_entries apply independently. Fallible Vec
+reservation reports errors; world restore retains its documented allocator caveat.
+No vanilla registry identity, Anvil/NBT compatibility or durability claim.
+
+Official metadata-only archive reading is explicitly owner-authorized for M2.
+ReleaseIdentity records Java 26.3 protocol 777 and world data version 5023, while
+resolve and schema_for_target remain EvidenceRequired for unproven schemas.

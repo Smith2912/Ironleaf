@@ -119,3 +119,51 @@ phase commit; request/ping payload and ordering are explicit; login is unsupport
 JSON escapes quotes, backslashes and control characters and counts UTF-16 units
 and bytes before reservation; both payload and response frame allocation complete
 before session state changes. No socket or release ID was introduced.
+
+## M2 independent snapshot codec review
+
+Read-only review of the newly authored `ironleaf-world/src/snapshot.rs` found
+no required source correction. The codec declares a 24-byte ILCS header and
+10-byte entries; encode/decode offsets agree with magic, big-endian version 1,
+zero flags, signed chunk x/z, opaque default state and u32 count, followed by
+local x, signed y, local z and opaque state.
+
+`encoded_size` checks entry policy, multiplication, header addition and byte
+policy. Decode checks input byte policy, complete header, magic/version/flags,
+count conversion and exact expected size before fallible vector reservation.
+Consequently malformed count/length and trailing input cannot request unchecked
+allocation. Entry slices are exactly ten bytes, so fixed offsets are safe after
+the exact-size gate. Encode validates all entries and u32 count representation
+before fallible output reservation. Neither codec operation mutates the snapshot
+input or a world store.
+
+`LocalBlockPos` derives field-order comparison `(x, y, z)` with signed i32 y.
+Validation rejects x/z >= 16, default-valued entries, adjacent duplicates and
+descending order. A repeated nonadjacent coordinate is rejected by the strict
+order gate even if its error is classified as order rather than duplicate.
+Signed chunk/y extrema use direct big-endian conversion, without arithmetic or
+lossy casts. The decoder returns only after the whole entry stream validates.
+
+Existing `restore_chunk` independently checks store bounds and default identity,
+stages entries and commits after all returned-error validation. Its BTreeMap
+allocation remains standard infallible allocation behavior, as documented above.
+Codec allocation failure drops private staging and cannot change live state.
+Existing queue advance borrows commands and clears only after accepted simulation
+advance; restoring a chunk does not itself advance a simulation tick or consume
+commands. No additional transactional restore-plus-advance guarantee is inferred.
+
+This review used original code and the supplied internal codec contract only.
+No compiler, tests, runtime, oracle or external implementation was used. Compile
+evidence belongs to the integration lead; execution and allocator-fault evidence,
+release compatibility and vanilla persistence remain unproved. M2 review changed
+only this document, preserving all other teams' files.
+
+The completed `tests/snapshot_codec.rs` was independently reviewed without
+execution. Its seven test bodies describe the exact empty header, full signed
+chunk/y and u32 state domains, every truncated prefix, trailing bytes, changed
+counts, unknown identifiers, exact/below policy limits, hostile maximum u32
+count and independent malformed entry bytes. Adjacent and nonadjacent duplicate
+and signed descending-order cases agree with documented error precedence in
+`docs/INTERNAL_SNAPSHOT.md`. Assertions include input preservation on rejected
+encoding. No required test-source correction found. These assertions remain
+unexecuted and do not establish allocator fault handling by execution.

@@ -91,3 +91,29 @@ Minecraft behavior. This milestone supplies no sockets, compression,
 authentication, persistence format, Minecraft registries or gameplay rules.
 Next bounded task: independently design versioned snapshot serialization from
 public format requirements while continuing release-specific schema research.
+
+## M2 internal codec and metadata evidence
+
+On 2026-10-11, original snapshot v1 encode/decode and integration's atomic
+decode/restore boundary were source reviewed. World reviewed integration;
+simulation and protocol reviewed codec bounds/order; protocol reviewed the
+separate ReleaseIdentity API. Lead inspected changed source and test source.
+No blocking source-review finding remained. Decoder tuple storage exceeds the
+encoded entry width, bounded separately by entry cap; resident BTreeMap OOM
+behavior remains a caveat. No claim of crash consistency or vanilla storage.
+
+Final commands listed above all passed with CARGO_INCREMENTAL=0, offline and
+two jobs. Six crates and 60 authored test functions compiled/linked, none ran.
+Ten M2 test bodies cover codec corruption/limits/extrema, integrated restore
+failure/state flow, and metadata identity without enabling release support.
+No software installs, external dependencies or game artifact downloads.
+
+Owner-authorized metadata reading independently verified the existing official
+archive SHA-1/size against a fresh official descriptor and read only version.json
+in bounded in-memory ZIP streams. Protocol 777/world version 5023 established;
+packet schemas unresolved. Exact hashes are in JAVA_26_3_DOSSIER.md. No Java,
+server, oracle, gameplay, automated joins, or test executable was launched.
+
+Next bounded task: original NBT parsing from cited public format contracts with
+explicit type, depth, byte and collection budgets, while obtaining the missing
+release-specific handshake/status facts. User owns later runtime acceptance.

@@ -7,7 +7,10 @@ The experimental Java session slice now parses caller-profiled handshake/status
 frames and constructs bounded responses without network I/O. Release-target
 selection still rejects unsupported profiles.
 
-No release is supported yet. No protocol number for 26.3 is asserted. Compilation
+No release is supported yet. Official version metadata establishes protocol 777
+and world data version 5023 for 26.3; this establishes no packet schemas. M2 adds
+bounded internal snapshot serialization and atomic decode/restore, with no
+Minecraft storage-format claim. Compilation
 does not establish compatibility, performance, or correctness at runtime.
 
 Read [the architecture and milestone plan](docs/ARCHITECTURE.md),
