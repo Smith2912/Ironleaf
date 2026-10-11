@@ -1,5 +1,10 @@
 # M65 native boundary decision proposal
 
+Historical M65 proposal. M69 later received explicit user authorization for an
+isolated source candidate with a private unsafe boundary; see
+[M69 scope and evidence](M69_ISOLATED_AUTH_NATIVE_HANDOFF.md). Production forbid
+remains unchanged, and no native runtime qualification is inferred.
+
 Recommend a narrow original isolated adapter if the existing mandatory native
 qualification outcome remains unchanged. This document proposes the review and
 approval boundary only. It implements no unsafe code, dependency, native build,

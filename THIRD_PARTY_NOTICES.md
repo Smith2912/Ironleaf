@@ -44,13 +44,23 @@ the linked evidence ledgers. A citation does not grant reuse rights.
 
 ## General-purpose dependencies
 
-The current Cargo graph contains only the ten original internal path crates.
+The production Cargo graph contains only the ten original internal path crates.
 Rust standard-library/toolchain notices and applicable MIT/Apache-2.0 terms remain
 with their distributions. This is not a claim that the toolchain, operating system
 or future cryptographic libraries are project-owned or contain no third-party code.
 Before adding a library or imported material, record its exact version, origin,
 license, required notices and compatibility with the proprietary product. Preserve
 those notices separately; the root notice never overrides them.
+
+Standalone scratch packages are outside that production graph. The original
+native candidate declares the pinned OpenSSL3.5.9 public ABI, with references in
+its ABI inventory; no OpenSSL headers, implementation, library or provider module
+is vendored. A qualified receiver's linked OpenSSL distribution retains its own
+[Apache-2.0 license](https://github.com/openssl/openssl/blob/openssl-3.5.9/LICENSE.txt)
+and distribution notices. The candidate's std-only Cargo lock does not inventory
+native loader inputs or grant ownership of them. The separately reviewed HTTP
+scratch retains its pinned dependency/license review; these isolated candidates
+do not change the production dependency or licensing scope.
 
 Historical archives and reference artifacts must stay outside product deployment
 or distributable packages. Current crates have `publish = false`; do not enable

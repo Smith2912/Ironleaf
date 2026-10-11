@@ -1,0 +1,218 @@
+//! Exclusive one-shot original connection/request custody, not authentication.
+use crate::{
+    CandidateError,
+    json::JsonLimits,
+    profile::{ParsedProfile, parse_profile},
+};
+use core::marker::PhantomData;
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingError {
+    Name,
+    Deadline,
+    Exhausted,
+    Candidate(CandidateError),
+}
+struct Identity;
+/// Exclusive request and result borrows prevent reconnect or overlapping start.
+/// These compile-fail fixtures use original synthetic input, not a live service.
+///
+/// ```compile_fail
+/// use ironleaf_auth_json_candidate::binding::ConnectionOwner;
+/// use std::time::{Duration, Instant};
+/// let mut owner = ConnectionOwner::new();
+/// let Ok(request) = owner.start("First", Instant::now() + Duration::from_secs(2)) else { return; };
+/// let _ = owner.reconnect();
+/// let _ = request.attempt();
+/// ```
+///
+/// ```compile_fail
+/// use ironleaf_auth_json_candidate::{binding::ConnectionOwner, json::JsonLimits};
+/// use std::time::{Duration, Instant};
+/// let mut owner = ConnectionOwner::new();
+/// let Ok(request) = owner.start("First", Instant::now() + Duration::from_secs(2)) else { return; };
+/// let body = br#"{"id":"00000000-0000-0000-0000-000000000000","properties":null,"profileActions":[]}"#;
+/// let Ok(bound) = request.finish(body, JsonLimits::default()) else { return; };
+/// let _ = owner.start("Second", Instant::now() + Duration::from_secs(2));
+/// let _ = bound.uuid();
+/// ```
+pub struct ConnectionOwner {
+    identity: Identity,
+    generation: u64,
+    attempt: u64,
+    _thread: PhantomData<Rc<()>>,
+}
+impl core::fmt::Debug for ConnectionOwner {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("ConnectionOwner { content: [redacted] }")
+    }
+}
+impl Default for ConnectionOwner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ConnectionOwner {
+    pub fn new() -> Self {
+        Self {
+            identity: Identity,
+            generation: 1,
+            attempt: 0,
+            _thread: PhantomData,
+        }
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn attempts(&self) -> u64 {
+        self.attempt
+    }
+    /// Rust exclusive custody requires outstanding requests/results to be dropped
+    /// before reconnect/reset. No caller-supplied numeric connection identity.
+    pub fn reconnect(&mut self) -> Result<(), BindingError> {
+        let next = self
+            .generation
+            .checked_add(1)
+            .ok_or(BindingError::Exhausted)?;
+        self.generation = next;
+        self.attempt = 0;
+        Ok(())
+    }
+    pub fn start(&mut self, name: &str, deadline: Instant) -> Result<Request<'_>, BindingError> {
+        let now = Instant::now();
+        if deadline <= now || deadline.duration_since(now) > Duration::from_secs(10) {
+            return Err(BindingError::Deadline);
+        }
+        if name.is_empty() || name.len() > 48 || name.encode_utf16().count() > 16 {
+            return Err(BindingError::Name);
+        }
+        let attempt = self.attempt.checked_add(1).ok_or(BindingError::Exhausted)?;
+        let mut requested_name = [0; 48];
+        requested_name[..name.len()].copy_from_slice(name.as_bytes());
+        self.attempt = attempt;
+        Ok(Request {
+            owner: self,
+            name: requested_name,
+            name_len: name.len(),
+            deadline,
+        })
+    }
+}
+/// Private exclusive owner identity is the borrow itself, not a serialized token.
+/// Starting burns one attempt; dropping or refusing this non-Clone guard never
+/// makes that attempt reusable. No HTTP request or response provenance follows.
+#[must_use = "finish once or cancel by dropping the burned request"]
+pub struct Request<'a> {
+    owner: &'a mut ConnectionOwner,
+    name: [u8; 48],
+    name_len: usize,
+    deadline: Instant,
+}
+impl Request<'_> {
+    pub fn attempt(&self) -> u64 {
+        self.owner.attempt
+    }
+    pub fn generation(&self) -> u64 {
+        self.owner.generation
+    }
+}
+pub struct BoundProfile<'a> {
+    owner: &'a ConnectionOwner,
+    profile: ParsedProfile,
+    name: [u8; 48],
+    name_len: usize,
+    deadline: Instant,
+}
+impl core::fmt::Debug for BoundProfile<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("BoundProfile { content: [redacted] }")
+    }
+}
+impl<'a> Request<'a> {
+    /// Checks the same absolute deadline before and after bounded parsing. The
+    /// returned candidate retains an immutable connection borrow; no consumer
+    /// can reset/reconnect this owner until that result is dropped.
+    pub fn finish(
+        self,
+        input: &[u8],
+        limits: JsonLimits,
+    ) -> Result<BoundProfile<'a>, BindingError> {
+        if Instant::now() >= self.deadline {
+            return Err(BindingError::Deadline);
+        }
+        let profile = parse_profile(input, limits).map_err(BindingError::Candidate)?;
+        if Instant::now() >= self.deadline {
+            return Err(BindingError::Deadline);
+        }
+        Ok(BoundProfile {
+            owner: self.owner,
+            profile,
+            name: self.name,
+            name_len: self.name_len,
+            deadline: self.deadline,
+        })
+    }
+}
+impl BoundProfile<'_> {
+    fn current(&self) -> Result<(), BindingError> {
+        let _identity = &self.owner.identity;
+        if Instant::now() >= self.deadline {
+            return Err(BindingError::Deadline);
+        }
+        Ok(())
+    }
+    pub fn uuid(&self) -> Result<[u8; 16], BindingError> {
+        self.current()?;
+        Ok(self.profile.uuid())
+    }
+    pub fn requested_name(&self) -> Result<&str, BindingError> {
+        self.current()?;
+        core::str::from_utf8(&self.name[..self.name_len]).map_err(|_| BindingError::Name)
+    }
+    pub fn generation(&self) -> u64 {
+        self.owner.generation
+    }
+    pub fn attempt(&self) -> u64 {
+        self.owner.attempt
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn private_counter_exhaustion_and_expiry_preserve_owner() -> Result<(), BindingError> {
+        let mut owner = ConnectionOwner::new();
+        owner.attempt = u64::MAX;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert!(matches!(
+            owner.start("First", deadline),
+            Err(BindingError::Exhausted)
+        ));
+        assert_eq!(owner.attempts(), u64::MAX);
+        owner.generation = u64::MAX;
+        assert_eq!(owner.reconnect(), Err(BindingError::Exhausted));
+        assert_eq!(owner.generation(), u64::MAX);
+        let mut owner = ConnectionOwner::new();
+        let mut request = owner.start("First", Instant::now() + Duration::from_secs(2))?;
+        request.deadline = Instant::now();
+        assert!(matches!(
+            request.finish(b"{}", JsonLimits::default()),
+            Err(BindingError::Deadline)
+        ));
+        assert_eq!(owner.attempts(), 1);
+        let input = br#"{"id":"00000000-0000-0000-0000-000000000000","properties":null,"profileActions":[]}"#;
+        {
+            let request = owner.start("First", Instant::now() + Duration::from_secs(2))?;
+            let mut result = request.finish(input, JsonLimits::default())?;
+            result.deadline = Instant::now();
+            assert_eq!(result.uuid(), Err(BindingError::Deadline));
+            assert_eq!(result.requested_name(), Err(BindingError::Deadline));
+        }
+        assert_eq!(owner.attempts(), 2);
+        Ok(())
+    }
+}

@@ -179,3 +179,16 @@ parent-only runtime fixtures and unresolved DNS/NSS termination, head allocation
 and cooperative cancellation semantics. Actual JSON/identity binding, native
 startup/query/RNG/cipher qualification and admission remain separate gates.
 The new native and JSON work is isolated source outside the production graph.
+
+
+## M69 isolated auth and native source checkpoint
+
+The standalone bounded JSON/private-request candidate and std-only native FFI
+custody candidate are now separately reviewed and source-validated;
+[handoff and exact evidence](M69_ISOLATED_AUTH_NATIVE_HANDOFF.md). Ten original
+JSON tests/two compiler-negative borrow docs and six native mock tests pass.
+Native-feature Rust metadata passes, but no OpenSSL calls/linkage ran; absent
+qualified3.5.9 prefix correctly refuses the native Cargo build. Production
+forbid/ten-crate graph and M68's766-test receipt remain intact. Public RSA DER,
+signed SHA1 hash, actual connection/HTTP provenance, cipher cutovers, native
+startup/provider/RNG/oracle qualification and online admission remain gates.
