@@ -49,7 +49,7 @@ pub struct SessionStep<'a> {
     pub event: SessionEvent<'a>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Session {
     schema: ExperimentalSchema,
     phase: Phase,

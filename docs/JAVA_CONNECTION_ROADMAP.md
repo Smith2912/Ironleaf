@@ -1,0 +1,106 @@
+# Java connection roadmap: explicit evidence and implementation gates
+
+This is a requirements map, not implemented login/configuration/play behavior.
+Java 26.3 identity is known; broad target resolution remains disabled. M11 supports
+an opt-in uncompressed status candidate; M12 adds a bounded in-memory stream
+adapter, without sockets or authentication. No runtime, test execution or new
+schema/source retrieval was performed for this roadmap.
+
+## Evidence custody and allowed scope
+
+Use [PACKET_EVIDENCE_LEDGER.md](PACKET_EVIDENCE_LEDGER.md) for exact historical
+and candidate-source locators, dates, retrieval results and provenance. Parent
+bounded handshake/status facts do not authorize a generated dataset import or
+prove the remaining packet inventory. mj41 and the secondary Dallas reference
+share bytecode/data derivation, have stale/opaque gaps and are not independent
+official specifications. Historical 1.12.2 login facts cannot supply 26.3 fields.
+
+Each new packet needs a bounded permitted pinned excerpt: exact state/direction/
+ID, ordered field names and encodings, optional-presence rules, byte/unit/count
+limits, full-consumption rule and transition timing. Record contradictions and
+unknowns explicitly. Below, packet roles are functional requirements; modern
+numeric IDs and uncertain field names are intentionally unfilled. No familiar
+historical or incidentally viewed derived detail activates them.
+
+## LOGIN to CONFIGURATION to PLAY requirements
+
+| Stage/role | Direction and sequencing to establish | Required packet/schema contract | Current gate |
+| --- | --- | --- | --- |
+| Login intention | Client to server, initial handshake | M11 candidate intention 2; intention 3 transfer semantics separate | Both explicitly rejected today; no transfer authentication assumed |
+| Login identity start | Client to server after intention | Exact modern ID; username/UUID and any properties/key/session fields, presence rules and caps | Release excerpt required; historical Name alone insufficient |
+| Authentication challenge | Server to client before encrypted exchange | Exact ID; server identity, encoded public key/token lengths, authentication-mode flags and malformed handling | Field evidence and crypto/privacy review required |
+| Authentication response | Client to server | Exact ID; encrypted material/signature/nonce representation, replay protection and key installation timing | No invented RSA padding/key size/nonce length or AES parameters |
+| Session verification | Host to authorized identity service, separate from game packets | Official endpoint/protocol, TLS trust, request/response identity binding, timeout/error and rate-limit rules | Service authorization, privacy and implementation dependency gate |
+| Compression negotiation | Server to client at verified login boundary | Exact ID/threshold encoding, disabled/zero behavior, packet ordering and sender/receiver switch boundary | Bounded compression/decompression implementation absent |
+| Login completion | Server to client, then client acknowledgement | Exact IDs; current UUID/name/properties/session fields, acknowledgements and transition ordering | Do not transplant historical direct-login-to-play transition |
+| Configuration bootstrap | Both directions after login acknowledgement | Exact configuration inventory: settings/features, registries, packs and any cookies/custom payloads; required order and reply conditions | Schema and lawful release-data gate |
+| Registry/pack agreement | Both directions | Registry identifiers/entries, known-pack negotiation, tags/resources, feature flags, text/components and failure policy | Provenance plus complete bounded field schemas |
+| Configuration completion | Server request then client acknowledgement, verified table switch | Exact IDs, zero/nonzero fields, required prerequisites and direction-specific transition timing | No blanket assumption both tables switch simultaneously |
+| Play bootstrap | Server to client, ordered required initial packets | Join/dimension/world/player identity, abilities/position/inventory and chunk-view state; exact fields/IDs | Play schema plus registry/dimension mapping gate |
+| Position correction | Server correction then client acknowledgement | Teleport identifiers and complete current position/rotation/relative flags, confirm payload and timing | Parent must supply release schema; point sweep is not prediction |
+| Keepalive/liveness | Server request/client echo at verified cadence | Exact IDs/payload/response and timeout policy | No timestamp-unit/cadence guess; bounded host timers required |
+| World and actor sync | Server updates/client actions | Chunk/light/block/entity encodings, acknowledgements, action sequencing and client correction | World representation and release mapping absent |
+| Return to configuration / disconnect | Both directions at verified boundaries | Exact transition/disconnect IDs/fields; flush versus fatal abort; state cleanup and reconnect rules | Independent release evidence required |
+
+## Security and resource prerequisites
+
+Authentication must use reviewed libraries rather than newly authored crypto.
+Before selecting dependencies, pin versions and verify license compatibility,
+maintenance/security advisories, transitive/native dependencies, platform support
+and safe APIs. Independently review key parsing/validation, exact release-required
+RSA operation and padding, AES mode/key/IV/state lifetime, CSPRNG entropy source,
+challenge freshness, verification comparison and protocol state transitions.
+Parameters remain unset until permitted release evidence and library review.
+
+Define secret ownership/zeroization feasibility, redacted logging, identity/token
+retention, capture consent, credentials/keys isolation and server/service trust.
+Bound asynchronous verification concurrency, cancellation, retries, deadlines,
+response bytes and failure disposition. Authentication-disabled original policy
+must be labeled explicitly; it cannot stand in for verified online authentication.
+No real accounts, keys, player identifiers or session-service calls are authorized
+by this requirements document.
+
+Compression must independently cap outer bytes, claimed inflated bytes, actual
+decoded bytes, allocations and work per call. Specify threshold enforcement,
+truncated/corrupt/multiple-stream behavior, exact payload consumption and expansion
+failure policy. A ratio cap alone is insufficient; zero-length claims and
+decompression bombs require explicit absolute/work budgets. Negotiate state changes
+only at validated packet boundaries so coalesced bytes use the correct codec.
+
+Transport needs bounded accept/read/write queues and concurrent connection count,
+per-phase timeouts, half-close/EOF and backpressure ownership. Partial-write credit
+must reflect retained memory. Fatal errors must not replay/commit staged packets.
+Connection failure must not erase caller-owned world/session state or claim disk
+rollback after a visible checkpoint. M12's no-I/O stream is an integration seam,
+not a completed TCP/TLS/encrypted connection implementation.
+
+## Lawful exact-release data and world prerequisites
+
+Every admitted registry/dimension/item/block/chunk/light source needs creator,
+exact URL/revision/release, retrieval date/hash, license/permission, extraction or
+derivation path and intended redistribution/use review. A repository license or
+public visibility does not grant underlying generated-content rights. No whole
+dataset or game asset admission is authorized here.
+
+Specify registry ID lifetimes and references; dimension height/section/biome
+mapping; item/component/container semantics; block-state and collision meaning;
+chunk palettes/heightmaps/block entities; lighting arrays/masks and neighbor order.
+Current opaque u32 IDs, arbitrary signed y, two sparse resident chunks and original
+ILCF records supply none of these release facts. Terrain/noise/structure generation
+needs the separate [WORLDGEN_REQUIREMENTS.md](WORLDGEN_REQUIREMENTS.md) evidence
+map. A flat original world can be useful authored behavior but is not vanilla parity.
+
+## Parallel work and completion criteria
+
+Transport can proceed against the bounded stream seam while evidence workers
+prepare finite login/configuration/play packet excerpts, security reviewers vet
+dependencies/authentication contracts, and data reviewers resolve exact-release
+registry/dimension/chunk rights and schemas. These are parallel prerequisites,
+not permission to fetch implementations, import datasets or run services.
+
+Integrate only one documented vertical stage at a time. Require authored bounded
+fixtures, source/provenance review and separate compile evidence; keep unsupported
+states explicit. Before any compatibility claim, obtain separately authorized
+owner observations for the exact supported connection/identity/configuration/
+bootstrap scenario and boundary behavior. Compilation, candidate schema agreement
+or a status success cannot establish login/play/security/world parity.

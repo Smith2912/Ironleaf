@@ -313,3 +313,23 @@ Literal vectors, directional IDs, signed BE echo policy, exact/error phase behav
 strict selector/order policy, UTF8 byte/UTF16 boundaries and escaped JSON/frame
 preflight assertions match source. Fixture vectors are authored from supplied facts,
 not captured traffic or interoperability execution. M11 review docs frozen.
+
+## M12 bounded socket-free candidate stream
+
+Authored java/src/stream.rs and M12_STREAM.md. Full bounded receive/output queue
+reservations precede pushes; input is all-or-none, complete-frame process budgets
+precede state changes and cloned candidate staging commits only after actual retained
+output credit succeeds. Partial output acknowledgement refunds retained bytes only
+when the full front frame pops. Normal EOF/pong retain output for drain; fatal
+frame/session/truncation/capacity closes clear pending buffers; transport abort is
+explicit. Earlier accepted frames and externally acknowledged bytes are not rolled
+back. Counters, compaction, bounded encoding/retry limits and original stream policy
+versus M11 factual scope are documented. Lead owns Clone/module/validation, simulation
+independent fixture source and protocol review. No tests/compiler/runtime/socket/file
+operations, installations, implementation/game data imports or deployment by this team.
+
+Lead/simulation read-only production reviews found no required correction. Reviewed
+ten independent stream fixture bodies with no required correction: fragmentation,
+coalesced exchange, exact budgets, retained credit/front acknowledgement, EOF/fatal
+distinctions, header versus payload error deferral and transport abort match source.
+No fixture execution; source/compile consistency is not transport runtime evidence.

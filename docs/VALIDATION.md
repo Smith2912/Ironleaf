@@ -421,3 +421,31 @@ are implemented. Prepared source and candidate agree; user acceptance remains ab
 M11 follows separately published M10. Next precise Java milestone is bounded stream
 accumulation/output ownership and backpressure around this one-frame parser, keeping
 transport/runtime acceptance and broader release evidence separate.
+
+## M12 compile-only evidence - 2026-10-11
+
+Final candidate passed cargo fmt --all -- --check, cargo check --workspace
+--all-targets --offline -j 2, cargo test --workspace --no-run --offline -j 2 and
+cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings with
+CARGO_INCREMENTAL=0 on Windows. Nine crates,183 authored test functions,182
+Windows-enabled compile/link; one existing Unix-only fixture remains source-only.
+Ten new stream fixture bodies compiled and never ran. No socket, server/client,
+oracle, tests, filesystem scenarios, operator actions, installs or deployments.
+
+World authored stream/contracts; simulation authored ten independent fixture bodies
+and reviewed production; protocol independently reviewed source/fixtures and mapped
+login/configuration/play evidence; lead authored Clone/module wiring and reviewed
+final ownership/EOF/budget paths. No remaining compiler/clippy/source blocker.
+Fixtures describe fragment/coalescence, admission/work bounds, staged backpressure,
+retained partial-ack credit, front-only output ownership, normal/truncated EOF,
+full-incomplete/oversized/malformed fatal close and explicit transport abort. None
+is captured traffic or runtime evidence. Allocations are fallibly reserved and
+logical retained lengths bounded; no exact allocator/global CPU quota claimed.
+
+Per-frame accepted effects survive a later fatal error. Fatal closure discards owned
+queues; externally acknowledged bytes cannot roll back. Normal EOF/pong drains queued
+output. Zero budgets defer parsing/EOF and backpressure may regenerate bounded output
+without committing it. These are original policies, not verified Minecraft semantics.
+Broad profiles/login/config/play remain disabled. JAVA_CONNECTION_ROADMAP identifies
+finite packet, auth/crypto/service/compression and registry/data gates in parallel.
+M12 is separately published before M13 socket-free callback-driver integration.

@@ -1,41 +1,33 @@
 ## Description
 
-Builds an original Rust foundation for Ironleaf on an isolated rewrite branch.
-Nine library crates separate bounded wire/NBT parsing, version evidence, world
-ownership, simulation, original storage and integration. The old fork remains
-on main/review branches and is the separate Railway baseline.
+Original Rust Ironleaf foundation on an isolated rewrite branch; nine library crates
+separate wire/NBT parsing, candidate Java state, world, simulation and original storage.
+The old fork remains the separate main/review/Railway baseline.
 
-M11 adds an opt-in Java26.3 handshake/status candidate from bounded pinned factual
-references. It fixes modern directional IDs, protocol identity, UTF-8 byte lengths
-and UTF-16 unit caps, big-endian port/time fields and three-byte frame-prefix bounds.
-Login and transfer intentions are recognized and explicitly rejected. Complete
-payload validation and bounded response allocation precede phase changes; incomplete
-input and errors preserve phase. No socket or transport accumulator is added.
+M12 adds socket-free bounded stream ownership to M11's opt-in Java26.3 status candidate.
+Fragmented/coalesced bytes are admitted all-or-none; whole-frame processing budgets,
+staged candidate state and exact retained-output credit prevent duplicate consumption
+under backpressure. Partial acknowledgements retain whole-frame credit until completion.
+Normal EOF/pong drains queued output; malformed/truncated/fatal input discards owned
+queues without rolling back earlier accepted frames or externally acknowledged bytes.
 
-The candidate reuses independently authored parsers/JSON encoding. Reference sources
-are generated from Mojang bytecode/data; limited factual authorization does not grant
-full data/code imports or legal clean-room status. Exact source custody, confidence,
-secondary omissions and original policies are documented. Strict protocol matching,
-request ordering, JSON subset, pong echo, closure and malformed rejection remain
-original policies with unverified Java equivalence. Broad release profiles stay disabled.
+JAVA_CONNECTION_ROADMAP maps the concrete evidence/security/registry prerequisites
+for independently authored login/configuration/play. No IDs, crypto parameters or
+registry rights are guessed. No generated data or implementation is imported; derived
+candidate provenance and original strict matching/ordering/echo policies remain explicit.
+No sockets, authentication, compression/encryption, login/transfer, configuration/play,
+worldgen or supported release profile exists. Runtime acceptance remains absent.
 
 ## Validation
 
-Four-team source review completed without a blocker. Nine crates,173 authored test
-functions and172 Windows-enabled compile/link with --no-run; one Unix-only fixture
-remains source-review-only. Formatting, offline two-job all-target compilation and
-clippy passed with incremental compilation disabled. No tests, filesystem scenarios,
-operator commands, servers, clients, oracle or automated joins ran.
+Four-team source review completed. Nine crates,183 authored test functions,182 enabled
+on Windows compile/link with --no-run; one Unix-only fixture is source-only. Formatting,
+offline two-job all-target compilation and clippy passed with incremental disabled.
+No tests, transport callbacks, sockets, clients/servers/oracle, filesystem scenarios,
+operator actions, installs or deployment ran. Main/baseline refs and old local work
+preserved; human opens PRs and owns runtime acceptance.
 
-No installs, dependencies, deployments, main merges or agent-opened PRs. The existing
-fork/local changes are preserved. Human opens PRs and owns runtime acceptance. This
-original replacement must not be deployed over the baseline or merged as routine
-fork maintenance. Full login/configuration/play, worldgen and player physics remain
-unimplemented; this candidate is not a runnable or supported Minecraft server.
-
-Next coherent Java milestone connects bounded caller-owned fragmented/coalesced
-stream input and bounded queued output to the one-frame candidate, under explicit
-byte/frame/work and close/backpressure contracts. Compression/encryption and broader
-packet evidence remain separate gates; runtime interoperability remains unverified.
+M12 is separately published before M13 socket-free bounded callback-driver integration.
+This replacement must not merge as routine fork cleanup or deploy over the baseline.
 
 > This description was drafted by an AI agent (Codex, GPT-6).

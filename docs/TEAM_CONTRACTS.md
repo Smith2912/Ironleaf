@@ -198,3 +198,7 @@ Movement is a caller-owned integer-cell point, X/Y/Z ordered with unit-cell quer
 ## M11 candidate contract
 
 Parent-approved bounded field/encoding facts only, no fullschemas/datasets/code imports. Candidate handshakeID0 with protocolVarInt/UTF8hostname255units765bytes/u16BEport/intentionVarInt1status2login3transfer; request0empty,response0JSON32767units98301bytes; ping/pong1signedi64BE. Frameprefix1..3body1..2097151,callerreductionsallowed. Login/transfer/legacy/compression/encryption absent. Phase changes onlyafter complete decoding/responseconstruction; input/outputbounded. Exactprotocol/ordering/echo/closed/JSONsubset/malformed rejection are originalpolicy, notreleaseconformance. Broad profilesfailclosed.
+
+## M12 contract
+
+Input admission is all-or-none; complete-frame byte/count budgets precede state mutation. Candidate state is staged until actual output fits retained frame/byte credit. Partial front acknowledgements cannot refund retained credit until the complete frame is popped. No duplicate consumption; errors do not replay earlier accepted frames. EOF empty/pong preserves output for drain; truncated/malformed/fatal output conditions discard owned queues. Caller read/write/work concurrency and external acknowledged effects remain outside rollback. Explicit candidate policies not Minecraft acceptance claims.

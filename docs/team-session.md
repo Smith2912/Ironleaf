@@ -266,3 +266,24 @@ remain explicit; small factual lookup is not dataset permission. No production
 edits were made by this worker and no compiler, test, traffic capture, client/server
 or runtime was executed. Login/authentication/configuration/play/worldgen and
 actual network interoperability remain outside this milestone.
+
+## M12 bounded stream and connection roadmap addendum
+
+[M12_STREAM_REVIEW.md](M12_STREAM_REVIEW.md) records independent read-only review
+of the socket-free candidate stream, module export and ten authored fixture
+bodies. No source blocker remains. Candidate/input commit follows actual retained
+queue credit; partial acknowledgement refunds credit only at whole-frame pop.
+Normal EOF/pong drain differs from fatal discard. Earlier accepted frames and
+external acknowledgements are not rolled back. Zero-budget EOF deferral,
+header-versus-payload error precedence, temporary response allocation and caller
+retry/work/concurrency limits are explicit. No compiler/test/runtime/I/O scenario
+or new schema fetch was performed by this worker.
+
+[JAVA_CONNECTION_ROADMAP.md](JAVA_CONNECTION_ROADMAP.md) maps finite LOGIN,
+CONFIGURATION and PLAY schema/transition gates, reviewed authentication/crypto/
+service/privacy dependencies, absolute compression work/allocation budgets and
+lawful exact-release registry/dimension/item/block/chunk/light data requirements.
+These can advance alongside transport, but no packet numbers or crypto parameters
+are guessed and no implementation/data/service admission is authorized by the
+map. Broad target resolution and actual connection/login/play/worldgen parity
+remain unsupported; bounded candidate status is a separate evidence scope.

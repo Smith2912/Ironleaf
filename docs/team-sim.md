@@ -526,3 +526,35 @@ exact protocol match, request-before-ping, echo and close behavior are original
 policies, not claims about Java runtime acceptance. No external implementation,
 decompiled code, full datasets or game assets were read or imported here; the
 parent-owned M11 evidence ledger records the reference confidence and scope.
+
+## M12 bounded socket-free candidate stream fixtures
+
+Added ten independently authored source fixture bodies in `java/tests/stream.rs`.
+They cover construction/admission caps and whole-push rejection, fragmented
+multi-byte frame prefix/body input, coalesced handshake/request/ping drain with
+trailing-input discard, zero/exact/short processing budgets, retained byte credit
+through partial acknowledgement, frame-slot backpressure and front-only
+acknowledgement errors, clean/truncated EOF, full incomplete receive capacity,
+oversized generated output, malformed input after earlier accepted actions and
+transport abort. Zero budget defers EOF observation. Malformed frame headers are
+decoded before queue backpressure, while complete payload errors defer until a
+response slot is available. Previously acknowledged output cannot be undone.
+
+Read-only production review found no required correction. Input capacity is
+reserved at construction; pushes reject before extension, and private buffers
+remain bounded by frozen limits. Output queue slots and exact retained-byte credit
+precede staged candidate commitment/input removal. Unsent counters decrease on
+partial acknowledgement while retained credit decreases only on whole-frame pop.
+Reports count accepted frames/consumed bytes independently from discarded suffix
+bytes. Fatal closes clear pending input/output; clean EOF and completed pong drain
+owned responses. Abort discards all buffered state without socket or world work.
+Frame and byte budgets bound each call; repeated caller retry work remains caller
+policy. Response creation remains fallible and is staged before phase commitment.
+
+Lead source review and independent world/protocol review of all ten fixture bodies
+found no required correction. No compiler, test, socket, client/server, program or filesystem
+fixture executed by this team. The lead owns compile-only checks and publication.
+These source fixtures prove no runtime release acceptance or transport behavior;
+the original strict candidate policies and M11 evidence confidence remain. No
+external implementation, decompiled code, schema data or game assets were read or
+imported here.

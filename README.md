@@ -37,3 +37,5 @@ M9 adds [bounded two-chunk sessions](docs/WORLD_SESSION.md) and original frame-t
 M10 connects [bounded original point movement](docs/MOVEMENT_CONTRACT.md) to resident chunk queries. This is integer-cell motion with caller-defined collision meaning, not Minecraft player physics. The pinned generated schema candidate in PACKET_EVIDENCE_LEDGER.md remains unverified and no release profile is enabled.
 
 M11 adds an explicitly opt-in [Java26.3 handshake/status candidate](docs/M11_HANDSHAKE_STATUS.md) using bounded parent-supplied pinned schema facts. It recognizes login/transfer but rejects both. Strict matching, sequencing and pong echo remain documented original policies. General release/gameplay profile selection stays disabled; no sockets or user acceptance evidence exists.
+
+M12 adds a bounded [candidate stream owner](docs/M12_STREAM.md) for fragmented/coalesced input and acknowledged queued output, without I/O. [Java connection requirements](docs/JAVA_CONNECTION_ROADMAP.md) map the remaining login/configuration/play schema, security and lawful registry dependencies.

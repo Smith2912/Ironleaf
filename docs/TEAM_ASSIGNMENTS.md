@@ -108,3 +108,7 @@ Simulation owns pure movement/contracts/eight vectors; world owns four resident-
 ## M11 ownership
 
 Lead authored opt-in Java candidate/transfer recognition and module wiring; simulation authored eight independent candidate fixture bodies and reviewed production. World independently reviewed source, JSON/allocations/dependency boundary and fixtures; protocol reviewed evidence/candidate/fixtures and owns milestone/source ledger documentation. All source freezes before lead offline compile-only checks and isolated publication.
+
+## M12 ownership
+
+World authored stream and contract; simulation authored independent stream vectors and reviewed production; protocol reviewed stream/fixtures and authored Java connection requirements. Lead adds trivial state Clone/module export, reviews final source/contracts, maintains shared evidence, compiles only and publishes before M13 begins. No overlapping production/fixture writers.

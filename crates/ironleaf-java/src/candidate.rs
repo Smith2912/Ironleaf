@@ -29,7 +29,7 @@ impl CandidateLimits {
 /// An opt-in candidate, distinct from a supported release/gameplay profile.
 /// Only uncompressed handshake -> request -> ping is implemented. Login and
 /// transfer are recognized and explicitly rejected; no authentication is started.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Java26_3StatusCandidate {
     session: Session,
 }
