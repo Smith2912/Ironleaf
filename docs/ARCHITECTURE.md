@@ -295,3 +295,7 @@ caps, complete staging and canonical snapshots. A tighter editor cap applies bef
 generation; the resulting dirty owner connects edits, checkpoint tokens and bounded
 point-cell motion. No vanilla pipeline, data, height, registry or physics is inferred.
 See M16_GENERATION.md, M16_GENERATION_INTEGRATION.md and DEVELOPMENT_BLOCKERS.md.
+
+## M17 resident generation and provider boundary
+
+Session snapshot admission checks vacancy, aggregate capacity and editor validity before probing the host; existing records are rejected. The generation adapter clips staging capacity before allocation and installs a dirty resident only on validated absence. Explicit checkpoint/unload/finish custody is retained. The separate borrowed authentication seam validates request limits, exact attempt correlation and identity equality. It has no provider implementation, invocation or login-success consumer; availability and Verified flags are assertions. See M17_SESSION_GENERATION.md and M17_AUTH_CONTRACT.md.

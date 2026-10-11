@@ -189,3 +189,7 @@ Draw-budget rollback and all global-column seed mixing/heights/staging are origi
 policies. No new dependency/licence import. Hand-derived fixture arithmetic is source
 only; no helper, Java oracle, test or game runtime executed. Prior exposure remains
 accurate; no legal clean-room, vanilla terrain or observed numeric parity claim.
+
+## M17 original integration and interface
+
+Session-generation custody and authentication planning/correlation were independently authored from internal requirements. No new public source, game implementation/data, dependency or licence import was needed. Existing parent historical/auth evidence retains its weaker scope and custody. Four-team source review and ten new authored fixture bodies provide source evidence only; no provider, filesystem fixture or test execution occurred. Flags named Verified are caller assertions, not legal, cryptographic or compatibility proof.

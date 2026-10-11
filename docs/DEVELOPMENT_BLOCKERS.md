@@ -38,7 +38,7 @@ These need evidence/work, not a generic request for the user to say proceed:
 
 ## Safe development still available
 
-1. Continue bounded generation-to-resident editing/checkpoint/movement integration,
+1. Extend the M17 bounded generation-to-resident editing/checkpoint/movement integration,
    preserving dirty ownership, aggregate capacity and explicit conflict rejection.
 2. Add bounded deterministic generation job queues, cancellation and caller-tick
    scheduling with explicit work credits; no wall-clock or server execution needed.

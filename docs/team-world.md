@@ -427,3 +427,21 @@ existing fixture: hand base65536 carries produce second-state limbs43887/20792/5
 matching signed-low addition and the explicit2^32 unsigned-composition difference.
 No required correction, production edit, helper calculation execution or new test
 body; owned docs frozen again after this evidence append.
+
+## M17 generated snapshot session admission
+
+Authored readonly creation_entry_capacity, owned validated create_snapshot and
+generate_session_chunk in the existing integration sources plus M17_SESSION_GENERATION.
+Vacancy, checked aggregate accounting and editor snapshot/cap validation precede
+the host existence read; only validated absence installs a dirty revision-zero
+resident with no persisted generation. Generated entry capacity is clipped before
+generation allocation; no checkpoint, replacement, implicit load or authentication
+dependency added. Existing create_empty behavior preserved. Lead owns compilation,
+simulation independent fixtures, protocol source review. No tests/compiler/helper/
+filesystem fixture/runtime/gamecode/import/install executed by this team.
+
+M17 final source review of all six independent connected generation/session fixtures
+found no required correction. Protocol and simulation production/docs reviews found
+none. Error precedence, retained tokens/accounting, conditional durability handling,
+existing-record preservation and complete dirty finish custody match production.
+Owned M17 sources/docs frozen; no tests/filesystem fixtures/compiler executed here.

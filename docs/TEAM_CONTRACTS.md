@@ -231,3 +231,7 @@ before exact fallible Vec reservation. It emits a complete sorted non-default sn
 without world effects. Editor integration clamps the entry cap and creates a dirty
 owner with no persisted generation; existing BTreeMap OOM and runtime acceptance
 limits remain. No game registry, height/noise/biome pipeline or implicit I/O.
+
+## M17 contracts
+
+Readonly capacity establishes no host absence or reservation. Owned snapshot admission validates before host read and preserves resident/session state on returned errors; staged snapshots are consumed. Generation clips actual entry capacity before allocation. Auth borrowed limits and binding/identity equality establish shape/correlation only. Ten evidence flags default Unverified; CallerAssertedContractComplete and CheckedProviderClaim never authorize LoginGate advancement. No provider method is invoked.

@@ -119,3 +119,7 @@ pipeline is used. DEVELOPMENT_BLOCKERS.md separates user-run acceptance/data
 permission from developer evidence gaps and safe work; no further proceed is needed.
 Next connected milestone installs staged generation into WorldSession with aggregate
 capacity/conflict checks, while pure auth-provider assertions remain fail-closed.
+
+## M17 scope
+
+Staged original generation now enters WorldSession under aggregate limits and existing-record rejection. Six connected source fixtures cover motion/edit/checkpoint/reload and failure custody. Pure provider planning/correlation has four source fixtures and leaves authentication blocked. No runtime, service or vanilla behavior evidence follows. Next safe slice: bounded deterministic generation scheduling/cancellation with caller work credits; modern auth and configuration/play still need developer evidence.

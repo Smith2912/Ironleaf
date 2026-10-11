@@ -184,6 +184,45 @@ impl WorldSession {
         Ok(())
     }
 
+    /// Read-only admission capacity; does not prove absence on disk.
+    pub fn creation_entry_capacity(&self, position: ChunkPos) -> Result<usize, SessionError> {
+        self.vacant_index(position)?;
+        let remaining = self
+            .limits
+            .maximum_total_entries
+            .checked_sub(self.total_entries)
+            .ok_or(SessionError::Invariant)?;
+        Ok(self.limits.maximum_entries_per_chunk.min(remaining))
+    }
+
+    /// Validate a complete new snapshot before reading the host or changing custody.
+    /// Existing disk chunks and residents are never implicitly replaced.
+    pub fn create_snapshot(&mut self, snapshot: ChunkSnapshot) -> Result<(), SessionError> {
+        let position = snapshot.position;
+        let index = self.vacant_index(position)?;
+        let entries = snapshot.entries.len();
+        let total = self
+            .total_entries
+            .checked_add(entries)
+            .ok_or(SessionError::AggregateCapacity)?;
+        if total > self.limits.maximum_total_entries {
+            return Err(SessionError::AggregateCapacity);
+        }
+        let editor = ChunkEditor::new(snapshot, self.limits.maximum_entries_per_chunk)
+            .map_err(SessionError::Edit)?;
+        if self
+            .store
+            .read(position)
+            .map_err(SessionError::Host)?
+            .is_some()
+        {
+            return Err(SessionError::ExistingChunk);
+        }
+        self.residents.insert(index, Resident { editor, entries });
+        self.total_entries = total;
+        Ok(())
+    }
+
     fn apply_one(&mut self, command: BlockCommand) -> Result<BlockEvent, SessionError> {
         let index = self
             .index(chunk_position(command.position))

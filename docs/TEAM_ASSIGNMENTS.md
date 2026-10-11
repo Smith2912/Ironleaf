@@ -138,3 +138,7 @@ shared documentation, compile-only verification and isolated publication. Protoc
 reviews connected editor integration while independently developing the separate
 M17 pure provider contract. World/simulation independently cross-review all M16
 source; auth source is not exported or included in the M16 publication.
+
+## M17 ownership
+
+World owns session admission/generation integration and its contract; simulation owns six independent connected fixture bodies. Protocol owns pure auth source/contract/evidence ledger. Lead owns auth export and four fixture bodies, shared documentation, compile-only checks and isolated publication. Independent production and fixture reviews found no required correction. No runtime or provider invocation.

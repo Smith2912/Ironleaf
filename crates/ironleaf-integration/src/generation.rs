@@ -4,6 +4,7 @@ use ironleaf_world::generation::{
 };
 
 use crate::edit_owner::{ChunkEditor, EditError};
+use crate::session::{SessionError, WorldSession};
 
 #[derive(Debug)]
 pub enum GenerationEditError {
@@ -35,4 +36,40 @@ pub fn generate_editor(
         samples: generated.samples,
         draws: generated.draws,
     })
+}
+
+#[derive(Debug)]
+pub enum GenerationSessionError {
+    Generation(GenerationError),
+    Session(SessionError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GeneratedSessionReport {
+    pub samples: usize,
+    pub draws: usize,
+    pub entries: usize,
+}
+
+/// Stage original terrain within available resident capacity, then admit only a
+/// validated snapshot whose host record is absent. No checkpoint or implicit load.
+pub fn generate_session_chunk(
+    session: &mut WorldSession,
+    spec: GenerationSpec,
+    mut limits: GenerationLimits,
+) -> Result<GeneratedSessionReport, GenerationSessionError> {
+    let capacity = session
+        .creation_entry_capacity(spec.position)
+        .map_err(GenerationSessionError::Session)?;
+    limits.maximum_entries = limits.maximum_entries.min(capacity);
+    let generated = generate_chunk(spec, limits).map_err(GenerationSessionError::Generation)?;
+    let report = GeneratedSessionReport {
+        samples: generated.samples,
+        draws: generated.draws,
+        entries: generated.snapshot.entries.len(),
+    };
+    session
+        .create_snapshot(generated.snapshot)
+        .map_err(GenerationSessionError::Session)?;
+    Ok(report)
 }

@@ -558,3 +558,9 @@ actual-size reservation; generated editor bounds precede construction. Existing
 BTreeMap infallible OOM remains a separate limitation. Runtime numerical/world/
 physics compatibility and performance remain unverified. M17 provider source is
 being authored separately and is not exported or published in M16.
+
+## M17 compile-only evidence - 2026-10-11
+
+Final formatting/check, offline all-target workspace compilation, test-source linking with --no-run and clippy with warnings denied passed on installed Windows Rust1.97.1 with two jobs and CARGO_INCREMENTAL=0. Nine crates,239 authored test functions,238 Windows-enabled; one existing Unix-only fixture remains source-only. Six resident-generation and four pure auth fixture bodies compiled and never executed. Independent production/fixture reviews found no required correction. No provider/callback/test/runtime/game/server/client/Java/oracle/auth/crypto/HTTP or filesystem scenario execution; no installs, new dependencies, credentials, deployment, main merge or agent-opened PR.
+
+Generation/session limits, explicit dirty custody and exact provider response correlation remain original policies. Compile/source review proves neither vanilla terrain, numeric/runtime parity, fairness, persistence durability nor authenticated identity. Login remains blocked, and no real provider or runnable game server is supplied. M16 was separately published before M17.

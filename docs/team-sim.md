@@ -724,3 +724,43 @@ planning evidence defaults unverified, request/response shapes are bounded/priva
 exact binding/name/UUID validation produces a private correlation claim, redacted
 Debug preserves content, and no gate consumer/provider implementation/invocation
 exists. Caller/provider Verified assertions establish no authentication permission.
+
+## M17 generated session admission and connected fixtures
+
+Added six independent source fixture bodies in
+`integration/tests/session_generation.rs`. They connect two original generated
+chunks across the negative/zero boundary to read-only point movement, conflict and
+changed compare-set events, dirty revision/token state, checkpoint generation,
+durability-dependent unload and clean stored reload. Further cases cover occupied
+and resident-cap rejection before generation/corrupt host probing, malformed
+snapshot shape and per-chunk caps before host reads, aggregate-cap clipping before
+staging, zero-entry equal-default generation, existing stored chunk preservation,
+and dirty finish returning the complete owner for explicit discard. Source fixture
+roots use at most32 exclusive acquisition attempts and clean only owned paths.
+The record byte allowance is65536 for at most512 entries; it does not introduce a
+game storage limit or assume an exact generated density.
+
+Read-only production review found no required correction. Vacant capacity checks
+remain read-only; generation clips to remaining aggregate/per-chunk credit before
+sampling/reservation. Snapshot admission stages validated owner shape/counts before
+host read, rejects existing/corrupt records without replacing residents/files,
+and inserts/accounting only on successful absence. Generation changes neither
+session steps nor persisted generations. Existing map/snapshot infallible allocator
+scope remains inherited; no new runtime OOM guarantee is claimed. Checkpoint
+uncertain-directory durability keeps owners dirty until explicit policy permits
+unload, while later load reads visible stored generation as clean.
+
+World independent connected fixture review found no required correction. The provider
+planning/correlation module and four lead-owned auth fixture bodies were also
+reviewed without a finding: default evidence, validated borrowed shapes, exact
+attempt/name/UUID matching, request-limit revalidation and redacted debugging
+produce no authentication transition. Caller/provider assertions remain separate
+from actual verification; the LoginGate stays AuthenticationBlocked.
+
+No compiler, tests, programs, filesystem fixtures, callbacks, HTTP/service requests,
+authentication, crypto or clients/servers executed by this team. The lead owns
+compile-only validation and publication. Original terrain/storage policy and
+source consistency do not prove vanilla generation, authentication or runtime
+interoperability. No external implementation, decompiled code, full schema data or
+assets were read or imported; existing provenance/license and unresolved gates
+remain.

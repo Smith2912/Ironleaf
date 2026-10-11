@@ -357,3 +357,26 @@ General/status login rejection remains. No compiler/test/callback/runtime,
 authentication service, crypto/dependency adoption or new schema retrieval was
 performed by this worker. Authentication/configuration/play, negotiation/order,
 lawful registries/world data and actual compatibility remain separate gates.
+
+## M17 pure provider contract addendum
+
+Protocol team independently authored `auth_contract.rs` and
+[M17_AUTH_CONTRACT.md](M17_AUTH_CONTRACT.md) from the parent's frozen requirements.
+Lead/world/simulation read-only source reviews found no required correction.
+Borrowed requests/responses have independent field bounds and manager-local
+nonzero generation/attempt correlation. Exact name bytes/UUID equality is original
+strict policy, with case/online binding unresolved. Private CheckedProviderClaim
+represents shape/correlation only, without any LoginGate consumer.
+
+All ten evidence requirements default Unverified; Verified and provider verdicts
+remain caller/provider assertions, not authentication/release proof or permission.
+Provider methods are declarations without implementation or production invocation.
+Opaque context is bounded but not echoed/cryptographically checked. External
+provider memory/I/O/work/concurrency/retry budgets are separate obligations.
+No new source was needed/fetched: discovery/historical custody remains the parent
+handoff dated2026-10-11. No crypto, HTTP/service, credentials, dependencies, tests,
+provider/callback/runtime or compiler was executed by this worker. Lead module
+and four authored authentication-contract fixture bodies were independently read,
+with no required correction; all-asserted shape/correlation still leaves the real
+LoginGate blocked. Source fixtures are not authentication/replay/crypto evidence;
+compile validation remains lead-owned. M16 is separately published.

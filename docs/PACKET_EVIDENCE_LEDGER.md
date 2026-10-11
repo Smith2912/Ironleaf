@@ -208,3 +208,14 @@ are not adopted. Parent-reported OracleJava25 BigInteger formatting and RFC8017
 section7.2 failure guidance lack exact supplied locators here and are explicitly
 unretrieved. No endpoint metadata or historical agreement activates authentication,
 credentials, compression, cipher state or gate progression.
+
+## M17 pure provider seam evidence boundary
+
+M17 adds no fetched source or authenticated observation. Its ten default-Unverified
+AuthEvidence flags record caller planning assertions about the unresolved modern
+contracts listed in [M17_AUTH_CONTRACT.md](M17_AUTH_CONTRACT.md). A Verified flag,
+available provider declaration or provider-claimed Verified response is not new
+release/security evidence or authorization. Exact request/name/UUID correlation
+is original strict policy, not established online identity binding. Endpoint and
+historical custody remain the parent-provided2026-10-11 handoff above; no HTTP,
+crypto/dependency/provider execution or LoginGate completion is introduced.
