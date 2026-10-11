@@ -355,3 +355,7 @@ cross-boundary edit routing, per-chunk revision/generation/dirty ownership, expl
 load/unload and independent checkpoint reports. Earlier visible saves remain if a
 later save fails; no filesystem-wide transaction or implicit dirty eviction.
 Continue four teams, source review, compile-only checks and isolated publication.
+
+## M9 compile-only evidence - 2026-10-11
+
+Final candidate passed cargo fmt --all -- --check, cargo check --workspace --all-targets --offline -j 2, cargo test --workspace --no-run --offline -j 2 and cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings with CARGO_INCREMENTAL=0 on Windows. Nine crates,153 authored test functions,152 enabled and compiled/linked;one existing Unix-only fixture remains source-review-only. Eight new session/frame fixture bodies are unexecuted. No filesystem fixture, operator command, gameplay, server/client/oracle, automated join or install ran. Review found and corrected one fixture pattern-expression syntax error during compile checking; no remaining compiler/clippy finding. World/simulation cross-review, protocol independently reviews production/eight fixtures and lead reviews/wires/checks final tree. Finish-only result_large_err exception returns full dirty owner without allocation. No correctness/performance/durability/parity claim follows from compilation. M9 is published separately before M10 point-motion integration. Source-access blockers and lawful evidence paths are documented in PACKET_EVIDENCE_LEDGER/WORLDGEN_REQUIREMENTS.

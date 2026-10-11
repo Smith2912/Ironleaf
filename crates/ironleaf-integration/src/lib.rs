@@ -2,6 +2,7 @@
 pub mod checkpoint;
 pub mod edit_owner;
 pub mod lifecycle;
+pub mod session;
 
 use ironleaf_model::{BlockPos, BlockState, BlockWorld};
 use ironleaf_nbt::views::{RootView, view_exact};
@@ -32,6 +33,30 @@ pub enum IntegrationError {
     SnapshotRestore(SnapshotError),
     Nbt(NbtError),
     Record(RecordError),
+}
+
+#[derive(Debug)]
+pub enum SessionFrameError {
+    Decode(IntegrationError),
+    Session(session::SessionError),
+}
+
+/// Route exactly one original internal command through bounded session ownership.
+/// Incomplete or malformed input changes neither residents nor the global step.
+pub fn apply_internal_session_frame(
+    input: &[u8],
+    limits: FrameLimits,
+    session: &mut session::WorldSession,
+) -> Result<Option<(usize, Vec<session::SessionCommandResult>)>, SessionFrameError> {
+    let Some((consumed, command)) =
+        decode_internal_frame(input, limits).map_err(SessionFrameError::Decode)?
+    else {
+        return Ok(None);
+    };
+    let results = session
+        .apply_step(&[command])
+        .map_err(SessionFrameError::Session)?;
+    Ok(Some((consumed, results)))
 }
 
 /// A borrowed structural NBT root inside original internal envelope ID 1.

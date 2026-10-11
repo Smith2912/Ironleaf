@@ -186,3 +186,7 @@ command and continues after lifecycle errors; it is not a transaction. Caller
 retains lifecycle ownership, including dirty state on errors, and must handle
 finish separately. Explicit discard remains explicit even inside a batch; no
 error is treated as permission for cleanup, retry or forced unload.
+
+## M9 contract
+
+At most two resident chunks, explicit per-chunk/aggregate entries and command caps, global accepted-step metadata distinct from editor local ticks. Capacity/conflicts/removals update counts only on changed successful writes. No implicit I/O from block queries, dirty eviction or all-world transaction. Dirty finish returns the entire owner inline. Original frames use complete decode before session stepping. Runtime assertions remain unverified.

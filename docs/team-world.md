@@ -245,3 +245,25 @@ Edit failures remain events, checkpoint tokens are fresh, and caller ownership
 persists. Fixture source covers rejected suffixes/counts without prefix mutation,
 ordered status/errors, explicit durability-dependent unload/reload, conflict and
 capacity events. These reviews establish source consistency only, not execution.
+
+## M9 bounded world session and world-generation input map
+
+Authored integration/src/session.rs, WORLD_SESSION.md and WORLDGEN_REQUIREMENTS.md.
+Session privately owns at most two sorted residents with cached per-chunk and
+aggregate counts, explicit host residency, ordered step results, independent sorted
+checkpoints and dirty-blocked finish returning the full owner. Growth checks occur
+before editing; removals free aggregate capacity and only changed Applied events
+update counts. No implicit loading/generation/save/eviction or whole-world commit
+was introduced. Java SE 25 primary numeric/Random specification pages were read
+for requirements prose; no implementation/data imported. ACM noise DOI retrieval
+failed, explicitly recorded without relying on unverified content. Authoritative
+release-specific pipeline/data/rights remain unresolved; original numeric policies
+are distinct from Java and game compatibility. No compilation, tests, filesystem
+fixtures, runtime, installations, game/archive access or denied-source access by
+this team. Lead owns shared interfaces/compile; simulation independent fixtures.
+
+Read-only review of seven independent session fixture bodies found no required
+correction: signed routing, count accounting and deletion reuse, perchunk failure
+events, step preflight/empty step, pre-I/O guards, dirty finish recovery, sorted
+independent partial checkpoint publication and zero/hard bounds match source.
+Source-only evidence does not establish runtime behavior.

@@ -208,3 +208,23 @@ executed by this reviewer. Release data/schema/runtime gaps and Windows director
 uncertainty remain explicit. M9's next original slice is a bounded two-chunk
 session with cross-boundary edits and independent per-chunk checkpoint reports,
 not a whole-world transaction or inferred Minecraft support.
+
+## M9 session and packet evidence addendum
+
+[M9_SESSION_REVIEW.md](M9_SESSION_REVIEW.md) records read-only review of sorted
+bounded two-chunk ownership, aggregate accounting, global-step preflight, routed
+edits and independent partial-commit reporting. Seven independent fixtures and
+one connected original-frame fixture were inspected without execution. No final
+source blocker remains; a misleading temp-blocker test name was corrected and
+verified. Dirty shutdown returns the complete session, while ignored/drop/kill
+limitations and Windows directory uncertainty remain explicit.
+
+[PACKET_EVIDENCE_LEDGER.md](PACKET_EVIDENCE_LEDGER.md) records exact source URLs,
+retrieval status/date and historical field facts versus concrete Java 26.3 packet
+requirements. The accessible #mcdevs archive targets 1.12.2; both current Wiki
+pages failed retrieval. Public pseudocode/example exposure is acknowledged with
+no copying/translation/import. Parent community-schema research is recorded only
+as pending verification, with no adopted packet facts. No compiler, test body,
+filesystem scenario, client/server or runtime ran. M10's next original point-actor
+sweep is not Minecraft physics; world-generation math/data/source requirements
+remain separately actionable and no release profile is enabled.

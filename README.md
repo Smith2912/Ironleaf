@@ -31,3 +31,5 @@ Read [the architecture and milestone plan](docs/ARCHITECTURE.md),
 Compile only with `cargo check --workspace --all-targets --offline -j 2` and
 `cargo test --workspace --no-run --offline -j 2`. Never omit `--no-run` under the
 current user restriction. No dependencies need downloading.
+
+M9 adds [bounded two-chunk sessions](docs/WORLD_SESSION.md) and original frame-to-session routing. [Packet evidence](docs/PACKET_EVIDENCE_LEDGER.md) and [world-generation requirements](docs/WORLDGEN_REQUIREMENTS.md) record concrete target gaps. Java 26.3 support remains unimplemented.

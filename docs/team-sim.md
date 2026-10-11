@@ -424,3 +424,45 @@ count reservation; the second pass is deterministic over immutable borrowed inpu
 World review of runner/source fixtures found no required correction. Work used
 only this branch's original contracts with existing provenance/GPL-3.0-only,
 without external implementations, game assets or Minecraft compatibility claims.
+
+## M9 independent bounded world-session fixtures and review
+
+This milestone changed only `ironleaf-integration/tests/session.rs` and this
+append. Seven independent source-only fixture bodies describe cross-boundary
+negative/zero chunk routing, aggregate growth rejection, conflict/no-op admission,
+deletion releasing capacity, per-chunk write failure retained as a failure event,
+serial continuation and local versus global ticks. They also describe whole-step
+count rejection, empty step advancement, aggregate-load rejection preserving disk,
+resident guards before corrupt-target I/O, dirty unload rejection and complete
+blocked-finish recovery with both tokens, counters and writer lock retained.
+Hard resident cap three is invalid while a configured zero capacity remains valid.
+
+The sorted independent-checkpoint fixture inserts chunks in reverse order, then
+uses an owned existing temp file to reject the later publication. It verifies
+that the first visible generation/report remains accepted, the later editor
+remains dirty/unpublished, the blocker is not removed, and previously published
+content can be reloaded cleanly. This is a TempExists failure fixture, not a
+generation-conflict or all-chunk atomicity claim. Fixture roots have at most 32
+exclusive acquisition attempts and cleanup owns only successfully acquired roots.
+No test, filesystem fixture, compiler or program executed in this team.
+
+Read-only review of `integration/src/session.rs` found no required correction.
+The fixed hard resident cap is two, bounded reservation occurs at construction,
+and private sorted residents prevent mutable-editor/store escape. Vacant checks
+precede load/create I/O; load checks aggregate and per-editor bounds before
+insertion. Aggregate accounting stages only expected-matching changed mutations;
+it commits counters only for changed Applied events, preserving counts on
+conflicts, no-ops and per-chunk failures. Step count, checked sequence and actual
+outcome reservation precede step/world mutation. Checkpoint-all preallocates and
+processes sorted coordinates independently; later errors do not roll back prior
+reports. Unload stages count subtraction and dirty policy before removing a
+resident; finish returns the complete dirty owner inline without allocation.
+Unloaded block reads never touch disk or load state.
+
+Counter-overflow and allocator-failure paths remain source-reviewed without
+injected execution. Host trust, blocking I/O, uncertain publication and OOM
+limitations remain inherited. Frozen original contracts and authored branch APIs
+informed the fixtures; no external implementation/assets/decompiled code was read.
+Existing provenance/GPL-3.0-only apply, with no gameplay or release parity claim.
+M10 integer-cell movement was proposed separately; no M10 source was written
+before M9 publication.

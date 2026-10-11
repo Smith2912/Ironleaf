@@ -134,3 +134,7 @@ no third-party implementation or new registry dependency. State IDs and commands
 remain original opaque policies, not Minecraft registries/commands. No new external
 source, game data/archive or runtime program was used. Prior exposure remains
 accurately recorded; no legal clean-room or compatibility claim is introduced.
+
+## M9 evidence and authorship
+
+Session ownership and frame routing are independently authored from frozen requirements, not translated implementations. Packet evidence ledger records exact primary/historical public URL retrievals and exposed historical pseudocode; none copied/translated. WORLDGEN_REQUIREMENTS records retrieved Java SE25 Random/Math/JLS specification exposure and inaccessible ACM noise-paper candidate, with no game algorithms/data imported. These documents distinguish original policies and historical examples from unverified Java26.3 requirements; no legal clean-room claim. No new dependencies/licences/data imports.

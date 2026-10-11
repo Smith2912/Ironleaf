@@ -240,3 +240,7 @@ or edit; reject dirty eviction. Preserve independently committed records on late
 failure and label multi-chunk save as independent commits, never all-world atomic.
 Connect a cross-boundary edit/save/unload/reload source fixture. Do not add vanilla
 world generation, Java packet IDs, imported registry data or a profile fallback.
+
+## M9 connected world ownership
+
+WorldSession privately owns a HostStore and at most two sorted ChunkEditors. Resident and aggregate entry caps precede assignment/editing; accepted steps route ordered commands and report independent errors. Checkpoint-all performs sorted independent commits without whole-world atomicity. Original internal frames route through the same session; incomplete/malformed decoding has no step or world effects. See WORLD_SESSION.md, PACKET_EVIDENCE_LEDGER.md and WORLDGEN_REQUIREMENTS.md. No release profile enabled.

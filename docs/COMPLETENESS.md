@@ -64,3 +64,7 @@ preserve earlier visible commits if a later chunk save fails. Multi-chunk commit
 must not be called atomic. Release connection/login/configuration/play/worldgen
 blockers above remain unresolved, and runtime/filesystem/crash acceptance remains
 owner-controlled. No unverified Java or Bedrock profile activates.
+
+## M9 progress and concrete blockers
+
+Two-resident ownership, cross-boundary edit routing, aggregate bounds and independent checkpoint outcomes are authored. Eight new fixture bodies compile only. Required Java handshake/status/login/configuration/play fields and source-access results are enumerated in PACKET_EVIDENCE_LEDGER.md. Required numeric/random/noise/terrain/feature algorithms, data rights and priorities are enumerated in WORLDGEN_REQUIREMENTS.md. No Minecraft packet, registry or worldgen mapping follows from session code. Next coherent milestone is bounded point movement/collision using resident block queries, explicitly original policy rather than Java physics.

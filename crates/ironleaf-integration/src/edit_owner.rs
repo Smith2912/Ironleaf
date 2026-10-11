@@ -85,6 +85,9 @@ impl ChunkEditor {
     pub fn position(&self) -> ChunkPos {
         self.position
     }
+    pub fn default_state(&self) -> BlockState {
+        self.world.default_state()
+    }
     pub fn revision(&self) -> u64 {
         self.revision
     }

@@ -30,3 +30,7 @@ Supported profile selection stays disabled. This original library tree must not 
 merged as an ordinary compatibility fix or deployed over the separate fork baseline.
 
 > This description was drafted by an AI agent (Codex, GPT-6).
+
+## Latest M9 review slice
+
+Adds bounded two-chunk ownership, ordered cross-boundary edits, independent checkpoint reports and original frame-to-session routing. Includes exact-source packet evidence ledger and worldgen algorithm/data requirements. Nine crates;153 authored test functions,152 enabled on Windows compile/link only. No tests/runtime checks ran. Java26.3 schemas, worldgen and gameplay remain unimplemented; human opens PRs.

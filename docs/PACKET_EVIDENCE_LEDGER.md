@@ -1,0 +1,91 @@
+# Packet evidence ledger
+
+Retrieval date: 2026-10-11 UTC. This distinguishes public format descriptions,
+official identity and release packet evidence. Nothing activates a 26.3 schema.
+Historical numeric values below belong only to their archive's stated scope.
+
+## Exact source attempts
+
+| Exact public URL tried | Retrieval result | Applicability |
+| --- | --- | --- |
+| [Protocol archive](https://c4k3.github.io/wiki.vg/Protocol.html) | Accessible prose/tables, oldid 14204 | Explicit 1.12.2/protocol 340; archive publication date unverified |
+| [Server List Ping archive](https://c4k3.github.io/wiki.vg/Server_List_Ping.html) | Accessible prose/tables, oldid 14011 | Historical post-1.7 description linked by Protocol; no verified 26.3 applicability |
+| [Minecraft Wiki protocol](https://minecraft.wiki/w/Java_Edition_protocol) | Internal Error, no contents verified | No packet facts; earlier retrieval/robots denial not bypassed |
+| [Minecraft Wiki packets](https://minecraft.wiki/w/Java_Edition_protocol/Packets) | Internal Error, no contents verified | No handshake/status/login/configuration/play evidence |
+| [Official Java 26.3 article](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-3) | Accessible technical/management sections inspected | Separate server-management protocol 3.1.0; no inspected client packet contract |
+| [Official version manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json) | Lead's M2 verified retrieval; not repeated here | Identity/linkage only |
+| [Official descriptor](https://piston-meta.mojang.com/v1/packages/702fe59163c6ee6578607daa85811d9bc9c7cc40/26.3.json) | Lead's M2 verified retrieval; not repeated here | Metadata identity protocol 777/world 5023, not packet schema; exact provenance retained in M2/PROVENANCE |
+
+No broad implementation queries, denied implementation fetches, mappings or game
+archives were used. Public Protocol output included VarInt/coordinate pseudocode:
+exposure acknowledged, none copied/translated or used for implementation here.
+SLP returned illustrative JSON/legacy dumps and example-code links; no linked
+implementation was opened or data imported. Historical specification attribution
+is #mcdevs. No legal clean-room claim is made.
+
+## Supported historical facts: 1.12.2 archive only
+
+| Area | Historical direction/payload/transition |
+| --- | --- |
+| [Handshake](https://c4k3.github.io/wiki.vg/Protocol.html#Handshake) | Serverbound 0x00: Protocol Version VarInt, Server Address String(255), Server Port unsigned short, Next State VarInt; 1=status/2=login. No clientbound handshake. |
+| [Status](https://c4k3.github.io/wiki.vg/Protocol.html#Status) | Serverbound request 0x00 empty, ping 0x01 Long; clientbound response 0x00 String(32767), pong 0x01 echoed Long. |
+| [Login](https://c4k3.github.io/wiki.vg/Protocol.html#Login) | Serverbound start 0x00 Name String(16), encryption response 0x01 length-prefixed secret/token arrays. Clientbound encryption request 0x01 Server ID String(20)/key/token arrays; success 0x02 UUID String(36)/Username String(16); compression 0x03 VarInt threshold. Compression precedes success; success enters play. |
+| Configuration | No configuration-state schema established by this archive. |
+| [Play](https://c4k3.github.io/wiki.vg/Protocol.html#Play) | Clientbound Join Game has entity/gamemode/dimension/difficulty/player-count/level-type/debug fields; Chunk Data has coordinates, section mask, byte data and NBT block entities. |
+
+Historical strings use UTF-8, a byte-count VarInt and character/byte caps; that
+wording does not establish release UTF-16 measurement.
+
+[Historical SLP](https://c4k3.github.io/wiki.vg/Server_List_Ping.html#Response)
+describes `version.name/protocol`, `players.max/online/sample`, chat-object
+`description` and optional `favicon`; sample is described as required but may be empty. Request/response can
+be followed by ping, echoed pong and closure, with historical timing caveats.
+Its negative-protocol version-discovery convention differs from the experimental
+exact-match policy. These concepts are not a 26.3 contract.
+
+## Actionable 26.3 evidence requirements
+
+Every entry needs an explicit release-specific public specification or separately
+authorized owner observation, including direction, state and framing. Historical
+values above cannot fill these cells merely because names look familiar.
+
+| Area | Missing IDs/selectors/directions | Missing payload/limit/transition evidence |
+| --- | --- | --- |
+| Handshake | Serverbound ID; all intention selectors; clientbound/legacy behavior | Order/encodings, address byte/unit cap/extensions, port width, mismatch/trailing-byte policy, resulting state |
+| Status request/response | Serverbound request/clientbound response IDs | Request size/repetition/order, JSON required/optional keys/text component/count/sample/favicon/flags, UTF-8 byte/unit/frame caps, timing/closure |
+| Ping/pong | Both IDs and directions | Width/echo, early/repeated acceptance, close-after-pong and response-only disconnect |
+| Login | All packets in both directions, disconnect/auth/negotiation | Name/UUID/properties shapes/caps, crypto/auth, compression switch, acknowledgement order, exact next state |
+| Configuration | Full inventory/directions, enter/finish/re-enter acknowledgements | Registry/data-pack schema/provenance, features/resource packs, cookies/custom payloads if present, array/field caps, play transition |
+| Play bootstrap/world sync | Join, keepalive/teleport acknowledgements, chunk/entity/block identifiers | Dimension/registry references, positions, chunk/light/height/block-entity encoding, initialization/resync order |
+| Play actions/recovery | Movement/interactions/inventory/chat/commands/disconnect in both directions | Action validation/sequencing, items/containers, prediction/correction, limits, malformed policy, reconnect recovery |
+| Shared transport | Framing and negotiated compression/encryption | Body/prefix limits, overflow/nonminimal VarInts, partial frames, threshold/decompression caps, encryption boundary |
+
+Do not fill registry/recipe/worldgen data from a trace without separate rights and
+provenance review. One ordinary success cannot establish malformed/boundary rules.
+
+## Lawful next evidence path
+
+The parent can first accept an owner-provided public 26.3 format document with
+exact URL, revision/date, release applicability and permission scope; annotate
+individual fields and conflicts. Inaccessible pages supply nothing until their
+actual contents are retrieved.
+
+Alternatively, separately authorized owner-controlled status observation should
+record release identity, direction/state, bounded field/framing spans, selector,
+JSON metadata and closure timing with synthetic non-personal text. Preserve
+origin and evidence hash. No exchange is authorized/executed here. Login,
+configuration and play observations require their own authorization/privacy/data
+scope. Status-only evidence supports only observed status scenarios, not blanket
+profile activation.
+
+## Pending parent research pointer
+
+The parent reported [minecraft-data issue 1299](https://github.com/PrismarineJS/minecraft-data/issues/1299)
+as an identity discussion and [PR 1300](https://github.com/PrismarineJS/minecraft-data/pull/1300)
+as a scaffold copied from 26.1, insufficient for 26.3 schema proof. The parent is
+separately checking [PR 1301](https://github.com/PrismarineJS/minecraft-data/pull/1301)
+at reported pin `924e26d` and its provenance. These URLs/content were not browsed,
+imported or adopted by this worker; retrieval status is pending parent verification,
+not an accessible-primary-schema entry. No packet fact or permission grant follows
+from this pointer. Any later admission needs the parent's exact verified revision,
+derivation/license and evidence scope before changing the release-blocked policy.
