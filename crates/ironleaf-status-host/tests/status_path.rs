@@ -242,11 +242,13 @@ fn login_and_transfer_remain_rejected_with_no_status_or_authentication_output() 
 }
 
 #[test]
-fn other_protocol_mismatches_remain_closed_without_status_response() -> Result<(), String> {
+fn other_protocol_mismatches_remain_closed_for_login_without_response() -> Result<(), String> {
     let mut negative = UNSPECIFIED_HANDSHAKE.to_vec();
     negative[2] = 0xfe; // Independently authored five-byte VarInt -2.
     let mut previous = HANDSHAKE.to_vec();
     previous[2] = 0x88; // Independently authored VarInt 776.
+    negative[11] = 2;
+    previous[8] = 2;
     for (handshake, received) in [(negative, -2), (previous, 776)] {
         let mut manager = manager()?;
         let input = [handshake.as_slice(), REQUEST, PING].concat();
@@ -270,6 +272,61 @@ fn other_protocol_mismatches_remain_closed_without_status_response() -> Result<(
                 .acknowledged
                 .is_empty()
         );
+        assert_eq!(manager.count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn captured_early_ping_drains_partial_output_before_single_retirement() -> Result<(), String> {
+    // Exact parent-transferred 777/localhost:25575 handshake, then ping, no request.
+    let official = [
+        0x10, 0, 0x89, 6, 9, b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't', 0x63, 0xe7, 1,
+        9, 1, 1, 2, 3, 4, 5, 6, 7, 8,
+    ];
+    let mut candidate = official;
+    candidate[15] = 0xe8;
+    for input in [official, candidate] {
+        let mut manager = manager()?;
+        let handle = manager.admit(Script::new(1, &input)).map_err(show)?;
+        let mut budget = sweep_budget();
+        budget.per_connection.maximum_write_bytes = 3;
+        budget.aggregate.maximum_write_bytes = 3;
+        manager
+            .sweep(status_info(), budget, &mut [None; MAX_CONNECTIONS])
+            .map_err(show)?;
+        let stream = manager.inspect(handle).map_err(show)?;
+        assert_eq!(
+            stream.close_reason(),
+            Some(&StreamCloseReason::PongComplete)
+        );
+        assert_eq!(stream.queued_output_frames(), 1);
+        assert_eq!(stream.output_bytes(), 7);
+        assert_eq!(stream.retained_output_bytes(), 10);
+        assert!(matches!(
+            manager.retire(handle),
+            Err(RetireError::NotClosed)
+        ));
+        for _ in 0..4 {
+            manager
+                .sweep(status_info(), budget, &mut [None; MAX_CONNECTIONS])
+                .map_err(show)?;
+        }
+        assert_eq!(
+            manager
+                .inspect(handle)
+                .map_err(show)?
+                .queued_output_frames(),
+            0
+        );
+        assert_eq!(
+            manager.retire(handle).map_err(show)?.acknowledged,
+            input[17..]
+        );
+        assert!(matches!(
+            manager.retire(handle),
+            Err(RetireError::InvalidHandle)
+        ));
         assert_eq!(manager.count(), 0);
     }
     Ok(())

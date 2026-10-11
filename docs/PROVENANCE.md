@@ -1,5 +1,14 @@
 # Provenance and dependencies
 
+M53 independently extends candidate-only status behavior using three finite
+parent-relayed wire cases. Arbitrary decoded i32 status versions are explicitly
+an original bounded policy, not universally verified official behavior. Seven
+new original scalar/custody fixtures and576 total tests passed on Linux. Shared
+bounded pong encoding, generic strictness and nonstatus/authentication guards
+retain their ownership limits. M53_STATUS_VERSION_AND_EARLY_PING.md records
+separate parent/runtime provenance, local evidence and pending live re-comparison.
+No implementation, JAR, extracted assets/data, dependency or secret was imported.
+
 M52 adds an independently authored candidate-only protocol-1 status exception and
 seven original regressions. One body replays finite parent-supplied wire inputs,
 not imported implementation or locally captured reference runtime. Reported

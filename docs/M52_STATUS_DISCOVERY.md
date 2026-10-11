@@ -1,5 +1,10 @@
 # M52 narrow protocol -1 status discovery
 
+Historical M52 source policy/results below remain evidence for that commit.
+M53_STATUS_VERSION_AND_EARLY_PING.md supersedes the candidate's -1-only exception
+with bounded status version independence and ping-first handling, following
+additional finite observations. Generic/login/authentication guards stay strict.
+
 The parent supplied bounded official observations from separate task
 `01a12b5e-568a-7724-b5f8-be8727d8902a`. This executor did not launch/download an
 official reference, inspect its implementation or access that executor's

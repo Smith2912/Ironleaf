@@ -1,11 +1,12 @@
 # Ironleaf developer status
 
-Latest M52 cloud validation passes569 isolated original tests, offline all-target
-checking, fixture linkage, formatting and warnings-denied Clippy. The opt-in 26.3
-candidate now accepts protocol-1 only for status discovery, following finite
-parent-supplied official observations; generic sessions/login/authentication gates
-remain strict. M52_STATUS_DISCOVERY.md separates those observations from local
-regressions. Updated-candidate reference comparison remains pending.
+Latest M53 cloud validation passes576 isolated original tests, offline all-target
+checking, fixture linkage, formatting and warnings-denied Clippy. The opt-in26.3
+candidate uses bounded status version independence and exact ping-first echo,
+informed by finite parent-supplied observations; generic sessions and nonstatus
+login/authentication guards remain strict. M53_STATUS_VERSION_AND_EARLY_PING.md
+separates local regressions from the reported matrix and the broader original
+policy. Updated-candidate reference comparison remains pending.
 
 Ironleaf's original Rust implementation is a connected, bounded foundation, not
 a playable Minecraft server. Java26.3 behavioral compatibility remains the first

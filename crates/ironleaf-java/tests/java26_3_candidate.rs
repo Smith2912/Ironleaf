@@ -106,6 +106,150 @@ fn parent_supplied_discovery_inputs_replay_both_ports_and_exact_ping() -> Result
 }
 
 #[test]
+fn parent_supplied_neighbor_versions_and_early_ping_replay_both_ports() -> Result<(), SessionError>
+{
+    // Parent-relayed handshake literals use localhost:25575; candidate uses25576.
+    // 776+request: 10008806096c6f63616c686f737463e7010100.
+    // 778+request: 10008a06096c6f63616c686f737463e7010100.
+    // 777+early ping: 10008906096c6f63616c686f737463e70109010102030405060708.
+    let original = [
+        0x10, 0, 0x88, 6, 9, b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't', 0x63, 0xe7, 1,
+    ];
+    let ping = [9, 1, 1, 2, 3, 4, 5, 6, 7, 8];
+    for port in [25575u16, 25576] {
+        for (protocol_low, status_first) in [(0x88, true), (0x8a, true), (0x89, false)] {
+            let mut input = original;
+            input[2] = protocol_low;
+            input[15] = port.to_be_bytes()[1];
+            let mut session = candidate()?;
+            let step = session
+                .receive(&input, info())?
+                .ok_or(SessionError::UnexpectedPacket)?;
+            assert_eq!(step.consumed, input.len());
+            assert_eq!(
+                step.event,
+                SessionEvent::Handshake {
+                    address: "localhost",
+                    port
+                }
+            );
+            if status_first {
+                let step = session
+                    .receive(REQUEST, info())?
+                    .ok_or(SessionError::UnexpectedPacket)?;
+                let SessionEvent::StatusResponse(bytes) = step.event else {
+                    return Err(SessionError::UnexpectedPacket);
+                };
+                let packet =
+                    decode_uncompressed(&bytes, FRAME)?.ok_or(SessionError::UnexpectedPacket)?;
+                assert_eq!(packet.id, 0);
+                let mut reader = Reader::new(packet.payload);
+                let json = reader.string_utf8(StringLimits {
+                    maximum_bytes: 98_301,
+                    maximum_utf16_units: 32_767,
+                })?;
+                assert!(json.contains("\"protocol\":777"));
+                assert!(reader.remaining().is_empty());
+                assert_eq!(session.phase(), Phase::AwaitPing);
+            } else {
+                assert_eq!(session.phase(), Phase::AwaitRequest);
+            }
+            let pong = session
+                .receive(&ping, info())?
+                .ok_or(SessionError::UnexpectedPacket)?;
+            assert_eq!(pong.event, SessionEvent::Pong(ping.to_vec()));
+            assert_eq!(pong.consumed, ping.len());
+            assert_eq!(session.phase(), Phase::Closed);
+            assert_eq!(session.receive(REQUEST, info()), Err(SessionError::Closed));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn candidate_status_version_matrix_is_original_policy_beyond_finite_observations()
+-> Result<(), SessionError> {
+    // All-i32 acceptance is our bounded status policy, not universal reference proof.
+    for protocol in [i32::MIN, -2, -1, 0, 776, 777, 778, i32::MAX] {
+        let mut session = candidate()?;
+        assert!(
+            session
+                .receive(&handshake(protocol, b"a", 1, 1)?, info())?
+                .is_some()
+        );
+        assert_eq!(session.phase(), Phase::AwaitRequest);
+        let response = session
+            .receive(REQUEST, info())?
+            .ok_or(SessionError::UnexpectedPacket)?;
+        let SessionEvent::StatusResponse(bytes) = response.event else {
+            return Err(SessionError::UnexpectedPacket);
+        };
+        let packet = decode_uncompressed(&bytes, FRAME)?.ok_or(SessionError::UnexpectedPacket)?;
+        let mut reader = Reader::new(packet.payload);
+        assert!(
+            reader
+                .string_utf8(StringLimits {
+                    maximum_bytes: 98_301,
+                    maximum_utf16_units: 32_767,
+                })?
+                .contains("\"protocol\":777")
+        );
+        assert!(reader.remaining().is_empty());
+        assert_eq!(session.phase(), Phase::AwaitPing);
+    }
+    Ok(())
+}
+
+#[test]
+fn early_ping_requires_exact_payload_and_ignores_unused_status_rendering()
+-> Result<(), SessionError> {
+    let invalid_info = StatusInfo {
+        online: 2,
+        maximum: 1,
+        ..info()
+    };
+    let mut session = Java26_3StatusCandidate::new(CandidateLimits {
+        maximum_status_json_bytes: 1,
+        ..CandidateLimits::reference_maximum()
+    })
+    .map_err(|_| SessionError::UnexpectedPacket)?;
+    session.receive(HANDSHAKE, invalid_info)?;
+    let ping = [9, 1, 1, 2, 3, 4, 5, 6, 7, 8];
+    for end in 0..ping.len() {
+        assert_eq!(session.receive(&ping[..end], invalid_info)?, None);
+        assert_eq!(session.phase(), Phase::AwaitRequest);
+    }
+    for payload in [&[0; 7][..], &[0; 9][..]] {
+        let expected = if payload.len() == 7 {
+            SessionError::Wire(WireError::Incomplete)
+        } else {
+            SessionError::TrailingPayload
+        };
+        assert_eq!(
+            session.receive(&encode_uncompressed(1, payload, FRAME)?, invalid_info),
+            Err(expected)
+        );
+        assert_eq!(session.phase(), Phase::AwaitRequest);
+    }
+    assert_eq!(
+        session.receive(&[2, 0, 0], invalid_info),
+        Err(SessionError::TrailingPayload)
+    );
+    assert_eq!(session.phase(), Phase::AwaitRequest);
+    assert_eq!(
+        session.receive(REQUEST, invalid_info),
+        Err(SessionError::Status(StatusError::InvalidCounts))
+    );
+    assert_eq!(session.phase(), Phase::AwaitRequest);
+    let pong = session
+        .receive(&ping, invalid_info)?
+        .ok_or(SessionError::UnexpectedPacket)?;
+    assert_eq!(pong.event, SessionEvent::Pong(ping.to_vec()));
+    assert_eq!(session.phase(), Phase::Closed);
+    Ok(())
+}
+
+#[test]
 fn candidate_caps_and_generic_target_stay_distinct() {
     let maximum = CandidateLimits::reference_maximum();
     assert_eq!(maximum.maximum_frame_body_bytes, 2_097_151);
@@ -267,8 +411,8 @@ fn status_discovery_advertises_release_protocol_and_echoes_then_closes() -> Resu
 }
 
 #[test]
-fn discovery_exception_never_accepts_other_protocols_or_nonstatus_selectors()
--> Result<(), SessionError> {
+fn status_version_policy_never_accepts_mismatched_nonstatus_selectors() -> Result<(), SessionError>
+{
     let mut session = candidate()?;
     for (protocol, next) in [
         (-1, -1),
@@ -277,12 +421,12 @@ fn discovery_exception_never_accepts_other_protocols_or_nonstatus_selectors()
         (-1, 3),
         (-1, 4),
         (-1, i32::MAX),
-        (-2, 1),
-        (i32::MIN, 1),
-        (0, 1),
-        (776, 1),
-        (778, 1),
-        (i32::MAX, 1),
+        (-2, 2),
+        (i32::MIN, 2),
+        (0, 2),
+        (776, 2),
+        (778, 2),
+        (i32::MAX, 2),
     ] {
         assert_eq!(
             session.receive(&handshake(protocol, b"a", 1, next)?, info()),
@@ -320,7 +464,7 @@ fn discovery_preserves_incomplete_malformed_and_exact_payload_boundaries()
     assert_eq!(session.phase(), Phase::Handshake);
     session.receive(&valid, info())?;
     assert_eq!(
-        session.receive(&[9, 1, 0, 0, 0, 0, 0, 0, 0, 0], info()),
+        session.receive(&encode_uncompressed(99, &[], FRAME)?, info()),
         Err(SessionError::UnexpectedPacket)
     );
     assert_eq!(
@@ -398,7 +542,7 @@ fn protocol_login_transfer_and_order_are_explicit_original_policies() -> Result<
     for (protocol, next, expected) in [
         (
             778,
-            1,
+            2,
             SessionError::UnsupportedProtocol {
                 received: 778,
                 expected: 777,
@@ -406,7 +550,7 @@ fn protocol_login_transfer_and_order_are_explicit_original_policies() -> Result<
         ),
         (
             -2,
-            1,
+            3,
             SessionError::UnsupportedProtocol {
                 received: -2,
                 expected: 777,
@@ -424,7 +568,7 @@ fn protocol_login_transfer_and_order_are_explicit_original_policies() -> Result<
     }
     session.receive(HANDSHAKE, info())?;
     assert_eq!(
-        session.receive(&[9, 1, 0, 0, 0, 0, 0, 0, 0, 0], info()),
+        session.receive(&encode_uncompressed(99, &[], FRAME)?, info()),
         Err(SessionError::UnexpectedPacket)
     );
     assert_eq!(

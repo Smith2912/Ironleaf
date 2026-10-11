@@ -54,7 +54,7 @@ pub struct Session {
     schema: ExperimentalSchema,
     phase: Phase,
     transfer_next_state: Option<i32>,
-    allow_status_discovery: bool,
+    candidate_status_policy: bool,
 }
 
 impl Session {
@@ -64,15 +64,15 @@ impl Session {
             schema,
             phase: Phase::Handshake,
             transfer_next_state: None,
-            allow_status_discovery: false,
+            candidate_status_policy: false,
         })
     }
 
-    /// Candidate-only selector recognition; transfer/login are still unimplemented.
+    /// Candidate-only status policies; transfer/login remain unimplemented.
     pub(crate) fn new_with_transfer(
         schema: ExperimentalSchema,
         transfer_next_state: i32,
-        allow_status_discovery: bool,
+        candidate_status_policy: bool,
     ) -> Result<Self, SchemaError> {
         if transfer_next_state < 0 {
             return Err(SchemaError::InvalidNumbers);
@@ -84,7 +84,7 @@ impl Session {
         }
         let mut session = Self::new_experimental(schema)?;
         session.transfer_next_state = Some(transfer_next_state);
-        session.allow_status_discovery = allow_status_discovery;
+        session.candidate_status_policy = candidate_status_policy;
         Ok(session)
     }
 
@@ -94,6 +94,19 @@ impl Session {
 
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    fn encode_pong(&self, payload: &[u8]) -> Result<Vec<u8>, SessionError> {
+        let mut reader = Reader::new(payload);
+        let value = reader.i64_be()?;
+        if !reader.remaining().is_empty() {
+            return Err(SessionError::TrailingPayload);
+        }
+        Ok(encode_uncompressed(
+            self.schema.status_pong_id,
+            &value.to_be_bytes(),
+            self.schema.frame_limits,
+        )?)
     }
 
     /// Handles at most one frame. Every error/incomplete result preserves phase.
@@ -122,10 +135,9 @@ impl Session {
                 if !reader.remaining().is_empty() {
                     return Err(SessionError::TrailingPayload);
                 }
-                let status_discovery = self.allow_status_discovery
-                    && protocol == -1
-                    && next == self.schema.status_next_state;
-                if protocol != self.schema.protocol_number && !status_discovery {
+                let candidate_status =
+                    self.candidate_status_policy && next == self.schema.status_next_state;
+                if protocol != self.schema.protocol_number && !candidate_status {
                     return Err(SessionError::UnsupportedProtocol {
                         received: protocol,
                         expected: self.schema.protocol_number,
@@ -146,42 +158,42 @@ impl Session {
                 )
             }
             Phase::AwaitRequest => {
-                if packet.id != self.schema.status_request_id {
-                    return Err(SessionError::UnexpectedPacket);
+                if self.candidate_status_policy && packet.id == self.schema.status_ping_id {
+                    (
+                        SessionEvent::Pong(self.encode_pong(packet.payload)?),
+                        Phase::Closed,
+                    )
+                } else {
+                    if packet.id != self.schema.status_request_id {
+                        return Err(SessionError::UnexpectedPacket);
+                    }
+                    if !packet.payload.is_empty() {
+                        return Err(SessionError::TrailingPayload);
+                    }
+                    let payload = encode_status_payload_for_frame(
+                        status,
+                        self.schema.protocol_number,
+                        self.schema.status_json_limits,
+                        self.schema.status_response_id,
+                        self.schema.frame_limits,
+                    )
+                    .map_err(SessionError::Status)?;
+                    let response = encode_uncompressed(
+                        self.schema.status_response_id,
+                        &payload,
+                        self.schema.frame_limits,
+                    )?;
+                    (SessionEvent::StatusResponse(response), Phase::AwaitPing)
                 }
-                if !packet.payload.is_empty() {
-                    return Err(SessionError::TrailingPayload);
-                }
-                let payload = encode_status_payload_for_frame(
-                    status,
-                    self.schema.protocol_number,
-                    self.schema.status_json_limits,
-                    self.schema.status_response_id,
-                    self.schema.frame_limits,
-                )
-                .map_err(SessionError::Status)?;
-                let response = encode_uncompressed(
-                    self.schema.status_response_id,
-                    &payload,
-                    self.schema.frame_limits,
-                )?;
-                (SessionEvent::StatusResponse(response), Phase::AwaitPing)
             }
             Phase::AwaitPing => {
                 if packet.id != self.schema.status_ping_id {
                     return Err(SessionError::UnexpectedPacket);
                 }
-                let mut reader = Reader::new(packet.payload);
-                let value = reader.i64_be()?;
-                if !reader.remaining().is_empty() {
-                    return Err(SessionError::TrailingPayload);
-                }
-                let response = encode_uncompressed(
-                    self.schema.status_pong_id,
-                    &value.to_be_bytes(),
-                    self.schema.frame_limits,
-                )?;
-                (SessionEvent::Pong(response), Phase::Closed)
+                (
+                    SessionEvent::Pong(self.encode_pong(packet.payload)?),
+                    Phase::Closed,
+                )
             }
             Phase::Closed => return Err(SessionError::Closed),
         };

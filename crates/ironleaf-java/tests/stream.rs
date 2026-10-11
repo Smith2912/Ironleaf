@@ -1,4 +1,4 @@
-//! Independently authored socket-free stream fixture source; never executed here.
+//! Independently authored isolated socket-free stream regressions.
 use ironleaf_java::{
     Phase, SessionError, StatusInfo,
     candidate::CandidateLimits,
@@ -524,5 +524,108 @@ fn transport_abort_discards_input_and_retained_output_after_partial_ack() -> Res
     assert_eq!(stream.consume_output(0), Err(OutputConsumeError::NoOutput));
     assert_eq!(stream.push_input(PING), Err(StreamInputError::Closing));
     assert_eq!(stream.process(info(), ALL).stop, ProcessStop::Closed);
+    Ok(())
+}
+
+#[test]
+fn early_pong_preserves_staging_under_finite_budgets_then_discards_tail() -> Result<(), String> {
+    let mut stream = stream(LIMITS)?;
+    let bytes = [HANDSHAKE, PING, &[0xaa, 0xbb]].concat();
+    push(&mut stream, &bytes)?;
+    let report = stream.process(
+        info(),
+        ProcessBudget {
+            maximum_frames: 1,
+            maximum_frame_bytes: HANDSHAKE.len(),
+        },
+    );
+    assert_eq!(report.frames, 1);
+    assert_eq!(stream.phase(), Phase::AwaitRequest);
+    assert_eq!(stream.input_len(), PING.len() + 2);
+    assert_eq!(stream.output_bytes(), 0);
+    for (budget, stop) in [
+        (
+            ProcessBudget {
+                maximum_frames: 0,
+                maximum_frame_bytes: 10,
+            },
+            ProcessStop::FrameBudget,
+        ),
+        (
+            ProcessBudget {
+                maximum_frames: 1,
+                maximum_frame_bytes: 9,
+            },
+            ProcessStop::ByteBudget,
+        ),
+    ] {
+        let report = stream.process(info(), budget);
+        assert_eq!(report.stop, stop);
+        assert_eq!(report.frames, 0);
+        assert_eq!(report.bytes_consumed, 0);
+        assert_eq!(report.bytes_discarded, 0);
+        assert_eq!(stream.phase(), Phase::AwaitRequest);
+        assert_eq!(stream.input_len(), 12);
+        assert_eq!(stream.close_reason(), None);
+    }
+    let report = stream.process(
+        info(),
+        ProcessBudget {
+            maximum_frames: 1,
+            maximum_frame_bytes: 10,
+        },
+    );
+    assert_eq!(report.frames, 1);
+    assert_eq!(report.bytes_consumed, 10);
+    assert_eq!(report.bytes_discarded, 2);
+    assert_eq!(report.stop, ProcessStop::Draining);
+    assert_eq!(stream.phase(), Phase::Closed);
+    assert_eq!(stream.peek_output(), Some(PING));
+    stream.consume_output(3).map_err(show)?;
+    assert_eq!(stream.output_bytes(), 7);
+    assert_eq!(stream.retained_output_bytes(), 10);
+    assert_eq!(stream.process(info(), ALL).frames, 0);
+    stream.consume_output(7).map_err(show)?;
+    assert_eq!(stream.retained_output_bytes(), 0);
+    assert_eq!(stream.process(info(), ALL).stop, ProcessStop::Closed);
+    Ok(())
+}
+
+#[test]
+fn early_pong_over_output_capacity_never_commits_candidate_phase() -> Result<(), String> {
+    let mut stream = stream(StreamLimits {
+        maximum_output_bytes: 9,
+        ..LIMITS
+    })?;
+    push(&mut stream, &[HANDSHAKE, PING, &[0xaa]].concat())?;
+    let report = stream.process(info(), ALL);
+    assert_eq!(report.frames, 1);
+    assert_eq!(report.bytes_consumed, HANDSHAKE.len());
+    assert_eq!(report.bytes_discarded, 11);
+    assert_eq!(report.stop, ProcessStop::Closed);
+    assert_eq!(stream.phase(), Phase::AwaitRequest);
+    assert_eq!(
+        stream.close_reason(),
+        Some(&StreamCloseReason::OutputFrameCapacity)
+    );
+    assert_eq!(stream.queued_output_frames(), 0);
+    assert_eq!(stream.retained_output_bytes(), 0);
+    Ok(())
+}
+
+#[test]
+fn early_pong_cancellation_discards_only_owned_pending_output() -> Result<(), String> {
+    let mut stream = stream(LIMITS)?;
+    push(&mut stream, &[HANDSHAKE, PING].concat())?;
+    assert_eq!(stream.process(info(), ALL).stop, ProcessStop::Draining);
+    stream.consume_output(3).map_err(show)?;
+    stream.cancel();
+    assert_eq!(stream.close_reason(), Some(&StreamCloseReason::Cancelled));
+    assert_eq!(stream.phase(), Phase::Closed);
+    assert_eq!(stream.input_len(), 0);
+    assert_eq!(stream.queued_output_frames(), 0);
+    assert_eq!(stream.output_bytes(), 0);
+    assert_eq!(stream.retained_output_bytes(), 0);
+    assert_eq!(stream.push_input(PING), Err(StreamInputError::Closing));
     Ok(())
 }

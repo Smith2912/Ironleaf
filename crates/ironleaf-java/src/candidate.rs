@@ -27,7 +27,7 @@ impl CandidateLimits {
 }
 
 /// An opt-in candidate, distinct from a supported release/gameplay profile.
-/// Only uncompressed handshake -> request -> ping is implemented. Login and
+/// Only uncompressed status request/ping is implemented, including ping-first. Login and
 /// transfer are recognized and explicitly rejected; no authentication is started.
 #[derive(Debug, Clone)]
 pub struct Java26_3StatusCandidate {
@@ -77,9 +77,9 @@ impl Java26_3StatusCandidate {
 
     /// Process one frame, borrowing hostname bytes and returning owned responses.
     /// Errors/incomplete input preserve phase. Caller bounds receive/retry work.
-    /// Protocol -1 is accepted only for status discovery; responses advertise 777.
-    /// Exact payloads, request-before-ping and value echo retain original policy;
-    /// this narrow observed behavior establishes no login or gameplay support.
+    /// Status accepts any bounded i32 protocol and permits an exact ping first.
+    /// Responses advertise 777. This original policy follows finite observations;
+    /// it establishes no universal version compatibility, login or gameplay support.
     pub fn receive<'a>(
         &mut self,
         input: &'a [u8],
