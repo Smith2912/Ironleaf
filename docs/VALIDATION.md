@@ -274,3 +274,40 @@ mapping, performance measurement or runtime compatibility evidence was produced.
 Owner runtime acceptance is pending. Next is bounded host application lifecycle
 with explicit load/edit/event/checkpoint/unload/dirty-discard policy and visible
 operator errors; transport requires verified profiles, which remain disabled.
+
+## M7 bounded lifecycle evidence
+
+Final frozen M7 passed cargo fmt --all -- --check, cargo check --workspace
+--all-targets --offline -j 2, cargo test --workspace --no-run --offline -j 2 and
+cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings on Windows.
+CARGO_INCREMENTAL=0, installed tools, no dependencies/installs. Eight crates;
+134 authored tests, 133 Windows-enabled functions compiled/linked. No executable
+or filesystem fixture ran; prior Unix-only branches remain source-review-only.
+
+Six new fixture bodies connect explicit create/edit/stale-checkpoint/save/unload/
+reload, NoResident, blocked finish ownership/lock retention, dirty unload refusal,
+explicit discard without disk deletion/publication, resident rejection before I/O,
+existing/corrupt preservation and zero editor-entry policy. Assertions are not
+runtime evidence. World authored lifecycle; simulation independently authored
+fixtures; protocol reviewed errors/custody/parity blockers; lead reviewed complete
+source and wiring. Two fixture load-error shapes were reconciled with frozen direct
+Host/Edit layers before final compilation; coordinator checkpoint errors retain
+Checkpoint layering. No blocking finding remains.
+
+Clippy reported a large inline FinishBlocked (216 bytes on this target). finish
+has a scoped documented allow(clippy::result_large_err): returning the entire dirty
+owner inline avoids adding allocation/failure on blocked shutdown and preserves the
+frozen ownership API. Other clippy warnings remain denied. This is a size-style
+exception, not suppressed parsing, allocation or state-safety evidence.
+
+At most one resident exists; load/create cannot replace it, and RequireClean cannot
+remove dirty state. DiscardDirty is explicit memory discard with report, never disk
+cleanup. Dirty finish returns its entire owner, which caller must retain/resolve;
+Drop/process termination cannot be made safe by must_use. Successful clean finish
+transfers locked HostStore without I/O. M6 generation/durability/race/crash limits
+remain. No Java26.3 profile, vanilla mapping, server or runtime claim is introduced.
+
+M7 publishes independently. Continue directly into M8 bounded original operator
+commands over lifecycle/edit/storage, parsing and reserving bounded outcomes before
+execution, with no implicit discard and no application/test launch. The completeness
+matrix now lists connection/login/configuration/play/worldgen and acceptance blockers.

@@ -202,3 +202,24 @@ within the trusted stable local-root scope and required the explicit rename-erro
 uncertainty caveat above. No tests, filesystem fixtures, runtime programs or installs
 were run by this team. Lead owns module wiring, shared interfaces, integration and
 compile-only evidence; it reported format/check/test-no-run/clippy completion.
+
+## M7 explicit host lifecycle
+
+Authored `ironleaf-integration/src/lifecycle.rs` and
+[HOST_LIFECYCLE.md](HOST_LIFECYCLE.md). Lifecycle privately owns one HostStore and
+at most one editor; readonly resident access introduces no mutable escape. Load
+and explicit empty creation reject resident presence before host I/O. Missing and
+corrupt targets never trigger implicit creation. Edits/checkpoints preserve existing
+editor/coordinator error boundaries. Dirty unload requires explicit DiscardDirty;
+normal unload rejects it unchanged. Dirty finish returns the entire lifecycle in
+a must-use blocked result, while clean finish transfers the still-lock-owning store
+without I/O. Must-use/drop/termination limitations and independent editor/record
+bounds are explicit. No automatic saving, reload, hidden cleanup or replacement
+was added. Simulation owns independent source-only tests and lead owns module wiring
+and compilation. This team performed no compile, runtime or filesystem test execution.
+
+Final read-only review of simulation's six lifecycle fixture bodies found no
+required correction. Final load errors wrap host failures as Host and editor
+construction failures as Edit. Lead's finish-only result_large_err lint allowance
+is consistent with returning the entire dirty owner inline without allocating
+during blocked shutdown; HOST_LIFECYCLE.md records the reason and drop limitations.

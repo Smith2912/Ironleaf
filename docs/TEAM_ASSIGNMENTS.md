@@ -80,3 +80,11 @@ contracts and reviews source/error paths. Lead owns module wiring, synchronous
 checkpoint coordination, connected filesystem fixture source, shared records,
 final compilation and branch publication. Workers cross-review host/editor and
 integration read-only, and freeze before final compile-only checks.
+
+## M7 ownership
+
+World owns one-resident host lifecycle and policy documentation; simulation owns
+independent lifecycle fixture source and reviews production. Protocol reviews
+state/error custody and parity blockers. Lead wires modules, reviews all changed
+source, updates shared evidence, compiles only and publishes M7 before starting
+M8. No mutable lifecycle escape or implicit destructive cleanup is introduced.

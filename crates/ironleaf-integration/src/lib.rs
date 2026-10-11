@@ -1,6 +1,7 @@
 //! Original internal mutation envelope, never a Minecraft packet schema.
 pub mod checkpoint;
 pub mod edit_owner;
+pub mod lifecycle;
 
 use ironleaf_model::{BlockPos, BlockState, BlockWorld};
 use ironleaf_nbt::views::{RootView, view_exact};

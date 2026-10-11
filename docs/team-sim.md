@@ -349,3 +349,42 @@ barrier against invented reports. Rename failure may have ambiguous filesystem
 visibility; unchanged editor metadata on HostError does not prove unchanged disk.
 The owner documentation requires manual inspection and validated generation
 reread before resolving uncertain publication, and records no automatic retry.
+
+## M7 independent host lifecycle fixture source and review
+
+This milestone changed only `ironleaf-integration/tests/lifecycle.rs` and this
+append. Six independent source-only test bodies describe absent operations and
+missing loads, explicit creation/editing, blocked finish recovery with full dirty
+resident/revision/token/writer-lock retention, stale owner checkpoint rejection,
+visibility acknowledgment and conditional directory-uncertainty dirty unload
+rejection, explicit discard, clean reload and finish. They additionally describe
+existing/corrupt record preservation, occupied rejection before I/O including a
+corrupt other chunk, and zero-entry mutation/load capacity boundaries. Tests use
+the final direct `LifecycleError::Host`/`Edit` load mapping; checkpoint remains
+the coordinator wrapper. Blocked finish results are explicitly recovered rather
+than automatically converted into discarded error messages.
+
+Fixture directories are uniquely named and acquired only by successful create,
+with at most 32 collision retries. Cleanup owns only that successfully created
+root, and fixture host limits are finite. No fixture code, filesystem operation,
+compiler or test was executed; these bodies are for lead compilation only.
+
+Read-only review of production `src/lifecycle.rs` found no required correction.
+Private store/resident ownership prevents mutation escape. Load/create guards
+reject any resident before host reads; absence is explicit and corrupt records
+are not replaced. Validated editor construction finishes before resident
+assignment. Edit/prepare/checkpoint delegate to their bounded owner/coordinator,
+with direct Host/Edit load errors and preserved Checkpoint distinctions. Require-
+clean unload checks dirty before removing the resident; explicit discard only
+removes memory and never publishes or deletes files. Finish returns the whole
+dirty lifecycle including its held lock, or transfers HostStore for clean/absent
+state without I/O. There is no automatic save or dirty eviction.
+
+The frozen original contracts and this branch's authored APIs informed these
+fixtures; no external implementation, game data or decompiled code was read.
+Existing provenance and GPL-3.0-only apply. Source assertions and review are not
+runtime evidence for directory durability, filesystem behavior or crashes, and
+Rust dropping a lifecycle is still not a persistence barrier. Lead owns compile
+validation and publication gates. HOST_LIFECYCLE.md was reviewed against the
+final source; direct error layers and clean reload's lack of retroactive
+directory-sync evidence are accurate.

@@ -101,6 +101,7 @@ lifecycle and persistence. No Pumpkin/Bukkit/Fabric compatibility is promised.
 | M4 delivered | Typed borrowed NBT views and bounded modified UTF-8 unit validation | Raw-name duplicate lookup, private validated views, unit/scalar distinction; compile only; no runtime parity claim |
 | M5 delivered | Canonical modified UTF-8 output and original paired NBT chunk record | Compile only; exact fields/root modes/entry policy, no vanilla save or durable I/O claim |
 | M6 delivered | Bounded trusted-root host persistence and original edit/checkpoint/reload slice | Windows compile only; visible commit and sync acknowledgement distinguished, crash recovery unproved |
+| M7 delivered | One-resident lifecycle with explicit dirty discard and returned blocked finish ownership | Compile only; no default resident replacement/autosave; Rust drop still caller responsibility |
 | Later transport/world slices | Release-supported status/login/configuration; canonical world and durable storage | Verified packet/format contracts first; authentication/encryption/compression/recovery budgets; human observations when runnable |
 | Later Java gameplay | Small Java simulation slices: movement, inventory, block interaction, then entities/ticks | Each slice lists full ordering/side-effect chain and coverage; user supplies in-game evidence; no broad parity claim |
 | Later Java breadth | Broader Java behavior and performance characterization | Expand documented scenario coverage; performance improvements require separately authorized measurement |
@@ -186,3 +187,28 @@ milestone. Runtime and crash acceptance stay with the owner. Next is a bounded
 host application command loop with explicit load/edit/checkpoint/unload policy
 and operator-visible errors; only then add transport using verified profiles.
 Keep release-specific Java schemas/registry mappings independent and disabled.
+
+## M7 bounded lifecycle
+
+HostLifecycle owns the host store and at most one private resident editor. Resident
+inspection is read-only. load/create reject any resident before disk access, so
+neither clean nor dirty contents can be silently replaced. load never creates;
+create_empty requires a validated missing disk record. Errors retain ownership.
+
+UnloadPolicy::RequireClean rejects dirty state without discarding it or issuing
+I/O. DiscardDirty is an explicit original-memory discard and reports that fact;
+it never deletes or rewrites persisted data. Windows DirectoryUnconfirmed after
+checkpoint remains dirty, so normal unload still refuses it. A visible record can
+be reloaded only after the caller explicitly handles that dirty discard choice.
+
+finish consumes the lifecycle but returns the whole owner in FinishBlocked if
+dirty. The caller must keep that returned owner alive and resolve its state;
+Rust Drop, process termination and callers intentionally dropping a blocked owner
+cannot be prevented by this library. No implicit save, force unload or recovery.
+The host lock is transferred on successful finish; releasing it remains explicit
+host ownership, with the existing best-effort lock Drop behavior.
+
+M8 next connects this lifecycle to bounded original operator commands and ordered
+outcomes in a native host application boundary. This is a coherent world edit/save/
+reload path, not a Minecraft packet adapter or a Java login/play implementation.
+No filesystem fixture or executable is launched during authoring.

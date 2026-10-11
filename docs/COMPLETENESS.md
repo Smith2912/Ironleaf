@@ -20,6 +20,7 @@ remain pending even as implementation proceeds.
 | Modified UTF-8 | Bounded validation and canonical raw UTF-16 writer; fallible scalar inspection | M4 compile evidence in VALIDATION.md | Public encoding API based; not runtime/release acceptance proof |
 | Original chunk NBT record | Strict paired reader/writer with atomic resident restore | M5 compile-only evidence in VALIDATION.md | No vanilla layout or durable file I/O; assertions unexecuted |
 | Original host persistence/edit checkpoints | Bounded trusted-root ILCF store, generation checks, one-chunk editor and checkpoint/reload boundary | M6 compile-only evidence | Windows directory sync unconfirmed; runtime/crash recovery unproved; no vanilla mapping |
+| Original bounded host lifecycle | One resident editor; load/create exclusivity, explicit dirty-discard and returned shutdown ownership | M7 compile-only evidence | No automatic save/cleanup; dropping owner/process still loses RAM; no Java packet mapping |
 | Vanilla region/persistence/recovery | Not implemented | N/A | Missing format/recovery implementation |
 | Terrain/noise/biomes/structures/lighting | Not implemented | N/A | Missing specified algorithms and lawful data |
 | Tick ordering and block mutation infrastructure | Original ordered commands plus bounded FIFO | Passed check/clippy; test source compiled only | Not Minecraft tick rules |
@@ -39,7 +40,21 @@ contracts, integrated implementation, reviewed provenance, compile evidence and
 owner-supplied runtime acceptance. Unsupported areas remain visible here. No
 blanket claim that all Java behavior is supported may be made from this matrix.
 
-Next sequence: a bounded original host application lifecycle for load/edit/event/
-checkpoint/unload with operator-visible failures, keeping dirty discard explicit.
-Release packet/schema research remains separate. No unverified profile activates.
-Compile fixtures only; the owner supplies runtime/filesystem/crash acceptance.
+## End-to-end connection and parity blockers
+
+| Requested path | Current boundary | Missing evidence/implementation |
+| --- | --- | --- |
+| Java client TCP connection/status | Generic frames and caller-profiled experimental session only | Socket lifecycle/receive/output budgets plus verified26.3 state/direction IDs, fields and acceptance limits; no supported profile |
+| Login/authentication/encryption | Absent | Exact login schemas/state transitions, authentication/session contract, vetted crypto dependencies and bounded failure behavior |
+| Configuration to play | Absent | Registry/data-pack provenance, configuration negotiation/acknowledgement and exact play transition/packet mappings |
+| Visible world/chunks and interaction | Original opaque states and internal file records only | Lawful registry mapping, release chunk encoding/lighting/entity schemas and gameplay rules; original IDs/files cannot be sent as vanilla |
+| Java terrain/biomes/structures | Absent | Verified seed/random/numerical/generation contracts and lawful data; authored sparse storage is not world generation |
+| 1:1 acceptance | Compile/source evidence only | Owner-run exact-release scenarios with matched initial state and full observable comparison; no blanket parity from finite coverage |
+
+The next unblocked connected milestone is an original bounded operator command
+application over the host lifecycle: explicit create/load/edit/checkpoint/unload
+and status, prevalidated input, bounded results and no implicit discard on failure.
+It supplies a concrete simulation/storage interaction without guessed Java schemas.
+M8 follows M7 directly under current authorization. Then expand a bounded small
+multi-chunk world session while release evidence remains blocked. No unverified
+profile activates; runtime/filesystem/crash acceptance stays with the owner.

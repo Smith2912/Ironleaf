@@ -162,3 +162,15 @@ commit acknowledgement advances generation; only file-and-directory sync API
 success clears dirty. Exceptional owner rejection after disk replacement has an
 explicit CommittedOwnerRejection result with the visible report; callers must not
 retry it as a failed write. The coordinator performs no implicit reload/repair.
+
+## M7 lifecycle ownership
+
+At most one private resident editor is owned. Load/create refuse replacement
+before I/O; create requires validated missing disk data. Every returned operation
+error preserves existing residency. RequireClean unload refuses dirty state;
+DiscardDirty explicitly removes resident RAM and reports discarded_dirty, without
+file deletion or implicit checkpoint. Dirty finish returns the whole lifecycle in
+FinishBlocked. A caller must retain and resolve that returned owner; dropping it
+or terminating a process defeats RAM preservation and is outside the API guarantee.
+Unconfirmed Windows checkpoint visibility retains dirty state and cannot silently
+be treated as clean shutdown. No destructive recovery or automatic discard default.

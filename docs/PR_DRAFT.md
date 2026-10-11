@@ -1,37 +1,28 @@
 ## Description
 
-Adds bounded original host persistence and a connected one-chunk edit/checkpoint
-slice. ILCF v1 wraps the original named NBT chunk record with a checked generation;
-loads validate coordinate identity and never replace malformed data with emptiness.
-Expected disk generation prevents a stale editor from overwriting a newer record.
+Adds an explicit one-resident lifecycle around original host persistence and edit
+checkpoints. Load/create reject resident replacement before disk access. Ordinary
+unload refuses dirty state; explicit discard reports dropped RAM and never deletes
+or rewrites disk data. Blocked finish returns the complete lifecycle and writer
+lock for caller recovery, without a new allocation. Rust drop/process termination
+remain caller responsibility; must_use is not a persistence guarantee.
 
-The host uses a cooperating-writer lock, generated coordinate paths, regular-file
-checks, bounded buffers, create-new temporary files and write/flush/sync before
-same-directory rename. Failures before rename preserve target; a rename error can
-have uncertain visibility and requires manual inspection. After replacement,
-directory-sync uncertainty returns the visible generation rather than an ordinary
-write failure. Windows directory sync is unconfirmed by this portable implementation.
-
-The private edit owner binds prepared snapshots to revision, contents and generation.
-Checkpointing rejects stale tokens before I/O. Visible acknowledgement advances
-generation but clears dirty only after file-and-directory sync API success. This
-is not proof of power-loss durability or recovery, and hostile root mutation and
-noncooperating/network-filesystem writers are outside the trusted-root contract.
-Eight library crates provide a concrete original edit/save/reload boundary, without
-a runnable server or Minecraft packet, gameplay, registry or vanilla-save mapping.
+Stale checkpoint, corrupt data and I/O failures preserve resident ownership and
+existing host error distinctions. Windows unconfirmed checkpoint durability keeps
+dirty state and still blocks ordinary unload. This is an original library workflow,
+not Minecraft gameplay, vanilla storage or a runnable Java server. Completeness
+now identifies exact connection/login/configuration/play/worldgen evidence gaps.
 
 ## Validation
 
-Four teams reviewed implementation, contracts and error paths. Formatting, offline
-two-job compilation, test linking with --no-run and clippy evidence are recorded
-in VALIDATION.md. Source fixtures include actual filesystem operations but were
-never executed. No tests, servers, clients, vanilla oracle or automated joins ran.
-Windows compilation cannot establish runtime behavior or validate Unix-only paths.
-No performance, compatibility or crash-recovery claim follows from compilation.
-
-Java26.3 metadata identity is separate; supported profile resolution stays disabled.
-Main, review branches, old local changes and Railway remain separate and preserved.
-Human review/PR opening and all runtime acceptance remain with the owner. Next is
-bounded host application lifecycle, then transport only with verified schemas.
+Four-team implementation/independent source review completed. Eight crates and
+133 Windows-enabled test functions compile/link without execution; one additional
+Unix-only fixture remains source-reviewed. Formatting, offline two-job all-target
+check, --no-run test linking and clippy passed. A scoped result_large_err exception
+on finish preserves allocation-free return of the whole blocked owner. See
+VALIDATION.md for findings and limits. No test, filesystem scenario, server/client,
+or oracle ran. Main, baseline branches/local changes and Railway stay separate.
+Human opens PRs and owns runtime acceptance. M8 bounded native operator commands
+follow directly; unsupported release profiles stay disabled.
 
 > This description was drafted by an AI agent (Codex, GPT-6).

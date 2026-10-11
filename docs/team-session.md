@@ -173,3 +173,21 @@ overflow and Unix symlinks; editor/integration fixtures cover stale token/conten
 edit boundaries, acknowledgement and reopen. No fixture, filesystem scenario,
 compiler or runtime was executed by this worker. Packet/registry/Anvil release
 schema evidence remains unresolved and no Java 26.3 profile was enabled.
+
+## M7 lifecycle review addendum
+
+[M7_LIFECYCLE_REVIEW.md](M7_LIFECYCLE_REVIEW.md) records read-only review of the
+frozen one-resident lifecycle and its six fixture bodies. No final algorithm or
+fixture blocker remains. Occupied load/create rejects before I/O; require-clean
+unload preserves dirty state; explicit discard reports without deleting files.
+Blocked consuming finish returns the entire lifecycle and lock, but callers must
+retain that result: ignored values, Rust drop and process termination remain
+capable of losing in-memory edits. Unconfirmed checkpoint visibility preserves
+dirty status; loaded clean status never retroactively confirms directory sync.
+
+An in-progress load/error-wrapper mismatch was coordinated with source and test
+owners; final direct Host/Edit mappings match fixture expectations. No tests,
+filesystem scenarios, compiler or runtime were executed by this worker. Release
+connection/login/configuration/play/world-generation/persistence gaps remain
+explicit. The proposed M8 boundary is a strictly bounded raw-line native operator
+application composing the original slice, with no unverified Minecraft packets.

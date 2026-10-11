@@ -120,3 +120,9 @@ implementation, game data, Minecraft schema or new dependency was imported.
 Coordinate filenames and ILCF v1 generation envelope are original internal formats,
 with GPL-3.0-only unchanged. Source-only filesystem fixtures were never executed.
 This is not legal clean-room status or vanilla storage compatibility evidence.
+
+M7 independently authors a one-resident host lifecycle using only this branch's
+original host/editor contracts. No external implementation, game schema/data or
+new dependency is imported. Explicit discard changes original resident RAM only;
+no vanilla world migration is claimed. GPL-3.0-only and prior exposure unchanged.
+Fixtures remain source-only; lifecycle invariants are not runtime acceptance proof.
