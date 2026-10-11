@@ -101,3 +101,23 @@ byte/entry limits and noncanonical entries. Tests were authored only; this team
 performed neither compile nor execution, leaving compilation to integration.
 No dependency, shared model change, install, external implementation or extracted
 data was introduced. The owner's frozen format contract is the only new source.
+
+## M3 borrowed NBT structural parser
+
+Authored `ironleaf-nbt/src/lib.rs` exposes the frozen root modes, limits, borrowed
+root result and prefix/exact/transactional Reader APIs. [NBT_CONTRACT.md](NBT_CONTRACT.md)
+records historical evidence, intentional strict policies and exact accounting.
+Parser uses no heap allocations or AST; bounded recursive traversal consumes
+known tag structures while preserving all opaque string/name and numeric bytes.
+Reader cloning makes every failure atomic with respect to caller cursor state.
+Configured depth must be 1–64; all remaining input counts toward the byte cap.
+Root/list-element/compound-child tags count; compound End does not. Per-collection
+bounds cover immediate compound children as well as array/list counts. Negative
+counts, unknown types, invalid roots and excessive budgets are explicit errors.
+
+Historical wiki.vg NBT specification prose/table (#mcdevs, archived by c4k3) was
+consulted, not external implementation code. Its nonpositive-list acceptance is
+deliberately narrowed; unnamed root mode is explicit caller policy. The parser
+makes no modified UTF-8, Java 26.3 schema, decompression or persistence claim.
+Lead owns fixture tests, Cargo, integration and compile evidence; this team made
+no shared changes and performed no compile, runtime or installation.

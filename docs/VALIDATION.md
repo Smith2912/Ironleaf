@@ -117,3 +117,39 @@ server, oracle, gameplay, automated joins, or test executable was launched.
 Next bounded task: original NBT parsing from cited public format contracts with
 explicit type, depth, byte and collection budgets, while obtaining the missing
 release-specific handshake/status facts. User owns later runtime acceptance.
+
+## M3 borrowed structural NBT evidence
+
+On 2026-10-11, seven crates and 72 authored test functions compiled/linked with
+the compile-only commands above. Formatting, workspace/all-target check and
+clippy with warnings denied passed, offline with two jobs and incremental builds
+disabled. No test body, server, client, oracle or gameplay program executed.
+Twelve M3 test bodies cover all payload tag widths, root modes, raw names/text,
+all truncated prefixes, reader rollback, signed lengths including i32::MIN,
+permissive huge counts, tag/collection/string bounds, hard depth 64/65, nested
+lists, duplicate names and internal framing's partial/complete error boundary.
+
+World authored the parser; simulation authored independent synthetic fixtures
+and reviewed limits; protocol reviewed format-policy/evidence scope. World
+reviewed framed integration. Lead reviewed new source, tests and Cargo boundary;
+no blocking source-review issue remained. New parser depends on authored wire
+only, borrows all output and performs zero heap allocations. Its recursive stack
+depth is capped at 64; stack bytes or runtime timing were not measured.
+
+parse_reader leaves the caller position unchanged on any error. parse_prefix
+accepts trailing bytes but caps the whole supplied input; parse_exact rejects
+trailing bytes. Internal frame ID 1 uses exact payload parsing and supplies no
+Minecraft packet mapping or mutation authority. See NBT_CONTRACT.md for deliberate
+negative-count/empty-list policy differences and named/unnamed root modes.
+Opaque text success validates no UTF-8/modified-UTF-8 encoding or release schema.
+No decompression, Anvil reader, durability or owned tree is present.
+
+Research still leaves Java 26.3 handshake/status packet schemas unresolved;
+official protocol 777 identity does not resolve support. Existing fork status
+was rechecked: its branch and three modified storage paths remain preserved.
+Main/wave04 and Railway stay outside rewrite mutation scope; no agent PR opening.
+
+Next bounded task: typed borrowed NBT payload views and explicit modified UTF-8
+validation from public encoding contracts, with byte/unit budgets and compile-only
+source cases; continue release-specific packet evidence. Runtime acceptance stays
+with the human owner, and unproven release profiles remain disabled.

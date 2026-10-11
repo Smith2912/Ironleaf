@@ -80,3 +80,27 @@ No vanilla registry identity, Anvil/NBT compatibility or durability claim.
 Official metadata-only archive reading is explicitly owner-authorized for M2.
 ReleaseIdentity records Java 26.3 protocol 777 and world data version 5023, while
 resolve and schema_for_target remain EvidenceRequired for unproven schemas.
+
+## M3 borrowed structural NBT
+
+World owns new ironleaf-nbt source plus NBT_CONTRACT.md; simulation owns its
+independently authored test source and read-only review. Protocol owns
+M3_PROTOCOL_RESEARCH.md and format/protocol evidence review. Lead owns Cargo,
+framed integration, final source review and compile/publication evidence.
+
+The parser borrows all output and performs zero heap allocations. NbtLimits
+separately bound total supplied bytes, tag count, per-collection length, string
+bytes and nesting depth. Root depth is 1; configured depth must be 1..=64 and
+the implementation always enforces the hard ceiling 64. NamedFile requires
+compound root with u16-prefixed name; UnnamedNetwork omits the name and accepts
+known non-End roots. This explicit network mode is not release evidence.
+All negative signed list/array lengths are errors, even historical empty-list
+conventions; zero lists accept known element types 0..=12. Positive End lists
+are invalid. Compound duplicate names remain raw ordered bytes, not resolved.
+Names and strings use bounded raw u16-prefixed bytes, without UTF-8 coercion,
+modified UTF-8 validation, decompression or schema claims. Terminators do not
+count as tags. parse_prefix returns consumed bytes; parse_exact rejects trailing
+data; parse_reader uses a cloned Reader and commits only successful consumption.
+Internal frame ID 1 carries exactly one root, distinct from mutation ID 0 and
+from all Minecraft mappings. Complete malformed roots report errors; incomplete
+transport frames return None. No world or simulation mutation occurs.

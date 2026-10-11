@@ -41,3 +41,13 @@ Lead independently verified metadata only, added the factual identity API and
 decode/restore slice, reviewed every changed source, compiled and published.
 No server, client, test execution or deployment occurred. Numeric identity is
 established; release packet schemas remain unresolved.
+
+## M3 ownership
+
+World authors the borrowed structural NBT parser and contract document;
+simulation independently authors parser edge-case test source and reviews
+traversal bounds. Protocol researches public NBT/root/text and release packet
+evidence, then reviews parser policies against evidence. Lead owns Cargo,
+internal framed integration and its test source, source review, compile checks,
+shared records and publication. All workers use disjoint paths; no runtime
+execution, imported implementations or game data is authorized.

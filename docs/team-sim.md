@@ -167,3 +167,42 @@ and signed descending-order cases agree with documented error precedence in
 `docs/INTERNAL_SNAPSHOT.md`. Assertions include input preservation on rejected
 encoding. No required test-source correction found. These assertions remain
 unexecuted and do not establish allocator fault handling by execution.
+
+## M3 independent NBT fixtures and review
+
+This milestone changed only `crates/ironleaf-nbt/tests/nbt_contract.rs` and this
+document. Nine authored synthetic test bodies describe types 1-12 with independent
+scalar/array width bytes, both root modes, raw non-UTF-8 names/strings, duplicate
+compound names, prefix/exact distinction, whole-input byte caps and transactional
+Reader success/failure. Every shorter prefix of each complete type fixture, the
+named root and duplicate-name compound is rejected by assertions in source.
+
+Boundary fixtures cover -1, i32::MIN and zero array/list counts, End-typed positive
+lists, unknown list types even at zero length, signed maximum positive counts,
+checked array extent overflow/incomplete paths without constructing large data,
+independent collection/string/tag caps, nested list accounting, compound immediate
+child caps, root-inclusive depth 1/2 boundaries, depth 64/65 and invalid configured
+depth 0/>64 even with empty input. Huge arrays have no supplied payload and huge
+lists are constrained by tag-budget preflight. Errors are asserted by exact
+variants at key policy boundaries; these are compile-only sources, never run.
+
+Read-only review of `ironleaf-nbt/src/lib.rs` found no required correction.
+`parse_reader` validates configuration and the full remaining-byte budget before
+cloning/committing the borrowed reader (lines 85-94). `parse_exact` reports trailing
+input after prefix traversal (71-75). Root type/name checks precede traversal;
+payload slices and consumed lengths are derived from monotonically shrinking
+borrowed input (102-127). Scalars use widths 1/2/4/8; arrays use checked count
+multiplication before borrowed take (196-200). List work is limited by collection
+and remaining tag budgets before iteration (203-226). Compounds check child count,
+depth and tags before name/payload traversal (229-247). Depth is independently
+hard-capped at 64, all counters use checked arithmetic where growth occurs, and
+End markers do not count as tags. No parser heap allocation, AST, unsafe code,
+world mutation or interpretation of raw names occurs.
+
+The tests were authored from the frozen M3 contract; the new parser and
+`docs/NBT_CONTRACT.md` were subsequently reviewed for API/error agreement. No
+external NBT implementation, game asset or decompiled source was read. Historical
+specification provenance belongs to the parser team's ledger; this test/review
+team did not independently browse or claim release verification. Earlier project
+reference exposure remains acknowledged. Lead owns compilation evidence; no
+compiler, test, runtime, oracle or installation was executed by this team.

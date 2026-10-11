@@ -11,6 +11,7 @@ ironleaf-model = { path = "../ironleaf-model" }
 ironleaf-wire = { path = "../ironleaf-wire" }
 ironleaf-world = { path = "../ironleaf-world" }
 ironleaf-sim = { path = "../ironleaf-sim" }
+ironleaf-nbt = { path = "../ironleaf-nbt" }
 
 [lints]
 workspace = true

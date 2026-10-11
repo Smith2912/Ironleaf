@@ -97,3 +97,20 @@ snapshot codec: input byte count, decoded entry count, checked exact size and
 canonical entries are validated with fallible staging allocation and no live
 mutation. Lead-owned release identity metadata is separate from the still
 unresolved packet profile. Details and limitations are in the research report.
+
+## M3 format evidence addendum
+
+[M3_PROTOCOL_RESEARCH.md](M3_PROTOCOL_RESEARCH.md) distinguishes historical named
+NBT file structure, caller-selected experimental unnamed network mode and raw
+u16-length text bytes. Oracle's Java 25 modified UTF-8 API documents why standard
+UTF-8 cannot be inferred solely from a generic NBT description; it supplies no
+Minecraft release linkage. Strict negative-list rejection differs from historical
+empty/negative-list permissiveness. Java 26.3 packet IDs, selectors, fields and
+limits remain unresolved. Only known public URLs were retrieved; no broad
+searches or runtime checks occurred in M3.
+
+Read-only review of the original NBT scanner and synthetic test source found no
+blocking bounds/transactionality issue. Root-inclusive recursion has a hard 64
+ceiling; input, tags, collections and raw strings have separate caps. Prefix and
+exact-buffer modes are explicit. Strict list policies and experimental unnamed
+root acceptance remain compatibility limits, not release evidence.

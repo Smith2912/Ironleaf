@@ -57,7 +57,10 @@ requires evidence. See M1_HANDSHAKE_STATUS.md for exact policy boundaries.
 M2 adds bounded internal snapshot serialization in the world crate and an atomic
 decode/restore integration boundary. No filesystem durability or Minecraft format
 is implemented. Release identity is a separate factual metadata API; it does not
-resolve a version profile. Proposed further crates are
+resolve a version profile. M3 adds ironleaf-nbt, a zero-heap borrowed structural
+parser with explicit root modes, depth/work/length budgets and raw text bytes,
+connected to an original internal frame. It supplies no release schema or owned
+tree, encoding/decompression, region reader or filesystem. Proposed further crates are
 `ironleaf-storage` (format readers and transactional durability),
 `ironleaf-server` (lifecycle and resource budgets), later `ironleaf-bedrock` and
 `ironleaf-mod-host`. Add them when a cohesive vertical slice needs them, not as
@@ -92,14 +95,17 @@ lifecycle and persistence. No Pumpkin/Bukkit/Fabric compatibility is promised.
 | M0 delivered | Original bounded codecs, chunk/simulation/inventory foundation and connected internal slice; provenance and design | Compile only; runtime behavior unverified |
 | M1 delivered | Experimental handshake/status, atomic resident restore and bounded FIFO | Compile only; no verified release schemas or sockets |
 | M2 delivered | Internal snapshot codec and decode/restore; official protocol/world metadata identity | Compile only; no vanilla format, durability or release schema claim |
-| M3 next | Bounded original NBT reader from cited public format contracts, plus continued Java status schema dossier | Exact type/depth/collection/string limits; compile conformance source only; no imported game data or vanilla schema claim |
+| M3 delivered | Bounded original structural NBT reader and internal framed parsing; continued Java status schema dossier | Explicit root modes, depth/tag/collection/string limits; compile only; no imported game data or vanilla schema claim |
 | Later transport/world slices | Release-supported status/login/configuration; canonical world and durable storage | Verified packet/format contracts first; authentication/encryption/compression/recovery budgets; human observations when runnable |
 | M4 | Small Java simulation slices: movement, inventory, block interaction, then entities/ticks | Each slice lists full ordering/side-effect chain and coverage; user supplies in-game evidence; no broad parity claim |
 | M5 | Broader Java behavior and performance characterization | Expand documented scenario coverage; performance improvements require separately authorized measurement |
 | M6 | Bedrock adapter to the same simulation | Transport/profile dossier and documented semantic differences; user verifies cross-edition scenarios |
 | M7 | Original mod API | Stable command/event capabilities, versioning, cancellation and persistence contracts; user validates mod lifecycle |
 
-M3 is the next bounded task. If public specifications cannot resolve 26.3 facts,
+The next bounded task is typed borrowed NBT value inspection, including explicit
+modified UTF-8 validation semantics supported by public encoding specifications,
+while continuing release packet research. No owned tree or unrelated framework
+is needed. If public specifications cannot resolve 26.3 facts,
 record blockers and request user-provided lawful behavioral evidence rather than
 copying implementations or extracting data. Security checks cannot be used as
 permission to run tests under current instructions.
@@ -116,7 +122,8 @@ Frame caps are supplied application policy, not release constants. A transport
 must separately cap receive buffers, aggregate connections, work/time and output
 queues; a borrowed parser does not impose those budgets for its caller.
 
-Compression, encryption, NBT, release-specific packet schemas and transport are absent.
+Compression, encryption, release-specific packet schemas and transport are absent.
+M3 provides structural uncompressed NBT only, not release/world semantics.
 Strict VarInt overflow handling and caller-selected prefix/body limits are not
 verified 26.3 acceptance behavior. Uncompressed decoding must never be applied
 after compression negotiation. Version resolution always reports evidence

@@ -10,7 +10,10 @@ selection still rejects unsupported profiles.
 No release is supported yet. Official version metadata establishes protocol 777
 and world data version 5023 for 26.3; this establishes no packet schemas. M2 adds
 bounded internal snapshot serialization and atomic decode/restore, with no
-Minecraft storage-format claim. Compilation
+Minecraft storage-format claim.
+M3 adds a borrowed structural NBT parser with explicit named file and unnamed
+network root modes, and an internal framed parsing slice. Strings remain raw
+bytes; this is not verified release NBT or packet-schema compatibility. Compilation
 does not establish compatibility, performance, or correctness at runtime.
 
 Read [the architecture and milestone plan](docs/ARCHITECTURE.md),

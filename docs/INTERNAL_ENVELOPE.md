@@ -26,3 +26,12 @@ the FIFO explicitly against a world. Preflight rejection retains commands; an
 accepted simulation step consumes them even when individual commands conflict
 or fail. Atomic snapshot restore can initialize the resident world before this
 pipeline. This is an original memory-state pipeline, not persistence or networking.
+
+M3 reserves internal frame ID 1 for a structural NBT root, parsed by
+decode_internal_nbt_frame. It uses the existing bounded uncompressed frame reader
+and requires exactly one root in its payload with caller-selected RootMode and
+independent NbtLimits. NamedFile includes its compound root name; UnnamedNetwork
+does not. Complete malformed NBT is an error, while incomplete outer framing
+returns None. Outer bytes after the first frame remain for the caller; trailing
+bytes inside that frame's root are rejected. Output borrows the input. This pure
+parse path performs no world, tick or queue mutation and is not a release packet.

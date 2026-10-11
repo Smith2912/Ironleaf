@@ -77,3 +77,16 @@ reference filenames; no inherited source/asset file contents were read. Protocol
 research's incidental search-result exposure is recorded in M2_PROTOCOL_RESEARCH.md.
 ILCS snapshot serialization is independently designed internal infrastructure,
 not a Minecraft storage format. No new third-party dependencies were added.
+
+M3 consulted the historical #mcdevs NBT format description at
+https://c4k3.github.io/wiki.vg/NBT.html#Specification and Oracle's public Java 25
+DataInput modified UTF-8 specification at
+https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/DataInput.html#modified-utf-8.
+Retrieved page exposure included example format listings and library links; no
+linked implementation, archive or example game file was imported. New synthetic
+test bytes were independently authored. The borrowed structural parser intentionally
+preserves text bytes, avoiding a false strict-UTF-8 or modified-UTF-8 claim.
+Named/unnamed root modes and strict signed-length rules are explicit contracts,
+not inferred release parity. No artifact metadata lookup was needed during M3.
+New ironleaf-nbt depends only on the authored wire crate and Rust standard library;
+the dependency/license ledger remains otherwise unchanged.

@@ -1,17 +1,21 @@
 ## Description
 
-Adds a bounded internal chunk snapshot codec and atomic decode/restore boundary
-to the original Ironleaf tree. Its versioned ILCS layout preserves complete
-signed coordinate and opaque state domains, rejects malformed/noncanonical input,
-and caps bytes and entries before fallible allocation. It performs no file I/O
-and claims no NBT/Anvil compatibility or durability.
+Adds an original borrowed structural NBT parser and internal framed parsing slice.
+Callers explicitly select named compound file roots or unnamed network roots.
+Independent byte, depth, tag, collection and string limits bound traversal;
+the parser allocates no heap memory. Signed negative lengths are rejected,
+strings/names remain raw bytes, and exact mode rejects trailing input. Reader
+parsing commits consumption only after success.
+
+This is uncompressed structural parsing, without owned values, text validation,
+release NBT schemas, Anvil compatibility, file I/O or durability.
 
 Verified official metadata establishes Java 26.3 protocol 777 and world data
 version 5023 through a separate identity API. Supported profile selection still
 fails closed because packet schemas are unverified. The experimental session
 remains caller-profiled.
 
-The imported fork previously provided a server; this branch provides six library
+The imported fork previously provided a server; this branch provides seven library
 crates and an architecture plan, without a runnable server.
 The fork remains on main/review branches and the existing Railway baseline.
 
@@ -23,8 +27,9 @@ this tree and must not be merged as an ordinary compatibility fix.
 
 ## Testing
 
-Formatting, workspace/all-target compilation, compilation/linking of 60 test
-functions with `--no-run`, and clippy with warnings denied passed. Four teams
+Seven crates and 72 test functions compiled/linked with `--no-run`; formatting,
+workspace/all-target checks and clippy with warnings denied passed. Exact M3
+commands and source-review evidence are recorded in VALIDATION.md. Four teams
 completed implementation and cross-review. See docs/VALIDATION.md for commands,
 review findings and their resolution.
 No vanilla oracle, tests, server or clients were run. No compatibility or
