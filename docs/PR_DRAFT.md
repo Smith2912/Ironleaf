@@ -1,14 +1,15 @@
 ## Description
 
-Adds an original borrowed structural NBT parser and internal framed parsing slice.
-Callers explicitly select named compound file roots or unnamed network roots.
-Independent byte, depth, tag, collection and string limits bound traversal;
-the parser allocates no heap memory. Signed negative lengths are rejected,
-strings/names remain raw bytes, and exact mode rejects trailing input. Reader
-parsing commits consumption only after success.
+Adds typed borrowed NBT views and bounded modified UTF-8 validation to the
+original tree. Full structural validation precedes private container construction;
+lazy views preserve signed values, float bits, ordering and duplicate raw names.
+First-match lookup and unique-match lookup have separate explicit semantics.
 
-This is uncompressed structural parsing, without owned values, text validation,
-release NBT schemas, Anvil compatibility, file I/O or durability.
+Canonical encoding and documented DataInput group acceptance are separate modes.
+Validated UTF-16 units preserve surrogates; optional scalar iteration reports
+unpaired units without replacement. Reader helpers commit only after success.
+Production parsing/inspection allocates no heap memory. Root modes remain explicit;
+no Minecraft packet schema, Anvil compatibility or durability is claimed.
 
 Verified official metadata establishes Java 26.3 protocol 777 and world data
 version 5023 through a separate identity API. Supported profile selection still
@@ -27,9 +28,10 @@ this tree and must not be merged as an ordinary compatibility fix.
 
 ## Testing
 
-Seven crates and 72 test functions compiled/linked with `--no-run`; formatting,
-workspace/all-target checks and clippy with warnings denied passed. Exact M3
-commands and source-review evidence are recorded in VALIDATION.md. Four teams
+Seven crates and 91 test functions compiled/linked without execution. Formatting,
+workspace/all-target checks and clippy with warnings denied passed. Exact M4
+compile-only commands and source-review evidence are recorded in VALIDATION.md.
+Four teams
 completed implementation and cross-review. See docs/VALIDATION.md for commands,
 review findings and their resolution.
 No vanilla oracle, tests, server or clients were run. No compatibility or

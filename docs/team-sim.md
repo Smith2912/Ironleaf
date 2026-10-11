@@ -206,3 +206,46 @@ specification provenance belongs to the parser team's ledger; this test/review
 team did not independently browse or claim release verification. Earlier project
 reference exposure remains acknowledged. Lead owns compilation evidence; no
 compiler, test, runtime, oracle or installation was executed by this team.
+
+## M4 original modified UTF-8 and typed-view review
+
+This milestone authored only `ironleaf-nbt/src/text.rs`, `tests/text.rs`,
+`docs/MODIFIED_UTF8.md` and this append. Lead owns module integration. The frozen
+API supplies byte/unit limits, canonical and documented DataInput group modes,
+a privately constructed immutable borrowed view, exact u16-unit iteration,
+fallible scalar iteration and allocation-free unit equality. Validation counts
+units before each group, checks complete widths and continuation bytes, and
+applies mode-specific encoding rules. Surrogates remain accepted units; scalar
+conversion uses Rust `decode_utf16` errors rather than replacement text.
+
+The optional u16-prefixed Reader helper checks declared byte policy before body
+take and commits its clone only after successful validation. It bounds the body,
+not all remaining transport bytes; every failure preserves the original cursor.
+Eight synthetic test bodies describe boundary units, encoded/literal NUL,
+overlong mode differences, surrogate pairs/unpaired errors, shortened groups,
+continuation/lead rejection, byte/unit budgets, immutable borrowing, equivalent
+unit sequences and prefixed success/transport/validation rollback. No body ran.
+
+Java 25 DataInput's public modified UTF-8 and readUTF prose were consulted;
+`MODIFIED_UTF8.md` links the precise sections and records exposure to displayed
+decoding expressions without copying or mechanical translation. No JDK
+implementation, external codec, game asset or runtime oracle was used. Modes
+implement the owner's frozen policy; DataInputCompatible names documented group
+acceptance and does not establish Java runtime or 26.3 compatibility. Code and
+fixtures remain original GPL-3.0-only; prior exposure remains acknowledged.
+
+Read-only review of `ironleaf-nbt/src/views.rs` found no required correction.
+Exact/reader entry points validate structure before typed construction (45-66),
+and no public conversion from forgeable ParsedRoot exists (69-71). Private
+container fields preserve validated provenance. Child boundary traversal retains
+absolute depth and caller limits (105-113); list errors fuse iteration (145-156),
+compound errors/End fuse iteration (215-227), and array get uses checked index
+multiplication/addition before slicing (236-240). Numeric bit patterns and raw
+names/text are preserved; lookup compares raw bytes and unique lookup scans for
+duplicate names. Lazy traversal may revisit nested bytes and caller-requested
+repeated iteration repeats bounded work; no global lifetime work quota is claimed.
+
+Source review and fixtures do not establish execution evidence. Lead owns
+compile validation; no compiler, tests, server, client, installation or oracle
+was executed by this team. Text validation/iteration allocates no heap memory,
+so no allocation-failure error or allocator-injection claim was introduced.

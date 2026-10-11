@@ -51,3 +51,13 @@ evidence, then reviews parser policies against evidence. Lead owns Cargo,
 internal framed integration and its test source, source review, compile checks,
 shared records and publication. All workers use disjoint paths; no runtime
 execution, imported implementations or game data is authorized.
+
+## M4 ownership
+
+World authors typed views and independent view fixtures; simulation authors
+modified UTF-8 validation, prefixed Reader handling and text fixtures. Protocol
+reviews public encoding evidence and targeted release requirements. Lead adds
+the text module and typed internal frame integration, reviews changed contracts,
+and owns final compile-only validation/publication. Workers cross-review text,
+views and integration read-only. Zero heap use and unit/scalar distinctions are
+explicit policies; no release profile becomes supported through generic parsing.

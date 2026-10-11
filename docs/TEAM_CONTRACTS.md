@@ -104,3 +104,31 @@ data; parse_reader uses a cloned Reader and commits only successful consumption.
 Internal frame ID 1 carries exactly one root, distinct from mutation ID 0 and
 from all Minecraft mappings. Complete malformed roots report errors; incomplete
 transport frames return None. No world or simulation mutation occurs.
+
+## M4 typed views and modified UTF-8
+
+World owns views.rs, its tests, lib.rs parser reuse and NBT_VIEWS.md. Simulation
+owns text.rs, its tests and MODIFIED_UTF8.md. Protocol owns
+M4_PROTOCOL_RESEARCH.md and read-only evidence review. Lead owns module integration,
+typed internal frame access/test source, shared records and compile/publication.
+
+Typed views validate complete structure before construction and do not accept
+public forgeable ParsedRoot input. Collection wrappers have private fields, borrow
+immutable bytes, preserve physical order and reuse bounded traversal. Scalars
+are signed values; floats retain raw bits. Arrays have bounded access and fused
+iterators; list/compound iteration is lazy with explicit errors and no heap use.
+Compound find_first returns the first exact raw-byte name; find_unique scans for
+a second match and reports DuplicateName. No decoded Unicode lookup/deduplication,
+map insertion or game schema interpretation occurs.
+
+Mutf8Limits cap bytes and decoded UTF-16 units. Canonical mode allows NUL only
+as C0 80, excludes other overlongs/raw zero and accepts 1/2/3-byte groups encoding
+code units. DataInputCompatible follows documented readUTF group acceptance,
+including literal zero and overlong groups. Neither allows 4-byte UTF-8 groups.
+Surrogates are valid code units in both; scalars() reports unpaired surrogate
+errors without replacement or String allocation. eq_units compares decoded units
+and does not change raw name lookup. This is a public API-based contract, not
+runtime-verified Java 26.3 acceptance. read_prefixed_mutf8 clones Reader, bounds
+its u16-declared field, validates, then commits only on success. Heap allocation
+budget remains zero. Root modes and internal ILCS/frame envelopes remain separate
+from release NBT, Anvil, packet or durability claims.

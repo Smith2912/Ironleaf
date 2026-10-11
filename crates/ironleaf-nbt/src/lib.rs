@@ -1,6 +1,9 @@
 //! Original bounded, borrowed NBT structural traversal; no AST or heap allocation.
 //! Historical format evidence does not establish Java 26.3 packet compatibility.
 
+pub mod text;
+pub mod views;
+
 use ironleaf_wire::{WireError, primitive::Reader};
 
 const HARD_MAXIMUM_DEPTH: usize = 64;

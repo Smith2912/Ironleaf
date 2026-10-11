@@ -35,3 +35,9 @@ does not. Complete malformed NBT is an error, while incomplete outer framing
 returns None. Outer bytes after the first frame remain for the caller; trailing
 bytes inside that frame's root are rejected. Output borrows the input. This pure
 parse path performs no world, tick or queue mutation and is not a release packet.
+
+M4 adds decode_internal_nbt_view_frame on the same original ID 1. It validates
+the complete root before returning typed borrowed views. Text validation is a
+separate caller-selected operation, never implied by structural success. Duplicate
+compound names remain in physical order; raw-byte first/unique lookup is distinct
+from modified UTF-8 unit equality. No additional IDs or Minecraft mappings arise.

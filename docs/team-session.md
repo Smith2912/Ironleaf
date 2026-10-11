@@ -114,3 +114,21 @@ blocking bounds/transactionality issue. Root-inclusive recursion has a hard 64
 ceiling; input, tags, collections and raw strings have separate caps. Prefix and
 exact-buffer modes are explicit. Strict list policies and experimental unnamed
 root acceptance remain compatibility limits, not release evidence.
+
+## M4 text and typed-view evidence addendum
+
+[M4_PROTOCOL_RESEARCH.md](M4_PROTOCOL_RESEARCH.md) separates canonical modified
+UTF-8 encoding from the wider byte-group acceptance documented by Oracle
+DataInput.readUTF. Both preserve UTF-16 units; optional scalar conversion exposes
+unpaired-surrogate errors without replacement. Typed raw-name lookup preserves
+physical order and duplicate entries, with no inferred normalization or Minecraft
+duplicate-key rule. These API contracts still establish no Java 26.3 NBT use or
+handshake/status schema. No broad searches, compiler or runtime checks occurred.
+
+Read-only M4 text/view review found no blocking algorithm finding. Prefixed text
+validation commits reader state only on complete success; error offsets exclude
+the u16 prefix, and documented original error precedence distinguishes limits
+from malformed groups. Private typed containers follow full structural validation
+and preserve absolute depth. Unit equality and raw-name lookup remain separate.
+A minor UTF-16 documentation wording clarification was sent to the lead; detailed
+review evidence and limits are in M4_PROTOCOL_RESEARCH.md.

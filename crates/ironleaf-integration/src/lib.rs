@@ -1,5 +1,6 @@
 //! Original internal mutation envelope, never a Minecraft packet schema.
 use ironleaf_model::{BlockPos, BlockState, BlockWorld};
+use ironleaf_nbt::views::{RootView, view_exact};
 use ironleaf_nbt::{NbtError, NbtLimits, ParsedRoot, RootMode, parse_exact};
 use ironleaf_sim::{
     AdvanceError, BlockCommand, BlockCommandQueue, BlockEvent, QueueError, Simulation,
@@ -33,6 +34,34 @@ pub enum IntegrationError {
 pub struct InternalNbtFrame<'a> {
     pub consumed: usize,
     pub root: ParsedRoot<'a>,
+}
+
+/// Typed borrowed view of the same original internal envelope ID 1.
+#[derive(Debug)]
+pub struct InternalNbtViewFrame<'a> {
+    pub consumed: usize,
+    pub root: RootView<'a>,
+}
+
+/// Full structural validation precedes typed access; text decoding stays explicit.
+pub fn decode_internal_nbt_view_frame(
+    input: &[u8],
+    frame_limits: FrameLimits,
+    mode: RootMode,
+    nbt_limits: NbtLimits,
+) -> Result<Option<InternalNbtViewFrame<'_>>, IntegrationError> {
+    let Some(packet) = decode_uncompressed(input, frame_limits).map_err(IntegrationError::Wire)?
+    else {
+        return Ok(None);
+    };
+    if packet.id != 1 {
+        return Err(IntegrationError::UnknownInternalCommand);
+    }
+    let root = view_exact(packet.payload, mode, nbt_limits).map_err(IntegrationError::Nbt)?;
+    Ok(Some(InternalNbtViewFrame {
+        consumed: packet.consumed,
+        root,
+    }))
 }
 
 /// Parse one bounded internal frame and exactly one NBT root in its payload.

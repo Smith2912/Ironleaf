@@ -90,3 +90,14 @@ Named/unnamed root modes and strict signed-length rules are explicit contracts,
 not inferred release parity. No artifact metadata lookup was needed during M3.
 New ironleaf-nbt depends only on the authored wire crate and Rust standard library;
 the dependency/license ledger remains otherwise unchanged.
+
+M4 consulted Oracle Java 25 DataInput's modified UTF-8 and readUTF public contracts,
+plus public Character UTF-16 and Rust decode_utf16 API descriptions. Displayed
+format/decoding expressions were reference exposure, not copied implementation.
+New text validation was independently authored with explicit canonical and
+documented-group acceptance modes. This evidence establishes public encoding
+mechanics, not Minecraft 26.3 usage or runtime acceptance. Typed views reuse only
+this branch's authored bounded parser. Float bits, raw name ordering and duplicate
+lookup are original inspection contracts; no game registry/schema was consulted.
+Synthetic tests connect actual framed views and text validation without execution.
+No new dependency, game artifact, imported implementation or runtime program.

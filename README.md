@@ -13,7 +13,9 @@ bounded internal snapshot serialization and atomic decode/restore, with no
 Minecraft storage-format claim.
 M3 adds a borrowed structural NBT parser with explicit named file and unnamed
 network root modes, and an internal framed parsing slice. Strings remain raw
-bytes; this is not verified release NBT or packet-schema compatibility. Compilation
+bytes; this is not verified release NBT or packet-schema compatibility. M4 adds
+typed borrowed views and optional bounded modified UTF-8 validation, preserving
+UTF-16 units separately from scalar character iteration. Compilation
 does not establish compatibility, performance, or correctness at runtime.
 
 Read [the architecture and milestone plan](docs/ARCHITECTURE.md),

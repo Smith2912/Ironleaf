@@ -121,3 +121,32 @@ deliberately narrowed; unnamed root mode is explicit caller policy. The parser
 makes no modified UTF-8, Java 26.3 schema, decompression or persistence claim.
 Lead owns fixture tests, Cargo, integration and compile evidence; this team made
 no shared changes and performed no compile, runtime or installation.
+
+## M4 typed borrowed NBT views
+
+Authored `ironleaf-nbt/src/views.rs`, its public module declaration, eight test
+bodies in `tests/views.rs`, and [NBT_VIEWS.md](NBT_VIEWS.md). Root view APIs perform
+complete structural validation before private container construction and preserve
+Reader rollback. All 12 payload types have typed borrowed access, with floating
+point bit patterns retained exactly and integer arrays decoded on demand through
+checked bounds. Lazy list/compound iterators reuse the existing structural payload
+traversal and retain absolute depth/original limits. No caller-forgeable ParsedRoot
+conversion is exposed. Exact-byte name iteration and lookup preserve duplicates:
+first-match lookup is explicit, unique lookup scans all and rejects ambiguity.
+
+Production view code allocates no heap and copies no payload; arrays/containers
+have private fields. All iterators report Result items and fuse after error/end.
+Text decoding is separate work owned by simulation; no text source was edited.
+No new source imports, artifacts, dependencies or release claims were introduced.
+This team did not compile or execute tests; lead owns compilation and integration.
+
+M4 read-only review of simulation-owned text and lead-owned view-frame integration
+found no required correction. Canonical and documented compatible text modes were
+checked against [Java 25 DataInput format/readUTF prose](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/DataInput.html#readUTF()).
+No implementation was copied or imported. Text validation constructs private
+views before iteration; prefixed field validation commits Reader clones only on
+success. Integration isolates one bounded frame then calls full typed root
+validation. Raw-name lookup remains separate from decoded-unit equality. The
+simulation reviewer independently found no required correction in views source,
+eight tests or NBT_VIEWS.md. These are source-review findings, not runtime parity
+or executed test evidence.

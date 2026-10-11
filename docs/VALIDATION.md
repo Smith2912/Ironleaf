@@ -153,3 +153,41 @@ Next bounded task: typed borrowed NBT payload views and explicit modified UTF-8
 validation from public encoding contracts, with byte/unit budgets and compile-only
 source cases; continue release-specific packet evidence. Runtime acceptance stays
 with the human owner, and unproven release profiles remain disabled.
+
+## M4 typed views and encoded units evidence
+
+On 2026-10-11 the final M4 candidate passed the commands above: formatting,
+workspace/all-target compilation, test linking with --no-run, and clippy with
+warnings denied. Seven crates and 91 test functions compiled; none executed.
+Offline two-job builds used CARGO_INCREMENTAL=0. No new dependencies or installs.
+
+Nineteen M4 test bodies describe signed values/array extrema, preserved float
+bits, lazy container order, raw duplicates and lookup, borrowed views, limits,
+Reader rollback, UTF-16 code-unit boundaries, canonical/noncanonical groups,
+NUL, paired/unpaired surrogates, malformed/truncated input, prefixed fields,
+and actual typed internal frame/text composition. Test assertions remain unproved
+at runtime. Canonical unit validation is not well-formed UTF-16 validation;
+scalar iteration reports unpaired surrogates, without replacement or String.
+
+World authored typed views; simulation authored text validation and Reader helper;
+protocol checked public encoding evidence and both implementations. World reviewed
+text/integration; simulation reviewed views; lead reviewed every changed source
+and test plus cross-package contracts. No blocking source finding remained. A
+minor misleading UTF-16-validity comment was corrected before final compilation.
+Full structural validation precedes private containers; public ParsedRoot metadata
+cannot bypass that boundary. Raw name equality remains separate from unit equality.
+Production parser/view/text operations perform zero heap allocations. Repeated
+lookups/rescans are caller-driven work, not a cumulative CPU quota.
+
+Canonical and DataInputCompatible modes have documented policies and body-relative
+errors. Compatible acceptance follows public API group rules, not a tested Java
+runtime or release decoder. Structural strings remain raw unless the caller
+explicitly validates. Root modes, ILCS snapshots and internal frame ID 1 remain
+separate from Minecraft format/packet claims. No server, client, oracle, gameplay,
+automated join or test executable ran; no game archive/data/source was imported.
+
+Next bounded task: canonical modified UTF-8 output into caller-owned buffers,
+with size preflight, byte/unit limits and unchanged buffers on failure; a small
+paired NBT write slice can then reuse these contracts. Continue release-specific
+handshake/status evidence. Java 26.3 resolvers remain disabled, and human-owned
+runtime acceptance remains pending.
