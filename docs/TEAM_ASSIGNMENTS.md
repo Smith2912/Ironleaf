@@ -88,3 +88,11 @@ independent lifecycle fixture source and reviews production. Protocol reviews
 state/error custody and parity blockers. Lead wires modules, reviews all changed
 source, updates shared evidence, compiles only and publishes M7 before starting
 M8. No mutable lifecycle escape or implicit destructive cleanup is introduced.
+
+## M8 ownership
+
+World owns operator grammar and its document; simulation owns ordered runner,
+independent runner fixture source and its document. Protocol reviews all shared
+contracts, production and source fixtures. Lead owns new crate Cargo/lib types,
+independent parser vectors and connected raw-input fixture, final source review,
+compile-only checks and publication. M7 is separately published before M8 work.

@@ -18,6 +18,13 @@ typed borrowed views and optional bounded modified UTF-8 validation, preserving
 UTF-16 units separately from scalar character iteration. Compilation
 does not establish compatibility, performance, or correctness at runtime.
 
+M5 adds paired original NBT records and canonical text output. M6 adds bounded
+trusted-root host persistence and one-chunk edits/checkpoints; M7 adds explicit
+lifecycle/dirty-discard rules. M8 connects these through bounded original operator
+commands in ironleaf-host. Nine library crates now provide an edit/save/reload
+application boundary. No CLI, game server, vanilla storage or packet mapping exists.
+Windows directory-sync acknowledgement and crash recovery remain unproved.
+
 Read [the architecture and milestone plan](docs/ARCHITECTURE.md),
 [provenance](docs/PROVENANCE.md), and [validation](docs/VALIDATION.md).
 

@@ -1,0 +1,16 @@
+[package]
+name = "ironleaf-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ironleaf-integration = { path = "../ironleaf-integration" }
+ironleaf-model = { path = "../ironleaf-model" }
+ironleaf-sim = { path = "../ironleaf-sim" }
+ironleaf-storage = { path = "../ironleaf-storage" }
+
+[lints]
+workspace = true

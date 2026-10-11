@@ -174,3 +174,15 @@ FinishBlocked. A caller must retain and resolve that returned owner; dropping it
 or terminating a process defeats RAM preservation and is outside the API guarantee.
 Unconfirmed Windows checkpoint visibility retains dirty state and cannot silently
 be treated as clean shutdown. No destructive recovery or automatic discard default.
+
+## M8 operator contract
+
+Explicit total-byte/raw-line/command caps bound parser admission. Entire input
+validation precedes actual-count command reservation and any lifecycle operation.
+Exact ASCII grammar has no paths, aliases, comments, finish or implicit save.
+Runner checks complete typed batch count and reserves actual outcome capacity
+before all actions. An accepted batch executes in order with one result per
+command and continues after lifecycle errors; it is not a transaction. Caller
+retains lifecycle ownership, including dirty state on errors, and must handle
+finish separately. Explicit discard remains explicit even inside a batch; no
+error is treated as permission for cleanup, retry or forced unload.

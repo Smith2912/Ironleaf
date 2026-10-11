@@ -223,3 +223,25 @@ required correction. Final load errors wrap host failures as Host and editor
 construction failures as Edit. Lead's finish-only result_large_err lint allowance
 is consistent with returning the entire dirty owner inline without allocating
 during blocked shutdown; HOST_LIFECYCLE.md records the reason and drop limitations.
+
+## M8 bounded operator parser
+
+Authored ironleaf-host/src/parser.rs and OPERATOR_COMMANDS.md. Exact original
+ASCII grammar uses only space/tab tokens, LF lines and optional terminal CR;
+controls, non-ASCII, unsupported keywords/arity and integer syntax/range errors
+are rejected. Complete first-pass validation/counting precedes actual-count
+fallible vector reservation and second-pass emission. Fixed token storage avoids
+per-line allocations. Input, raw-line and command bounds remain independent;
+blank lines consume byte/line budgets. Parsing performs no host mutations or I/O.
+Lead owns shared interfaces, parser test source and compilation; simulation owns
+the runner/fixtures. No compile, tests, runtime, filesystem fixtures, installations,
+imports or deployments were performed by this team.
+
+Protocol read-only review found no required parser correction. World-team review
+of simulation's runner.rs and four independent runner fixture bodies found no
+required correction: count/outcome reservation precede actions, full input parsing
+precedes lifecycle access, serial results retain indexes and continue after errors,
+Edit failures remain events, checkpoint tokens are fresh, and caller ownership
+persists. Fixture source covers rejected suffixes/counts without prefix mutation,
+ordered status/errors, explicit durability-dependent unload/reload, conflict and
+capacity events. These reviews establish source consistency only, not execution.

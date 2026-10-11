@@ -311,3 +311,47 @@ M7 publishes independently. Continue directly into M8 bounded original operator
 commands over lifecycle/edit/storage, parsing and reserving bounded outcomes before
 execution, with no implicit discard and no application/test launch. The completeness
 matrix now lists connection/login/configuration/play/worldgen and acceptance blockers.
+
+## M8 connected operator application evidence
+
+Final frozen M8 passed cargo fmt --all -- --check, cargo check --workspace
+--all-targets --offline -j 2, cargo test --workspace --no-run --offline -j 2 and
+cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings on Windows,
+with CARGO_INCREMENTAL=0. Nine crates; 145 authored test functions, 144 enabled
+for this target compiled/linked. The previous Unix-only fixture remains source-
+review-only. No test executable, operator command, filesystem fixture, CLI,
+server/client/oracle or automated join ran. No installs/external dependencies.
+The documented finish-only size-style lint exception from M7 remains unchanged.
+
+Eleven new bodies (five parser vectors, four runner fixtures, two connected input
+fixtures) describe exact grammar and integer extrema/overflow/signs, byte/line/count
+limits, CRLF/control/non-ASCII handling, blanks and large configured caps, complete
+invalid-suffix rejection, ordered NoResident/dirty/capacity/conflict outcomes, explicit
+checkpoint visibility/unload/discard/reload and caller-owned blocked finish recovery.
+They compose real parser, lifecycle, simulation and persistence API source; none
+executes. Allocation-failure rollback is reviewed from reservation placement, not
+runtime fault injection. Assertions remain unverified.
+
+World authored parser and reviewed runner; simulation authored runner/four fixture
+bodies and reviewed parser; protocol reviewed all production/shared types and eleven
+fixtures; lead owned shared types/Cargo, independent parser vectors, raw-input
+composition fixtures and final review/compilation. No blocking finding remains.
+No whole-batch rollback is promised: input/command/reservation rejection occurs
+before actions, while accepted batches continue serially after per-command errors.
+Host failure/durability distinctions and explicit dirty-discard policy are preserved.
+Lifecycle is always borrowed by the application, never consumed or automatically
+finished. A separate caller finish operation must retain a blocked owner.
+
+The nine-crate original slice now has a concrete operator input -> ordered world
+edit/event -> checkpoint -> explicit unload/reload boundary. It remains library-
+only, with no Java packet/registry/worldgen/vanilla-save mapping or runnable server.
+No correctness/performance/crash-recovery/compatibility claim follows from compilation.
+Full end-to-end Java connection/login/configuration/play/worldgen and acceptance
+blockers are visible in COMPLETENESS.md. Release profiles remain disabled.
+
+M7 was separately reviewed, compiled and published before M8 began. Next precise
+M9 is a bounded two-chunk session with aggregate/per-chunk capacity, ordered
+cross-boundary edit routing, per-chunk revision/generation/dirty ownership, explicit
+load/unload and independent checkpoint reports. Earlier visible saves remain if a
+later save fails; no filesystem-wide transaction or implicit dirty eviction.
+Continue four teams, source review, compile-only checks and isolated publication.

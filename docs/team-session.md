@@ -191,3 +191,20 @@ filesystem scenarios, compiler or runtime were executed by this worker. Release
 connection/login/configuration/play/world-generation/persistence gaps remain
 explicit. The proposed M8 boundary is a strictly bounded raw-line native operator
 application composing the original slice, with no unverified Minecraft packets.
+
+## M8 operator review addendum
+
+[M8_OPERATOR_REVIEW.md](M8_OPERATOR_REVIEW.md) records read-only review of the
+bounded operator library parser/runner, five parser fixtures, four runner fixtures
+and two connected raw-input fixtures. No source blocker remains. Complete input
+validation and actual-count fallible reservations precede mutation. Accepted
+commands execute serially with indexed results and continued per-command errors;
+the batch is not transactional. Invalid suffixes prevent all supplied operations.
+Fresh checkpoint tokens, explicit clean/discard unload and borrowed lifecycle
+ownership preserve existing contracts; finish remains a separate caller operation.
+
+No compiler, test body, filesystem scenario, process, server or runtime was
+executed by this reviewer. Release data/schema/runtime gaps and Windows directory
+uncertainty remain explicit. M9's next original slice is a bounded two-chunk
+session with cross-boundary edits and independent per-chunk checkpoint reports,
+not a whole-world transaction or inferred Minecraft support.

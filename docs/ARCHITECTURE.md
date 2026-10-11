@@ -102,6 +102,7 @@ lifecycle and persistence. No Pumpkin/Bukkit/Fabric compatibility is promised.
 | M5 delivered | Canonical modified UTF-8 output and original paired NBT chunk record | Compile only; exact fields/root modes/entry policy, no vanilla save or durable I/O claim |
 | M6 delivered | Bounded trusted-root host persistence and original edit/checkpoint/reload slice | Windows compile only; visible commit and sync acknowledgement distinguished, crash recovery unproved |
 | M7 delivered | One-resident lifecycle with explicit dirty discard and returned blocked finish ownership | Compile only; no default resident replacement/autosave; Rust drop still caller responsibility |
+| M8 delivered | Bounded original operator application joining lifecycle/edit/checkpoint/reload | Compile only; parse preflight and ordered outcomes, no runtime/Java commands claim |
 | Later transport/world slices | Release-supported status/login/configuration; canonical world and durable storage | Verified packet/format contracts first; authentication/encryption/compression/recovery budgets; human observations when runnable |
 | Later Java gameplay | Small Java simulation slices: movement, inventory, block interaction, then entities/ticks | Each slice lists full ordering/side-effect chain and coverage; user supplies in-game evidence; no broad parity claim |
 | Later Java breadth | Broader Java behavior and performance characterization | Expand documented scenario coverage; performance improvements require separately authorized measurement |
@@ -212,3 +213,30 @@ M8 next connects this lifecycle to bounded original operator commands and ordere
 outcomes in a native host application boundary. This is a coherent world edit/save/
 reload path, not a Minecraft packet adapter or a Java login/play implementation.
 No filesystem fixture or executable is launched during authoring.
+
+## M8 connected original operator application
+
+ironleaf-host is a ninth library crate exposing bounded raw ASCII operator batches
+through the existing lifecycle, simulation and host persistence. It is a callable
+native application boundary, not a CLI/stdin process, server, socket or Minecraft
+command implementation. Input takes explicit total-byte, raw-line-byte and command
+caps. Full grammar/range validation and actual-count reservation precede command
+execution. The outcome vector is reserved before any lifecycle action.
+
+Status/create/load/edit/checkpoint/unload clean|discard execute serially with one
+indexed outcome per command. A lifecycle error does not halt later commands; the
+accepted batch is not transactional and later explicit actions still run. Edit
+conflicts/world failures remain ordered simulation events. Checkpoint captures a
+fresh token and reports generation/durability; no implicit retries or overrides.
+Parse/count/allocation rejection causes no host action. The caller owns lifecycle
+through every borrowed call and invokes finish separately, handling blocked owner.
+There is no finish command or end-of-input behavior that drops pending state.
+
+Next precise authorized milestone M9 is a bounded two-chunk world session: stable
+coordinate lookup and deterministic edit/event routing across x/z boundaries,
+per-chunk revisions/generations/dirty flags, explicit bounded load/create/unload,
+and separate checkpoint outcomes for each chunk. Preflight capacity before load
+or edit; reject dirty eviction. Preserve independently committed records on later
+failure and label multi-chunk save as independent commits, never all-world atomic.
+Connect a cross-boundary edit/save/unload/reload source fixture. Do not add vanilla
+world generation, Java packet IDs, imported registry data or a profile fallback.

@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "ironleaf-host"
+version = "0.1.0"
+dependencies = [
+ "ironleaf-integration",
+ "ironleaf-model",
+ "ironleaf-sim",
+ "ironleaf-storage",
+]
+
+[[package]]
 name = "ironleaf-integration"
 version = "0.1.0"
 dependencies = [

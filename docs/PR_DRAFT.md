@@ -1,28 +1,32 @@
 ## Description
 
-Adds an explicit one-resident lifecycle around original host persistence and edit
-checkpoints. Load/create reject resident replacement before disk access. Ordinary
-unload refuses dirty state; explicit discard reports dropped RAM and never deletes
-or rewrites disk data. Blocked finish returns the complete lifecycle and writer
-lock for caller recovery, without a new allocation. Rust drop/process termination
-remain caller responsibility; must_use is not a persistence guarantee.
+Adds ironleaf-host, a bounded original operator application library connecting
+create/load/edit/checkpoint/unload/status to world simulation and host persistence.
+Exact ASCII input is validated in full under byte/line/command limits before any
+action. Actual command and result capacities are fallibly reserved first. Accepted
+commands then run serially, preserving indexed errors and simulation failure/conflict
+events; the batch is not transactional and later explicit actions still execute.
 
-Stale checkpoint, corrupt data and I/O failures preserve resident ownership and
-existing host error distinctions. Windows unconfirmed checkpoint durability keeps
-dirty state and still blocks ordinary unload. This is an original library workflow,
-not Minecraft gameplay, vanilla storage or a runnable Java server. Completeness
-now identifies exact connection/login/configuration/play/worldgen evidence gaps.
+The caller keeps lifecycle ownership on every return. No finish command, implicit
+save, dirty discard, retry, process exit, CLI or network entry point exists. Dirty
+unload and blocked finish retain M7 policies; Windows unconfirmed checkpoint durability
+still keeps dirty state. Source fixtures connect raw operator input to edit/save/
+discard/reload, without claiming Minecraft commands, packets or vanilla storage.
 
 ## Validation
 
-Four-team implementation/independent source review completed. Eight crates and
-133 Windows-enabled test functions compile/link without execution; one additional
-Unix-only fixture remains source-reviewed. Formatting, offline two-job all-target
-check, --no-run test linking and clippy passed. A scoped result_large_err exception
-on finish preserves allocation-free return of the whole blocked owner. See
-VALIDATION.md for findings and limits. No test, filesystem scenario, server/client,
-or oracle ran. Main, baseline branches/local changes and Railway stay separate.
-Human opens PRs and owns runtime acceptance. M8 bounded native operator commands
-follow directly; unsupported release profiles stay disabled.
+Four-team production/fixture review completed without an open blocker. Nine crates
+and 144 Windows-enabled test functions compile/link with --no-run; 145 are authored
+including a Unix-only source fixture. Formatting, offline two-job all-target checks
+and clippy passed. The documented scoped finish size-style exception remains.
+No tests, filesystem scenario, operator command, server/client/oracle or automated
+join ran. No dependencies/installs or deployment changes. Main/baseline branches
+and existing local changes remain preserved; human opens PRs and owns runtime tests.
+
+M7 was published separately. Next M9 connects a bounded two-chunk session and ordered
+cross-boundary edits with independent per-chunk checkpoints. COMPLETENESS.md identifies
+unresolved Java connection/login/configuration/play/worldgen contracts and acceptance.
+Supported profile selection stays disabled. This original library tree must not be
+merged as an ordinary compatibility fix or deployed over the separate fork baseline.
 
 > This description was drafted by an AI agent (Codex, GPT-6).

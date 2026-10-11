@@ -388,3 +388,39 @@ Rust dropping a lifecycle is still not a persistence barrier. Lead owns compile
 validation and publication gates. HOST_LIFECYCLE.md was reviewed against the
 final source; direct error layers and clean reload's lack of retroactive
 directory-sync evidence are accurate.
+
+## M8 original operator runner and independent fixtures
+
+This milestone authored only `ironleaf-host/src/runner.rs`, `tests/runner.rs`,
+`docs/OPERATOR_RUNNER.md` and this append. Lead owns shared types, module/Cargo
+integration and compilation. `run_commands` checks whole-batch command count and
+fallibly reserves actual outcome capacity before any lifecycle action. It emits
+one zero-based indexed result per serial command and continues after lifecycle
+errors. Status inspects metadata without I/O; create/load success is conditional;
+edit retains conflict/world-failure events; checkpoint freshly prepares a token;
+unload forwards only its explicit policy. It keeps the lifecycle borrowed and
+does not introduce finish, automatic save/load or retry.
+
+`run_input` parses the whole supplied input before handing commands to the runner.
+Invalid suffixes, parser policy/reservation rejection and runner reservation
+failure cannot apply earlier commands. Accepted batches have per-command behavior,
+with no rollback promise after a previous command succeeds. Standard host I/O,
+uncertain publication and allocation/termination limitations remain explicit.
+
+Four independent source-only fixture bodies cover ordered continuation,
+NoResident and dirty-unload errors, zero-entry capacity failures retained as edit
+events, conflict events, checkpoint/unload durability branches, explicit discard,
+reload, empty/status commands, whole-batch count rejection and invalid-suffix
+snapshot/tick/disk preservation. Fixture creation has 32 bounded collision attempts
+and cleanup owns only its successfully created root. No fixture code, filesystem
+operation, compiler or test executed; outcome reservation and actual-count
+allocation are reviewed in source without fault injection.
+
+Read-only review of `host/src/parser.rs` and OPERATOR_COMMANDS.md found no required
+correction: input/raw-line/ASCII/control bounds, fixed six-token storage, strict
+signed/unsigned grammar and checked conversion agree with frozen requirements.
+The allocation-free first pass validates/counts all accepted lines before actual-
+count reservation; the second pass is deterministic over immutable borrowed input.
+World review of runner/source fixtures found no required correction. Work used
+only this branch's original contracts with existing provenance/GPL-3.0-only,
+without external implementations, game assets or Minecraft compatibility claims.

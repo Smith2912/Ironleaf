@@ -126,3 +126,11 @@ original host/editor contracts. No external implementation, game schema/data or
 new dependency is imported. Explicit discard changes original resident RAM only;
 no vanilla world migration is claimed. GPL-3.0-only and prior exposure unchanged.
 Fixtures remain source-only; lifecycle invariants are not runtime acceptance proof.
+
+M8 ironleaf-host grammar/runner/types and fixture source were independently authored
+from original lifecycle contracts and owner requirements. This new GPL-3.0-only
+library depends only on authored integration/model/sim/storage crates and Rust std;
+no third-party implementation or new registry dependency. State IDs and commands
+remain original opaque policies, not Minecraft registries/commands. No new external
+source, game data/archive or runtime program was used. Prior exposure remains
+accurately recorded; no legal clean-room or compatibility claim is introduced.
