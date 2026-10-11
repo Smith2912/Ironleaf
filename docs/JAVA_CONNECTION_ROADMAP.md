@@ -175,3 +175,7 @@ Explicit host fields now construct validated candidate chunk outer payloads and 
 ## M46 concrete world-light computation
 
 Original local block light is now derived from explicit host emission/attenuation and historical boundary values, with bounded preallocation/propagation and immutable owner custody. It supplies no modern light masks or packed update bytes. Stateful output delivery remains a concrete network gap; compatible section/light/dimension/registry facts, bootstrap and authenticated admission remain release gates.
+
+## M47 owned output custody
+
+Complete uncompressed frame allocations now have a bounded owner, private process/sequence tokens, checked front offsets and retained-capacity receipts. Admission interprets only frame structure; local acknowledgement is neither peer processing nor phase permission. Terminal discard closes the owner explicitly. Next source work is finite output scheduling against the remaining suffix and stateful keepalive/teleport correlation. Registry/dimension/section/light semantics, configuration/bootstrap and secure login remain separate gates; copied frame bytes carry no world freshness.

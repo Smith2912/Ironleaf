@@ -320,3 +320,7 @@ Typed construction reuses the finite M44 factual relay and original crate-privat
 ## M46 independently specified light computation
 
 The finite monotone solver follows an explicitly independent original contract over original resident world APIs and fictional host-provided state properties/boundaries. Seven prospective fixtures and production received four-team source review; the compiler identified fixture integer annotations subsequently repaired. No external implementation, protocol data, registry contents, assets or archive was read/imported for this algorithm. No dependencies/licenses changed or runtime executed; no Minecraft lighting or legal clean-room claim follows.
+
+## M47 original delivery ownership
+
+The bounded allocation owner follows an independently specified local custody contract and reuses only the original bounded frame parser. Eight independent fixture bodies and two typed-frame connected bodies remain prospective source, without transport or helper execution. No new protocol facts, game implementation, schemas, registry contents, assets or archives were fetched/imported. No dependency/license change occurred. Local tokens and receipts establish no actual peer delivery, authentication, compatible game behavior or legal clean-room claim.
