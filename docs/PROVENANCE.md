@@ -257,3 +257,7 @@ The bounded queue, inline outcome custody and eight connected fixture bodies wer
 ## M33 original body occupancy and size audit
 
 Host-owned bounded body boxes, exact contact policy and revision-bound joint wrapper were independently authored over original contracts. Nine fixture bodies compile only. Compiler LLVM text supplied static value widths/allocation evidence without executing a probe. No game source/data/registry/assets, external dependency, credential or protocol fact was imported. Prior exposure and attribution unchanged; no legal clean-room or vanilla parity claim.
+
+## M34 original serial occupied queue
+
+Original M32 serial custody was independently extended through M33 occupied placement, with separately reviewed result-width/count budgets. Six fixtures were authored outside Cargo/Git, promoted after exact M33 publication and compiled without execution. Compiler LLVM text supplied static row/allocation values without a runtime probe. No game source/data/assets, dependency, credential or protocol fact imported; prior exposure/attribution and unverified parity remain unchanged.

@@ -18,6 +18,7 @@ pub mod lifecycle;
 pub mod movement;
 pub mod occupancy;
 pub mod occupied_placement;
+pub mod occupied_placement_queue;
 pub mod placement;
 pub mod recovery_plan;
 pub mod recovery_receipts;

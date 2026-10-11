@@ -81,3 +81,5 @@ M31 implements [joint item/world placement](docs/M31_ITEM_PLACEMENT.md). Trusted
 M32 adds [bounded serial item placement](docs/M32_ITEM_QUEUE.md). Requests see earlier joint commits; original intents, per-request metadata and failed action proposals survive queue consumption. Eight new bodies compile only. The [next obstacle](docs/M32_INTEGRATION_REVIEW.md) is bounded actor-body occupancy before placement.
 
 M33 adds [trusted actor-body occupancy](docs/M33_OCCUPANCY.md) before [joint item placement](docs/M33_OCCUPIED_PLACEMENT.md), with exact contact policy and aggregate actor/world revision revalidation. Nine new bodies compile only. [Compiler size evidence](docs/M33_COMPILER_SIZE_REPORT.md) and enforced retained-value budgets constrain inline custody growth without runtime probes.
+
+M34 connects [bounded occupied placement dispatch](docs/M34_OCCUPIED_QUEUE.md) to fresh per-request actor/world observations and retained original intent/proposal custody. Six new bodies compile only. [Static occupied-row evidence](docs/M34_COMPILER_SIZE_REPORT.md) records592-byte rows and enforced per-batch payload limits.

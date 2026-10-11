@@ -1,0 +1,31 @@
+# M34 original serial occupied-placement queue review
+
+Initially read the parent draft and all six independent protocol fixture bodies outside Git/Cargo. After parent-confirmed promotion, reread the formatted actual `integration/src/occupied_placement_queue.rs`, all six bodies in `integration/tests/occupied_placement_queue.rs` and the new static budgets. No required source correction was found. This worker executed no compiler, test, helper, callback, filesystem fixture, socket, binary or scenario. Parent-owned compile-only evidence is a separate gate.
+
+## Whole admission and result custody
+
+The queue enforces hard 256 pending/per-dispatch caps and fallibly reserves complete pending storage at construction. Full push preserves existing requests. Whole advance checks pending count, checked dispatcher successor, request credits and actual-count result allocation before charging or invoking placement. These failures preserve queue, dispatcher step, work and authoritative owners. Empty acceptance advances only the dispatcher step. Accepted batches charge all requests and consume the complete FIFO, including failed attempts; cancellation subsequently removes only requests still pending.
+
+Results retain common dispatcher step, original zero-based index, token, full intent and actor-global/world sequence observations at the end of that request. Inline Action failures retain private immutable occupied proposals without mutable owner borrows or staged candidates. The scoped large-enum allowance avoids a fallible failure-box allocation after earlier commits. Separate compile-time assertions now cap OccupiedAttemptError and QueuedOccupiedPlacementResult at 1024 bytes each, their checked hard-count row product at 256 KiB, and the checked pending-intent product at 32 KiB. Matching three-name/static-value arrays support parent-owned compiler inspection without runtime probes. The extended fixed-object sum includes both new types with M33's overcounted sum and remains capped at 16 KiB. The additional terms are already individually bounded; this is a finite nonrecursive authored value-payload budget, not peak memory or a compiler stack-frame promise. Vec allocations remain descriptors in fixed-value widths, not fixed arrays of 256 stack rows.
+
+## Serial current observations
+
+Each request independently proposes and immediately applies against current Actors, Bindings and ResidentInteractions. A second actor's proposal observes the global actor revision and world step after the first successful joint commit. Immutable body/shape catalogs and host policy stay fixed for dispatch. Live binding and expected actor revision are still checked by the item-placement path. No pending intent stores resolved actor authority, occupancy permission or a refreshed revision.
+
+An accepted per-request failure consumes that request and preserves earlier commits. Nested query, occupancy and staging quotas are shared across attempts and retain their existing no-refund semantics. Count admission does not reserve enough nested work for every row: later WorkLimit is deliberately an individual result, without whole-batch rollback. A recovered proposal can be retried explicitly using fresh credits, but its captured owner, actor-global/world sequences and live authority must still pass existing checks. A later successful row can make that proposal stale.
+
+## Six independent source fixture bodies
+
+The whole-admission fixture checks hard caps, full push, per-dispatch count versus request-credit precedence, unchanged pending/work, cancellation and empty acceptance. The two-actor case uses two physical slots and explicit empty bodies: each capture/apply spends two slot allowances, so both accepted rows spend eight. World rows observe steps 3 then 4 and aggregate actor revisions initial+1 then initial+2; each actor loses one item, revisions become 1, and fourteen notices remain.
+
+The missing-body case spends two slots for each capture and returns UnmappedActor for both requests. It performs no joint staging/debit and keeps world step/global actor revision unchanged, while consuming dispatcher requests. The repeated-same-actor case commits the first request, then rejects the second captured revision 0 against actual 1 before its occupancy scan. Only first capture/apply spend four of six slots; indices and final row observations remain unfiltered.
+
+The six-slot shared-work case spends four slots for the first capture/apply, then two for the second capture. Its second apply cannot fund inspection and returns Action custody at world step 3/current aggregate actor revision. The second actor remains revision 0, first commit/notices remain, queue is empty and request credits are consumed. Fresh retry work funds only the explicit recovered apply; it commits world step 4 and the second actor revision 1. No stale pre-first-commit evidence is substituted.
+
+The notice-full case accepts and consumes a queue request, charges occupancy/staging, drops candidates and returns the complete proposal with actor revision unchanged. Canceling the already-consumed queue returns zero. Explicit pending-notice cancellation leaves world step unchanged, permitting the recovered proposal to pass its sequence guard; retry with new work commits once, spends action credit only on success and regenerates seven notices.
+
+Fixture acquisition source uses canonical temporary parent paths, at most 32 exclusive owned-child attempts and guarded owned-child cleanup. No filesystem or helper body ran. Source assertions establish intended cases only, not executed transaction, allocator or OS evidence.
+
+## Remaining limits
+
+The queue is an original serial attempt dispatcher, not a multi-request actor/world transaction, fairness scheduler, authentication layer, vanilla placement rule or disk commit. Geometry/occupancy/staging bounds constrain authored work but do not promise wall-clock rate or global physical-memory ceilings. Compile-only validation, actual-target static sizes and compiler-emitted allocation/frame evidence are parent-owned; runtime assertions remain unexecuted. Promotion did not change the reviewed six-slot recovery, serial authority or error-consumption semantics.

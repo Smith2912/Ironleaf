@@ -179,3 +179,7 @@ Bounded serial joint placement now preserves original request and failed proposa
 ## M33 scope
 
 Original immutable body geometry, bounded readonly overlap/contact checks and occupied joint placement are implemented. Missing mappings fail closed; empty mappings are explicit nonblocking policy. Nine source bodies compile only. Object-size/count assertions and static compiler allocation review establish no runtime stack, vanilla body-rule, authenticated play or disk-atomicity guarantee.
+
+## M34 scope
+
+Serial occupied placement now captures current owner revisions after earlier commits, preallocates all result custody and preserves failed action proposals. Six source bodies compile only. Body-aware movement, cross-actor motion collisions, support/multi-block rules and vanilla geometry remain absent; auth/recovery gates unchanged.

@@ -125,3 +125,7 @@ Serial joint item-intent dispatch is implemented. Placement still lacks bounded 
 ## M33 next connected slice
 
 Occupancy-gated synchronous item placement is implemented. Next is serial occupied intent dispatch with fresh per-request actor/world observations, bounded preallocated outcome custody and its own retained-row budget. Body geometry is immutable host policy; movement remains point-based and body-aware movement, support/multi-block rules and vanilla admission remain absent. Auth/recovery gates unchanged.
+
+## M34 next body-aware movement seam
+
+Occupancy-gated placement queue is implemented. Current movement remains point-based. Next safe contract needs bounded exact host-body sweeps against admitted resident geometry, explicit touch/starting-overlap policy and current actor/world evidence with no mutation on rejection. No vanilla dimensions/resolution/stepping can be inferred from opaque states. See M34_INTEGRATION_REVIEW.md; runtime/auth/parity/durability gates remain separate.

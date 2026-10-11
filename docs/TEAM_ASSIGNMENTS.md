@@ -170,3 +170,7 @@ Simulation owns M31 actor staging/counter source and its review; world owns snap
 ## M33 ownership
 
 World owns occupancy source/contract; simulation owns additive actor scan getters, integration/Java retained-size assertions and audit; protocol owns nine connected fixtures/requirements/review. Lead owns occupied wrapper/exports, independent review, static compiler evidence, compile-only validation and publication. Existing four authorized teams retained. M34 production/fixture drafts stay outside Cargo/Git until exact M33 publication; workers execute no compiler/runtime.
+
+## M34 ownership
+
+Lead owns occupied queue/export/dedicated static budgets/compiler evidence; protocol owns six connected fixtures/requirements/review; world and simulation independently review all source/fixtures/new budgets. Existing four authorized teams reused and files frozen before final compile/publication. Supplemental protocol size-review evidence recorded under M34; exact published M33 files preserved. No worker executes compilers/helpers/runtime; lead compile-only.
