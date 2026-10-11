@@ -12,7 +12,7 @@ remain pending even as implementation proceeds.
 | Primitive VarInt/fixed-width/string encoding | Original bounded codecs | Passed check/clippy; test source compiled only | Historical generic spec only; policy differences unresolved |
 | Uncompressed framing | Borrowed decoder, bounded encoder | Initial library/test source checked | Unverified; version limits unresolved |
 | Compression/encryption/transport | Bounded original socket-free stream/driver/connection owner; compression/encryption and OS transport absent | M12-M14 compile/source evidence only | No network, fairness or liveness acceptance |
-| Status/login/configuration/authentication | Opt-in reference-backed Java26.3 handshake/status candidate plus generic experimental session; login/transfer/config/auth absent | M11 compile-only evidence | Derived schema layouts, prose-only caps; original policy gaps and runtime acceptance missing; full profile disabled |
+| Status/login/configuration/authentication | Opt-in handshake/status candidate; pure eleven-role login codecs and fail-closed authentication gate; login transport/authentication/transfer/configuration absent | M11-M15 compile/source evidence only | Derived layout agreement and original policies; no authenticated session or runtime acceptance; full profile disabled |
 | Registries and data packs | Not implemented | N/A | Missing lawful release data provenance |
 | Chunk coordinate and resident state ownership | Original resident store plus validated snapshot restore | Passed check/clippy; test source compiled only | Not a vanilla world implementation |
 | Internal snapshot serialization | Bounded original ILCS v1 codec plus atomic decode/restore | M2 compile evidence in VALIDATION.md | No vanilla format or durability claim; assertions unexecuted |
@@ -94,3 +94,17 @@ network compatibility remain unverified. The next authorized milestone is bounde
 pure login codecs and a fail-closed authentication boundary from parent-supplied
 pinned derived layouts. Crypto/session-service/negotiation/configuration/play gates
 remain unresolved and unsupported; no offline shortcut enables login.
+
+## M15 login codec progress and next gates
+
+Pure eleven-role payload codecs and a borrowed claimed-hello gate now compile as
+original bounded infrastructure. LoginGate stops at AuthenticationBlocked and has
+no success/bypass transition. Existing status transport rejects login. Clientbound
+Finished/compression fields encode only; signatures/identities/JSON/Identifier
+semantics and negotiated security installation remain unverified or absent.
+M15_LOGIN_EVIDENCE records exact parent custody, shared-derived-source limitations,
+field caps and weaker prose facts. Next authenticated vertical slice requires
+RSA/key/challenge/digest/session-service/identity-binding evidence and reviewed
+crypto/TLS dependencies plus exact flush/switch/prerequisite ordering. Further pure
+compression envelope work can proceed only under explicit original bounds and
+separate evidence, without activating a network login or weakening online mode.

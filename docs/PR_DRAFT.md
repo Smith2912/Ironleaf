@@ -1,29 +1,35 @@
 ## Description
 
 Original Rust Ironleaf replacement in an isolated branch. Nine library crates
-separate bounded wire/NBT parsing, opt-in Java candidate state, original world/
-simulation and storage. The old main/review fork and Railway baseline are preserved.
+separate bounded wire/NBT, opt-in Java candidate state, world/simulation and storage;
+the old main/review fork and Railway baseline remain preserved.
 
-M14 connects fixed-slot transport custody to the status candidate. Checked aggregate
-logical input/output/scratch/frame reservations and one bounded transient builder
-precede allocation. Round-robin sweeps share global/per-owner work credits and
-rotate full-cycle starting opportunities. Stale generations reject; failed admission
-returns transport. Cancellation reports owned discard and explicit closed retirement
-returns transport once. No callbacks are introduced outside caller-driven sweeps.
+M14 bounds connection admission, generation handles, logical buffer reservations
+and shared sweep work. Full-cycle starts rotate; close/cancel/retire keep explicit
+transport custody. M15 adds pure borrowed login payload codecs for eleven relayed
+layouts, fixed sixteen-property storage and counted bounded payload writers. A
+separate LoginGate returns an untrusted hello claim then stops at AuthenticationBlocked.
+There is no bypass, authenticated-success, security installation or configuration
+transition; existing status transport still rejects login.
 
-Derived schema provenance and original policies remain documented. No full release
-profile, login authentication, compression, encryption, configuration, play or lawful
-registry mapping is enabled. Next bounded login codecs fail closed at security gates.
+Field/resource caps, derived-source provenance and unvalidated semantic boundaries
+are explicit. Parent endpoint metadata and historical crypto mechanics document
+remaining host/service/identity/negotiation evidence; they authorize no auth traffic.
+No imported game implementation/data, full release profile or deployment is supplied.
 
 ## Validation
 
 Four-team source review; formatting, offline two-job all-target compilation,
---no-run test-source linking and clippy passed.203 authored test functions,202 Windows
-enabled; one existing Unix-only fixture remains source-only. No tests/callbacks,
-sockets/server/client/oracle/gameplay, auth requests, credential generation,
-filesystem scenarios, installs, new dependencies, deployments, merges or agent PRs.
-Human opens PRs and owns runtime acceptance. Logical bounds are not exact heap/time
-quotas; fairness/liveness and compatibility remain unverified. This replacement
-must not deploy over the baseline or merge as routine fork cleanup.
+--no-run linking and clippy passed.217 authored test functions,216 Windows enabled;
+one Unix-only fixture source-reviewed. Eleven new codec plus three gate fixtures
+compiled and never executed. No tests, callbacks, crypto/auth requests, credentials,
+sockets/server/client/oracle/gameplay, filesystem scenarios, installs, dependencies,
+deployment, merges or agent PRs. Human owns PR opening and runtime acceptance.
+
+Logical reservations are not exact heap/time quotas. Fairness/liveness, Java26.3
+compatibility, authenticated identity and security negotiation remain unverified.
+Next authenticated slice needs reviewed cryptographic/service/identity binding and
+exact modern activation ordering; online-mode security stays fail-closed. This
+replacement must not deploy over the old baseline or merge as routine fork cleanup.
 
 > This description was drafted by an AI agent (Codex, GPT-6).

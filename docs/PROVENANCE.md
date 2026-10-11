@@ -158,3 +158,22 @@ Independently authored socket-free driver composes M12ownership with caller-supp
 ## M14 original connection management
 
 Connection admission, reservations, generation handles, scheduling and retirement are independently authored original resource policies. No new external source, implementation, game data, dependency or licence is imported. Cancellation is explicit discard of owned queues, with no external-byte rollback or OS shutdown claim. Authored scripted fixtures are compile/source evidence only. Prior reference exposure remains recorded; no legal clean-room or observed fairness/liveness claim.
+
+## M15 bounded login facts and original codecs
+
+Parent supplied finite ordered field facts for eleven LOGIN roles from the same
+pinned derived-data sources documented in M15_LOGIN_EVIDENCE.md. This desktop team
+retrieved no full schema, game code/JAR/data or new public source. Secondary agrees
+layouts but omits primary caps; shared derivation is not independent official
+validation or underlying-content rights clearance. Prose-only compression/AES
+facts and unresolved RSA/service/identity/order/configuration details are recorded,
+not implemented. Codecs and fail-closed gate are independently authored from field
+requirements, with no mechanical translation, new dependencies or legal clean-room
+claim. Fixtures are authored source, not network captures or observed acceptance.
+
+Parent additionally relayed metadata-only first-party endpoint discovery and
+historical/general crypto mechanics. Exact custody and modern gaps are recorded
+in M15_LOGIN_EVIDENCE and JAVA_CONNECTION_ROADMAP. This worker made no discovery,
+HTTP authentication or crypto/source lookup. Endpoint facts are not authentication
+authorization; historical mechanics are not modern verified protocol choices.
+The gate remains fail-closed and no new dependency, secret or session is created.

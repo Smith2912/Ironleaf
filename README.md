@@ -43,3 +43,5 @@ M12 adds a bounded [candidate stream owner](docs/M12_STREAM.md) for fragmented/c
 M13 adds a [bounded socket-free callback driver](docs/M13_DRIVER.md), connecting caller read/write results to candidate stream ownership. Shared budgets, directional Pending, EOF and partial-write acknowledgement are explicit. No callback, socket or network scenario has executed.
 
 M14 adds [bounded connection ownership](docs/M14_CONNECTIONS.md): fixed admission slots, generation handles, aggregate buffer/work credits and round-robin sweeps. Closing, cancellation and explicit retirement keep transport custody visible. Fairness and liveness remain design claims pending user runtime checks.
+
+M15 adds pure bounded [login field codecs](docs/M15_LOGIN_CODECS.md) for eleven parent-supplied pinned layouts and a separate [fail-closed login gate](docs/M15_LOGIN_GATE.md). A decoded hello is an untrusted identity claim and stops at AuthenticationBlocked. No authentication, security negotiation, configuration transition or login transport support is enabled.

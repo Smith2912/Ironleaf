@@ -210,3 +210,14 @@ Shared whole-call processing credits never reset inside IO loops. Operation cred
 ## M14 connection contract
 
 Fixed slots retain closed owners until explicit retirement. Rejected admission returns the transport; stale generation handles fail without owner mutation. Aggregate buffer credits are checked before allocation and per-owner drive credits are clamped against shared sweep credits. Every sweep visits a slot at most once, including vacant slots, and caller event capacity is checked before callbacks. Cancellation discards only owned queues with explicit reporting; acknowledged external bytes cannot be recalled. Source scheduling intent is not observed fairness or liveness.
+
+## M15 login contract
+
+Pure payload decoding is borrowed and fully consumed; encoding validates complete
+fields before allocation. Protocol field caps and original resource limits are
+distinct. Booleans decode nonzero as true and write canonical0/1; UUIDs are16bytes,
+profile success requires its session UUID. Identifiers and JSON syntax are separate
+semantic gates. A decoded hello is an untrusted name/UUID claim; LoginGate stops at
+AuthenticationBlocked and supplies no success/bypass/configuration transition.
+Existing status transport still rejects login. No encryption/compression/auth mode
+or negotiated state changes follow from field encoding.

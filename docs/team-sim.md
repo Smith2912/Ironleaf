@@ -628,3 +628,47 @@ transport timing or progress. M15 login facts replace the earlier time-policy
 proposal; no such policy implementation was written. All scripts and tests are
 original bounded source fixtures with no imported implementation, decompiled code,
 schema data or game assets. Existing provenance/license and runtime gates remain.
+
+## M15 pure login payload codec fixtures
+
+Added eleven independent source fixture bodies in `java/tests/login.rs`, using only
+the parent's bounded factual field excerpts after the M14 publication boundary.
+Literal payload vectors cover all five serverbound and six clientbound roles,
+with direction IDs separate from encoded payloads, ordered UUID bytes, signed
+non-ZigZag VarInts, property/signature order and the mandatory trailing session
+UUID. These are authored vectors, not captured traffic or imported schema files.
+Encoder comparisons against literal bytes supplement round-trip assertions.
+The final wide-cap body independently assembles profile-name and Identifier
+32767-unit exact/overflow payloads, property value32767/name64/signature1024
+boundaries (including512 supplementary signature characters), and each decoder's
+one-unit overflow rejection before the one-million-byte operator payload cap.
+
+Fixtures cover nonzero Boolean acceptance and canonical 0/1 output, optional
+absence versus present-empty data, false-option trailing rejection, every
+truncated prefix of fixed layouts, unknown IDs and exact trailing payload checks.
+Array cases accept keys above512 bytes, apply operator caps, reject negative/huge
+lengths and enforce the separate5120-byte cookie cap. String cases cover UTF-16
+and three-times-byte boundaries, supplementary characters, invalid standard UTF-8,
+the server-ID20 limit and disconnect262144-unit/786432-byte edge. Property lists
+cover16/17, order, negative counts and field caps. Independent payload/rest caps
+and invalid limits reject decoding/encoding; identifier and JSON syntax remain
+unvalidated strings as specified.
+
+Read-only codec review found no required correction: borrowed decode performs no
+heap allocation, the fixed private property array limits loops, checked count-only
+encoding validates before fallible output reservation, and output excludes IDs and
+framing. Debug formatting redacts packet/property contents. The separate login
+gate and its three parent-owned fixture bodies were reviewed without a finding:
+only a valid hello advances to AuthenticationBlocked, malformed/unexpected input
+preserves AwaitHello, close is terminal, and no authentication bypass exists.
+
+Independent world/protocol review of all eleven codec bodies found no semantic
+correction. Codec contract documentation was reviewed without a finding.
+A preliminary lead compile check found a fixture borrowed temporary;
+it was corrected by binding the dynamic byte array before decode. No tests,
+compiler, callbacks, authentication, crypto, fetch, clients/servers or programs
+were executed by this team. The lead owns final compile-only validation and
+publication. Authentication, encryption, compression, negotiation, configuration,
+transport integration and runtime release acceptance remain unsupported/unproved.
+No external implementation, decompiled code, full dataset or assets were read or
+imported here; parent evidence confidence and existing provenance/license apply.

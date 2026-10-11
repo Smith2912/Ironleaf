@@ -2,6 +2,8 @@
 pub mod candidate;
 pub mod connections;
 pub mod driver;
+pub mod login;
+pub mod login_gate;
 pub mod profile;
 pub mod session;
 pub mod status;

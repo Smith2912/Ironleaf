@@ -331,3 +331,29 @@ M15 bounded login codecs with fail-closed transitions, replacing the deadline
 proposal; deadlines/host sockets and authentication/configuration/play/lawful-data
 compatibility remain separate gates. Source-only fixtures cannot prove runtime
 fairness, allocation failure or transport interoperability.
+
+## M15 finite login evidence and fail-closed review addendum
+
+[M15_LOGIN_EVIDENCE.md](M15_LOGIN_EVIDENCE.md) and the packet ledger addendum
+record parent/team-relayed eleven directional layouts at the same pinned derived
+references, separate primitive/cap evidence and unresolved security/transition
+prose. No full schema or implementation was fetched/imported by this worker;
+agreement is not independent official evidence or underlying-data permission.
+Mandatory Finished session UUID, no guessed key512 bound, and Identifier/JSON
+syntax limits are explicit.
+
+[M15_LOGIN_REVIEW.md](M15_LOGIN_REVIEW.md) records independent read-only codecs,
+module/gate/contract and eleven codec plus three gate fixture bodies. No source
+blocker or required fixture correction remains. Decode borrows exact bounded
+payloads without heap allocation; properties use private fixed16 storage. Encoding
+preflights complete checked length/field limits before fallible actual reservation.
+Nonzero Boolean decode/canonical output normalize bytes intentionally. Debug
+redacts codec and Hello field content; caller field access/logging stays external.
+
+LoginGate accepts only a parsed untrusted Hello claim and commits to
+AuthenticationBlocked, with no bypass/success/reset/offline transition. Finished
+and Compression encoders cannot authorize login completion or security install.
+General/status login rejection remains. No compiler/test/callback/runtime,
+authentication service, crypto/dependency adoption or new schema retrieval was
+performed by this worker. Authentication/configuration/play, negotiation/order,
+lawful registries/world data and actual compatibility remain separate gates.

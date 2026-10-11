@@ -505,3 +505,33 @@ No callback, tests, sockets, server, auth request, credentials, game/oracle, ins
 new dependency, Railway change or deployment. Fairness/liveness remain design and
 source claims, unverified at runtime. M14 is separately published before M15 login
 codecs; online authentication/security remains blocked rather than bypassed.
+
+## M15 compile-only evidence - 2026-10-11
+
+Final formatting/check, offline workspace all-target compilation, test-source
+linking with --no-run and clippy with warnings denied passed using installed
+Windows Rust1.97.1, two jobs and CARGO_INCREMENTAL=0. Nine crates,217 authored test
+functions,216 Windows-enabled; one existing Unix-only fixture remains source-only.
+Eleven codec and three gate fixture bodies compiled and never executed. Initial
+compile found a fixture temporary borrow; corrected with a named local. Clippy
+flagged the fixed-array Finished variant; a scoped documented allowance retains
+allocation-free sixteen-property decoding rather than adding heap indirection.
+No remaining compiler/clippy or four-team source-review blocker.
+
+Literal vectors cover eleven directional layouts, UUID/field order, mandatory
+session UUID, Boolean canonicalization, optional/rest distinction, negative and
+bounded lengths, UTF8/UTF16, property/string/cookie bounds, exact/trailing payloads
+and original policy preflight. Gate fixtures cover untrusted hello->blocked,
+malformed/unexpected preservation and explicit terminal close. Allocation failure,
+modern authentication/security ordering and every platform remain unverified.
+No fixture, test, crypto/callback, HTTP/auth request, secret/credential generation,
+socket/server/client/oracle/gameplay/filesystem scenario executed. No software,
+dependency, deployment, Railway change, main merge or agent-opened PR.
+
+M14 was separately published and verified before M15. Parent-relayed schema and
+metadata/historical crypto facts retain custody and modern uncertainty labels in
+M15_LOGIN_EVIDENCE; no desktop lookup or import. Existing status transport rejects
+login; the pure gate stops at AuthenticationBlocked with no bypass/success method.
+Codec fields do not enable authenticated login, negotiated compression/encryption,
+configuration/play, or a broad Java26.3 profile. Runtime fairness/liveness and
+compatibility remain user-owned unverified gates.

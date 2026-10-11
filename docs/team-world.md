@@ -375,3 +375,29 @@ caps, returned admission ownership, stale generations, sparse/full
 cursor behavior, local/global usage, retirement/cancel and bounded event tails agree.
 The MAX-generation exhaustion branch was reviewed but not reached by public fixtures.
 No callbacks/tests/compiler execution by this team. M14 source/docs frozen.
+
+## M15 pure bounded login payload codecs
+
+Authored java/src/login.rs and M15_LOGIN_CODECS.md against eleven parent-pinned
+direction/role facts. Borrowed exact decoders allocate no heap; fixed16 ordered
+property descriptors preserve raw semantics; mandatory session UUID and independent
+UTF16/UTF8, array/rest/cookie/payload bounds are explicit. Pure payload encoders perform
+complete successful count/preflight before fallible reservation and canonical fill,
+excluding packet IDs/framing. JSON/identifier syntax, crypto/auth and Java malformed
+acceptance gaps remain unresolved; no standalone512key cap invented. Packet/property
+Debug redacts contents. Read-only lead gate/three fixtures review found no required
+correction; it accepts only claimed Hello then blocks authentication with no play
+path. Lead wiring/compile and simulation codec fixtures remain separate ownership.
+No compiler/tests/runtime/callbacks/crypto/auth/socket/file operations, fetches,
+installs, implementation/data imports or deployment by this team.
+
+Reviewed eleven independent codec fixture bodies with no required correction; literal
+roles/UUIDs, Boolean normalization, exact truncation/trailing behavior, independent
+array/string/property/rest/payload caps and large Disconnect limits match source.
+Simulation codec/gate read-only review found no correction. Adopted lead-approved
+ClientboundLogin-only large_enum_variant allowance: bounded16inline property descriptors
+avoid heap allocation; platform diagnostic832enumbytes is not a portable layout promise.
+M15 source/docs frozen; no compilation or execution by this team.
+
+Final independent boundary fixture covers profile/identifier/value32767 unit caps,
+property64 and signature1024 (supplementary characters), plus each +1 rejection.

@@ -108,3 +108,35 @@ states explicit. Before any compatibility claim, obtain separately authorized
 owner observations for the exact supported connection/identity/configuration/
 bootstrap scenario and boundary behavior. Compilation, candidate schema agreement
 or a status success cannot establish login/play/security/world parity.
+
+## M15 implemented boundary and remaining work
+
+M15 implements the finite parent-relayed LOGIN payload layouts as bounded pure
+codecs, separately from the still-status-only stream/driver/connection manager.
+LoginGate accepts a decoded claimed hello then stops at AuthenticationBlocked.
+No host can mark verification complete through this gate, and no security or
+configuration transition is supplied. See M15_LOGIN_EVIDENCE and M15_LOGIN_GATE.
+
+Security integration still needs evidenced RSA/key/challenge/digest/service and
+identity binding, reviewed dependency/licence/advisory/platform contracts, and
+exact compression/encryption flush/switch order. The parent prose candidates are
+recorded, not defaults. Idle/drain deadlines, OS transport and user-run acceptance
+remain additional transport gates. Pure codec compilation is not authenticated
+login, full Java26.3 support or permission to use an offline security shortcut.
+
+## Additional parent auth evidence received 2026-10-11
+
+Parent reports metadata-only first-party discovery of production session.verify
+and session.join endpoints from discovery.minecraftservices.com/minecraft/client.
+This establishes locators, not HTTP methods/schemas/error behavior, verified
+identity binding, credentials or authorization for an authentication request.
+M15_LOGIN_EVIDENCE records the exact endpoints and custody without a desktop fetch.
+
+Historical authored encryption/login references and general Oracle BigInteger/
+RFC8017 mechanics add evidence candidates for SPKI, RSAES-PKCS1-v1_5, CFB8 streams
+and signed digest formatting. They do not establish Java26.3 cryptographic sizes,
+challenge rules, service validation, transfer/shouldAuthenticate=false handling
+or partial-write negotiation activation order. Old1.12.2 UUID-string success and
+direct-play transitions are deliberately excluded. Keep the gate blocked while
+security dependencies and host/transport verification are unresolved; no custom
+crypto or security claim follows from primitive library calls.

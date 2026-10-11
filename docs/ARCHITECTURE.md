@@ -264,3 +264,17 @@ TransportDriver owns CandidateStream and fallibly reserved initialized read scra
 ## M14 bounded connection owner
 
 ConnectionManager owns fixed preallocated slots of driver and transport. Checked aggregate input/output/scratch/frame reservations and a separate conservative single-driver transient allowance precede admission. Generation handles reject stale access; rejected admission returns the transport. Round-robin sweeps visit each slot at most once, use caller event storage and clamp per-owner work against remaining aggregate credits. Explicit cancellation reports discard; closed owners retain capacity until retirement returns transport once. Allocator excess and external transport memory/callback cost are outside logical accounting. No OS close, clock, threads or runtime fairness claim is introduced. Next authorized slice is pure login codecs and a fail-closed in-memory authentication boundary from bounded parent-supplied layouts, with security negotiation still unsupported.
+
+## M15 pure login boundary
+
+Borrowed login payload codecs cover eleven bounded parent-supplied field layouts;
+writers count and validate before fallible allocation. UUID bytes and profile
+properties remain fields, not verified identities or signatures. Byte-array/rest
+caps are original server resource limits; schema string/cookie/property caps are
+recorded separately. Pure payloads carry no framing or encryption/compression.
+LoginGate decodes hello then blocks authentication permanently until explicit
+close. No API accepts unauthenticated success, disables online security or enters
+configuration/play. Status transport still rejects login. Security primitives,
+service identity verification, negotiated switch timing and prerequisites need
+further evidence and reviewed dependencies. Derived-source agreement and compile
+checks do not establish runtime or official schema compatibility.

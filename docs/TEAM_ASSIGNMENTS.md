@@ -120,3 +120,11 @@ World authored callback driver/contracts; simulation authored independent script
 ## M14 ownership
 
 World authors connections.rs and contract; simulation authors independent manager fixture source; protocol reviews production/contracts/fixtures and records the review. Lead owns cancellation seam and module wiring, cross-package review, shared evidence, compile-only validation and publication. Four teams retain disjoint writes. M14 publishes before the parent-supplied bounded login codec milestone; no socket/runtime/security shortcut is authorized.
+
+## M15 ownership
+
+World authors login payload codecs and contract; simulation authors independent
+literal codec fixture source; protocol records bounded parent evidence and reviews
+all source/contracts/fixtures. Lead owns fail-closed gate and its three source
+fixtures, module wiring, shared docs, final compilation and isolated publication.
+M14 published first. No authentication, crypto, secrets, services or runtime checks.

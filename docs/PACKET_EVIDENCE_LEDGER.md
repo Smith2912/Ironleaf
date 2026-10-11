@@ -166,3 +166,45 @@ The last URL is constructed from the parent's exact revision/path and was not
 retrieved here. Named bounded excerpts have parent custody, date 2026-10-11;
 no dataset permission follows. The opt-in adapter remains a reference candidate,
 while generic release resolution stays evidence-blocked.
+
+## M15 parent-provided finite LOGIN layout relay
+
+On 2026-10-11 the parent/world relayed eleven directional LOGIN layouts agreeing
+between the same pinned mj41 packet-schema/table references and Dallas protocol
+schema identified above. No additional full schema was retrieved by this worker.
+The finite ordered-field/cap table is in
+[M15_LOGIN_EVIDENCE.md](M15_LOGIN_EVIDENCE.md): serverbound IDs0..4 Hello/Key/
+QueryAnswer/Acknowledged/CookieResponse and clientbound IDs0..5 Disconnect/Hello/
+Finished/Compression/Query/CookieRequest. Finished includes mandatory session UUID;
+field/string/property/cookie caps are mc26 candidate facts absent from the secondary.
+Shared derivation and stale/opaque source limitations remain, rather than becoming
+official evidence through agreement. The scoped permission is factual reference
+for authored bounded codecs, not generated schema/data import or rights clearance.
+
+Parent-provided primitives include Boolean nonzero read/canonical zero-one write,
+presence Boolean, UUID sixteen big-endian bytes, nonnegative VarInt array/list
+length and unprefixed remaining bytes; Identifier uses string framing with syntax
+unvalidated. Array/rest/payload operator caps are original independent admission
+policy. Encoding fields is not authentication permission. The separate pure gate
+may accept a parsed Hello claim only to AuthenticationBlocked; general/status
+login rejection and generic target evidence block remain.
+
+Prose-only crypto/compression/configuration facts and missing RSA/key/challenge/
+digest/session/identity/transfer/offline/ordering/switch/resource contracts are
+listed separately in M15_LOGIN_EVIDENCE. No crypto, compression, session service,
+configuration or play transition is activated. No runtime/capture/service operation,
+dependency adoption or implementation source translation occurred here.
+
+M15 final parent handoff, 2026-10-11, reports first-party
+[client discovery](https://discovery.minecraftservices.com/minecraft/client)
+session.verify/session.join endpoint declarations only. It also reports
+[historical Protocol Encryption revision13871](https://c4k3.github.io/wiki.vg/Protocol_Encryption.html)
+RSA key/wrapping/AES/SHA1 formatting prose and
+[historical Login](https://c4k3.github.io/wiki.vg/Protocol.html#Login) old compression
+boundary ordering. This worker did not fetch them or call the service. Their
+limited evidence scope and modern unresolved service/identity/crypto/switch
+contracts are detailed in M15_LOGIN_EVIDENCE; old UUID-string/direct-play layouts
+are not adopted. Parent-reported OracleJava25 BigInteger formatting and RFC8017
+section7.2 failure guidance lack exact supplied locators here and are explicitly
+unretrieved. No endpoint metadata or historical agreement activates authentication,
+credentials, compression, cipher state or gate progression.
