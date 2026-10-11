@@ -1,0 +1,9 @@
+# This deployment branch is staging-specific; keep this root config off review/main branches.
+# Prepared for root discovery without a pending-service custom config path.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/ironleaf/Dockerfile"
+
+[deploy]
+numReplicas = 1
+restartPolicyType = "NEVER"
