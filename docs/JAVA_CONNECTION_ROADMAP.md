@@ -163,3 +163,7 @@ dialog/custom-click disputes, secure login and compatible play remain unresolved
 ## M42 original world projection
 
 Readonly logical 16-cube output now connects resident original states to explicit opaque caller IDs under shared cell/comparison credits and immutable owner/map borrows. This supplies no Minecraft palette, registry membership, send freshness after borrows end or configuration/play activation. Finite evidence for actual outbound section/chunk layout and bootstrap contents/order remains the next protocol prerequisite, alongside secure login.
+
+## M44 bounded play candidate codecs
+
+A finite pinned relay supports pure keepalive, position/acceptance and opaque chunk/light outer parsing/encoding plus frame construction. Float bits and ordered data remain explicit. Current game-mode VarInt is corroborated by authored prose; previous-mode sentinel still gates join-game. Typed outer construction, section spatial/order/count evidence, registry/dimension association, light semantics, bootstrap and secure login remain next gates. No phase or client join is enabled. See M44_PLAY_FACTS_RELAY and M44_INTEGRATION.

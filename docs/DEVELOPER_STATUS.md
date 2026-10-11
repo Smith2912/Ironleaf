@@ -39,11 +39,13 @@ M42 exports bounded readonly resident-section projection with explicit caller-su
 
 M43 adds an original borrowed palette container over those logical cells, with first-occurrence opaque IDs and bounded non-crossing index words. Its format is independent of Minecraft wire sections. Manual section evidence remains insufficient for a compatible encoder.
 
+M44 adds pure candidate keepalive/position and opaque chunk-with-light outer payloads plus bounded frame construction. It preserves float bits and optional compound NBT structure; no correction or light semantics follow. Chunk encoding currently requires an existing validated outer payload; typed construction remains next. Join previous-mode sentinel and compatible section encoding remain unresolved.
+
 Compiler evidence covers ten workspace crates with offline all-target checking,
-fixture linking using --no-run and Clippy warnings denied. The final candidate has477 authored
-fixture bodies,476 Windows-enabled and one retained Unix-only source body.
-Seven new M43 palette bodies compiled and linked without execution.
-Exact current evidence is recorded in M43_INTEGRATION.md. No fixture, helper,
+fixture linking using --no-run and Clippy warnings denied. The final candidate has490 authored
+fixture bodies,489 Windows-enabled and one retained Unix-only source body.
+Thirteen new M44 payload/frame bodies compiled and linked without execution.
+Exact current evidence is recorded in M44_INTEGRATION.md. No fixture, helper,
 geometry, filesystem scenario, executable, server/client/oracle or network ran.
 Compilation and source review establish no runtime acceptance or speed/parity.
 

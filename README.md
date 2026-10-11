@@ -98,3 +98,5 @@ registry semantics. Authentication, bootstrap and finish remain blocked.
 M42 adds [bounded resident state projection](docs/M42_WORLD_CONNECTION_DESIGN.md) using explicit caller mappings and immutable owner custody. Six more fixtures compile only; [integration evidence](docs/M42_INTEGRATION.md) records the current gates. No registry dataset, palette or chunk packet is supplied.
 
 M43 adds an [original bounded palette container](docs/M43_PALETTE_CONTRACT.md) over resident projections. Seven more fixtures compile only. [Compiler evidence](docs/M43_INTEGRATION.md) distinguishes original packing from unverified Minecraft section encoding.
+
+M44 adds [bounded candidate play payloads](docs/M44_PLAY_CONTRACT.md) and [pure outbound framing](docs/M44_FRAME_CONTRACT.md) for keepalive, position and opaque chunk/light outer data. [Compiler evidence](docs/M44_INTEGRATION.md) records thirteen new unrun bodies and the typed-builder/section/bootstrap gaps.

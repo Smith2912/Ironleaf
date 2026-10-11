@@ -15,3 +15,6 @@ pub mod stream;
 pub use session::{Phase, Session, SessionError, SessionEvent, SessionStep};
 pub use status::{StatusError, StatusInfo};
 pub mod retained_sizes;
+
+pub mod play;
+pub mod play_frame;

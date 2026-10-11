@@ -308,3 +308,7 @@ Independently authored logical section projection and six fixtures use only exis
 ## M43 original palette contract
 
 Original first-occurrence opaque-ID palettes and low-first non-crossing numeric words derive solely from the declared independent contract and original projection APIs. Seven fixtures and production received four-team source review. No wire format, registry membership, actual data, external implementation/dependency or license change is imported. Manual protocol section claims arriving concurrently remain separate finite evidence for future work, without a compatibility or clean-room claim.
+
+## M44 finite play facts and original codecs
+
+Parent finite relay cites pinned mj41/Dallas schemas and authored BungeeCord/NeoForged prose in M44_PLAY_FACTS_RELAY.md. This executor did not fetch/import schemas, game implementation, linked decompiled diffs, archives, assets or registry contents. Independently authored codecs retain opaque sections, raw float bits and structural compound NBT with explicit bounds. Four-team complete source review covers thirteen unexecuted fixture bodies. No dependencies/licenses changed; shared derived provenance and prior reference exposure remain documented, without legal clean-room or compatibility claims.
