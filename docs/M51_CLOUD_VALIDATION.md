@@ -81,8 +81,8 @@ are independent. Capture requires valid live handles, clean known generation and
 a matching FileAndDirectorySynced actor receipt. The receipt is a caller assertion,
 not evidence that an identity file was saved or anyone authenticated.
 
-Restore preserves borrowed snapshot custody on errors and creates fresh handles
-and revocable grants. Dirty mutations, stale/foreign/duplicate inputs, uncertain
+Restore preserves borrowed snapshot custody on errors and creates fresh handles;
+reconnect issues revocable grants. Dirty mutations, stale/foreign/duplicate inputs, uncertain
 receipts and unknown identities fail closed. Capture conservatively refuses
 u64::MAX generation because existing prepare_checkpoint checks the next generation.
 The stored pair contains no live handles, binding tokens or auth verdicts.

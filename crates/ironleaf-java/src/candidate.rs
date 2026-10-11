@@ -67,7 +67,7 @@ impl Java26_3StatusCandidate {
             },
         };
         Ok(Self {
-            session: Session::new_with_transfer(schema, 3)?,
+            session: Session::new_with_transfer(schema, 3, true)?,
         })
     }
 
@@ -77,8 +77,9 @@ impl Java26_3StatusCandidate {
 
     /// Process one frame, borrowing hostname bytes and returning owned responses.
     /// Errors/incomplete input preserve phase. Caller bounds receive/retry work.
-    /// Strict protocol match, exact payloads, request-before-ping and value echo
-    /// are original policies, not release acceptance or timestamp-meaning claims.
+    /// Protocol -1 is accepted only for status discovery; responses advertise 777.
+    /// Exact payloads, request-before-ping and value echo retain original policy;
+    /// this narrow observed behavior establishes no login or gameplay support.
     pub fn receive<'a>(
         &mut self,
         input: &'a [u8],

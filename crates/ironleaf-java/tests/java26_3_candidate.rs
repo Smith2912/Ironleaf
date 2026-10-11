@@ -1,5 +1,5 @@
-//! Authored vectors from parent-pinned factual references, not captured traffic.
-//! Source/compile evidence only; no Java/client/server compatibility execution.
+//! Original isolated regressions from factual references and authored vectors.
+//! One replay below uses parent-provided captured inputs; no reference runs here.
 use ironleaf_java::{
     Phase, Session, SessionError, SessionEvent, StatusError, StatusInfo,
     candidate::{CandidateLimits, Java26_3StatusCandidate},
@@ -51,6 +51,58 @@ fn awaiting_ping() -> Result<Java26_3StatusCandidate, SessionError> {
     session.receive(HANDSHAKE, info())?;
     session.receive(REQUEST, info())?;
     Ok(session)
+}
+
+#[test]
+fn parent_supplied_discovery_inputs_replay_both_ports_and_exact_ping() -> Result<(), SessionError> {
+    // Parent-supplied official input capture: localhost:25575, -1/status + request.
+    // Hex: 1300ffffffff0f096c6f63616c686f737463e7010100.
+    let official = [
+        0x13, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 9, b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's',
+        b't', 0x63, 0xe7, 1, 1, 0,
+    ];
+    let mut candidate_port = official;
+    candidate_port[18] = 0xe8; // Parent's candidate input differed only at port25576.
+    let ping = [9, 1, 1, 2, 3, 4, 5, 6, 7, 8];
+    for (input, port) in [(official, 25575), (candidate_port, 25576)] {
+        let mut session = candidate()?;
+        let handshake = session
+            .receive(&input, info())?
+            .ok_or(SessionError::UnexpectedPacket)?;
+        assert_eq!(handshake.consumed, 20);
+        assert_eq!(
+            handshake.event,
+            SessionEvent::Handshake {
+                address: "localhost",
+                port,
+            }
+        );
+        let response = session
+            .receive(&input[handshake.consumed..], info())?
+            .ok_or(SessionError::UnexpectedPacket)?;
+        assert_eq!(response.consumed, 2);
+        let SessionEvent::StatusResponse(bytes) = response.event else {
+            return Err(SessionError::UnexpectedPacket);
+        };
+        let packet = decode_uncompressed(&bytes, FRAME)?.ok_or(SessionError::UnexpectedPacket)?;
+        assert_eq!(packet.id, 0);
+        let mut reader = Reader::new(packet.payload);
+        let json = reader.string_utf8(StringLimits {
+            maximum_bytes: 98_301,
+            maximum_utf16_units: 32_767,
+        })?;
+        // Local configuration is intentionally independent of the official JSON.
+        assert!(json.contains("\"protocol\":777"));
+        assert!(reader.remaining().is_empty());
+        let pong = session
+            .receive(&ping, info())?
+            .ok_or(SessionError::UnexpectedPacket)?;
+        assert_eq!(pong.consumed, ping.len());
+        assert_eq!(pong.event, SessionEvent::Pong(ping.to_vec()));
+        assert_eq!(session.phase(), Phase::Closed);
+        assert_eq!(session.receive(&ping, info()), Err(SessionError::Closed));
+    }
+    Ok(())
 }
 
 #[test]
@@ -165,6 +217,134 @@ fn signed_ping_echo_is_eight_big_endian_bytes_and_then_closed() -> Result<(), Se
 }
 
 #[test]
+fn status_discovery_advertises_release_protocol_and_echoes_then_closes() -> Result<(), SessionError>
+{
+    // Independently encoded inputs exercise the parent's finite protocol -1 fact.
+    let input = handshake(-1, b"discovery", 25565, 1)?;
+    for value in [i64::MIN, -1, 0, i64::MAX] {
+        let mut session = candidate()?;
+        let step = session
+            .receive(&input, info())?
+            .ok_or(SessionError::UnexpectedPacket)?;
+        assert_eq!(step.consumed, input.len());
+        assert_eq!(
+            step.event,
+            SessionEvent::Handshake {
+                address: "discovery",
+                port: 25565,
+            }
+        );
+        assert_eq!(session.phase(), Phase::AwaitRequest);
+        let response = session
+            .receive(REQUEST, info())?
+            .ok_or(SessionError::UnexpectedPacket)?;
+        let SessionEvent::StatusResponse(bytes) = response.event else {
+            return Err(SessionError::UnexpectedPacket);
+        };
+        let packet = decode_uncompressed(&bytes, FRAME)?.ok_or(SessionError::UnexpectedPacket)?;
+        assert_eq!(packet.id, 0);
+        assert_eq!(packet.consumed, bytes.len());
+        let mut reader = Reader::new(packet.payload);
+        assert_eq!(
+            reader.string_utf8(StringLimits {
+                maximum_bytes: 98_301,
+                maximum_utf16_units: 32_767,
+            })?,
+            "{\"version\":{\"name\":\"candidate\",\"protocol\":777},\"players\":{\"max\":1,\"online\":0,\"sample\":[]},\"description\":{\"text\":\"original candidate\"}}"
+        );
+        assert!(reader.remaining().is_empty());
+        assert_eq!(session.phase(), Phase::AwaitPing);
+        let ping = encode_uncompressed(1, &value.to_be_bytes(), FRAME)?;
+        let pong = session
+            .receive(&ping, info())?
+            .ok_or(SessionError::UnexpectedPacket)?;
+        assert_eq!(pong.event, SessionEvent::Pong(ping.clone()));
+        assert_eq!(pong.consumed, ping.len());
+        assert_eq!(session.phase(), Phase::Closed);
+        assert_eq!(session.receive(REQUEST, info()), Err(SessionError::Closed));
+    }
+    Ok(())
+}
+
+#[test]
+fn discovery_exception_never_accepts_other_protocols_or_nonstatus_selectors()
+-> Result<(), SessionError> {
+    let mut session = candidate()?;
+    for (protocol, next) in [
+        (-1, -1),
+        (-1, 0),
+        (-1, 2),
+        (-1, 3),
+        (-1, 4),
+        (-1, i32::MAX),
+        (-2, 1),
+        (i32::MIN, 1),
+        (0, 1),
+        (776, 1),
+        (778, 1),
+        (i32::MAX, 1),
+    ] {
+        assert_eq!(
+            session.receive(&handshake(protocol, b"a", 1, next)?, info()),
+            Err(SessionError::UnsupportedProtocol {
+                received: protocol,
+                expected: 777,
+            })
+        );
+        assert_eq!(session.phase(), Phase::Handshake);
+    }
+    Ok(())
+}
+
+#[test]
+fn discovery_preserves_incomplete_malformed_and_exact_payload_boundaries()
+-> Result<(), SessionError> {
+    let valid = handshake(-1, b"a", 1, 1)?;
+    let mut session = candidate()?;
+    for end in 0..valid.len() {
+        assert_eq!(session.receive(&valid[..end], info())?, None);
+        assert_eq!(session.phase(), Phase::Handshake);
+    }
+    let mut trailing = valid.clone();
+    trailing[0] += 1;
+    trailing.push(0);
+    assert_eq!(
+        session.receive(&trailing, info()),
+        Err(SessionError::TrailingPayload)
+    );
+    assert_eq!(session.phase(), Phase::Handshake);
+    assert_eq!(
+        session.receive(&handshake(-1, &[0x80], 1, 1)?, info()),
+        Err(SessionError::Wire(WireError::InvalidUtf8))
+    );
+    assert_eq!(session.phase(), Phase::Handshake);
+    session.receive(&valid, info())?;
+    assert_eq!(
+        session.receive(&[9, 1, 0, 0, 0, 0, 0, 0, 0, 0], info()),
+        Err(SessionError::UnexpectedPacket)
+    );
+    assert_eq!(
+        session.receive(&[2, 0, 0], info()),
+        Err(SessionError::TrailingPayload)
+    );
+    assert_eq!(session.phase(), Phase::AwaitRequest);
+    session.receive(REQUEST, info())?;
+    for payload in [&[0; 7][..], &[0; 9][..]] {
+        let expected = if payload.len() == 7 {
+            SessionError::Wire(WireError::Incomplete)
+        } else {
+            SessionError::TrailingPayload
+        };
+        assert_eq!(
+            session.receive(&encode_uncompressed(1, payload, FRAME)?, info()),
+            Err(expected)
+        );
+        assert_eq!(session.phase(), Phase::AwaitPing);
+    }
+    Ok(())
+}
+
+#[test]
 fn incomplete_transport_and_complete_malformed_frames_preserve_phase() -> Result<(), SessionError> {
     let mut session = candidate()?;
     for end in 0..HANDSHAKE.len() {
@@ -225,10 +405,10 @@ fn protocol_login_transfer_and_order_are_explicit_original_policies() -> Result<
             },
         ),
         (
-            -1,
+            -2,
             1,
             SessionError::UnsupportedProtocol {
-                received: -1,
+                received: -2,
                 expected: 777,
             },
         ),

@@ -1,5 +1,13 @@
 # Provenance and dependencies
 
+M52 adds an independently authored candidate-only protocol-1 status exception and
+seven original regressions. One body replays finite parent-supplied wire inputs,
+not imported implementation or locally captured reference runtime. Reported
+official artifact/Java/runtime observations are attributed separately in
+M52_STATUS_DISCOVERY.md;569 local original tests passed. No JAR/game source/data,
+dependency, secret or license change entered this tree, and authentication stays
+closed. Prior exposure and no-clean-room limitations remain unchanged.
+
 M51 cloud continuation adds independently specified bounded flat initialization,
 explicit opaque caller mapping/context custody and paired host identity/actor
 snapshots. All fixture inputs are original fictional declarations; no game

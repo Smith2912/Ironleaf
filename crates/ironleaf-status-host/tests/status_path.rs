@@ -1,4 +1,4 @@
-//! Scripted prospective status path. No sockets, callback or fixture execution.
+//! Original isolated scripted status regressions; no sockets or reference process.
 use ironleaf_java::{
     SessionError,
     connections::{AdmissionFailure, ConnectionManager, RetireError},
@@ -19,6 +19,10 @@ use std::collections::VecDeque;
 const HANDSHAKE: &[u8] = &[8, 0, 0x89, 6, 1, b'a', 0xff, 0xff, 1];
 const REQUEST: &[u8] = &[1, 0];
 const PING: &[u8] = &[9, 1, 0x80, 0, 0, 0, 0, 0, 0, 0];
+// Independently authored protocol -1 VarInt/status literal, not captured bytes.
+// Parent supplied a finite official 26.3 observation; this host-a vector is
+// independently authored and differs from its captured localhost input.
+const UNSPECIFIED_HANDSHAKE: &[u8] = &[11, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 1, b'a', 0xff, 0xff, 1];
 fn show(error: impl std::fmt::Debug) -> String {
     format!("{error:?}")
 }
@@ -117,6 +121,96 @@ fn status_then_signed_ping_drains_exactly_once_through_host_budgets() -> Result<
 }
 
 #[test]
+fn unspecified_protocol_status_echoes_signed_pong_and_closes_exactly_once() -> Result<(), String> {
+    let mut manager = manager()?;
+    let input = [UNSPECIFIED_HANDSHAKE, REQUEST, PING].concat();
+    let handle = manager.admit(Script::new(1, &input)).map_err(show)?;
+    for _ in 0..256 {
+        manager
+            .sweep(status_info(), sweep_budget(), &mut [None; MAX_CONNECTIONS])
+            .map_err(show)?;
+        let stream = manager.inspect(handle).map_err(show)?;
+        if stream.close_reason().is_some() && stream.queued_output_frames() == 0 {
+            break;
+        }
+    }
+    let stream = manager.inspect(handle).map_err(show)?;
+    assert_eq!(
+        stream.close_reason(),
+        Some(&StreamCloseReason::PongComplete)
+    );
+    assert_eq!(stream.queued_output_frames(), 0);
+    let script = manager.retire(handle).map_err(show)?;
+    let response = decode_uncompressed(
+        &script.acknowledged,
+        FrameLimits {
+            maximum_body_bytes: 4096,
+            maximum_length_prefix_bytes: 3,
+        },
+    )
+    .map_err(show)?
+    .ok_or("missing unspecified-protocol status response")?;
+    assert_eq!(response.id, 0);
+    let mut text = Reader::new(response.payload);
+    let json = text
+        .string_utf8(StringLimits {
+            maximum_bytes: 1024,
+            maximum_utf16_units: 32767,
+        })
+        .map_err(show)?;
+    assert!(text.remaining().is_empty());
+    assert!(json.contains("\"protocol\":777"));
+    assert!(json.contains(status_info().description));
+    assert_eq!(&script.acknowledged[response.consumed..], PING);
+    assert_eq!(manager.count(), 0);
+    assert!(matches!(
+        manager.retire(handle),
+        Err(RetireError::InvalidHandle)
+    ));
+    Ok(())
+}
+
+#[test]
+fn unspecified_protocol_login_transfer_and_invalid_selector_emit_no_response() -> Result<(), String>
+{
+    for selector in [2, 3, 0, 4] {
+        let mut manager = manager()?;
+        let mut input = UNSPECIFIED_HANDSHAKE.to_vec();
+        let last = input.last_mut().ok_or("missing selector")?;
+        *last = selector;
+        // Trailing status and ping cannot turn a rejected handshake into output.
+        input.extend_from_slice(REQUEST);
+        input.extend_from_slice(PING);
+        let handle = manager
+            .admit(Script::new(usize::from(selector), &input))
+            .map_err(show)?;
+        for _ in 0..4 {
+            manager
+                .sweep(status_info(), sweep_budget(), &mut [None; MAX_CONNECTIONS])
+                .map_err(show)?;
+        }
+        assert_eq!(
+            manager.inspect(handle).map_err(show)?.close_reason(),
+            Some(&StreamCloseReason::Session(
+                SessionError::UnsupportedProtocol {
+                    received: -1,
+                    expected: 777
+                }
+            ))
+        );
+        assert!(
+            manager
+                .retire(handle)
+                .map_err(show)?
+                .acknowledged
+                .is_empty()
+        );
+        assert_eq!(manager.count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn login_and_transfer_remain_rejected_with_no_status_or_authentication_output() -> Result<(), String>
 {
     for (selector, error) in [
@@ -143,6 +237,40 @@ fn login_and_transfer_remain_rejected_with_no_status_or_authentication_output() 
                 .acknowledged
                 .is_empty()
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn other_protocol_mismatches_remain_closed_without_status_response() -> Result<(), String> {
+    let mut negative = UNSPECIFIED_HANDSHAKE.to_vec();
+    negative[2] = 0xfe; // Independently authored five-byte VarInt -2.
+    let mut previous = HANDSHAKE.to_vec();
+    previous[2] = 0x88; // Independently authored VarInt 776.
+    for (handshake, received) in [(negative, -2), (previous, 776)] {
+        let mut manager = manager()?;
+        let input = [handshake.as_slice(), REQUEST, PING].concat();
+        let handle = manager.admit(Script::new(1, &input)).map_err(show)?;
+        manager
+            .sweep(status_info(), sweep_budget(), &mut [None; MAX_CONNECTIONS])
+            .map_err(show)?;
+        assert_eq!(
+            manager.inspect(handle).map_err(show)?.close_reason(),
+            Some(&StreamCloseReason::Session(
+                SessionError::UnsupportedProtocol {
+                    received,
+                    expected: 777
+                }
+            ))
+        );
+        assert!(
+            manager
+                .retire(handle)
+                .map_err(show)?
+                .acknowledged
+                .is_empty()
+        );
+        assert_eq!(manager.count(), 0);
     }
     Ok(())
 }

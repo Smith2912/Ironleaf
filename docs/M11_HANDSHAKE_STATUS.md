@@ -1,5 +1,11 @@
 # M11 narrow original handshake/status candidate
 
+Historical candidate policy below is superseded narrowly by
+M52_STATUS_DISCOVERY.md: the opt-in 26.3 candidate accepts protocol -1 only for
+status discovery, based on parent-supplied bounded wire observations and original
+regression execution. Generic sessions and authentication/version gates remain
+strict. All other historical uncertainty/provenance limits remain applicable.
+
 ## Evidence boundary
 
 This milestone is a narrow candidate adapter, not blanket Java 26.3 support.

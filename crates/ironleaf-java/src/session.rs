@@ -54,6 +54,7 @@ pub struct Session {
     schema: ExperimentalSchema,
     phase: Phase,
     transfer_next_state: Option<i32>,
+    allow_status_discovery: bool,
 }
 
 impl Session {
@@ -63,6 +64,7 @@ impl Session {
             schema,
             phase: Phase::Handshake,
             transfer_next_state: None,
+            allow_status_discovery: false,
         })
     }
 
@@ -70,6 +72,7 @@ impl Session {
     pub(crate) fn new_with_transfer(
         schema: ExperimentalSchema,
         transfer_next_state: i32,
+        allow_status_discovery: bool,
     ) -> Result<Self, SchemaError> {
         if transfer_next_state < 0 {
             return Err(SchemaError::InvalidNumbers);
@@ -81,6 +84,7 @@ impl Session {
         }
         let mut session = Self::new_experimental(schema)?;
         session.transfer_next_state = Some(transfer_next_state);
+        session.allow_status_discovery = allow_status_discovery;
         Ok(session)
     }
 
@@ -118,7 +122,10 @@ impl Session {
                 if !reader.remaining().is_empty() {
                     return Err(SessionError::TrailingPayload);
                 }
-                if protocol != self.schema.protocol_number {
+                let status_discovery = self.allow_status_discovery
+                    && protocol == -1
+                    && next == self.schema.status_next_state;
+                if protocol != self.schema.protocol_number && !status_discovery {
                     return Err(SessionError::UnsupportedProtocol {
                         received: protocol,
                         expected: self.schema.protocol_number,
