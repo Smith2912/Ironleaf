@@ -15,6 +15,12 @@ mod custody;
 #[cfg(feature = "native")]
 mod ffi;
 #[cfg(any(test, feature = "native"))]
+mod public_key_der;
+#[cfg(any(test, feature = "native"))]
+mod server_hash;
+#[cfg(any(test, feature = "native"))]
 pub use custody::{Error, KeyMode};
 #[cfg(feature = "native")]
 pub use custody::{NativeDuplex, NativeLogin};
+#[cfg(feature = "native")]
+pub use server_hash::{ServerHash, ServerHashError};

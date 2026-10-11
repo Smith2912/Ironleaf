@@ -7,10 +7,10 @@ src/ffi.rs has the explicitly authorized unsafe allowance. There are no registry
 dependencies, executable, sockets, HTTP/service calls, identity verdicts or
 LoginGate consumer. No dependency or native installation is performed here.
 
-The source worker passed default Rust format/check/link/Clippy, six original
-mock unit bodies and native-feature Rust metadata-only checks. These are not
+The source worker passed default Rust format/check/link/Clippy, fourteen original
+mock/format unit bodies and native-feature Rust metadata-only checks. These are not
 native linking or RSA/AES runtime results; the detailed
-[receipt](../../docs/M69_ISOLATED_AUTH_NATIVE_HANDOFF.md) separates them.
+[M70 receipt](../../docs/M70_AUTH_COMPOSITION_HANDOFF.md) separates them.
 One native-feature unit body remains an unexecuted actual offline fixture;
 its execution requires the parent's qualified receiver handoff. Native calls
 must never run against the source executor's system3.5.7 as a fallback.
@@ -137,7 +137,20 @@ Actual native Cargo linking/tests require the separately qualified prefix and
 loader inputs, bounded native process/worker isolation, and explicit receiver
 handoff. Neither metadata success nor default mocks qualifies native execution.
 
-Missing integration pieces are public RSA-key encoding, signed SHA1 server-hash
-construction, actual Login framing/cipher cutovers, attempt/identity binding,
-HTTP/JSON verification and admission. No full auth adapter or playtest readiness
+M70 now stages cached public SPKI DER and a provider-checked signed SHA1
+server hash; separate socket-free cutover and sealed service candidates are
+documented in the M70 receipt. Their source/mock checks do not qualify native
+execution, socket binding or online composition. Actual admission remains closed. No full auth adapter or playtest readiness
 is claimed. See ABI_INVENTORY.md for primary-source anchors and unresolved proof.
+
+
+M70 adds seven pure DER/signed-hex fixture bodies and one mock ERR-queue body
+to the six earlier custody mocks, for fourteen default bodies. The one native
+fixture remains unrun here and now includes an RFC3174 abc primitive vector.
+The global one-construction-attempt flag remains an offline-worker limitation.
+Private ERR frames are thread-confined and intentionally discard all queue entries
+in their scope; first init precedes every such call. Actual native constructor
+faults/destruction/ERR effects, optimized timing/oracle composition and erasure
+remain receiver qualifications. Cached DER162/294 is the exact production hash
+input following empty ID and secret16. SPKI/true-authentication reference-format
+confirmation remains pending; standard-format policy is explicitly original.

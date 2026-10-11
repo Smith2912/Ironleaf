@@ -1,0 +1,754 @@
+//! Raw coalesced tail custody and bounded encrypted disconnect only.
+use ironleaf_java::login::{self, ClientboundLogin, LoginLimits, ServerboundLogin};
+use ironleaf_wire::frame::{self, FrameLimits};
+const INPUT: usize = 8192;
+const REQUEST: usize = 512;
+const SEGMENT: usize = 4096;
+const REFUSAL: &str = r#"{"text":"Authentication unavailable"}"#;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutoverError {
+    Closed,
+    OutputPending,
+    InputCapacity,
+    PlaintextPending,
+    Malformed,
+    Crypto,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutoverStep {
+    NeedInput,
+    CipherReadyAdmissionBlocked,
+}
+trait Duplex {
+    fn decrypt(&mut self, input: &[u8]) -> Result<(), CutoverError>;
+    fn incoming(&self) -> &[u8];
+    fn consume_incoming(&mut self, n: usize) -> Result<(), CutoverError>;
+    fn encrypt(&mut self, input: &[u8]) -> Result<(), CutoverError>;
+    fn outgoing(&self) -> &[u8];
+    fn consume_outgoing(&mut self, n: usize) -> Result<(), CutoverError>;
+}
+trait Backend {
+    type Pair: Duplex;
+    fn key(&self) -> &[u8];
+    fn token(&self) -> [u8; 4];
+    fn respond(&mut self, secret: &[u8], token: &[u8]) -> Result<Self::Pair, CutoverError>;
+}
+struct Owner<B: Backend> {
+    backend: Option<B>,
+    pair: Option<B::Pair>,
+    input: [u8; INPUT],
+    input_len: usize,
+    plain: [u8; INPUT],
+    plain_len: usize,
+    request: [u8; REQUEST],
+    request_len: usize,
+    request_written: usize,
+    closed: bool,
+    disconnect: bool,
+}
+fn login_limits() -> LoginLimits {
+    LoginLimits {
+        maximum_payload_bytes: 517,
+        maximum_array_bytes: 256,
+        maximum_rest_bytes: 0,
+    }
+}
+fn hello_limits() -> LoginLimits {
+    LoginLimits {
+        maximum_payload_bytes: 509,
+        maximum_array_bytes: 294,
+        maximum_rest_bytes: 0,
+    }
+}
+fn framing(maximum_body_bytes: usize) -> FrameLimits {
+    FrameLimits {
+        maximum_body_bytes,
+        maximum_length_prefix_bytes: 3,
+    }
+}
+impl<B: Backend> Owner<B> {
+    fn new(backend: B) -> Result<Self, CutoverError> {
+        if ![162, 294].contains(&backend.key().len()) {
+            return Err(CutoverError::Malformed);
+        }
+        let token = backend.token();
+        // Empty server ID and true authentication flag are explicit original
+        // candidate policies; exact reference flag/format confirmation pending.
+        let payload = login::encode_clientbound(
+            &ClientboundLogin::Hello {
+                server_id: "",
+                public_key: backend.key(),
+                challenge: &token,
+                should_authenticate: true,
+            },
+            hello_limits(),
+        )
+        .map_err(|_| CutoverError::Malformed)?;
+        let bytes = frame::encode_uncompressed(1, &payload, framing(REQUEST - 3))
+            .map_err(|_| CutoverError::Malformed)?;
+        if bytes.len() > REQUEST {
+            return Err(CutoverError::Malformed);
+        }
+        let mut request = [0; REQUEST];
+        request[..bytes.len()].copy_from_slice(&bytes);
+        Ok(Self {
+            backend: Some(backend),
+            pair: None,
+            input: [0; INPUT],
+            input_len: 0,
+            plain: [0; INPUT],
+            plain_len: 0,
+            request,
+            request_len: bytes.len(),
+            request_written: 0,
+            closed: false,
+            disconnect: false,
+        })
+    }
+    fn close(&mut self) {
+        self.closed = true;
+        self.input.fill(0);
+        self.plain.fill(0);
+        self.request.fill(0);
+        self.input_len = 0;
+        self.plain_len = 0;
+        self.request_len = 0;
+        self.request_written = 0;
+        self.pair = None;
+        self.backend = None;
+    }
+    fn fail<T>(&mut self, error: CutoverError) -> Result<T, CutoverError> {
+        self.close();
+        Err(error)
+    }
+    fn receive(&mut self, bytes: &[u8]) -> Result<(), CutoverError> {
+        if self.closed || self.disconnect {
+            return Err(CutoverError::Closed);
+        }
+        if self.pair.is_some() {
+            if self.plain_len != 0 {
+                return Err(CutoverError::PlaintextPending);
+            }
+            if bytes.len() > INPUT {
+                return self.fail(CutoverError::InputCapacity);
+            }
+            let result = match self.pair.as_mut() {
+                Some(pair) => decrypt_into(pair, bytes, &mut self.plain),
+                None => Err(CutoverError::Closed),
+            };
+            match result {
+                Ok(n) => {
+                    self.plain_len = n;
+                    Ok(())
+                }
+                Err(error) => self.fail(error),
+            }
+        } else {
+            if bytes.len() > INPUT - self.input_len {
+                return self.fail(CutoverError::InputCapacity);
+            }
+            self.input[self.input_len..self.input_len + bytes.len()].copy_from_slice(bytes);
+            self.input_len += bytes.len();
+            Ok(())
+        }
+    }
+    fn process_key(&mut self) -> Result<CutoverStep, CutoverError> {
+        if self.closed {
+            return Err(CutoverError::Closed);
+        }
+        if self.pair.is_some() {
+            return Err(CutoverError::Malformed);
+        }
+        if self.request_written != self.request_len {
+            return Err(CutoverError::OutputPending);
+        }
+        let packet = match frame::decode_uncompressed(&self.input[..self.input_len], framing(517)) {
+            Ok(Some(packet)) => packet,
+            Ok(None) => return Ok(CutoverStep::NeedInput),
+            Err(_) => return self.fail(CutoverError::Malformed),
+        };
+        let key = match login::decode_serverbound(packet.id, packet.payload, login_limits()) {
+            Ok(ServerboundLogin::Key {
+                key_bytes,
+                encrypted_challenge,
+            }) => (key_bytes, encrypted_challenge),
+            _ => return self.fail(CutoverError::Malformed),
+        };
+        // Canonical entire plaintext KEY frame is an original strict policy.
+        // Reencode/preallocate BEFORE irreversible crypto; remaining raw bytes
+        // are not interpreted as plaintext frames, including their outer prefix.
+        let payload = login::encode_serverbound(
+            &ServerboundLogin::Key {
+                key_bytes: key.0,
+                encrypted_challenge: key.1,
+            },
+            login_limits(),
+        )
+        .map_err(|_| CutoverError::Malformed);
+        let canonical = match payload.and_then(|p| {
+            frame::encode_uncompressed(1, &p, framing(517)).map_err(|_| CutoverError::Malformed)
+        }) {
+            Ok(bytes) => bytes,
+            Err(error) => return self.fail(error),
+        };
+        if canonical != self.input[..packet.consumed] {
+            return self.fail(CutoverError::Malformed);
+        }
+        let consumed = packet.consumed;
+        let mut pair = match self.backend.as_mut() {
+            Some(backend) => match backend.respond(key.0, key.1) {
+                Ok(pair) => pair,
+                Err(error) => return self.fail(error),
+            },
+            None => return self.fail(CutoverError::Closed),
+        };
+        // All tail decryption/copies complete in private staging before the
+        // cutover becomes visible. Any partial failure closes and clears both
+        // directions; no caller can retry transformation or observe partial tail.
+        let length = match decrypt_into(
+            &mut pair,
+            &self.input[consumed..self.input_len],
+            &mut self.plain,
+        ) {
+            Ok(length) => length,
+            Err(error) => return self.fail(error),
+        };
+        self.input.fill(0);
+        self.input_len = 0;
+        self.plain_len = length;
+        self.request.fill(0);
+        self.request_len = 0;
+        self.request_written = 0;
+        self.backend = None;
+        self.pair = Some(pair);
+        Ok(CutoverStep::CipherReadyAdmissionBlocked)
+    }
+    fn output(&self) -> &[u8] {
+        if self.closed {
+            &[]
+        } else if let Some(pair) = &self.pair {
+            pair.outgoing()
+        } else {
+            &self.request[self.request_written..self.request_len]
+        }
+    }
+    fn consume_output(&mut self, n: usize) -> Result<(), CutoverError> {
+        if self.closed {
+            return Err(CutoverError::Closed);
+        }
+        if let Some(pair) = self.pair.as_mut() {
+            if pair.consume_outgoing(n).is_err() {
+                return self.fail(CutoverError::Crypto);
+            }
+            if self.disconnect && pair.outgoing().is_empty() {
+                self.close();
+            }
+        } else {
+            if n > self.request_len - self.request_written {
+                return self.fail(CutoverError::Malformed);
+            }
+            self.request_written += n;
+        }
+        Ok(())
+    }
+    fn plaintext(&self) -> &[u8] {
+        &self.plain[..self.plain_len]
+    }
+    fn consume_plaintext(&mut self, n: usize) -> Result<(), CutoverError> {
+        if self.closed {
+            return Err(CutoverError::Closed);
+        }
+        if n > self.plain_len {
+            return self.fail(CutoverError::Malformed);
+        }
+        self.plain.copy_within(n..self.plain_len, 0);
+        self.plain[self.plain_len - n..self.plain_len].fill(0);
+        self.plain_len -= n;
+        Ok(())
+    }
+    fn stage_refusal(&mut self) -> Result<(), CutoverError> {
+        if self.closed || self.disconnect {
+            return Err(CutoverError::Closed);
+        }
+        let Some(pair) = self.pair.as_mut() else {
+            return Err(CutoverError::Malformed);
+        };
+        if !pair.outgoing().is_empty() {
+            return Err(CutoverError::OutputPending);
+        }
+        // Only a fixed encrypted Login Disconnect is public, never Success or
+        // SetCompression. Encoding and outer framing precede encryption.
+        let payload = login::encode_clientbound(
+            &ClientboundLogin::Disconnect { reason: REFUSAL },
+            login_limits(),
+        )
+        .map_err(|_| CutoverError::Malformed)?;
+        let bytes = frame::encode_uncompressed(0, &payload, framing(SEGMENT - 3))
+            .map_err(|_| CutoverError::Malformed)?;
+        if pair.encrypt(&bytes).is_err() {
+            return self.fail(CutoverError::Crypto);
+        }
+        self.disconnect = true;
+        self.plain.fill(0);
+        self.plain_len = 0;
+        Ok(())
+    }
+}
+fn decrypt_into<D: Duplex>(
+    pair: &mut D,
+    input: &[u8],
+    output: &mut [u8; INPUT],
+) -> Result<usize, CutoverError> {
+    let mut offset = 0;
+    for chunk in input.chunks(SEGMENT) {
+        pair.decrypt(chunk)?;
+        let bytes = pair.incoming();
+        if bytes.len() != chunk.len() {
+            return Err(CutoverError::Crypto);
+        }
+        output[offset..offset + bytes.len()].copy_from_slice(bytes);
+        let n = bytes.len();
+        pair.consume_incoming(n)?;
+        offset += n;
+    }
+    Ok(offset)
+}
+#[cfg(feature = "native")]
+impl Duplex for ironleaf_native_offline_candidate::NativeDuplex {
+    fn decrypt(&mut self, input: &[u8]) -> Result<(), CutoverError> {
+        self.stage_incoming(input).map_err(|_| CutoverError::Crypto)
+    }
+    fn incoming(&self) -> &[u8] {
+        self.incoming()
+    }
+    fn consume_incoming(&mut self, n: usize) -> Result<(), CutoverError> {
+        self.consume_incoming(n).map_err(|_| CutoverError::Crypto)
+    }
+    fn encrypt(&mut self, input: &[u8]) -> Result<(), CutoverError> {
+        self.stage_outgoing(input).map_err(|_| CutoverError::Crypto)
+    }
+    fn outgoing(&self) -> &[u8] {
+        self.outgoing()
+    }
+    fn consume_outgoing(&mut self, n: usize) -> Result<(), CutoverError> {
+        self.consume_outgoing(n).map_err(|_| CutoverError::Crypto)
+    }
+}
+#[cfg(feature = "native")]
+impl Backend for ironleaf_native_offline_candidate::NativeLogin {
+    type Pair = ironleaf_native_offline_candidate::NativeDuplex;
+    fn key(&self) -> &[u8] {
+        self.public_request_key()
+    }
+    fn token(&self) -> [u8; 4] {
+        self.challenge()
+    }
+    fn respond(&mut self, secret: &[u8], token: &[u8]) -> Result<Self::Pair, CutoverError> {
+        self.respond(secret, token)
+            .map_err(|_| CutoverError::Crypto)
+    }
+}
+/// Socket-free native consumer, usable only in a qualified receiver. No Login
+/// Success/configuration/admission API. Logical consume counts are host assertions.
+#[cfg(feature = "native")]
+pub struct NativeCutover {
+    inner: Owner<ironleaf_native_offline_candidate::NativeLogin>,
+}
+#[cfg(feature = "native")]
+impl core::fmt::Debug for NativeCutover {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("NativeCutover { content: [redacted] }")
+    }
+}
+#[cfg(feature = "native")]
+impl NativeCutover {
+    pub fn new(
+        login: ironleaf_native_offline_candidate::NativeLogin,
+    ) -> Result<Self, CutoverError> {
+        Ok(Self {
+            inner: Owner::new(login)?,
+        })
+    }
+    pub fn receive(&mut self, bytes: &[u8]) -> Result<(), CutoverError> {
+        self.inner.receive(bytes)
+    }
+    pub fn process_key(&mut self) -> Result<CutoverStep, CutoverError> {
+        self.inner.process_key()
+    }
+    pub fn output(&self) -> &[u8] {
+        self.inner.output()
+    }
+    pub fn consume_output(&mut self, n: usize) -> Result<(), CutoverError> {
+        self.inner.consume_output(n)
+    }
+    pub fn plaintext(&self) -> &[u8] {
+        self.inner.plaintext()
+    }
+    pub fn consume_plaintext(&mut self, n: usize) -> Result<(), CutoverError> {
+        self.inner.consume_plaintext(n)
+    }
+    pub fn stage_refusal(&mut self) -> Result<(), CutoverError> {
+        self.inner.stage_refusal()
+    }
+    pub fn transport_fault(&mut self) {
+        self.inner.close();
+    }
+    pub fn server_hash(&self) -> Option<&ironleaf_native_offline_candidate::ServerHash> {
+        self.inner.pair.as_ref().map(|pair| pair.server_hash())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+    struct Pair {
+        incoming: Vec<u8>,
+        outgoing: Vec<u8>,
+        written: usize,
+        read_offset: u8,
+        write_offset: u8,
+        calls: Rc<Cell<usize>>,
+        fail_at: Option<usize>,
+    }
+    impl Duplex for Pair {
+        fn decrypt(&mut self, input: &[u8]) -> Result<(), CutoverError> {
+            let n = self.calls.get() + 1;
+            self.calls.set(n);
+            if self.fail_at == Some(n) {
+                return Err(CutoverError::Crypto);
+            }
+            self.incoming = input
+                .iter()
+                .map(|b| {
+                    let out = *b ^ self.read_offset;
+                    self.read_offset = self.read_offset.wrapping_add(1);
+                    out
+                })
+                .collect();
+            Ok(())
+        }
+        fn incoming(&self) -> &[u8] {
+            &self.incoming
+        }
+        fn consume_incoming(&mut self, n: usize) -> Result<(), CutoverError> {
+            if n != self.incoming.len() {
+                return Err(CutoverError::Crypto);
+            }
+            self.incoming.clear();
+            Ok(())
+        }
+        fn encrypt(&mut self, input: &[u8]) -> Result<(), CutoverError> {
+            self.outgoing = input
+                .iter()
+                .map(|b| {
+                    let out = *b ^ self.write_offset;
+                    self.write_offset = self.write_offset.wrapping_add(1);
+                    out
+                })
+                .collect();
+            self.written = 0;
+            Ok(())
+        }
+        fn outgoing(&self) -> &[u8] {
+            &self.outgoing[self.written..]
+        }
+        fn consume_outgoing(&mut self, n: usize) -> Result<(), CutoverError> {
+            if n > self.outgoing.len() - self.written {
+                return Err(CutoverError::Crypto);
+            }
+            self.written += n;
+            Ok(())
+        }
+    }
+    struct Mock {
+        offline: bool,
+        responses: Rc<Cell<usize>>,
+        transforms: Rc<Cell<usize>>,
+        reject: bool,
+        fail_at: Option<usize>,
+    }
+    impl Backend for Mock {
+        type Pair = Pair;
+        fn key(&self) -> &[u8] {
+            if self.offline { &[7; 294] } else { &[7; 162] }
+        }
+        fn token(&self) -> [u8; 4] {
+            [1, 2, 3, 4]
+        }
+        fn respond(&mut self, secret: &[u8], token: &[u8]) -> Result<Pair, CutoverError> {
+            self.responses.set(self.responses.get() + 1);
+            if self.reject
+                || secret.len() != if self.offline { 256 } else { 128 }
+                || token.len() != if self.offline { 256 } else { 128 }
+            {
+                return Err(CutoverError::Crypto);
+            }
+            Ok(Pair {
+                incoming: Vec::new(),
+                outgoing: Vec::new(),
+                written: 0,
+                read_offset: 0,
+                write_offset: 0,
+                calls: self.transforms.clone(),
+                fail_at: self.fail_at,
+            })
+        }
+    }
+    fn owner(reject: bool, fail_at: Option<usize>) -> Result<Owner<Mock>, CutoverError> {
+        Owner::new(Mock {
+            offline: false,
+            responses: Rc::new(Cell::new(0)),
+            transforms: Rc::new(Cell::new(0)),
+            reject,
+            fail_at,
+        })
+    }
+    fn key() -> Result<Vec<u8>, CutoverError> {
+        let p = login::encode_serverbound(
+            &ServerboundLogin::Key {
+                key_bytes: &[1; 128],
+                encrypted_challenge: &[2; 128],
+            },
+            login_limits(),
+        )
+        .map_err(|_| CutoverError::Malformed)?;
+        frame::encode_uncompressed(1, &p, framing(517)).map_err(|_| CutoverError::Malformed)
+    }
+    fn coded(input: &[u8], start: u8) -> Vec<u8> {
+        input
+            .iter()
+            .enumerate()
+            .map(|(i, b)| *b ^ start.wrapping_add(i as u8))
+            .collect()
+    }
+    fn drain(owner: &mut Owner<Mock>) -> Result<(), CutoverError> {
+        let n = owner.output().len();
+        owner.consume_output(n)
+    }
+    #[test]
+    fn plaintext_request_drains_before_one_key_and_raw_tail_migrates_once()
+    -> Result<(), CutoverError> {
+        let mut owner = owner(false, None)?;
+        let responses = owner
+            .backend
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .responses
+            .clone();
+        let transforms = owner
+            .backend
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .transforms
+            .clone();
+        let request = frame::decode_uncompressed(owner.output(), framing(REQUEST))
+            .map_err(|_| CutoverError::Malformed)?
+            .ok_or(CutoverError::Malformed)?;
+        assert_eq!(request.id, 1);
+        assert!(
+            matches!(login::decode_clientbound(1,request.payload,login_limits()),Ok(ClientboundLogin::Hello{server_id:"",public_key,challenge:[1,2,3,4],should_authenticate:true}) if public_key.len()==162)
+        );
+        let mut input = key()?;
+        input.extend(coded(&[1, 3], 0));
+        owner.receive(&input)?;
+        owner.consume_output(0)?;
+        assert_eq!(owner.process_key(), Err(CutoverError::OutputPending));
+        assert_eq!(responses.get(), 0);
+        owner.consume_output(1)?;
+        assert_eq!(owner.process_key(), Err(CutoverError::OutputPending));
+        drain(&mut owner)?;
+        assert_eq!(
+            owner.process_key()?,
+            CutoverStep::CipherReadyAdmissionBlocked
+        );
+        assert_eq!(responses.get(), 1);
+        assert_eq!(transforms.get(), 1);
+        assert_eq!(owner.plaintext(), [1, 3]);
+        assert_eq!(owner.receive(&[0]), Err(CutoverError::PlaintextPending));
+        assert_eq!(transforms.get(), 1);
+        owner.consume_plaintext(1)?;
+        assert_eq!(owner.plaintext(), [3]);
+        owner.consume_plaintext(1)?;
+        owner.receive(&coded(&[2, 4, 9], 2))?;
+        assert_eq!(owner.plaintext(), [2, 4, 9]);
+        assert_eq!(transforms.get(), 2);
+        Ok(())
+    }
+    #[test]
+    fn every_key_split_and_fragmented_encrypted_tail_preserve_stream_offset()
+    -> Result<(), CutoverError> {
+        let key = key()?;
+        for split in 0..key.len() {
+            let mut owner = owner(false, None)?;
+            drain(&mut owner)?;
+            owner.receive(&key[..split])?;
+            assert_eq!(owner.process_key()?, CutoverStep::NeedInput);
+            let mut rest = key[split..].to_vec();
+            rest.push(coded(&[1], 0)[0]);
+            owner.receive(&rest)?;
+            assert_eq!(
+                owner.process_key()?,
+                CutoverStep::CipherReadyAdmissionBlocked
+            );
+            assert_eq!(owner.plaintext(), [1]);
+            owner.consume_plaintext(1)?;
+            owner.receive(&coded(&[3], 1))?;
+            assert_eq!(owner.plaintext(), [3]);
+        }
+        Ok(())
+    }
+    #[test]
+    fn partial_tail_crypto_failure_and_malformed_plaintext_never_publish()
+    -> Result<(), CutoverError> {
+        for reject in [false, true] {
+            let mut owner = owner(reject, Some(2))?;
+            let responses = owner
+                .backend
+                .as_ref()
+                .ok_or(CutoverError::Closed)?
+                .responses
+                .clone();
+            let transforms = owner
+                .backend
+                .as_ref()
+                .ok_or(CutoverError::Closed)?
+                .transforms
+                .clone();
+            drain(&mut owner)?;
+            let mut input = key()?;
+            input.extend(coded(&vec![8; SEGMENT + 1], 0));
+            owner.receive(&input)?;
+            assert_eq!(owner.process_key(), Err(CutoverError::Crypto));
+            assert!(owner.closed);
+            assert!(owner.output().is_empty());
+            assert!(owner.plaintext().is_empty());
+            assert_eq!(responses.get(), 1);
+            assert_eq!(transforms.get(), if reject { 0 } else { 2 });
+            assert_eq!(owner.receive(&[]), Err(CutoverError::Closed));
+        }
+        let mut nonminimal_outer = key()?;
+        assert_ne!(nonminimal_outer[0] & 0x80, 0);
+        assert_eq!(nonminimal_outer[1] & 0x80, 0);
+        nonminimal_outer[1] |= 0x80;
+        nonminimal_outer.insert(2, 0);
+        let mut nonminimal_array = login::encode_serverbound(
+            &ServerboundLogin::Key {
+                key_bytes: &[1; 128],
+                encrypted_challenge: &[2; 128],
+            },
+            login_limits(),
+        )
+        .map_err(|_| CutoverError::Malformed)?;
+        nonminimal_array[1] |= 0x80;
+        nonminimal_array.insert(2, 0);
+        let nonminimal_array = frame::encode_uncompressed(1, &nonminimal_array, framing(517))
+            .map_err(|_| CutoverError::Malformed)?;
+        for bytes in [
+            vec![0],
+            vec![1, 3],
+            vec![0x81, 0, 1],
+            nonminimal_outer,
+            nonminimal_array,
+        ] {
+            let mut owner = owner(false, None)?;
+            let responses = owner
+                .backend
+                .as_ref()
+                .ok_or(CutoverError::Closed)?
+                .responses
+                .clone();
+            drain(&mut owner)?;
+            owner.receive(&bytes)?;
+            assert_eq!(owner.process_key(), Err(CutoverError::Malformed));
+            assert!(owner.closed);
+            assert_eq!(responses.get(), 0);
+        }
+        Ok(())
+    }
+    #[test]
+    fn encrypted_disconnect_includes_outer_prefix_and_zero_partial_writes_retain_bytes()
+    -> Result<(), CutoverError> {
+        let mut owner = owner(false, None)?;
+        drain(&mut owner)?;
+        owner.receive(&key()?)?;
+        owner.process_key()?;
+        owner.stage_refusal()?;
+        let encrypted = owner.output().to_vec();
+        let decoded = coded(&encrypted, 0);
+        let packet = frame::decode_uncompressed(&decoded, framing(SEGMENT))
+            .map_err(|_| CutoverError::Malformed)?
+            .ok_or(CutoverError::Malformed)?;
+        assert_eq!(packet.id, 0);
+        assert!(matches!(
+            login::decode_clientbound(0, packet.payload, login_limits()),
+            Ok(ClientboundLogin::Disconnect { reason: REFUSAL })
+        ));
+        owner.consume_output(0)?;
+        assert_eq!(owner.output(), encrypted);
+        owner.consume_output(1)?;
+        assert_eq!(owner.output(), &encrypted[1..]);
+        assert_eq!(owner.receive(&[1]), Err(CutoverError::Closed));
+        owner.consume_output(encrypted.len() - 1)?;
+        assert!(owner.closed);
+        assert!(owner.output().is_empty());
+        Ok(())
+    }
+    #[test]
+    fn capacity_and_transport_write_faults_are_terminal() -> Result<(), CutoverError> {
+        let mut a = owner(false, None)?;
+        assert_eq!(a.receive(&[0; INPUT + 1]), Err(CutoverError::InputCapacity));
+        assert!(a.closed);
+        let mut b = owner(false, None)?;
+        let n = b.output().len();
+        assert_eq!(b.consume_output(n + 1), Err(CutoverError::Malformed));
+        assert!(b.closed);
+        let mut c = owner(false, None)?;
+        c.close();
+        assert_eq!(c.process_key(), Err(CutoverError::Closed));
+        assert!(c.output().is_empty());
+        let mut d = owner(false, None)?;
+        drain(&mut d)?;
+        d.receive(&key()?)?;
+        d.process_key()?;
+        d.stage_refusal()?;
+        let n = d.output().len();
+        assert_eq!(d.consume_output(n + 1), Err(CutoverError::Crypto));
+        assert!(d.closed);
+        Ok(())
+    }
+    #[test]
+    fn offline_2048_request_der_and_ciphertext_bounds_are_separate() -> Result<(), CutoverError> {
+        let mut owner = Owner::new(Mock {
+            offline: true,
+            responses: Rc::new(Cell::new(0)),
+            transforms: Rc::new(Cell::new(0)),
+            reject: false,
+            fail_at: None,
+        })?;
+        let packet = frame::decode_uncompressed(owner.output(), framing(REQUEST))
+            .map_err(|_| CutoverError::Malformed)?
+            .ok_or(CutoverError::Malformed)?;
+        assert!(
+            matches!(login::decode_clientbound(packet.id, packet.payload, hello_limits()),
+            Ok(ClientboundLogin::Hello { public_key, .. }) if public_key.len() == 294)
+        );
+        drain(&mut owner)?;
+        let payload = login::encode_serverbound(
+            &ServerboundLogin::Key {
+                key_bytes: &[1; 256],
+                encrypted_challenge: &[2; 256],
+            },
+            login_limits(),
+        )
+        .map_err(|_| CutoverError::Malformed)?;
+        let bytes = frame::encode_uncompressed(1, &payload, framing(517))
+            .map_err(|_| CutoverError::Malformed)?;
+        owner.receive(&bytes)?;
+        assert_eq!(
+            owner.process_key()?,
+            CutoverStep::CipherReadyAdmissionBlocked
+        );
+        Ok(())
+    }
+}

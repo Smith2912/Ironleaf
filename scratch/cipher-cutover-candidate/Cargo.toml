@@ -1,0 +1,26 @@
+[package]
+name = "ironleaf-cipher-cutover-candidate"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace]
+
+[features]
+default = []
+native = ["dep:ironleaf-native-offline-candidate", "ironleaf-native-offline-candidate/native"]
+
+[dependencies]
+ironleaf-java = { path = "../../crates/ironleaf-java" }
+ironleaf-wire = { path = "../../crates/ironleaf-wire" }
+ironleaf-native-offline-candidate = { path = "../native-offline-candidate", optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"

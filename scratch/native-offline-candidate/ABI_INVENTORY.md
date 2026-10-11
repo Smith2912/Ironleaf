@@ -79,3 +79,27 @@ resolution, fresh-worker first-call ordering, no config/foreign initialization,
 entropy/system-call containment, native allocation limits, CPU/time limits and
 cleanup failures. Source provides no retrospective detector, FIPS guarantee,
 constant-time Rust guarantee or secret-erasure guarantee.
+
+
+## M70 reviewed source additions
+
+ERR_clear_error is declared from pinned err.h.in as void(void); private Rc-marked
+call frames destructively clear the owned current-thread queue on entry/drop,
+only after successful first NO_LOAD_CONFIG. Each paired decrypt has its own
+frame, with an outer first-response frame; used retries call nothing. This does
+not normalize initial-init failure or every later native destructor/foreign call.
+
+New pinned evp.h declarations: EVP_MD_fetch/free/get0_provider/get_size,
+EVP_MD_CTX_new/free/get0_md, EVP_DigestInit_ex2/Update/Final_ex. Actual initialized
+method provider/size20 are checked before the fixed production inputs, bounded
+by three segments/310bytes. Context drops before method; final64bytes must return20.
+The same existing positive-bignum APIs export only public n into at most256bytes
+for original fixed SPKI assembly; exponent65537 was already qualified on the key.
+
+The newer source now has68 declared symbols. M69's parent smoke qualified its57
+original declarations only. New DER/SHA1/ERR effects and the revised native unit's
+RFC3174 abc vector need a separately pinned receiver.
+Primary sources: [err.h.in](https://github.com/openssl/openssl/blob/openssl-3.5.9/include/openssl/err.h.in),
+[EVP digest](https://docs.openssl.org/3.5/man3/EVP_DigestInit/),
+[error queue](https://docs.openssl.org/3.5/man3/ERR_clear_error/),
+[RFC3174 finite vector](https://www.rfc-editor.org/rfc/rfc3174#section-7.3).

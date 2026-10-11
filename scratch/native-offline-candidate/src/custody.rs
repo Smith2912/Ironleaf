@@ -32,10 +32,21 @@ impl KeyMode {
 // arbitrary decrypt. The mock exists only under cfg(test), not as qualification.
 pub(crate) trait Backend {
     type Cipher: Cipher;
+    type Proof;
+    type CallFrame;
+    fn call_frame(&self) -> Self::CallFrame;
     fn prepare_pair(&mut self) -> Result<(), Error>;
     fn decrypt(&mut self, input: &[u8], output: &mut [u8; 256]) -> (bool, usize);
     fn token_equal(&self, a: &[u8; 4], b: &[u8; 4]) -> bool;
-    fn ciphers(&mut self, secret: &[u8; 16]) -> Result<(Self::Cipher, Self::Cipher), Error>;
+    fn ciphers(
+        &mut self,
+        secret: &[u8; 16],
+    ) -> Result<PreparedCiphers<Self::Cipher, Self::Proof>, Error>;
+}
+pub(crate) struct PreparedCiphers<C: Cipher, P> {
+    pub(crate) incoming: C,
+    pub(crate) outgoing: C,
+    pub(crate) proof: P,
 }
 pub(crate) trait Cipher {
     fn update(&mut self, input: &[u8], output: &mut [u8]) -> Result<(), Error>;
@@ -51,11 +62,12 @@ impl<B: Backend> Login<B> {
         &mut self,
         encrypted_secret: &[u8],
         encrypted_token: &[u8],
-    ) -> Result<Duplex<B::Cipher>, Error> {
+    ) -> Result<Duplex<B::Cipher, B::Proof>, Error> {
         if self.used {
             return Err(Error::Refused);
         }
         self.used = true;
+        let _frame = self.backend.call_frame();
         if encrypted_secret.len() != self.mode.bytes() || encrypted_token.len() != self.mode.bytes()
         {
             return Err(Error::Rejected);
@@ -76,10 +88,11 @@ impl<B: Backend> Login<B> {
         }
         let mut secret = [0_u8; 16];
         secret.copy_from_slice(&first[..16]);
-        let (incoming, outgoing) = self.backend.ciphers(&secret).map_err(|_| Error::Rejected)?;
+        let prepared = self.backend.ciphers(&secret).map_err(|_| Error::Rejected)?;
         Ok(Duplex {
-            incoming: Direction::new(incoming),
-            outgoing: Direction::new(outgoing),
+            incoming: Direction::new(prepared.incoming),
+            outgoing: Direction::new(prepared.outgoing),
+            proof: prepared.proof,
         })
     }
 }
@@ -156,9 +169,10 @@ impl<C: Cipher> Direction<C> {
         Ok(())
     }
 }
-struct Duplex<C: Cipher> {
+struct Duplex<C: Cipher, P> {
     incoming: Direction<C>,
     outgoing: Direction<C>,
+    proof: P,
 }
 
 pub(crate) fn implicit_valid(
@@ -199,6 +213,9 @@ impl NativeLogin {
     pub fn challenge(&self) -> [u8; 4] {
         self.inner.token
     }
+    pub fn public_request_key(&self) -> &[u8] {
+        self.inner.backend.public_request_key()
+    }
     pub fn respond(&mut self, secret: &[u8], token: &[u8]) -> Result<NativeDuplex, Error> {
         self.inner.respond(secret, token).map(|inner| NativeDuplex {
             inner,
@@ -210,11 +227,14 @@ impl NativeLogin {
 /// secret accessor or socket delivery proof. consume_* is a trusted local count.
 #[cfg(feature = "native")]
 pub struct NativeDuplex {
-    inner: Duplex<ffi::NativeCipher>,
+    inner: Duplex<ffi::NativeCipher, crate::server_hash::ServerHash>,
     _thread: PhantomData<Rc<()>>,
 }
 #[cfg(feature = "native")]
 impl NativeDuplex {
+    pub fn server_hash(&self) -> &crate::server_hash::ServerHash {
+        &self.inner.proof
+    }
     pub fn stage_outgoing(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.inner.outgoing.stage(bytes)
     }
@@ -264,6 +284,8 @@ pub(crate) fn native_roundtrip_fixture(
         used: false,
     };
     let mut pair = login.respond(first, second)?;
+    let rendered = pair.proof.as_str().map_err(|_| Error::Rejected)?;
+    assert!((1..=41).contains(&rendered.len()));
     pair.outgoing.stage(&[1, 2, 3, 4])?;
     let encrypted = pair.outgoing.pending().to_vec();
     pair.outgoing.consume(0)?;
@@ -326,10 +348,30 @@ mod tests {
         token: [u8; 4],
         cipher_calls: Rc<Cell<usize>>,
         qualification: (i32, u32, usize, u32, bool),
+        errors: Rc<Cell<usize>>,
+        cipher_failure: bool,
+    }
+    struct MockFrame(Rc<Cell<usize>>);
+    impl MockFrame {
+        fn new(errors: Rc<Cell<usize>>) -> Self {
+            errors.set(0);
+            Self(errors)
+        }
+    }
+    impl Drop for MockFrame {
+        fn drop(&mut self) {
+            self.0.set(0);
+        }
     }
     impl Backend for Mock {
         type Cipher = MockCipher;
+        type Proof = ();
+        type CallFrame = MockFrame;
+        fn call_frame(&self) -> MockFrame {
+            MockFrame::new(self.errors.clone())
+        }
         fn prepare_pair(&mut self) -> Result<(), Error> {
+            self.errors.set(1);
             let (s, k, n, v, key) = self.qualification;
             if implicit_valid(s, k, n, v, key) {
                 Ok(())
@@ -338,7 +380,9 @@ mod tests {
             }
         }
         fn decrypt(&mut self, _: &[u8], out: &mut [u8; 256]) -> (bool, usize) {
+            let _frame = self.call_frame();
             self.calls += 1;
+            self.errors.set(self.calls + 1);
             if self.calls == 1 {
                 out[..16].fill(23);
                 self.first
@@ -350,19 +394,24 @@ mod tests {
         fn token_equal(&self, a: &[u8; 4], b: &[u8; 4]) -> bool {
             a == b
         }
-        fn ciphers(&mut self, _: &[u8; 16]) -> Result<(MockCipher, MockCipher), Error> {
-            Ok((
-                MockCipher {
+        fn ciphers(&mut self, _: &[u8; 16]) -> Result<PreparedCiphers<MockCipher, ()>, Error> {
+            self.errors.set(4);
+            if self.cipher_failure {
+                return Err(Error::Unavailable);
+            }
+            Ok(PreparedCiphers {
+                incoming: MockCipher {
                     calls: self.cipher_calls.clone(),
                     offset: 0,
                     fail: false,
                 },
-                MockCipher {
+                outgoing: MockCipher {
                     calls: self.cipher_calls.clone(),
                     offset: 0,
                     fail: false,
                 },
-            ))
+                proof: (),
+            })
         }
     }
     fn login(first: (bool, usize), second: (bool, usize), token: [u8; 4]) -> Login<Mock> {
@@ -374,6 +423,8 @@ mod tests {
                 token,
                 cipher_calls: Rc::new(Cell::new(0)),
                 qualification: (1, 2, 4, 1, true),
+                errors: Rc::new(Cell::new(0)),
+                cipher_failure: false,
             },
             mode: KeyMode::LegacyLogin1024,
             token: [1, 2, 3, 4],
@@ -420,6 +471,7 @@ mod tests {
     fn paired_ciphers_retain_partial_zero_writes_and_independent_directions() -> Result<(), Error> {
         let mut owner = login((true, 16), (true, 4), [1, 2, 3, 4]);
         let mut pair = owner.respond(&[0; 128], &[0; 128])?;
+        assert_eq!(pair.proof, ());
         pair.outgoing.stage(&[10, 20, 30])?;
         let before = pair.outgoing.pending().to_vec();
         pair.outgoing.consume(0)?;
@@ -492,6 +544,34 @@ mod tests {
             usize::from(MAXIMUM_UPDATES) + 1
         );
         Ok(())
+    }
+    #[test]
+    fn private_call_frames_clear_injected_errors_without_skipping_either_decrypt() {
+        for (first, second, preparation_failure, cipher_failure, expected_calls) in [
+            ((false, 0), (true, 4), false, false, 2),
+            ((true, 16), (false, 0), false, false, 2),
+            ((true, 16), (true, 4), true, false, 0),
+            ((true, 16), (true, 4), false, true, 2),
+        ] {
+            let mut owner = login(first, second, [1, 2, 3, 4]);
+            owner.backend.errors.set(99);
+            owner.backend.cipher_failure = cipher_failure;
+            if preparation_failure {
+                owner.backend.qualification.0 = 0;
+            }
+            assert!(matches!(
+                owner.respond(&[0; 128], &[0; 128]),
+                Err(Error::Rejected)
+            ));
+            assert_eq!(owner.backend.calls, expected_calls);
+            assert_eq!(owner.backend.errors.get(), 0);
+            owner.backend.errors.set(98);
+            assert!(matches!(
+                owner.respond(&[0; 128], &[0; 128]),
+                Err(Error::Refused)
+            ));
+            assert_eq!(owner.backend.errors.get(), 98);
+        }
     }
     #[test]
     fn unchanged_success_or_wrong_type_width_value_never_attests_implicit_rejection() {

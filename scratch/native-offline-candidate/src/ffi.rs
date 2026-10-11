@@ -1,7 +1,9 @@
 //! Sole approved unsafe boundary. ABI declarations are scoped to OpenSSL3.5.9
 //! C headers on qualified Linux targets. No default-context handle is exposed.
 #![allow(unsafe_code)]
-use crate::custody::{Backend, Cipher, Error, KeyMode, implicit_valid};
+use crate::custody::{Backend, Cipher, Error, KeyMode, PreparedCiphers, implicit_valid};
+use crate::public_key_der::PublicKeyDer;
+use crate::server_hash::{ServerHash, format_signed_sha1};
 use std::{
     ffi::{c_char, c_int, c_uint, c_ulong, c_void},
     marker::PhantomData,
@@ -54,6 +56,21 @@ impl Param {
 // uint64_t initialization flags use u64; size_t uses usize; C int/uint/ulong use
 // std::ffi target types. Every foreign pointer/operation remains private here.
 unsafe extern "C" {
+    fn ERR_clear_error();
+    fn EVP_MD_fetch(
+        ctx: *mut Handle,
+        name: *const c_char,
+        properties: *const c_char,
+    ) -> *mut Handle;
+    fn EVP_MD_free(md: *mut Handle);
+    fn EVP_MD_get0_provider(md: *const Handle) -> *const Handle;
+    fn EVP_MD_get_size(md: *const Handle) -> c_int;
+    fn EVP_MD_CTX_new() -> *mut Handle;
+    fn EVP_MD_CTX_free(ctx: *mut Handle);
+    fn EVP_MD_CTX_get0_md(ctx: *const Handle) -> *const Handle;
+    fn EVP_DigestInit_ex2(ctx: *mut Handle, md: *const Handle, params: *const Param) -> c_int;
+    fn EVP_DigestUpdate(ctx: *mut Handle, data: *const c_void, length: usize) -> c_int;
+    fn EVP_DigestFinal_ex(ctx: *mut Handle, output: *mut u8, length: *mut c_uint) -> c_int;
     fn OPENSSL_init_crypto(options: u64, settings: *const Handle) -> c_int;
     fn OpenSSL_version_num() -> c_ulong;
     fn OSSL_LIB_CTX_new() -> *mut Handle;
@@ -177,6 +194,24 @@ unsafe extern "C" {
 const QUERY: &std::ffi::CStr = c"provider=default";
 static STARTED: AtomicBool = AtomicBool::new(false);
 
+// Private destructive thread-local error custody, not preservation via marks.
+// Only construct after our successful NO_LOAD_CONFIG init. The receiver owns
+// this worker's entire error queue; competing foreign users are not supported.
+pub(crate) struct ErrorFrame(PhantomData<Rc<()>>);
+impl ErrorFrame {
+    fn new() -> Self {
+        // SAFETY: pinned void(void) API; current qualified worker thread only.
+        unsafe { ERR_clear_error() };
+        Self(PhantomData)
+    }
+}
+impl Drop for ErrorFrame {
+    fn drop(&mut self) {
+        // SAFETY: same initialized, exclusively owned worker-thread error queue.
+        unsafe { ERR_clear_error() };
+    }
+}
+
 struct Random(*mut Handle);
 impl Drop for Random {
     fn drop(&mut self) {
@@ -244,6 +279,7 @@ impl Context {
         if unsafe { OPENSSL_init_crypto(0x80, ptr::null()) } != 1 {
             return Err(Error::Unavailable);
         }
+        let _errors = ErrorFrame::new();
         // SAFETY: version accessor after explicit no-config initialization.
         if unsafe { OpenSSL_version_num() } != 0x30500090 {
             return Err(Error::Unavailable);
@@ -458,6 +494,33 @@ impl Key {
         attest_implicit(&op)?;
         Ok(op)
     }
+    fn public_der(&self, mode: KeyMode) -> Result<PublicKeyDer, Error> {
+        let _errors = ErrorFrame::new();
+        let mut modulus = ptr::null_mut();
+        let mut bytes = [0_u8; 256];
+        let length = match mode {
+            KeyMode::LegacyLogin1024 => 128,
+            KeyMode::OfflineFixture2048 => 256,
+        };
+        // SAFETY: n is a public parameter in the live owned key; any allocated
+        // BN is freed even on getter failure. Exact positive bit count is checked
+        // BEFORE BN_bn2bin, proving the initialized128/256-byte destination size.
+        let valid = unsafe {
+            let ok = EVP_PKEY_get_bn_param(self.raw, c"n".as_ptr(), &mut modulus) == 1
+                && !modulus.is_null()
+                && BN_is_negative(modulus) == 0
+                && BN_num_bits(modulus) == (length * 8) as c_int
+                && BN_bn2bin(modulus, bytes.as_mut_ptr()) == length as c_int;
+            if !modulus.is_null() {
+                BN_free(modulus);
+            }
+            ok
+        };
+        if !valid {
+            return Err(Error::Unavailable);
+        }
+        PublicKeyDer::new(&bytes[..length]).map_err(|_| Error::Unavailable)
+    }
 }
 fn attest_implicit(op: &Operation) -> Result<(), Error> {
     // SAFETY: gettable table and located descriptor are get0 borrowed from the
@@ -498,6 +561,7 @@ pub(crate) struct Native {
     key: Key,
     next_secret: bool,
     modulus: usize,
+    request_der: PublicKeyDer,
 }
 impl Native {
     pub(crate) fn new(mode: KeyMode) -> Result<(Self, [u8; 4]), Error> {
@@ -505,7 +569,9 @@ impl Native {
         Self::from_context(context, mode)
     }
     fn from_context(context: Rc<Context>, mode: KeyMode) -> Result<(Self, [u8; 4]), Error> {
+        let _errors = ErrorFrame::new();
         let key = Key::new(context.clone(), mode)?;
+        let request_der = key.public_der(mode)?;
         let secret_op = key.decryptor()?;
         let token_op = key.decryptor()?;
         let mut token = [0; 4];
@@ -536,14 +602,24 @@ impl Native {
                 key,
                 next_secret: true,
                 modulus,
+                request_der,
             },
             token,
         ))
     }
+    pub(crate) fn public_request_key(&self) -> &[u8] {
+        self.request_der.as_bytes()
+    }
 }
 impl Backend for Native {
     type Cipher = NativeCipher;
+    type Proof = ServerHash;
+    type CallFrame = ErrorFrame;
+    fn call_frame(&self) -> ErrorFrame {
+        ErrorFrame::new()
+    }
     fn prepare_pair(&mut self) -> Result<(), Error> {
+        let _errors = ErrorFrame::new();
         self.key.context.check_random()?;
         // SAFETY: both operation pointers are initialized owned contexts; only
         // borrowed actual-provider pointers are compared, not freed/exported.
@@ -559,6 +635,7 @@ impl Backend for Native {
         Ok(())
     }
     fn decrypt(&mut self, input: &[u8], output: &mut [u8; 256]) -> (bool, usize) {
+        let _errors = ErrorFrame::new();
         let op = if self.next_secret {
             &self.secret_op
         } else {
@@ -581,15 +658,115 @@ impl Backend for Native {
         (ok && length <= self.modulus, length)
     }
     fn token_equal(&self, a: &[u8; 4], b: &[u8; 4]) -> bool {
+        let _errors = ErrorFrame::new();
         // SAFETY: both initialized arrays readable for exactly4 bytes. Native
         // primitive content-independence is not a whole Rust/application proof.
         unsafe { CRYPTO_memcmp(a.as_ptr().cast(), b.as_ptr().cast(), 4) == 0 }
     }
-    fn ciphers(&mut self, secret: &[u8; 16]) -> Result<(NativeCipher, NativeCipher), Error> {
+    fn ciphers(
+        &mut self,
+        secret: &[u8; 16],
+    ) -> Result<PreparedCiphers<NativeCipher, ServerHash>, Error> {
+        let _errors = ErrorFrame::new();
+        let proof = login_hash(&self.key.context, secret, self.request_der.as_bytes())?;
         let incoming = NativeCipher::new(self.key.context.clone(), secret, 0)?;
         let outgoing = NativeCipher::new(self.key.context.clone(), secret, 1)?;
-        Ok((incoming, outgoing))
+        Ok(PreparedCiphers {
+            incoming,
+            outgoing,
+            proof,
+        })
     }
+}
+struct DigestMethod(*mut Handle);
+impl Drop for DigestMethod {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: one owned fetched EVP_MD reference, freed after digest ctx.
+            unsafe { EVP_MD_free(self.0) };
+        }
+    }
+}
+struct DigestContext(*mut Handle);
+impl Drop for DigestContext {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: one owned initialized-or-partial MD_CTX, freed exactly once.
+            unsafe { EVP_MD_CTX_free(self.0) };
+        }
+    }
+}
+fn login_hash(
+    context: &Context,
+    secret: &[u8; 16],
+    request_der: &[u8],
+) -> Result<ServerHash, Error> {
+    // Production always supplies this exact ordered, immutable request binding.
+    let sha1 = digest_segments(context, &[&[], secret, request_der])?;
+    format_signed_sha1(&sha1).map_err(|_| Error::Unavailable)
+}
+// Private finite digest plumbing, not a public arbitrary hashing API. Receiver
+// fixtures may supply a published nonsecret primitive vector independently.
+fn digest_segments(context: &Context, inputs: &[&[u8]]) -> Result<[u8; 20], Error> {
+    if inputs.len() > 3 {
+        return Err(Error::Capacity);
+    }
+    let mut total = 0_usize;
+    for input in inputs {
+        total = total.checked_add(input.len()).ok_or(Error::Capacity)?;
+        if total > 310 {
+            return Err(Error::Capacity);
+        }
+    }
+    let _errors = ErrorFrame::new();
+    // SAFETY: live owned libctx and static SHA1/default query. No default-context
+    // digest shortcut or caller-selected algorithm/provider is exposed.
+    let method =
+        DigestMethod(unsafe { EVP_MD_fetch(context.ctx, c"SHA1".as_ptr(), QUERY.as_ptr()) });
+    if method.0.is_null() {
+        return Err(Error::Unavailable);
+    }
+    // SAFETY: live fetched method; provider borrowed, never freed by this check.
+    if unsafe { EVP_MD_get0_provider(method.0) } != context.provider
+        || unsafe { EVP_MD_get_size(method.0) } != 20
+    {
+        return Err(Error::Unavailable);
+    }
+    // SAFETY: returned MD_CTX is exclusively owned even when init later fails.
+    let digest = DigestContext(unsafe { EVP_MD_CTX_new() });
+    if digest.0.is_null() {
+        return Err(Error::Unavailable);
+    }
+    // SAFETY: live fetched MD retained through initialization; no custom params.
+    if unsafe { EVP_DigestInit_ex2(digest.0, method.0, ptr::null()) } != 1 {
+        return Err(Error::Unavailable);
+    }
+    // SAFETY: initialized digest get0 MD is borrowed until ctx destruction. Check
+    // actual active provider/size BEFORE admitting any secret/request bytes.
+    let active = unsafe { EVP_MD_CTX_get0_md(digest.0) };
+    if active.is_null()
+        || unsafe { EVP_MD_get0_provider(active) } != context.provider
+        || unsafe { EVP_MD_get_size(active) } != 20
+    {
+        return Err(Error::Unavailable);
+    }
+    for input in inputs {
+        // SAFETY: input remains initialized/readable for its exact length; empty
+        // input has a valid zero-length slice pointer. Digest owns live state.
+        if unsafe { EVP_DigestUpdate(digest.0, input.as_ptr().cast(), input.len()) } != 1 {
+            return Err(Error::Unavailable);
+        }
+    }
+    let mut raw = [0_u8; 64];
+    let mut length: c_uint = 0;
+    // SAFETY: EVP_MAX_MD_SIZE64 initialized output. Active SHA1 size20 was checked
+    // before updates; exact final length still required before fixed digest copy.
+    if unsafe { EVP_DigestFinal_ex(digest.0, raw.as_mut_ptr(), &mut length) } != 1 || length != 20 {
+        return Err(Error::Unavailable);
+    }
+    let mut sha1 = [0_u8; 20];
+    sha1.copy_from_slice(&raw[..20]);
+    Ok(sha1)
 }
 pub(crate) struct NativeCipher {
     raw: *mut Handle,
@@ -645,6 +822,7 @@ impl NativeCipher {
 }
 impl Cipher for NativeCipher {
     fn update(&mut self, input: &[u8], output: &mut [u8]) -> Result<(), Error> {
+        let _errors = ErrorFrame::new();
         if input.len() > 4096 || output.len() != input.len() {
             return Err(Error::Rejected);
         }
@@ -721,6 +899,16 @@ mod tests {
         // Executes native code ONLY with feature native + qualified receiver
         // startup. Two modes are explicit; 2048 is not client compatibility.
         let context = Context::new()?;
+        // Finite RFC3174 section7.3 abc vector only; no RFC implementation is
+        // imported. This checks the digest primitive, not random request binding
+        // or application/oracle correctness. Native receiver execution only.
+        assert_eq!(
+            digest_segments(&context, &[b"abc"])?,
+            [
+                0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e, 0x25, 0x71, 0x78, 0x50,
+                0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d,
+            ]
+        );
         for mode in [KeyMode::LegacyLogin1024, KeyMode::OfflineFixture2048] {
             let (owner, token) = Native::from_context(context.clone(), mode)?;
             let secret = encrypt_fixture(&owner, &[23; 16])?;
