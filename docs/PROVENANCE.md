@@ -304,3 +304,7 @@ semantic components, actual registry membership or enabled configuration finish.
 ## M42 resident projection
 
 Independently authored logical section projection and six fixtures use only existing original world/session APIs and fictional explicit mappings. Four teams source-reviewed them. No game implementation, registry data, assets, packet value, external dependency or license changed. Prior reference exposure is unchanged; this is not a legal clean-room claim or verified game behavior.
+
+## M43 original palette contract
+
+Original first-occurrence opaque-ID palettes and low-first non-crossing numeric words derive solely from the declared independent contract and original projection APIs. Seven fixtures and production received four-team source review. No wire format, registry membership, actual data, external implementation/dependency or license change is imported. Manual protocol section claims arriving concurrently remain separate finite evidence for future work, without a compatibility or clean-room claim.

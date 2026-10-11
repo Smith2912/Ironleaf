@@ -96,3 +96,5 @@ M41 adds [bounded nested configuration payloads](docs/M41_REQUIREMENTS.md) and a
 fields share aggregate bounds; borrowed structural NBT proves no component or
 registry semantics. Authentication, bootstrap and finish remain blocked.
 M42 adds [bounded resident state projection](docs/M42_WORLD_CONNECTION_DESIGN.md) using explicit caller mappings and immutable owner custody. Six more fixtures compile only; [integration evidence](docs/M42_INTEGRATION.md) records the current gates. No registry dataset, palette or chunk packet is supplied.
+
+M43 adds an [original bounded palette container](docs/M43_PALETTE_CONTRACT.md) over resident projections. Seven more fixtures compile only. [Compiler evidence](docs/M43_INTEGRATION.md) distinguishes original packing from unverified Minecraft section encoding.

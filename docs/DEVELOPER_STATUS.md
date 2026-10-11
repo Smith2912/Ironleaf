@@ -37,11 +37,13 @@ exclusive borrows. It creates no binding, authentication or Minecraft entity ID.
 
 M42 exports bounded readonly resident-section projection with explicit caller-supplied opaque IDs. Its immutable session/map borrows prevent replacement during projection custody; counters supply no later send freshness token. No wire palette, registry data or chunk packet is inferred.
 
+M43 adds an original borrowed palette container over those logical cells, with first-occurrence opaque IDs and bounded non-crossing index words. Its format is independent of Minecraft wire sections. Manual section evidence remains insufficient for a compatible encoder.
+
 Compiler evidence covers ten workspace crates with offline all-target checking,
-fixture linking using --no-run and Clippy warnings denied. The final candidate has470 authored
-fixture bodies,469 Windows-enabled and one retained Unix-only source body.
-Thirteen new M41 bodies and six new M42 bodies compiled and linked without execution.
-Exact current evidence is recorded in M42_INTEGRATION.md. No fixture, helper,
+fixture linking using --no-run and Clippy warnings denied. The final candidate has477 authored
+fixture bodies,476 Windows-enabled and one retained Unix-only source body.
+Seven new M43 palette bodies compiled and linked without execution.
+Exact current evidence is recorded in M43_INTEGRATION.md. No fixture, helper,
 geometry, filesystem scenario, executable, server/client/oracle or network ran.
 Compilation and source review establish no runtime acceptance or speed/parity.
 
