@@ -694,3 +694,20 @@ M23 source is unchanged and no executable launched. All-target fixture linking r
 Formatting/check, offline all-target checking, --no-run linking and warnings-denied Clippy passed with Windows Rust1.97.1, two jobs and incremental disabled. Six new bodies compile only;391 total,390 Windows-enabled plus one Unix-only. Four-team source review found no production correction; fixture import/unused-constant warnings corrected before final pass. Compiler text records480-byte occupied errors,592-byte rows,56-byte intents,151552-byte maximal initialized row payload and14336-byte pending payload. Enforced individual1024-byte/row256KiB/pending32KiB/expandedfixed16KiB ceilings are logical budgets, not total heap or runtime stack guarantees.
 
 M23 source is unchanged and no executable launched. All-target fixture linking rebuilt the324608-byte status executable; final SHA256D2FD3EFE6CAD1E9642D518C0A6E7ACA6474C80ACB05CCAB5C42A7760010D0586. See M34_ARTIFACT_RECONCILIATION.md; original executable bytes were not preserved. No tests/geometry/helpers/providers/callbacks/FS scenarios/runtime/network/auth/game/oracle/install/credentials/Railway/main merges/agent PRs. Recovery Unsupported/loading blocked, persistent partial receipts explicit, vanilla parity unverified.
+
+## M35 compile-only evidence - 2026-10-11
+
+Formatting/check, offline all-target check, --no-run linking and warnings-denied
+Clippy passed with installed Windows Rust1.97.1, two jobs, incremental disabled.
+Eleven new bodies compiled and never ran;402 authored/401 Windows-enabled plus
+one Unix-only. Four-team independent source review found no remaining correction.
+Compiler LLVM text gives retained proposal/failure/report sizes200/256/64 bytes.
+See M35_INTEGRATION.md and M35_BODY_SWEEP.md for limits, charge/contact/tie policy
+and exact commit boundary. This is original host behavior, not verified vanilla
+physics. No runtime, geometry, helper, fixture, callback, FS scenario or network
+executed. M23 source preserved; ordinary unrun build/link permitted, current
+324608-byte status executable SHA256D2FD3EFE6CAD1E9642D518C0A6E7ACA6474C80ACB05CCAB5C42A7760010D0586.
+Build inputs are reviewed workspace source, unchanged Cargo manifests/lock,
+installed Rust1.97.1/MSVC, offline dev/test, two jobs, incremental disabled.
+Auth failclosed/recovery Unsupported/loading blocked; no installs/dependencies,
+credentials, Railway/main/PR actions. Runtime behavior and parity remain unverified.

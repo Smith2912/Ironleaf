@@ -89,6 +89,51 @@ pub struct ActorTransferReport {
     pub transfer: TransferEvent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActorPositionError {
+    Actor(ActorError),
+    PositionMismatch {
+        expected: BlockPos,
+        actual: BlockPos,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorPositionReport {
+    pub handle: ActorHandle,
+    pub previous: BlockPos,
+    pub position: BlockPos,
+    pub revision: u64,
+    pub change_revision: u64,
+}
+
+/// Trusted host position commit; geometry and authorization are separate policy.
+/// Dropping this exclusively borrowed guard leaves every live field unchanged.
+#[must_use = "commit explicitly or drop to preserve the live actor"]
+#[derive(Debug)]
+pub struct PreparedActorPosition<'a> {
+    actor: &'a mut ResidentActor,
+    change_revision: &'a mut u64,
+    dirty: &'a mut bool,
+    report: ActorPositionReport,
+}
+impl PreparedActorPosition<'_> {
+    pub fn report(&self) -> ActorPositionReport {
+        self.report
+    }
+    /// Preparation completed every check; commit uses direct references without
+    /// lookup, allocation, callback or a fallible operation.
+    pub fn commit(self) -> ActorPositionReport {
+        self.actor.state.position = self.report.position;
+        self.actor.revision = self.report.revision;
+        *self.change_revision = self.report.change_revision;
+        *self.dirty = true;
+        self.report
+    }
+}
+const _: () = assert!(core::mem::size_of::<PreparedActorPosition<'static>>() <= 512);
+const _: () = assert!(core::mem::size_of::<ActorPositionReport>() <= 128);
+
 /// Independent staging policy for one complete inventory candidate.
 pub const MAXIMUM_STAGED_ACTOR_SLOTS: usize = 4096;
 
@@ -589,6 +634,59 @@ impl Actors {
         Ok(ActorTransferReport { revision, transfer })
     }
 
+    /// Prepare a trusted host position update. Zero motion is an accepted update
+    /// and advances both revisions if committed; this primitive supplies no
+    /// geometry, resident-world or authorization validation.
+    pub fn prepare_position(
+        &mut self,
+        handle: ActorHandle,
+        expected_revision: u64,
+        expected_position: BlockPos,
+        target: BlockPos,
+    ) -> Result<PreparedActorPosition<'_>, ActorPositionError> {
+        let index = self.index(handle).map_err(ActorPositionError::Actor)?;
+        let actor = self.slots[index]
+            .actor
+            .as_ref()
+            .ok_or(ActorPositionError::Actor(ActorError::InvalidHandle))?;
+        if expected_revision != actor.revision {
+            return Err(ActorPositionError::Actor(ActorError::RevisionMismatch {
+                expected: expected_revision,
+                actual: actor.revision,
+            }));
+        }
+        if expected_position != actor.state.position {
+            return Err(ActorPositionError::PositionMismatch {
+                expected: expected_position,
+                actual: actor.state.position,
+            });
+        }
+        let revision = actor
+            .revision
+            .checked_add(1)
+            .ok_or(ActorPositionError::Actor(ActorError::RevisionOverflow))?;
+        let change_revision = self
+            .next_change_revision()
+            .map_err(ActorPositionError::Actor)?;
+        let report = ActorPositionReport {
+            handle,
+            previous: expected_position,
+            position: target,
+            revision,
+            change_revision,
+        };
+        let actor = self.slots[index]
+            .actor
+            .as_mut()
+            .ok_or(ActorPositionError::Actor(ActorError::InvalidHandle))?;
+        Ok(PreparedActorPosition {
+            actor,
+            change_revision: &mut self.change_revision,
+            dirty: &mut self.dirty,
+            report,
+        })
+    }
+
     /// Prepare a complete private candidate before changing any live slot or
     /// revision. Exact expected stack is a stale-value guard, never an item rule.
     #[allow(clippy::too_many_arguments)]
@@ -812,6 +910,141 @@ mod debit_counter_contract {
         );
         assert_eq!(actors.change_revision(), 9);
         assert!(actors.is_dirty());
+        assert_eq!(actors.persisted_generation(), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn position_actor_and_global_exhaustion_preserve_all_live_metadata() -> Result<(), String> {
+        let (mut actors, handle, expected) = owner()?;
+        let origin = BlockPos { x: 0, y: 0, z: 0 };
+        let target = BlockPos {
+            x: i32::MAX,
+            y: i32::MIN,
+            z: -1,
+        };
+        actors.slots[handle.slot]
+            .actor
+            .as_mut()
+            .ok_or("missing actor")?
+            .revision = u64::MAX;
+        let change = actors.change_revision();
+        assert!(matches!(
+            actors.prepare_position(handle, u64::MAX, origin, target),
+            Err(ActorPositionError::Actor(ActorError::RevisionOverflow))
+        ));
+        assert_eq!(
+            actors
+                .view(handle)
+                .map_err(|error| format!("{error:?}"))?
+                .position,
+            origin
+        );
+        assert_eq!(actors.change_revision(), change);
+        actors.slots[handle.slot]
+            .actor
+            .as_mut()
+            .ok_or("missing actor")?
+            .revision = 0;
+        actors.change_revision = u64::MAX;
+        assert!(matches!(
+            actors.prepare_position(handle, 0, origin, target),
+            Err(ActorPositionError::Actor(
+                ActorError::ChangeRevisionOverflow
+            ))
+        ));
+        let view = actors.view(handle).map_err(|error| format!("{error:?}"))?;
+        assert_eq!((view.position, view.revision), (origin, 0));
+        assert_eq!(view.inventory.slots(), &[Some(expected), None]);
+        assert_eq!(actors.change_revision(), u64::MAX);
+        assert!(!actors.is_dirty());
+        assert_eq!(actors.persisted_generation(), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn position_drop_commit_zero_motion_and_stale_checkpoint_preserve_custody() -> Result<(), String>
+    {
+        let (mut actors, handle, expected) = owner()?;
+        let origin = BlockPos { x: 0, y: 0, z: 0 };
+        let target = BlockPos { x: -1, y: 2, z: 3 };
+        let limits = ActorRecordLimits {
+            maximum_bytes: 128,
+            maximum_actors: 1,
+            maximum_slots_per_actor: 2,
+            maximum_total_slots: 2,
+        };
+        let token = actors
+            .prepare_checkpoint(limits)
+            .map_err(|error| format!("{error:?}"))?;
+        let change = actors.change_revision();
+        assert!(matches!(actors.prepare_position(handle, 0, target, origin),
+            Err(ActorPositionError::PositionMismatch { expected: actual_expected, actual })
+                if actual_expected == target && actual == origin));
+        {
+            let candidate = actors
+                .prepare_position(handle, 0, origin, target)
+                .map_err(|error| format!("{error:?}"))?;
+            assert_eq!(
+                (candidate.report().previous, candidate.report().position),
+                (origin, target)
+            );
+        }
+        assert_eq!(
+            (
+                actors
+                    .view(handle)
+                    .map_err(|error| format!("{error:?}"))?
+                    .position,
+                actors.change_revision(),
+                actors.is_dirty()
+            ),
+            (origin, change, false)
+        );
+        actors
+            .validate_checkpoint(&token, limits)
+            .map_err(|error| format!("{error:?}"))?;
+        let report = actors
+            .prepare_position(handle, 0, origin, target)
+            .map_err(|error| format!("{error:?}"))?
+            .commit();
+        assert_eq!(
+            report,
+            ActorPositionReport {
+                handle,
+                previous: origin,
+                position: target,
+                revision: 1,
+                change_revision: change + 1
+            }
+        );
+        assert_eq!(
+            actors
+                .view(handle)
+                .map_err(|error| format!("{error:?}"))?
+                .inventory
+                .slots(),
+            &[Some(expected), None]
+        );
+        assert_eq!(
+            actors.validate_checkpoint(&token, limits),
+            Err(ActorCheckpointError::StaleCheckpoint)
+        );
+        assert_eq!(actors.persisted_generation(), Some(1));
+        assert!(actors.is_dirty());
+        let zero = actors
+            .prepare_position(handle, 1, target, target)
+            .map_err(|error| format!("{error:?}"))?
+            .commit();
+        assert_eq!(
+            (
+                zero.previous,
+                zero.position,
+                zero.revision,
+                zero.change_revision
+            ),
+            (target, target, 2, change + 2)
+        );
         assert_eq!(actors.persisted_generation(), Some(1));
         Ok(())
     }
