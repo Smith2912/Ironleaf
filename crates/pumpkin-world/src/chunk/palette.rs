@@ -991,7 +991,7 @@ pub struct BeNetworkSerialization<V> {
 
 // TODO: Do our own testing; do we really need to handle network and disk serialization differently?
 pub type BlockPalette = PalettedContainer<BlockStateId, 16>;
-const BLOCK_DISK_MIN_BITS: u8 = 4;
+pub(super) const BLOCK_DISK_MIN_BITS: u8 = 4;
 const BLOCK_NETWORK_MIN_MAP_BITS: u8 = 4;
 const BLOCK_NETWORK_MAX_MAP_BITS: u8 = 8;
 pub(crate) const BLOCK_NETWORK_MAX_BITS: u8 = 16;

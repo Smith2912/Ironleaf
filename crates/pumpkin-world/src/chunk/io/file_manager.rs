@@ -665,11 +665,22 @@ mod tests {
     }
 
     fn terrain_fixture(block: &str) -> Bytes {
+        terrain_fixture_with_data(block, None)
+    }
+
+    fn terrain_fixture_with_data(block: &str, data: Option<Vec<i64>>) -> Bytes {
         use pumpkin_nbt::{Nbt, compound::NbtCompound, tag::NbtTag};
         let mut entry = NbtCompound::new();
         entry.put_string("id", block.to_string());
         let mut states = NbtCompound::new();
-        states.put("palette", NbtTag::List(vec![NbtTag::Compound(entry)]));
+        let mut palette = vec![NbtTag::Compound(entry)];
+        if let Some(data) = data {
+            let mut second = NbtCompound::new();
+            second.put_string("id", "minecraft:dirt".to_string());
+            palette.push(NbtTag::Compound(second));
+            states.put("data", NbtTag::LongArray(data));
+        }
+        states.put("palette", NbtTag::List(palette));
         let mut section = NbtCompound::new();
         section.put_int("Y", 0);
         section.put_compound("block_states", states);
@@ -687,56 +698,63 @@ mod tests {
     async fn invalid_terrain_palette_cannot_be_replaced_after_cache_eviction() {
         use crate::chunk::{ChunkData, ChunkParsingError};
         use pumpkin_config::chunk::AnvilChunkConfig;
-        let directory = tempfile::tempdir().expect("temporary region");
-        let folder = retry_folder(directory.path());
-        let position = Vector2::new(0, 0);
-        let path = folder.region_folder.join("r.0.0.mca");
-        let payload = terrain_fixture("minecraft:missing_storage_fixture");
-        let mut disk = vec![0; 12288];
-        disk[..4].copy_from_slice(&0x00000201u32.to_be_bytes());
-        disk[8192..8196].copy_from_slice(
-            &u32::try_from(payload.len() + 1)
-                .expect("small fixture")
-                .to_be_bytes(),
-        );
-        disk[8196] = 3;
-        disk[8197..8197 + payload.len()].copy_from_slice(&payload);
-        tokio::fs::write(&path, &disk)
-            .await
-            .expect("original region");
-        let manager =
-            ChunkFileManager::<AnvilChunkFile<ChunkData>>::new(AnvilChunkConfig::default());
-        let (send, mut recv) = tokio::sync::mpsc::channel(1);
-        manager.fetch_chunks(&folder, &[position], send).await;
-        assert!(matches!(
-            recv.recv().await,
-            Some(LoadedData::Error((
-                _,
-                ChunkReadingError::ParsingError(ChunkParsingError::InvalidBlockPalette(_))
-            )))
-        ));
-        assert!(
-            manager.file_locks.read().await.is_empty(),
-            "fetch must exercise cache eviction"
-        );
-        let regenerated = Arc::new(
-            ChunkData::internal_from_bytes(&terrain_fixture("minecraft:stone"), position)
-                .expect("regenerated fixture"),
-        );
-        regenerated.mark_dirty(true);
-        for _ in 0..2 {
-            assert!(
-                manager
-                    .save_chunks(&folder, vec![(position, regenerated.clone())])
-                    .await
-                    .is_err()
+        let mut invalid_last = vec![0; 256];
+        invalid_last[255] = (2u64 << 60) as i64;
+        for payload in [
+            terrain_fixture("minecraft:missing_storage_fixture"),
+            terrain_fixture_with_data("minecraft:stone", Some(vec![0; 255])),
+            terrain_fixture_with_data("minecraft:stone", Some(invalid_last)),
+        ] {
+            let directory = tempfile::tempdir().expect("temporary region");
+            let folder = retry_folder(directory.path());
+            let position = Vector2::new(0, 0);
+            let path = folder.region_folder.join("r.0.0.mca");
+            let mut disk = vec![0; 12288];
+            disk[..4].copy_from_slice(&0x00000201u32.to_be_bytes());
+            disk[8192..8196].copy_from_slice(
+                &u32::try_from(payload.len() + 1)
+                    .expect("small fixture")
+                    .to_be_bytes(),
             );
+            disk[8196] = 3;
+            disk[8197..8197 + payload.len()].copy_from_slice(&payload);
+            tokio::fs::write(&path, &disk)
+                .await
+                .expect("original region");
+            let manager =
+                ChunkFileManager::<AnvilChunkFile<ChunkData>>::new(AnvilChunkConfig::default());
+            let (send, mut recv) = tokio::sync::mpsc::channel(1);
+            manager.fetch_chunks(&folder, &[position], send).await;
+            assert!(matches!(
+                recv.recv().await,
+                Some(LoadedData::Error((
+                    _,
+                    ChunkReadingError::ParsingError(ChunkParsingError::InvalidBlockPalette(_))
+                )))
+            ));
             assert!(
-                regenerated.is_dirty(),
-                "rejected replacement remains retryable"
+                manager.file_locks.read().await.is_empty(),
+                "fetch must exercise cache eviction"
             );
-            assert_eq!(tokio::fs::read(&path).await.expect("original region"), disk);
-            assert!(!path.with_extension("tmp").exists());
+            let regenerated = Arc::new(
+                ChunkData::internal_from_bytes(&terrain_fixture("minecraft:stone"), position)
+                    .expect("regenerated fixture"),
+            );
+            regenerated.mark_dirty(true);
+            for _ in 0..2 {
+                assert!(
+                    manager
+                        .save_chunks(&folder, vec![(position, regenerated.clone())])
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    regenerated.is_dirty(),
+                    "rejected replacement remains retryable"
+                );
+                assert_eq!(tokio::fs::read(&path).await.expect("original region"), disk);
+                assert!(!path.with_extension("tmp").exists());
+            }
         }
     }
 

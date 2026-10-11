@@ -28,7 +28,7 @@ use pumpkin_util::math::vector2::Vector2;
 
 use super::{
     ChunkData, ChunkHeightmaps, ChunkLight, ChunkParsingError, ChunkSections,
-    palette::{BiomePalette, BlockPalette},
+    palette::{BLOCK_DISK_MIN_BITS, BiomePalette, BlockPalette},
 };
 pub mod anvil;
 pub mod linear;
@@ -163,6 +163,39 @@ fn read_block_palette(compound: &NbtCompound) -> Result<Box<[BlockStateId]>, Chu
             Ok(state.id)
         })
         .collect()
+}
+
+/// Validate disk indices before the shared decoder can replace malformed values with defaults.
+/// Singleton palettes use zero-bit storage; word padding and unused tail slots are ignored.
+fn validate_block_palette_data(
+    palette_len: usize,
+    data: Option<&[i64]>,
+) -> Result<(), ChunkParsingError> {
+    if palette_len == 1 {
+        return Ok(());
+    }
+    let invalid = |message: String| ChunkParsingError::InvalidBlockPalette(message);
+    let data = data.ok_or_else(|| invalid("missing packed block data".to_string()))?;
+    let bits = pumpkin_util::encompassing_bits(palette_len).max(BLOCK_DISK_MIN_BITS);
+    let values_per_word = 64 / usize::from(bits);
+    let required_words = BlockPalette::VOLUME.div_ceil(values_per_word);
+    if data.len() != required_words {
+        return Err(invalid(format!(
+            "packed block data has {} words, expected {required_words}",
+            data.len()
+        )));
+    }
+    let mask = (1u64 << bits) - 1;
+    for index in 0..BlockPalette::VOLUME {
+        let shift = (index % values_per_word) * usize::from(bits);
+        let palette_index = ((data[index / values_per_word] as u64 >> shift) & mask) as usize;
+        if palette_index >= palette_len {
+            return Err(invalid(format!(
+                "packed block index {palette_index} at {index} exceeds palette length {palette_len}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn extract_u16_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[BlockStateId]>> {
@@ -375,7 +408,9 @@ impl ChunkData {
                             .get_long_array("data")
                             .map(|arr| arr.to_vec().into_boxed_slice());
                         let palette = if strict_palette {
-                            read_block_palette(bs_compound)?
+                            let palette = read_block_palette(bs_compound)?;
+                            validate_block_palette_data(palette.len(), data.as_deref())?;
+                            palette
                         } else {
                             bs_compound
                                 .get("palette")
@@ -1320,6 +1355,111 @@ mod tests {
             assert!(
                 ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0)).is_ok(),
                 "legacy non-Anvil reads retain their existing behavior"
+            );
+        }
+    }
+
+    fn packed_terrain_fixture(names: &[&str], data: Option<Vec<i64>>) -> Bytes {
+        let mut section = test_section(0, "minecraft:stone", true);
+        let mut states = NbtCompound::new();
+        states.put(
+            "palette",
+            NbtTag::List(
+                names
+                    .iter()
+                    .map(|name| NbtTag::String((*name).into()))
+                    .collect(),
+            ),
+        );
+        if let Some(data) = data {
+            states.put("data", NbtTag::LongArray(data));
+        }
+        section.put_compound("block_states", states);
+        test_chunk(vec![section]).write()
+    }
+
+    #[test]
+    fn anvil_packed_palette_rejects_missing_words_and_used_invalid_indices() {
+        let names = ["minecraft:stone", "minecraft:dirt"];
+        let mut invalid_first = vec![0; 256];
+        invalid_first[0] = 2;
+        let mut invalid_last = vec![0; 256];
+        invalid_last[255] = (2u64 << 60) as i64;
+        for data in [
+            None,
+            Some(vec![0; 255]),
+            Some(vec![0; 257]),
+            Some(invalid_first),
+            Some(invalid_last),
+        ] {
+            let bytes = packed_terrain_fixture(&names, data);
+            assert!(matches!(
+                ChunkData::read_terrain_bytes(&bytes, Vector2::new(0, 0), true),
+                Err(ChunkParsingError::InvalidBlockPalette(_))
+            ));
+            assert!(ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0)).is_ok());
+        }
+    }
+
+    #[test]
+    fn anvil_packed_palette_preserves_word_boundaries_and_ignores_padding() {
+        // Seventeen distinct default states require five bits: twelve values per long,
+        // 342 words, and only four used values in the last word.
+        let names = [
+            "minecraft:stone",
+            "minecraft:dirt",
+            "minecraft:granite",
+            "minecraft:diorite",
+            "minecraft:andesite",
+            "minecraft:grass_block",
+            "minecraft:cobblestone",
+            "minecraft:bedrock",
+            "minecraft:sand",
+            "minecraft:gravel",
+            "minecraft:gold_ore",
+            "minecraft:iron_ore",
+            "minecraft:coal_ore",
+            "minecraft:oak_planks",
+            "minecraft:spruce_planks",
+            "minecraft:birch_planks",
+            "minecraft:glass",
+        ];
+        let mut words = vec![0; 342];
+        words[0] = ((16u64 << 55) | (15u64 << 60)) as i64;
+        words[1] = 1;
+        words[341] = ((16u64 << 15) | (u64::MAX << 20)) as i64;
+        let chunk = ChunkData::read_terrain_bytes(
+            &packed_terrain_fixture(&names, Some(words.clone())),
+            Vector2::new(0, 0),
+            true,
+        )
+        .expect("noncrossing words and unused padding are valid");
+        for (x, y, z, state) in [
+            (11, 0, 0, Block::GLASS.default_state.id),
+            (12, 0, 0, Block::DIRT.default_state.id),
+            (15, 15, 15, Block::GLASS.default_state.id),
+        ] {
+            assert_eq!(chunk.section.get_block_absolute_y(x, y, z), Some(state));
+        }
+        words[341] = (words[341] as u64 | (31u64 << 15)) as i64;
+        assert!(matches!(
+            ChunkData::read_terrain_bytes(
+                &packed_terrain_fixture(&names, Some(words)),
+                Vector2::new(0, 0),
+                true,
+            ),
+            Err(ChunkParsingError::InvalidBlockPalette(_))
+        ));
+        for data in [None, Some(vec![]), Some(vec![-1; 3])] {
+            let chunk = ChunkData::read_terrain_bytes(
+                &packed_terrain_fixture(&["minecraft:stone"], data),
+                Vector2::new(0, 0),
+                true,
+            )
+            .expect("singleton storage is ignored");
+            assert_eq!(
+                chunk.section.get_block_absolute_y(15, 15, 15),
+                Some(Block::STONE.default_state.id)
             );
         }
     }
