@@ -20,6 +20,7 @@ pub enum DeliveryError {
     OwnerExhausted,
     SequenceExhausted,
     Closed,
+    CorrelationClaimed,
     FrameLimit,
     RetainedLimit,
     CapacityOverflow,
@@ -100,6 +101,7 @@ pub struct DeliveryOwner {
     length: usize,
     retained: usize,
     closed: bool,
+    correlation_claimed: bool,
 }
 impl core::fmt::Debug for DeliveryOwner {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -129,6 +131,18 @@ impl core::fmt::Debug for DeliveryFront<'_> {
     }
 }
 impl DeliveryOwner {
+    /// One original correlation history per generation. Dropping its owner
+    /// cannot reopen this claim or permit signed-ID highwater reset.
+    pub(crate) fn claim_correlation(&mut self) -> Result<ConnectionGeneration, DeliveryError> {
+        if self.closed {
+            return Err(DeliveryError::Closed);
+        }
+        if self.correlation_claimed {
+            return Err(DeliveryError::CorrelationClaimed);
+        }
+        self.correlation_claimed = true;
+        Ok(self.generation())
+    }
     pub fn generation(&self) -> ConnectionGeneration {
         ConnectionGeneration { owner: self.owner }
     }
@@ -179,6 +193,7 @@ impl DeliveryOwner {
             length: 0,
             retained: 0,
             closed: false,
+            correlation_claimed: false,
         })
     }
     pub fn limits(&self) -> DeliveryLimits {

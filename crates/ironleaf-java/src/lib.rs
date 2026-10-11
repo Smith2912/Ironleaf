@@ -21,5 +21,6 @@ pub mod play_frame;
 
 pub mod chunk_builder;
 pub mod chunk_builder_frame;
+pub mod correlation;
 pub mod delivery;
 pub mod delivery_scheduler;

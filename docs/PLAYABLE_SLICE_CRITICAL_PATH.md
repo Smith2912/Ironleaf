@@ -1,0 +1,45 @@
+# Smallest secure playable slice: dependency path, 2026-10-11
+
+There is no evidence-backed completion date. Several days from the current tree
+is not a reliable estimate: authentication inputs, release facts/data and user
+acceptance have unknown external durations. A several-day source sub-slice after
+its facts and approved dependencies arrive is different from an authenticated,
+visible, reconnectable instance. Compilation cannot measure that distinction.
+No complete conditional effort range is supportable before those gates close.
+
+The first target is one authenticated Java26.3 player in one tiny, original flat
+world, with visible blocks, movement, place/break, clean disconnect/reconnect and
+clean-checkpoint persistence. A second chunk is needed only if the accepted
+scenario crosses its boundary. This is a functional acceptance slice, not full
+vanilla worldgen, physics, inventory or storage parity. Every deliberate local
+policy and unresolved behavior must be recorded. No offline authentication bypass.
+
+| Order | Known original source available / next source work | Missing evidence or external prerequisite |
+| --- | --- | --- |
+| 1. Authenticate and own one connection | Login/configuration codecs and fail-closed LoginGate exist. Implement a reviewed bounded crypto/HTTPS adapter, generation-owned encrypted input/output, challenge/session identity binding and explicit byte-boundary state transitions. M50 handles local reply eligibility only. | Approved pinned native OpenSSL headers/libraries and TLS provider build inputs; resolved licenses/advisories; complete modern challenge/key/response/service/error and cipher activation facts. Native/application side-channel review remains mandatory. Compression omission is permitted only if release evidence allows it; otherwise bounded compression and switch timing are required. |
+| 2. Configure and bootstrap | Use bounded configuration codecs; add actual ordered phase/finish state, then join/spawn/abilities/inventory/view/position bootstrap into the active connection owner. | Lawful minimal registry/dimension/biome/block/item contents, exact IDs/components and required known-pack/registry sequence; complete join/bootstrap fields including unresolved previous-game-mode optional encoding. Scalar codecs do not provide those semantics. |
+| 3. Show a tiny original flat world | Sparse resident state, original projection/light policy and typed chunk outer builder exist. Add an explicit bounded fixed-fill ChunkSnapshot initializer: the current random-column generator is not flat. Implement actual section/biome/heightmap/light packing from reviewed exact facts and map explicit lawful state IDs. | Spatial order, count semantics, palette/global widths, registry association, biome/dimension/heightmap rules and light mask/Y/nibble/array requirements. M43 packing is original; M45 sections remain opaque; M46 supplies no wire-light or skylight semantics. |
+| 4. Move and place/break | Resident actor/body/inventory/edit/revision ownership and bounded action queues exist. Add authenticated Java action mapping, fractional-position bridge, finite-value/reach/rate policy and outbound authoritative block/inventory/correction/ack updates. | Exact inbound IDs/fields, sequencing and acknowledgements plus outgoing updates. Integer BlockPos/cell MotionDelta and original internal envelope IDs are not Java motion/action formats. Original policies need explicit compatibility limits. |
+| 5. Reconnect and persist | Actor/world records and checkpoint/restore custody exist. Add authenticated stable UUID-to-player association, grant/revoke lifecycle, fresh actor handles on reload, and clean shutdown checkpoint/load path. | Identity/record association contract and real host integration. Current actor slots/inventory/revisions do not persist authenticated player ownership. Windows DirectoryUnconfirmed checkpoints retain dirty custody; clean restart needs an explicit uncertain-save/load refusal policy or stronger verified durability capability. Partial saves and uncertain records must fail closed; crash recovery remains Unsupported. |
+| 6. User acceptance | Assemble a bounded real host for the above exact slice; compile/link and source-review first, then provide owner-run instructions and limitations. | User alone performs runtime checks under current authority: authenticated join, visible world, movement, place/break, disconnect/reconnect preserving world/inventory, and clean restart. Wrong-response, timeout, partial-save and restart refusal behavior also need separately authorized observation. |
+
+The protocol team can acquire bounded permitted release facts and document
+contradictions; the world team can establish lawful minimal data/section-light
+contracts; the simulation team can specify the authenticated fractional-position
+action bridge and persistence association. Root owns native/dependency assessment,
+connection integration, compile-only validation and publication. Research and
+independent source work can overlap, but phase activation depends on approved
+authentication and exact inputs. A blocked fact is not permission to invent one.
+
+Defer Bedrock, the mod API, vanilla terrain/biomes/structures, mobs/AI, broad
+physics/entity support, scaling and crash recovery. Defer optional protocol
+features only after evidence confirms that omission is valid for this slice.
+Do not add unrelated infrastructure milestones ahead of join/world/action gaps.
+
+Immediate next work is a finite authentication adapter/input contract and native
+build-readiness decision alongside the minimum lawful bootstrap/section fact
+set. AUTH_ADAPTER_FEASIBILITY.md records the current native blocker. No software
+installation, dependency change, credential, endpoint execution or new active
+phase is authorized by this plan. All agent validation remains source review,
+formatting, compilation and test-source linkage without execution; user runtime
+acceptance follows as a separate gate. Main, old fork and Railway remain intact.

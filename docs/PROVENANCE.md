@@ -332,3 +332,19 @@ The output-only scheduler follows independently approved finite write/fairness p
 ## M49 original generation and receipt handoff
 
 This independently specified local contract extends original delivery APIs without new protocol facts or external schema, implementation, archive, asset or registry access. Eight complete new prospective fixtures/helpers and eighteen affected existing bodies were source-reviewed. No dependency or license changed. No worker executed helpers, callbacks, tests, compiler or runtime. Opaque owner identity and caller-constructible receipts establish no authentication, peer processing, restart continuity or legal clean-room claim.
+
+## M50 original correlation and conditional library assessment
+
+Correlation follows an independent two-record, caller-clock, strict signed-ID
+contract over original delivery and existing finite candidate packet facts.
+All four teams read complete production, twelve new bodies/helpers and eighteen
+affected existing bodies. No additional game schemas, implementations, JARs,
+archives, registry contents or assets were accessed. Prior reference exposure
+and derived-fact limitations remain documented; no legal clean-room claim follows.
+
+Parent supplied a crypto/HTTPS library shortlist. Root read public library build,
+API and advisory documents and bounded local native/cache metadata, including
+one cached dependency manifest. No library source was copied, dependency graph
+resolved, package installed, cryptographic operation or HTTP endpoint executed.
+No manifest, lockfile or license changed. Assessment records prospective input,
+provider, provenance and release-fact gates; it grants no security clearance.

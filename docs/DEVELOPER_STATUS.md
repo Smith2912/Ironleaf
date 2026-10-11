@@ -41,15 +41,15 @@ M43 adds an original borrowed palette container over those logical cells, with f
 
 M44 adds pure candidate keepalive/position and opaque chunk-with-light outer payloads plus bounded frame construction. It preserves float bits and optional compound NBT structure; no correction or light semantics follow. M45 now constructs typed outer payloads and candidate frames directly from explicit host fields. Sections remain opaque. Join previous-mode sentinel and compatible section encoding remain unresolved.
 
-M46 computes original bounded block light under explicit host emission/attenuation and historical boundary inputs. No light nibble/mask encoding or Minecraft parity follows. Next concrete source work is bounded output delivery and complete-frame correlation custody. See REMAINING_CAPABILITIES.md for actual executable-server gaps; these infrastructure slices do not establish a playable path.
+M46 computes original bounded block light under explicit host emission/attenuation and historical boundary inputs. No light nibble/mask encoding or Minecraft parity follows. At M46 the next source work was bounded output delivery and complete-frame correlation custody; M47 through M50 now deliver those local contracts. Current priorities are the secure playable gates in PLAYABLE_SLICE_CRITICAL_PATH.md. See REMAINING_CAPABILITIES.md for actual executable-server gaps; these infrastructure slices do not establish a playable path.
 
-M47 owns bounded complete-frame allocations with private tokens and checked front offsets. Retained Vec capacity is released only at whole completion; terminal discard reports local byte totals. M48 schedules borrowed output owners/transports under finite shared write budgets and fair rotation. M49 hands whole-completion receipts to caller buffers and exposes bounded queued/partial progress under opaque owner generations. These are local reports, not peer-processing proof. Stateful keepalive/teleport correlation remains next, separate from authentication and phase activation; executable integration is absent.
+M47 owns bounded complete-frame allocations with private tokens and checked front offsets. Retained Vec capacity is released only at whole completion; terminal discard reports local byte totals. M48 schedules borrowed output owners/transports under finite shared write budgets and fair rotation. M49 hands whole-completion receipts to caller buffers and exposes bounded queued/partial progress under opaque owner generations. These are local reports, not peer-processing proof. M50 now adds exact two-record keepalive/teleport correlation with permanent generation claims and explicit cancellation/expiry/closure. Its clock/ID policy is original; executable integration is absent. Authentication and phase activation remain closed.
 
 Compiler evidence covers ten workspace crates with offline all-target checking,
-fixture linking using --no-run and Clippy warnings denied through M49's 533 authored
-fixture bodies, 532 Windows-enabled and one retained Unix-only source body.
-Eight new M49 scripted source bodies compiled and linked without execution.
-Current M49 evidence is recorded in M49_INTEGRATION.md, including the ordinarily rebuilt unrun 325120-byte status artifact SHA256 E59807BAE303FD7C24B45DD6EE60B948F23FF545E966FE841C2716ED117A4131. This is not reproducibility or byte-preservation evidence. No fixture, helper,
+fixture linking using --no-run and Clippy warnings denied through M50's 545 authored
+fixture bodies, 544 Windows-enabled and one retained Unix-only source body.
+Twelve new M50 scripted source bodies compiled and linked without execution.
+Current M50 evidence is recorded in M50_INTEGRATION.md, including the ordinarily rebuilt unrun 325120-byte status artifact SHA256 DBAFFE79EA627E29457C85758F54C1C2E914B829F0AEF73492A1C63C549DE0FE. This is not reproducibility or byte-preservation evidence. No fixture, helper,
 geometry, filesystem scenario, executable, server/client/oracle or network ran.
 Compilation and source review establish no runtime acceptance or speed/parity.
 

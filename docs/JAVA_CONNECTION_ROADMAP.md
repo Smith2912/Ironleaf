@@ -187,3 +187,15 @@ Borrowed owners/transports now share finite per-visit and aggregate write pools 
 ## M49 explicit completion handoff
 
 Caller-buffer receipts now identify whole local frame acknowledgements separately from terminal discard, with preflighted initial-frame capacity and bounded owner-generation progress. Removed tokens alone prove nothing. Stateful keepalive/teleport correlation remains next; all security, configuration, registry, section/light and bootstrap evidence gates above remain unchanged.
+
+## M50 exact local echo correlation
+
+A permanently bound two-record owner now connects candidate keepalive/teleport
+frame admission to exact whole-write receipts and matching decoded responses.
+Generation, current ID, deadline and eligibility are explicit. Cancellation,
+expiry and connection closure cannot become delivery. Raw response coordinates
+are not action authority. These original timing/ID policies are not verified
+vanilla behavior and remain disconnected from the executable. The next target
+is the smallest secure playable slice, with native authentication and exact
+bootstrap/section facts ahead of further generic infrastructure. See
+PLAYABLE_SLICE_CRITICAL_PATH.md and AUTH_ADAPTER_FEASIBILITY.md.
