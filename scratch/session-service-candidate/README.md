@@ -16,6 +16,17 @@ Before candidate_uuid or requested_name access the wrapper rechecks both held bo
 
 Default fixtures are seven private original mock bodies: successful blocked result/two retained leases, syntax failures, wrong stamps, duplicate/order refusal, dropped/cancelled/expired custody, each held body rechecked, and invalid inputs/independent-owner names. Two default compile-fail docs demonstrate private owner/result construction. A third compile-fail doc on the http-only method checks that a live future blocks reconnect; it requires the qualified HTTP-feature compiler and is NOT a locally validated default borrow test. The existing M69 auth package separately tests the underlying request/result borrow conflicts and nonwrapping boundary. Default format/check/Rust no-run linking/Clippy and seven mock bodies/two constructor compile-fail doctests passed in the source worker, recorded in the [M70 handoff](../../docs/M70_AUTH_COMPOSITION_HANDOFF.md). The HTTP feature has no local type/link/runtime qualification.
 
-Remaining admission requirements are explicit: qualified actual HTTP feature graph and authenticated service response provenance; DNS/NSS completion and pre-allocation header resource policy; cooperative cancellation/attempt expiration; remaining Gson property edge cases and downstream ProfileAction handling; existing null-properties/empty-actions refusal is an original restrictive policy, not inferred Authlib action rejection; native startup/provider/current implicit-rejection/RNG/digest/SPKI/cipher qualification; Login framing/cipher/compression cutovers and actual one-shot identity/admission consumer. This wrapper narrows source custody, while all production admission and authenticated-network gates remain closed.
+Remaining admission requirements are explicit: qualified actual HTTP feature graph and authenticated service response provenance; DNS/NSS completion and pre-allocation header resource policy; cooperative cancellation/attempt expiration; remaining Gson property edge cases and downstream ProfileAction handling; M73 now retains bounded known properties/actions without signature verification or action bans, while unknown/malformed/Gson edge cases remain explicit strict refusal policies; native startup/provider/current implicit-rejection/RNG/digest/SPKI/cipher qualification; Login framing/cipher/compression cutovers and actual one-shot identity/admission consumer. This wrapper narrows source custody, while all production admission and authenticated-network gates remain closed.
 
 M72 source validation and finite loopback qualification scope are recorded in [M72 deadline handoff](../../docs/M72_SERVICE_DEADLINE_HANDOFF.md). The unchanged M70 qualification input is not shifted to this revision. Network admission remains closed.
+
+M73 exposes deadline/body-checked profile properties/actions/optional returned-name
+and service generation/attempt metadata for the new isolated private composition.
+Exact-case returned-name matching, when present, is original policy; missing name
+is not service name attestation. These getters accept no evidence constructor,
+identity grant or production consumer. Eight default original mocks and two private
+constructor doctests pass; the new metadata test retains both leases through cancel
+and verifies every getter refuses afterward. The native-http composition derives
+its private hash from its own native pair and calls this service privately; arbitrary
+strings accepted by this standalone wrapper cannot manufacture that composition's
+public diagnostic candidate. See [M73 handoff](../../docs/M73_PRIVATE_ADMISSION_HANDOFF.md).

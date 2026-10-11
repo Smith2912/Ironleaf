@@ -1,19 +1,57 @@
-# Isolated original auth JSON candidate
+# Isolated original auth JSON/profile candidate: M73
 
-This std-only standalone package parses bounded caller-supplied JSON and binds a narrow candidate to an exclusively borrowed connection owner. It does not authenticate a player, attest a service response, consume TLS evidence, change LoginGate, or implement HTTP or cryptography. No parser output is an authentication verdict.
+Std-only bounded parser and exclusively borrowed connection custody. No output
+attests TLS/service authenticity, crypto, socket attachment or player admission.
+Production LoginGate remains closed. No reference implementation was copied.
+Parent facts and their bounded scope are preserved in
+[M70/Authlib relay](../../docs/M72_PINNED_M70_QUALIFICATION_RELAY.md).
 
-The parent relayed structural facts from bundled Authlib 10.0.77 (SHA-256 `521672866582633a412c82171d3cfa416ecaccdf05a43baf809c16f9aec07068`). No reference implementation was copied. Discovery has root environment/product/discovery, nested discovery product and authentication/session/player/profiles/telemetry endpoint families, endpoint maps, and endpoint uri/validUris. The selector is discovery.session.endpoints.verify.uri. Constructors directly assign members. The returned hasJoined profile has id/properties/profileActions, no name; the successful profile uses the requested username and returned UUID. Null properties map to EMPTY. GET discovery and hasJoined are relayed facts. Gson behavior for missing/null members, UUID spelling, unknown actions, property signatures and duplicate keys remains unqualified.
+Discovery remains unchanged: require all documented environment/product/family/
+endpoint members, reject unknowns, select only prod/minecraft and the exact fixed
+HTTPS session.verify.uri, never use validUris as fallback authority.
 
-The following are strict original policies, not compatibility claims:
+M73 profiles require id/properties/profileActions and permit optional name metadata.
+UUID accepts exact lowercase compact32 hex or canonical36 with conventional hyphens;
+no version/variant validity or general Gson coercion compatibility is asserted.
+Null properties or empty object/array mean empty. Object properties map names to
+arrays of string values, producing unsigned entries; array properties contain
+name/value/optional string signature. Ordered repeated property names are retained,
+no textures-specific filter or cryptographic signature validation exists. Actions
+are records with known FORCED_NAME_CHANGE/USING_BANNED_SKIN types, retained in order
+including duplicates. They cause no action-specific refusal, warning or mutation.
 
-- Discovery requires every documented field, rejects unknown fields, requires root prod/minecraft and nested minecraft, and validates every endpoint's uri string and validUris string array. Unused endpoint maps may be empty. Only the exact static HTTPS verify URI is selected; validUris never supplies a fallback, authority or override. The marker proves this syntactic selection only, not document authenticity or destination resolution.
-- Profiles require exactly id/properties/profileActions. UUID spelling is exactly 36 lowercase hex characters with conventional hyphens; no version/variant validity is asserted. Properties must be null; no non-null property-map shape is guessed. Actions must be an empty array, an original restrictive JSON policy. Missing/null id, all nonempty actions, missing members and unknown members refuse. There is no claimed-UUID equality or response-name requirement.
-- JSON requires valid UTF-8, strict numbers/escapes, paired UTF-16 surrogate escapes, four JSON whitespace characters, full input consumption and decoded-key uniqueness within each object. Escaped aliases are duplicates. Booleans/numbers are checked syntactically only; they are not retained as semantic values.
+Original strict deviations: unknown members/types, nonobject property-array values,
+explicit null signatures, nonstring/coerced values, unknown/missing action type,
+missing mandatory fields and duplicate decoded JSON keys refuse. This is stricter
+than relayed skipping/ignoring behavior; Gson null/error/unknown-enum semantics are
+unverified. At most16 properties/actions; names64UTF16 units/256UTF8 bytes,
+values4096UTF8 bytes, signatures1024UTF16 units/4096UTF8 bytes. Value/collectiveJSON
+caps are deliberately smaller than the relayed32767 wire value limit. Optional
+returned name must be nonempty and fit16UTF16 units/48UTF8 bytes. Binding additionally
+requires exact-case equality when name is present; this is original policy, not
+an observed Authlib name-matching rule. Missing name supplies no fallback or
+returned-name attestation; requested name remains a distinct private request value.
 
-Raw input is at most 64 KiB; recursion depth 16, tokens 512 (object keys and value nodes separately), decoded strings collectively 8 KiB, each string 4096 bytes. Duplicate-key comparisons share a 1 MiB logical comparison allowance, charging the shorter decoded key length plus one. This is logical comparison credit, not CPU-instruction accounting: text access also revalidates UTF-8, bounded separately by the finite nodes and decoded arena. Caller limits can only tighten these maxima. Node and decoded arenas use fallible reservation before parsing and never grow past their logical caps. No allocation beyond these logical stores is performed by parsing; allocator overhead, capacity rounding, stack frames, the caller input and process resident memory are not certified by these caps. Schema scans are separately bounded by the same finite nodes/decoded bytes and fixed field lists. Partial documents never escape errors; Debug redacts document/profile/owner contents. Redaction does not claim secret erasure.
+JSON input64KiB/depth16/tokens512/decoded8KiB/string4096 and duplicate-comparison
+credit1MiB remain unchanged, with fallible arenas and no partial output. Profile
+semantics are completely preflighted before fallibly reserving/copying ordered
+properties/actions/name. Logical output string storage is bounded by decoded8KiB
+plus at most16*256 repeated object-name bytes and conservative48name bytes; vectors
+are capped16. These are not allocator/RSS/CPU-instruction or erasure guarantees.
+Debug redacts document/profile/property/owner content.
 
-ConnectionOwner has no public numeric identity, Clone, Send or Sync. An exclusive Request borrow prevents overlapping requests and reconnect, and burns a nonwrapping attempt at start even when its guard is dropped or finish refuses. Invalid-name, invalid-deadline and exhausted start refusals preserve the owner without burning an attempt. Reconnect increments a nonwrapping generation and resets attempt count, only after outstanding guards/results have been dropped. A successful BoundProfile retains an immutable borrow of that particular owner; independent owners may have identical numeric metadata without interchangeable custody. This is Rust ownership identity, not a serialized nonce or proof that a real socket is attached. The caller must attach one owner to its actual connection.
+ConnectionOwner still has private physical Rust identity, checked nonwrapping
+counter, exclusive Request, borrowed BoundProfile and Rc thread confinement. Each
+successful start burns its attempt even on error/drop; invalid start leaves state
+unchanged. Fresh next-numbered attempts after dropped custody are allowed in the
+same generation; reconnect increments generation/reset attempt only with no live
+borrow. Finish and data getters check one absolute future<=10s deadline; property,
+action and returned-name getters also recheck. Names/UUIDs/properties/signatures,
+actions and counter copies never carry continuing freshness/authentication.
 
-Start copies the requested name (nonempty, at most 48 UTF-8 bytes and 16 UTF-16 code units) and accepts an absolute Instant deadline strictly in the future and within ten seconds. Finish consumes its one-shot guard, checks that deadline before parsing and after successful parsing, and returns the provider-supplied UUID with the requested name. Syntax/schema errors can return Candidate before the post-parse deadline check; successful candidates never bypass that check. Candidate UUID/name access checks the same deadline. Metadata getters convey no freshness or authority. There is no timer task, network cancellation, HTTP request/response correlation, digest binding, service provenance or production consumer. Cooperative deadline checks do not interrupt parsing. Thread confinement and borrows do not establish global concurrent resource limits across independent owners.
-
-Fixtures are original offline inputs: syntax, aliases, UTF-8/surrogates, exact quotas, schema refusals, UUID policy, independent names, canceled/malformed burned attempts, deadlines and private exhaustion. Two compile-fail rustdoc fixtures require the compiler to refuse reconnect with a live Request and a second start with a live BoundProfile. They invoke no resolver, service, native provider or LoginGate. The source worker passed format/check/default Rust linking/Clippy, ten original runtime bodies and two compile-fail borrow doctests, recorded in the [isolated receipt](../../docs/M69_ISOLATED_AUTH_NATIVE_HANDOFF.md). These are parser/custody observations, not authentication or service results. Authentication remains closed; HTTP response provenance, complete properties/actions semantics, cryptographic qualification and eventual production admission are separate gates.
+M73 default validation passed16 runtime bodies and2 E0499 borrow doctests, format,
+locked offline all-target check/Rust no-run link/Clippy. New bodies cover both
+property forms/duplicates/signatures, known actions, caps/refusals, compact UUID and
+optional exact-name policy; private expiry fixture checks all new getters. No HTTP,
+native or reference operation ran. Older M69/M70 receipts keep their exact old
+parser scope; see the new [M73 handoff](../../docs/M73_PRIVATE_ADMISSION_HANDOFF.md).

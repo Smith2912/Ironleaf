@@ -311,3 +311,42 @@ fn invalid_request_inputs_do_not_burn_and_independent_owner_names_do_not_mix()
     assert_eq!(other.attempts(), 1);
     Ok(())
 }
+
+#[test]
+fn sealed_profile_metadata_and_service_counters_recheck_retained_receipts()
+-> Result<(), ServiceError> {
+    let mut owner = ServiceOwner::new();
+    let (held, cancelled) = controls();
+    let mut attempt = owner.begin("First", "0", deadline())?;
+    attempt.accept_discovery(body(
+        attempt.stamp,
+        Role::Discovery,
+        DISCOVERY,
+        &held,
+        &cancelled,
+    ))?;
+    let profile = br#"{"id":"0123456789abcdef0123456789abcdef","name":"First","properties":[{"name":"textures","value":"synthetic","signature":"unverified"}],"profileActions":[{"type":"FORCED_NAME_CHANGE"}]}"#;
+    attempt.accept_verify(body(
+        attempt.stamp,
+        Role::Verify,
+        profile,
+        &held,
+        &cancelled,
+    ))?;
+    let result = attempt.finish()?;
+    assert_eq!((result.generation()?, result.attempt()?), (1, 1));
+    assert_eq!(result.returned_name()?, Some("First"));
+    assert_eq!(result.properties()?[0].signature(), Some("unverified"));
+    assert_eq!(result.actions()?, [ProfileAction::ForcedNameChange]);
+    assert_eq!(result.admission(), AdmissionBlock::QualificationIncomplete);
+    cancelled.set(true);
+    assert_eq!(result.generation(), Err(ServiceError::Cancelled));
+    assert_eq!(result.attempt(), Err(ServiceError::Cancelled));
+    assert_eq!(result.returned_name(), Err(ServiceError::Cancelled));
+    assert!(matches!(result.properties(), Err(ServiceError::Cancelled)));
+    assert_eq!(result.actions(), Err(ServiceError::Cancelled));
+    assert_eq!(held.get(), 2);
+    result.discard();
+    assert_eq!(held.get(), 0);
+    Ok(())
+}

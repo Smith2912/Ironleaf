@@ -2,7 +2,7 @@
 use crate::{
     CandidateError,
     json::JsonLimits,
-    profile::{ParsedProfile, parse_profile},
+    profile::{ParsedProfile, ProfileAction, ProfileProperty, parse_profile},
 };
 use core::marker::PhantomData;
 use std::{
@@ -144,6 +144,15 @@ impl<'a> Request<'a> {
             return Err(BindingError::Deadline);
         }
         let profile = parse_profile(input, limits).map_err(BindingError::Candidate)?;
+        // Original exact-case policy, not inferred Authlib matching semantics.
+        // Missing name supplies no returned-name attestation or fallback.
+        if let Some(returned) = profile.returned_name() {
+            let requested = core::str::from_utf8(&self.name[..self.name_len])
+                .map_err(|_| BindingError::Name)?;
+            if returned != requested {
+                return Err(BindingError::Name);
+            }
+        }
         if Instant::now() >= self.deadline {
             return Err(BindingError::Deadline);
         }
@@ -171,6 +180,18 @@ impl BoundProfile<'_> {
     pub fn requested_name(&self) -> Result<&str, BindingError> {
         self.current()?;
         core::str::from_utf8(&self.name[..self.name_len]).map_err(|_| BindingError::Name)
+    }
+    pub fn properties(&self) -> Result<&[ProfileProperty], BindingError> {
+        self.current()?;
+        Ok(self.profile.properties())
+    }
+    pub fn actions(&self) -> Result<&[ProfileAction], BindingError> {
+        self.current()?;
+        Ok(self.profile.actions())
+    }
+    pub fn returned_name(&self) -> Result<Option<&str>, BindingError> {
+        self.current()?;
+        Ok(self.profile.returned_name())
     }
     pub fn generation(&self) -> u64 {
         self.owner.generation
@@ -211,6 +232,9 @@ mod tests {
             result.deadline = Instant::now();
             assert_eq!(result.uuid(), Err(BindingError::Deadline));
             assert_eq!(result.requested_name(), Err(BindingError::Deadline));
+            assert!(matches!(result.properties(), Err(BindingError::Deadline)));
+            assert_eq!(result.actions(), Err(BindingError::Deadline));
+            assert_eq!(result.returned_name(), Err(BindingError::Deadline));
         }
         assert_eq!(owner.attempts(), 2);
         Ok(())

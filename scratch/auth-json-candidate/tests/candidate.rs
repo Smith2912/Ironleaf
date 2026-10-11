@@ -4,7 +4,7 @@ use ironleaf_auth_json_candidate::{
     binding::{BindingError, ConnectionOwner},
     discovery::parse_discovery,
     json::{self, JsonError, JsonLimits},
-    profile::parse_profile,
+    profile::{ProfileAction, parse_profile},
 };
 use std::time::{Duration, Instant};
 const URI: &str = "https://sessionserver.mojang.com/session/minecraft/hasJoined";
@@ -66,7 +66,7 @@ fn discovery_requires_complete_shapes_and_exact_selection() -> Result<(), String
     Ok(())
 }
 #[test]
-fn profile_has_no_name_defaults_or_guessed_property_schema() -> Result<(), String> {
+fn profile_requires_fields_and_optional_name_is_metadata() -> Result<(), String> {
     let original = profile("01234567-89ab-cdef-0123-456789abcdef");
     assert_eq!(
         parse_profile(original.as_bytes(), JsonLimits::default())
@@ -77,18 +77,12 @@ fn profile_has_no_name_defaults_or_guessed_property_schema() -> Result<(), Strin
         ]
     );
     for bad in [
-        original.replace("null", "[]"),
-        original.replace("null", "{}"),
         original.replace("\"profileActions\":[]", "\"profileActions\":null"),
         original.replace("\"profileActions\":[]", "\"profileActions\":[\"OTHER\"]"),
         original.replace("\"properties\":null,", ""),
         original.replace(
             "\"id\":\"01234567-89ab-cdef-0123-456789abcdef\"",
             "\"id\":null",
-        ),
-        original.replace(
-            "\"properties\":null",
-            "\"name\":\"Other\",\"properties\":null",
         ),
     ] {
         assert!(parse_profile(bad.as_bytes(), JsonLimits::default()).is_err());
@@ -111,7 +105,7 @@ fn uuid_spelling_is_strict_original_policy_not_uuid_version_validation() -> Resu
     }
     for bad in [
         "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
-        "00000000000000000000000000000000",
+        "0000000000000000000000000000000",
         "00000000_0000-0000-0000-000000000000",
         "g0000000-0000-0000-0000-000000000000",
         "0",
@@ -391,5 +385,283 @@ fn rejected_start_preserves_owner_and_name_caps_use_utf16() -> Result<(), String
         assert_eq!(guard.generation(), 1);
     }
     assert_eq!(owner.attempts(), 2);
+    Ok(())
+}
+
+fn profile_parts(properties: &str, actions: &str, name: Option<&str>) -> String {
+    let name = name.map_or(String::new(), |name| format!(r#", "name":"{name}""#));
+    format!(
+        r#"{{"id":"0123456789abcdef0123456789abcdef","properties":{properties},"profileActions":{actions}{name}}}"#
+    )
+}
+#[test]
+fn both_property_forms_preserve_order_repeated_names_and_unverified_signatures()
+-> Result<(), String> {
+    for empty in ["null", "{}", "[]", r#"{"textures":[]}"#] {
+        let p = parse_profile(
+            profile_parts(empty, "[]", None).as_bytes(),
+            JsonLimits::default(),
+        )
+        .map_err(show)?;
+        assert!(p.properties().is_empty() && p.actions().is_empty());
+        assert!(p.returned_name().is_none());
+        assert_eq!(
+            p.uuid(),
+            [
+                1, 35, 69, 103, 137, 171, 205, 239, 1, 35, 69, 103, 137, 171, 205, 239
+            ]
+        );
+    }
+    let object = r#"{"textures":["first","second"],"other":["third"]}"#;
+    let array = r#"[{"name":"textures","value":"first"},{"name":"textures","value":"second","signature":"not-verified"},{"name":"other","value":"third"}]"#;
+    for (raw, signed) in [(object, false), (array, true)] {
+        let p = parse_profile(
+            profile_parts(raw, "[]", Some("Other")).as_bytes(),
+            JsonLimits::default(),
+        )
+        .map_err(show)?;
+        assert_eq!(p.returned_name(), Some("Other"));
+        assert_eq!(p.properties().len(), 3);
+        for (entry, (name, value)) in p.properties().iter().zip([
+            ("textures", "first"),
+            ("textures", "second"),
+            ("other", "third"),
+        ]) {
+            assert_eq!((entry.name(), entry.value()), (name, value));
+            assert_eq!(
+                format!("{entry:?}"),
+                "ProfileProperty { content: [redacted] }"
+            );
+        }
+        assert_eq!(p.properties()[0].signature(), None);
+        assert_eq!(
+            p.properties()[1].signature(),
+            signed.then_some("not-verified")
+        );
+        assert_eq!(format!("{p:?}"), "ParsedProfile { content: [redacted] }");
+    }
+    Ok(())
+}
+#[test]
+fn known_actions_are_retained_without_ban_and_duplicates_preserve_order() -> Result<(), String> {
+    let raw = r#"[{"type":"USING_BANNED_SKIN"},{"type":"FORCED_NAME_CHANGE"},{"type":"USING_BANNED_SKIN"}]"#;
+    let p = parse_profile(
+        profile_parts("null", raw, None).as_bytes(),
+        JsonLimits::default(),
+    )
+    .map_err(show)?;
+    assert_eq!(
+        p.actions(),
+        &[
+            ProfileAction::UsingBannedSkin,
+            ProfileAction::ForcedNameChange,
+            ProfileAction::UsingBannedSkin
+        ]
+    );
+    let repeated = r#"{"type":"FORCED_NAME_CHANGE"}"#;
+    for (count, accepted) in [(16, true), (17, false)] {
+        let raw = format!("[{}]", vec![repeated; count].join(","));
+        let result = parse_profile(
+            profile_parts("null", &raw, None).as_bytes(),
+            JsonLimits::default(),
+        );
+        assert_eq!(result.is_ok(), accepted);
+        if let Ok(p) = result {
+            assert_eq!(p.actions().len(), count);
+        }
+    }
+    Ok(())
+}
+#[test]
+fn property_entry_and_string_caps_include_utf16_boundaries() -> Result<(), String> {
+    for (count, accepted) in [(16, true), (17, false)] {
+        let raw = format!("[{}]", vec![r#"{"name":"x","value":"v"}"#; count].join(","));
+        assert_eq!(
+            parse_profile(
+                profile_parts(&raw, "[]", None).as_bytes(),
+                JsonLimits::default()
+            )
+            .is_ok(),
+            accepted
+        );
+    }
+    for (name, value, signature, accepted) in [
+        ("n".repeat(64), "v".repeat(4096), "s".repeat(1024), true),
+        ("n".repeat(65), "v".into(), "s".into(), false),
+        ("😀".repeat(32), "v".into(), "😀".repeat(512), true),
+        ("😀".repeat(33), "v".into(), "s".into(), false),
+        ("n".into(), "v".repeat(4097), "s".into(), false),
+        ("n".into(), "v".into(), "s".repeat(1025), false),
+        ("n".into(), "v".into(), "😀".repeat(513), false),
+    ] {
+        let raw = format!(r#"[{{"name":"{name}","value":"{value}","signature":"{signature}"}}]"#);
+        assert_eq!(
+            parse_profile(
+                profile_parts(&raw, "[]", None).as_bytes(),
+                JsonLimits::default()
+            )
+            .is_ok(),
+            accepted
+        );
+    }
+    let long_name = "n".repeat(65);
+    let object = format!(r#"{{"{long_name}":[]}}"#);
+    assert!(
+        parse_profile(
+            profile_parts(&object, "[]", None).as_bytes(),
+            JsonLimits::default()
+        )
+        .is_err()
+    );
+    for (name, accepted) in [
+        ("n".repeat(16), true),
+        ("n".repeat(17), false),
+        ("😀".repeat(8), true),
+        ("😀".repeat(9), false),
+        (String::new(), false),
+    ] {
+        assert_eq!(
+            parse_profile(
+                profile_parts("null", "[]", Some(&name)).as_bytes(),
+                JsonLimits::default()
+            )
+            .is_ok(),
+            accepted
+        );
+    }
+    Ok(())
+}
+#[test]
+fn strict_property_and_action_shape_refusals_do_not_guess_gson_coercion() -> Result<(), String> {
+    for raw in [
+        "true",
+        r#"{"x":"v"}"#,
+        r#"{"x":[0]}"#,
+        r#"[null]"#,
+        r#"["x"]"#,
+        r#"[{}]"#,
+        r#"[{"name":"x"}]"#,
+        r#"[{"name":0,"value":"v"}]"#,
+        r#"[{"name":"x","value":null}]"#,
+        r#"[{"name":"x","value":"v","signature":null}]"#,
+        r#"[{"name":"x","value":"v","signature":0}]"#,
+        r#"[{"name":"x","value":"v","extra":0}]"#,
+        r#"[{"name":"x","na\u006de":"y","value":"v"}]"#,
+        r#"{"x":[],"\u0078":[]}"#,
+    ] {
+        assert!(
+            parse_profile(
+                profile_parts(raw, "[]", None).as_bytes(),
+                JsonLimits::default()
+            )
+            .is_err()
+        );
+    }
+    for raw in [
+        "null",
+        r#"[0]"#,
+        r#"[{}]"#,
+        r#"[{"type":null}]"#,
+        r#"[{"type":"OTHER"}]"#,
+        r#"[{"type":"FORCED_NAME_CHANGE","extra":0}]"#,
+        r#"[{"type":"FORCED_NAME_CHANGE","t\u0079pe":"USING_BANNED_SKIN"}]"#,
+    ] {
+        assert!(
+            parse_profile(
+                profile_parts("null", raw, None).as_bytes(),
+                JsonLimits::default()
+            )
+            .is_err()
+        );
+    }
+    Ok(())
+}
+#[test]
+fn profile_caps_full_consumption_and_compact_uuid_remain_strict() -> Result<(), String> {
+    let valid = profile_parts(
+        r#"[{"name":"x","value":"\u0061"}]"#,
+        r#"[{"type":"USING_BANNED_SKIN"}]"#,
+        None,
+    );
+    let parsed = parse_profile(valid.as_bytes(), JsonLimits::default()).map_err(show)?;
+    assert_eq!(parsed.properties()[0].value(), "a");
+    for len in 0..valid.len() {
+        assert!(parse_profile(&valid.as_bytes()[..len], JsonLimits::default()).is_err());
+    }
+    assert!(parse_profile(format!("{valid} false").as_bytes(), JsonLimits::default()).is_err());
+    assert!(
+        parse_profile(
+            valid
+                .replace(
+                    "0123456789abcdef0123456789abcdef",
+                    "0123456789ABCDEF0123456789ABCDEF"
+                )
+                .as_bytes(),
+            JsonLimits::default()
+        )
+        .is_err()
+    );
+    let limits = JsonLimits {
+        decoded: 1,
+        ..JsonLimits::default()
+    };
+    assert!(matches!(
+        parse_profile(valid.as_bytes(), limits),
+        Err(CandidateError::Json(JsonError::DecodedLimit))
+    ));
+    let limits = JsonLimits {
+        comparisons: 0,
+        ..JsonLimits::default()
+    };
+    assert!(matches!(
+        parse_profile(valid.as_bytes(), limits),
+        Err(CandidateError::Json(JsonError::WorkLimit))
+    ));
+    let raw = format!(
+        r#"[{{"name":"x","value":"{}"}},{{"name":"y","value":"{}"}}]"#,
+        "a".repeat(4096),
+        "b".repeat(4096)
+    );
+    assert!(matches!(
+        parse_profile(
+            profile_parts(&raw, "[]", None).as_bytes(),
+            JsonLimits::default()
+        ),
+        Err(CandidateError::Json(JsonError::DecodedLimit))
+    ));
+    Ok(())
+}
+
+#[test]
+fn returned_name_match_is_strict_policy_and_profile_metadata_is_not_a_grant() -> Result<(), String>
+{
+    let mut owner = ConnectionOwner::new();
+    let input = br#"{"id":"0123456789abcdef0123456789abcdef","name":"First","properties":[{"name":"textures","value":"synthetic","signature":"unverified"}],"profileActions":[{"type":"USING_BANNED_SKIN"}]}"#;
+    {
+        let bound = owner
+            .start("First", Instant::now() + Duration::from_secs(2))
+            .map_err(show)?
+            .finish(input, JsonLimits::default())
+            .map_err(show)?;
+        assert_eq!(bound.returned_name().map_err(show)?, Some("First"));
+        assert_eq!(
+            bound.properties().map_err(show)?[0].signature(),
+            Some("unverified")
+        );
+        assert_eq!(
+            bound.actions().map_err(show)?,
+            [ProfileAction::UsingBannedSkin]
+        );
+    }
+    for name in ["first", "Other"] {
+        let request = owner
+            .start(name, Instant::now() + Duration::from_secs(2))
+            .map_err(show)?;
+        assert!(matches!(
+            request.finish(input, JsonLimits::default()),
+            Err(BindingError::Name)
+        ));
+    }
+    assert_eq!(owner.attempts(), 3);
     Ok(())
 }

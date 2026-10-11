@@ -3,6 +3,7 @@
 use ironleaf_auth_json_candidate::{
     CandidateError,
     binding::{BindingError, BoundProfile, ConnectionOwner},
+    profile::{ProfileAction, ProfileProperty},
 };
 #[cfg(any(test, feature = "http"))]
 use ironleaf_auth_json_candidate::{
@@ -184,6 +185,28 @@ impl AdmissionBlocked<'_> {
     pub fn requested_name(&self) -> Result<&str, ServiceError> {
         self.receipt.check()?;
         self.profile.requested_name().map_err(ServiceError::Binding)
+    }
+    pub fn generation(&self) -> Result<u64, ServiceError> {
+        self.receipt.check()?;
+        self.profile.uuid().map_err(ServiceError::Binding)?;
+        Ok(self.profile.generation())
+    }
+    pub fn attempt(&self) -> Result<u64, ServiceError> {
+        self.receipt.check()?;
+        self.profile.uuid().map_err(ServiceError::Binding)?;
+        Ok(self.profile.attempt())
+    }
+    pub fn properties(&self) -> Result<&[ProfileProperty], ServiceError> {
+        self.receipt.check()?;
+        self.profile.properties().map_err(ServiceError::Binding)
+    }
+    pub fn actions(&self) -> Result<&[ProfileAction], ServiceError> {
+        self.receipt.check()?;
+        self.profile.actions().map_err(ServiceError::Binding)
+    }
+    pub fn returned_name(&self) -> Result<Option<&str>, ServiceError> {
+        self.receipt.check()?;
+        self.profile.returned_name().map_err(ServiceError::Binding)
     }
     /// Explicit consuming discard; no receipt/provenance bytes are exported.
     pub fn discard(self) {}
