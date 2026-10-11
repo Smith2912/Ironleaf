@@ -76,3 +76,7 @@ outside this tree. Prior metadata-only baseline evidence agreed with these facts
 numbers separately. `resolve` and `schema_for_target` still fail closed: identity
 does not prove packet layout, framing limits, transition or malformed-input policy.
 See M2_PROTOCOL_RESEARCH.md for remaining release-specific schema gates.
+
+## M10 bounded reference candidate
+
+Parent-approved small factual schema lookup produced a pinned, generated reference candidate rather than an official complete contract. PACKET_EVIDENCE_LEDGER.md records exact revisions, accessible prose, missing handshake/status field-level evidence, bytecode/data derivation and incidental exposure. Metadata identity remains777/5023; no packetprofile is activated. Next narrow Java adapter must review permitted bounded excerpts and error/limit/transition policies, keeping runtime acceptance pending.

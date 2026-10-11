@@ -359,3 +359,30 @@ Continue four teams, source review, compile-only checks and isolated publication
 ## M9 compile-only evidence - 2026-10-11
 
 Final candidate passed cargo fmt --all -- --check, cargo check --workspace --all-targets --offline -j 2, cargo test --workspace --no-run --offline -j 2 and cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings with CARGO_INCREMENTAL=0 on Windows. Nine crates,153 authored test functions,152 enabled and compiled/linked;one existing Unix-only fixture remains source-review-only. Eight new session/frame fixture bodies are unexecuted. No filesystem fixture, operator command, gameplay, server/client/oracle, automated join or install ran. Review found and corrected one fixture pattern-expression syntax error during compile checking; no remaining compiler/clippy finding. World/simulation cross-review, protocol independently reviews production/eight fixtures and lead reviews/wires/checks final tree. Finish-only result_large_err exception returns full dirty owner without allocation. No correctness/performance/durability/parity claim follows from compilation. M9 is published separately before M10 point-motion integration. Source-access blockers and lawful evidence paths are documented in PACKET_EVIDENCE_LEDGER/WORLDGEN_REQUIREMENTS.
+
+## M10 compile-only evidence - 2026-10-11
+
+Final candidate passed cargo fmt --all -- --check, cargo check --workspace
+--all-targets --offline -j 2, cargo test --workspace --no-run --offline -j 2 and
+cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings, with
+CARGO_INCREMENTAL=0 on Windows. Nine crates,165 authored test functions,164
+Windows-enabled compile/link; one existing Unix-only fixture is source-review-only.
+Eight new pure movement and four resident-session fixtures are unexecuted.
+No test executable, filesystem fixture, server/client/oracle, automated join,
+operator command, install or dependency/deployment action ran.
+
+Simulation authored point movement and pure fixtures; world authored connected
+fixtures. They cross-reviewed each other. Protocol independently reviewed production,
+wrapper and fixture source plus evidence limits; lead reviewed/wired/checks final tree.
+No remaining source/compile/clippy blocker. Movement is allocation-free and bounded
+by caller distance/query policy; caller callbacks have their own cost/side effects.
+All returned errors preserve actor position, but callback effects are not rolled back.
+The readonly session wrapper does no I/O, world edit, checkpoint or logical step.
+Assertions remain unverified; no performance, physics or Java compatibility proof.
+
+M9 was separately published and exact remote SHA verified before M10. Next narrow
+Java handshake/status slice needs permitted bounded pinned field schemas and
+malformed/sequencing policy review, with runtime acceptance separately pending.
+PACKET_EVIDENCE_LEDGER documents source retrieval, bytecode/data-derived provenance,
+stale counts and missing payload facts. No generated data/code is vendored and no
+release profile is enabled. Worldgen/data rights and full gameplay remain unresolved.

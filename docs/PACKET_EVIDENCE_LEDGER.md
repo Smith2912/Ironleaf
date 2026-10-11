@@ -78,14 +78,50 @@ configuration and play observations require their own authorization/privacy/data
 scope. Status-only evidence supports only observed status scenarios, not blanket
 profile activation.
 
-## Pending parent research pointer
+## M9 pending parent research pointer
 
 The parent reported [minecraft-data issue 1299](https://github.com/PrismarineJS/minecraft-data/issues/1299)
 as an identity discussion and [PR 1300](https://github.com/PrismarineJS/minecraft-data/pull/1300)
 as a scaffold copied from 26.1, insufficient for 26.3 schema proof. The parent is
 separately checking [PR 1301](https://github.com/PrismarineJS/minecraft-data/pull/1301)
-at reported pin `924e26d` and its provenance. These URLs/content were not browsed,
-imported or adopted by this worker; retrieval status is pending parent verification,
+at reported pin `924e26d` and its provenance. In M9 these URLs/content were not browsed,
+imported or adopted by this worker; retrieval status was pending parent verification,
 not an accessible-primary-schema entry. No packet fact or permission grant follows
 from this pointer. Any later admission needs the parent's exact verified revision,
 derivation/license and evidence scope before changing the release-blocked policy.
+
+## M10 narrowly authorized reference lookup
+
+On 2026-10-11 the parent explicitly authorized small factual handshake/status
+reference lookup, not implementation import or generated-data vendoring. The
+[pinned mj41 tree](https://github.com/mj41/mc26-data/tree/bb8bb65f2eb6b959ee5661c8925eef11a67e2104)
+returned a restricted-URL fetch error. Its [pinned public protocol prose](https://raw.githubusercontent.com/mj41/mc26-data/bb8bb65f2eb6b959ee5661c8925eef11a67e2104/docs/protocol.md)
+was accessible. It claims 26.3/protocol 777/world 5023/Java 25, extraction
+2026-10-07 and extractor `97c45e4f87c8`, with the official server SHA1. Its narrow
+candidate description gives serverbound handshake `minecraft:intention` ID 0,
+selectors 1=status, 2=login, 3=transfer-to-login; initial handshake state, a
+three-byte frame prefix and body range 1..2097151. The inspected prose does not
+list the full address/port payload or status IDs/fields. Those remain unfilled.
+
+The parent verified an MIT file but reports bytecode/data-derived generation and
+235 JSON packet records; prose counts 20/141 versus JSON 21/144 demonstrate stale
+documentation. These parent-reported facts were not independently re-extracted.
+MIT presence does not establish permission for underlying Mojang content or make
+the claimed schema official/complete. No complete JSON was retrieved or vendored.
+Rendered prose included derived method/bytecode summaries and unrelated primitive
+descriptions incidentally; no implementation source was opened, copied or translated.
+
+[PR 1301's public conversation](https://github.com/PrismarineJS/minecraft-data/pull/1301)
+was accessible. It explicitly attributes fixes to live observations plus official
+server decompilation and describes remaining opaque/approximate gaps. The parent
+pins its candidate head to `924e26d6b3bb8f97a5d1e73d6190b09879c2e1e2`; no schema
+file/source was retrieved here, and live-success claims were not verified by this
+worker. Similar derivation makes it a secondary cross-check, not independent
+official specification or a rights grant.
+
+The intention/selector/frame statements are unverified reference candidates only.
+No release profile is activated. A next narrow original handshake/status milestone
+needs permitted bounded field-level schema references and separately reviewed
+provenance plus malformed/boundary/sequencing policies before enabling that slice;
+historical agreement alone is insufficient. Any runtime exchange remains separately
+authorized. Authentication/configuration/play/worldgen remain outside that milestone.

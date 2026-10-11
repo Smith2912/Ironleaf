@@ -190,3 +190,7 @@ error is treated as permission for cleanup, retry or forced unload.
 ## M9 contract
 
 At most two resident chunks, explicit per-chunk/aggregate entries and command caps, global accepted-step metadata distinct from editor local ticks. Capacity/conflicts/removals update counts only on changed successful writes. No implicit I/O from block queries, dirty eviction or all-world transaction. Dirty finish returns the entire owner inline. Original frames use complete decode before session stepping. Runtime assertions remain unverified.
+
+## M10 contract
+
+Movement is a caller-owned integer-cell point, X/Y/Z ordered with unit-cell queries, preflight distance/endpoint checks, explicit query cap and staged actor commit. Initial solid/unavailable cells reject even zero displacement. Collision meaning is caller-provided for opaque IDs; callback side effects cannot be rolled back. Resident queries perform no I/O/mutation. No physics/AABB/velocity/prediction/entity persistence or Minecraft compatibility promise.

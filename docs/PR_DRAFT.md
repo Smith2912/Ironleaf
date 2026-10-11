@@ -1,36 +1,38 @@
 ## Description
 
-Adds ironleaf-host, a bounded original operator application library connecting
-create/load/edit/checkpoint/unload/status to world simulation and host persistence.
-Exact ASCII input is validated in full under byte/line/command limits before any
-action. Actual command and result capacities are fallibly reserved first. Accepted
-commands then run serially, preserving indexed errors and simulation failure/conflict
-events; the batch is not transactional and later explicit actions still execute.
+Builds a separate, original Rust foundation for Ironleaf on the isolated rewrite
+branch. Nine library crates separate bounded wire/NBT parsing, version evidence,
+world ownership, simulation, original storage and integration. The old fork stays
+on main/review branches and remains the separate Railway baseline.
 
-The caller keeps lifecycle ownership on every return. No finish command, implicit
-save, dirty discard, retry, process exit, CLI or network entry point exists. Dirty
-unload and blocked finish retain M7 policies; Windows unconfirmed checkpoint durability
-still keeps dirty state. Source fixtures connect raw operator input to edit/save/
-discard/reload, without claiming Minecraft commands, packets or vanilla storage.
+M9 adds at most two resident chunks with aggregate/per-chunk bounds, ordered edits
+across chunk boundaries and independent checkpoint reports. Complete original
+internal frames route through the same session. M10 connects bounded integer-cell
+point movement to resident block queries: every traversed cell is inspected under
+a query budget, solid cells stop their axis, and errors preserve the actor. Opaque
+block collision meaning is caller supplied; no Java player physics is implied.
+
+Exact public packet-source attempts and concrete worldgen algorithm/data requirements
+are documented. A parent-authorized pinned generated schema reference is recorded
+with its bytecode/data derivation and gaps, without full data/code import. Java26.3
+profile resolution remains disabled; login/configuration/play/worldgen are absent.
+No runnable server, vanilla storage, entity persistence or release support exists.
 
 ## Validation
 
-Four-team production/fixture review completed without an open blocker. Nine crates
-and 144 Windows-enabled test functions compile/link with --no-run; 145 are authored
-including a Unix-only source fixture. Formatting, offline two-job all-target checks
-and clippy passed. The documented scoped finish size-style exception remains.
-No tests, filesystem scenario, operator command, server/client/oracle or automated
-join ran. No dependencies/installs or deployment changes. Main/baseline branches
-and existing local changes remain preserved; human opens PRs and owns runtime tests.
+Four-team source review completed. Nine crates and164 Windows-enabled test functions
+compile/link with --no-run;165 are authored including one Unix-only source fixture.
+Formatting, offline two-job all-target checks and clippy passed with incremental
+compilation disabled. No tests, filesystem scenarios, operator commands, servers,
+clients, oracle or automated joins ran. No installs/dependency/deployment changes.
 
-M7 was published separately. Next M9 connects a bounded two-chunk session and ordered
-cross-boundary edits with independent per-chunk checkpoints. COMPLETENESS.md identifies
-unresolved Java connection/login/configuration/play/worldgen contracts and acceptance.
-Supported profile selection stays disabled. This original library tree must not be
-merged as an ordinary compatibility fix or deployed over the separate fork baseline.
+M9 is published separately before M10. Main/baseline and existing local changes
+remain preserved. This replacement must not be merged as routine fork maintenance
+or deployed over the baseline. Human opens PRs and owns runtime acceptance.
+
+Next narrow Java milestone reviews permitted pinned handshake/status field excerpts,
+then independently implements only evidenced layouts/transitions under an explicitly
+experimental boundary. Packet/error-limit conflicts and runtime acceptance remain
+visible; no universal compatibility claim follows from source or compilation.
 
 > This description was drafted by an AI agent (Codex, GPT-6).
-
-## Latest M9 review slice
-
-Adds bounded two-chunk ownership, ordered cross-boundary edits, independent checkpoint reports and original frame-to-session routing. Includes exact-source packet evidence ledger and worldgen algorithm/data requirements. Nine crates;153 authored test functions,152 enabled on Windows compile/link only. No tests/runtime checks ran. Java26.3 schemas, worldgen and gameplay remain unimplemented; human opens PRs.

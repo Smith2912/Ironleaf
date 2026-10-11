@@ -138,3 +138,7 @@ accurately recorded; no legal clean-room or compatibility claim is introduced.
 ## M9 evidence and authorship
 
 Session ownership and frame routing are independently authored from frozen requirements, not translated implementations. Packet evidence ledger records exact primary/historical public URL retrievals and exposed historical pseudocode; none copied/translated. WORLDGEN_REQUIREMENTS records retrieved Java SE25 Random/Math/JLS specification exposure and inaccessible ACM noise-paper candidate, with no game algorithms/data imported. These documents distinguish original policies and historical examples from unverified Java26.3 requirements; no legal clean-room claim. No new dependencies/licences/data imports.
+
+## M10 evidence and authorship
+
+Point motion and resident wrapper are independently authored original contracts without game implementation/data imports; no new dependencies. Parent separately permitted small factual reference lookup from pinned mj41/mc26-data bb8bb65f2eb6b959ee5661c8925eef11a67e2104 and PrismarineJS PR1301. Worker retrieved public derived protocol prose and PR conversation, not full JSON/implementation; incidental method summaries/extraction descriptions acknowledged. MIT presence does not clear underlying game content; source is bytecode/data-derived, unverified, with stale counts and gaps. No legal clean-room claim. Exact exposure, source/access and next field-level gates are in PACKET_EVIDENCE_LEDGER.md. This candidate does not enable Java26.3 support or permit game data vendoring.

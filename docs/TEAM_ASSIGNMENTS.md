@@ -100,3 +100,7 @@ compile-only checks and publication. M7 is separately published before M8 work.
 ## M9 ownership
 
 World authored session and worldgen requirements; simulation authored seven independent session fixtures and reviewed production; protocol researched packet evidence and independently reviewed contracts and fixtures. Lead owns module/default-state wiring, frame-to-session integration/eighth fixture, shared docs, compile-only verification and publication. All authored source independently reviewed, then frozen.
+
+## M10 ownership
+
+Simulation owns pure movement/contracts/eight vectors; world owns four resident-session connected fixture bodies. They independently cross-review each other's source. Protocol reviews all movement/wrapper/fixture contracts and records narrowly authorized generated-schema reference provenance/access gaps. Lead owns module/wrapper wiring, shared evidence, final source review, offline compile-only checks and isolated publication after M9.

@@ -244,3 +244,7 @@ world generation, Java packet IDs, imported registry data or a profile fallback.
 ## M9 connected world ownership
 
 WorldSession privately owns a HostStore and at most two sorted ChunkEditors. Resident and aggregate entry caps precede assignment/editing; accepted steps route ordered commands and report independent errors. Checkpoint-all performs sorted independent commits without whole-world atomicity. Original internal frames route through the same session; incomplete/malformed decoding has no step or world effects. See WORLD_SESSION.md, PACKET_EVIDENCE_LEDGER.md and WORLDGEN_REQUIREMENTS.md. No release profile enabled.
+
+## M10 connected movement
+
+Simulation owns allocation-free bounded integer-cell point traversal. It preflights requested Manhattan distance and endpoint arithmetic, checks the initial cell, visits every unit cell in X/Y/Z order under a query budget, and stages actor position until success. Solid cells stop only their axis; unavailable chunks or any error preserve the caller actor. The integration wrapper queries WorldSession without I/O or world edits. Opaque IDs gain collision meaning only through a caller policy. This is original motion, not Java entity dimensions, floating-point AABB resolution, gravity, velocity, prediction or tick parity. Actors are caller-owned and unpersisted. Next Java slice needs field-level permitted handshake/status evidence pinned in PACKET_EVIDENCE_LEDGER.md before a narrowly scoped original adapter; unsupported release profiles remain disabled.

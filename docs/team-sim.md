@@ -466,3 +466,32 @@ informed the fixtures; no external implementation/assets/decompiled code was rea
 Existing provenance/GPL-3.0-only apply, with no gameplay or release parity claim.
 M10 integer-cell movement was proposed separately; no M10 source was written
 before M9 publication.
+
+## M10 bounded integer-cell point movement
+
+Added `sim/src/movement.rs`, eight pure authored fixture bodies in
+`sim/tests/movement.rs`, and `MOVEMENT_CONTRACT.md` after the lead confirmed M9
+publication. The frozen API is `move_point(&mut BlockPos, MotionDelta,
+MotionLimits, query, solid) -> Result<MotionReport, MotionError>` with X/Y/Z axis
+order. Checked wide unsigned Manhattan distance and all requested endpoints
+precede callbacks. The initial cell query is mandatory, even for zero delta;
+each query checks its budget before invocation. Solid cells stop only their axis.
+The actor is staged and committed only on success; all returned errors preserve
+it, while caller callback effects remain visible. Production performs no heap
+allocation or loading, and uses no built-in block-state solidity assumptions.
+
+Source review covers signed extrema including i32::MIN, zero/exhausted query
+budgets, solid starting cells, collision continuation, exact visited order and
+unavailable-cell rollback. Lead source review reported no finding. Independent
+world-team review of production and eight pure fixtures also found no required
+correction. Read-only review of the session adapter and four connected fixtures
+found no required correction: signed chunk-boundary traversal, obstacle axis
+continuation, unavailable and budget rollback, unchanged checkpoint tokens,
+session steps, counts and revisions align with the policy. Connected fixture
+roots use at most 32 exclusive acquisition attempts and cleanup only owned paths.
+No compiler, test, program or filesystem fixture
+was executed by this team. The lead owns module exports, the session adapter,
+compile-only validation and publication. This original point policy does not
+claim Minecraft AABB, physics, entities or tick parity; no external implementation,
+decompiled code or imported game data was used. Existing provenance/license and
+unproved runtime gates remain unchanged.

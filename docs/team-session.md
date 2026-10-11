@@ -228,3 +228,22 @@ as pending verification, with no adopted packet facts. No compiler, test body,
 filesystem scenario, client/server or runtime ran. M10's next original point-actor
 sweep is not Minecraft physics; world-generation math/data/source requirements
 remain separately actionable and no release profile is enabled.
+
+## M10 movement and narrow reference addendum
+
+[M10_MOVEMENT_REVIEW.md](M10_MOVEMENT_REVIEW.md) records read-only primitive,
+session wrapper/module and eight pure plus four connected fixture reviews. No
+source blocker remains. Distance/endpoints preflight before callbacks; every
+query has an independent cap; staged X/Y/Z point sweeps commit the actor only on
+success. Callback effects are not rolled back. Session reads change no world,
+revision, global step, residency or persistence. This is original integer point
+policy, not Minecraft physics or collision shapes. No tests/runtime/compiler ran.
+
+The packet ledger's M10 addendum records parent-authorized limited factual
+reference lookup at pinned public protocol prose and a secondary PR conversation.
+Bytecode/data derivation, MIT/underlying-rights limits, stale counts and incidental
+derived-method prose exposure are explicit. No full JSON/source implementation
+was imported/copied/translated. Candidate intention/frame facts do not enable
+26.3. Next narrow gate requires parent-provided permitted bounded handshake/status
+field excerpts, provenance and selector/limit policy resolution; runtime remains
+separately authorized and login/configuration/play/worldgen remain outside it.

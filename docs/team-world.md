@@ -267,3 +267,24 @@ correction: signed routing, count accounting and deletion reuse, perchunk failur
 events, step preflight/empty step, pre-I/O guards, dirty finish recovery, sorted
 independent partial checkpoint publication and zero/hard bounds match source.
 Source-only evidence does not establish runtime behavior.
+
+## M10 connected point-cell movement fixture source
+
+Authored four independent integration/tests/movement.rs fixture bodies against the
+readonly WorldSession adapter. They cover clear movement across negative/zero
+chunk boundaries, a right-resident obstacle stopping X while Y/Z continue, unloaded
+reads after staged progress preserving the original actor without implicit loading,
+and query-budget/start-block/zero-motion behavior. Prepared snapshots, revisions,
+dirty/generation state, resident counts, aggregate entries and world steps remain
+unchanged by motion; no actor persistence or host publication is introduced. Fixture
+root creation attempts are bounded to 32 and cleanup targets only the newly created
+owned root. These filesystem fixture bodies were authored only, never executed.
+
+Read-only review of simulation movement.rs, eight pure fixture bodies and the lead
+session adapter found no required correction: unsigned magnitude/checked distance
+and endpoint preflight precede callbacks, query budgets count the initial cell,
+X/Y/Z unit staging commits actor only on success, blockage stops only its axis,
+and callback side effects are explicitly outside rollback. This is an original
+integer-cell point policy, not AABB/player physics or a gameplay parity claim.
+No compilation, tests, runtime, filesystem fixture operations, installs, game/code
+imports or denied-source access were performed by this team. Lead owns validation.

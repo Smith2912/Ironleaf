@@ -33,3 +33,5 @@ Compile only with `cargo check --workspace --all-targets --offline -j 2` and
 current user restriction. No dependencies need downloading.
 
 M9 adds [bounded two-chunk sessions](docs/WORLD_SESSION.md) and original frame-to-session routing. [Packet evidence](docs/PACKET_EVIDENCE_LEDGER.md) and [world-generation requirements](docs/WORLDGEN_REQUIREMENTS.md) record concrete target gaps. Java 26.3 support remains unimplemented.
+
+M10 connects [bounded original point movement](docs/MOVEMENT_CONTRACT.md) to resident chunk queries. This is integer-cell motion with caller-defined collision meaning, not Minecraft player physics. The pinned generated schema candidate in PACKET_EVIDENCE_LEDGER.md remains unverified and no release profile is enabled.

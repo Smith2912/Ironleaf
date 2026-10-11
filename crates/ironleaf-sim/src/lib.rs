@@ -1,6 +1,7 @@
 //! Original bounded mutation contracts. No Minecraft gameplay compatibility claim.
 
 pub mod inventory;
+pub mod movement;
 mod queue;
 
 pub use queue::{BlockCommandQueue, QueueError};

@@ -25,7 +25,7 @@ remain pending even as implementation proceeds.
 | Vanilla region/persistence/recovery | Not implemented | N/A | Missing format/recovery implementation |
 | Terrain/noise/biomes/structures/lighting | Not implemented | N/A | Missing specified algorithms and lawful data |
 | Tick ordering and block mutation infrastructure | Original ordered commands plus bounded FIFO | Passed check/clippy; test source compiled only | Not Minecraft tick rules |
-| Movement/collision/physics/prediction | Not implemented | N/A | Missing |
+| Movement/collision/physics/prediction | Original bounded integer-cell point motion and resident-query wrapper; Java physics/prediction absent | M10 compile-only evidence | No AABB/gravity/velocity/tick/player parity; opaque caller collision policy |
 | Inventory transaction infrastructure | Original bounded transfer implemented | Passed check/clippy; test source compiled only | Not Minecraft item/container rules |
 | Items/crafting/loot/recipes | Not implemented | N/A | Missing lawful data and rules |
 | Entities/AI/combat/spawning | Not implemented | N/A | Missing |
@@ -68,3 +68,7 @@ owner-controlled. No unverified Java or Bedrock profile activates.
 ## M9 progress and concrete blockers
 
 Two-resident ownership, cross-boundary edit routing, aggregate bounds and independent checkpoint outcomes are authored. Eight new fixture bodies compile only. Required Java handshake/status/login/configuration/play fields and source-access results are enumerated in PACKET_EVIDENCE_LEDGER.md. Required numeric/random/noise/terrain/feature algorithms, data rights and priorities are enumerated in WORLDGEN_REQUIREMENTS.md. No Minecraft packet, registry or worldgen mapping follows from session code. Next coherent milestone is bounded point movement/collision using resident block queries, explicitly original policy rather than Java physics.
+
+## M10 original gameplay progress
+
+Bounded point motion now consumes actual resident chunk queries and preserves actor state on query/arithmetic/bounds failures. It performs no chunk load, edit, save or step mutation. Eight pure plus four connected authored fixtures compile only; behavior remains unverified. The generated packet reference candidate is not official/complete/rights clearance. Parent can provide permitted bounded pinned handshake/status field excerpts and conflicts for the next Java slice; release profile resolution remains disabled. Worldgen algorithms/data and entity physics remain separate unresolved requirements.

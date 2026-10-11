@@ -2,6 +2,7 @@
 pub mod checkpoint;
 pub mod edit_owner;
 pub mod lifecycle;
+pub mod movement;
 pub mod session;
 
 use ironleaf_model::{BlockPos, BlockState, BlockWorld};
