@@ -1,7 +1,44 @@
 //! Original one-chunk edit ownership and checkpoint acknowledgment contracts.
 use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, WorldError};
 use ironleaf_sim::{AdvanceError, BlockCommand, BlockEvent, BlockOutcome, Simulation};
-use ironleaf_world::{ChunkSnapshot, ChunkStore, SnapshotError, chunk_position};
+use ironleaf_world::{
+    ChunkSnapshot, ChunkStore, SnapshotCaptureError, SnapshotError, chunk_position,
+};
+
+pub const MAXIMUM_STAGED_WORLD_ENTRIES: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedEditError {
+    InvalidLimit,
+    StageCapacity,
+    Conflict {
+        expected: BlockState,
+        actual: BlockState,
+    },
+    NoChange,
+    World(WorldError),
+    Edit(EditError),
+    Snapshot(SnapshotCaptureError),
+    Invariant,
+}
+
+#[derive(Debug)]
+pub(crate) struct StagedEditorEdit {
+    candidate: ChunkEditor,
+    event: BlockEvent,
+    previous_entries: usize,
+    entries: usize,
+}
+impl StagedEditorEdit {
+    pub(crate) fn into_parts(self) -> (ChunkEditor, BlockEvent, usize, usize) {
+        (
+            self.candidate,
+            self.event,
+            self.previous_entries,
+            self.entries,
+        )
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditError {
@@ -45,6 +82,7 @@ pub struct ChunkEditor {
     revision: u64,
     persisted_generation: Option<u64>,
     dirty: bool,
+    maximum_entries: usize,
 }
 
 impl ChunkEditor {
@@ -79,6 +117,7 @@ impl ChunkEditor {
             revision: 0,
             persisted_generation: generation,
             dirty,
+            maximum_entries,
         })
     }
 
@@ -99,6 +138,83 @@ impl ChunkEditor {
     }
     pub fn block(&self, position: BlockPos) -> Result<BlockState, WorldError> {
         self.world.block(position)
+    }
+
+    /// Complete private staging; all returned errors preserve the original editor.
+    pub(crate) fn stage_changed(
+        &self,
+        command: BlockCommand,
+        maximum_staged_entries: usize,
+    ) -> Result<StagedEditorEdit, StagedEditError> {
+        if maximum_staged_entries > MAXIMUM_STAGED_WORLD_ENTRIES {
+            return Err(StagedEditError::InvalidLimit);
+        }
+        if chunk_position(command.position) != self.position {
+            return Err(StagedEditError::Edit(EditError::WrongChunk));
+        }
+        let actual = self
+            .block(command.position)
+            .map_err(StagedEditError::World)?;
+        if actual != command.expected {
+            return Err(StagedEditError::Conflict {
+                expected: command.expected,
+                actual,
+            });
+        }
+        if actual == command.replacement {
+            return Err(StagedEditError::NoChange);
+        }
+        self.revision
+            .checked_add(1)
+            .ok_or(StagedEditError::Edit(EditError::RevisionOverflow))?;
+        self.simulation
+            .tick()
+            .checked_add(1)
+            .ok_or(StagedEditError::Edit(EditError::Simulation(
+                AdvanceError::TickOverflow,
+            )))?;
+        let snapshot = self
+            .world
+            .try_snapshot_chunk(self.position, maximum_staged_entries)
+            .map_err(StagedEditError::Snapshot)?;
+        let previous_entries = snapshot.entries.len();
+        let default = snapshot.default_state;
+        let entries = if actual == default {
+            previous_entries
+                .checked_add(1)
+                .ok_or(StagedEditError::StageCapacity)?
+        } else if command.replacement == default {
+            previous_entries
+                .checked_sub(1)
+                .ok_or(StagedEditError::Invariant)?
+        } else {
+            previous_entries
+        };
+        if entries > maximum_staged_entries || entries > self.maximum_entries {
+            return Err(StagedEditError::StageCapacity);
+        }
+        // All BTree allocation is on a private candidate before either live effect.
+        // Stable BTreeMap has no fallible reserve: allocator OOM may abort here.
+        let mut candidate = Self::construct(
+            snapshot,
+            self.persisted_generation,
+            self.maximum_entries,
+            self.dirty,
+        )
+        .map_err(StagedEditError::Edit)?;
+        candidate.revision = self.revision;
+        candidate.simulation = Simulation::at_tick(self.simulation.tick(), 1);
+        let event = candidate.apply(command).map_err(StagedEditError::Edit)?;
+        if !matches!(event.outcome, BlockOutcome::Applied { previous, current } if previous == actual && current == command.replacement && previous != current)
+        {
+            return Err(StagedEditError::Invariant);
+        }
+        Ok(StagedEditorEdit {
+            candidate,
+            event,
+            previous_entries,
+            entries,
+        })
     }
 
     /// Conservative revision overflow rejection precedes even a conflict/no-op.
@@ -191,6 +307,94 @@ impl ChunkEditor {
 #[cfg(test)]
 mod boundary_source {
     use super::*;
+
+    #[test]
+    fn staged_changed_counter_exhaustion_preserves_clean_editor() -> Result<(), EditError> {
+        let mut owner = ChunkEditor::from_stored(
+            ChunkSnapshot {
+                position: ChunkPos { x: 0, z: 0 },
+                default_state: BlockState(0),
+                entries: vec![],
+            },
+            7,
+            2,
+        )?;
+        let command = BlockCommand {
+            position: BlockPos { x: 0, y: 0, z: 0 },
+            expected: BlockState(0),
+            replacement: BlockState(1),
+        };
+        owner.revision = u64::MAX;
+        let before = owner.prepare_checkpoint()?;
+        assert!(matches!(
+            owner.stage_changed(command, 2),
+            Err(StagedEditError::Edit(EditError::RevisionOverflow))
+        ));
+        assert_eq!(owner.prepare_checkpoint()?, before);
+        assert_eq!(owner.simulation.tick(), 0);
+        owner.revision = 0;
+        owner.simulation = Simulation::at_tick(u64::MAX, 1);
+        let before = owner.prepare_checkpoint()?;
+        assert!(matches!(
+            owner.stage_changed(command, 2),
+            Err(StagedEditError::Edit(EditError::Simulation(
+                AdvanceError::TickOverflow
+            )))
+        ));
+        assert_eq!(owner.prepare_checkpoint()?, before);
+        assert!(!owner.is_dirty());
+        assert_eq!(owner.persisted_generation(), Some(7));
+        Ok(())
+    }
+
+    #[test]
+    fn staged_growth_limit_drop_and_private_candidate_preserve_source() -> Result<(), EditError> {
+        let owner = ChunkEditor::from_stored(
+            ChunkSnapshot {
+                position: ChunkPos { x: 0, z: 0 },
+                default_state: BlockState(0),
+                entries: vec![],
+            },
+            3,
+            8192,
+        )?;
+        let command = BlockCommand {
+            position: BlockPos { x: 0, y: 0, z: 0 },
+            expected: BlockState(0),
+            replacement: BlockState(1),
+        };
+        let before = owner.prepare_checkpoint()?;
+        assert!(matches!(
+            owner.stage_changed(command, 0),
+            Err(StagedEditError::StageCapacity)
+        ));
+        assert!(matches!(
+            owner.stage_changed(command, MAXIMUM_STAGED_WORLD_ENTRIES + 1),
+            Err(StagedEditError::InvalidLimit)
+        ));
+        {
+            let staged = owner
+                .stage_changed(command, 1)
+                .map_err(|_| EditError::SnapshotUnavailable)?;
+            let (candidate, event, previous_entries, entries) = staged.into_parts();
+            assert_eq!((previous_entries, entries), (0, 1));
+            assert_eq!(candidate.maximum_entries, 8192);
+            assert_eq!((candidate.revision(), candidate.simulation.tick()), (1, 1));
+            assert_eq!(candidate.persisted_generation(), Some(3));
+            assert!(candidate.is_dirty());
+            assert!(matches!(
+                event.outcome,
+                BlockOutcome::Applied {
+                    previous: BlockState(0),
+                    current: BlockState(1)
+                }
+            ));
+        }
+        assert_eq!(owner.prepare_checkpoint()?, before);
+        assert_eq!((owner.revision(), owner.simulation.tick()), (0, 0));
+        assert!(!owner.is_dirty());
+        Ok(())
+    }
 
     #[test]
     fn exhausted_revision_and_tick_reject_before_edit_mutation() -> Result<(), EditError> {

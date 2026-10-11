@@ -659,3 +659,7 @@ World team authored private bounded shape catalog, exact cell-center geometry an
 ## M30 lead-recorded milestone evidence
 
 World team independently reviewed final selected-placement source, eight connected bodies and custody/owner/dirty/CAS contracts. No required correction. Original full reselection and unchanged target expectation separate geometry refusal from ordinary empty-shape target conflict. Actor/inventory state unchanged. Lead compile-only checks passed; no storage/observation/recovery or gameplay execution.
+
+## M31 lead-recorded milestone evidence
+
+World team implemented bounded snapshot/editor/session/interaction staging and two private counter/growth bodies, independently reviewed actor guard/joint wrapper and eight connected fixtures. No required production correction. Candidate BTree OOM remains precommitabort caveat; reserved seven notices and direct-ref install use no post-effect allocation/lookup. Lead compile-only checks passed; no FS/recovery/gameplay execution.

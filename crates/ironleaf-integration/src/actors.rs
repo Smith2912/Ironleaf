@@ -89,6 +89,67 @@ pub struct ActorTransferReport {
     pub transfer: TransferEvent,
 }
 
+/// Independent staging policy for one complete inventory candidate.
+pub const MAXIMUM_STAGED_ACTOR_SLOTS: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActorDebitError {
+    Actor(ActorError),
+    Inventory(InventoryError),
+    InvalidStagingLimit,
+    StagedSlotLimit {
+        required: usize,
+        maximum: usize,
+    },
+    StackChanged {
+        expected: Stack,
+        actual: Option<Stack>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorDebitReport {
+    pub handle: ActorHandle,
+    pub revision: u64,
+    pub change_revision: u64,
+    pub slot: usize,
+    pub item: ItemId,
+    pub count: u32,
+    pub before: Stack,
+    pub after: Option<Stack>,
+}
+
+/// Exclusive staged custody: dropping this guard changes no live actor state.
+/// This is a trusted host debit primitive, not network identity or authorization.
+#[must_use = "commit explicitly or drop to discard the unchanged staged candidate"]
+#[derive(Debug)]
+pub struct PreparedActorDebit<'a> {
+    actor: &'a mut ResidentActor,
+    change_revision: &'a mut u64,
+    dirty: &'a mut bool,
+    candidate: Inventory,
+    report: ActorDebitReport,
+}
+
+impl PreparedActorDebit<'_> {
+    pub fn report(&self) -> ActorDebitReport {
+        self.report
+    }
+    pub fn position(&self) -> BlockPos {
+        self.actor.state.position
+    }
+
+    /// All validation/allocation occurred during preparation. No callback or
+    /// fallible lookup follows; the exclusive borrow retains live actor identity.
+    pub fn commit(self) -> ActorDebitReport {
+        self.actor.state.inventory = self.candidate;
+        self.actor.revision = self.report.revision;
+        *self.change_revision = self.report.change_revision;
+        *self.dirty = true;
+        self.report
+    }
+}
+
 #[derive(Debug)]
 struct ResidentActor {
     state: ActorState,
@@ -518,5 +579,232 @@ impl Actors {
         actor.revision = revision;
         self.changed(change_revision);
         Ok(ActorTransferReport { revision, transfer })
+    }
+
+    /// Prepare a complete private candidate before changing any live slot or
+    /// revision. Exact expected stack is a stale-value guard, never an item rule.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_debit(
+        &mut self,
+        handle: ActorHandle,
+        expected_revision: u64,
+        slot: usize,
+        expected_stack: Stack,
+        item: ItemId,
+        count: u32,
+        maximum_staged_slots: usize,
+    ) -> Result<PreparedActorDebit<'_>, ActorDebitError> {
+        let index = self.index(handle).map_err(ActorDebitError::Actor)?;
+        let revision = self
+            .next_revision(index, expected_revision)
+            .map_err(ActorDebitError::Actor)?;
+        let change_revision = self
+            .next_change_revision()
+            .map_err(ActorDebitError::Actor)?;
+        if maximum_staged_slots > MAXIMUM_STAGED_ACTOR_SLOTS {
+            return Err(ActorDebitError::InvalidStagingLimit);
+        }
+        let actor = self.slots[index]
+            .actor
+            .as_ref()
+            .ok_or(ActorDebitError::Actor(ActorError::InvalidHandle))?;
+        let slots = actor.state.inventory.slots();
+        if slots.len() > maximum_staged_slots {
+            return Err(ActorDebitError::StagedSlotLimit {
+                required: slots.len(),
+                maximum: maximum_staged_slots,
+            });
+        }
+        if count == 0 {
+            return Err(ActorDebitError::Inventory(InventoryError::ZeroCount));
+        }
+        let actual = *slots
+            .get(slot)
+            .ok_or(ActorDebitError::Inventory(InventoryError::SlotOutOfBounds))?;
+        if actual != Some(expected_stack) {
+            return Err(ActorDebitError::StackChanged {
+                expected: expected_stack,
+                actual,
+            });
+        }
+        if expected_stack.item() != item {
+            return Err(ActorDebitError::Inventory(InventoryError::ItemMismatch));
+        }
+        let remaining =
+            expected_stack
+                .count()
+                .checked_sub(count)
+                .ok_or(ActorDebitError::Inventory(
+                    InventoryError::InsufficientCount,
+                ))?;
+        let after = if remaining == 0 {
+            None
+        } else {
+            Some(Stack::new(item, remaining).map_err(ActorDebitError::Inventory)?)
+        };
+        let mut candidate = Inventory::new(
+            slots.len(),
+            maximum_staged_slots,
+            actor.state.inventory.max_count(),
+        )
+        .map_err(ActorDebitError::Inventory)?;
+        for (index, &stack) in slots.iter().enumerate() {
+            candidate
+                .set_slot(index, stack)
+                .map_err(ActorDebitError::Inventory)?;
+        }
+        candidate
+            .set_slot(slot, after)
+            .map_err(ActorDebitError::Inventory)?;
+        let report = ActorDebitReport {
+            handle,
+            revision,
+            change_revision,
+            slot,
+            item,
+            count,
+            before: expected_stack,
+            after,
+        };
+        let actor = self.slots[index]
+            .actor
+            .as_mut()
+            .ok_or(ActorDebitError::Actor(ActorError::InvalidHandle))?;
+        Ok(PreparedActorDebit {
+            actor,
+            change_revision: &mut self.change_revision,
+            dirty: &mut self.dirty,
+            candidate,
+            report,
+        })
+    }
+}
+
+#[cfg(test)]
+mod debit_counter_contract {
+    use super::*;
+
+    fn owner() -> Result<(Actors, ActorHandle, Stack), String> {
+        let mut actors = Actors::new(ActorLimits {
+            maximum_actors: 1,
+            maximum_inventory_slots: 2,
+            maximum_stack_count: 10,
+        })
+        .map_err(|error| format!("{error:?}"))?;
+        let expected = Stack::new(ItemId(7), 2).map_err(|error| format!("{error:?}"))?;
+        let mut inventory = Inventory::new(2, 2, 10).map_err(|error| format!("{error:?}"))?;
+        inventory
+            .set_slot(0, Some(expected))
+            .map_err(|error| format!("{error:?}"))?;
+        let handle = actors
+            .admit(ActorState {
+                position: BlockPos { x: 0, y: 0, z: 0 },
+                inventory,
+            })
+            .map_err(|error| format!("{error:?}"))?;
+        actors.dirty = false;
+        actors.persisted_generation = Some(1);
+        Ok((actors, handle, expected))
+    }
+
+    #[test]
+    fn debit_actor_revision_exhaustion_preserves_inventory_and_metadata() -> Result<(), String> {
+        let (mut actors, handle, expected) = owner()?;
+        actors.slots[handle.slot]
+            .actor
+            .as_mut()
+            .ok_or("missing private actor")?
+            .revision = u64::MAX;
+        let before = actors
+            .view(handle)
+            .map_err(|error| format!("{error:?}"))?
+            .inventory
+            .clone();
+        let change_revision = actors.change_revision();
+        assert!(matches!(
+            actors.prepare_debit(handle, u64::MAX, 0, expected, ItemId(7), 1, 2),
+            Err(ActorDebitError::Actor(ActorError::RevisionOverflow))
+        ));
+        assert_eq!(
+            actors
+                .view(handle)
+                .map_err(|error| format!("{error:?}"))?
+                .inventory,
+            &before
+        );
+        assert_eq!(
+            actors
+                .view(handle)
+                .map_err(|error| format!("{error:?}"))?
+                .revision,
+            u64::MAX
+        );
+        assert_eq!(actors.change_revision(), change_revision);
+        assert!(!actors.is_dirty());
+        assert_eq!(actors.persisted_generation(), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn debit_global_exhaustion_drop_and_last_item_commit_have_explicit_custody()
+    -> Result<(), String> {
+        let (mut actors, handle, expected) = owner()?;
+        actors.change_revision = u64::MAX;
+        assert!(matches!(
+            actors.prepare_debit(handle, 0, 0, expected, ItemId(7), 1, 2),
+            Err(ActorDebitError::Actor(ActorError::ChangeRevisionOverflow))
+        ));
+        assert_eq!(
+            actors
+                .view(handle)
+                .map_err(|error| format!("{error:?}"))?
+                .inventory
+                .slots(),
+            &[Some(expected), None]
+        );
+        assert_eq!(actors.change_revision(), u64::MAX);
+        assert!(!actors.is_dirty());
+        actors.change_revision = 8;
+        {
+            let candidate = actors
+                .prepare_debit(handle, 0, 0, expected, ItemId(7), 1, 2)
+                .map_err(|error| format!("{error:?}"))?;
+            assert_eq!(
+                candidate.report().after,
+                Some(Stack::new(ItemId(7), 1).map_err(|error| format!("{error:?}"))?)
+            );
+            assert_eq!(candidate.position(), BlockPos { x: 0, y: 0, z: 0 });
+        }
+        assert_eq!(
+            actors
+                .view(handle)
+                .map_err(|error| format!("{error:?}"))?
+                .inventory
+                .slots(),
+            &[Some(expected), None]
+        );
+        assert_eq!(actors.change_revision(), 8);
+        assert!(!actors.is_dirty());
+        let report = actors
+            .prepare_debit(handle, 0, 0, expected, ItemId(7), 2, 2)
+            .map_err(|error| format!("{error:?}"))?
+            .commit();
+        assert_eq!(report.after, None);
+        assert_eq!(
+            (report.revision, report.change_revision, report.count),
+            (1, 9, 2)
+        );
+        assert_eq!(
+            actors
+                .view(handle)
+                .map_err(|error| format!("{error:?}"))?
+                .inventory
+                .slots(),
+            &[None, None]
+        );
+        assert_eq!(actors.change_revision(), 9);
+        assert!(actors.is_dirty());
+        assert_eq!(actors.persisted_generation(), Some(1));
+        Ok(())
     }
 }

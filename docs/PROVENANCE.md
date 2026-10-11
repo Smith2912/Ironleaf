@@ -245,3 +245,7 @@ The catalog, local tick unit, conservative region enumeration, rational slab int
 ## M30 original selected placement policy
 
 The readonly proposal, private catalog/policy/world-owner evidence, repeated live actor/grant checks, full exact reselection and captured target CAS were independently authored over existing original M22/M27/M29 contracts. Production and eight fixture drafts remained outside Cargo/Git until exact M29 publication was verified, then were promoted for compile-only evidence. No Minecraft shape/registry/assets/implementation, external package, credential or new protocol/version fact was imported. Prior exposure and retained attribution are unchanged; no legal clean-room, authenticated gameplay, runtime acceptance or vanilla parity claim.
+
+## M31 original joint transaction
+
+Actor inventory staging, fallible bounded snapshot capture, private target-editor reconstruction, direct-ref world/notice commit and joint item-policy wrapper were independently authored over original M22/M27/M29/M30 contracts. No game implementation/data/registry, archive/assets, external dependency, credential or new protocol fact was imported. Twelve source bodies were compiled, never executed. Existing attribution/prior-exposure limitations remain; no legal clean-room, vanilla parity, observed atomicity or cross-record durability claim. M32 serial queue drafts remain outside Cargo/Git during separate M31 publication.

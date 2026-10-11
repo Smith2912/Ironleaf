@@ -654,3 +654,7 @@ Protocol team authored eight original pure geometry fixture bodies and independe
 ## M30 lead-recorded milestone evidence
 
 Protocol team authored eight connected original placement bodies and independently read final source/contracts. World/simulation/lead reviews found no required correction. Current-grant replay, exact reselection, captured expected-target conflicts and rejected proposal custody are source contracts. Compile/link/lint passed; no fixtures or filesystem helpers ran.
+
+## M31 lead-recorded milestone evidence
+
+Protocol team authored eight connected item/world bodies and frozen requirements/review; simulation caught and protocol fixed missing InventoryError import before compilation. Independent four-team guard/wrapper/fixture review found no remaining correction. Twelve new source bodies compile/link/lint only, none executed. M32 draft remains separate until M31 publication.

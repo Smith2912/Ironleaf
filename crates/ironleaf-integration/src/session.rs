@@ -10,7 +10,9 @@ static NEXT_SESSION_OWNER: AtomicU64 = AtomicU64::new(1);
 
 use crate::{
     checkpoint::{self, CheckpointError},
-    edit_owner::{ChunkEditor, EditError, PreparedCheckpoint},
+    edit_owner::{
+        ChunkEditor, EditError, MAXIMUM_STAGED_WORLD_ENTRIES, PreparedCheckpoint, StagedEditError,
+    },
     lifecycle::{UnloadPolicy, UnloadReport},
 };
 
@@ -41,6 +43,7 @@ pub enum SessionError {
     Edit(EditError),
     Host(HostError),
     Checkpoint(CheckpointError),
+    Staging(StagedEditError),
 }
 
 #[derive(Debug)]
@@ -60,6 +63,40 @@ pub struct ChunkCheckpointResult {
 struct Resident {
     editor: ChunkEditor,
     entries: usize,
+}
+
+/// Private lifetime custody prevents resident/step/accounting substitution.
+#[must_use = "commit this staged change or drop it without changing the live session"]
+#[derive(Debug)]
+pub(crate) struct PreparedSessionEdit<'a> {
+    resident: &'a mut Resident,
+    total: &'a mut usize,
+    step: &'a mut u64,
+    candidate: ChunkEditor,
+    event: BlockEvent,
+    entries: usize,
+    new_total: usize,
+    new_step: u64,
+}
+impl PreparedSessionEdit<'_> {
+    pub(crate) fn event(&self) -> BlockEvent {
+        self.event
+    }
+    pub(crate) fn step(&self) -> u64 {
+        self.new_step
+    }
+    /// Direct refs, no indexes/queries/allocation/assertions after installation.
+    pub(crate) fn commit(self) -> SessionCommandResult {
+        self.resident.editor = self.candidate;
+        self.resident.entries = self.entries;
+        *self.total = self.new_total;
+        *self.step = self.new_step;
+        SessionCommandResult {
+            step: self.new_step,
+            command_index: 0,
+            result: Ok(self.event),
+        }
+    }
 }
 
 #[must_use = "finish the session or explicitly discard dirty residents before dropping it"]
@@ -304,6 +341,84 @@ impl WorldSession {
             self.total_entries = total;
         }
         Ok(event)
+    }
+
+    /// Stage one exact changed CAS without touching any live editor or metadata.
+    pub(crate) fn prepare_changed(
+        &mut self,
+        command: BlockCommand,
+        maximum_staged_entries: usize,
+    ) -> Result<PreparedSessionEdit<'_>, SessionError> {
+        if maximum_staged_entries > MAXIMUM_STAGED_WORLD_ENTRIES {
+            return Err(SessionError::Staging(StagedEditError::InvalidLimit));
+        }
+        if self.limits.maximum_commands_per_step == 0 {
+            return Err(SessionError::TooManyCommands);
+        }
+        let new_step = self.step.checked_add(1).ok_or(SessionError::StepOverflow)?;
+        let index = self
+            .index(chunk_position(command.position))
+            .map_err(|_| SessionError::NotLoaded)?;
+        let resident = &self.residents[index];
+        if resident.entries > self.limits.maximum_entries_per_chunk
+            || resident.entries > self.total_entries
+            || self.total_entries > self.limits.maximum_total_entries
+        {
+            return Err(SessionError::Invariant);
+        }
+        if resident.entries > maximum_staged_entries {
+            return Err(SessionError::Staging(StagedEditError::StageCapacity));
+        }
+        let actual = resident
+            .editor
+            .block(command.position)
+            .map_err(|_| SessionError::Invariant)?;
+        if actual != command.expected {
+            return Err(SessionError::Staging(StagedEditError::Conflict {
+                expected: command.expected,
+                actual,
+            }));
+        }
+        if actual == command.replacement {
+            return Err(SessionError::Staging(StagedEditError::NoChange));
+        }
+        let mut entries = resident.entries;
+        let mut total = self.total_entries;
+        if actual == resident.editor.default_state() {
+            entries = entries
+                .checked_add(1)
+                .ok_or(SessionError::AggregateCapacity)?;
+            total = total
+                .checked_add(1)
+                .ok_or(SessionError::AggregateCapacity)?;
+        } else if command.replacement == resident.editor.default_state() {
+            entries = entries.checked_sub(1).ok_or(SessionError::Invariant)?;
+            total = total.checked_sub(1).ok_or(SessionError::Invariant)?;
+        }
+        if total > self.limits.maximum_total_entries {
+            return Err(SessionError::AggregateCapacity);
+        }
+        if entries > maximum_staged_entries || entries > self.limits.maximum_entries_per_chunk {
+            return Err(SessionError::Staging(StagedEditError::StageCapacity));
+        }
+        let staged = resident
+            .editor
+            .stage_changed(command, maximum_staged_entries)
+            .map_err(SessionError::Staging)?;
+        let (candidate, event, previous_entries, candidate_entries) = staged.into_parts();
+        if previous_entries != resident.entries || candidate_entries != entries {
+            return Err(SessionError::Invariant);
+        }
+        Ok(PreparedSessionEdit {
+            resident: &mut self.residents[index],
+            total: &mut self.total_entries,
+            step: &mut self.step,
+            candidate,
+            event,
+            entries,
+            new_total: total,
+            new_step,
+        })
     }
 
     /// Whole-step preflight; accepted commands execute in order with independent results.

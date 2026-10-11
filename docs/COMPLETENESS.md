@@ -167,3 +167,7 @@ Original bounded selection geometry and host shape ownership now exist. Eight au
 ## M30 scope
 
 Original selected placement now connects validated host shapes to live grant/revision checks and explicit CAS with owner-bound proposal custody. Eight prospective connected bodies compile only. Revocation or changed complete hit refuses action; an empty-shape target state change can produce ordinary captured-expectation CAS conflict. Changed writes alone dirty world and add seven notices. Inventory, actor revisions and grants are unchanged. No survival item cost, body collision, multi-block rule, Minecraft shape provenance, authenticated play or vanilla placement parity follows. A joint actor/world mutation contract is needed for inventory-consuming placement.
+
+## M31 scope
+
+Original positive-item-cost placement now stages both inventory and world candidates before either owner changes. Conflicts/no-change and preparation failures preserve live owners, metadata/notices and proposal custody; spent read/stage work is retained. Successful changed commit advances both dirty revisions once and clears a fully consumed slot. Eight connected and four private boundary bodies compile only. This is source-level returned-error in-memory atomicity, not crash/process/OOM or disk atomicity. Vanilla item/shape/survival rules and authentication remain unverified/blocked.

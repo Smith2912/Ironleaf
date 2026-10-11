@@ -865,3 +865,7 @@ Simulation team reviewed exact integer bounds, closed slabs, deterministic ties,
 ## M30 lead-recorded milestone evidence
 
 Simulation team independently reviewed private owner/catalog/policy evidence, whole-hit reselection, widened reach, credit/retry accounting and all eight source fixtures. No required correction; exact3/4 hit and three/six/nine-cell allowance assertions are prospective. Lead compile/link/lint passed; no actor/world/FS/geometry scenario execution.
+
+## M31 lead-recorded milestone evidence
+
+Simulation team implemented private complete inventory candidate guard and two counter/custody bodies; independently reviewed world staged guards, joint wrapper/M30 extraction and eight connected bodies. No production correction. Direct refs/prechecked reports provide no fallible work between commits. Lead compile/link/lint passed, no execution.

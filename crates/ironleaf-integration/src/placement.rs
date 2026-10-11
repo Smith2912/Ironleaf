@@ -1,6 +1,6 @@
 //! Original host-policy placement after resident selection; no game packet mapping.
 use crate::{
-    actors::{ActorError, Actors},
+    actors::{ActorError, ActorHandle, Actors},
     bindings::{BindingError, BindingToken, Bindings},
     block_selection::{
         DeltaTicks, Face, SelectionCredits, SelectionError, SelectionHit, SelectionLimits,
@@ -161,6 +161,24 @@ impl<'a> PlacementProposal<'a> {
         credits: &mut PlacementCredits,
         selection_credits: &mut SelectionCredits,
     ) -> Result<Vec<SessionCommandResult>, PlacementError> {
+        let (_, command) =
+            self.revalidate_for_commit(actors, bindings, interactions, credits, selection_credits)?;
+        let results = interactions
+            .advance(&[command])
+            .map_err(PlacementError::Interaction)?;
+        credits.actions -= 1;
+        Ok(results)
+    }
+    /// Reuse the same readonly authority/geometry gate for a prepared joint action.
+    /// This grants no action, spends no action credit and changes no owner.
+    pub(crate) fn revalidate_for_commit(
+        &self,
+        actors: &Actors,
+        bindings: &Bindings,
+        interactions: &ResidentInteractions,
+        credits: &mut PlacementCredits,
+        selection_credits: &mut SelectionCredits,
+    ) -> Result<(ActorHandle, BlockCommand), PlacementError> {
         if interactions.session().checkpoint_owner() != self.world_owner {
             return Err(PlacementError::WrongWorldOwner);
         }
@@ -198,15 +216,17 @@ impl<'a> PlacementProposal<'a> {
             return Err(PlacementError::SelectionChanged);
         }
         // Captured target expectation is never refreshed after intervening edits.
-        let results = interactions
-            .advance(&[BlockCommand {
+        let handle = bindings
+            .resolve(self.intent.token, actors)
+            .map_err(PlacementError::Binding)?;
+        Ok((
+            handle,
+            BlockCommand {
                 position: self.target,
                 expected: self.expected,
                 replacement: self.policy.replacement_state,
-            }])
-            .map_err(PlacementError::Interaction)?;
-        credits.actions -= 1;
-        Ok(results)
+            },
+        ))
     }
 }
 

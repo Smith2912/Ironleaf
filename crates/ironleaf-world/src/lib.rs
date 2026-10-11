@@ -46,6 +46,14 @@ pub struct ChunkSnapshot {
     pub entries: Vec<(LocalBlockPos, BlockState)>,
 }
 
+/// Bounded snapshot copying errors; existing snapshot_chunk remains unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotCaptureError {
+    Unavailable,
+    Capacity,
+    AllocationCapacity,
+}
+
 /// Validation failures for the original in-memory snapshot policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotError {
@@ -120,6 +128,32 @@ impl ChunkStore {
             position,
             default_state: self.default_state,
             entries: entries.iter().map(|(&key, &value)| (key, value)).collect(),
+        })
+    }
+
+    /// Count before fallible Vec reservation, then copy exact sorted entries.
+    /// No mutation or I/O; BTree allocations are not involved in this capture.
+    pub fn try_snapshot_chunk(
+        &self,
+        position: ChunkPos,
+        maximum_entries: usize,
+    ) -> Result<ChunkSnapshot, SnapshotCaptureError> {
+        let entries = self
+            .chunks
+            .get(&position)
+            .ok_or(SnapshotCaptureError::Unavailable)?;
+        if entries.len() > maximum_entries {
+            return Err(SnapshotCaptureError::Capacity);
+        }
+        let mut copied = Vec::new();
+        copied
+            .try_reserve_exact(entries.len())
+            .map_err(|_| SnapshotCaptureError::AllocationCapacity)?;
+        copied.extend(entries.iter().map(|(&position, &state)| (position, state)));
+        Ok(ChunkSnapshot {
+            position,
+            default_state: self.default_state,
+            entries: copied,
         })
     }
 

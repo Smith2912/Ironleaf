@@ -12,6 +12,7 @@ pub mod coordinated_checkpoint;
 pub mod edit_owner;
 pub mod generation;
 pub mod generation_jobs;
+pub mod item_placement;
 pub mod lifecycle;
 pub mod movement;
 pub mod placement;

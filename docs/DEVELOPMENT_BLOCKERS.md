@@ -113,3 +113,7 @@ Bounded original selection now provides exact hits from admitted host shapes. Ne
 ## M30 next concrete obstacle
 
 World-only selected placement is now implemented with full reselection, current grant/revision/reach and target CAS. Adding item consumption via independent actor/world calls could leave partial effects. The next safe step is a bounded in-memory prepared joint transaction binding actor/world owners, grant generation, actor revision, geometry, inventory slot expectation and target expectation; reserve all fallible storage/notices/reports before either commit, preserve both owners on rejection and advance both dirty revisions exactly once on changed success. See M30_INTEGRATION_REVIEW.md. This is original-policy design work, separate from missing runtime evidence, Minecraft shape/registry admission, network authentication and Unsupported persistence recovery.
+
+## M31 next bounded serial dispatch
+
+Joint changed-only item/world action is now implemented with private staged custody and exact expectations. Next is a bounded serial queue of item intents, current authority/revision/geometry admission per request after earlier changes, original request/result custody and explicit failed-proposal retry. Whole queue bounds differ from per-request preparation failures; do not claim batch rollback. Actor body overlap, multi-block/support/loot rules and admitted vanilla item/shape data remain absent. Existing M21 ordered partial persistence receipts and M25/M26 Unsupported recovery remain unchanged.

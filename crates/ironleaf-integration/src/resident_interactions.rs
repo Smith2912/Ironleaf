@@ -1,7 +1,7 @@
 //! Original bounded change notices and read-only support proposals.
-use crate::session::{SessionCommandResult, SessionError, WorldSession};
+use crate::session::{PreparedSessionEdit, SessionCommandResult, SessionError, WorldSession};
 use ironleaf_model::{BlockPos, BlockState, WorldError};
-use ironleaf_sim::{BlockCommand, BlockOutcome};
+use ironleaf_sim::{BlockCommand, BlockEvent, BlockOutcome};
 use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +100,35 @@ pub struct ResidentInteractions {
     limits: InteractionLimits,
 }
 
+/// Nonforgeable exclusive preparation; drop cancels private staging only.
+#[must_use = "commit this changed edit or drop it without live effects"]
+#[derive(Debug)]
+pub struct PreparedInteraction<'a> {
+    session: PreparedSessionEdit<'a>,
+    notices: &'a mut VecDeque<NeighborNotice>,
+    positions: [BlockPos; 7],
+    cause: BlockChange,
+}
+impl PreparedInteraction<'_> {
+    pub fn event(&self) -> BlockEvent {
+        self.session.event()
+    }
+    pub fn step(&self) -> u64 {
+        self.session.step()
+    }
+    /// No returned error, query, callback, indexing or allocation after first effect.
+    pub fn commit(self) -> SessionCommandResult {
+        let result = self.session.commit();
+        for position in self.positions {
+            self.notices.push_back(NeighborNotice {
+                cause: self.cause,
+                position,
+            });
+        }
+        result
+    }
+}
+
 impl ResidentInteractions {
     // Inline owner recovery avoids a second fallible allocation on a failure path.
     #[allow(clippy::result_large_err)]
@@ -136,7 +165,45 @@ impl ResidentInteractions {
         self.notices.iter()
     }
 
-    /// Whole fanout/coordinate/allocation preflight precedes the one session step.
+    /// Prepare one changed edit privately. Dropping the guard preserves live state.
+    pub fn prepare_changed(
+        &mut self,
+        command: BlockCommand,
+        maximum_staged_entries: usize,
+    ) -> Result<PreparedInteraction<'_>, InteractionError> {
+        self.preflight_advance(&[command])?;
+        let positions = neighborhood(command.position)?;
+        let required = self
+            .notices
+            .len()
+            .checked_add(7)
+            .ok_or(InteractionError::SizeOverflow)?;
+        if self.notices.capacity() < required {
+            return Err(InteractionError::Session(SessionError::Invariant));
+        }
+        let session = self
+            .session
+            .prepare_changed(command, maximum_staged_entries)
+            .map_err(InteractionError::Session)?;
+        let event = session.event();
+        let cause = match event.outcome {
+            BlockOutcome::Applied { previous, current } if previous != current => BlockChange {
+                position: event.position,
+                previous,
+                current,
+                step: session.step(),
+            },
+            _ => return Err(InteractionError::Session(SessionError::Invariant)),
+        };
+        Ok(PreparedInteraction {
+            session,
+            notices: &mut self.notices,
+            positions,
+            cause,
+        })
+    }
+
+    /// Whole fanout/coordinate preflight precedes the one session step.
     /// Capacity is conservative even if a command would conflict or be a no-op.
     pub(crate) fn preflight_advance(
         &self,
