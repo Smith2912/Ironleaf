@@ -1,4 +1,4 @@
-//! Pure correlation/planning source fixtures, compiled but never executed here.
+//! Original provider assertion/correlation fixtures; no live authentication.
 use ironleaf_java::{
     auth_contract::{
         AuthContractError, AuthEvidence, AuthLimits, AuthRequest, AuthRequirement, AuthResponse,
@@ -244,8 +244,7 @@ fn borrowed_request_admission_separates_units_bytes_context_and_binding()
 }
 
 #[test]
-fn responses_require_shape_exact_attempt_and_original_identity_equality()
--> Result<(), AuthContractError> {
+fn responses_require_shape_exact_attempt_and_requested_username() -> Result<(), AuthContractError> {
     let request = AuthRequest::new(IDENTITY, BINDING, &[1], LIMITS)?;
     assert!(matches!(
         AuthResponse::new(BINDING, ProviderVerdict::Verified, None, LIMITS),
@@ -279,6 +278,14 @@ fn responses_require_shape_exact_attempt_and_original_identity_equality()
             attempt: 4,
             ..BINDING
         },
+        RequestBinding {
+            connection_generation: 1,
+            ..BINDING
+        },
+        RequestBinding {
+            attempt: 2,
+            ..BINDING
+        },
     ] {
         let response =
             AuthResponse::new(binding, ProviderVerdict::Verified, Some(IDENTITY), LIMITS)?;
@@ -293,8 +300,8 @@ fn responses_require_shape_exact_attempt_and_original_identity_equality()
             ..IDENTITY
         },
         LoginHello {
+            name: "other",
             profile_id: [8; 16],
-            ..IDENTITY
         },
     ] {
         let response =
@@ -353,10 +360,14 @@ fn asserted_provider_completion_never_opens_the_real_login_gate() -> Result<(), 
         .map_err(|error| format!("{error:?}"))?;
     let request =
         AuthRequest::new(claim, BINDING, &[1], LIMITS).map_err(|error| format!("{error:?}"))?;
-    let response = AuthResponse::new(BINDING, ProviderVerdict::Verified, Some(claim), LIMITS)
+    let returned = LoginHello {
+        profile_id: [8; 16],
+        ..claim
+    };
+    let response = AuthResponse::new(BINDING, ProviderVerdict::Verified, Some(returned), LIMITS)
         .map_err(|error| format!("{error:?}"))?;
     let checked = validate_response(&request, &response).map_err(|error| format!("{error:?}"))?;
-    assert_eq!(checked.claimed_identity(), claim);
+    assert_eq!(checked.claimed_identity(), returned);
     assert_eq!(
         contract_readiness(ProviderAvailability::Available, all_asserted()),
         ContractReadiness::CallerAssertedContractComplete
@@ -366,5 +377,34 @@ fn asserted_provider_completion_never_opens_the_real_login_gate() -> Result<(), 
         gate.receive(3, &[]),
         Err(LoginGateError::AuthenticationUnavailable)
     );
+    Ok(())
+}
+
+#[test]
+fn provider_returned_uuid_is_retained_independently_of_claimed_uuid()
+-> Result<(), AuthContractError> {
+    let request = AuthRequest::new(IDENTITY, BINDING, &[1], LIMITS)?;
+    // Synthetic UUID bytes only: no real account or service validation implied.
+    for profile_id in [[0; 16], [8; 16], [u8::MAX; 16]] {
+        let returned = LoginHello {
+            name: IDENTITY.name,
+            profile_id,
+        };
+        let response =
+            AuthResponse::new(BINDING, ProviderVerdict::Verified, Some(returned), LIMITS)?;
+        let checked = validate_response(&request, &response)?;
+        assert_eq!(checked.binding(), BINDING);
+        assert_eq!(checked.claimed_identity(), returned);
+        assert_eq!(
+            checked.claimed_identity().name,
+            request.claimed_identity().name
+        );
+        assert_ne!(
+            checked.claimed_identity().profile_id,
+            request.claimed_identity().profile_id
+        );
+        assert_eq!(request.claimed_identity(), IDENTITY);
+        assert!(!format!("{checked:?}").contains("profile_id"));
+    }
     Ok(())
 }

@@ -135,3 +135,12 @@ are acceptance limits, not exhaustive optional-consumer prerequisites. All694
 original tests passed. [Artifact contracts and execution evidence](M63_CORE_PROFILE_INTEGRATION.md).
 [Grounded authentication facts and remaining implementation gaps](M63_AUTH_TRANSITION_FACTS_RELAY.md)
 keep the actual auth/wire/Join/chunk gates distinct from this candidate profile.
+
+M64 adds explicit checked packed coordinates and a coherent one-editor CB2e
+candidate covering the selected overworld's24 sections and26 light layers, with
+separate section palette/heightmap/light validation. Uniform lighting is an
+original policy, not physical/client acceptance. Provider correlation retains
+returned UUID/requested username; exact discovered destination selection and
+bounded form-query staging remain pure helpers. LoginGate stays closed. Full
+Join/GlobalPos, teleport processing, coordinate actions and actual qualified
+crypto/HTTP/transport remain concrete gates. [Contracts and validation receipt](M64_CHUNK_AUTH_INTEGRATION.md).

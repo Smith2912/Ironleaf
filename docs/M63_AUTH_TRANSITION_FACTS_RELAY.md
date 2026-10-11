@@ -1,5 +1,10 @@
 # Finite authentication and transition follow-up
 
+This M63 receipt is historical. [M64 Authlib corrections](M64_AUTHLIB_FACTS_RELAY.md)
+supersede its HTTP/schema gaps and placeholder UUID-equality description: the
+service discovers SESSION/verify, returns UUID without a name, and uses the requested
+username. M64 changes only the original provider assertion contract, not LoginGate.
+
 Parent relay from the separate researcher, private pin
 70d6596173e53d4191e0b815ccc6f1af45bda098. These source-derived behaviors are
 distinct from prior runtime observations. This writer receives facts only and

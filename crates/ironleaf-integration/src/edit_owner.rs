@@ -144,6 +144,19 @@ impl ChunkEditor {
         self.world.block(position)
     }
 
+    /// Bounded immutable source capture for projection preflight. This does not
+    /// acknowledge a checkpoint or certify a persisted generation as durable.
+    pub fn capture_projection_source(
+        &self,
+        maximum_entries: usize,
+    ) -> Result<ChunkSnapshot, SnapshotCaptureError> {
+        if maximum_entries > MAXIMUM_STAGED_WORLD_ENTRIES {
+            return Err(SnapshotCaptureError::Capacity);
+        }
+        self.world
+            .try_snapshot_chunk(self.position, maximum_entries)
+    }
+
     /// Complete private staging; all returned errors preserve the original editor.
     pub(crate) fn stage_changed(
         &self,

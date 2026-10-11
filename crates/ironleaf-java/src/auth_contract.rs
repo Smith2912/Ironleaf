@@ -281,7 +281,9 @@ impl<'a> AuthResponse<'a> {
     }
 }
 
-/// Private shape/correlation result. No LoginGate consumer exists.
+/// Private provider assertion with checked shape, request binding and requested
+/// username. The provider-returned UUID is retained independently of LoginStart
+/// claims; no service/cryptographic proof or LoginGate consumer exists.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CheckedProviderClaim<'a> {
     binding: RequestBinding,
@@ -301,7 +303,11 @@ impl<'a> CheckedProviderClaim<'a> {
     }
 }
 
-/// Exact name bytes/UUID are original strict policy, not verified online binding.
+/// Require exact request binding and requested username bytes. Retain the
+/// provider-returned profile UUID independently of the caller-claimed UUID.
+/// The provider composes that UUID with the requested username: the relayed
+/// Authlib response has no name field. This checks a provider assertion only,
+/// never session-service proof, identity authentication or login permission.
 pub fn validate_response<'a>(
     request: &AuthRequest<'_>,
     response: &AuthResponse<'a>,
@@ -314,7 +320,7 @@ pub fn validate_response<'a>(
     }
     let identity = response.identity.ok_or(AuthContractError::ResponseShape)?;
     validate_identity(identity, request.limits)?;
-    if identity != request.identity {
+    if identity.name != request.identity.name {
         return Err(AuthContractError::IdentityMismatch);
     }
     Ok(CheckedProviderClaim {

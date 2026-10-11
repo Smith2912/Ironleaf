@@ -4,8 +4,9 @@
 
 LoginGate accepts a claimed Hello and then stays AuthenticationBlocked. There is
 no authentication-success consumer. AuthEvidence, ProviderVerdict and
-CheckedProviderClaim are planning/shape/correlation assertions; exact name and
-UUID equality is current original policy, not verified session identity. The
+CheckedProviderClaim are planning/shape/correlation assertions. At M60 exact name
+and UUID equality was a placeholder; [M64](M64_AUTHLIB_FACTS_RELAY.md) supersedes
+it with returned UUID and requested username, without granting login authority. The
 public slot/generation/attempt RequestBinding has neither private manager identity
 nor one-shot consumption. The existing status Session/Stream/ConnectionManager
 is not an encrypted login owner and must not acquire that authority implicitly.
@@ -92,14 +93,17 @@ LoginGate remains blocked throughout M60.
 
 ## Bounded session-validation HTTP path
 
-The candidate fixed endpoint is HTTPS/443 at sessionserver.mojang.com and
-/session/minecraft/hasJoined. Exact modern method/query, digest formatting,
-status/error response, identity/name/UUID and optional-property schema facts must
-be acquired before issuing or accepting a request. Do not infer them from an
-endpoint name or from synthetic offline login.
+The historical fixed sessionserver/hasJoined candidate is superseded by the
+exact Authlib10.0.77 [M64 facts](M64_AUTHLIB_FACTS_RELAY.md): verification comes
+from discovery service SESSION key verify. No fixed historical URL is established.
+The response contains a UUID and no name; successful identity retains the requested
+username. M64 also records the dated official discovery URL and exact observed
+verification origin/path. Bounded discovery/response parsing and qualified
+HTTP/TLS behavior remain gates before any request.
 
-The future qualified client must build from fixed host/path constants with
-encoded bounded query values, no caller URL, alternate host, userinfo or port.
+The future qualified client must validate discovered destinations against explicit
+approved official HTTPS origins and routes, with bounded encoded query values,
+no caller URL, environment override, userinfo, fragment or unapproved port.
 Require certificate/hostname verification, HTTPS-only use, no redirects, no
 automatic retries and application proxy discovery disabled. This is a future
 client policy, not permission to unset environment proxies or bypass managed

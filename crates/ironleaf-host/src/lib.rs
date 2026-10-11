@@ -1,5 +1,6 @@
 //! Bounded original operator application over world edits and host persistence.
 //! Caller-owned trusted payload routes and finite assembly check; no authenticated network gameplay.
+pub mod candidate_chunk;
 pub mod gameplay_slice;
 pub mod parser;
 pub mod runner;

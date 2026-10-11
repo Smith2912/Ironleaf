@@ -1,7 +1,9 @@
 //! Experimental and reference-backed candidate status parsing; no release support or sockets.
 pub mod action_position;
 pub mod auth_contract;
+pub mod auth_destination;
 pub mod candidate;
+pub mod chunk_semantics;
 pub mod configuration;
 pub mod configuration_exchange;
 pub mod configuration_frame;
@@ -14,7 +16,9 @@ pub mod gameplay;
 pub mod gameplay_inventory;
 pub mod login;
 pub mod login_gate;
+pub mod packed_position;
 pub mod profile;
+pub mod section_wire;
 pub mod session;
 pub mod session_response_body;
 pub mod status;
