@@ -8,7 +8,10 @@ use std::{
     io::{Read, SeekFrom, Write},
     marker::PhantomData,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -134,6 +137,7 @@ pub struct AnvilChunkFile<S: SingleChunkDataSerializer> {
     chunk_errors: Box<[Option<AnvilChunkReadError>]>,
     // Callers may regenerate a failed chunk. Do not let that erase its original region.
     read_only: bool,
+    invalid_palette: AtomicBool,
     end_sector: u32,
     write_action: Mutex<WriteAction>,
 
@@ -339,9 +343,9 @@ impl AnvilChunkData {
                 .decompress_data(&self.compressed_data)
                 .map_err(ChunkReadingError::Compression)?;
 
-            S::from_bytes(&decompress_bytes.into(), pos)
+            S::from_anvil_bytes(&decompress_bytes.into(), pos)
         } else {
-            S::from_bytes(&self.compressed_data, pos)
+            S::from_anvil_bytes(&self.compressed_data, pos)
         }
     }
 
@@ -372,7 +376,7 @@ impl AnvilChunkData {
 
 impl<S: SingleChunkDataSerializer> AnvilChunkFile<S> {
     fn ensure_writable(&self) -> Result<(), std::io::Error> {
-        if self.read_only {
+        if self.read_only || self.invalid_palette.load(Ordering::Relaxed) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "Cannot write Anvil region with unreadable or incomplete records",
@@ -539,6 +543,7 @@ impl<S: SingleChunkDataSerializer> Default for AnvilChunkFile<S> {
             chunks_data: std::iter::repeat_with(|| None).take(CHUNK_COUNT).collect(),
             chunk_errors: std::iter::repeat_with(|| None).take(CHUNK_COUNT).collect(),
             read_only: false,
+            invalid_palette: AtomicBool::new(false),
             write_action: Mutex::new(WriteAction::Pass),
             // Two sectors for offset + timestamp
             end_sector: 2,
@@ -550,6 +555,10 @@ impl<S: SingleChunkDataSerializer> Default for AnvilChunkFile<S> {
 pub trait SingleChunkDataSerializer: Send + Sync + Sized + Dirtiable + 'static {
     fn to_bytes(&self) -> Result<Bytes, ChunkSerializingError>;
     fn from_bytes(bytes: &Bytes, pos: Vector2<i32>) -> Result<Self, ChunkReadingError>;
+    /// Decode Anvil records with any format-specific preservation checks.
+    fn from_anvil_bytes(bytes: &Bytes, pos: Vector2<i32>) -> Result<Self, ChunkReadingError> {
+        Self::from_bytes(bytes, pos)
+    }
     fn position(&self) -> (i32, i32);
 }
 
@@ -685,6 +694,27 @@ impl<S: SingleChunkDataSerializer + 'static> ChunkSerializer for AnvilChunkFile<
             .as_secs() as u32;
 
         let index = Self::get_chunk_index(chunk.position().0, chunk.position().1);
+        if let Some(original) = self.chunks_data[index].as_ref() {
+            let data = original.serialized_data.clone();
+            let position = Vector2::new(chunk.position().0, chunk.position().1);
+            let result = run_blocking(move || data.to_chunk::<S>(position))
+                .await
+                .map_err(|_| {
+                    ChunkWritingError::IoError(std::io::Error::other(
+                        "chunk validation task failed",
+                    ))
+                })?;
+            if matches!(
+                result,
+                Err(ChunkReadingError::ParsingError(
+                    ChunkParsingError::InvalidBlockPalette(_)
+                ))
+            ) {
+                // Recheck after cache eviction, before replacement can erase the original record.
+                self.invalid_palette.store(true, Ordering::Relaxed);
+                self.ensure_writable().map_err(ChunkWritingError::IoError)?;
+            }
+        }
         // Default to the compression type read from the file
         let compression_type = self.chunks_data[index]
             .as_ref()
@@ -896,6 +926,16 @@ impl<S: SingleChunkDataSerializer + 'static> ChunkSerializer for AnvilChunkFile<
         });
 
         while let Some(item) = rx.recv().await {
+            if matches!(
+                &item,
+                LoadedData::Error((
+                    _,
+                    ChunkReadingError::ParsingError(ChunkParsingError::InvalidBlockPalette(_))
+                ))
+            ) {
+                // Set before callers can regenerate and try to save over the rejected record.
+                self.invalid_palette.store(true, Ordering::Relaxed);
+            }
             if stream.send(item).await.is_err() {
                 return;
             }

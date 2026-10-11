@@ -968,6 +968,8 @@ pub enum ChunkParsingError {
     ChunkNotGenerated,
     #[error("Error deserializing chunk: {0}")]
     ErrorDeserializingChunk(String),
+    #[error("Invalid terrain block palette: {0}")]
+    InvalidBlockPalette(String),
 }
 
 #[derive(Error, Debug)]

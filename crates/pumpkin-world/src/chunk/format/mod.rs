@@ -35,6 +35,9 @@ pub mod linear;
 pub mod pump;
 
 impl SingleChunkDataSerializer for ChunkData {
+    fn from_anvil_bytes(bytes: &Bytes, pos: Vector2<i32>) -> Result<Self, ChunkReadingError> {
+        Self::read_terrain_bytes(bytes, pos, true).map_err(ChunkReadingError::ParsingError)
+    }
     #[inline]
     fn from_bytes(bytes: &Bytes, pos: Vector2<i32>) -> Result<Self, ChunkReadingError> {
         Self::internal_from_bytes(bytes, pos).map_err(ChunkReadingError::ParsingError)
@@ -101,6 +104,65 @@ fn lowest_biome_section_y(root_tag: &NbtCompound) -> Option<i32> {
         })
         .min()
         .map(|y| y.min(0))
+}
+
+fn read_block_palette(compound: &NbtCompound) -> Result<Box<[BlockStateId]>, ChunkParsingError> {
+    use crate::generation::structure::template::{BlockStateResolver, PaletteEntry};
+    use pumpkin_nbt::tag::NbtTag;
+
+    let invalid = |message: &str| ChunkParsingError::InvalidBlockPalette(message.to_string());
+    let palette = compound
+        .get_list("palette")
+        .filter(|palette| !palette.is_empty())
+        .ok_or_else(|| invalid("missing or empty palette list"))?;
+    palette
+        .iter()
+        .map(|tag| {
+            let entry = if let NbtTag::String(name) = tag {
+                PaletteEntry::new(name.to_string())
+            } else if let NbtTag::Compound(entry) = tag {
+                // Match the existing 26.3-first aliases without silently filtering malformed fields.
+                let name = entry.get("id").or_else(|| entry.get("Name"));
+                if !matches!(name, Some(NbtTag::String(_))) {
+                    return Err(invalid("missing or non-string block name"));
+                }
+                if let Some(properties) =
+                    entry.get("properties").or_else(|| entry.get("Properties"))
+                {
+                    let NbtTag::Compound(properties) = properties else {
+                        return Err(invalid("block properties are not a compound"));
+                    };
+                    if properties
+                        .child_tags
+                        .values()
+                        .any(|value| !matches!(value, NbtTag::String(_)))
+                    {
+                        return Err(invalid("block property value is not a string"));
+                    }
+                }
+                PaletteEntry::from_nbt_compound(entry)
+                    .map_err(|error| ChunkParsingError::InvalidBlockPalette(error.to_string()))?
+            } else {
+                return Err(invalid("palette entry is not a block name or compound"));
+            };
+            let state = BlockStateResolver::resolve_simple(&entry)
+                .ok_or_else(|| invalid("unknown block"))?;
+            let block = Block::from_state_id(state.id);
+            let resolved = block
+                .properties(state.id)
+                .map(|properties| properties.to_props());
+            if entry.properties.iter().any(|(key, value)| {
+                resolved.as_ref().is_none_or(|properties| {
+                    !properties.iter().any(|(resolved_key, resolved_value)| {
+                        *resolved_key == key.as_str() && *resolved_value == value.as_str()
+                    })
+                })
+            }) {
+                return Err(invalid("unknown property or invalid property value"));
+            }
+            Ok(state.id)
+        })
+        .collect()
 }
 
 fn extract_u16_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[BlockStateId]>> {
@@ -200,6 +262,15 @@ impl ChunkData {
     pub fn internal_from_bytes(
         chunk_data: &[u8],
         position: Vector2<i32>,
+    ) -> Result<Self, ChunkParsingError> {
+        Self::read_terrain_bytes(chunk_data, position, false)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn read_terrain_bytes(
+        chunk_data: &[u8],
+        position: Vector2<i32>,
+        strict_palette: bool,
     ) -> Result<Self, ChunkParsingError> {
         let is_named = chunk_data.len() >= 3
             && chunk_data[0] == 0x0a
@@ -303,10 +374,14 @@ impl ChunkData {
                         let data = bs_compound
                             .get_long_array("data")
                             .map(|arr| arr.to_vec().into_boxed_slice());
-                        let palette = bs_compound
-                            .get("palette")
-                            .and_then(extract_u16_array)
-                            .unwrap_or_else(|| vec![BlockStateId::AIR].into_boxed_slice());
+                        let palette = if strict_palette {
+                            read_block_palette(bs_compound)?
+                        } else {
+                            bs_compound
+                                .get("palette")
+                                .and_then(extract_u16_array)
+                                .unwrap_or_else(|| vec![BlockStateId::AIR].into_boxed_slice())
+                        };
 
                         block_palettes[index] =
                             BlockPalette::from_disk_nbt(ChunkSectionBlockStates { data, palette });
@@ -1141,7 +1216,7 @@ mod tests {
     }
 
     #[test]
-    fn extract_u16_array_from_vanilla_compound_palette() {
+    fn read_block_palette_from_vanilla_compounds() {
         let mut entry1 = NbtCompound::new();
         entry1.put_string("Name", "minecraft:stone".to_string());
 
@@ -1155,7 +1230,9 @@ mod tests {
         entry2.put_compound("Properties", props);
 
         let list_tag = NbtTag::List(vec![NbtTag::Compound(entry1), NbtTag::Compound(entry2)]);
-        let result = extract_u16_array(&list_tag).expect("should extract palette");
+        let mut compound = NbtCompound::new();
+        compound.put("palette", list_tag);
+        let result = read_block_palette(&compound).expect("should extract palette");
 
         assert_eq!(result.len(), 2);
         assert_eq!(result[0], Block::STONE.default_state.id);
@@ -1169,6 +1246,82 @@ mod tests {
             ])
             .to_state_id(&Block::REPEATER);
         assert_eq!(result[1], repeater_state);
+    }
+
+    #[test]
+    fn terrain_palette_keeps_old_and_new_block_names() {
+        for key in [Some("Name"), Some("id"), None] {
+            let mut section = test_section(0, "minecraft:stone", true);
+            let mut entry = NbtCompound::new();
+            let entry = key.map_or_else(
+                || NbtTag::String("minecraft:stone".into()),
+                |key| {
+                    entry.put_string(key, "minecraft:stone".to_string());
+                    NbtTag::Compound(entry)
+                },
+            );
+            let mut states = NbtCompound::new();
+            states.put("palette", NbtTag::List(vec![entry]));
+            section.put_compound("block_states", states);
+            let chunk = ChunkData::read_terrain_bytes(
+                &test_chunk(vec![section]).write(),
+                Vector2::new(0, 0),
+                true,
+            )
+            .expect("both vanilla palette names parse");
+            assert_eq!(
+                chunk.section.get_block_absolute_y(0, 0, 0),
+                Some(Block::STONE.default_state.id)
+            );
+        }
+    }
+
+    #[test]
+    fn terrain_palette_rejects_entries_that_would_become_air_or_defaults() {
+        let mut unknown = NbtCompound::new();
+        unknown.put_string("id", "minecraft:missing_storage_fixture".to_string());
+        let mut wrong_name = NbtCompound::new();
+        wrong_name.put_int("id", 1);
+        let mut invalid_value = NbtCompound::new();
+        invalid_value.put_string("Name", "minecraft:repeater".to_string());
+        let mut properties = NbtCompound::new();
+        properties.put_string("delay", "99".to_string());
+        invalid_value.put_compound("Properties", properties);
+        let mut wrong_value = NbtCompound::new();
+        wrong_value.put_string("id", "minecraft:repeater".to_string());
+        let mut properties = NbtCompound::new();
+        properties.put_int("delay", 2);
+        wrong_value.put_compound("properties", properties);
+        let mut unknown_property = NbtCompound::new();
+        unknown_property.put_string("id", "minecraft:stone".to_string());
+        let mut properties = NbtCompound::new();
+        properties.put_string("storage_fixture", "true".to_string());
+        unknown_property.put_compound("properties", properties);
+        for entries in [
+            vec![],
+            vec![NbtTag::Int(1)],
+            vec![NbtTag::Compound(NbtCompound::new())],
+            vec![NbtTag::Compound(unknown)],
+            vec![NbtTag::Compound(wrong_name)],
+            vec![NbtTag::Compound(invalid_value)],
+            vec![NbtTag::Compound(wrong_value)],
+            vec![NbtTag::Compound(unknown_property)],
+            vec![NbtTag::String("minecraft:missing_storage_fixture".into())],
+        ] {
+            let mut section = test_section(0, "minecraft:stone", true);
+            let mut states = NbtCompound::new();
+            states.put("palette", NbtTag::List(entries));
+            section.put_compound("block_states", states);
+            let bytes = test_chunk(vec![section]).write();
+            assert!(matches!(
+                ChunkData::read_terrain_bytes(&bytes, Vector2::new(0, 0), true,),
+                Err(ChunkParsingError::InvalidBlockPalette(_))
+            ));
+            assert!(
+                ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0)).is_ok(),
+                "legacy non-Anvil reads retain their existing behavior"
+            );
+        }
     }
 
     #[test]
