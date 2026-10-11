@@ -329,6 +329,7 @@ impl Actors {
             generation: 0,
             actor: None,
         });
+        #[allow(deprecated, reason = "try_update requires Rust 1.95; retain MSRV 1.85")]
         let owner = NEXT_OWNER_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| ActorError::OwnerExhausted)?;

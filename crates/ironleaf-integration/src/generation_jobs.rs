@@ -168,6 +168,7 @@ impl GenerationScheduler {
         self.session
             .creation_entry_capacity(spec.position)
             .map_err(GenerationJobError::Session)?;
+        #[allow(deprecated, reason = "try_update requires Rust 1.95; retain MSRV 1.85")]
         let id = NEXT_JOB_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 next.checked_add(1)

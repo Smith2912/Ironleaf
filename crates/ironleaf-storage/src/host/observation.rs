@@ -153,6 +153,7 @@ impl<'s> ObservationSession<'s> {
         if store.lock.is_none() {
             return Err(ObservationError::LockUnavailable);
         }
+        #[allow(deprecated, reason = "try_update requires Rust 1.95; retain MSRV 1.85")]
         let owner = NEXT_OWNER
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(1)

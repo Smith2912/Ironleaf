@@ -159,6 +159,7 @@ impl FixtureRoot {
     fn new() -> Result<Self, String> {
         let parent = fs::canonicalize(std::env::temp_dir()).map_err(show)?;
         for _ in 0..32 {
+            #[allow(deprecated, reason = "try_update requires Rust 1.95; retain MSRV 1.85")]
             let id = NEXT_ROOT
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .map_err(show)?;

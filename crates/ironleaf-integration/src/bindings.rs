@@ -57,6 +57,7 @@ impl Bindings {
             generation: 0,
             association: None,
         });
+        #[allow(deprecated, reason = "try_update requires Rust 1.95; retain MSRV 1.85")]
         let owner = NEXT_OWNER
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |owner| {
                 owner.checked_add(1)

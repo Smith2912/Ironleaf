@@ -125,6 +125,7 @@ impl WorldSession {
         residents
             .try_reserve_exact(limits.maximum_resident_chunks)
             .map_err(|_| SessionError::AllocationCapacity)?;
+        #[allow(deprecated, reason = "try_update requires Rust 1.95; retain MSRV 1.85")]
         let checkpoint_owner = NEXT_SESSION_OWNER
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| SessionError::OwnerExhausted)?;
