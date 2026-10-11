@@ -48,7 +48,8 @@ original world sweep algorithm is unchanged. The fraction comparator retains
 exact cross-product order. Both public input paths validate geometry, distance
 and coordinate bounds before invoking the internal helper.
 All eight bodies and helper source in
-`task/m36-draft/body_collision_motion_tests.rs` were read independently without a
+`crates/ironleaf-integration/tests/body_collision_motion.rs` (the exact promoted
+draft copy) were read independently without a
 required correction. Assertions cover stationary-body tunneling at 1/3 with
 physical slot/duplicate-box ties, isolated diagonal contact at 1/2 and starting
 overlap at 0/1, complete missing mapping even with an empty mover, independent

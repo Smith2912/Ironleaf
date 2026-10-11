@@ -279,3 +279,5 @@ fn decode_internal_frame(
 
 pub mod actor_sweep;
 pub mod body_collision_motion;
+
+pub mod collision_motion_queue;

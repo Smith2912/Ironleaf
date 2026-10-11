@@ -729,3 +729,16 @@ unchanged Cargo manifests/lock, installed Rust1.97.1/MSVC offline dev/test, twoj
 incrementaldisabled. Auth failclosed, recoveryUnsupported/loadingblocked. No
 installs/dependencies/credentials/Railway/main/PR actions. Runtime behavior,
 physical memory/timing, real auth, durability and vanilla parity remain unverified.
+
+## M37 compile-only evidence - 2026-10-11
+
+Formatting/check, offline all-target compilation, --no-run linking, warnings-
+denied Clippy and compiler LLVM emission passed on installed WindowsRust1.97.1/
+MSVC, twojobs, incrementaldisabled. Ten new source bodies compile only;420total,
+419Windows+1Unix. Four-team source review found no required correction. Compiler
+text:attempt448/row528/intent48 bytes;256rowpayload135168/pending12288 bytes.
+See M37_INTEGRATION.md for batch caps, custody/fresh-state and buildinputs.
+Current unrun324608-byte statusexeSHA256D2FD3EFE6CAD1E9642D518C0A6E7ACA6474C80ACB05CCAB5C42A7760010D0586.
+No fixture/helper/geometry/callback/FS scenario/binary/network/auth/runtime
+execution. Protected source/baselines preserved; no installs/dependencies,
+credentials/Railway/main/PR actions. Runtime/parity/durability unverified.

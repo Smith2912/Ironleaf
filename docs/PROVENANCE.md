@@ -261,3 +261,15 @@ Host-owned bounded body boxes, exact contact policy and revision-bound joint wra
 ## M34 original serial occupied queue
 
 Original M32 serial custody was independently extended through M33 occupied placement, with separately reviewed result-width/count budgets. Six fixtures were authored outside Cargo/Git, promoted after exact M33 publication and compiled without execution. Compiler LLVM text supplied static row/allocation values without a runtime probe. No game source/data/assets, dependency, credential or protocol fact imported; prior exposure/attribution and unverified parity remain unchanged.
+
+## M35-M37 original swept movement and serial custody
+
+Bounded continuous axis-aligned translation, guarded actor-position installation,
+stationary actor-body collision and the serial shared-budget queue were authored
+over original Actors/Bindings/catalog/world contracts. Reused source is this
+original tree's independently authored infrastructure and original fixture helper
+patterns, never Pumpkin/game implementation or extracted data. Explicit integer
+motion/contact/tie/credit policies make no vanilla physics claim. No new external
+dependency/protocol value/credential or game archive was imported. Retained
+attribution, prior reference exposure and no legal clean-room claim remain intact.
+All fixture bodies were compiled without execution; exact evidence is separate.
