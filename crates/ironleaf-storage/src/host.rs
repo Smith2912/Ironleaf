@@ -1,5 +1,7 @@
 //! Bounded persistence under an existing trusted directory; cooperating writers only.
 
+pub mod observation;
+
 use crate::actors::{
     ActorRecord, ActorRecordError, ActorRecordLimits, decode_actor_record, encode_actor_record,
 };

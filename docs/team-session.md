@@ -559,3 +559,34 @@ No external source or data was retrieved/imported. Parent compile-only evidence
 is separate. Filesystem publication, raw host recheck, durable namespace issuance,
 recovery execution and crash/runtime acceptance remain unimplemented gates; no
 automatic repair/delete/replay or cross-record atomicity is claimed.
+
+## M26 bounded observation review addendum
+
+[M26_REVIEW.md](M26_REVIEW.md) records independent final review of the frozen
+host observation source/contract and five prospective fixture bodies authored in
+storage/tests/observation.rs. World independently reviewed the five without
+required correction. Source bounds/private session custody, complete-byte equality,
+retained failure prefixes and explicit Unsupported durability match the contract.
+
+Fixtures cover independent preflight rejection with unchanged credits, conservative
+no-refund capture charges, absence/change/exact equality, foreign and incomplete
+baseline rejection, read-call exhaustion, metadata oversize/nonregular targets,
+and selected plan/mark names retaining malformed raw bytes. Source fixtures remain
+unexecuted. Neither metadata checks nor recheck excludes hostile external races,
+proves stable future bytes or supplies recovery/durability permission. Logical
+work caps bound authored calls/bytes rather than OS latency or total physical heap.
+
+Reviewed parent M26_NEXT_GAMEPLAY as a future bounded neighbor/CAS design only.
+No status-host source, shared production or external reference/data was changed.
+This worker performed no compiler, filesystem scenario, fixture/helper, callback,
+provider, socket, runtime, network or authentication operation. Parent compile-only
+evidence is separate. Journal publication, durable issuance, exact-before commit,
+directory acknowledgement and recovery/crash acceptance remain separate gates.
+
+M26 final shared-document review: README/architecture/completeness/blockers/
+provenance/team ownership additions retain the reviewed source-only boundaries.
+The next gameplay proposal is simulation-authored (correcting earlier parent-owned
+attribution). Lexical-scope fixture borrow release retains the scenario; review
+flagged its expected changed bytes also needing to be returned from that scope.
+No production behavior finding, execution or compilation by this worker.
+Final formatted `(appeared, changed)` scope return was reread and resolves the fixture finding; all assertions and borrow release are preserved. M26 review evidence is frozen with no remaining correction.

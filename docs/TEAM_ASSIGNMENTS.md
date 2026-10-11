@@ -154,3 +154,7 @@ World owns actors production and custody contract; lead owns six independent act
 ## M20 ownership
 
 Simulation owns fixed-field intent parser/queue/dispatch and nine connected fixture bodies. Lead owns original internal frame adapter, two separate fixture bodies, export/shared evidence/compilation/publication. World and protocol independently review all production/eleven source fixtures/contracts, record findings and freeze evidence. M19 published and verified first; M20 test source staged outside Cargo discovery until then. All four existing teams/models retained, no execution by any team.
+
+## M26 ownership
+
+World owns host/observation.rs and its bounded observation contract. Protocol owns five independent prospective fixture bodies and review evidence. Simulation reviews production/fixtures and proposes the next original gameplay slice from existing source. Lead owns module export, independent source review, shared documentation, compile-only checks and publication. Existing four-team agents were reused under explicit parent authorization; no worker or lead runs filesystem scenarios, tests or runtime.

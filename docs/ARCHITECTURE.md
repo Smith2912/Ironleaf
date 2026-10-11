@@ -323,3 +323,7 @@ A future journal owner would retain bounded exact BEFORE/AFTER envelopes for at 
 ## M25 pure journal boundary
 
 Storage supplies original ILJP/ILJM borrowed codecs for at most two canonical chunks plus mandatory actors, bounded retained BEFORE/AFTER envelopes and exact next-generation validation. Integration consumes explicit raw observations and caller capability labels to classify identity and inspection needs; M21 partial receipts preserve visible failures and NotAttempted distinctions. Every decision blocks loading and flags the missing filesystem adapter. No discovery, write, deletion, replay, repair or owner mutation is implemented. Nested body validators allocate bounded temporary records; logical byte accounting is not a total heap or CPU deadline guarantee.
+
+## M26 observation capability
+
+A borrowed ObservationSession excludes other operations on its existing HostStore, selects generated chunk/actor/plan/mark paths, precharges bounded operation and byte credits and spends finite syscall-read credits including Interrupted. Private process-only session IDs bind immutable captured bytes or absence; recheck compares exact complete observations and retains current unknown/failure prefixes. It never validates game schemas or grants load/recovery rights. Publication capability is Unsupported on all platforms. No journal write, durable transaction issuance or atomic compare-and-replace exists. Original resident block interactions and a neighbor FIFO can progress independently, as proposed in M26_NEXT_GAMEPLAY.md.

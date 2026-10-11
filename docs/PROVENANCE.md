@@ -225,3 +225,7 @@ The manifest/mark custody, exact byte identity, retention quotas and inspection 
 ## M25 original pure recovery implementation
 
 ILJP/ILJM layouts, bounded raw observation classifications and M21 receipt integration are independently authored internal policies from the reviewed M24 contract. No game data, implementation, decompiled source, external dependency, hash algorithm or credentials were imported. Thirteen fixture bodies are prospective source assertions compiled but never executed. Prior exposure remains accurately documented; no legal clean-room, Minecraft save compatibility or crash-durability claim follows.
+
+## M26 observation provenance
+
+The locked raw observation boundary, process-only capture identity, generated namespaces and finite read-work policy were authored from existing original HostStore and reviewed M24/M25 requirements. No external implementation, game data, source, dependencies or credentials were read/imported. Five filesystem fixture bodies and their helpers are prospective authored source compiled but never executed. The next gameplay proposal reads existing original session/CAS contracts only. Prior exposure and attribution remain unchanged; no legal clean-room or durability/parity claim.

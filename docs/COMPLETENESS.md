@@ -147,3 +147,7 @@ A compiled opt-in status-only executable now connects bounded protocol owners to
 ## M25 scope
 
 Pure bounded journal representation, complete raw identity validation and recovery-decision planning are implemented, including M21 partial receipts. Thirteen prospective fixture bodies compile; none ran. All outcomes retain evidence/dirty owners and block loading until the filesystem adapter exists. No journal publication, durable namespace issuance, recovery execution, atomicity, crash consistency or Java/Bedrock behavior is established. M23 source and built executable remain unchanged and unrun.
+
+## M26 scope
+
+Filesystem raw observation/recheck source now exists under the existing cooperating-writer lock; five prospective fixture bodies compile only. Capture/recheck I/O has never executed. Generated names, finite read attempts, retained failure prefixes and private same-session matching are source contracts. Exact equality is not codec validity, durable publication or recovery authority. The mutation/recovery adapter remains absent; unsupported capability leaves M25 loading blocked. Block interaction/neighbor scheduling is the recommended independent gameplay milestone, currently design only.

@@ -591,3 +591,25 @@ shadowing issues; six final fixtures and planner contract now reviewed without
 remaining correction. Root journal source review found none; five codec plus six
 planner plus two receipt-bridge bodies total13, source reviewed only. Parent may
 format/compile. Owned journal source and documentation are frozen.
+
+## M26 bounded raw observation/recheck
+
+Authored storage/src/host/observation.rs and M26_OBSERVATION.md. Exclusive existing
+HostStore borrow/lock, private nonwrapping process-local session IDs and typed fixed
+filenames. At most10 admitted captures/rechecks, upfront cap+1 read-byte reservation
+without refunds, <=1024 actual File::read calls including Interrupted, fallible
+buffers/paths, metadata/opened checks, retained raw malformed bytes/error prefixes.
+Exact same-session complete-baseline rechecks return current evidence and preserve
+baseline; no write, delete, codec inference, mutation authorization or durability
+upgrade. Capability alwaysUnsupported and M25 adapter blocked reason remainstrue.
+Root/ancestor/cooperating-writer trust and TOCTOU/blocking/physicalallocator limits
+explicit. Also reviewed parent M25 private scan_mark lifetime elision unchanged
+borrow semantics. No compiler/tests/FSscenario/socket/callback/runtime executed.
+
+M26 final read-only review of protocol's five prospective observation bodies found
+no correction: limits/IDs/credit preflight, raw exact/foreign rechecks, exhausted
+read-prefix retention, metadata/nonregular Unknown results and selected plan/mark
+malformed-byte preservation. Root and protocol production reviews found none.
+Simulation original next-gameplay proposal reviewed without correction; no proposed
+interaction owner is implemented here. Owned observer source/docs frozen. No
+fixture/helper/compiler/runtime/filesystem operation was executed by this worker.
