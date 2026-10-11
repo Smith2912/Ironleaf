@@ -11,7 +11,9 @@ use ironleaf_auth_json_candidate::{
     json::JsonLimits,
 };
 #[cfg(feature = "http")]
-use ironleaf_http_candidate::transport::{Cancellation, CandidateTransport, UntrustedBody};
+use ironleaf_http_candidate::transport::{
+    AttemptBudget, Cancellation, CandidateTransport, UntrustedBody,
+};
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,12 +109,15 @@ impl ServiceOwner {
         deadline: Instant,
         cancellation: Cancellation,
     ) -> Result<AdmissionBlocked<'_>, ServiceError> {
+        let budget =
+            AttemptBudget::new(deadline, cancellation).map_err(|_| ServiceError::Transport)?;
         let mut attempt = self.begin(name, signed_hash, deadline)?;
         attempt.check()?;
+        budget.check().map_err(|_| ServiceError::Transport)?;
         let transport = CandidateTransport::new().map_err(|_| ServiceError::Transport)?;
         attempt.check()?;
         let discovery = transport
-            .discovery_candidate(cancellation.clone())
+            .discovery_candidate(&budget)
             .await
             .map_err(|_| ServiceError::Transport);
         attempt.check()?;
@@ -136,7 +141,7 @@ impl ServiceOwner {
                 attempt.stamp.values.name()?,
                 attempt.stamp.values.hash()?,
                 None,
-                cancellation,
+                &budget,
             )
             .await
             .map_err(|_| ServiceError::Transport);

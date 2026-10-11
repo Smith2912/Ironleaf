@@ -1,91 +1,63 @@
-# Original HTTP transport candidate source handoff
+# Isolated HTTP transport candidate: M72 deadline supervision
 
-This isolated library is source for the parent's bounded receiver qualification,
-not a production adapter or a completed HTTP/JSON identity implementation. It has
-no executable, service invocation, production dependency edge or LoginGate
-consumer. No compile, native linking, HTTP request or runtime test of this new
-transport source ran in the source executor. The parent's previously reported
-graph/API feasibility checks do not qualify these new source files.
+Original standalone library, no executable, automatic request, production consumer
+or identity grant. Admission remains closed. M72 changes this source/graph; old
+M66/M70 receipts stay attached to immutable old bytes. This worker has not compiled,
+linked or run the HTTP graph/four fixtures. Separate budget/default-service evidence
+and receiver scope are in [M72 handoff](../../docs/M72_SERVICE_DEADLINE_HANDOFF.md).
 
-## Exact source and lock custody
+Both discovery_candidate and verification_candidate now require a borrowed
+AttemptBudget, reexported with Cancellation from the new original path package.
+The service supplies the same absolute Instant deadline/shared cancellation to
+both routes. A budget admits a future deadline at most ten seconds from construction;
+requests/chunks/clones/body access never refresh it. Each request builder receives
+only remaining() as its timeout. Every send/chunk-read future is owned by supervise,
+which polls a registered watch cancellation and Tokio sleep at the absolute deadline,
+with priority checks before work and before publishing a ready output. Admitted
+supervision requires a Tokio runtime with its time driver enabled.
 
-Files: Cargo.toml, Cargo.lock, src/lib.rs, src/transport.rs,
-src/auth_destination.rs and src/session_response_body.rs. SHA256SUMS identifies
-the exact transferred bytes. Four transport/library fixture bodies are original
-new work, unexecuted here; receiver execution must use --test-threads=1 because
-one fixture exercises the process-wide permit pool.
-Destination and body modules are byte-identical copies of original production
-modules at M65 5640875af849df505e2c3f50c3d7945b2a12aa96, respectively SHA256
-9aa603c3ff0ca7bdedbfa3c52b758eceb1144c9ba1a9368559993c9f1d1b98ba and
-888c0913d111533a7f762ba1573c6ce8abc0b70a8ad2610331cec2d22860e2e3.
-No third-party implementation, reference body, JAR, account data or secret is
-included. Dependency source remains external, subject to its original notices.
+Expiry/cancellation wake pending supervision even when work never wakes. This
+supervises Rust future custody, not synchronous work inside a poll or started
+blocking DNS/NSS/native activity. Scheduling can delay observation: no unconditional
+wall-time, physical abort or resolver-termination guarantee follows. Returning or
+dropping supervision drops owned work; this helper spawns no tasks/threads. Cancel
+is monotonic and persistent, waking all registered subscribers. Actual send/read/
+drop/timeout/cancellation behavior remains qualified loopback work.
 
-Cargo.lock is the exact prior reviewed crypto scratch lock from
-/tmp/ironleaf-m60-offline.AEQxqH/crypto/Cargo.lock: 39288 bytes,162 packages total,
-161 registry packages, SHA256
-488cbed2d3e402dc96724c74f63edbd77951d62c625745e7fc74c46c8f1a7c0e.
-The package identity and dependency/feature declarations are unchanged:
-openssl=0.10.81, reqwest=0.13.5/default-features=false/features rustls+query,
-rustls>=0.23.45,<0.24 (locked0.23.45). An empty [workspace] stanza isolates this
-scratch from the ten-crate production workspace; local unsafe/Clippy policy
-stanzas add no dependency. No lock regeneration or resolution occurred.
+UntrustedBody clones the exact budget and retains its permit until drop. as_bytes
+rechecks original deadline/cancellation. Stale retained bodies have no automatic
+destruction timer and still hold permits. Escaped borrows/copies convey no lasting
+freshness or authentication. Four HTTP fixtures remain unrun here; retained-permit
+fixture measures cancellation/drop, while live body expiry requires receiver tests.
+Seven independent original budget fixtures test timer/wake/drop without HTTP.
 
-The old /tmp/ironleaf-m60-offline.AEQxqH/http scratch is different:155 registry
-packages and lock SHA256
-715f9b0cb3f158ccebad99c84e8023d196fc4eeb34fbd4fd8a32baf6d3bb9118.
-Its resolver.rs/custody.rs are helpers, not a real HTTP or JSON adapter. They are
-not substituted for this source or the exact reviewed161-package lock.
+Preserved policy: fixed HTTPS discovery/exact verification routes, parent-confirmed
+GET, no public URL/method/client override. Shared client uses HTTP1, default TLS
+certificate/hostname checks, no application proxy/redirect/retry/decompression,
+maximum ten-second library timeout/two-second connect/read limits; remaining request
+timeouts narrow that policy. Eight process-wide permits cover futures/held bodies,
+not total resolver/process/RSS resources. Query staging is bounded before permits.
 
-## Implemented candidate surface
+Status200/expected URL are required. Normalized headers are checked after library
+allocation:32 values/8192 combined bytes, no content/transfer encoding, canonical
+single content-length<=65536. Collector caps65536 bytes/1024 append calls (including
+empty), checks declared completion, exports no partial body. TLS/native/header/chunk
+allocations remain separate gates. Errors/Debug redact query/body content; discarded
+memory is not guaranteed erased.
 
-One process-wide client configuration selects HTTPS, HTTP1, no application proxy,
-redirect, retry or decompression, default certificate/hostname checks,10-second
-request timeout and2-second connect/read timeouts. No public caller URL, method
-or client override exists. Fixed discovery route and exact pure verification
-selector/form-query helpers constrain construction. GET is an original candidate
-choice pending the exact verification method fact; it is not an Authlib claim.
-Pure selector checks of caller strings do not authenticate a discovery document
-or establish its JSON hierarchy. No arbitrary discovery URL is consumed.
+All161 prior registry package blocks remain byte-identical, including versions and
+checksums. Existing openssl0.10.81, reqwest0.13.5 (rustls/query/no defaults) and
+rustls0.23.45 remain pinned. One new original attempt-budget-candidate path edge
+uses already locked Tokio1.53.2. HTTP lock now has163 packages (161 registry/two
+original paths). Budget's separate three-package graph contains Tokio/pin-project-lite
+with the same prior source/version/checksum identities and pruned dependencies.
+No new registry version or implementation is vendored. Destination/body helpers
+remain exact original M65 bytes. SHA256SUMS inventories all source inputs.
 
-Normalized headers are checked after library parsing/allocation: status200 only,
-at most32 headers/8192 combined name/value bytes, no Content-Encoding or
-Transfer-Encoding, at most one canonical decimal Content-Length<=65536.
-The logical collector caps65536 bytes and1024 append calls including empty ones,
-checks declared length at real response completion and releases no partial body.
-Library chunk/header/TLS/native/NSS allocations are not thereby bounded.
-
-Eight process-wide permits cover active futures and returned bodies. Returned
-body ownership retains the permit until drop, even when stale. Monotonic10-second
-checks surround awaits and precede each exposed body borrow; cancellation is a
-cooperative flag and does not wake an await. Callers may drop futures. Neither
-drop nor expiry proves detached DNS/native work stopped. Query staging is bounded
-per call but precedes permit acquisition. A borrow-time check
-does not cover arbitrary subsequent caller parsing; no JSON consumer is present.
-Errors and Debug output redact response/query contents; discarded allocations
-are not guaranteed secret erasure. The client is initialized once, with sticky
-failure; receiver runtime/roots/process initialization must be qualified.
-
-## Remaining exact gates and receiver scope
-
-Missing finite facts: verification HTTP method, discovery environment/product/
-service/endpoint JSON hierarchy, and complete UUID/property/action element schema
-and recognized error mapping. There is no identity JSON parser, identity verdict,
-account/attempt binding or production deadline/cancellation consumer here. Any
-body remains untrusted. Authenticated network admission stays closed.
-
-Default resolver behavior still needs retained lifetime containment for actual
-blocking DNS work, address limits and OS/native resource envelopes. Normalized
-headers cannot prove pre-normalization raw framing/duplicates. TLS trust inputs,
-linked provider/native graph, request deadline behavior, cancellation, actual
-transport framing and application oracle resistance require receiver evidence.
-
-The unchanged graph includes OpenSSL even though this library makes no OpenSSL
-calls. The receiver must use the separately approved exact native environment;
-this source executor has system3.5.7 and did not use it as a fallback. Preserve
-the lock, verify all161 registry checksums against the prior review, build locked
-offline with at most two compiler jobs/incremental off and owned bounded output,
-and distinguish compilation from runtime results. There is no launch script or
-automatic request. Network/account/reference/client execution requires the
-parent's exact handoff; this artifact does not supply it. Preserve managed egress
-policy and do not introduce alternate routes during qualification.
+OpenSSL remains in the HTTP graph despite no OpenSSL calls in this library. This
+worker never substitutes system3.5.7 for qualified3.5.9. HTTP feature compile/link,
+Clippy/doctests and loopback execution belong to the qualified receiver. Production
+graph/lints remain unchanged. Remaining Gson/property edge cases/downstream action handling, DNS/NSS lifetime, pre-allocation
+header containment and same-private-attempt authentication/admission are independent
+gates. This handoff implies no live account/service/reference permission; parent
+retains environment and execution control.

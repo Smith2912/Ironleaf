@@ -1,20 +1,22 @@
-//! Candidate GET transport only. GET is an original candidate, not established
-//! Authlib method evidence. No public URL, method, proxy or client override.
+//! Candidate GET transport only; bundled Authlib GET was parent-confirmed.
+//! No public URL, method, proxy or client override.
 //! Dropping this future cancels its Rust custody, not necessarily native DNS work.
 use crate::{
     auth_destination::ValidatedVerifyDestination,
     session_response_body::{SessionResponseBody, SessionResponseBodyLimits},
 };
+use ironleaf_attempt_budget_candidate::BudgetError;
+pub use ironleaf_attempt_budget_candidate::{AttemptBudget, Cancellation};
 use reqwest::{
     Client, Response,
     header::{CONTENT_ENCODING, CONTENT_LENGTH, HeaderMap, TRANSFER_ENCODING},
 };
 use std::{
     sync::{
-        Arc, OnceLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub const DISCOVERY_URI: &str = "https://discovery.minecraftservices.com/minecraft/client";
@@ -33,17 +35,6 @@ pub enum TransportError {
     Head,
     Body,
     Query,
-}
-/// Cooperative flag checked before and after each await. It does not wake an
-/// in-flight request or promise immediate cancellation; callers may drop futures.
-#[derive(Clone, Default)]
-pub struct Cancellation {
-    cancelled: Arc<AtomicBool>,
-}
-impl Cancellation {
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-    }
 }
 struct Permit;
 impl Permit {
@@ -79,14 +70,13 @@ impl core::fmt::Debug for CandidateTransport {
 pub struct UntrustedBody {
     bytes: Vec<u8>,
     _permit: Permit,
-    start: Instant,
-    cancellation: Cancellation,
+    budget: AttemptBudget,
 }
 impl UntrustedBody {
     /// Recheck the original deadline/cancellation whenever bytes are borrowed.
     /// The permit remains owned until drop even after deadline/cancellation.
     pub fn as_bytes(&self) -> Result<&[u8], TransportError> {
-        check(self.start, &self.cancellation)?;
+        self.budget.check().map_err(budget_error)?;
         Ok(&self.bytes)
     }
 }
@@ -125,9 +115,9 @@ impl CandidateTransport {
     /// is the only execution entry: there is no executable or automatic invocation.
     pub async fn discovery_candidate(
         &self,
-        cancellation: Cancellation,
+        budget: &AttemptBudget,
     ) -> Result<UntrustedBody, TransportError> {
-        self.fetch(DISCOVERY_URI, None, cancellation).await
+        self.fetch(DISCOVERY_URI, None, budget).await
     }
     /// The selector checks caller assertions, not discovery provenance. This
     /// candidate cannot authenticate identity or create any production admission.
@@ -139,7 +129,7 @@ impl CandidateTransport {
         requested_name: &str,
         digest: &str,
         ip: Option<&str>,
-        cancellation: Cancellation,
+        budget: &AttemptBudget,
     ) -> Result<UntrustedBody, TransportError> {
         let bytes = crate::auth_destination::build_query(
             requested_name,
@@ -149,51 +139,50 @@ impl CandidateTransport {
         )
         .map_err(|_| TransportError::Query)?;
         let query = core::str::from_utf8(&bytes).map_err(|_| TransportError::Query)?;
-        self.fetch(destination.uri(), Some(query), cancellation)
-            .await
+        self.fetch(destination.uri(), Some(query), budget).await
     }
     async fn fetch(
         &self,
         uri: &str,
         query: Option<&str>,
-        cancellation: Cancellation,
+        budget: &AttemptBudget,
     ) -> Result<UntrustedBody, TransportError> {
+        budget.check().map_err(budget_error)?;
         let permit = Permit::acquire()?;
-        let start = Instant::now();
-        check(start, &cancellation)?;
+        budget.check().map_err(budget_error)?;
         let mut url = reqwest::Url::parse(uri).map_err(|_| TransportError::Request)?;
         url.set_query(query);
         let expected = url.clone();
-        let mut response = self
+        let send = self
             .client
             .get(url)
+            .timeout(budget.remaining().map_err(budget_error)?)
             .header("Accept-Encoding", "identity")
-            .send()
+            .send();
+        let mut response = budget
+            .supervise(send)
             .await
+            .map_err(budget_error)?
             .map_err(|_| TransportError::Request)?;
-        check(start, &cancellation)?;
+        budget.check().map_err(budget_error)?;
         if response.status() != reqwest::StatusCode::OK || response.url() != &expected {
             return Err(TransportError::Head);
         }
         let declared = validate_head(response.headers())?;
-        let bytes = collect(&mut response, declared, start, &cancellation).await?;
-        check(start, &cancellation)?;
+        let bytes = collect(&mut response, declared, budget).await?;
+        budget.check().map_err(budget_error)?;
         Ok(UntrustedBody {
             bytes,
             _permit: permit,
-            start,
-            cancellation,
+            budget: budget.clone(),
         })
     }
 }
-fn check(start: Instant, cancellation: &Cancellation) -> Result<(), TransportError> {
-    if cancellation.cancelled.load(Ordering::Acquire) {
-        return Err(TransportError::Cancelled);
+fn budget_error(error: BudgetError) -> TransportError {
+    match error {
+        BudgetError::Cancelled => TransportError::Cancelled,
+        BudgetError::Deadline | BudgetError::InvalidDeadline => TransportError::Deadline,
     }
-    if start.elapsed() >= Duration::from_secs(10) {
-        return Err(TransportError::Deadline);
-    }
-    Ok(())
 }
 /// Library-normalized headers only: this cannot prove raw framing/duplicate
 /// normalization before reqwest. Logical checks follow library allocation.
@@ -244,8 +233,7 @@ fn validate_head(headers: &HeaderMap) -> Result<Option<u64>, TransportError> {
 async fn collect(
     response: &mut Response,
     declared: Option<u64>,
-    start: Instant,
-    cancellation: &Cancellation,
+    budget: &AttemptBudget,
 ) -> Result<Vec<u8>, TransportError> {
     let mut collector = SessionResponseBody::new(
         SessionResponseBodyLimits {
@@ -256,9 +244,13 @@ async fn collect(
     )
     .map_err(|_| TransportError::Body)?;
     loop {
-        check(start, cancellation)?;
-        let chunk = response.chunk().await.map_err(|_| TransportError::Body)?;
-        check(start, cancellation)?;
+        budget.check().map_err(budget_error)?;
+        let chunk = budget
+            .supervise(response.chunk())
+            .await
+            .map_err(budget_error)?
+            .map_err(|_| TransportError::Body)?;
+        budget.check().map_err(budget_error)?;
         let Some(chunk) = chunk else {
             break;
         };
@@ -271,6 +263,7 @@ async fn collect(
 mod tests {
     use super::*;
     use reqwest::header::{HeaderName, HeaderValue};
+    use std::time::Instant;
 
     // Source fixtures only. The receiver must run these serially because one
     // fixture deliberately exercises the process-wide request/body permit pool.
@@ -333,13 +326,16 @@ mod tests {
     }
 
     #[test]
-    fn returned_body_retains_permit_after_cancellation_and_expiry() -> Result<(), String> {
+    fn returned_body_retains_permit_after_cancellation() -> Result<(), String> {
         let cancellation = Cancellation::default();
-        let mut body = UntrustedBody {
+        let body = UntrustedBody {
             bytes: b"{}".to_vec(),
             _permit: Permit::acquire().map_err(|_| "fixture permit")?,
-            start: Instant::now(),
-            cancellation: cancellation.clone(),
+            budget: AttemptBudget::new(
+                Instant::now() + Duration::from_secs(2),
+                cancellation.clone(),
+            )
+            .map_err(|_| "fixture budget")?,
         };
         let mut held = Vec::new();
         for _ in 1..MAXIMUM_ATTEMPTS {
@@ -347,11 +343,6 @@ mod tests {
         }
         assert!(matches!(Permit::acquire(), Err(TransportError::Capacity)));
         assert_eq!(body.as_bytes(), Ok(&b"{}"[..]));
-        body.start = Instant::now()
-            .checked_sub(Duration::from_secs(11))
-            .ok_or("fixture clock")?;
-        assert_eq!(body.as_bytes(), Err(TransportError::Deadline));
-        assert!(matches!(Permit::acquire(), Err(TransportError::Capacity)));
         cancellation.cancel();
         assert_eq!(body.as_bytes(), Err(TransportError::Cancelled));
         assert!(matches!(Permit::acquire(), Err(TransportError::Capacity)));

@@ -1,0 +1,23 @@
+[package]
+name = "ironleaf-attempt-budget-candidate"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace]
+
+[dependencies]
+tokio = { version = "=1.53.2", default-features = false, features = ["time", "sync"] }
+
+[dev-dependencies]
+tokio = { version = "=1.53.2", default-features = false, features = ["time", "sync", "rt", "test-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
