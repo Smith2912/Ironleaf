@@ -104,3 +104,7 @@ World authored session and worldgen requirements; simulation authored seven inde
 ## M10 ownership
 
 Simulation owns pure movement/contracts/eight vectors; world owns four resident-session connected fixture bodies. They independently cross-review each other's source. Protocol reviews all movement/wrapper/fixture contracts and records narrowly authorized generated-schema reference provenance/access gaps. Lead owns module/wrapper wiring, shared evidence, final source review, offline compile-only checks and isolated publication after M9.
+
+## M11 ownership
+
+Lead authored opt-in Java candidate/transfer recognition and module wiring; simulation authored eight independent candidate fixture bodies and reviewed production. World independently reviewed source, JSON/allocations/dependency boundary and fixtures; protocol reviewed evidence/candidate/fixtures and owns milestone/source ledger documentation. All source freezes before lead offline compile-only checks and isolated publication.

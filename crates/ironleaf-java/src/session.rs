@@ -25,6 +25,7 @@ pub enum SessionError {
     TrailingPayload,
     UnsupportedProtocol { received: i32, expected: i32 },
     UnsupportedLogin,
+    UnsupportedTransfer,
     InvalidNextState,
     Closed,
 }
@@ -52,6 +53,7 @@ pub struct SessionStep<'a> {
 pub struct Session {
     schema: ExperimentalSchema,
     phase: Phase,
+    transfer_next_state: Option<i32>,
 }
 
 impl Session {
@@ -60,7 +62,26 @@ impl Session {
         Ok(Self {
             schema,
             phase: Phase::Handshake,
+            transfer_next_state: None,
         })
+    }
+
+    /// Candidate-only selector recognition; transfer/login are still unimplemented.
+    pub(crate) fn new_with_transfer(
+        schema: ExperimentalSchema,
+        transfer_next_state: i32,
+    ) -> Result<Self, SchemaError> {
+        if transfer_next_state < 0 {
+            return Err(SchemaError::InvalidNumbers);
+        }
+        if transfer_next_state == schema.status_next_state
+            || transfer_next_state == schema.login_next_state
+        {
+            return Err(SchemaError::AmbiguousNextState);
+        }
+        let mut session = Self::new_experimental(schema)?;
+        session.transfer_next_state = Some(transfer_next_state);
+        Ok(session)
     }
 
     pub fn new_for_target(target: Target) -> Result<Self, SchemaError> {
@@ -105,6 +126,9 @@ impl Session {
                 }
                 if next == self.schema.login_next_state {
                     return Err(SessionError::UnsupportedLogin);
+                }
+                if Some(next) == self.transfer_next_state {
+                    return Err(SessionError::UnsupportedTransfer);
                 }
                 if next != self.schema.status_next_state {
                     return Err(SessionError::InvalidNextState);

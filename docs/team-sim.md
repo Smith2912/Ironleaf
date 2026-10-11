@@ -495,3 +495,34 @@ compile-only validation and publication. This original point policy does not
 claim Minecraft AABB, physics, entities or tick parity; no external implementation,
 decompiled code or imported game data was used. Existing provenance/license and
 unproved runtime gates remain unchanged.
+
+## M11 narrow handshake/status candidate fixtures
+
+Added eight independent authored fixture bodies in
+`java/tests/java26_3_candidate.rs` after the parent froze the candidate API and
+provided bounded factual field/string/framing excerpts. The vectors are authored
+source, not captured traffic, imported schema data or runtime comparison. They
+cover exact protocol777 handshake bytes, serverbound request/clientbound response
+IDs, one-frame consumption with concatenated input, port0/65535 big-endian values,
+and signed i64 minimum/-1/zero/maximum ping echoes and closure. They exercise
+incomplete transport versus complete malformed fields, wrong sequencing, exact
+payload consumption, negative string lengths, strict protocol mismatch, explicit
+unsupported login/transfer and generic target resolution remaining fail-closed.
+
+Hostname fixtures independently reach 255 UTF-16 units, 765 UTF-8 bytes and a
+supplementary-character boundary; excess units/bytes and nonstandard UTF-8 fail
+without phase change. Response fixtures cover JSON escaping, exact/below output
+byte and frame caps, exact/below32767 output units and invalid player counts,
+with phase commitment only after successful output construction. Caller caps
+must be positive and may reduce but never exceed the pinned maxima.
+
+Read-only review of candidate/schema/session/status allocation and phase boundaries
+found no required correction. World-team independent source review of all eight
+fixture bodies also found no required correction. No compiler, test, client,
+server, program or filesystem fixture executed in this team. The lead owns
+compile-only checks and publication; runtime acceptance, rights/provenance and
+unsupported gameplay/transport gates remain unproved. Existing strict VarInt,
+exact protocol match, request-before-ping, echo and close behavior are original
+policies, not claims about Java runtime acceptance. No external implementation,
+decompiled code, full datasets or game assets were read or imported here; the
+parent-owned M11 evidence ledger records the reference confidence and scope.

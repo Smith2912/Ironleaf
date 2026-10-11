@@ -194,3 +194,7 @@ At most two resident chunks, explicit per-chunk/aggregate entries and command ca
 ## M10 contract
 
 Movement is a caller-owned integer-cell point, X/Y/Z ordered with unit-cell queries, preflight distance/endpoint checks, explicit query cap and staged actor commit. Initial solid/unavailable cells reject even zero displacement. Collision meaning is caller-provided for opaque IDs; callback side effects cannot be rolled back. Resident queries perform no I/O/mutation. No physics/AABB/velocity/prediction/entity persistence or Minecraft compatibility promise.
+
+## M11 candidate contract
+
+Parent-approved bounded field/encoding facts only, no fullschemas/datasets/code imports. Candidate handshakeID0 with protocolVarInt/UTF8hostname255units765bytes/u16BEport/intentionVarInt1status2login3transfer; request0empty,response0JSON32767units98301bytes; ping/pong1signedi64BE. Frameprefix1..3body1..2097151,callerreductionsallowed. Login/transfer/legacy/compression/encryption absent. Phase changes onlyafter complete decoding/responseconstruction; input/outputbounded. Exactprotocol/ordering/echo/closed/JSONsubset/malformed rejection are originalpolicy, notreleaseconformance. Broad profilesfailclosed.

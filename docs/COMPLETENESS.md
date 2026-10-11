@@ -12,7 +12,7 @@ remain pending even as implementation proceeds.
 | Primitive VarInt/fixed-width/string encoding | Original bounded codecs | Passed check/clippy; test source compiled only | Historical generic spec only; policy differences unresolved |
 | Uncompressed framing | Borrowed decoder, bounded encoder | Initial library/test source checked | Unverified; version limits unresolved |
 | Compression/encryption/transport | Not implemented | N/A | Missing |
-| Status/login/configuration/authentication | Experimental schema-driven handshake/status; login and later states absent | M1 compile evidence in VALIDATION.md | No verified 26.3 schema; runtime acceptance missing |
+| Status/login/configuration/authentication | Opt-in reference-backed Java26.3 handshake/status candidate plus generic experimental session; login/transfer/config/auth absent | M11 compile-only evidence | Derived schema layouts, prose-only caps; original policy gaps and runtime acceptance missing; full profile disabled |
 | Registries and data packs | Not implemented | N/A | Missing lawful release data provenance |
 | Chunk coordinate and resident state ownership | Original resident store plus validated snapshot restore | Passed check/clippy; test source compiled only | Not a vanilla world implementation |
 | Internal snapshot serialization | Bounded original ILCS v1 codec plus atomic decode/restore | M2 compile evidence in VALIDATION.md | No vanilla format or durability claim; assertions unexecuted |
@@ -72,3 +72,7 @@ Two-resident ownership, cross-boundary edit routing, aggregate bounds and indepe
 ## M10 original gameplay progress
 
 Bounded point motion now consumes actual resident chunk queries and preserves actor state on query/arithmetic/bounds failures. It performs no chunk load, edit, save or step mutation. Eight pure plus four connected authored fixtures compile only; behavior remains unverified. The generated packet reference candidate is not official/complete/rights clearance. Parent can provide permitted bounded pinned handshake/status field excerpts and conflicts for the next Java slice; release profile resolution remains disabled. Worldgen algorithms/data and entity physics remain separate unresolved requirements.
+
+## M11 candidate scope
+
+An explicit constructor now pins bounded reference-backed handshake/status layouts with UTF16/UTF8 caps and modern selectors, without resolving a full release profile. Eight new authored candidate fixture bodies compile only. General Target selection remains EvidenceRequired. Value echo, strict protocol matching/order/JSONsubset/malformed rejection and close-after-pong are original policies, not observedJava26.3 behavior. No sockets/authentication/login/transfer/legacy/configuration/play support. Next coherent Java milestone separates caller-owned bounded stream accumulation from this one-frame parser, handling fragment/coalescence/backpressure and logicalclosure under explicit read/write byte/frame/work limits; compression/encryption remain separate future contracts. Source references retain derivation/rights/consistency gaps; owner runtime acceptance remains separately unverified.

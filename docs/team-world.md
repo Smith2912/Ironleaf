@@ -288,3 +288,28 @@ and callback side effects are explicitly outside rollback. This is an original
 integer-cell point policy, not AABB/player physics or a gameplay parity claim.
 No compilation, tests, runtime, filesystem fixture operations, installs, game/code
 imports or denied-source access were performed by this team. Lead owns validation.
+
+## M11 narrow candidate transport source review
+
+Authored M11_SOURCE_REVIEW.md review criteria and baseline observations of Java
+experimental profile/session/status and wire primitives/framing. Checked JSON
+two-pass bounds/fallible reserve, response-before-phase commit, exact payloads,
+strict-policy/evidence distinctions and dependency isolation from host/world.
+Candidate constants/string/framing details await lead facts and source freeze.
+Supplied bytecode-derived facts were received from parent only; this team inspected
+no game bytecode/archive, implementation or extracted data. No compile, tests,
+runtime, sockets, filesystem fixtures, installation or deployment performed.
+
+Frozen candidate source reviewed with no required correction: positive bounded
+caps and supplied reference maxima, private distinct transfer selector with preserved
+phase on unsupported transfer/login, complete response allocation before phase
+commit and fail-closed broad resolver. String/frame facts received from parent
+were appended without claiming secondary-prose corroboration or direct bytecode
+review. Strict matching/echo/order/UTF8 policies remain distinct from shape facts;
+no storage/world operation is reachable through Java/wire-only dependencies.
+
+Reviewed eight independent candidate fixture bodies with no required correction.
+Literal vectors, directional IDs, signed BE echo policy, exact/error phase behavior,
+strict selector/order policy, UTF8 byte/UTF16 boundaries and escaped JSON/frame
+preflight assertions match source. Fixture vectors are authored from supplied facts,
+not captured traffic or interoperability execution. M11 review docs frozen.

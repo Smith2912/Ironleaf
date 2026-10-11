@@ -386,3 +386,38 @@ malformed/sequencing policy review, with runtime acceptance separately pending.
 PACKET_EVIDENCE_LEDGER documents source retrieval, bytecode/data-derived provenance,
 stale counts and missing payload facts. No generated data/code is vendored and no
 release profile is enabled. Worldgen/data rights and full gameplay remain unresolved.
+
+## M11 compile-only evidence - 2026-10-11
+
+Final candidate passed cargo fmt --all -- --check, cargo check --workspace
+--all-targets --offline -j 2, cargo test --workspace --no-run --offline -j 2 and
+cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings, with
+CARGO_INCREMENTAL=0 on Windows. Nine crates,173 authored test functions,172
+Windows-enabled compile/link; one existing Unix-only fixture remains source-reviewed.
+Eight new authored candidate vectors compiled/linked and never executed.
+No test executable, filesystem fixture, operator action, gameplay, server/client,
+oracle, automated join, install, dependency or deployment action ran.
+
+Lead authored candidate and private transfer handling; simulation authored eight
+independent source vectors and reviewed production. World independently reviewed
+constructor, JSON sizing/reservations, error/phase custody, dependency isolation and
+fixtures. Protocol reviewed layouts/evidence/policies, candidate and fixtures. Final
+source review found no blocker. No compiler/clippy errors. Authored vectors cover
+literal handshake/request, coalesced one-frame consumption, port/signedtime extrema,
+fragmented/complete-malformed input, explicit login/transfer/protocol/ordering policy,
+BMP/supplementary UTF-16 and UTF-8 caps, trailing/negative lengths, escaped JSON and
+exact/one-short output/frame caps, exact/one-over output unit caps and invalid counts.
+No assertion, allocation-fault injection or interoperability claim follows from
+compilation. Generic release/packet-profile constructors remain EvidenceRequired.
+
+The candidate reuses original parser/status builders; source layouts were supplied
+as bounded parent-authorized pinned reference facts, not vendored full JSON/data or
+translated implementations. Prose-only string/frame caps lack secondary corroboration;
+bytecode/data derivation, historical exposure and rights limits remain documented.
+Pong echo and logical closure, strict match/order/malformed handling and original
+JSON subset remain unverified application policies. No timestamp units/epoch inferred.
+No sockets, compression/encryption, legacy ping, login/transfer/config/play/worldgen
+are implemented. Prepared source and candidate agree; user acceptance remains absent.
+M11 follows separately published M10. Next precise Java milestone is bounded stream
+accumulation/output ownership and backpressure around this one-frame parser, keeping
+transport/runtime acceptance and broader release evidence separate.

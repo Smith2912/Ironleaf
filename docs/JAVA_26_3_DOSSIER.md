@@ -80,3 +80,7 @@ See M2_PROTOCOL_RESEARCH.md for remaining release-specific schema gates.
 ## M10 bounded reference candidate
 
 Parent-approved small factual schema lookup produced a pinned, generated reference candidate rather than an official complete contract. PACKET_EVIDENCE_LEDGER.md records exact revisions, accessible prose, missing handshake/status field-level evidence, bytecode/data derivation and incidental exposure. Metadata identity remains777/5023; no packetprofile is activated. Next narrow Java adapter must review permitted bounded excerpts and error/limit/transition policies, keeping runtime acceptance pending.
+
+## M11 opt-in candidate implementation
+
+Bounded parent-provided pinned field and encoding facts now back an explicit Java26_3StatusCandidate constructor. Official identity777 is separate from reference-derived layouts. Handshake/status-only code has no sockets/login/configuration/play; both general Target resolvers remain EvidenceRequired. M11_HANDSHAKE_STATUS.md and PACKET_EVIDENCE_LEDGER.md pin exact source/revision/confidence and original policy deviations. User acceptance remains absent; compilation cannot establish client/server compatibility. Legacy/echo timestampmeaning/compression/encryption/recovery notproven.

@@ -247,3 +247,22 @@ was imported/copied/translated. Candidate intention/frame facts do not enable
 26.3. Next narrow gate requires parent-provided permitted bounded handshake/status
 field excerpts, provenance and selector/limit policy resolution; runtime remains
 separately authorized and login/configuration/play/worldgen remain outside it.
+
+## M11 handshake/status candidate review addendum
+
+[M11_HANDSHAKE_STATUS.md](M11_HANDSHAKE_STATUS.md) records parent-provided bounded
+pinned field/encoding evidence and read-only review of the opt-in candidate,
+private transfer-selector route and eight fixture bodies. No final source blocker.
+The candidate pins directional IDs, metadata777, UTF-16/byte string caps and
+three-byte framing; login/transfer are explicit unsupported errors and legacy
+handling is absent. Generic target resolution remains evidence-blocked. Strict
+protocol/order, structured JSON/count/sample subset, echo and closure remain
+original policies, not independently verified release behavior.
+
+The ledger distinguishes retrieved prose from parent-provided JSON locators and
+secondary cross-check, without guessed primary directory URLs or full schema
+imports. Bytecode/data derivation, shared provenance, rights limits and stale prose
+remain explicit; small factual lookup is not dataset permission. No production
+edits were made by this worker and no compiler, test, traffic capture, client/server
+or runtime was executed. Login/authentication/configuration/play/worldgen and
+actual network interoperability remain outside this milestone.

@@ -35,3 +35,5 @@ current user restriction. No dependencies need downloading.
 M9 adds [bounded two-chunk sessions](docs/WORLD_SESSION.md) and original frame-to-session routing. [Packet evidence](docs/PACKET_EVIDENCE_LEDGER.md) and [world-generation requirements](docs/WORLDGEN_REQUIREMENTS.md) record concrete target gaps. Java 26.3 support remains unimplemented.
 
 M10 connects [bounded original point movement](docs/MOVEMENT_CONTRACT.md) to resident chunk queries. This is integer-cell motion with caller-defined collision meaning, not Minecraft player physics. The pinned generated schema candidate in PACKET_EVIDENCE_LEDGER.md remains unverified and no release profile is enabled.
+
+M11 adds an explicitly opt-in [Java26.3 handshake/status candidate](docs/M11_HANDSHAKE_STATUS.md) using bounded parent-supplied pinned schema facts. It recognizes login/transfer but rejects both. Strict matching, sequencing and pong echo remain documented original policies. General release/gameplay profile selection stays disabled; no sockets or user acceptance evidence exists.

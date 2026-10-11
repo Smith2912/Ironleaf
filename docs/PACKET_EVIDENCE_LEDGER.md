@@ -125,3 +125,44 @@ needs permitted bounded field-level schema references and separately reviewed
 provenance plus malformed/boundary/sequencing policies before enabling that slice;
 historical agreement alone is insufficient. Any runtime exchange remains separately
 authorized. Authentication/configuration/play/worldgen remain outside that milestone.
+
+## M11 parent-provided bounded packet field excerpts
+
+On 2026-10-11 the parent supplied a bounded cross-check from pinned mj41
+`bb8bb65f2eb6b959ee5661c8925eef11a67e2104` packet-schema/packet-table files and
+DallasCarraher `924e26d6b3bb8f97a5d1e73d6190b09879c2e1e2` protocol schema.
+Full files were not fetched by this worker. Parent-reported candidate facts:
+handshake serverbound ID 0 contains VarInt protocolVersion, hostname string
+max 255, unsigned big-endian u16 port and VarInt intentions 1 STATUS/2 LOGIN/
+3 TRANSFER (latter two enter login). Status serverbound ID 0 is empty;
+clientbound ID 0 JSON string states max 32767; ping/pong ID 1 in their respective
+directions each carry signed big-endian i64 time. Secondary agrees with layouts
+but omits caps/enum and includes legacy 0xfe absent from the modern packet table.
+
+These are permitted limited reference candidates, not imported data or official
+conformance evidence. Echo semantics and timestamp units do not follow from
+layout. String measurement/framing provenance was pending at this field-excerpt
+stage; the final parent encoding excerpt is recorded below. No byte multiplier
+was inferred. The narrow original adapter may reject
+login/transfer/legacy explicitly while preserving target resolution failure;
+strict protocol/order/echo behavior must remain labeled authored policy.
+
+Parent's final bounded encoding excerpt identifies nonnegative VarInt string byte
+length, byte count <=3*maximum and Java String.length UTF-16 units <=maximum:
+hostname 255 units/765 bytes; JSON 32767 units/98301 bytes. It identifies unsigned
+u16 and signed i64 as big-endian. Signed32 VarInt uses up to five seven-bit groups,
+least group first, continuation high bit, two's complement without ZigZag.
+Uncompressed outer length uses one to three bytes and body 1..2097151, counting
+ID/payload but excluding itself; fragmentation/coalescing are possible. These
+limits are pinned-prose-only candidates, not independently corroborated by the
+secondary generic schema or this worker's runtime. Unrelated stale counts remain
+an evidence quality warning. No complete JSON/schema import occurred.
+
+Exact parent-provided locators are [mj41 pinned tree](https://github.com/mj41/mc26-data/tree/bb8bb65f2eb6b959ee5661c8925eef11a67e2104)
+with named `packet_schema.json`/`packets.json` (JSON directory URLs not guessed),
+the [retrieved pinned prose](https://raw.githubusercontent.com/mj41/mc26-data/bb8bb65f2eb6b959ee5661c8925eef11a67e2104/docs/protocol.md),
+and [Dallas pinned data/pc/26.3/protocol.json](https://github.com/DallasCarraher/minecraft-data/blob/924e26d6b3bb8f97a5d1e73d6190b09879c2e1e2/data/pc/26.3/protocol.json).
+The last URL is constructed from the parent's exact revision/path and was not
+retrieved here. Named bounded excerpts have parent custody, date 2026-10-11;
+no dataset permission follows. The opt-in adapter remains a reference candidate,
+while generic release resolution stays evidence-blocked.
