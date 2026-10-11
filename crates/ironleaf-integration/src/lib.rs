@@ -13,6 +13,7 @@ pub mod edit_owner;
 pub mod generation;
 pub mod generation_jobs;
 pub mod item_placement;
+pub mod item_placement_queue;
 pub mod lifecycle;
 pub mod movement;
 pub mod placement;

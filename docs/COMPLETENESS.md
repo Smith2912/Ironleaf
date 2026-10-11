@@ -171,3 +171,7 @@ Original selected placement now connects validated host shapes to live grant/rev
 ## M31 scope
 
 Original positive-item-cost placement now stages both inventory and world candidates before either owner changes. Conflicts/no-change and preparation failures preserve live owners, metadata/notices and proposal custody; spent read/stage work is retained. Successful changed commit advances both dirty revisions once and clears a fully consumed slot. Eight connected and four private boundary bodies compile only. This is source-level returned-error in-memory atomicity, not crash/process/OOM or disk atomicity. Vanilla item/shape/survival rules and authentication remain unverified/blocked.
+
+## M32 scope
+
+Bounded serial joint placement now preserves original request and failed proposal custody, current per-request authority/revisions and earlier successful effects. Eight new source bodies compile only. No batch rollback, actor-body overlap policy, vanilla shape/item rules, authentication or disk atomicity is established.

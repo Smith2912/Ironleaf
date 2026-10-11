@@ -249,3 +249,7 @@ The readonly proposal, private catalog/policy/world-owner evidence, repeated liv
 ## M31 original joint transaction
 
 Actor inventory staging, fallible bounded snapshot capture, private target-editor reconstruction, direct-ref world/notice commit and joint item-policy wrapper were independently authored over original M22/M27/M29/M30 contracts. No game implementation/data/registry, archive/assets, external dependency, credential or new protocol fact was imported. Twelve source bodies were compiled, never executed. Existing attribution/prior-exposure limitations remain; no legal clean-room, vanilla parity, observed atomicity or cross-record durability claim. M32 serial queue drafts remain outside Cargo/Git during separate M31 publication.
+
+## M32 original serial joint queue
+
+The bounded queue, inline outcome custody and eight connected fixture bodies were independently authored over original M31 contracts. Production/fixtures stayed outside Cargo/Git until exact M31 publication. No game source/data/registry, assets, new dependency, credential or protocol value was imported. Prior exposure and retained attribution remain unchanged; no legal clean-room, vanilla parity or runtime acceptance claim.

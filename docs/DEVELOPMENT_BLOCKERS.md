@@ -117,3 +117,7 @@ World-only selected placement is now implemented with full reselection, current 
 ## M31 next bounded serial dispatch
 
 Joint changed-only item/world action is now implemented with private staged custody and exact expectations. Next is a bounded serial queue of item intents, current authority/revision/geometry admission per request after earlier changes, original request/result custody and explicit failed-proposal retry. Whole queue bounds differ from per-request preparation failures; do not claim batch rollback. Actor body overlap, multi-block/support/loot rules and admitted vanilla item/shape data remain absent. Existing M21 ordered partial persistence receipts and M25/M26 Unsupported recovery remain unchanged.
+
+## M32 next concrete obstacle
+
+Serial joint item-intent dispatch is implemented. Placement still lacks bounded actor-body occupancy checks: point actor positions and selection shapes do not prove replacement clearance. Next needs original admitted body shapes, bounded candidate inspection and current actor/world revision revalidation before joint staging. Authentication remains fail-closed, vanilla parity unverified and recovery capability Unsupported.
