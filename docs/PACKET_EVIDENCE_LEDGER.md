@@ -219,3 +219,17 @@ release/security evidence or authorization. Exact request/name/UUID correlation
 is original strict policy, not established online identity binding. Endpoint and
 historical custody remain the parent-provided2026-10-11 handoff above; no HTTP,
 crypto/dependency/provider execution or LoginGate completion is introduced.
+
+## M39 pure configuration payload relay
+
+On2026-10-11 the parent supplied a finite configuration subset from the same
+pinned mj41 packet-schema/table and Dallas26.3 protocol references above,
+reporting agreement on21CB/10SB IDs across their shared derived provenance.
+No complete inventory or generated file/data was imported. Exact supported
+ordered fields, disputed types, unsupported component and source-only caps are
+recorded in [M39_CONFIGURATION_EVIDENCE.md](M39_CONFIGURATION_EVIDENCE.md).
+NineSB/thirteenCB pure payload roles are independently authored; layout agreement
+is reference-candidate evidence, not official26.3 conformance. CB02 is explicitly
+unsupported, disputedCB13/SB08 and other unsupplied IDs remain unknown. Generic
+release resolution, authentication and configuration/play progression stay blocked.
+The remaining bounded facts request is M39_CONFIGURATION_FACTS_NEEDED.md.

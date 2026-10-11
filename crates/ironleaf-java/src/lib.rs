@@ -1,6 +1,7 @@
 //! Experimental and reference-backed candidate status parsing; no release support or sockets.
 pub mod auth_contract;
 pub mod candidate;
+pub mod configuration;
 pub mod connections;
 pub mod driver;
 pub mod login;
