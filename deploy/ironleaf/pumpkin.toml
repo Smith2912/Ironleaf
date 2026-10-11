@@ -1,0 +1,49 @@
+# Disposable staging world. Missing optional settings use repository defaults.
+default_level_name = "world"
+allow_nether = false
+allow_end = false
+tps = 20.0
+white_list = true
+enforce_whitelist = true
+accepts_transfers = false
+scrub_ips = true
+
+[networking.java]
+enabled = true
+address = "0.0.0.0:25565"
+online_mode = true
+encryption = true
+max_players = 4
+view_distance = 6
+simulation_distance = 4
+motd = "Ironleaf isolated staging"
+
+[networking.bedrock]
+enabled = false
+
+[networking.query]
+enabled = false
+
+[networking.rcon]
+enabled = false
+
+[networking.proxy]
+enabled = false
+
+[networking.lan_broadcast]
+enabled = false
+
+[telemetry]
+enabled = false
+public = false
+
+[world]
+autosave_ticks = 6000
+
+[world.chunk]
+type = "anvil"
+write_in_place = false
+
+[world.chunk.compression]
+algorithm = "LZ4"
+level = 6

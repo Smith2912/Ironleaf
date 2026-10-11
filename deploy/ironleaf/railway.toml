@@ -1,0 +1,9 @@
+# Select this custom config explicitly in the isolated staging service.
+# No source, volume, endpoint, resource limit or paid deployment is created here.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/ironleaf/Dockerfile"
+
+[deploy]
+numReplicas = 1
+restartPolicyType = "NEVER"

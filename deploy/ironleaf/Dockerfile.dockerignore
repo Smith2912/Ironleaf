@@ -1,0 +1,13 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/
+!crates/**
+!tools/
+!tools/**
+!assets/
+!assets/**
+!deploy/
+!deploy/ironleaf/
+!deploy/ironleaf/**
+!LICENSE
