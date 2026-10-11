@@ -13,6 +13,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironleaf-java"
+version = "0.1.0"
+dependencies = [
+ "ironleaf-wire",
+]
+
+[[package]]
 name = "ironleaf-model"
 version = "0.1.0"
 

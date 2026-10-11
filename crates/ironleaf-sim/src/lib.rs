@@ -1,6 +1,9 @@
 //! Original bounded mutation contracts. No Minecraft gameplay compatibility claim.
 
 pub mod inventory;
+mod queue;
+
+pub use queue::{BlockCommandQueue, QueueError};
 
 use ironleaf_model::{BlockPos, BlockState, BlockWorld, WorldError};
 

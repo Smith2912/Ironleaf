@@ -1,19 +1,27 @@
 ## Description
 
-Begins the owner-requested original Ironleaf Rust implementation in a separate
-tree on an isolated rewrite branch. The imported fork previously provided a
-server; this branch provides only a bounded wire library and architecture plan.
+Adds an original, bounded experimental handshake/status session to the separate
+Ironleaf rewrite tree. Callers supply its schema; Java 26.3 fails closed until
+release-specific protocol facts are verified. The session checks complete packet
+payloads and response budgets before committing a state transition. An atomic
+resident snapshot restore and bounded command FIFO extend the shared domain slice.
+
+The imported fork previously provided a server; this branch provides six library
+crates and an architecture plan, without a runnable server.
 The fork remains on main/review branches and the existing Railway baseline.
 
 Java 26.3 is the requested comparator, with release/profile evidence unresolved.
-New public codecs have no inherited runtime callers. No gameplay, tick side
-effects, storage or plugin events migrate in this milestone. The branch-wide
+New public codecs have no inherited runtime callers. No Minecraft gameplay,
+storage format or plugin events migrate in this milestone. The branch-wide
 replacement intentionally removes the imported runtime and deployment files from
 this tree and must not be merged as an ordinary compatibility fix.
 
 ## Testing
 
-See docs/VALIDATION.md for exact compile-only commands and source review.
+Formatting, workspace/all-target compilation, compilation/linking of 50 test
+functions with `--no-run`, and clippy with warnings denied passed. Four teams
+completed implementation and cross-review. See docs/VALIDATION.md for commands,
+review findings and their resolution.
 No vanilla oracle, tests, server or clients were run. No compatibility or
 performance claim is made. This library-only milestone has no in-game surface,
 so no gameplay capture is possible yet. Human review and PR opening are reserved

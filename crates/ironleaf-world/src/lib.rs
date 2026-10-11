@@ -42,6 +42,25 @@ pub struct ChunkSnapshot {
     pub entries: Vec<(LocalBlockPos, BlockState)>,
 }
 
+/// Validation failures for the original in-memory snapshot policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotError {
+    World(WorldError),
+    InvalidLocalCoordinate {
+        position: LocalBlockPos,
+    },
+    DuplicateEntry {
+        position: LocalBlockPos,
+    },
+    DefaultStateMismatch {
+        expected: BlockState,
+        actual: BlockState,
+    },
+    RedundantDefaultEntry {
+        position: LocalBlockPos,
+    },
+}
+
 #[derive(Debug)]
 pub struct ChunkStore {
     default_state: BlockState,
@@ -98,6 +117,41 @@ impl ChunkStore {
             default_state: self.default_state,
             entries: entries.iter().map(|(&key, &value)| (key, value)).collect(),
         })
+    }
+
+    /// Validate and atomically replace or load one chunk from an owned snapshot.
+    /// Input entries may be unordered, but must be unique and non-default.
+    /// All returned errors leave the store unchanged. This performs no disk I/O.
+    pub fn restore_chunk(&mut self, snapshot: &ChunkSnapshot) -> Result<(), SnapshotError> {
+        // Bound staging allocation independently of the caller-owned input size.
+        if snapshot.entries.len() > self.max_entries_per_chunk {
+            return Err(SnapshotError::World(WorldError::Capacity));
+        }
+        if snapshot.default_state != self.default_state {
+            return Err(SnapshotError::DefaultStateMismatch {
+                expected: self.default_state,
+                actual: snapshot.default_state,
+            });
+        }
+        if !self.is_loaded(snapshot.position) && self.chunks.len() >= self.max_chunks {
+            return Err(SnapshotError::World(WorldError::Capacity));
+        }
+        let mut restored = BTreeMap::new();
+        for &(position, state) in &snapshot.entries {
+            if i32::from(position.x) >= CHUNK_WIDTH || i32::from(position.z) >= CHUNK_WIDTH {
+                return Err(SnapshotError::InvalidLocalCoordinate { position });
+            }
+            if state == self.default_state {
+                return Err(SnapshotError::RedundantDefaultEntry { position });
+            }
+            if restored.contains_key(&position) {
+                return Err(SnapshotError::DuplicateEntry { position });
+            }
+            restored.insert(position, state);
+        }
+        // The live store is touched only after validation of the entire snapshot.
+        self.chunks.insert(snapshot.position, restored);
+        Ok(())
     }
 }
 

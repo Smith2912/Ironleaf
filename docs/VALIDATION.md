@@ -61,3 +61,33 @@ JAVA_26_3_DOSSIER.md and COMPLETENESS.md. Next authorized milestone: obtain cite
 release-specific handshake/status packet contracts, then independently implement
 that bounded session slice. Keep unknown facts blocked rather than guessing IDs.
 Runtime acceptance stays with the user after a runnable candidate exists.
+
+## M1 experimental session and queued restore evidence
+
+On 2026-10-11, the same four-team arrangement completed a schema-parameterized
+handshake/status session, atomic resident snapshot restore, bounded command FIFO,
+and an integrated decoded-command/restore slice. Java 26.3 remains unsupported.
+Official release metadata identifies the release and artifact descriptors but
+does not supply a protocol number. Historical public protocol documents informed
+the experimental field layout; their applicability to 26.3 is unverified.
+
+Final formatting, workspace/all-target check, test compilation/linking with
+`--no-run`, and clippy with warnings denied all passed using the commands above.
+`CARGO_INCREMENTAL=0` and two build jobs bounded build concurrency. Six crates and
+50 authored test functions compiled; none executed. No external dependencies,
+downloads of game artifacts, software installs, servers or automated joins.
+
+World reviewed the simulation FIFO, simulation reviewed session transitions and
+schema validation, and protocol reviewed snapshot restore. Integration reviewed
+all changed source and test source. Its status-response allocation finding was
+fixed: a count-only JSON pass checks string, frame body and frame prefix budgets
+before allocation; phase changes occur only after output construction succeeds.
+No blocking source-review finding remains. Logical world bounds still do not
+turn BTreeMap allocator exhaustion into a recoverable error.
+
+Strict protocol matching, status player-count validation, disabled login and
+unsupported release profiles are explicit independent policies, not verified
+Minecraft behavior. This milestone supplies no sockets, compression,
+authentication, persistence format, Minecraft registries or gameplay rules.
+Next bounded task: independently design versioned snapshot serialization from
+public format requirements while continuing release-specific schema research.

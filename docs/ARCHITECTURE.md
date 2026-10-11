@@ -49,6 +49,10 @@ The team expansion adds `ironleaf-model` shared contracts, `ironleaf-world`
 resident sparse chunk storage, `ironleaf-sim` ordered mutation/inventory policy,
 and `ironleaf-integration` an original internal envelope connecting them.
 These are original infrastructure, not Minecraft behavior implementations.
+M1 adds `ironleaf-java`, an experimental schema-driven handshake/status session
+without sockets, plus snapshot restore and a bounded simulation FIFO. Lead-owned
+profile validation has no built-in release mapping; target selection still
+requires evidence. See M1_HANDSHAKE_STATUS.md for exact policy boundaries.
 Proposed further crates are `ironleaf-java` (stateful session translation),
 `ironleaf-storage` (format readers and transactional durability),
 `ironleaf-server` (lifecycle and resource budgets), later `ironleaf-bedrock` and

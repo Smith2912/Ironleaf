@@ -22,3 +22,12 @@ restore/recovery contracts without claiming region-format parity; simulation can
 extend explicit internal command validation/lifecycle without inventing gameplay.
 Lead changes shared contracts only after consumer review and keeps the
 completeness matrix current. Prefer a new connected slice per milestone.
+
+## M1 delivered ownership
+
+The same three workers were resumed for M1. Protocol owns the Java session crate
+except lead-owned profile.rs; world owns atomic snapshot restore; simulation owns
+the bounded FIFO. Lead owns profile validation, the queued restore integration,
+metadata research, shared Cargo changes and publication. Snapshot/queue/status
+source reviews remain read-only across team boundaries. No network endpoint or
+server was created, and no test source executed.

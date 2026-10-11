@@ -57,3 +57,12 @@ wire used the historical format description. Team-specific exposure and review
 are recorded in team-wire.md, team-world.md and team-sim.md. Integration reviewed
 every new source and connected their APIs. The official Java 26.3 announcement
 was subsequently consulted for the release dossier; no artifact download followed.
+
+M1 additionally read Mojang's official version-manifest JSON and its linked
+26.3 metadata JSON in memory through an authorized read-only executor request.
+Published metadata hashes and descriptor sizes were recorded; referenced JARs,
+libraries, asset indexes and data were not downloaded. Historical #mcdevs
+handshake/status and server-list ping format descriptions informed the
+independently authored experimental session. Caller-supplied schema values and
+synthetic test IDs are not release data. No Minecraft implementation examples
+were imported. Queue and memory snapshot restore remain original design.

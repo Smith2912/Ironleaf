@@ -50,3 +50,34 @@ The broader project has prior Pumpkin reference exposure, as acknowledged in
 New Rust and documentation are originally authored for Ironleaf and follow the
 project's GPL-3.0-only policy. No external specification attribution is newly
 required because the partition width is explicitly original policy.
+
+## M1 atomic snapshot restoration
+
+`restore_chunk(&ChunkSnapshot) -> Result<(), SnapshotError>` validates and restores
+one original memory snapshot. It accepts unordered input and exports deterministic
+key order afterward. It rejects entries beyond the configured per-chunk count,
+local x/z coordinates outside 0..16, duplicate local positions, mismatched default
+state identities, and entries redundantly storing the default state. These are
+original policies, not NBT, region-file or game compatibility requirements.
+
+Count and new-resident chunk capacity are checked before staging allocation.
+Replacing a resident chunk is allowed when the loaded-chunk limit is full. The
+replacement BTreeMap is staged separately; only a fully validated map is committed,
+so every returned error preserves every existing chunk and cannot partially load
+a new chunk. Empty snapshots load or clear a chunk and still consume chunk capacity.
+`SnapshotError::World(WorldError::Capacity)` reports either logical capacity limit;
+the other variants report the rejected position or default-state identities.
+
+Restoration temporarily retains the old chunk and at most one additional bounded
+chunk map. Standard allocator exhaustion remains outside returned error handling.
+Caller-owned input can exceed the bound, but is rejected by length before entries
+are traversed or copied. No serialization, file access, revision log or release
+data was added. Public snapshot fields remain caller constructible; restoration
+does not trust them. M1 introduces no dependency or shared model changes.
+
+Five additional authored test bodies cover manually constructed hostile snapshots,
+late-entry failures preserving resident/other chunks, replacement at full capacity,
+ordered output, full opaque u32 state values, zero limits, empty restore, partial
+new-chunk rejection and export/restore round trips. They must only be compiled;
+none were executed by this team. Integration records compile evidence. Source
+review confirms the live-map insertion occurs only after the validation loop.

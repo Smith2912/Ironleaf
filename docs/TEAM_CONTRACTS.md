@@ -35,3 +35,28 @@ envelope, not a Minecraft packet: decode an uncompressed frame, read coordinates
 and expected/new opaque states, submit one simulation command to a preloaded
 world and observe an ordered event. Its test source is compiled, never executed.
 Cross-team review checks atomic failure, internal IDs and ownership boundaries.
+
+## M1 ownership and interfaces
+
+Lead owns Cargo, ironleaf-java/src/profile.rs and all shared interface changes.
+Protocol owns the other ironleaf-java source/tests and docs/team-session.md.
+ExperimentalSchema is caller-supplied, validated, and carries all packet IDs,
+protocol number, next-state selectors and bounds. schema_for_target(Java26_3)
+remains EvidenceRequired. No numeric release values are built in. Session code
+must label its constructor experimental and validate the schema. No sockets.
+Handshake fields follow the historical public envelope: protocol VarInt,
+address byte-prefixed UTF-8, port u16_be, next-state VarInt, no trailing fields.
+Status response JSON must be constructed from bounded structured text/counts
+with correct escaping; no unchecked raw JSON or fake player sample. Request/ping
+ordering is explicit and bounded; login reports unsupported. All mutation and
+response allocation must finish before committing session phase. Transport
+incompleteness leaves phase unchanged; parse/error contracts are explicit.
+
+World retains disjoint world source/tests ownership: add validated atomic snapshot
+restore with independently checked entry count, local coordinates, duplicate
+entries and default-state identity. It is an original memory snapshot format.
+Sim retains disjoint sim source/tests ownership: add bounded original FIFO command
+queue feeding Simulation, preserving queue on preflight step rejection. No
+unbounded draining or new gameplay rules. Integration will connect restore and
+queue to the internal slice and compile session source separately. Cross-review
+is read-only. All test bodies remain unexecuted.

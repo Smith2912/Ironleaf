@@ -8,16 +8,16 @@ remain pending even as implementation proceeds.
 
 | Behavioral area | Implementation | Compile status | Runtime/26.3 acceptance |
 | --- | --- | --- | --- |
-| Exact release/protocol identity | Official release label anchored; profile fails closed | Passed check/clippy; test source compiled only | Unverified; public release evidence needed |
+| Exact release/protocol identity | Official release and artifact descriptors anchored; profile fails closed | Passed check/clippy; test source compiled only | Unverified; public release evidence needed |
 | Primitive VarInt/fixed-width/string encoding | Original bounded codecs | Passed check/clippy; test source compiled only | Historical generic spec only; policy differences unresolved |
 | Uncompressed framing | Borrowed decoder, bounded encoder | Initial library/test source checked | Unverified; version limits unresolved |
 | Compression/encryption/transport | Not implemented | N/A | Missing |
-| Status/login/configuration/authentication | Not implemented | N/A | Missing release-specific packet/state dossier |
+| Status/login/configuration/authentication | Experimental schema-driven handshake/status; login and later states absent | M1 compile evidence in VALIDATION.md | No verified 26.3 schema; runtime acceptance missing |
 | Registries and data packs | Not implemented | N/A | Missing lawful release data provenance |
-| Chunk coordinate and resident state ownership | Original sparse resident store implemented | Passed check/clippy; test source compiled only | Not a vanilla world implementation |
+| Chunk coordinate and resident state ownership | Original resident store plus validated snapshot restore | Passed check/clippy; test source compiled only | Not a vanilla world implementation |
 | NBT/region/persistence/recovery | Not implemented | N/A | Missing format/recovery implementation |
 | Terrain/noise/biomes/structures/lighting | Not implemented | N/A | Missing specified algorithms and lawful data |
-| Tick ordering and block mutation infrastructure | Original ordered commands implemented | Passed check/clippy; test source compiled only | Not Minecraft tick rules |
+| Tick ordering and block mutation infrastructure | Original ordered commands plus bounded FIFO | Passed check/clippy; test source compiled only | Not Minecraft tick rules |
 | Movement/collision/physics/prediction | Not implemented | N/A | Missing |
 | Inventory transaction infrastructure | Original bounded transfer implemented | Passed check/clippy; test source compiled only | Not Minecraft item/container rules |
 | Items/crafting/loot/recipes | Not implemented | N/A | Missing lawful data and rules |
@@ -34,8 +34,9 @@ contracts, integrated implementation, reviewed provenance, compile evidence and
 owner-supplied runtime acceptance. Unsupported areas remain visible here. No
 blanket claim that all Java behavior is supported may be made from this matrix.
 
-Next authorized sequence: review/integrate team foundations, compile all test
-sources without execution, publish only the isolated rewrite tree, then obtain
-and document a release-specific M1 dossier. Missing source evidence is a real
+Next authorized sequence: establish versioned bounded snapshot serialization and
+lawful public format contracts; continue release schema evidence. Compile test
+sources without execution and publish only the isolated rewrite tree. Missing
+source evidence is a real
 blocker to implementing guessed Minecraft schemas; it does not block original
 domain infrastructure or source review.

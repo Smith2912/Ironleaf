@@ -19,3 +19,10 @@ The compiled vertical test source connects negative-coordinate framing, parsing,
 ordered simulation, resident chunk mutation and conflict handling. Another source
 case guards malformed/incomplete input against tick changes. These assertions
 have not executed and do not establish runtime correctness or game compatibility.
+
+M1 adds enqueue_internal_frame: complete validation precedes bounded queue
+insertion, and backpressure leaves queued commands unchanged. Caller advances
+the FIFO explicitly against a world. Preflight rejection retains commands; an
+accepted simulation step consumes them even when individual commands conflict
+or fail. Atomic snapshot restore can initialize the resident world before this
+pipeline. This is an original memory-state pipeline, not persistence or networking.

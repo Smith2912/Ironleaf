@@ -1,0 +1,13 @@
+[package]
+name = "ironleaf-java"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ironleaf-wire = { path = "../ironleaf-wire" }
+
+[lints]
+workspace = true

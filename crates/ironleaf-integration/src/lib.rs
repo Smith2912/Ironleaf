@@ -1,6 +1,8 @@
 //! Original internal mutation envelope, never a Minecraft packet schema.
 use ironleaf_model::{BlockPos, BlockState, BlockWorld};
-use ironleaf_sim::{AdvanceError, BlockCommand, BlockEvent, Simulation};
+use ironleaf_sim::{
+    AdvanceError, BlockCommand, BlockCommandQueue, BlockEvent, QueueError, Simulation,
+};
 use ironleaf_wire::{
     WireError,
     frame::{FrameLimits, decode_uncompressed},
@@ -14,6 +16,7 @@ pub enum IntegrationError {
     TrailingPayload,
     NegativeInternalState,
     Simulation(AdvanceError),
+    Queue(QueueError),
 }
 
 /// Parses exactly one original command and submits it as one logical step.
@@ -24,6 +27,33 @@ pub fn apply_internal_frame<W: BlockWorld>(
     simulation: &mut Simulation,
     world: &mut W,
 ) -> Result<Option<(usize, Vec<BlockEvent>)>, IntegrationError> {
+    let Some((consumed, command)) = decode_internal_frame(input, limits)? else {
+        return Ok(None);
+    };
+    let events = simulation
+        .advance(world, &[command])
+        .map_err(IntegrationError::Simulation)?;
+    Ok(Some((consumed, events)))
+}
+
+/// Queues one fully validated original command without advancing simulation.
+/// Caller retains transport input when the queue rejects the command.
+pub fn enqueue_internal_frame(
+    input: &[u8],
+    limits: FrameLimits,
+    queue: &mut BlockCommandQueue,
+) -> Result<Option<usize>, IntegrationError> {
+    let Some((consumed, command)) = decode_internal_frame(input, limits)? else {
+        return Ok(None);
+    };
+    queue.push(command).map_err(IntegrationError::Queue)?;
+    Ok(Some(consumed))
+}
+
+fn decode_internal_frame(
+    input: &[u8],
+    limits: FrameLimits,
+) -> Result<Option<(usize, BlockCommand)>, IntegrationError> {
     let Some(packet) = decode_uncompressed(input, limits).map_err(IntegrationError::Wire)? else {
         return Ok(None);
     };
@@ -42,13 +72,10 @@ pub fn apply_internal_frame<W: BlockWorld>(
     if !reader.remaining().is_empty() {
         return Err(IntegrationError::TrailingPayload);
     }
-    let commands = [BlockCommand {
+    let command = BlockCommand {
         position: BlockPos { x, y, z },
         expected: BlockState(expected),
         replacement: BlockState(replacement),
-    }];
-    let events = simulation
-        .advance(world, &commands)
-        .map_err(IntegrationError::Simulation)?;
-    Ok(Some((packet.consumed, events)))
+    };
+    Ok(Some((packet.consumed, command)))
 }

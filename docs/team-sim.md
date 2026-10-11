@@ -79,3 +79,43 @@ exposure described in PROVENANCE.md remains acknowledged; no legal clean-room
 claim is made. This team did not read Pumpkin code, decompiled Minecraft,
 JAR contents, vanilla assets/data or implementation translations. Authored
 source and tests use the project's GPL-3.0-only license and Rust standard library.
+
+## M1 original FIFO queue
+
+Root exports `BlockCommandQueue` and `QueueError`. `new(max_commands)` fallibly
+preallocates its full caller-selected maximum; zero is valid. `push(command)`
+checks fullness and fallible reservation before inserting. Errors preserve
+contents and FIFO order. The private storage cannot grow beyond the configured
+bound through the public API. `commands`, `len`, `is_empty` and `max_commands`
+expose immutable observations only.
+
+`queue.advance(&mut simulation, &mut world)` borrows the existing contiguous
+command slice, with no queue copying or draining. It clears the queue only after
+simulation advance returns `Ok`, retains storage for reuse and returns the
+ordered events. An accepted batch consumes conflicts and world failures as well
+as successes. A rejected batch preserves every queued command, simulation tick
+and world, including command-limit, tick-overflow and event-reservation failures
+covered by Simulation's preflight contract. A panicking/contract-violating world
+remains outside the guarantee. An empty accepted queue still advances one tick.
+
+`tests/queue.rs` adds compile-only assertions for FIFO dependencies, consumption
+of conflicts, reusable storage semantics, full/zero-capacity rejection, impossible
+capacity reservation, retry after rejected advance, unchanged world access
+counts and ticks, and explicit empty-step behavior. No test was executed. The
+constructor's full reservation makes push-time allocation failure unreachable
+under current valid public state; the fallible check remains before insertion.
+Event-allocation failure has no injected test allocator, and preservation is
+reviewed from the clear-after-`Ok` control flow. Lead owns compilation evidence.
+
+M1 uses only the same original model/simulation contracts and revised
+TEAM_CONTRACTS.md. No external implementation, release values, assets, gameplay
+rules or vanilla compatibility claims were introduced.
+
+Read-only M1 session review covered `ironleaf-java/src/profile.rs`, `session.rs`,
+`status.rs` and frame encoding/decoding. No required correction found: schema
+validation rejects negative/ambiguous values and invalid frame bounds; release
+selection still requires evidence; all session errors/incomplete frames precede
+phase commit; request/ping payload and ordering are explicit; login is unsupported;
+JSON escapes quotes, backslashes and control characters and counts UTF-16 units
+and bytes before reservation; both payload and response frame allocation complete
+before session state changes. No socket or release ID was introduced.

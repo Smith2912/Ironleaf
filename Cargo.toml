@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ironleaf-wire", "crates/ironleaf-model", "crates/ironleaf-world", "crates/ironleaf-sim", "crates/ironleaf-integration"]
+members = ["crates/ironleaf-wire", "crates/ironleaf-model", "crates/ironleaf-world", "crates/ironleaf-sim", "crates/ironleaf-integration", "crates/ironleaf-java"]
 resolver = "3"
 
 [workspace.package]

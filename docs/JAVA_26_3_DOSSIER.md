@@ -10,9 +10,27 @@ These observations anchor the target and identify specification work; they do
 not supply the multiplayer wire protocol number or packet schemas.
 
 Release identity is therefore anchored to a public official announcement, while
-build artifact identity, protocol number, registries, wire limits and behavioral
-details remain unresolved. No game artifact was downloaded. The official version
-manifest URL was attempted through the web reader but was inaccessible there.
+protocol number, registries, wire limits and behavioral details remain unresolved.
+No game artifact was downloaded. The official version manifest was inaccessible
+through the web reader; a later read-only JSON request succeeded through the
+authorized executor.
+
+## Official metadata, retrieved during M1
+
+[Mojang version manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json)
+identifies `26.3` as a release, released at `2026-09-15T07:23:02-04:00`, and links
+[the version JSON metadata](https://piston-meta.mojang.com/v1/packages/702fe59163c6ee6578607daa85811d9bc9c7cc40/26.3.json).
+The metadata SHA-1 is `702fe59163c6ee6578607daa85811d9bc9c7cc40`.
+Its server download descriptor has SHA-1
+`33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c` and size 62,294,556 bytes.
+These are published artifact descriptors, not locally verified artifact bytes.
+No server JAR, library, asset index or game data was downloaded. Only the JSON
+metadata was read in memory. Its top-level fields include download descriptors
+and runtime requirements, but no multiplayer protocol-number field.
+
+Current session code is therefore profile-parameterized and experimental.
+schema_for_target(Java26_3) rejects with EvidenceRequired. Caller-supplied numeric
+values and synthetic source-test values do not imply verified release support.
 
 ## Required evidence before a supported profile
 

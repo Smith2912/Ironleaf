@@ -3,6 +3,9 @@
 This branch begins a separately authored Rust server implementation. Java 26.3
 behavior is the first target, then Bedrock through a shared simulation, then an
 original mod API. This is a library foundation, not a runnable server.
+The experimental Java session slice now parses caller-profiled handshake/status
+frames and constructs bounded responses without network I/O. Release-target
+selection still rejects unsupported profiles.
 
 No release is supported yet. No protocol number for 26.3 is asserted. Compilation
 does not establish compatibility, performance, or correctness at runtime.

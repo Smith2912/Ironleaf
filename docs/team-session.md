@@ -1,0 +1,78 @@
+# M1 experimental session delivery
+
+`ironleaf-java` implements one bounded in-memory handshake/status exchange.
+`Session::new_experimental` validates the caller's `ExperimentalSchema` and copies
+it into private session state. `new_for_target(Java26_3)` fails with
+`EvidenceRequired`; there are no built-in release numbers or packet IDs.
+The lead-owned `profile.rs` was read but not modified.
+
+`receive(input, StatusInfo)` handles one uncompressed frame and returns its
+consumed byte count plus an event. Handshake address data borrows the input and
+is not retained. Response and pong events own fully framed byte vectors. The
+caller controls buffering, sending and disconnection; there are no sockets,
+timeouts, compression, encryption, authentication or gameplay.
+
+## Bounds and atomicity
+
+- The only accepted sequence is handshake -> status request -> ping -> closed.
+  Each packet's complete payload is validated, including trailing-byte rejection.
+  Ping echoes exactly one big-endian signed 64-bit value. Closed sessions reject
+  further input. Partial transport input returns `Ok(None)` in open phases;
+  incomplete fields inside a complete frame are errors.
+- Every error and partial frame leaves phase unchanged. JSON counting, fallible
+  reservations, payload construction and framed response construction finish
+  before the phase commits. Allocation failure is mapped through `WireError`;
+  allocator failure has no runtime injection evidence in this compile-only task.
+- Protocol number must exactly match the supplied schema, including status.
+  This deliberately rejects the historical status convention of using -1 or a
+  mismatched protocol to discover server versions. Unsupported login and unknown
+  selectors are explicit errors with no phase commit. These are original policy.
+- Address UTF-8 byte and UTF-16 unit caps come from the schema. Invalid UTF-8 is
+  rejected; hostnames, IP syntax, embedded NUL and port values are not otherwise
+  interpreted. No historical address cap is silently built into a release.
+- Status input consists of description/version strings and unsigned online/max
+  counts; online greater than maximum is rejected as original application policy.
+  Each input text and the complete escaped JSON obey independent schema byte and
+  UTF-16 unit caps. Text is emitted inside a plain text chat object, with an empty
+  player sample array and no favicon, fabricated player identities or raw JSON.
+- Quote and backslash are escaped; every U+0000..U+001F control becomes a six-byte
+  JSON Unicode escape. Other valid Unicode remains UTF-8; supplementary characters
+  count as two UTF-16 units. No normalization or slash escaping is necessary.
+  Numeric output uses independently authored stack-buffer decimal encoding.
+- A count-only escaping pass checks final JSON caps and, for session responses,
+  the string prefix, packet ID, body byte cap and frame-prefix cap before any
+  output allocation. The second identical pass fills one fallible exact
+  reservation. Payload and frame use fallible exact reservations too. Temporary
+  JSON and payload buffers coexist briefly; allocator capacity rounding is not a
+  hard resident-memory quota. CPU work is bounded by caller caps; callers must
+  select operationally reasonable caps and bound incoming transport buffers.
+
+## Source evidence and provenance
+
+Read current original wire/session source, the team contract, and the frozen
+schema API. No Pumpkin source, decompiled implementation, JARs, extracted assets,
+generated registries or captured client data was read/imported. Prior project
+Pumpkin exposure remains acknowledged in [PROVENANCE.md](PROVENANCE.md); there
+is no legal clean-room claim.
+
+Public format descriptions consulted on 2026-10-11:
+
+- [wiki.vg historical Handshake, maintained by #mcdevs, archived by c4k3](https://c4k3.github.io/wiki.vg/Protocol.html#Handshake)
+  describes protocol VarInt, byte-prefixed address, unsigned short port and
+  next-state VarInt.
+- [wiki.vg historical Server List Ping](https://c4k3.github.io/wiki.vg/Server_List_Ping.html)
+  describes empty request, JSON response, status fields, empty samples and
+  echoed long ping/pong. Example implementation links were not opened. Its JSON
+  field description informed the original builder; no example JSON text or
+  implementation code was copied. #mcdevs attribution is retained here.
+
+These historical pages are not Java 26.3 evidence. UTF-16 measurement and
+exact-match sequencing are explicit team/application policies. Synthetic test
+profile values do not correspond to any asserted release.
+
+Test source covers synthetic schema validation and unresolved target, fragmented
+and coalesced frames, full exchange, echo extremes, ordering, login/protocol
+rejection, malformed UTF-8, truncated fields, trailing fields, address/text caps,
+count validation, JSON escaping and exact outgoing caps, and frame-prefix/body
+preflight rejection with unchanged phase. Test bodies were not run. Compilation
+is delegated to integration; no runtime compatibility evidence is claimed.
