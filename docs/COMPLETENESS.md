@@ -155,3 +155,7 @@ Filesystem raw observation/recheck source now exists under the existing cooperat
 ## M27 scope
 
 Original resident block dependencies now connect generated terrain, ordered edits, neighbor observations, dirty tokens and point motion through a bounded owning layer. Eight fixture bodies compile only. Read-only support proposals do not edit, perform I/O or authorize a caller. Expected-state CAS handles stale proposals on later submission. Pending notices block owner finish; empty finish returns the dirty WorldSession to its own finish gate. Actor authority remains external until M28; no vanilla rules, light/fluid, geometry or authenticated gameplay compatibility follows.
+
+## M28 scope
+
+Current host grants and revocation now gate original resident block CAS through bounded pending custody. World dirty state and changed-only neighbor notices remain owned by M27. Eight independent fixtures compile only, including revoked queued support proposals and mixed live/revoked serial edits. Actor inventory/revision is not changed by this path; it is not a survival/block-breaking implementation, permission engine or authenticated network mode. Expected world CAS and current actor revision remain distinct checks. Real auth, vanilla behavior, runtime acceptance and unsupported filesystem recovery remain unchanged.

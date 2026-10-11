@@ -1,11 +1,11 @@
 ## Description
 
-M27 connects original resident edits to bounded ordered neighbor notices and read-only support proposals. Complete seven-per-command fanout/coordinate/allocation preflight precedes world edits; only actual changed writes create notices. Prefix drains charge bounded work and return CAS proposals for later explicit application. Pending and dirty owners remain recoverable on rejection and finish.
+Resident edits now publish bounded ordered neighbor notices and read-only support proposals for later explicit CAS. M28 connects pending host binding tokens, live actor revision/residency and original reach policy to one filtered edit step. Revocation before dispatch rejects queued block requests, including support proposals, without edits/notices. Dirty-world custody stays owned; actor inventory/revision is unchanged.
 
-The original support policy supplies no vanilla block semantics or authentication. M28 host-bound edit requirements remain design-only here. M23 is unchanged/unrun; unsupported persistence capability cannot authorize filesystem recovery.
+Whole fanout/coordinate/work/allocation failures preserve pending state. Accepted individual failures consume requests with ordered original-index outcomes. These are original policies; no authenticated gameplay, vanilla block/reach semantics, automatic propagation or recovery authority is enabled. M23 source/binary remains unchanged and unrun; storage capability remainsUnsupported.
 
 ## Validation
 
-Four-team source review found no remaining correction. Formatting/check, offline two-job all-target compilation, --no-run fixture linking and Clippy with warnings denied passed. Eight new source bodies compiled, none executed;332 authored bodies,331 Windows-enabled and one Unix-only source body. No tests/runtime/FS scenarios/auth/credentials/installs/Railway/merge/PR opening.
+Four-team source review found no remaining correction. Formatting/check, offline two-job all-target compilation, --no-run linking and Clippy with warnings denied passed separately for M27 and M28. Sixteen new fixture bodies compiled, none executed;340 authored bodies,339 Windows-enabled plus one Unix-only source body. No tests/runtime/FS scenarios/auth/credentials/installs/Railway/merge/PR opening.
 
 > This description was drafted by an AI agent (Codex, GPT-6).

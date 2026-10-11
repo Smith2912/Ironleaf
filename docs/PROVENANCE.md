@@ -233,3 +233,7 @@ The locked raw observation boundary, process-only capture identity, generated na
 ## M27 original gameplay policy
 
 The seven-target notification order, support policy and FIFO/credit/cancellation rules are independently authored over existing original resident CAS and generation contracts. Opaque states are host choices, not game registry/material identities. Eight source fixtures connect existing original terrain, dirty ownership and point movement; they were compiled but not executed. No game implementation/data, external dependency or new protocol/authentication evidence was imported. M28 requirements are an original future host-policy design; prior exposure and attribution remain unchanged.
+
+## M28 original bound-block policy
+
+The pending block queue, immutable grant/actor admission, original caller-selected Chebyshev reach and filtered original-index reporting were independently authored over original Actors/Bindings/M27 interfaces. Initial code and fixture drafts stayed outside Git/Cargo until M27 was separately published and verified, then were promoted for compile-only checks. Eight independent source bodies were never executed. No game implementation/data, external package, credentials, new protocol facts or actual authentication were imported. This retains existing attribution/prior-exposure limits and makes no legal clean-room/parity claim.

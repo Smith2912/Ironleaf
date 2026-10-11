@@ -632,3 +632,22 @@ socket/runtime or externalgameimplementation/data imports.
 M27 final fixture additions within the same eight bodies now cover Supported and
 belowMIN Boundary: remaining-five drain10queries/1proposal and MIN+1 four-notice
 prefix6queries with fourthtargetMIN error source-reviewed consistent. No execution.
+
+## M28 bound-block independent world review
+
+After M27 separate publication, authored M28_WORLD_REVIEW.md and reviewed root
+prototype outsideCargo/Git plus seven protocol fixture bodies. Currentimmutable
+Actors/Bindings token resolution/revision/actor-residency and originalsafei64
+Chebyshev reach precedeonefilteredCASstep; ALLrequestedcommands conservative7n
+preflight occurs beforeauthorityqueries. Wholeerrors preserve queue/world/notices/
+credits; post-effect private index merge/reservedoutcomes have no wholefailure.
+Allinvaliddispatch skipsworldstep, actors/inventory/revisions nevermutated/dirtyed.
+No gamepermission/inventorycost/auth/reachparity claim. Seven initialfixture bodies
+reviewed without correction; requestedmixedauthorization mappinghole evidence
+pendingfinalreview. No compiler/helpers/tests/FSscenario/callback/socket/runtime.
+
+M28 final draftfixtures8bodies source-reviewed without correction. Addedmixedlive/
+revoked/live originalindices0/1/2 map serial0->1->2 inoneworldstep aroundrejectedmiddle,
+14changednotices/3chargedoperations, unchangedactorrevisions. Addedzeroperdispatchcap
+andstalerevisionboundarypreflight retainqueue/credits. OwnedM28reviewdoc frozen;
+prototypepromotion/compile belongsparent. No source/helper/runtime execution.

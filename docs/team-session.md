@@ -613,3 +613,36 @@ No compiler, fixture/helper, filesystem scenario, callback, socket, runtime,
 network, authentication or external research/import was performed by this reviewer.
 Parent compile-only evidence is separate. Logical credits/reservations establish
 no physical heap quota, cumulative CPU deadline, termination or runtime acceptance.
+
+## M28 bound block intent review addendum
+
+[M28_REVIEW.md](M28_REVIEW.md) records original host-bound block queue production
+and eight independently authored prospective fixtures initially staged outside
+Git/Cargo until separate M27 publication. World and simulation independently read
+all eight without required correction. Lead owns promotion/export, shared contract
+and compile-only publication checks. The requirements document is now historical
+reviewed design; M28_BOUND_BLOCKS describes the selected implementation/API.
+
+Whole count/step/work/allocation and conservative all-pending fanout/coordinate
+preflight precede immutable live actor/binding checks and exactly one filtered
+M27 advance. Original indices and serial CAS effects are preserved through mixed
+revoked/live admission. Whole failure retains queue/credits/world; accepted errors
+consume requests without notices. Empty/all-invalid advances queue step only.
+Checked i64 reach subtraction, actor residency/revision and no mutable actor/grant
+escape preserve the deliberately original policy. Caller owner/world association,
+identity and permission establishment remain external; no authentication enabled.
+
+Source fixture scenarios include revoked/regrant/foreign/retired/stale identity,
+serial changes/conflict, rejected budget/fanout/boundary/session cap, signed reach,
+revoked support proposal, capacity/empty/cancellation and mixed index mapping.
+No scenario/helper/test, compiler, filesystem work, callback, socket/runtime,
+network, authentication or external research/import was executed by this reviewer.
+Logical credits account accepted work, not every readonly query attempted before
+whole rejection, CPU deadlines or strict physical memory. Prior recovery/parity
+and dirty-owner caveats remain; parent compile evidence is separate.
+M28 final promotion/contract read: actual formatted production and eight fixtures
+were promoted after verified M27 publication. Contract wording was corrected to
+nested editor-local BlockEvent index zero versus outer original request index;
+review reread the correction with no remaining finding. Parent reported compile/
+no-run-link/clippy checks for 340 authored bodies (339 Windows, one Unix-only),
+separate from this worker's source-only review and no execution. Evidence frozen.

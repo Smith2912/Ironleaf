@@ -1,9 +1,13 @@
 # Proposed M28 bound resident block intents
 
-Status: DESIGN ONLY. This original host policy connects existing Actors/Bindings
-to the proposed M27 ResidentInteractions owner. It establishes no authenticated
+Status: REVIEWED HISTORICAL DESIGN. M27 is separately published; the selected M28
+implementation subset and frozen API are described in M28_BOUND_BLOCKS.md. This
+requirements document records the independently drafted proposal, not runtime
+evidence. This original host policy connects existing Actors/Bindings
+to the M27 ResidentInteractions owner. It establishes no authenticated
 network identity, vanilla reach, inventory cost, breaking rules, loot or gameplay
-permission. No code, fixture or runtime is delivered by this document.
+permission. Code and prospective fixtures are separately authored/reviewed;
+no runtime is delivered or executed by this document.
 
 ## Pending custody and authority
 
