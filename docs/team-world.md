@@ -483,3 +483,26 @@ correction; protocol production/fixture review found none. Scoped move_actor-onl
 too_many_arguments allowance approved by lead preserves the explicit API. Numeric
 overflow/exhaustion guards source-reviewed, not fixture-forced. Owned sources/docs
 frozen for lead compile/publication; no test/callback/compiler execution here.
+
+## M20 independent actor intent review
+
+Read-only production review of actor_intents.rs found no blocker: exact original
+payload contains no actor identity/handle/revision, trusted caller binding remains
+separate, checked batch/step/query credits and fallible results precede all charges
+or actor attempts. FIFO errors consume accepted intents without rolling back prior
+successes; actor ownership revisions stay distinct from queue/world steps. Authored
+M20_ACTOR_REVIEW.md within exclusive docs ownership; no production edits, callbacks,
+tests, helpers, compiler, runtime, filesystem fixture or import execution.
+
+Final M20 read-only review of all nine independent actor intent fixture bodies found
+no required correction. Fixed signed/unsigned literal fields and malformed boundaries,
+trusted binding, FIFO revision/individual failure consumption, whole-preflight
+preservation, independent conservative work caps and generated collision/inventory
+connection match source without identity/permission/gameplay claims. Review docs
+frozen; no source changes, compilation, tests, callbacks or filesystem fixture runs.
+
+Final M20 envelope followup: reviewed original ID2 helper and two lead frame fixtures
+without correction. Full decode/payload validation precedes queue admission and only
+successful admission acknowledges consumption; explicit host bindings are absent
+from wire bytes. Eleven M20 fixture bodies reviewed in total, all source only.
+Owned review docs frozen again; no runtime/compiler/callback/test execution.

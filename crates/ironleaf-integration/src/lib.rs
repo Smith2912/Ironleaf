@@ -1,4 +1,5 @@
 //! Original internal mutation envelope, never a Minecraft packet schema.
+pub mod actor_intents;
 pub mod actors;
 pub mod checkpoint;
 pub mod edit_owner;
@@ -44,6 +45,39 @@ pub enum IntegrationError {
 pub enum SessionFrameError {
     Decode(IntegrationError),
     Session(session::SessionError),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ActorIntentFrameError {
+    Wire(WireError),
+    UnknownInternalCommand,
+    Intent(actor_intents::IntentParseError),
+    Queue(QueueError),
+}
+
+/// Original internal envelope ID2. Caller supplies actor binding after its own
+/// authority policy; these bytes never establish identity or grant permissions.
+/// Admission failure acknowledges no consumption and preserves queued intent.
+pub fn enqueue_internal_actor_intent_frame(
+    input: &[u8],
+    limits: FrameLimits,
+    handle: actors::ActorHandle,
+    expected_revision: u64,
+    queue: &mut actor_intents::ActorIntentQueue,
+) -> Result<Option<usize>, ActorIntentFrameError> {
+    let Some(packet) = decode_uncompressed(input, limits).map_err(ActorIntentFrameError::Wire)?
+    else {
+        return Ok(None);
+    };
+    if packet.id != 2 {
+        return Err(ActorIntentFrameError::UnknownInternalCommand);
+    }
+    let intent =
+        actor_intents::parse_actor_intent(packet.payload).map_err(ActorIntentFrameError::Intent)?;
+    queue
+        .push(handle, expected_revision, intent)
+        .map_err(ActorIntentFrameError::Queue)?;
+    Ok(Some(packet.consumed))
 }
 
 /// Route exactly one original internal command through bounded session ownership.

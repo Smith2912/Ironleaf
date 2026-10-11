@@ -243,3 +243,7 @@ Private synchronous generation spends reserved worst-case draw credits, includin
 ## M19 actor contract
 
 Actor admission errors retain the consumed incoming inventory. Private owner/slot/generation handles select only occupied current custody; exhausted counters do not wrap. Both operations check exact revision and checked successor before mutation/callback. Returned failures preserve position/inventory/revision, while successful blocked or zero-delta motion advances revision. Readonly view grants no mutable escape; retire returns owned state without retaining revision. No parsed input establishes identity or access permission, and caller collision effects remain outside rollback.
+
+## M20 requested intent contract
+
+Operation parsing is structural and allocates no identity or permissions. Trusted host handle/revision args are separate from input; handle possession still proves no authorization. Whole batch cap/step/query arithmetic/credits/results-reserve preflight precedes charging. Every accepted intent consumes one operation plus Move's conservative query allowance, even on stale or failed operations. Failed actor operations preserve authoritative state; earlier accepted success is not rolled back. Pending cancellation cannot reverse accepted effects. Caller-selected owner/world association remains external, and original frame acknowledgement refers only to queue admission.

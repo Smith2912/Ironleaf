@@ -150,3 +150,7 @@ World owns generation scheduler production/contracts. Simulation owns independen
 ## M19 ownership
 
 World owns actors production and custody contract; lead owns six independent actor fixture bodies, export, shared evidence and compilation/publication. Protocol independently reviews production/contracts/fixtures and freezes M19-only evidence. Simulation authors the separate M20 intent boundary in staging until M19 publishes. Existing four agents/models reused; no test/runtime/callback execution.
+
+## M20 ownership
+
+Simulation owns fixed-field intent parser/queue/dispatch and nine connected fixture bodies. Lead owns original internal frame adapter, two separate fixture bodies, export/shared evidence/compilation/publication. World and protocol independently review all production/eleven source fixtures/contracts, record findings and freeze evidence. M19 published and verified first; M20 test source staged outside Cargo discovery until then. All four existing teams/models retained, no execution by any team.

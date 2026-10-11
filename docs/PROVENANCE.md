@@ -201,3 +201,7 @@ Scheduler and resident command queue are independently authored internal policie
 ## M19 authoritative custody
 
 Actor ownership, handle generations and revision policy are independently authored internal contracts using existing original resident movement and inventory primitives and Rust std. No new external implementation, game data, dependency, identity or permission schema was imported. Six fixtures are authored source, never runtime captures. Existing original physics/collision/terrain and public-spec exposure limits remain accurate. No legal clean-room or vanilla/parity claim.
+
+## M20 internal intent and frame provenance
+
+The fixed operation payload, original internal ID2 envelope and conservative dispatcher reservations are original internal policies using existing authored bounded framing/actor contracts. They are not guessed game packet numbers or extracted layouts. No new external implementation, game data, dependency, identity or permission material was imported. Eleven source fixtures are authored examples rather than observed runtime/vanilla output. No tests, callback, helper, filesystem scenario, network/auth/crypto or game runtime executed; existing exposure and GPL-3.0-only attribution remain accurate.

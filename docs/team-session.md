@@ -431,3 +431,32 @@ inventory caps are not physical memory or callback work quotas. Explicit caller
 retirement handles custody; Drop/process loss remains outside preservation.
 Authentication, permissions, actor persistence and exact-release parity remain
 unsupported. M20 intent review is separate and is not included in this milestone.
+
+## M20 connected actor intent review addendum
+
+[M20_REVIEW.md](M20_REVIEW.md) records independent read-only intent production,
+contract and nine fixture bodies reviewed initially in the staging path before
+lead promotion after separate M19 publication. No required correction was found.
+The exported original actor-frame enqueue helper and two connected lead bodies
+were also reviewed without correction: eleven M20 bodies total. Consumed-byte
+acknowledgement follows successful queue admission only; incomplete/malformed/
+full-queue rejection preserves intent. Coalesced input acknowledges one frame.
+The fifteen-byte literal original ID2 frame supplies no actor or revision bytes.
+Fixed thirteen-byte parsing supplies operation fields only; the trusted caller
+chooses actor handle/revision, Actors owner, session and solid-state policy. No
+identity, authorization, world binding or release packet semantics follow.
+
+Complete batch/step/query-sum/credit/result-allocation preflight preserves queue,
+actor contents and credits on rejection. Accepted dispatch charges one operation
+per intent and the full query cap per move without refunds for stale/blocked/error
+outcomes. Serial individual failures consume intent and preserve earlier success.
+Queue-local step/results are not replay proof; cancellation drops pending intent
+only. Fixtures cover literal/truncation boundaries, conservative credits, capacity
+and overflow, revision/foreign/reused handles, generated collision/inventory,
+unavailable motion and query/distance errors. Step MAX/allocation failure remain
+source-only branches, not forced runtime observations.
+
+No compiler, tests/filesystem scenarios, callbacks/providers/runtime/HTTP or new
+research were executed by this reviewer. Logical caps do not promise physical
+memory, CPU fairness, authentication or Minecraft parity. Existing finite release
+and lawful-data evidence gates remain unchanged.

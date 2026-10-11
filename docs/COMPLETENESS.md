@@ -131,3 +131,7 @@ Bounded generation staging/commit/cancellation now owns the resident lifecycle. 
 ## M19 scope
 
 Bounded authoritative actor ownership now connects original resident point movement and inventory transfer. Six independent source fixtures compile only. No actor persistence, entity/gameplay packet mapping, vanilla physics, network identity or permission system is claimed. Original success-revision policy rejects duplicate old-revision attempts. M20 is being authored separately as bounded requested-intent parsing/dispatch; it is not exported or included in M19.
+
+## M20 scope
+
+Connected generated-terrain/actor/intent/movement/inventory behavior now has a bounded original queue, independent work reservations and explicit ordered outcomes. Nine dispatcher and two frame source fixtures compile only. Whole-batch rejection retains state; successful admission is pending intent and can later fail stale actor validation. Real network authority, actor persistence, vanilla physics/entity rules and release packet semantics remain absent. Source/compile checks establish none of those runtime properties.

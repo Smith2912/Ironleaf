@@ -307,3 +307,7 @@ GenerationScheduler owns the session, reserved job slots and private staged snap
 ## M19 authoritative actors
 
 Reserved slots own original position, bounded inventory and revision. Private process-owner/slot/generation handles reject retired/reused/foreign selection. Rejected admission returns complete incoming state; retirement returns it once. Exact revision and overflow preflight precede resident motion or inventory transfer. Returned failures preserve actor state; successful operations advance revision even for blocked/no-position-change movement. Actor and world custody remain separate: motion neither mutates world nor advances its step, and world checkpoint does not persist actors. No handle parsing, authentication or permissions.
+
+## M20 intent-to-actor path
+
+A fixed thirteen-byte original operation parser yields requested movement or same-actor transfer only. The host supplies private handle/revision binding externally. Reserved FIFO dispatch checks batch cap, step overflow, checked aggregate query credits, available operations and complete result reservation before effects. Accepted attempts execute serially; stale/failed actor operations emit outcomes and consume intent without rolling back earlier success. Fixed caller collision policy uses resident reads only. Original ID2 frame admission acknowledges only successful queue push, not actor success. No parsing-based identity, permission or authentic player binding is supplied.
