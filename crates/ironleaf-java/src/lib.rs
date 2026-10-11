@@ -7,6 +7,8 @@ pub mod configuration_exchange;
 pub mod configuration_frame;
 pub mod configuration_nested;
 pub mod connections;
+pub mod core_profile;
+pub mod core_profile_preview;
 pub mod driver;
 pub mod gameplay;
 pub mod gameplay_inventory;

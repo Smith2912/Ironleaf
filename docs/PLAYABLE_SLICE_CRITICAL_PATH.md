@@ -125,3 +125,13 @@ integration, not a playable-server completion or supported playtest date.
 The [spawn/chunk follow-up](M62_SPAWN_CHUNK_FACTS_RELAY.md) records the full relayed
 serialization facts and existing logical-palette/light compatibility gaps before
 wire conversion. All19 synthetic envelopes are checked,17 typed/two unsupported.
+
+M63 builds an immutable45-entry/32-family selected core-pack candidate with scoped
+dynamic IDs, seven declared dependencies and three concrete timeline/static tags.
+The exact one-core-pack semantic echo gates a complete33-frame omitted-value
+preview; no FinishConfiguration or active adapter follows. The static infiniburn
+membership is narrowly resolved;14 empty families and broader/client-only consumers
+are acceptance limits, not exhaustive optional-consumer prerequisites. All694
+original tests passed. [Artifact contracts and execution evidence](M63_CORE_PROFILE_INTEGRATION.md).
+[Grounded authentication facts and remaining implementation gaps](M63_AUTH_TRANSITION_FACTS_RELAY.md)
+keep the actual auth/wire/Join/chunk gates distinct from this candidate profile.
