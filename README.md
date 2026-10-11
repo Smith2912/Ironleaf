@@ -95,3 +95,4 @@ M41 adds [bounded nested configuration payloads](docs/M41_REQUIREMENTS.md) and a
 [pure first-frame helper](docs/M41_FRAME_CONTRACT.md). Registry/tag/pack/report
 fields share aggregate bounds; borrowed structural NBT proves no component or
 registry semantics. Authentication, bootstrap and finish remain blocked.
+M42 adds [bounded resident state projection](docs/M42_WORLD_CONNECTION_DESIGN.md) using explicit caller mappings and immutable owner custody. Six more fixtures compile only; [integration evidence](docs/M42_INTEGRATION.md) records the current gates. No registry dataset, palette or chunk packet is supplied.

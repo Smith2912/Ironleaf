@@ -300,3 +300,7 @@ standard-library-only implementation; there is no Cargo registry/Git dependency,
 external download, vendoring or software install. The boundary permits structural
 borrowed NBT validation with explicit limits, never authenticated identity,
 semantic components, actual registry membership or enabled configuration finish.
+
+## M42 resident projection
+
+Independently authored logical section projection and six fixtures use only existing original world/session APIs and fictional explicit mappings. Four teams source-reviewed them. No game implementation, registry data, assets, packet value, external dependency or license changed. Prior reference exposure is unchanged; this is not a legal clean-room claim or verified game behavior.

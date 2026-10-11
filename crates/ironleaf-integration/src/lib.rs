@@ -28,6 +28,7 @@ pub mod recovery_receipts;
 pub mod resident_actor_admission;
 pub mod resident_interactions;
 pub mod retained_sizes;
+pub mod section_projection;
 pub mod session;
 pub mod session_queue;
 

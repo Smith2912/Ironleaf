@@ -160,3 +160,6 @@ duplicate ordering, without installing registries, accepting packs or enabling
 finish. Consult M41_REQUIREMENTS/EVIDENCE/INTEGRATION for current limits. Actual
 bootstrap contents/order/omission, component meaning, server-link details,
 dialog/custom-click disputes, secure login and compatible play remain unresolved.
+## M42 original world projection
+
+Readonly logical 16-cube output now connects resident original states to explicit opaque caller IDs under shared cell/comparison credits and immutable owner/map borrows. This supplies no Minecraft palette, registry membership, send freshness after borrows end or configuration/play activation. Finite evidence for actual outbound section/chunk layout and bootstrap contents/order remains the next protocol prerequisite, alongside secure login.
