@@ -18,3 +18,6 @@ pub mod retained_sizes;
 
 pub mod play;
 pub mod play_frame;
+
+pub mod chunk_builder;
+pub mod chunk_builder_frame;

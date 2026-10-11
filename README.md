@@ -100,3 +100,5 @@ M42 adds [bounded resident state projection](docs/M42_WORLD_CONNECTION_DESIGN.md
 M43 adds an [original bounded palette container](docs/M43_PALETTE_CONTRACT.md) over resident projections. Seven more fixtures compile only. [Compiler evidence](docs/M43_INTEGRATION.md) distinguishes original packing from unverified Minecraft section encoding.
 
 M44 adds [bounded candidate play payloads](docs/M44_PLAY_CONTRACT.md) and [pure outbound framing](docs/M44_FRAME_CONTRACT.md) for keepalive, position and opaque chunk/light outer data. [Compiler evidence](docs/M44_INTEGRATION.md) records thirteen new unrun bodies and the typed-builder/section/bootstrap gaps.
+
+M45 adds [typed bounded chunk outer construction](docs/M45_CHUNK_BUILDER_CONTRACT.md) connected to candidate framing. Ten new bodies compile only. The [capability map](docs/REMAINING_CAPABILITIES.md) names concrete remaining server features and evidence gates; M46 proceeds with original world light computation.

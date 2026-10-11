@@ -167,3 +167,7 @@ Readonly logical 16-cube output now connects resident original states to explici
 ## M44 bounded play candidate codecs
 
 A finite pinned relay supports pure keepalive, position/acceptance and opaque chunk/light outer parsing/encoding plus frame construction. Float bits and ordered data remain explicit. Current game-mode VarInt is corroborated by authored prose; previous-mode sentinel still gates join-game. Typed outer construction, section spatial/order/count evidence, registry/dimension association, light semantics, bootstrap and secure login remain next gates. No phase or client join is enabled. See M44_PLAY_FACTS_RELAY and M44_INTEGRATION.
+
+## M45 typed outer construction
+
+Explicit host fields now construct validated candidate chunk outer payloads and frames without a pre-encoded input. Opaque sections, registry/dimension/light semantics and activation stay gated. The next source operation computes original bounded block light under declared host policies; concrete remaining executable capabilities are in REMAINING_CAPABILITIES.md.

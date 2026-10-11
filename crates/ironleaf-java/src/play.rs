@@ -66,7 +66,7 @@ impl From<Mutf8Error> for PlayError {
     }
 }
 #[derive(Clone, Copy)]
-struct Budget {
+pub(crate) struct Budget {
     limits: PlayLimits,
     entries: usize,
     text: usize,
@@ -75,7 +75,7 @@ struct Budget {
     work: usize,
 }
 impl Budget {
-    fn new(limits: PlayLimits) -> Self {
+    pub(crate) fn new(limits: PlayLimits) -> Self {
         Self {
             limits,
             entries: limits.nested.maximum_entries,
@@ -85,17 +85,25 @@ impl Budget {
             work: limits.nested.maximum_work_units,
         }
     }
-    fn work(&mut self, n: usize) -> Result<(), PlayError> {
+    pub(crate) fn work(&mut self, n: usize) -> Result<(), PlayError> {
         self.work = self.work.checked_sub(n).ok_or(PlayError::WorkLimit)?;
         Ok(())
     }
-    fn entries(&mut self, n: usize) -> Result<(), PlayError> {
+    pub(crate) fn entries(&mut self, n: usize) -> Result<(), PlayError> {
         self.entries = self.entries.checked_sub(n).ok_or(PlayError::EntryLimit)?;
         self.work(n)
     }
     fn text(&mut self, n: usize) -> Result<(), PlayError> {
         self.text = self.text.checked_sub(n).ok_or(PlayError::TextLimit)?;
         self.work(n)
+    }
+    pub(crate) fn remaining_work(&self) -> usize {
+        self.work
+    }
+    pub(crate) fn next_pass(&self) -> Self {
+        let mut next = Self::new(self.limits);
+        next.work = self.work;
+        next
     }
 }
 fn exact(r: &Reader<'_>) -> Result<(), PlayError> {
@@ -171,7 +179,10 @@ fn walk(value: ValueView<'_>, b: &mut Budget) -> Result<(), PlayError> {
     }
     Ok(())
 }
-fn compound<'a>(r: &mut Reader<'a>, b: &mut Budget) -> Result<Option<&'a [u8]>, PlayError> {
+pub(crate) fn compound<'a>(
+    r: &mut Reader<'a>,
+    b: &mut Budget,
+) -> Result<Option<&'a [u8]>, PlayError> {
     let tag = *r
         .remaining()
         .first()

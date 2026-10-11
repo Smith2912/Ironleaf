@@ -312,3 +312,7 @@ Original first-occurrence opaque-ID palettes and low-first non-crossing numeric 
 ## M44 finite play facts and original codecs
 
 Parent finite relay cites pinned mj41/Dallas schemas and authored BungeeCord/NeoForged prose in M44_PLAY_FACTS_RELAY.md. This executor did not fetch/import schemas, game implementation, linked decompiled diffs, archives, assets or registry contents. Independently authored codecs retain opaque sections, raw float bits and structural compound NBT with explicit bounds. Four-team complete source review covers thirteen unexecuted fixture bodies. No dependencies/licenses changed; shared derived provenance and prior reference exposure remain documented, without legal clean-room or compatibility claims.
+
+## M45 typed outer construction
+
+Typed construction reuses the finite M44 factual relay and original crate-private bounded NBT budget/validator. Ten authored fixture bodies and complete source received four-team review; a fixture borrowing error was compiler-diagnosed and repaired with immutable inputs. No implementation/schema/registry/asset data was fetched/imported, dependencies/licenses changed or runtime executed. Prior exposure and compatibility/clean-room limitations remain unchanged.
