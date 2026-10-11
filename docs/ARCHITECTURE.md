@@ -5,7 +5,8 @@
 The first compatibility comparator is the owner's requested Java Edition 26.3.
 The official release announcement confirms that release label; exact build
 identity is anchored to verified official metadata: protocol 777 and world data
-version 5023. Packet schemas, registry schema and wire limits remain unverified.
+version 5023. Full packet/profile and registry schemas remain unverified; bounded
+derived handshake/status/login layouts are recorded separately with their limits.
 Human-written code is not presumed inferior;
 existing implementation incompatibility has not been measured by this work.
 The rewrite is an ownership and design decision, not a proven speed improvement.
@@ -26,6 +27,12 @@ Current compile-only authority allows no runtime parity claim. User-run checks
 will eventually supply observations; no oracle is launched by agents. A finite
 scenario set cannot establish universal parity. No supported gameplay coverage
 exists at this milestone.
+
+M16 supplies public-spec Java numeric primitives and an independently authored
+random-column terrain policy. Its staged snapshots connect to dirty editing and
+point movement; this internal terrain is separate from vanilla noise, biomes,
+surfaces, structures and lighting. Java PRNG arithmetic does not establish game
+PRNG selection, seed derivation or generation call order.
 
 ## Proposed ownership and data flow
 
@@ -278,3 +285,13 @@ configuration/play. Status transport still rejects login. Security primitives,
 service identity verification, negotiated switch timing and prerequisites need
 further evidence and reviewed dependencies. Derived-source agreement and compile
 checks do not establish runtime or official schema compatibility.
+
+## M16 connected generation
+
+Public JavaSE25 Random/Math/JLS contracts guide independently authored integer
+primitives; original draw budgets preserve state on failure. The random-column
+terrain rule uses caller y bounds and opaque states with separate sample/draw/entry
+caps, complete staging and canonical snapshots. A tighter editor cap applies before
+generation; the resulting dirty owner connects edits, checkpoint tokens and bounded
+point-cell motion. No vanilla pipeline, data, height, registry or physics is inferred.
+See M16_GENERATION.md, M16_GENERATION_INTEGRATION.md and DEVELOPMENT_BLOCKERS.md.

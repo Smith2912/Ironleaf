@@ -43,3 +43,18 @@ asserted. Existing PROVENANCE.md records broader prior exposure; this plan is no
 a legal clean-room claim. A future original generator can advance with openly
 documented original policies; a game-compatibility claim remains blocked by the
 unresolved authorized algorithm/data/evidence inputs above.
+
+## M16 original bounded first generator
+
+M16 now implements a narrow Java SE25 numeric subset (seeded48-bit Random stream,
+bounded integer selection with original draw caps, signed-half long construction,
+i32 floor division/modulus) from the primary specifications, plus a separately
+original coordinate-mixed random-column height generator. M16_GENERATION.md records
+API, arithmetic, specification snippet exposure, staging and per-call bounds. The
+generator has explicit caller height/default/fill choices and no generic noise/data
+table or release-specific world pipeline. Coordinate determinism is not terrain
+smoothness or game-parity evidence. Prior ACM paper retrieval failure remains;
+no paper contents or implementation were admitted later. The release algorithm/
+data/rights gaps in the sequence above remain unresolved, as do any runtime oracle
+authorization and game registry mappings. No earlier compatibility gap is closed
+merely because a small numeric subset and original terrain policy now exist.

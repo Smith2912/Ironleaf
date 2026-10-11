@@ -221,3 +221,13 @@ semantic gates. A decoded hello is an untrusted name/UUID claim; LoginGate stops
 AuthenticationBlocked and supplies no success/bypass/configuration transition.
 Existing status transport still rejects login. No encryption/compression/auth mode
 or negotiated state changes follow from field encoding.
+
+## M16 generation contract
+
+Java primitive rules and original resource/terrain policy remain distinct. Bounded
+nextInt uses staged state; failures preserve caller PRNG. Generation validates whole
+coordinate/y scope and column/draw caps, shares draw credits and counts actual entries
+before exact fallible Vec reservation. It emits a complete sorted non-default snapshot
+without world effects. Editor integration clamps the entry cap and creates a dirty
+owner with no persisted generation; existing BTreeMap OOM and runtime acceptance
+limits remain. No game registry, height/noise/biome pipeline or implicit I/O.

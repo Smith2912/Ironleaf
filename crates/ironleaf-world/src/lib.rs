@@ -3,6 +3,8 @@
 //! The 16-cell horizontal partition is an original policy, not a claim of
 //! compatibility with a particular game release or persisted world format.
 
+pub mod generation;
+pub mod java_numeric;
 pub mod snapshot;
 
 use std::collections::BTreeMap;

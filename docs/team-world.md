@@ -401,3 +401,29 @@ M15 source/docs frozen; no compilation or execution by this team.
 
 Final independent boundary fixture covers profile/identifier/value32767 unit caps,
 property64 and signature1024 (supplementary characters), plus each +1 rejection.
+
+## M16 Java numeric subset and original generation
+
+Authored world/src/java_numeric.rs, generation.rs and M16_GENERATION.md plus appended
+WORLDGEN_REQUIREMENTS. Retrieved primary JavaSE25 Random/Math/JLS specifications,
+including publicly displayed illustrative algorithms; independently authored numeric
+rules with positive-cutoff rejection, signed-half long construction and explicit
+floor/modulus overflow. No linkedimplementation/fixturedata imported. Original staged
+256-column generation uses calleropaque states/y-range, a new wrapping coordinate mix,
+shared draw/sample/entry budgets and exact-count fallible snapshot reservation with
+canonical sorting. No Java/game seed graph, noise/biome/registry/height parity implied.
+Lead owns modules/integration/compile, simulation source fixtures, protocol review.
+No tests/compiler/helpers/gamearchive/runtime/install/deployment executed by this team.
+
+Final M16 read-only review: ten independent numeric/generation fixtures and two
+lead-owned generated-editor/motion fixtures found no required correction. Manual
+origin LCG/high-bit arithmetic supports the original bound2/bound4 height vectors.
+Lead and simulation production reviews also found no required correction. All owned
+M16 source/docs frozen; test compilation remains lead-owned and no fixture/helper
+was executed by this team.
+
+Final narrow M16 review confirmed the added negative-low-word next_long edge in the
+existing fixture: hand base65536 carries produce second-state limbs43887/20792/54489,
+matching signed-low addition and the explicit2^32 unsigned-composition difference.
+No required correction, production edit, helper calculation execution or new test
+body; owned docs frozen again after this evidence append.

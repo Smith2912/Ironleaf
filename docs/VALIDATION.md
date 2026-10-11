@@ -535,3 +535,26 @@ login; the pure gate stops at AuthenticationBlocked with no bypass/success metho
 Codec fields do not enable authenticated login, negotiated compression/encryption,
 configuration/play, or a broad Java26.3 profile. Runtime fairness/liveness and
 compatibility remain user-owned unverified gates.
+
+## M16 compile-only evidence - 2026-10-11
+
+Final cargo fmt/check, offline all-target workspace compilation, --no-run test-source
+linking and clippy with warnings denied passed using installed Windows Rust1.97.1,
+two jobs and CARGO_INCREMENTAL=0. Nine crates,229 authored test functions,228 Windows
+enabled; the existing Unix-only fixture remains source-reviewed only. Five numeric,
+five original terrain and two editor/edit/movement source fixtures compiled and
+never executed. Independent production/fixture reviews found no remaining blocker,
+including hand-derived signed-low nextLong arithmetic and origin terrain heights.
+No helper calculations, Java oracle, game/server/client/test/callback execution,
+filesystem scenario, auth/crypto request, credential, install or deployment.
+
+JavaSE25 public Random/Math/JLS pages were researched, including illustrative API
+algorithm snippets, without linked implementation/data imports. Exact numeric
+scope and original draw rollback policies remain distinct from unverified game
+PRNG family/seed/call order. Terrain mix, height/range/opaque-state policies are
+original internal behavior rather than vanilla noise/biomes/structures/lighting.
+Generation stages canonical output with bounded samples/draws/entries and fallible
+actual-size reservation; generated editor bounds precede construction. Existing
+BTreeMap infallible OOM remains a separate limitation. Runtime numerical/world/
+physics compatibility and performance remain unverified. M17 provider source is
+being authored separately and is not exported or published in M16.

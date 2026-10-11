@@ -672,3 +672,55 @@ publication. Authentication, encryption, compression, negotiation, configuration
 transport integration and runtime release acceptance remain unsupported/unproved.
 No external implementation, decompiled code, full dataset or assets were read or
 imported here; parent evidence confidence and existing provenance/license apply.
+
+## M16 numeric and original terrain source fixtures
+
+Added five fixture bodies in `world/tests/java_numeric.rs` and five in
+`world/tests/generation.rs`. Numeric expected values were derived by written
+integer arithmetic from the frozen public-spec contract, without executing a
+helper, Java oracle or test. Seed A=25214903917 gives state0, then11 and
+277363943098, whose high32 bits are4232237. State1 advances to25214903928 with
+high31 bits192374. The explicit product A*A+11=635791379543541942900 decomposes
+as2258784*2^48+205749139540596, whose high32 bits are3139482720. Negative seed
+masks, invalid bit widths, two-draw long composition, power/non-power bounds,
+zero/invalid draw budgets, rejecting final residue groups with unchanged PRNG
+state, signed floorDiv/floorMod and MIN/-1/zero branches are covered in source.
+The signed-low nextLong edge additionally uses hand base65536 multiplication:
+state1 limbs[2676,46176,47904] times A limbs[58989,57068,5], plus11, produce
+low48 limbs[43887,20792,54489]. State2 is234029835660143, high32 is3571011896
+or signed-723955400. The expected signed composition uses literal words and
+asserts that unsigned-low composition would differ by exactly2^32.
+
+Terrain fixtures use only the original column policy. At seed0/global(0,0), the
+original mix is0; hand-derived next31=1569741360 makes power bound4 choose height2.
+The fixture independently expects local origin entries y=-3,-2. Other source
+cases cover repeatability, strict canonical entry ordering/local coordinates,
+exact/below sample/draw/entry caps, empty range, equal default/fill state, negative
+chunks, vertical signed extremes, legal chunk-coordinate edges and conservative
+overflow/invalid-span rejection. No vanilla chunk or gameplay data is expected.
+
+Read-only numeric/generation production review found no required correction.
+PRNG draw-cap failures stage and preserve state; accepted residue-domain arithmetic
+avoids signed overflow, floor division handles the exceptional wrapped Java case,
+and terrain samples into fixed256 storage before exact-count reservation and
+canonical sorting. Coordinate/span checks precede sampling; default-equal fill
+still samples but emits no default entries. The lead's generated-editor adapter
+and two connected fixtures were reviewed without a finding: tighter editor cap
+precedes staging, new owner is dirty/revision0/unpersisted, origin collision then
+CAS removal advances the checkpoint token, and unavailable neighboring reads
+preserve the actor without loading. World independent review of all ten bodies
+and the final signed-low-word edge found no required correction, including the
+hand-calculated limb carries2408 and43893.
+
+No compiler, tests, numeric helper/oracle, callbacks, program, client/server or
+filesystem fixture executed by this team. Lead owns compile-only checks and
+publication. The primitive specification and original resource/mix policies are
+distinct; runtime Java numeric equivalence and terrain/gameplay acceptance remain
+unproved. No external implementation, decompiled code, full dataset or game assets
+were imported. Existing provenance/license apply.
+
+Parallel read-only M17 provider-contract review found no required correction:
+planning evidence defaults unverified, request/response shapes are bounded/private,
+exact binding/name/UUID validation produces a private correlation claim, redacted
+Debug preserves content, and no gate consumer/provider implementation/invocation
+exists. Caller/provider Verified assertions establish no authentication permission.

@@ -23,7 +23,8 @@ remain pending even as implementation proceeds.
 | Original bounded host lifecycle | One resident editor; load/create exclusivity, explicit dirty-discard and returned shutdown ownership | M7 compile-only evidence | No automatic save/cleanup; dropping owner/process still loses RAM; no Java packet mapping |
 | Original operator application | Bounded status/create/load/edit/checkpoint/unload grammar and ordered outcomes | M8 compile-only evidence | Caller-owned library boundary, no executable/server/Minecraft command mapping |
 | Vanilla region/persistence/recovery | Not implemented | N/A | Missing format/recovery implementation |
-| Terrain/noise/biomes/structures/lighting | Not implemented | N/A | Missing specified algorithms and lawful data |
+| Java numeric/random primitives | Original public-spec Random48, bounded nextInt/nextLong and i32 floorDiv/floorMod | M16 compile/source evidence only | API rules scoped; no Java runtime or game generator equivalence observed |
+| Terrain/noise/biomes/structures/lighting | Bounded original random-column test terrain and staged dirty editor; vanilla pipeline absent | M16 compile/source evidence only | Missing release pipeline, lawful data and runtime acceptance |
 | Tick ordering and block mutation infrastructure | Original ordered commands plus bounded FIFO | Passed check/clippy; test source compiled only | Not Minecraft tick rules |
 | Movement/collision/physics/prediction | Original bounded integer-cell point motion and resident-query wrapper; Java physics/prediction absent | M10 compile-only evidence | No AABB/gravity/velocity/tick/player parity; opaque caller collision policy |
 | Inventory transaction infrastructure | Original bounded transfer implemented | Passed check/clippy; test source compiled only | Not Minecraft item/container rules |
@@ -108,3 +109,13 @@ RSA/key/challenge/digest/session-service/identity-binding evidence and reviewed
 crypto/TLS dependencies plus exact flush/switch/prerequisite ordering. Further pure
 compression envelope work can proceed only under explicit original bounds and
 separate evidence, without activating a network login or weakening online mode.
+
+## M16 scope and safe progress
+
+Public-spec Java numeric arithmetic and original bounded column terrain now connect
+to dirty resident editing/checkpoint tokens and original collision queries. Twelve
+new fixture bodies compile only. No Java runtime, game data or vanilla-generation
+pipeline is used. DEVELOPMENT_BLOCKERS.md separates user-run acceptance/data
+permission from developer evidence gaps and safe work; no further proceed is needed.
+Next connected milestone installs staged generation into WorldSession with aggregate
+capacity/conflict checks, while pure auth-provider assertions remain fail-closed.

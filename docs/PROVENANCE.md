@@ -177,3 +177,15 @@ in M15_LOGIN_EVIDENCE and JAVA_CONNECTION_ROADMAP. This worker made no discovery
 HTTP authentication or crypto/source lookup. Endpoint facts are not authentication
 authorization; historical mechanics are not modern verified protocol choices.
 The gate remains fail-closed and no new dependency, secret or session is created.
+
+## M16 public algorithm exposure and original terrain
+
+World team retrieved public JavaSE25 Random/Math/JLS API specifications, including
+illustrative Random algorithm snippets, as recorded in M16_GENERATION.md. No linked
+implementation, game source/archive/registry/assets or external fixture dataset was
+read/copied/imported. Numeric code independently expresses documented mathematics,
+including positive-cutoff rejection rather than mechanically translating pseudocode.
+Draw-budget rollback and all global-column seed mixing/heights/staging are original
+policies. No new dependency/licence import. Hand-derived fixture arithmetic is source
+only; no helper, Java oracle, test or game runtime executed. Prior exposure remains
+accurate; no legal clean-room, vanilla terrain or observed numeric parity claim.

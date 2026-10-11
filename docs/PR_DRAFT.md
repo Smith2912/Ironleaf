@@ -1,35 +1,27 @@
 ## Description
 
-Original Rust Ironleaf replacement in an isolated branch. Nine library crates
-separate bounded wire/NBT, opt-in Java candidate state, world/simulation and storage;
-the old main/review fork and Railway baseline remain preserved.
+Original Rust Ironleaf replacement in an isolated branch; nine bounded library
+crates preserve the old main/review fork and Railway baseline.
 
-M14 bounds connection admission, generation handles, logical buffer reservations
-and shared sweep work. Full-cycle starts rotate; close/cancel/retire keep explicit
-transport custody. M15 adds pure borrowed login payload codecs for eleven relayed
-layouts, fixed sixteen-property storage and counted bounded payload writers. A
-separate LoginGate returns an untrusted hello claim then stops at AuthenticationBlocked.
-There is no bypass, authenticated-success, security installation or configuration
-transition; existing status transport still rejects login.
-
-Field/resource caps, derived-source provenance and unvalidated semantic boundaries
-are explicit. Parent endpoint metadata and historical crypto mechanics document
-remaining host/service/identity/negotiation evidence; they authorize no auth traffic.
-No imported game implementation/data, full release profile or deployment is supplied.
+M16 adds independently authored JavaSE25 Random48/integer arithmetic primitives and
+an explicitly original random-column terrain rule. Shared sample/draw/entry bounds,
+full coordinate/range validation and exact staged output reservation precede editor
+construction. Generated dirty residents connect to compare-and-set edits, checkpoint
+tokens and original bounded point-cell movement. No vanilla height/noise/biome/
+registry/structure/lighting/physics rules are guessed. Java API mathematics does not
+identify Minecraft's PRNG choices or stream order. Login remains unsupported by the
+status transport and the pure gate remains AuthenticationBlocked.
 
 ## Validation
 
-Four-team source review; formatting, offline two-job all-target compilation,
---no-run linking and clippy passed.217 authored test functions,216 Windows enabled;
-one Unix-only fixture source-reviewed. Eleven new codec plus three gate fixtures
-compiled and never executed. No tests, callbacks, crypto/auth requests, credentials,
-sockets/server/client/oracle/gameplay, filesystem scenarios, installs, dependencies,
-deployment, merges or agent PRs. Human owns PR opening and runtime acceptance.
-
-Logical reservations are not exact heap/time quotas. Fairness/liveness, Java26.3
-compatibility, authenticated identity and security negotiation remain unverified.
-Next authenticated slice needs reviewed cryptographic/service/identity binding and
-exact modern activation ordering; online-mode security stays fail-closed. This
-replacement must not deploy over the old baseline or merge as routine fork cleanup.
+Independent source/provenance reviews, formatting, offline two-job all-target check,
+--no-run fixture linking and clippy passed.229 authored test functions,228 Windows
+enabled; one existing Unix-only fixture source-only. Five numeric, five terrain and
+two connected fixtures compiled and never executed. Literal arithmetic is hand-derived,
+not captured Java/vanilla output. No helper/test/runtime/auth/crypto/game/server/client/
+filesystem execution, installs, dependencies, deployment, merges or agent-opened PR.
+Runtime compatibility/performance and BTreeMap recoverable OOM remain unverified.
+Human owns PR opening and runtime acceptance. This original terrain is not vanilla
+terrain or a 1:1 claim; no deployment over the baseline or routine main merge.
 
 > This description was drafted by an AI agent (Codex, GPT-6).

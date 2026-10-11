@@ -128,3 +128,13 @@ literal codec fixture source; protocol records bounded parent evidence and revie
 all source/contracts/fixtures. Lead owns fail-closed gate and its three source
 fixtures, module wiring, shared docs, final compilation and isolated publication.
 M14 published first. No authentication, crypto, secrets, services or runtime checks.
+
+## M16 ownership
+
+World owns Java numeric/generation source and primary-spec research/contracts;
+simulation independently authors five numeric and five terrain source fixtures.
+Lead owns module exports, generated editor adapter and two edit/movement fixtures,
+shared documentation, compile-only verification and isolated publication. Protocol
+reviews connected editor integration while independently developing the separate
+M17 pure provider contract. World/simulation independently cross-review all M16
+source; auth source is not exported or included in the M16 publication.
