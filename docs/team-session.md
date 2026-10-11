@@ -132,3 +132,21 @@ from malformed groups. Private typed containers follow full structural validatio
 and preserve absolute depth. Unit equality and raw-name lookup remain separate.
 A minor UTF-16 documentation wording clarification was sent to the lead; detailed
 review evidence and limits are in M4_PROTOCOL_RESEARCH.md.
+
+## M5 writer/record evidence addendum
+
+[M5_PROTOCOL_RESEARCH.md](M5_PROTOCOL_RESEARCH.md) cites Oracle's canonical
+writeUTF encoding and u16 byte-prefix contract. Writing preserved UTF-16 units
+normalizes accepted compatible overlong/raw-NUL bytes explicitly; it promises
+unit roundtrip rather than arbitrary byte roundtrip. The small Ironleaf chunk NBT
+record is original schema with opaque state IDs. Near-term work should connect
+that record to host-native atomic persistence and a bounded original gameplay
+slice; release packet fields remain unproven. No broad searches or runtime checks
+occurred in M5.
+
+Read-only M5 writer/record/integration review found no blocking production issue.
+Text and record writers complete policy/size/capacity preflight before mutation;
+record decoding is bounded before staged allocation and precedes world restore.
+A duplicate-field test offset was reported and corrected by its owning worker,
+then verified in source. No tests ran; detailed extents and review limits are in
+M5_PROTOCOL_RESEARCH.md.

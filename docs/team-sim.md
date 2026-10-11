@@ -249,3 +249,46 @@ Source review and fixtures do not establish execution evidence. Lead owns
 compile validation; no compiler, tests, server, client, installation or oracle
 was executed by this team. Text validation/iteration allocates no heap memory,
 so no allocation-failure error or allocator-injection claim was introduced.
+
+## M5 canonical modified UTF-8 writer and storage review
+
+This milestone authored only `ironleaf-nbt/src/text_write.rs`,
+`tests/text_write.rs`, `docs/MODIFIED_UTF8_WRITE.md` and this append. Lead owns
+module integration and compilation. The writer accepts immutable raw u16 units,
+measures checked canonical body bytes, enforces byte/unit policies, validates
+prefix representation and output capacity, then emits into caller-owned memory.
+All returned errors precede every mutation; unused output tails remain untouched.
+It allocates no heap memory and performs no scalar or replacement conversion.
+
+Seven independently authored synthetic test bodies describe canonical byte
+boundaries, NUL and supplementary/unpaired units, paired unit validation,
+prefixed reader pairing, all shorter output capacities, byte/unit policy failure
+atomicity, empty writes, 65535/65536 body lengths and compatible-byte spelling
+normalization. Large fixture allocations exist only in test source. No test ran.
+Checked arithmetic failure branches were reviewed but cannot be exercised with
+small practical input slices. Unit round-trip does not claim byte spelling
+preservation after permissive decode and canonical encode.
+
+Java 25 DataOutput.writeUTF public prose was read at the precise link recorded in
+MODIFIED_UTF8_WRITE.md. Displayed encoding expressions were visible, with no
+copying or mechanical translation; the authored emission uses base-64 digits.
+No JDK source, external codec, game asset, decompiled code or runtime oracle was
+used. GPL-3.0-only and the existing prior-exposure acknowledgment apply.
+
+Read-only review of `ironleaf-storage/src/lib.rs` found no required correction.
+The writer validates count, checked size, entries and output capacity before its
+first byte write (59-73). Fixed field names independently total 86 unnamed or
+101 named bytes, with 45 bytes per entry, matching the measured constants.
+Named mode uses the exact original root name; unnamed mode requires a compound.
+The reader validates all root structure before typed schema traversal (154-162),
+rejects unknown, duplicate, missing and wrong-type fields, checks version and
+long-to-u32 state ranges, and requires compound list elements. Derived parser
+tag budget `6 + 5 * entries` and depth four agree with the schema. Independent
+entry count is checked before fallible output-vector reservation (185-187).
+Semantic entry validation precedes snapshot publication (189-196). Neither
+operation accesses or mutates a live store, and writer failures leave output
+unchanged. Source review does not establish runtime or allocator-fault evidence.
+
+No compiler, tests, server/client, install or release check ran in this team.
+Original-record and text policies introduce no vanilla storage or Java-runtime
+compatibility claim. Integration lead owns the remaining compile gate.

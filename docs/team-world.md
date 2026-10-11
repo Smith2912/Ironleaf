@@ -150,3 +150,31 @@ validation. Raw-name lookup remains separate from decoded-unit equality. The
 simulation reviewer independently found no required correction in views source,
 eight tests or NBT_VIEWS.md. These are source-review findings, not runtime parity
 or executed test evidence.
+
+## M5 original chunk NBT record
+
+Authored `ironleaf-storage/src/lib.rs`, eleven source-only tests in
+`ironleaf-storage/tests/record.rs`, and [CHUNK_RECORD.md](CHUNK_RECORD.md). This
+small paired writer/reader uses the owner's custom schema, separate from vanilla
+chunk persistence and from the earlier ILCS snapshot byte format. Fixed layout
+sizes were independently recomputed as 86/101 base bytes plus 45 per entry.
+Writer validates all entries, checked sizes and output capacity before touching
+the caller buffer; its fixed scalar/ASCII commit allocates no heap. Reader uses
+fully validated borrowed typed views, strict unique raw field matching and an
+independent entry cap before fallible staged snapshot allocation.
+
+No world mutation, file I/O, compression, generic owned NBT AST, external code,
+game artifact or compatibility claim was added. The simulation team's initial
+independent read-only source review found no required correction and confirmed
+the size formulas, derived structural budgets and allocation preflight. Protocol
+review is separately coordinated. This team performed no compile or execution;
+lead owns shared Cargo, integration and compile evidence.
+
+M5 read-only text-writer review found unit/byte sizing, canonical groups, prefix
+representation and output capacity checked before mutation, with original UTF-16
+units and unused output tail preserved. Integration review found strict complete
+record decoding before separate atomic world restoration; the boundary accepts
+no simulation/queue handles. Protocol production review found no blocking source
+issue; its duplicate-field fixture offset observation had already been corrected
+to index 42 during this team's manual fixture review. No reviewed foreign-owned
+file was changed and no runtime parity is implied by these source reviews.

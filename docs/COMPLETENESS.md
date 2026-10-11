@@ -17,7 +17,8 @@ remain pending even as implementation proceeds.
 | Chunk coordinate and resident state ownership | Original resident store plus validated snapshot restore | Passed check/clippy; test source compiled only | Not a vanilla world implementation |
 | Internal snapshot serialization | Bounded original ILCS v1 codec plus atomic decode/restore | M2 compile evidence in VALIDATION.md | No vanilla format or durability claim; assertions unexecuted |
 | Uncompressed NBT structure/views | Borrowed bounded parser/views, named/unnamed modes and internal frame integration | M4 compile evidence in VALIDATION.md | Historical format only; release schema unverified |
-| Modified UTF-8 | Bounded explicit canonical/DataInput-compatible validation; UTF-16 units and fallible scalars | M4 compile evidence in VALIDATION.md | Public encoding API based; not runtime/release acceptance proof |
+| Modified UTF-8 | Bounded validation and canonical raw UTF-16 writer; fallible scalar inspection | M4 compile evidence in VALIDATION.md | Public encoding API based; not runtime/release acceptance proof |
+| Original chunk NBT record | Strict paired reader/writer with atomic resident restore | M5 compile-only evidence in VALIDATION.md | No vanilla layout or durable file I/O; assertions unexecuted |
 | Region/persistence/recovery | Not implemented | N/A | Missing format/recovery implementation |
 | Terrain/noise/biomes/structures/lighting | Not implemented | N/A | Missing specified algorithms and lawful data |
 | Tick ordering and block mutation infrastructure | Original ordered commands plus bounded FIFO | Passed check/clippy; test source compiled only | Not Minecraft tick rules |
@@ -37,10 +38,7 @@ contracts, integrated implementation, reviewed provenance, compile evidence and
 owner-supplied runtime acceptance. Unsupported areas remain visible here. No
 blanket claim that all Java behavior is supported may be made from this matrix.
 
-Next authorized sequence: canonical modified UTF-8 encoding into bounded
-caller-owned buffers and a small paired NBT write slice; continue release schema
-evidence. Compile test
-sources without execution and publish only the isolated rewrite tree. Missing
-source evidence is a real
-blocker to implementing guessed Minecraft schemas; it does not block original
-domain infrastructure or source review.
+Next sequence: bounded native host persistence of the original record, followed
+by a small world edit/event/checkpoint application slice. Continue targeted
+release schema research; unavailable evidence blocks guessed Minecraft mappings.
+Compile test sources without execution and publish only the isolated rewrite tree.

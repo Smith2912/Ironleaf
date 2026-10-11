@@ -9,6 +9,7 @@ dependencies = [
  "ironleaf-model",
  "ironleaf-nbt",
  "ironleaf-sim",
+ "ironleaf-storage",
  "ironleaf-wire",
  "ironleaf-world",
 ]
@@ -36,6 +37,15 @@ name = "ironleaf-sim"
 version = "0.1.0"
 dependencies = [
  "ironleaf-model",
+]
+
+[[package]]
+name = "ironleaf-storage"
+version = "0.1.0"
+dependencies = [
+ "ironleaf-model",
+ "ironleaf-nbt",
+ "ironleaf-world",
 ]
 
 [[package]]

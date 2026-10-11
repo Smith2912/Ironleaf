@@ -132,3 +132,28 @@ Strict VarInt overflow handling and caller-selected prefix/body limits are not
 verified 26.3 acceptance behavior. Uncompressed decoding must never be applied
 after compression negotiation. Version resolution always reports evidence
 required, preventing an unresolved release from being advertised as supported.
+
+## M5 record boundary and next deliverables
+
+Eight library crates now include ironleaf-storage: a strict original chunk NBT
+record paired with the resident snapshot. Fixed ASCII schema names use canonical
+modified UTF-8 bytes; the generic text writer independently supports caller raw
+UTF-16 units. Both writers validate size/policy/capacity before mutating output.
+The integration layer decodes a record before atomic resident restoration and
+provides compile-only frame/view/restore/queue composition source. No file I/O,
+Anvil layout, registry meaning or durability has been implemented.
+
+M6 should implement bounded native host persistence of this exact named record:
+explicit trusted storage root and coordinate-derived names, bounded reads,
+create-new temporary files, complete writes/flush/sync, same-directory replacement,
+error cleanup and precise platform crash/atomicity limits. Preserve the previous
+record on precommit failure; distinguish replacement from durable acknowledgement.
+Compile failure-path fixtures only under current authority; human runtime checks
+remain pending. Avoid pretending filesystem APIs prove power-loss recovery.
+
+M7 should connect bounded resident edit commands, ordered events and checkpoints
+into one small original world edit/save/reload application boundary with explicit
+capacity and conflict policy. Implement a concrete interaction before expanding
+codec abstractions. Vanilla blocks, packets and gameplay require independently
+verified release contracts; continue targeted public schema research alongside
+these milestones. Bedrock and a mod API follow supported Java behavior slices.

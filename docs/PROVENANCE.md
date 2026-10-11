@@ -101,3 +101,13 @@ this branch's authored bounded parser. Float bits, raw name ordering and duplica
 lookup are original inspection contracts; no game registry/schema was consulted.
 Synthetic tests connect actual framed views and text validation without execution.
 No new dependency, game artifact, imported implementation or runtime program.
+
+M5 consulted Oracle Java 25 DataOutput.writeUTF public format/API prose:
+https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/DataOutput.html#writeUTF(java.lang.String)
+Displayed encoding expressions were prior reference exposure; no JDK implementation
+was imported or mechanically translated. Canonical raw-unit encoding and the
+IronleafChunk v1 schema were independently authored. Names/field order/state
+meaning are original internal contracts, not a vanilla save or packet mapping.
+The new storage crate uses only original model/world/nbt crates and Rust std;
+GPL-3.0-only workspace licensing and the dependency ledger remain unchanged.
+No new game archive, extracted data, implementation source or runtime was used.

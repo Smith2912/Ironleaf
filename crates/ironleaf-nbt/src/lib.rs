@@ -2,6 +2,7 @@
 //! Historical format evidence does not establish Java 26.3 packet compatibility.
 
 pub mod text;
+pub mod text_write;
 pub mod views;
 
 use ironleaf_wire::{WireError, primitive::Reader};

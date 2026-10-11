@@ -191,3 +191,40 @@ with size preflight, byte/unit limits and unchanged buffers on failure; a small
 paired NBT write slice can then reuse these contracts. Continue release-specific
 handshake/status evidence. Java 26.3 resolvers remain disabled, and human-owned
 runtime acceptance remains pending.
+
+## M5 paired write and restoration evidence
+
+On 2026-10-11 final M5 source passed cargo fmt --all -- --check,
+cargo check --workspace --all-targets --offline -j 2,
+cargo test --workspace --no-run --offline -j 2, and
+cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings.
+CARGO_INCREMENTAL=0 bounded offline builds used installed tools, no installs.
+Eight crates and 111 test functions compiled/linked; no test executable ran.
+Twenty new bodies cover canonical text vectors/unit roundtrips and normalization,
+65535/65536 prefix boundaries, writer rollback/tails, exact record sizes, both
+root modes, typed inspection, reordered fields, strict schema failures, ranges,
+truncations/counts/order/limits and actual record/frame/restore/queue composition.
+Assertions remain unexecuted and therefore unverified.
+
+Four teams source-reviewed changed implementation and contracts. Simulation and
+protocol independently reviewed writer budgets/rollback; world and lead reviewed
+text/integration; protocol also reviewed the integration test source. A duplicate
+root-field fixture byte offset was corrected (42, not 40). Initial compilation
+caught lead integration fixtures using snapshot instead of snapshot_chunk and
+Result handling instead of its Option return; corrected to ok_or/Some. Final
+compile passed after these source fixes, with no blocking finding left open.
+
+Text/record writers allocate no heap and preflight every returned error before
+any output mutation. Record reader structurally validates before schema inspection,
+checks the actual list count before fallible Vec reservation, then validates every
+entry before returning a snapshot. Atomic restoration is the existing store
+contract; its BTreeMap allocator can still abort on out-of-memory and is not a
+recoverable allocation-error guarantee. Named fields compare exact raw bytes.
+Record reserialization normalizes field order; compatible text reencoding
+normalizes noncanonical groups. Neither claims byte identity for normalized input.
+
+No native persistence, compression, Anvil storage, vanilla packet schema,
+server/client/oracle/gameplay/automated join, performance result or runtime parity
+has been produced. Java26.3 profile still fails closed. Next deliverable is bounded
+host persistence of the exact original named record, then a small edit/event/
+checkpoint application slice; owner performs runtime acceptance.

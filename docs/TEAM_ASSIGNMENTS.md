@@ -61,3 +61,12 @@ the text module and typed internal frame integration, reviews changed contracts,
 and owns final compile-only validation/publication. Workers cross-review text,
 views and integration read-only. Zero heap use and unit/scalar distinctions are
 explicit policies; no release profile becomes supported through generic parsing.
+
+## M5 ownership
+
+World authors strict paired chunk records and fixtures; simulation authors
+canonical raw UTF-16 encoding and fixtures. Protocol researches public writeUTF
+and targeted release sources and reviews both writers. Lead owns storage Cargo,
+module/integration restore and frame-to-queue fixtures, final source review,
+compile-only checks and branch publication. World/simulation cross-review;
+all agents preserve disjoint ownership and freeze before final compilation.

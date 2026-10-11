@@ -132,3 +132,15 @@ runtime-verified Java 26.3 acceptance. read_prefixed_mutf8 clones Reader, bounds
 its u16-declared field, validates, then commits only on success. Heap allocation
 budget remains zero. Root modes and internal ILCS/frame envelopes remain separate
 from release NBT, Anvil, packet or durability claims.
+
+## M5 contract
+
+ironleaf-storage consumes only original ChunkSnapshot, RootMode and RecordLimits.
+Records use named IronleafChunk or unnamed Compound roots with schemaVersion=1;
+exact unique raw fields, sorted unique nondefault entries and exact consumption.
+Writer failures preserve the entire caller buffer; success preserves unused tail.
+Reader reserves entry output fallibly only after independent count validation.
+Generic modified UTF-8 writer takes raw u16 units; body and unit budgets remain
+independent, and prefixed encoding additionally requires a u16 byte count.
+Canonical reencoding preserves decoded units, not noncanonical source bytes.
+Integration restoration changes neither simulation ticks nor command queues.

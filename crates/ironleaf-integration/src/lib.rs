@@ -5,6 +5,7 @@ use ironleaf_nbt::{NbtError, NbtLimits, ParsedRoot, RootMode, parse_exact};
 use ironleaf_sim::{
     AdvanceError, BlockCommand, BlockCommandQueue, BlockEvent, QueueError, Simulation,
 };
+use ironleaf_storage::{RecordError, RecordLimits, read_chunk_record};
 use ironleaf_wire::{
     WireError,
     frame::{FrameLimits, decode_uncompressed},
@@ -26,6 +27,7 @@ pub enum IntegrationError {
     SnapshotCodec(CodecError),
     SnapshotRestore(SnapshotError),
     Nbt(NbtError),
+    Record(RecordError),
 }
 
 /// A borrowed structural NBT root inside original internal envelope ID 1.
@@ -94,6 +96,20 @@ pub fn restore_internal_snapshot(
     world: &mut ChunkStore,
 ) -> Result<(), IntegrationError> {
     let snapshot = decode_snapshot(input, limits).map_err(IntegrationError::SnapshotCodec)?;
+    world
+        .restore_chunk(&snapshot)
+        .map_err(IntegrationError::SnapshotRestore)
+}
+
+/// Decode one strict original NBT chunk record before atomic world restoration.
+/// Does not advance simulation, alter command queues or perform filesystem I/O.
+pub fn restore_internal_chunk_record(
+    input: &[u8],
+    mode: RootMode,
+    limits: RecordLimits,
+    world: &mut ChunkStore,
+) -> Result<(), IntegrationError> {
+    let snapshot = read_chunk_record(input, mode, limits).map_err(IntegrationError::Record)?;
     world
         .restore_chunk(&snapshot)
         .map_err(IntegrationError::SnapshotRestore)
