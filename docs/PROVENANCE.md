@@ -111,3 +111,12 @@ meaning are original internal contracts, not a vanilla save or packet mapping.
 The new storage crate uses only original model/world/nbt crates and Rust std;
 GPL-3.0-only workspace licensing and the dependency ledger remain unchanged.
 No new game archive, extracted data, implementation source or runtime was used.
+
+M6 host persistence and one-chunk editor/checkpoint policy were independently
+authored using this branch's original snapshot and record contracts. Rust std
+filesystem API and primary platform synchronization/rename documentation informed
+behavioral limits; see M6_PERSISTENCE_REVIEW.md for exact citations. No third-party
+implementation, game data, Minecraft schema or new dependency was imported.
+Coordinate filenames and ILCF v1 generation envelope are original internal formats,
+with GPL-3.0-only unchanged. Source-only filesystem fixtures were never executed.
+This is not legal clean-room status or vanilla storage compatibility evidence.

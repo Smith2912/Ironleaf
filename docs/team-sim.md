@@ -292,3 +292,60 @@ unchanged. Source review does not establish runtime or allocator-fault evidence.
 No compiler, tests, server/client, install or release check ran in this team.
 Original-record and text policies introduce no vanilla storage or Java-runtime
 compatibility claim. Integration lead owns the remaining compile gate.
+
+## M6 one-chunk edit ownership and checkpoint review
+
+This milestone authored only `ironleaf-integration/src/edit_owner.rs`,
+`tests/edit_owner.rs`, `docs/EDIT_CHECKPOINT.md` and this append. Lead owns module
+integration, host composition and compilation. The editor privately owns one
+bounded resident world and one-command simulation. Initial snapshots are restored
+through existing independent validation; fresh owners are dirty/no generation,
+stored owners require nonzero generation and start clean. Only changed Applied
+writes advance revision/dirty; accepted failures/conflicts/no-ops still advance
+logical simulation ticks. Wrong-chunk and exhausted counters reject before edits.
+
+Private checkpoint tokens hold canonical owned snapshots, revision and expected
+generation, with immutable getters. Validation compares metadata then complete
+current snapshot contents, preventing same-metadata/different-data cross-editor
+acknowledgment. Acceptance revalidates, checks nonzero next generation and checked
+generation increment, then updates visible generation and clears dirty only on a
+durable acknowledgment. Failed/stale acceptance preserves owner state. Snapshot
+capture/comparison retains the existing standard infallible allocation scope.
+
+Eight integration test bodies and one private counter-boundary body describe
+initial states, changed/conflicting/no-op/failing edits, wrong-chunk rejection,
+stale and cloned tokens, durable versus visible acknowledgments, generation
+errors/overflow, canonical snapshots, cross-editor different contents, revision
+overflow and simulation tick overflow. No production counter setters exist;
+private test setup reaches exhausted counters. All bodies remain unexecuted.
+
+Read-only review of `ironleaf-storage/src/host.rs` and integration checkpoint
+composition found no required correction under the stated trusted stable root
+and cooperating-writer assumptions. Generated coordinate filenames cannot
+introduce path components; existing root/file checks reject symlinks and require
+ordinary files. Checked limits and fallible input reservation precede bounded
+reads (115-143). Generation reread/CAS, snapshot encoding and temp checks precede
+publication (156-172); temp write/flush/file sync finish before closed-file rename
+(173-187). After successful rename, directory-sync uncertainty is a durability
+report rather than a precommit error (188-201). Synchronous checkpoint composition
+validates tokens before HostStore commit and separately reports owner rejection
+after publication, preventing a misleading no-write error. Missing load is
+explicit rather than silently creating empty replacement state.
+
+This source review does not establish filesystem race resistance against
+noncooperating processes, crash recovery, Windows/Unix replace semantics or
+actual sync durability. Stable trusted roots/ancestors and stale-lock/temp manual
+recovery remain host limitations. No filesystem operation, compiler, test, server,
+client, install or runtime oracle was executed by this team. Work used only the
+branch's original contracts and frozen owner requirements; no external game code
+or assets were read. Existing provenance and GPL-3.0-only remain applicable.
+
+Integration `tests/checkpoint.rs` was also reviewed as unexecuted source: its
+single vertical-slice body describes edit/publish/reload, disk generation CAS,
+owner stale-token rejection before publication, durability-dependent dirty state
+and reopening after lock release. No required source correction found. Public
+`accept_checkpoint` trusts caller-reported durability; it is not an authorization
+barrier against invented reports. Rename failure may have ambiguous filesystem
+visibility; unchanged editor metadata on HostError does not prove unchanged disk.
+The owner documentation requires manual inspection and validated generation
+reread before resolving uncertain publication, and records no automatic retry.

@@ -19,7 +19,8 @@ remain pending even as implementation proceeds.
 | Uncompressed NBT structure/views | Borrowed bounded parser/views, named/unnamed modes and internal frame integration | M4 compile evidence in VALIDATION.md | Historical format only; release schema unverified |
 | Modified UTF-8 | Bounded validation and canonical raw UTF-16 writer; fallible scalar inspection | M4 compile evidence in VALIDATION.md | Public encoding API based; not runtime/release acceptance proof |
 | Original chunk NBT record | Strict paired reader/writer with atomic resident restore | M5 compile-only evidence in VALIDATION.md | No vanilla layout or durable file I/O; assertions unexecuted |
-| Region/persistence/recovery | Not implemented | N/A | Missing format/recovery implementation |
+| Original host persistence/edit checkpoints | Bounded trusted-root ILCF store, generation checks, one-chunk editor and checkpoint/reload boundary | M6 compile-only evidence | Windows directory sync unconfirmed; runtime/crash recovery unproved; no vanilla mapping |
+| Vanilla region/persistence/recovery | Not implemented | N/A | Missing format/recovery implementation |
 | Terrain/noise/biomes/structures/lighting | Not implemented | N/A | Missing specified algorithms and lawful data |
 | Tick ordering and block mutation infrastructure | Original ordered commands plus bounded FIFO | Passed check/clippy; test source compiled only | Not Minecraft tick rules |
 | Movement/collision/physics/prediction | Not implemented | N/A | Missing |
@@ -38,7 +39,7 @@ contracts, integrated implementation, reviewed provenance, compile evidence and
 owner-supplied runtime acceptance. Unsupported areas remain visible here. No
 blanket claim that all Java behavior is supported may be made from this matrix.
 
-Next sequence: bounded native host persistence of the original record, followed
-by a small world edit/event/checkpoint application slice. Continue targeted
-release schema research; unavailable evidence blocks guessed Minecraft mappings.
-Compile test sources without execution and publish only the isolated rewrite tree.
+Next sequence: a bounded original host application lifecycle for load/edit/event/
+checkpoint/unload with operator-visible failures, keeping dirty discard explicit.
+Release packet/schema research remains separate. No unverified profile activates.
+Compile fixtures only; the owner supplies runtime/filesystem/crash acceptance.

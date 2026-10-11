@@ -178,3 +178,27 @@ no simulation/queue handles. Protocol production review found no blocking source
 issue; its duplicate-field fixture offset observation had already been corrected
 to index 42 during this team's manual fixture review. No reviewed foreign-owned
 file was changed and no runtime parity is implied by these source reviews.
+
+## M6 trusted-root host persistence
+
+Authored `ironleaf-storage/src/host.rs`, seven source-only test bodies in
+`tests/host.rs`, and [HOST_PERSISTENCE.md](HOST_PERSISTENCE.md). Existing trusted
+stable roots use exclusive cooperating-writer markers, generated signed-coordinate
+paths, bounded 13-byte ILCF v1 generation envelopes and exact NamedFile original
+chunk records. Reads validate metadata and complete bounded content, including
+filename coordinate identity; corruption never triggers repair. Commits reread
+exact expected generations, preencode, create exclusive same-root temporaries,
+write/flush/file-sync/close and rename. Pre-rename errors preserve targets and owned
+temporary cleanup is best-effort. Rename errors can have unknown outcomes on
+unsupported filesystems and require caller inspection/reconciliation. Acknowledged
+rename always yields a commit report; directory uncertainty is separate status.
+
+No physical durability/crash-atomicity, hostile-path race defense, network-filesystem,
+game layout or runtime qualification claim was introduced. Public Rust std API
+documentation was consulted without importing implementations. Conditional fixture
+source covers Unix symlinks; no rename-failure injection or crash qualification
+was performed. Lead and protocol read-only source review found no algorithm blocker
+within the trusted stable local-root scope and required the explicit rename-error
+uncertainty caveat above. No tests, filesystem fixtures, runtime programs or installs
+were run by this team. Lead owns module wiring, shared interfaces, integration and
+compile-only evidence; it reported format/check/test-no-run/clippy completion.

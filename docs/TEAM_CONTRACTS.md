@@ -144,3 +144,21 @@ Generic modified UTF-8 writer takes raw u16 units; body and unit budgets remain
 independent, and prefixed encoding additionally requires a u16 byte count.
 Canonical reencoding preserves decoded units, not noncanonical source bytes.
 Integration restoration changes neither simulation ticks nor command queues.
+
+## M6 checkpoint boundary
+
+Host read returns missing separately from bounded parse/I/O errors. Commit rereads
+existing valid data and compares expected disk generation; failures do not repair
+or overwrite corruption. Before rename, write/flush/sync failures preserve target;
+postrename directory-sync uncertainty returns visible generation with a weaker
+acknowledgement. Cleanup failures may leave owned temporary files and stale locks.
+These prevent retry until explicitly handled by the owner; no automatic recovery.
+
+Checkpoint requires exclusive editor and store access. Prepared token validation
+includes snapshot content, coordinates, owner revision and disk generation before
+I/O. Returned errors preserve owner generation and dirty state; TargetRename is an
+unknown visibility outcome requiring manual inspection before reconciliation. Visible
+commit acknowledgement advances generation; only file-and-directory sync API
+success clears dirty. Exceptional owner rejection after disk replacement has an
+explicit CommittedOwnerRejection result with the visible report; callers must not
+retry it as a failed write. The coordinator performs no implicit reload/repair.

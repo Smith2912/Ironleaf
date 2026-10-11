@@ -1,5 +1,7 @@
 //! Original in-memory Ironleaf chunk NBT record; no vanilla storage compatibility.
 
+pub mod host;
+
 use ironleaf_model::{BlockState, ChunkPos};
 use ironleaf_nbt::{
     NbtError, NbtLimits, RootMode,

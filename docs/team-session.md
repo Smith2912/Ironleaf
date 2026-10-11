@@ -150,3 +150,26 @@ record decoding is bounded before staged allocation and precedes world restore.
 A duplicate-field test offset was reported and corrected by its owning worker,
 then verified in source. No tests ran; detailed extents and review limits are in
 M5_PROTOCOL_RESEARCH.md.
+
+## M6 persistence evidence and review addendum
+
+[M6_PERSISTENCE_REVIEW.md](M6_PERSISTENCE_REVIEW.md) records primary Rust and
+Microsoft API prose, accessible Linux manual excerpts and failed full-page/POSIX
+fetches. It separates visible replacement from directory synchronization and
+requires a trusted stable local root with cooperating writers. Windows directory
+durability remains unconfirmed. Rename errors require reconciliation on unverified
+filesystems; errors before rename invocation preserve the target within scope.
+Stale locks and orphan temporary files require manual recovery. Neither source
+review nor API acknowledgement is universal crash or power-loss evidence.
+
+Read-only host/editor/checkpoint source and authored fixture review found no
+blocking production algorithm issue under those limits. Complete envelope and
+record validation precede generation comparison; encoding precedes file creation;
+private token metadata and snapshot equality validate before I/O. Successful
+visibility advances generation, while unconfirmed durability keeps dirty state.
+The lead identified and the owner narrowed rename-error wording, verified here.
+Host fixture source covers corruption, bounds, locks, stale temps, generation
+overflow and Unix symlinks; editor/integration fixtures cover stale token/content,
+edit boundaries, acknowledgement and reopen. No fixture, filesystem scenario,
+compiler or runtime was executed by this worker. Packet/registry/Anvil release
+schema evidence remains unresolved and no Java 26.3 profile was enabled.

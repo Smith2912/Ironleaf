@@ -99,20 +99,17 @@ lifecycle and persistence. No Pumpkin/Bukkit/Fabric compatibility is promised.
 | M2 delivered | Internal snapshot codec and decode/restore; official protocol/world metadata identity | Compile only; no vanilla format, durability or release schema claim |
 | M3 delivered | Bounded original structural NBT reader and internal framed parsing; continued Java status schema dossier | Explicit root modes, depth/tag/collection/string limits; compile only; no imported game data or vanilla schema claim |
 | M4 delivered | Typed borrowed NBT views and bounded modified UTF-8 unit validation | Raw-name duplicate lookup, private validated views, unit/scalar distinction; compile only; no runtime parity claim |
+| M5 delivered | Canonical modified UTF-8 output and original paired NBT chunk record | Compile only; exact fields/root modes/entry policy, no vanilla save or durable I/O claim |
+| M6 delivered | Bounded trusted-root host persistence and original edit/checkpoint/reload slice | Windows compile only; visible commit and sync acknowledgement distinguished, crash recovery unproved |
 | Later transport/world slices | Release-supported status/login/configuration; canonical world and durable storage | Verified packet/format contracts first; authentication/encryption/compression/recovery budgets; human observations when runnable |
-| M4 | Small Java simulation slices: movement, inventory, block interaction, then entities/ticks | Each slice lists full ordering/side-effect chain and coverage; user supplies in-game evidence; no broad parity claim |
-| M5 | Broader Java behavior and performance characterization | Expand documented scenario coverage; performance improvements require separately authorized measurement |
-| M6 | Bedrock adapter to the same simulation | Transport/profile dossier and documented semantic differences; user verifies cross-edition scenarios |
-| M7 | Original mod API | Stable command/event capabilities, versioning, cancellation and persistence contracts; user validates mod lifecycle |
+| Later Java gameplay | Small Java simulation slices: movement, inventory, block interaction, then entities/ticks | Each slice lists full ordering/side-effect chain and coverage; user supplies in-game evidence; no broad parity claim |
+| Later Java breadth | Broader Java behavior and performance characterization | Expand documented scenario coverage; performance improvements require separately authorized measurement |
+| Later Bedrock | Bedrock adapter to the same simulation | Transport/profile dossier and documented semantic differences; user verifies cross-edition scenarios |
+| Later mod API | Original mod API | Stable command/event capabilities, versioning, cancellation and persistence contracts; user validates mod lifecycle |
 
-The next bounded task is canonical modified UTF-8 encoding into caller-owned
-buffers with checked byte budgets and atomic failure, plus a scoped NBT write
-slice that pairs with existing typed read contracts. Continue release packet
-research. No owned tree or unrelated framework is needed. If public specifications
-cannot resolve 26.3 facts,
-record blockers and request user-provided lawful behavioral evidence rather than
-copying implementations or extracting data. Security checks cannot be used as
-permission to run tests under current instructions.
+The next bounded task is host application lifecycle after M6 persistence and
+edit/checkpoint delivery. Release schemas need primary evidence; no implementation
+imports or runtime test authority is implied.
 
 ## M0 public contracts and risks
 
@@ -157,3 +154,35 @@ capacity and conflict policy. Implement a concrete interaction before expanding
 codec abstractions. Vanilla blocks, packets and gameplay require independently
 verified release contracts; continue targeted public schema research alongside
 these milestones. Bedrock and a mod API follow supported Java behavior slices.
+
+## M6 host persistence and connected original edit slice
+
+M6 adds a synchronous trusted-root host store and a one-chunk edit owner, connected
+by the integration checkpoint coordinator. The host stores original ILCF v1
+(13-byte magic/version/generation envelope plus exact named IronleafChunk NBT).
+Coordinate identity is checked after decoding. Missing is distinct from parse or
+I/O failure; failed loads never synthesize a replacement. Generic limits bound
+one record and operation, not total world disk usage or global storage quotas.
+
+A create-new lock provides single cooperating writer ownership. Caller-provided
+roots must already be trusted and protected from hostile changes. Generated
+coordinate names avoid untrusted path components; symlink/nonregular checks are
+fail-closed policy, not a defense against a privileged or racing root mutator.
+Crash leftovers are preserved for manual recovery rather than automatically
+removed. No recovery scan executes or claims power-loss recovery evidence.
+
+Snapshot revisions and disk generations have separate purposes. Only actual
+state-changing edits dirty the owner and advance its revision; tick events retain
+ordered simulation semantics. A prepared checkpoint binds content, position,
+revision and expected disk generation. Before I/O the exclusive owner verifies
+that binding. After replacement, generation advances even if directory sync is
+unconfirmed; dirty state clears only after file and directory sync API success.
+Windows portable std cannot confirm directory sync here, so dirty remains true.
+Loading an existing file starts clean relative to loaded bytes; it does not prove
+the prior writer's durable acknowledgement or power-loss persistence.
+
+No unit/filesystem test, executable, server or Minecraft oracle runs in this
+milestone. Runtime and crash acceptance stay with the owner. Next is a bounded
+host application command loop with explicit load/edit/checkpoint/unload policy
+and operator-visible errors; only then add transport using verified profiles.
+Keep release-specific Java schemas/registry mappings independent and disabled.

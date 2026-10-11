@@ -228,3 +228,49 @@ server/client/oracle/gameplay/automated join, performance result or runtime pari
 has been produced. Java26.3 profile still fails closed. Next deliverable is bounded
 host persistence of the exact original named record, then a small edit/event/
 checkpoint application slice; owner performs runtime acceptance.
+
+## M6 host persistence and edit/checkpoint evidence
+
+On 2026-10-11 final M6 Rust source passed cargo fmt --all -- --check,
+cargo check --workspace --all-targets --offline -j 2,
+cargo test --workspace --no-run --offline -j 2, and
+cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings.
+CARGO_INCREMENTAL=0, installed Windows Rust and two offline jobs were used.
+Eight crates and 127 Windows-enabled test functions compiled/linked. 128 test
+functions are authored; the Unix-only symlink fixture and directory-sync path
+were source-reviewed but not compiled for Unix. No test executable ran and no
+filesystem fixture operation executed. No installs or new dependencies.
+
+Seventeen new source bodies describe pure envelope bounds, both generations,
+exclusive/stale locks, commit/read/reopen, corrupted/oversized/wrong-coordinate
+record preservation, leftover temps/nonregular paths, Unix symlinks, initial
+editor state, edits/conflicts/no-ops/world failures, wrong chunks, dirty ownership,
+revision/tick/generation overflow, content-bound stale tokens, visibility versus
+sync acknowledgement, and actual edit/checkpoint/reload coordination. Windows
+compiles sixteen new bodies. Assertions and all filesystem behavior remain
+unverified. No crash/fault-injection process or automated scenario executed.
+
+Four teams independently reviewed changed implementation and connected fixtures.
+World owns host; simulation owns editor; protocol reviews primary API contracts
+and all changed source; lead owns checkpoint integration and final validation.
+No blocking source finding remains. Review narrowed an overbroad rename-failure
+claim: before rename invocation failures preserve target; TargetRename errors
+can have uncertain visibility on some filesystems and require manual inspection.
+The synchronous coordinator leaves owner metadata/dirty unchanged on those errors;
+future commits reread and compare validated generation rather than blindly repair.
+
+Successful rename returns visible generation even when directory sync is uncertain.
+Windows always reports DirectoryUnconfirmed here; Unix file-plus-directory API
+sync success reports FileAndDirectorySynced without universal crashproof promises.
+Only that acknowledgement clears the current editor's dirty flag. from_stored
+starts clean relative to loaded bytes, not proof of their past durability.
+Locks/temp remnants fail closed; Drop cleanup is best effort, close errors are
+not observed, and hostile root writers/network filesystems are outside scope.
+Byte/entry caps bound one record/operation; there is no aggregate disk quota or
+I/O timeout. Existing snapshot/BTreeMap allocations still have abort-on-OOM scope.
+
+No server/client/oracle/gameplay/automated join, Java release schema, vanilla-save
+mapping, performance measurement or runtime compatibility evidence was produced.
+Owner runtime acceptance is pending. Next is bounded host application lifecycle
+with explicit load/edit/event/checkpoint/unload/dirty-discard policy and visible
+operator errors; transport requires verified profiles, which remain disabled.

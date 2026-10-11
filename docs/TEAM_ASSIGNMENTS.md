@@ -70,3 +70,13 @@ and targeted release sources and reviews both writers. Lead owns storage Cargo,
 module/integration restore and frame-to-queue fixtures, final source review,
 compile-only checks and branch publication. World/simulation cross-review;
 all agents preserve disjoint ownership and freeze before final compilation.
+
+## M6 ownership
+
+World owns host persistence, envelope/read/commit policy and filesystem fixture
+source. Simulation owns the one-chunk edit owner, captured checkpoint tokens and
+pure fixture source. Protocol independently verifies primary filesystem API
+contracts and reviews source/error paths. Lead owns module wiring, synchronous
+checkpoint coordination, connected filesystem fixture source, shared records,
+final compilation and branch publication. Workers cross-review host/editor and
+integration read-only, and freeze before final compile-only checks.
