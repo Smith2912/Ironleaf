@@ -646,3 +646,7 @@ nested editor-local BlockEvent index zero versus outer original request index;
 review reread the correction with no remaining finding. Parent reported compile/
 no-run-link/clippy checks for 340 authored bodies (339 Windows, one Unix-only),
 separate from this worker's source-only review and no execution. Evidence frozen.
+
+## M29 lead-recorded milestone evidence
+
+Protocol team authored eight original pure geometry fixture bodies and independently reviewed source/contracts; world/simulation/lead reviews found no required correction. Lead corrected no production behavior; a caller-copy assertion resolved the fixture lint. Compile/link/lint passed; none ran. M30 connected placement fixtures remain outside Cargo/Git until this milestone is published.

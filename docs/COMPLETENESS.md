@@ -159,3 +159,7 @@ Original resident block dependencies now connect generated terrain, ordered edit
 ## M28 scope
 
 Current host grants and revocation now gate original resident block CAS through bounded pending custody. World dirty state and changed-only neighbor notices remain owned by M27. Eight independent fixtures compile only, including revoked queued support proposals and mixed live/revoked serial edits. Actor inventory/revision is not changed by this path; it is not a survival/block-breaking implementation, permission engine or authenticated network mode. Expected world CAS and current actor revision remain distinct checks. Real auth, vanilla behavior, runtime acceptance and unsupported filesystem recovery remain unchanged.
+
+## M29 scope
+
+Original bounded selection geometry and host shape ownership now exist. Eight authored fixture bodies compile only; no geometry query has executed. Opaque states never infer shapes. Empty mapped shapes, missing mappings and unavailable residents are distinct. Fixed cell-center origin and conservative whole bounding-volume inspection are original policies; long diagonal queries can exceed the volume cap even below the delta cap. Collision occupancy, eye position, block tags, packet mapping and vanilla ray/shape parity remain absent. M30 is requirements only at this milestone.

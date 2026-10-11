@@ -651,3 +651,7 @@ revoked/live originalindices0/1/2 map serial0->1->2 inoneworldstep aroundrejecte
 14changednotices/3chargedoperations, unchangedactorrevisions. Addedzeroperdispatchcap
 andstalerevisionboundarypreflight retainqueue/credits. OwnedM28reviewdoc frozen;
 prototypepromotion/compile belongsparent. No source/helper/runtime execution.
+
+## M29 lead-recorded milestone evidence
+
+World team authored private bounded shape catalog, exact cell-center geometry and resident-only wrapper, with numeric/ownership/work proof; independent fixture/lead/protocol/simulation review found no required production correction. Eight new bodies compile only. No imported game shapes/data or observation/mutation/recovery execution.

@@ -105,3 +105,7 @@ Bounded resident neighbor work is now implemented as original source, independen
 ## M28 connected gameplay scope
 
 Host-bound pending block requests now connect live grant/revocation, actor revision/residency and original reach policy to one filtered resident CAS/neighbor step. Block changes retain dirty-world custody; actor inventory/revision remains unchanged. Support proposals still require explicit submission and current host authority. Remaining gameplay gaps include original collision shapes and bounded ray selection, richer actor/world interactions, block registries/rules and configuration/play mapping. A future actor-inventory-mutating block action needs a new serial authority/effects/custody contract; the current immutable admission proof is insufficient for that composite action. Actual authentication and vanilla reach/permissions/rules remain unverified. Persistence mutation/recovery stays blocked by Unsupported capability.
+
+## M29 next placement seam
+
+Bounded original selection now provides exact hits from admitted host shapes. Next is M30's owner-bound readonly placement proposal, checked outward-face target, current binding/revision/reach checks and later complete reselection before captured target CAS. It must reject revocation and changed nearer geometry between selection/action. Shapes remain original host data; no Minecraft catalog was admitted. Inventory-consuming placement still needs a separate atomic actor/world contract; vanilla parity, authentication and Unsupported durability/recovery remain blocked or unverified.

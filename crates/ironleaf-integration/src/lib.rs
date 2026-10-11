@@ -3,6 +3,7 @@ pub mod actor_checkpoint;
 pub mod actor_intents;
 pub mod actors;
 pub mod bindings;
+pub mod block_selection;
 pub mod bound_actor_frame;
 pub mod bound_actor_intents;
 pub mod bound_block_intents;

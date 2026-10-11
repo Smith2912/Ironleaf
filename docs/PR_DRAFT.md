@@ -1,11 +1,11 @@
 ## Description
 
-Resident edits now publish bounded ordered neighbor notices and read-only support proposals for later explicit CAS. M28 connects pending host binding tokens, live actor revision/residency and original reach policy to one filtered edit step. Revocation before dispatch rejects queued block requests, including support proposals, without edits/notices. Dirty-world custody stays owned; actor inventory/revision is unchanged.
+Original bounded segment selection now queries an admitted private host shape catalog. Exact fixed-tick slabs, closed endpoints and deterministic ties distinguish explicit empty shapes from unknown states/residents. The conservative entire bounding region must be known, including off-segment cells. Selection never edits, loads or saves.
 
-Whole fanout/coordinate/work/allocation failures preserve pending state. Accepted individual failures consume requests with ordered original-index outcomes. These are original policies; no authenticated gameplay, vanilla block/reach semantics, automatic propagation or recovery authority is enabled. M23 source/binary remains unchanged and unrun; storage capability remainsUnsupported.
+M30's reviewed design specifies a private owner-bound proposal, current binding/actor/reach checks and full later reselection before target CAS. Its implementation/fixture drafts remain outside Cargo/Git in M29. These are original host policies; no game shape data, authenticated gameplay or vanilla selection parity is enabled. Unsupported persistence recovery and M23's unrun status-only binary remain unchanged.
 
 ## Validation
 
-Four-team source review found no remaining correction. Formatting/check, offline two-job all-target compilation, --no-run linking and Clippy with warnings denied passed separately for M27 and M28. Sixteen new fixture bodies compiled, none executed;340 authored bodies,339 Windows-enabled plus one Unix-only source body. No tests/runtime/FS scenarios/auth/credentials/installs/Railway/merge/PR opening.
+Four-team source review found no remaining correction. Formatting/check, offline two-job all-target compilation, --no-run linking and warnings-denied Clippy passed after a narrow fixture copy assertion fixed an unused-assignment lint. Eight new pure geometry fixture bodies compiled, none executed;348 authored bodies,347 Windows-enabled plus one Unix-only. No tests/query/provider/helper/FS scenario/runtime/auth/credentials/install/Railway/merge/PR opening.
 
 > This description was drafted by an AI agent (Codex, GPT-6).

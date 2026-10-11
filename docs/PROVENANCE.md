@@ -237,3 +237,7 @@ The seven-target notification order, support policy and FIFO/credit/cancellation
 ## M28 original bound-block policy
 
 The pending block queue, immutable grant/actor admission, original caller-selected Chebyshev reach and filtered original-index reporting were independently authored over original Actors/Bindings/M27 interfaces. Initial code and fixture drafts stayed outside Git/Cargo until M27 was separately published and verified, then were promoted for compile-only checks. Eight independent source bodies were never executed. No game implementation/data, external package, credentials, new protocol facts or actual authentication were imported. This retains existing attribution/prior-exposure limits and makes no legal clean-room/parity claim.
+
+## M29 original geometry policy
+
+The catalog, local tick unit, conservative region enumeration, rational slab intersection and deterministic tie/credit rules were independently authored from mathematical requirements and existing original resident contracts. No external geometry/game implementation, Minecraft shape/registry data, archive, assets, new package or protocol value was read/imported. Eight independent pure in-memory bodies were compiled, never executed. Prior exposure/retained attribution remain unchanged; no legal clean-room or vanilla compatibility claim. M30 production/test drafts stayed outside Cargo/Git until M29 publication.

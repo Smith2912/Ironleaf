@@ -335,3 +335,7 @@ ResidentInteractions owns WorldSession and a reserved neighbor FIFO. Checked wor
 ## M28 host-bound world editing
 
 BoundBlockIntentQueue keeps pending grants unresolved until a synchronous immutable Actors/Bindings admission pass. All pending command fanout/coordinates and bounded staging/outcomes preflight precede effects. Live actor revision, actor-cell residency and original i64 Chebyshev reach filter one M27 world step, preserving serial CAS and original pending indices. Empty/all-invalid batches advance only dispatch metadata. Accepted per-intent failures spend conservative credits; whole rejection retains queue/world/notices/credits, though bounded readonly admission queries may already have occurred. Block edits change no actor state. Later support proposals require another explicit host-bound admission rather than inheriting authority from a notice.
+
+## M29 host-shape observations
+
+A private ShapeCatalog copies fully validated host AABBs for opaque states, with explicit empty mappings and typed unknown states. Cell-center segments use 1024 ticks/cell, per-axis delta <=65536 and a checked conservative bounding region <=4096 cells. Exact rational slabs select nearest hits with lexicographic cell/box and X/Y/Z face ties. Resident queries never load, edit or save. Whole region/max-box credits precede all reads; even off-segment missing candidates reject. M30 separately proposes current authority, private owner-bound proposals and complete reselection before explicit placement CAS.
