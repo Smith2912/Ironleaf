@@ -110,8 +110,30 @@ struct AnvilChunkMetadata {
     file_sector_offset: u32,
 }
 
+#[derive(Clone)]
+enum AnvilChunkReadError {
+    Framing(String),
+    UnknownCompression,
+}
+
+impl AnvilChunkReadError {
+    fn to_reading_error(&self) -> ChunkReadingError {
+        match self {
+            Self::Framing(message) => ChunkReadingError::ParsingError(
+                ChunkParsingError::ErrorDeserializingChunk(message.clone()),
+            ),
+            Self::UnknownCompression => {
+                ChunkReadingError::Compression(CompressionError::UnknownCompression)
+            }
+        }
+    }
+}
+
 pub struct AnvilChunkFile<S: SingleChunkDataSerializer> {
     chunks_data: Box<[Option<AnvilChunkMetadata>]>,
+    chunk_errors: Box<[Option<AnvilChunkReadError>]>,
+    // Callers may regenerate a failed chunk. Do not let that erase its original region.
+    read_only: bool,
     end_sector: u32,
     write_action: Mutex<WriteAction>,
 
@@ -247,6 +269,13 @@ impl AnvilChunkData {
 
     fn from_bytes(bytes: Bytes) -> Result<Self, ChunkReadingError> {
         let mut bytes = bytes;
+        if bytes.len() < 5 {
+            return Err(ChunkReadingError::ParsingError(
+                ChunkParsingError::ErrorDeserializingChunk(
+                    "Chunk record header is truncated".to_string(),
+                ),
+            ));
+        }
         // Minus one for the compression byte, which the length covers, so
         // anything below one does not describe a chunk at all.
         let declared_length = bytes.get_u32() as usize;
@@ -342,6 +371,16 @@ impl AnvilChunkData {
 }
 
 impl<S: SingleChunkDataSerializer> AnvilChunkFile<S> {
+    fn ensure_writable(&self) -> Result<(), std::io::Error> {
+        if self.read_only {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Cannot write Anvil region with unreadable or incomplete records",
+            ));
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn get_region_coords(at: &Vector2<i32>) -> (i32, i32) {
         // Divide by 32 for the region coordinates
@@ -360,6 +399,7 @@ impl<S: SingleChunkDataSerializer> AnvilChunkFile<S> {
     where
         I: IntoIterator<Item = usize>,
     {
+        self.ensure_writable()?;
         trace!("Writing in place: {}", path.display());
 
         let file = tokio::fs::OpenOptions::new()
@@ -447,6 +487,7 @@ impl<S: SingleChunkDataSerializer> AnvilChunkFile<S> {
 
     /// Write entire file, disregarding saved offsets
     async fn write_all(&self, path: &Path) -> Result<(), std::io::Error> {
+        self.ensure_writable()?;
         let temp_path = path.with_extension("tmp");
         trace!("Writing tmp file to disk: {temp_path:?}");
 
@@ -496,6 +537,8 @@ impl<S: SingleChunkDataSerializer> Default for AnvilChunkFile<S> {
         Self {
             // Build on the heap: an inline region table inflates the async loader's stack frames.
             chunks_data: std::iter::repeat_with(|| None).take(CHUNK_COUNT).collect(),
+            chunk_errors: std::iter::repeat_with(|| None).take(CHUNK_COUNT).collect(),
+            read_only: false,
             write_action: Mutex::new(WriteAction::Pass),
             // Two sectors for offset + timestamp
             end_sector: 2,
@@ -569,9 +612,16 @@ impl<S: SingleChunkDataSerializer + 'static> ChunkSerializer for AnvilChunkFile<
             let sector_offset = (location >> 8) as usize;
             let end_offset = sector_offset + sector_count;
 
-            // If the sector offset or count is 0, the chunk is not present (we should not parse empty chunks).
+            // Zero locations are absent; nonzero invalid locations retain a slot error.
             // Sector 1 is the timestamp table, so a chunk cannot start there either.
+            if location == 0 {
+                continue;
+            }
             if sector_offset < 2 || sector_count == 0 {
+                chunk_file.chunk_errors[i] = Some(AnvilChunkReadError::Framing(
+                    "Chunk location overlaps the header or has no sectors".to_string(),
+                ));
+                chunk_file.read_only = true;
                 continue;
             }
 
@@ -584,20 +634,32 @@ impl<S: SingleChunkDataSerializer + 'static> ChunkSerializer for AnvilChunkFile<
             let bytes_offset = (sector_offset - 2) * SECTOR_BYTES;
             let bytes_count = sector_count * SECTOR_BYTES;
 
-            if bytes_offset + bytes_count > raw_file_bytes.len() {
-                return Err(ChunkReadingError::ParsingError(
-                    ChunkParsingError::ErrorDeserializingChunk(format!(
-                        "Not enough bytes available for the chunk {} ({} vs {})",
-                        i,
-                        bytes_count,
-                        raw_file_bytes.len().saturating_sub(bytes_offset)
-                    )),
-                ));
+            let available = raw_file_bytes.len().saturating_sub(bytes_offset);
+            if available < bytes_count {
+                chunk_file.read_only = true;
             }
 
-            let serialized_data = AnvilChunkData::from_bytes(
-                raw_file_bytes.slice(bytes_offset..bytes_offset + bytes_count),
-            )?;
+            let record = if bytes_offset < raw_file_bytes.len() {
+                raw_file_bytes.slice(bytes_offset..bytes_offset + bytes_count.min(available))
+            } else {
+                Bytes::new()
+            };
+            let serialized_data = match AnvilChunkData::from_bytes(record) {
+                Ok(data) => data,
+                Err(ChunkReadingError::ParsingError(
+                    ChunkParsingError::ErrorDeserializingChunk(message),
+                )) => {
+                    chunk_file.chunk_errors[i] = Some(AnvilChunkReadError::Framing(message));
+                    chunk_file.read_only = true;
+                    continue;
+                }
+                Err(ChunkReadingError::Compression(CompressionError::UnknownCompression)) => {
+                    chunk_file.chunk_errors[i] = Some(AnvilChunkReadError::UnknownCompression);
+                    chunk_file.read_only = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
 
             chunk_file.chunks_data[i] = Some(AnvilChunkMetadata {
                 serialized_data,
@@ -616,6 +678,7 @@ impl<S: SingleChunkDataSerializer + 'static> ChunkSerializer for AnvilChunkFile<
         chunk: Arc<Self::Data>,
         chunk_config: &Self::ChunkConfig,
     ) -> Result<(), ChunkWritingError> {
+        self.ensure_writable().map_err(ChunkWritingError::IoError)?;
         let epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -794,13 +857,18 @@ impl<S: SingleChunkDataSerializer + 'static> ChunkSerializer for AnvilChunkFile<
         chunks: Vec<Vector2<i32>>,
         stream: tokio::sync::mpsc::Sender<LoadedData<Self::Data, ChunkReadingError>>,
     ) {
-        let chunk_items: Vec<(Vector2<i32>, Option<AnvilChunkData>)> = chunks
+        let chunk_items: Vec<_> = chunks
             .into_iter()
             .map(|chunk| {
                 let index = Self::get_chunk_index(chunk.x, chunk.y);
-                let data = self.chunks_data[index]
-                    .as_ref()
-                    .map(|chunk_metadata| chunk_metadata.serialized_data.clone());
+                let data = self.chunk_errors[index].as_ref().map_or_else(
+                    || {
+                        Ok(self.chunks_data[index]
+                            .as_ref()
+                            .map(|chunk_metadata| chunk_metadata.serialized_data.clone()))
+                    },
+                    |error| Err(error.to_reading_error()),
+                );
                 (chunk, data)
             })
             .collect();
@@ -812,13 +880,17 @@ impl<S: SingleChunkDataSerializer + 'static> ChunkSerializer for AnvilChunkFile<
             chunk_items
                 .into_par_iter()
                 .for_each(|(chunk, serialized_data)| {
-                    let result = serialized_data.map_or_else(
-                        || LoadedData::Missing(chunk),
-                        |data| match data.to_chunk(chunk) {
+                    let result = match serialized_data {
+                        Err(error) => {
+                            tracing::warn!(x = chunk.x, z = chunk.y, error = %error, "Failed to read Anvil chunk");
+                            LoadedData::Error((chunk, error))
+                        }
+                        Ok(None) => LoadedData::Missing(chunk),
+                        Ok(Some(data)) => match data.to_chunk(chunk) {
                             Ok(chunk_res) => LoadedData::Loaded(chunk_res),
                             Err(err) => LoadedData::Error((chunk, err)),
                         },
-                    );
+                    };
                     let _ = tx.blocking_send(result);
                 });
         });
@@ -1394,7 +1466,9 @@ mod tests {
         // it has to be rejected rather than subtracted from.
         let file = AnvilChunkFile::<ChunkData>::read(region_with_first_location((2 << 8) | 1, 0));
 
-        assert!(file.is_err());
+        let file = file.expect("region remains readable");
+        assert!(file.chunk_errors[0].is_some());
+        assert!(file.read_only);
     }
 
     #[test]
@@ -1415,7 +1489,9 @@ mod tests {
         let length = u32::try_from(SECTOR_BYTES - 3).expect("sector length");
         let file =
             AnvilChunkFile::<ChunkData>::read(region_with_first_location((2 << 8) | 1, length));
-        assert!(file.is_err());
+        let file = file.expect("region remains readable");
+        assert!(file.chunk_errors[0].is_some());
+        assert!(file.read_only);
     }
 
     #[test]
@@ -1508,21 +1584,28 @@ mod independent_review {
                 (u32::MAX, None),
             ] {
                 let parsed = AnvilChunkFile::<ChunkData>::read(region(slot, declaration, 3));
-                match expected_payload {
-                    Some(payload_length) => {
-                        let file = parsed.expect("valid framing");
-                        let record = file.chunks_data[slot].as_ref().expect("occupied slot");
-                        assert_eq!(record.timestamp, 1234);
-                        assert_eq!(record.file_sector_offset, 2);
-                        assert_eq!(file.end_sector, 3);
-                        assert!(record.serialized_data.compression.is_none());
-                        assert_eq!(
-                            record.serialized_data.compressed_data.as_ref(),
-                            vec![0x5a; payload_length].as_slice()
-                        );
-                        assert_eq!(file.chunks_data.iter().flatten().count(), 1);
-                    }
-                    None => assert!(matches!(parsed, Err(ChunkReadingError::ParsingError(_)))),
+                if let Some(payload_length) = expected_payload {
+                    let file = parsed.expect("valid framing");
+                    let record = file.chunks_data[slot].as_ref().expect("occupied slot");
+                    assert_eq!(record.timestamp, 1234);
+                    assert_eq!(record.file_sector_offset, 2);
+                    assert_eq!(file.end_sector, 3);
+                    assert!(record.serialized_data.compression.is_none());
+                    assert_eq!(
+                        record.serialized_data.compressed_data.as_ref(),
+                        vec![0x5a; payload_length].as_slice()
+                    );
+                    assert_eq!(file.chunks_data.iter().flatten().count(), 1);
+                } else {
+                    let file = parsed.expect("other slots remain readable");
+
+                    assert!(matches!(
+                        file.chunk_errors[slot]
+                            .as_ref()
+                            .map(super::AnvilChunkReadError::to_reading_error),
+                        Some(ChunkReadingError::ParsingError(_))
+                    ));
+                    assert!(file.read_only);
                 }
             }
         }
@@ -1538,27 +1621,36 @@ mod independent_review {
             ));
         }
         assert!(AnvilChunkFile::<ChunkData>::read(Bytes::from(vec![0; 8192])).is_ok());
-        for byte_count in [8192, 12287] {
+        for byte_count in [8192, 8193, 8194, 8195, 8196] {
             let fixture = region(0, 1, 3).slice(..byte_count);
-            assert!(matches!(
-                AnvilChunkFile::<ChunkData>::read(fixture),
-                Err(ChunkReadingError::ParsingError(_))
-            ));
+            let file = AnvilChunkFile::<ChunkData>::read(fixture).expect("readable region header");
+            assert!(file.chunk_errors[0].is_some());
+            assert!(file.read_only);
         }
+        let file = AnvilChunkFile::<ChunkData>::read(region(0, 1, 3).slice(..12287))
+            .expect("complete record with truncated padding");
+        assert!(file.chunks_data[0].is_some());
+        assert!(file.read_only);
         for location in [0x00000001u32, 0x00000101, 0x00000200] {
             let mut fixture = region(0, 4093, 3).to_vec();
             fixture[..4].copy_from_slice(&location.to_be_bytes());
             let file =
                 AnvilChunkFile::<ChunkData>::read(Bytes::from(fixture)).expect("absent location");
             assert!(file.chunks_data.iter().all(Option::is_none));
+            assert!(file.chunk_errors[0].is_some());
+            assert!(file.read_only);
         }
         for location in [0x00000202u32, 0xffffff01] {
             let mut fixture = region(0, 1, 3).to_vec();
             fixture[..4].copy_from_slice(&location.to_be_bytes());
-            assert!(matches!(
-                AnvilChunkFile::<ChunkData>::read(Bytes::from(fixture)),
-                Err(ChunkReadingError::ParsingError(_))
-            ));
+            let file = AnvilChunkFile::<ChunkData>::read(Bytes::from(fixture))
+                .expect("other slots remain readable");
+            assert!(file.read_only);
+            if location == 0x00000202 {
+                assert!(file.chunks_data[0].is_some());
+            } else {
+                assert!(file.chunk_errors[0].is_some());
+            }
         }
     }
 
@@ -1569,12 +1661,176 @@ mod independent_review {
             assert!(AnvilChunkFile::<ChunkData>::read(region(0, 1, marker)).is_ok());
         }
         for marker in [0, 5, 128, 129, 130, 131, 132, 255] {
+            let file = AnvilChunkFile::<ChunkData>::read(region(0, 1, marker))
+                .expect("other slots remain readable");
             assert!(matches!(
-                AnvilChunkFile::<ChunkData>::read(region(0, 1, marker)),
-                Err(ChunkReadingError::Compression(
+                file.chunk_errors[0]
+                    .as_ref()
+                    .map(super::AnvilChunkReadError::to_reading_error),
+                Some(ChunkReadingError::Compression(
                     CompressionError::UnknownCompression
                 ))
             ));
+            assert!(file.read_only);
+        }
+    }
+}
+
+#[cfg(test)]
+mod framing_error_scope_tests {
+    use super::{AnvilChunkData, AnvilChunkFile, WriteAction};
+    use crate::chunk::io::{ChunkSerializer, LoadedData};
+    use crate::chunk::{ChunkEntityData, ChunkReadingError, ChunkWritingError};
+    use bytes::Bytes;
+    use pumpkin_config::chunk::AnvilChunkConfig;
+    use pumpkin_util::math::vector2::Vector2;
+    use std::sync::Arc;
+
+    fn mixed_region(bad_slot: usize) -> Bytes {
+        let good_slot = 1023 - bad_slot;
+        let payload: &[u8] = if good_slot == 0 {
+            b"\x0a\x00\x00\x0b\x00\x08Position\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x09\x00\x08Entities\x0a\x00\x00\x00\x00\x00"
+        } else {
+            b"\x0a\x00\x00\x0b\x00\x08Position\x00\x00\x00\x02\x00\x00\x00\x1f\x00\x00\x00\x1f\x09\x00\x08Entities\x0a\x00\x00\x00\x00\x00"
+        };
+        let mut disk = vec![0; 16384];
+        disk[bad_slot * 4..bad_slot * 4 + 4].copy_from_slice(&0x00000201u32.to_be_bytes());
+        disk[good_slot * 4..good_slot * 4 + 4].copy_from_slice(&0x00000301u32.to_be_bytes());
+        disk[8192..8196].copy_from_slice(&4093u32.to_be_bytes());
+        disk[8196] = 3;
+        disk[12288..12292].copy_from_slice(
+            &u32::try_from(payload.len() + 1)
+                .expect("small fixture")
+                .to_be_bytes(),
+        );
+        disk[12292] = 3;
+        disk[12293..12293 + payload.len()].copy_from_slice(payload);
+        Bytes::from(disk)
+    }
+
+    #[test]
+    fn direct_record_headers_zero_through_four_bytes_are_errors() {
+        for length in 0..5 {
+            assert!(matches!(
+                AnvilChunkData::from_bytes(Bytes::from(vec![0; length])),
+                Err(ChunkReadingError::ParsingError(_))
+            ));
+        }
+    }
+
+    async fn assert_save_guards(
+        region: &AnvilChunkFile<ChunkEntityData>,
+        fixture: &Bytes,
+        good_slot: usize,
+    ) {
+        let directory = tempfile::tempdir().expect("temporary region directory");
+        let path = directory.path().join("r.0.0.mca");
+        tokio::fs::write(&path, fixture)
+            .await
+            .expect("original region");
+        for action in [WriteAction::Parts(vec![good_slot]), WriteAction::All] {
+            *region.write_action.lock().await = action;
+            assert_eq!(
+                region
+                    .write(&path)
+                    .await
+                    .expect_err("quarantined save")
+                    .kind(),
+                std::io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                tokio::fs::read(&path).await.expect("original bytes"),
+                fixture.as_ref()
+            );
+            assert!(!path.with_extension("tmp").exists());
+            assert!(!matches!(
+                *region.write_action.lock().await,
+                WriteAction::Pass
+            ));
+        }
+        let absent_path = directory.path().join("absent.mca");
+        assert!(
+            region
+                .write_indices(&absent_path, [good_slot])
+                .await
+                .is_err()
+        );
+        assert!(region.write_all(&absent_path).await.is_err());
+        assert!(!absent_path.exists());
+        assert!(!absent_path.with_extension("tmp").exists());
+    }
+
+    #[tokio::test]
+    async fn mixed_region_repeats_slot_errors_and_protects_all_save_paths() {
+        for bad_slot in [0, 1023] {
+            let fixture = mixed_region(bad_slot);
+            let mut region =
+                AnvilChunkFile::<ChunkEntityData>::read(fixture.clone()).expect("region framing");
+            let good_position = if bad_slot == 0 {
+                Vector2::new(31, 31)
+            } else {
+                Vector2::new(0, 0)
+            };
+            let bad_position = if bad_slot == 0 {
+                Vector2::new(0, 0)
+            } else {
+                Vector2::new(31, 31)
+            };
+            let mut good_chunk = None;
+            for _ in 0..2 {
+                let (send, mut receive) = tokio::sync::mpsc::channel(2);
+                region
+                    .get_chunks(vec![bad_position, good_position], send)
+                    .await;
+                let mut saw_error = false;
+                let mut saw_loaded = false;
+                while let Some(result) = receive.recv().await {
+                    match result {
+                        LoadedData::Error((position, ChunkReadingError::ParsingError(_))) => {
+                            assert_eq!(position, bad_position);
+                            saw_error = true;
+                        }
+                        LoadedData::Loaded(chunk) => {
+                            assert_eq!((chunk.x, chunk.z), (good_position.x, good_position.y));
+                            saw_loaded = true;
+                            good_chunk = Some(chunk);
+                        }
+                        _ => panic!("both requested slots must have their own result"),
+                    }
+                }
+                assert!(saw_error && saw_loaded);
+            }
+            let before_end = region.end_sector;
+            let before_payload = region.chunks_data[1023 - bad_slot]
+                .as_ref()
+                .expect("healthy metadata")
+                .serialized_data
+                .compressed_data
+                .clone();
+            assert!(matches!(
+                region
+                    .update_chunk(
+                        Arc::new(good_chunk.expect("healthy chunk")),
+                        &AnvilChunkConfig::default()
+                    )
+                    .await,
+                Err(ChunkWritingError::IoError(_))
+            ));
+            assert_eq!(region.end_sector, before_end);
+            assert_eq!(
+                region.chunks_data[1023 - bad_slot]
+                    .as_ref()
+                    .expect("healthy metadata")
+                    .serialized_data
+                    .compressed_data,
+                before_payload
+            );
+            assert!(matches!(
+                *region.write_action.lock().await,
+                WriteAction::Pass
+            ));
+
+            assert_save_guards(&region, &fixture, 1023 - bad_slot).await;
         }
     }
 }
