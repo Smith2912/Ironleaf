@@ -281,3 +281,6 @@ pub mod actor_sweep;
 pub mod body_collision_motion;
 
 pub mod collision_motion_queue;
+
+pub mod body_actor_frame;
+pub mod body_actor_intents;

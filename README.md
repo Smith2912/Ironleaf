@@ -2,7 +2,7 @@
 
 This branch begins a separately authored Rust server implementation. Java 26.3
 behavior is the first target, then Bedrock through a shared simulation, then an
-original mod API. This is a library foundation, not a runnable server.
+original mod API. This is a library foundation with an opt-in status-only experiment, not a playable server.
 The experimental Java session slice now parses caller-profiled handshake/status
 frames and constructs bounded responses without network I/O. Release-target
 selection still rejects unsupported profiles.
@@ -25,7 +25,7 @@ commands in ironleaf-host. Nine library crates now provide an edit/save/reload
 application boundary. No CLI, game server, vanilla storage or packet mapping exists.
 Windows directory-sync acknowledgement and crash recovery remain unproved.
 
-Read [the architecture and milestone plan](docs/ARCHITECTURE.md),
+Read [the current developer status](docs/DEVELOPER_STATUS.md), [the architecture and milestone plan](docs/ARCHITECTURE.md),
 [provenance](docs/PROVENANCE.md), and [validation](docs/VALIDATION.md).
 
 Compile only with `cargo check --workspace --all-targets --offline -j 2` and
@@ -83,3 +83,5 @@ M32 adds [bounded serial item placement](docs/M32_ITEM_QUEUE.md). Requests see e
 M33 adds [trusted actor-body occupancy](docs/M33_OCCUPANCY.md) before [joint item placement](docs/M33_OCCUPIED_PLACEMENT.md), with exact contact policy and aggregate actor/world revision revalidation. Nine new bodies compile only. [Compiler size evidence](docs/M33_COMPILER_SIZE_REPORT.md) and enforced retained-value budgets constrain inline custody growth without runtime probes.
 
 M34 connects [bounded occupied placement dispatch](docs/M34_OCCUPIED_QUEUE.md) to fresh per-request actor/world observations and retained original intent/proposal custody. Six new bodies compile only. [Static occupied-row evidence](docs/M34_COMPILER_SIZE_REPORT.md) records592-byte rows and enforced per-batch payload limits.
+
+M37 adds [serial collision-motion intents](docs/M37_COLLISION_QUEUE.md) with finite shared batch geometry/work pools and explicit pending/failure custody. M38 connects [body-aware motion and inventory intents](docs/M38_BODY_ACTOR_INTENTS.md) through original bounded frame admission. Fresh authority/revisions are checked per request after prior accepted effects. See [developer status](docs/DEVELOPER_STATUS.md) for actual compiler coverage, unexecuted acceptance candidate and playable/login limitations; milestone numbers do not measure percent complete.

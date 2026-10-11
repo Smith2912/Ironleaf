@@ -273,3 +273,13 @@ motion/contact/tie/credit policies make no vanilla physics claim. No new externa
 dependency/protocol value/credential or game archive was imported. Retained
 attribution, prior reference exposure and no legal clean-room claim remain intact.
 All fixture bodies were compiled without execution; exact evidence is separate.
+
+## M38 original mixed actor intent and frame admission
+
+Mixed movement/inventory FIFO and bounded first-frame admission reuse original
+ActorIntent grammar, private bindings/revision owners, exact sweeps and checked
+inventory transfer. Reused fixture helpers come from this original tree. No
+Pumpkin/game implementation, extracted data/assets, external dependency, new
+protocol value or credential imported. Eight independently authored fixture bodies
+compiled without execution. Prior exposure, retained attribution/licences and
+no legal clean-room/parity claim remain unchanged.

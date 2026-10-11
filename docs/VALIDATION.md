@@ -742,3 +742,17 @@ Current unrun324608-byte statusexeSHA256D2FD3EFE6CAD1E9642D518C0A6E7ACA6474C80AC
 No fixture/helper/geometry/callback/FS scenario/binary/network/auth/runtime
 execution. Protected source/baselines preserved; no installs/dependencies,
 credentials/Railway/main/PR actions. Runtime/parity/durability unverified.
+
+## M38 compile-only evidence - 2026-10-11
+
+Formatting/check, offline all-target compilation, --no-run linking and warnings-
+deniedClippy passed with installed WindowsRust1.97.1/MSVC,twojobs,incrementaldisabled.
+Eightnew bodies compile only;428authored/427Windows+1retainedUnix-only. Four-team
+source/fixture review found no required correction. CompilerLLVMtext gives
+error448/row528/intent48bytes; maximum256rowpayload135168/pending12288bytes;
+logical ceilings exclude allocator/references/stackheadroom. M38_INTEGRATION.md
+records exact sourcecandidate, acceptancecriteria, buildinputs/binaryhash andlimits.
+Current unrun324608-byte statusexeSHA256D2FD3EFE6CAD1E9642D518C0A6E7ACA6474C80ACB05CCAB5C42A7760010D0586.
+No fixture/helper/geometry/FS scenario/callback/binary/network/localhost/auth/
+recovery/runtime executed. Baseline preserved; no installs/dependencies/credentials,
+Railway/main/PR actions. Runtime/parity/durability/real auth remain unverified.
