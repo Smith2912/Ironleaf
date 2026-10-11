@@ -324,3 +324,7 @@ The finite monotone solver follows an explicitly independent original contract o
 ## M47 original delivery ownership
 
 The bounded allocation owner follows an independently specified local custody contract and reuses only the original bounded frame parser. Eight independent fixture bodies and two typed-frame connected bodies remain prospective source, without transport or helper execution. No new protocol facts, game implementation, schemas, registry contents, assets or archives were fetched/imported. No dependency/license change occurred. Local tokens and receipts establish no actual peer delivery, authentication, compatible game behavior or legal clean-room claim.
+
+## M48 original output scheduling
+
+The output-only scheduler follows independently approved finite write/fairness policies over the original delivery owner and CandidateTransport interface. Eight prospective scripted fixture bodies and whole helpers received four-team source review, including correction of final-slot exhaustion fairness. No callback, helper, scenario, test or runtime was executed by the workers. No external facts, game implementations, schemas, registry contents, assets or archives were fetched/imported; no dependencies or licenses changed. Local transport reports establish neither peer receipt nor authentication, phase activation, compatible gameplay or legal clean-room claims.

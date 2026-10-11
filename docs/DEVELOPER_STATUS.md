@@ -43,13 +43,13 @@ M44 adds pure candidate keepalive/position and opaque chunk-with-light outer pay
 
 M46 computes original bounded block light under explicit host emission/attenuation and historical boundary inputs. No light nibble/mask encoding or Minecraft parity follows. Next concrete source work is bounded output delivery and complete-frame correlation custody. See REMAINING_CAPABILITIES.md for actual executable-server gaps; these infrastructure slices do not establish a playable path.
 
-M47 now owns bounded complete-frame allocations with private tokens and checked front offsets. Retained Vec capacity is released only at whole completion; terminal discard reports local byte totals. These receipts do not prove transport delivery or peer processing. Bounded scheduling and stateful keepalive/teleport correlation remain next source operations, separate from authentication and phase activation.
+M47 now owns bounded complete-frame allocations with private tokens and checked front offsets. Retained Vec capacity is released only at whole completion; terminal discard reports local byte totals. These receipts do not prove transport delivery or peer processing. M48 now schedules borrowed output owners/transports under finite shared write budgets and fair rotation, without reads or executable integration. Individual completion-receipt handoff and stateful keepalive/teleport correlation remain next source operations, separate from authentication and phase activation.
 
 Compiler evidence covers ten workspace crates with offline all-target checking,
-fixture linking using --no-run and Clippy warnings denied. The final candidate has517 authored
-fixture bodies,516 Windows-enabled and one retained Unix-only source body.
-Ten new M47 delivery/connected bodies compiled and linked without execution.
-Exact current evidence is recorded in M47_INTEGRATION.md, including the rebuilt unrun status artifact hash. No fixture, helper,
+fixture linking using --no-run and Clippy warnings denied through M48's525 authored
+fixture bodies,524 Windows-enabled and one retained Unix-only source body.
+Eight new M48 scripted source bodies compiled and linked without execution.
+Current M48 evidence is recorded in M48_INTEGRATION.md, including the ordinarily rebuilt unrun325120-byte status artifact SHA25673875F8125BA05A53FB2FAB85A018B26CE18D8DE8F73321F1A837C0DB9F48CF8. This is not reproducibility or byte-preservation evidence. No fixture, helper,
 geometry, filesystem scenario, executable, server/client/oracle or network ran.
 Compilation and source review establish no runtime acceptance or speed/parity.
 
