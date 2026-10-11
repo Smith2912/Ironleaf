@@ -1,4 +1,4 @@
-//! Original projection-to-palette assertions; source only, never execute here.
+//! Original bounded projection-to-palette assertions; no game wire or reference process.
 use ironleaf_integration::{
     section_palette::*,
     section_projection::*,

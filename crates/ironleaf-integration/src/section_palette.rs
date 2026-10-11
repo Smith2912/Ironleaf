@@ -1,5 +1,8 @@
 //! Original in-memory palette/index packing. No Minecraft serialization contract.
-use crate::section_projection::{ProjectedStateId, SECTION_CELLS, SectionProjection};
+use crate::{
+    editor_section_projection::EditorSectionProjection,
+    section_projection::{ProjectedStateId, SECTION_CELLS, SectionProjection},
+};
 
 pub const MAXIMUM_PALETTE_ENTRIES: usize = 4096;
 pub const MAXIMUM_PALETTE_WORDS: usize = 820;
@@ -35,10 +38,24 @@ pub enum PaletteError {
     AllocationCapacity,
 }
 
-/// Private packed indices retain the projection's immutable world/map custody.
+#[derive(Debug)]
+enum ProjectionSource<'p, 'a> {
+    Resident(&'p SectionProjection<'a>),
+    Editor(&'p EditorSectionProjection<'a>),
+}
+impl ProjectionSource<'_, '_> {
+    fn cells(&self) -> &[ProjectedStateId] {
+        match self {
+            Self::Resident(projection) => projection.cells(),
+            Self::Editor(projection) => projection.cells(),
+        }
+    }
+}
+
+/// Private packed indices retain either projection's immutable owner/map custody.
 #[derive(Debug)]
 pub struct SectionPalette<'p, 'a> {
-    _projection: &'p SectionProjection<'a>,
+    _projection: ProjectionSource<'p, 'a>,
     palette: Vec<ProjectedStateId>,
     words: Vec<u64>,
     bits: u8,
@@ -78,6 +95,25 @@ impl SectionPalette<'_, '_> {
 /// or credit charge. This deliberately does not optimize admission for uniform cells.
 pub fn build_section_palette<'p, 'a>(
     projection: &'p SectionProjection<'a>,
+    limits: PaletteLimits,
+    credits: &mut PaletteCredits,
+) -> Result<SectionPalette<'p, 'a>, PaletteError> {
+    build(ProjectionSource::Resident(projection), limits, credits)
+}
+
+/// Same original minimum-one-bit packing and conservative credits as the
+/// resident path. Retains the validated editor projection borrow; no wire format
+/// or persisted mapping semantics follow from these logical packed indices.
+pub fn build_editor_section_palette<'p, 'a>(
+    projection: &'p EditorSectionProjection<'a>,
+    limits: PaletteLimits,
+    credits: &mut PaletteCredits,
+) -> Result<SectionPalette<'p, 'a>, PaletteError> {
+    build(ProjectionSource::Editor(projection), limits, credits)
+}
+
+fn build<'p, 'a>(
+    projection: ProjectionSource<'p, 'a>,
     limits: PaletteLimits,
     credits: &mut PaletteCredits,
 ) -> Result<SectionPalette<'p, 'a>, PaletteError> {
@@ -158,3 +194,5 @@ pub fn build_section_palette<'p, 'a>(
         bits,
     })
 }
+
+const _: () = assert!(core::mem::size_of::<SectionPalette<'static, 'static>>() <= 128);

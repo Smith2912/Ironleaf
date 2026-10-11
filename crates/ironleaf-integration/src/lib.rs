@@ -13,6 +13,7 @@ pub mod bound_block_intents;
 pub mod checkpoint;
 pub mod coordinated_checkpoint;
 pub mod edit_owner;
+pub mod editor_section_projection;
 pub mod flat_initialization;
 pub mod generation;
 pub mod generation_jobs;

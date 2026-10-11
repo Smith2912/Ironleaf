@@ -160,16 +160,12 @@ Its restriction of tag IDs to transmitted registry-entry counts is also original
 policy. It does not establish actual static-registry tag membership or that the
 resulting restricted registry/tag plan is accepted by a client.
 
-The world source bridge still needs to project the M54 PlayableOwner's immutable
-editor custody: current M42 projection borrows WorldSession. That bridge can retain
-editor/map borrows and bounded cell/revision custody without inferring wire order.
-A concrete next source seam is `project_editor_section(&ChunkEditor,
-&StateRegistryMap, base_y, limits, &mut credits)`, returning one staged 4096-cell
-mapped projection with both immutable borrows and the editor revision. Read and
-validate all cells, coordinate extents and mappings within the declared work cap,
-reserve fallibly, then debit credits after successful staging. Keep its original
-x-fastest/z/y cell order explicit; do not add a world clock the editor does not own
-or present this projection as a Java section encoding. This connects actual
-coherent editor state to caller-mapped IDs rather than another opaque byte wrapper.
+M56 now projects the M54 PlayableOwner's immutable editor custody with
+project_editor_section and builds the shared original logical palette from it.
+Both editor/map borrows, bounded cells, revision and saved-generation metadata are
+retained; all errors preserve credits. Its x-fastest/z/y layout and minimum one-bit
+palette packing are original logical conventions, not Java wire claims. No world
+clock or durability/send authority is inferred. See
+[M56 executed evidence](M56_EDITOR_SECTION_PROJECTION.md).
 Compatible chunk publication remains dependent on the finite semantic facts above;
 an opaque wrapper or passing original fixture is not evidence that a client joins.
