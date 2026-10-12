@@ -25,8 +25,8 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=build /opt/ironleaf/native/openssl-3.5.9/ /opt/ironleaf/native/openssl-3.5.9/
 COPY --from=build /build/target/x86_64-unknown-linux-gnu/release/ironleaf-playtest-host /usr/local/bin/ironleaf-playtest-host
 COPY --chmod=0555 deploy/original/entrypoint.sh /usr/local/bin/ironleaf-entrypoint
-COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/ironleaf/
-COPY docs/M81_LOCKED_DEPENDENCY_LICENSES.md docs/PROVENANCE.md /usr/share/doc/ironleaf/docs/
+COPY --chmod=0644 LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/ironleaf/
+COPY --chmod=0644 docs/M81_LOCKED_DEPENDENCY_LICENSES.md docs/PROVENANCE.md /usr/share/doc/ironleaf/docs/
 COPY --from=build /opt/ironleaf/notices/ /usr/share/doc/ironleaf/third-party/
 USER 2626:2626
 WORKDIR /var/lib/ironleaf-playtest

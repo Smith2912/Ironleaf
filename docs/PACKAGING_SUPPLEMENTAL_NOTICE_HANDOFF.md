@@ -44,3 +44,26 @@ image was built, published or run here, no native/runtime test executed, and no
 listener, live authentication, Railway mutation or admission-gate relaxation
 occurred. Full bundle/receipt review, image build and existing runtime/host/client
 qualification blockers remain independent gates.
+
+## Runtime documentation permission correction
+
+The existing build worker completed a compile-only image at 7366e413 and its
+inventory comparison closed the context gap on worker evidence. Exported-image
+metadata then showed the four direct runtime documentation copies were root-owned
+0600 and unreadable by USER 2626:2626. Their parent directories were 0755; staged
+third-party/OpenSSL documentation was already 0644. No image was started.
+
+The two direct runtime documentation COPY instructions now specify --chmod=0644,
+independent of checkout umask. No executable, native, ownership, loader, admission
+or runtime setting changed. Two static source-contract tests cover all four
+runtime paths and detect the previous mode inheritance. All 19 packaging tests
+passed; this is source validation, not rebuilt-image permission evidence.
+
+Existing worker: update to this correction's exact commit, recreate the temporary
+compact recipe from the new checked-in Dockerfile while preserving its reviewed
+build-stage-only delta, and record its new hash. Reuse the verified native/vendor/
+notice inputs with the unchanged authoritative lock, recheck context inventory,
+and perform the same compile-only build. Export without starting the image and
+verify these four files are 0644 with traversable parent directories for 2626:2626;
+retain the 148 native and 420 notice checks and report the new image/OCI digests.
+Prior image/recipe IDs belong only to 7366e413 and are not fix verification.
