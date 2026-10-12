@@ -101,12 +101,12 @@ fn parsed_operator_routes_fractional_move_actual_placement_debit_and_no_drop_bre
     match host.operator_input(b"move 0 8.5 1 8.25").map_err(show)? {
         SliceOutcome::Moved(report) => {
             assert_eq!(report.position, [8.5, 1.0, 8.25]);
-            assert_eq!(report.actor_revision, 1);
+            assert_eq!(report.actor_revision, 0);
         }
         other => return Err(format!("expected movement: {other:?}")),
     }
     let target = BlockPos { x: 10, y: 1, z: 8 };
-    match host.operator_input(b"place 1 0 10 1 8 101").map_err(show)? {
+    match host.operator_input(b"place 0 0 10 1 8 101").map_err(show)? {
         SliceOutcome::Placed(report) => {
             assert_eq!(
                 report.world.outcome,
@@ -115,7 +115,7 @@ fn parsed_operator_routes_fractional_move_actual_placement_debit_and_no_drop_bre
                     current: BlockState(202)
                 }
             );
-            assert_eq!(report.actor_revision, 2);
+            assert_eq!(report.actor_revision, 1);
             assert_eq!(report.remaining_items, 7);
         }
         other => return Err(format!("expected placement: {other:?}")),
@@ -127,7 +127,7 @@ fn parsed_operator_routes_fractional_move_actual_placement_debit_and_no_drop_bre
             .count(),
         7
     );
-    match host.operator_input(b"break 2 1 10 1 8 202").map_err(show)? {
+    match host.operator_input(b"break 1 1 10 1 8 202").map_err(show)? {
         SliceOutcome::Broken(report) => {
             assert_eq!(
                 report.world.outcome,
@@ -136,7 +136,7 @@ fn parsed_operator_routes_fractional_move_actual_placement_debit_and_no_drop_bre
                     current: BlockState(101)
                 }
             );
-            assert_eq!(report.actor_revision, 2);
+            assert_eq!(report.actor_revision, 1);
             assert_eq!(report.remaining_items, 7);
         }
         other => return Err(format!("expected break: {other:?}")),
@@ -154,7 +154,7 @@ fn closed_network_rejects_even_operator_shaped_bytes_without_model_changes() -> 
     let before = observe(&host)?;
     for input in [
         &b""[..],
-        &b"place 1 0 10 1 8 101"[..],
+        &b"place 0 0 10 1 8 101"[..],
         &b"\xff\x00\x01"[..],
         &[0; MAXIMUM_OPERATOR_BYTES + 1][..],
     ] {
@@ -214,31 +214,31 @@ fn controller_refusals_return_last_position_and_preserve_world_inventory_revisio
     let before = observe(&host)?;
     for intent in [
         OperatorIntent::Move {
-            actor_revision: 0,
+            actor_revision: 1,
             position: [8.75, 1.0, 8.0],
         },
         OperatorIntent::Move {
-            actor_revision: 1,
+            actor_revision: 0,
             position: [10.0, 1.0, 8.0],
         },
         OperatorIntent::Move {
-            actor_revision: 1,
+            actor_revision: 0,
             position: [f64::NAN, 1.0, 8.0],
         },
         OperatorIntent::Place {
-            actor_revision: 1,
+            actor_revision: 0,
             world_revision: 1,
             position: BlockPos { x: 10, y: 1, z: 8 },
             expected: BlockState(101),
         },
         OperatorIntent::Place {
-            actor_revision: 1,
+            actor_revision: 0,
             world_revision: 0,
             position: BlockPos { x: 8, y: 1, z: 8 },
             expected: BlockState(101),
         },
         OperatorIntent::Break {
-            actor_revision: 1,
+            actor_revision: 0,
             world_revision: 0,
             position: BlockPos { x: 8, y: 0, z: 8 },
             expected: BlockState(202),

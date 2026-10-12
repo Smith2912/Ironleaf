@@ -44,7 +44,14 @@ the linked evidence ledgers. A citation does not grant reuse rights.
 
 ## General-purpose dependencies
 
-The production Cargo graph contains only the ten original internal path crates.
+The default production workspace contains eleven original internal crates. The
+optional normal `ironleaf-playtest-host/native-http` build now also links the
+original admission/cipher/HTTP candidate path libraries and their pinned
+general-purpose dependencies. Root Cargo.lock is authoritative for that build;
+[M81_LOCKED_DEPENDENCY_LICENSES](docs/M81_LOCKED_DEPENDENCY_LICENSES.md) records
+exact package versions and cached license declarations, including explicitly
+unknown declarations where source is unavailable. This inventory is not legal
+clearance or a substitute for preserving each distribution's required notices.
 Rust standard-library/toolchain notices and applicable MIT/Apache-2.0 terms remain
 with their distributions. This is not a claim that the toolchain, operating system
 or future cryptographic libraries are project-owned or contain no third-party code.
@@ -52,15 +59,17 @@ Before adding a library or imported material, record its exact version, origin,
 license, required notices and compatibility with the proprietary product. Preserve
 those notices separately; the root notice never overrides them.
 
-Standalone scratch packages are outside that production graph. The original
+Scratch packages retain isolated workspaces, but declared optional path libraries
+are now part of the launcher's production feature graph. The original
 native candidate declares the pinned OpenSSL3.5.9 public ABI, with references in
 its ABI inventory; no OpenSSL headers, implementation, library or provider module
 is vendored. A qualified receiver's linked OpenSSL distribution retains its own
 [Apache-2.0 license](https://github.com/openssl/openssl/blob/openssl-3.5.9/LICENSE.txt)
 and distribution notices. The candidate's std-only Cargo lock does not inventory
-native loader inputs or grant ownership of them. The separately reviewed HTTP
-scratch retains its pinned dependency/license review; these isolated candidates
-do not change the production dependency or licensing scope.
+native loader inputs or grant ownership of them. The independent image recipe
+stages the supplied OpenSSL 3.5.9 libraries, headers and its license separately;
+those generated third-party inputs remain excluded from the root proprietary
+notice and Git. Image distribution and license/notice completion remain gated.
 
 Historical archives and reference artifacts must stay outside product deployment
 or distributable packages. Current crates have `publish = false`; do not enable

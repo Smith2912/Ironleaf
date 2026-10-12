@@ -1,0 +1,72 @@
+//! Production launcher; no configuration can open unqualified gameplay admission.
+use ironleaf_playtest_host::{
+    assembly,
+    config::MAXIMUM_ARGUMENT_BYTES,
+    launch::{self, Launch},
+};
+use std::process::ExitCode;
+
+const USAGE: &str = "Ironleaf original private playtest host\n\
+Usage: ironleaf-playtest-host --help\n\
+       ironleaf-playtest-host --check-config [--bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID]\n\
+       ironleaf-playtest-host --serve --bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID\n\
+Gameplay admission remains closed: runtime/cleanup qualification incomplete.\n\
+Check-config validates source configuration and original assembly only; no listener, native call or world write.";
+
+fn main() -> ExitCode {
+    let mut arguments = Vec::new();
+    for argument in std::env::args_os().skip(1) {
+        if arguments.len() == 5 {
+            eprintln!("too many arguments\n{USAGE}");
+            return ExitCode::from(64);
+        }
+        let Some(argument) = argument.to_str() else {
+            eprintln!("argument must be UTF-8");
+            return ExitCode::from(64);
+        };
+        if argument.len() > MAXIMUM_ARGUMENT_BYTES {
+            eprintln!("argument exceeds bounded length");
+            return ExitCode::from(64);
+        }
+        arguments.push(argument.to_owned());
+    }
+    let borrowed: Vec<_> = arguments.iter().map(String::as_str).collect();
+    match launch::parse_launch(&borrowed) {
+        Ok(Launch::Help) => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Ok(Launch::CheckConfig(config)) => match assembly::assemble() {
+            Ok((configuration, bootstrap)) => {
+                println!(
+                    "Original configuration valid: bind={}, fresh-root={}, bootstrap-roles={}, configuration-bytes={}, native-http-compiled={}; admission closed",
+                    config.bind(),
+                    config.fresh_world().display(),
+                    bootstrap.queued_bootstrap(),
+                    configuration.output_plan().total_bytes,
+                    ironleaf_playtest_host::NATIVE_HTTP_COMPILED,
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("original assembly rejected: {error}");
+                ExitCode::from(78)
+            }
+        },
+        Ok(Launch::Serve(config)) => match launch::serve(config) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("playtest launch refused: {error:?}");
+                ExitCode::from(78)
+            }
+        },
+        Ok(Launch::Disabled) => {
+            eprintln!("playtest launch refused: QualificationIncomplete\n{USAGE}");
+            ExitCode::from(78)
+        }
+        Err(error) => {
+            eprintln!("configuration rejected: {error:?}\n{USAGE}");
+            ExitCode::from(64)
+        }
+    }
+}

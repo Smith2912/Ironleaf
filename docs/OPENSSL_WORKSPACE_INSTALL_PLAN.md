@@ -1,5 +1,11 @@
 # Approved workspace-local OpenSSL3.5.9 plan, acquisition blocked
 
+Historical plan only. The supplied OpenSSL3.5.9 prefix and separately owned
+qualification now supersede the acquisition/static-link steps below. M81's
+normal native-http source build uses that explicit shared-library prefix with
+vendoring disabled; it neither installs a stack nor executes qualification.
+See `M81_PRODUCTION_LAUNCHER_SOURCE_HANDOFF.md` and `deploy/original/README.md`.
+
 Parent relayed the owner's explicit installation approval on2026-10-11:
 "proceed" to official-source OpenSSL3.5.9 within the cloud workspace. No system
 library replacement, global toolchain mutation or security configuration change

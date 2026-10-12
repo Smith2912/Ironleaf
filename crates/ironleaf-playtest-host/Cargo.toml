@@ -1,0 +1,30 @@
+[package]
+name = "ironleaf-playtest-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+native-http = ["dep:ironleaf-auth-admission-candidate", "ironleaf-auth-admission-candidate/native-http", "dep:ironleaf-native-offline-candidate", "ironleaf-native-offline-candidate/native", "dep:ironleaf-cipher-cutover-candidate", "ironleaf-cipher-cutover-candidate/bounded-session", "dep:ironleaf-attempt-budget-candidate", "dep:tokio"]
+
+[dependencies]
+ironleaf-host = { path = "../ironleaf-host" }
+ironleaf-integration = { path = "../ironleaf-integration" }
+ironleaf-java = { path = "../ironleaf-java" }
+ironleaf-model = { path = "../ironleaf-model" }
+ironleaf-nbt = { path = "../ironleaf-nbt" }
+ironleaf-sim = { path = "../ironleaf-sim" }
+ironleaf-wire = { path = "../ironleaf-wire" }
+ironleaf-world = { path = "../ironleaf-world" }
+ironleaf-storage = { path = "../ironleaf-storage" }
+ironleaf-auth-admission-candidate = { path = "../../scratch/auth-admission-candidate", optional = true }
+ironleaf-native-offline-candidate = { path = "../../scratch/native-offline-candidate", optional = true }
+ironleaf-cipher-cutover-candidate = { path = "../../scratch/cipher-cutover-candidate", optional = true }
+ironleaf-attempt-budget-candidate = { path = "../../scratch/attempt-budget-candidate", optional = true }
+tokio = { version = "=1.53.2", default-features = false, features = ["rt", "time"], optional = true }
+
+[lints]
+workspace = true

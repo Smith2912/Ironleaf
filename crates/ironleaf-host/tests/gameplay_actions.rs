@@ -467,7 +467,9 @@ fn stale_attempts_unavailable_targets_and_abort_preserve_world_but_defer_maximum
     send(
         &mut owner,
         ServerboundGameplay::Move(Movement {
-            position: Some([8.5, 1.0, 8.0]),
+            // Cross a cell boundary: fractional motion within the same cell
+            // now preserves break custody and must not serve as stale evidence.
+            position: Some([9.0, 1.0, 8.0]),
             rotation: None,
             flags: 0,
         }),

@@ -1,6 +1,7 @@
 [workspace]
-members = ["crates/ironleaf-wire", "crates/ironleaf-model", "crates/ironleaf-world", "crates/ironleaf-sim", "crates/ironleaf-integration", "crates/ironleaf-java", "crates/ironleaf-nbt", "crates/ironleaf-storage", "crates/ironleaf-host", "crates/ironleaf-status-host"]
+members = ["crates/ironleaf-wire", "crates/ironleaf-model", "crates/ironleaf-world", "crates/ironleaf-sim", "crates/ironleaf-integration", "crates/ironleaf-java", "crates/ironleaf-nbt", "crates/ironleaf-storage", "crates/ironleaf-host", "crates/ironleaf-status-host", "crates/ironleaf-playtest-host"]
 resolver = "3"
+exclude = ["scratch/attempt-budget-candidate", "scratch/auth-admission-candidate", "scratch/auth-json-candidate", "scratch/cipher-cutover-candidate", "scratch/native-offline-candidate", "scratch/session-service-candidate", "scratch/http-candidate"]
 
 [workspace.package]
 edition = "2024"

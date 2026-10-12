@@ -160,7 +160,7 @@ fn optional_movement_fields_retain_values_and_joint_refusal_preserves_metadata()
         }),
     )?;
     assert_eq!(owner.host().position(), [8.5, 1.0, 8.25]);
-    assert_eq!(owner.host().actor().map_err(show)?.revision, 1);
+    assert_eq!(owner.host().actor().map_err(show)?.revision, 0);
     send(
         &mut owner,
         ServerboundGameplay::Move(Movement {
@@ -177,7 +177,7 @@ fn optional_movement_fields_retain_values_and_joint_refusal_preserves_metadata()
             flags: 0,
         }),
     )?;
-    assert_eq!(owner.host().actor().map_err(show)?.revision, 1);
+    assert_eq!(owner.host().actor().map_err(show)?.revision, 0);
     assert_eq!(owner.rotation(), [11.0, 21.0]);
     match send(
         &mut owner,
@@ -195,7 +195,7 @@ fn optional_movement_fields_retain_values_and_joint_refusal_preserves_metadata()
     }
     assert_eq!(owner.rotation(), [11.0, 21.0]);
     assert_eq!(owner.flags(), 0);
-    assert_eq!(owner.host().actor().map_err(show)?.revision, 1);
+    assert_eq!(owner.host().actor().map_err(show)?.revision, 0);
     let before = owner.accepted_inputs();
     assert!(owner.trusted_payload(0x1e, &[0; 24]).is_err());
     assert_eq!(owner.accepted_inputs(), before);

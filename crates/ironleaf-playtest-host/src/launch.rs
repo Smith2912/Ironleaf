@@ -1,0 +1,176 @@
+//! Closed production launch boundary. No environment variable, argument or
+//! externally supplied receipt can grant the incomplete runtime qualification.
+use crate::config::{Config, ConfigError, MAXIMUM_ARGUMENT_BYTES};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launch {
+    Disabled,
+    Help,
+    CheckConfig(Config),
+    Serve(Config),
+}
+/// Parse arguments excluding argv[0]. CheckConfig is pure validation only;
+/// Serve still crosses the closed qualification boundary before any effects.
+pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
+    if arguments.is_empty() {
+        return Ok(Launch::Disabled);
+    }
+    if arguments.len() > 5 {
+        return Err(ConfigError::Arguments);
+    }
+    if arguments
+        .iter()
+        .any(|value| value.len() > MAXIMUM_ARGUMENT_BYTES)
+    {
+        return Err(ConfigError::ArgumentLength);
+    }
+    if arguments == ["--help"] {
+        return Ok(Launch::Help);
+    }
+    let checking = match arguments[0] {
+        "--check-config" => true,
+        "--serve" => false,
+        _ => return Err(ConfigError::Arguments),
+    };
+    if checking && arguments.len() == 1 {
+        return Ok(Launch::CheckConfig(Config::check_default()?));
+    }
+    if arguments.len() != 5 {
+        return Err(ConfigError::Arguments);
+    }
+    let mut bind = None;
+    let mut world = None;
+    for pair in arguments[1..].chunks_exact(2) {
+        match pair[0] {
+            "--bind" if bind.is_none() => bind = Some(pair[1]),
+            "--fresh-world" if world.is_none() => world = Some(pair[1]),
+            _ => return Err(ConfigError::Arguments),
+        }
+    }
+    let config = Config::checked(
+        bind.ok_or(ConfigError::Arguments)?,
+        world.ok_or(ConfigError::Arguments)?,
+    )?;
+    Ok(if checking {
+        Launch::CheckConfig(config)
+    } else {
+        Launch::Serve(config)
+    })
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchError {
+    QualificationIncomplete,
+    Runtime(&'static str),
+}
+// No constructor exists. A future reviewed integration must replace this
+// uninhabited source gate; configuration and mocks cannot manufacture permission.
+enum Unqualified {}
+pub(crate) struct LaunchPermit {
+    _unqualified: Unqualified,
+}
+fn qualification_gate() -> Result<LaunchPermit, LaunchError> {
+    Err(LaunchError::QualificationIncomplete)
+}
+fn prepare_launch(config: Config, permit: LaunchPermit) -> Result<(), LaunchError> {
+    #[cfg(feature = "native-http")]
+    {
+        crate::runtime::serve_once(config, &permit)
+    }
+    #[cfg(not(feature = "native-http"))]
+    {
+        let _ = config;
+        match permit._unqualified {}
+    }
+}
+fn serve_with(
+    config: Config,
+    prepare: impl FnOnce(Config, LaunchPermit) -> Result<(), LaunchError>,
+) -> Result<(), LaunchError> {
+    let permit = qualification_gate()?;
+    prepare(config, permit)
+}
+/// Fails before world creation, native setup, runtime creation, authentication
+/// or binding. An absent qualified cleanup/runtime backend remains a blocker.
+pub fn serve(config: Config) -> Result<(), LaunchError> {
+    serve_with(config, prepare_launch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn default_disabled_help_and_check_are_explicit() -> Result<(), ConfigError> {
+        assert_eq!(parse_launch(&[])?, Launch::Disabled);
+        assert_eq!(parse_launch(&["--help"])?, Launch::Help);
+        assert!(matches!(
+            parse_launch(&["--check-config"]),
+            Ok(Launch::CheckConfig(_))
+        ));
+        Ok(())
+    }
+    #[test]
+    fn full_config_modes_and_flag_order_parse_without_effects() -> Result<(), ConfigError> {
+        for mode in ["--check-config", "--serve"] {
+            let launch = parse_launch(&[
+                mode,
+                "--fresh-world",
+                "/var/lib/ironleaf-playtest/fresh_a",
+                "--bind",
+                "0.0.0.0:25565",
+            ])?;
+            assert!(matches!(launch, Launch::CheckConfig(_) | Launch::Serve(_)));
+        }
+        Ok(())
+    }
+    #[test]
+    fn rejects_missing_duplicate_unknown_and_budget_override_flags() {
+        for arguments in [
+            vec!["--serve"],
+            vec!["--serve", "--bind", "0.0.0.0:25565"],
+            vec![
+                "--serve",
+                "--bind",
+                "0.0.0.0:25565",
+                "--bind",
+                "127.0.0.1:25565",
+            ],
+            vec![
+                "--serve",
+                "--whole-seconds",
+                "60",
+                "--fresh-world",
+                "/var/lib/ironleaf-playtest/a",
+            ],
+            vec![
+                "--serve",
+                "--qualified",
+                "yes",
+                "--fresh-world",
+                "/var/lib/ironleaf-playtest/a",
+            ],
+            vec!["--help", "--serve"],
+            vec![
+                "--serve",
+                "--bind",
+                "0.0.0.0:25565",
+                "--fresh-world",
+                "/pumpkin",
+            ],
+        ] {
+            assert!(parse_launch(&arguments).is_err());
+        }
+    }
+    #[test]
+    fn production_gate_blocks_before_any_preparation_operation() -> Result<(), ConfigError> {
+        let config = Config::checked("0.0.0.0:25565", "/var/lib/ironleaf-playtest/gate-check")?;
+        let mut operations = 0usize;
+        let result = serve_with(config.clone(), |_, _| {
+            operations += 1;
+            Ok(())
+        });
+        assert_eq!(result, Err(LaunchError::QualificationIncomplete));
+        assert_eq!(operations, 0);
+        assert_eq!(serve(config), Err(LaunchError::QualificationIncomplete));
+        Ok(())
+    }
+}

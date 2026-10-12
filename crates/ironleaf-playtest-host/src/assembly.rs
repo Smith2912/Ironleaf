@@ -1,0 +1,264 @@
+//! Original fixed core profile and finite single-chunk playtest assembly.
+//! Internal model IDs below are local mapping keys, not account identity.
+use ironleaf_host::{candidate_bootstrap::*, gameplay_slice::*, slice::SliceHost};
+use ironleaf_integration::{
+    flat_initialization::FlatContext,
+    section_projection::{MapLimits, ProjectionCredits, StateMapping, StateRegistryMap},
+    survival_slice::initialize_survival_slice,
+};
+use ironleaf_java::{
+    configuration::ConfigurationLimits,
+    configuration_exchange::{ConfigurationExchange, ExchangeLimits},
+    configuration_nested::NestedLimits,
+    gameplay::GameplayLimits,
+    gameplay_inventory::InventoryLimits,
+};
+use ironleaf_model::{BlockState, ChunkPos};
+use ironleaf_nbt::NbtLimits;
+use ironleaf_sim::inventory::ItemId;
+use ironleaf_wire::frame::FrameLimits;
+use ironleaf_world::flat::{FlatCredits, FlatLimits, FlatSpec};
+
+/// Build the fixed minecraft/core/26.3 exchange and sixteen original bootstrap
+/// roles. Incoming KnownPacks must match its exact tuple before omitted registry
+/// data is released; Finish ACK follows actual output drain. No network is used.
+pub fn assemble() -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    Ok((exchange()?, bootstrap()?))
+}
+
+fn show(e: impl core::fmt::Debug) -> String {
+    format!("{e:?}")
+}
+fn mapping() -> GameplayMapping {
+    GameplayMapping {
+        default_state: BlockState(2),
+        fill_state: BlockState(9),
+        default_id: 0,
+        fill_id: 1,
+        item: ItemId(23),
+        item_id: 1,
+    }
+}
+fn limits() -> BootstrapLimits {
+    BootstrapLimits {
+        maximum_bytes: MAXIMUM_BOOTSTRAP_BYTES,
+        chunk: ironleaf_host::candidate_chunk::CandidateChunkLimits {
+            maximum_output_bytes: 131072,
+            maximum_cells: 98304,
+            maximum_comparisons: 196608,
+        },
+        gameplay: GameplaySliceLimits {
+            gameplay: GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+            inventory: InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+        },
+    }
+}
+fn budget() -> ProjectionCredits {
+    ProjectionCredits {
+        cells: 98304,
+        comparisons: 196608,
+    }
+}
+fn host() -> Result<SliceHost, String> {
+    let context = FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    };
+    let map = StateRegistryMap::new(
+        &[
+            StateMapping {
+                state: BlockState(2),
+                external_id: 0,
+            },
+            StateMapping {
+                state: BlockState(9),
+                external_id: 1,
+            },
+        ],
+        MapLimits { maximum_entries: 2 },
+    )
+    .map_err(show)?;
+    let pair = initialize_survival_slice(
+        FlatSpec {
+            position: ChunkPos { x: 0, z: 0 },
+            base_y: 0,
+            height: 1,
+            default_state: BlockState(2),
+            fill_state: BlockState(9),
+        },
+        context,
+        &map,
+        ItemId(23),
+        FlatLimits {
+            maximum_cells: 256,
+            maximum_entries: 264,
+        },
+        &mut FlatCredits {
+            cells: 256,
+            entries: 256,
+        },
+    )
+    .map_err(show)?;
+    SliceHost::new(pair, context, BlockState(9), ItemId(23)).map_err(show)
+}
+fn bootstrap() -> Result<CandidateBootstrap, String> {
+    CandidateBootstrap::new(
+        host()?,
+        mapping(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)
+}
+fn exchange_limits() -> ExchangeLimits {
+    ExchangeLimits {
+        frame: FrameLimits {
+            maximum_body_bytes: 4096,
+            maximum_length_prefix_bytes: 3,
+        },
+        simple: ConfigurationLimits {
+            maximum_payload_bytes: 4096,
+            maximum_rest_bytes: 1024,
+            maximum_cookie_bytes: 512,
+            maximum_list_entries: 64,
+        },
+        nested: NestedLimits {
+            maximum_payload_bytes: 4096,
+            maximum_entries: 256,
+            maximum_text_bytes: 4096,
+            maximum_nbt_bytes: 512,
+            maximum_nbt_nodes: 64,
+            maximum_work_units: 100000,
+            nbt: NbtLimits {
+                maximum_bytes: 512,
+                maximum_depth: 8,
+                maximum_tags: 64,
+                maximum_collection_length: 64,
+                maximum_string_bytes: 256,
+            },
+        },
+        maximum_plan_frames: 33,
+        maximum_queued_bytes: 65536,
+        maximum_inbound_frames: 64,
+        maximum_validation_work: 1_048_576,
+    }
+}
+
+fn exchange() -> Result<ConfigurationExchange, String> {
+    ConfigurationExchange::new_core_profile(exchange_limits()).map_err(show)
+}
+
+/// Predeclare actual directional stage limits before the first native call.
+/// This metadata supplies no helper cleanup, auth or launch authority.
+#[cfg(feature = "native-http")]
+pub fn session_plan(
+    auth_deadline: std::time::Instant,
+    whole_deadline: std::time::Instant,
+    configuration: &ConfigurationExchange,
+    bootstrap: &CandidateBootstrap,
+) -> Result<ironleaf_cipher_cutover_candidate::SessionPlan, String> {
+    use ironleaf_cipher_cutover_candidate::{CompressionPolicy, SessionPlan, StageSegments};
+    let output = configuration.output_plan();
+    let framed = bootstrap
+        .staged_bytes()
+        .checked_add(10 * 17)
+        .ok_or("bootstrap bound overflow")?;
+    let chunks = framed.checked_add(4095).ok_or("bootstrap chunk overflow")? / 4096;
+    let outgoing_updates = chunks
+        .checked_add(16 + 1 + 1)
+        .and_then(|n| {
+            output
+                .maximum_cipher_updates(4096)
+                .ok()
+                .and_then(|calls| n.checked_add(calls))
+        })
+        .ok_or("configuration update bound overflow")?;
+    if outgoing_updates > 47 {
+        return Err("bootstrap leaves no play/shutdown reserve".into());
+    }
+    let bootstrap_out = vec![4096usize; outgoing_updates];
+    SessionPlan::new(
+        auth_deadline,
+        whole_deadline,
+        [
+            StageSegments {
+                incoming: &[4096; 2],
+                outgoing: &[],
+            },
+            StageSegments {
+                incoming: &[4096; 32],
+                outgoing: &bootstrap_out,
+            },
+            StageSegments {
+                incoming: &[4096; 16],
+                outgoing: &[4096; 16],
+            },
+            StageSegments {
+                incoming: &[],
+                outgoing: &[512],
+            },
+        ],
+        CompressionPolicy::NoCompression,
+    )
+    .map_err(show)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironleaf_java::configuration::{
+        self, ClientboundConfiguration, KnownPacks, ServerboundConfiguration,
+    };
+    use ironleaf_wire::frame::{decode_uncompressed, encode_uncompressed};
+
+    #[test]
+    fn assembled_core_offer_rejects_empty_selection_before_releasing_data() -> Result<(), String> {
+        let (mut configuration, bootstrap) = assemble()?;
+        assert_eq!(bootstrap.queued_bootstrap(), BOOTSTRAP_PACKETS);
+        assert!(!bootstrap.loaded());
+        assert!(!bootstrap.batch_received());
+        let limits = exchange_limits();
+        let offer = configuration.peek_output().ok_or("missing core offer")?;
+        let frame = decode_uncompressed(offer, limits.frame)
+            .map_err(show)?
+            .ok_or("incomplete core offer")?;
+        assert_eq!(frame.consumed, offer.len());
+        let ClientboundConfiguration::KnownPacks(packs) =
+            configuration::decode_clientbound(frame.id, frame.payload, limits.simple)
+                .map_err(show)?
+        else {
+            return Err("assembly did not offer KnownPacks".to_owned());
+        };
+        let selected: Vec<_> = packs.iter().collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(
+            (selected[0].namespace, selected[0].id, selected[0].version),
+            ("minecraft", "core", "26.3")
+        );
+        let length = offer.len();
+        configuration.consume_written(length).map_err(show)?;
+        assert!(configuration.peek_output().is_none());
+        let empty = KnownPacks::from_encoded(&[0], 0).map_err(show)?;
+        let payload = configuration::encode_serverbound(
+            &ServerboundConfiguration::KnownPacks(empty),
+            limits.simple,
+        )
+        .map_err(show)?;
+        let reply = encode_uncompressed(7, &payload, limits.frame).map_err(show)?;
+        assert!(configuration.receive(&reply).is_err());
+        assert!(configuration.peek_output().is_none());
+        assert_eq!(configuration.accepted_frames(), 0);
+        Ok(())
+    }
+}

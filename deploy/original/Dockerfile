@@ -1,0 +1,27 @@
+# Independently packaged original source. No listener is enabled by this image.
+FROM --platform=linux/amd64 rust:1.99.0-trixie@sha256:d3ba1ad5d5b5a180ca8428b4fab8543a1b3933b32a8a7ad90a7ebbaf5497203a AS build
+WORKDIR /build
+COPY deploy/original/native-input/ /opt/ironleaf/native/openssl-3.5.9/
+ENV IRONLEAF_OPENSSL_359_PREFIX=/opt/ironleaf/native/openssl-3.5.9 \
+    OPENSSL_DIR=/opt/ironleaf/native/openssl-3.5.9 OPENSSL_NO_VENDOR=1 \
+    CARGO_BUILD_JOBS=2
+RUN cd /opt/ironleaf/native/openssl-3.5.9 && sha256sum --strict --check SHA256SUMS
+COPY Cargo.toml Cargo.lock LICENSE THIRD_PARTY_NOTICES.md ./
+COPY crates/ crates/
+COPY scratch/ scratch/
+RUN cargo build --locked --release --target x86_64-unknown-linux-gnu \
+    -p ironleaf-playtest-host --features native-http --bin ironleaf-playtest-host
+
+FROM --platform=linux/amd64 debian:trixie-slim@sha256:918311b7b6c4c6f68b232ba516584925f6c78ad82b6fd534b98979df6438e483 AS runtime
+# No apt installation or OpenSSL stack rebuild. Numeric identity needs no NSS account.
+RUN mkdir -p /var/lib/ironleaf-playtest /etc/ssl/certs \
+    && chown 2626:2626 /var/lib/ironleaf-playtest
+COPY --from=build /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 /usr/lib/x86_64-linux-gnu/libgcc_s.so.1
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /opt/ironleaf/native/openssl-3.5.9/ /opt/ironleaf/native/openssl-3.5.9/
+COPY --from=build /build/target/x86_64-unknown-linux-gnu/release/ironleaf-playtest-host /usr/local/bin/ironleaf-playtest-host
+COPY --chmod=0555 deploy/original/entrypoint.sh /usr/local/bin/ironleaf-entrypoint
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/ironleaf/
+USER 2626:2626
+WORKDIR /var/lib/ironleaf-playtest
+ENTRYPOINT ["/usr/local/bin/ironleaf-entrypoint"]

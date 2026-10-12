@@ -1,0 +1,11 @@
+//! Original production packaging entrypoint and normal bounded-session components.
+//! Gameplay admission remains closed pending runtime/cleanup qualification.
+pub mod assembly;
+pub mod config;
+pub mod launch;
+#[cfg(feature = "native-http")]
+mod runtime;
+#[cfg(feature = "native-http")]
+pub mod session_pipeline;
+
+pub const NATIVE_HTTP_COMPILED: bool = cfg!(feature = "native-http");
