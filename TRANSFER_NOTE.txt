@@ -1,0 +1,8 @@
+M77 current-source package transfer
+
+Source commit: 1427b04040af77c35c10e3c016ed60e4127bc0c7
+Archive: M77-CURRENT-SOURCE-PACKAGE-1427b040.tar.gz
+Size: 39528717 bytes
+SHA-256: 01329eba3ade76296a953522709954bd40f85095d3fc3e86433ed884678563d8
+
+Compile-only handoff artifact. Runtime qualification has not been performed and remains a separate later phase.
