@@ -70,6 +70,19 @@ pub fn validate_fresh_root(
     root: &Path,
     protected_roots: &[&Path],
 ) -> Result<PathBuf, FreshRootError> {
+    let root = validate_root_path(root, protected_roots)?;
+    if let Some(entry) = fs::read_dir(&root)?.next() {
+        entry?;
+        return Err(FreshRootError::NotEmpty);
+    }
+    Ok(root)
+}
+
+/// Shared read-only structural guard; this alone does not validate contents.
+pub(crate) fn validate_root_path(
+    root: &Path,
+    protected_roots: &[&Path],
+) -> Result<PathBuf, FreshRootError> {
     if protected_roots.len() > MAXIMUM_PROTECTED_ROOTS {
         return Err(FreshRootError::ProtectedRootLimit);
     }
@@ -110,10 +123,6 @@ pub fn validate_fresh_root(
                 Err(error) => return Err(error.into()),
             }
         }
-    }
-    if let Some(entry) = fs::read_dir(&root)?.next() {
-        entry?;
-        return Err(FreshRootError::NotEmpty);
     }
     Ok(root)
 }
