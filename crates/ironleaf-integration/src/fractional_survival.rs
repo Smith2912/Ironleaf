@@ -205,7 +205,9 @@ impl FractionalSurvival {
     }
     /// Conservative swept point-column policy checks the enclosing x/z cell
     /// rectangle (at most four cells), including corner cells off a diagonal.
-    /// Each accepted call, even same-cell motion, advances the actor revision.
+    /// Same-cell motion retains actor custody after all movement checks. Cell
+    /// crossings advance the actor revision and invalidate captured break custody.
+    /// Action reach is always checked against the current fractional position.
     /// 256 accepted actions is a lifetime allowance, not a wall-clock rate claim.
     pub fn move_to(
         &mut self,
@@ -230,16 +232,20 @@ impl FractionalSurvival {
                     })?;
                 }
             }
-            let report = self
-                .actors
-                .prepare_position(self.handle, expected_revision, start, end)
-                .map_err(FractionalError::Position)?
-                .commit();
+            let actor_revision = if start == end {
+                expected_revision
+            } else {
+                self.actors
+                    .prepare_position(self.handle, expected_revision, start, end)
+                    .map_err(FractionalError::Position)?
+                    .commit()
+                    .revision
+            };
             self.position = target;
             self.actions += 1;
             Ok(FractionalMove {
                 position: target,
-                actor_revision: report.revision,
+                actor_revision,
             })
         })();
         result.map_err(|e| self.failure(e))
