@@ -8,12 +8,22 @@ use ironleaf_host::{
     diagnostic_connection::{
         BoundedConnection, BoundedObservation, DiagnosticError, DiagnosticProgress,
     },
+    uuid_allowlist::UuidAllowlist,
 };
 use ironleaf_java::configuration_exchange::ConfigurationExchange;
-use ironleaf_native_offline_candidate::NativeDuplexUsage;
+use ironleaf_native_offline_candidate::{NativeDuplexUsage, NativeLogin};
 use ironleaf_playtest_host::session_pipeline::BoundedEncryptedTransport;
 use ironleaf_playtest_host::session_pipeline::CipherUsageWitness;
-use std::time::Instant;
+use std::{
+    net::TcpStream,
+    time::{Duration, Instant},
+};
+
+use ironleaf_attempt_budget_candidate::Cancellation;
+use ironleaf_auth_admission_candidate::{HelloStep, ListenerSessionOwner, PendingSocketLogin};
+
+const MAXIMUM_POLLS: usize = 4096;
+const POLL_PAUSE: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReplacementCase {
@@ -260,6 +270,18 @@ pub struct CompletedReplacement {
     pub parts: ironleaf_integration::world_checkpoint::WorldCheckpointParts,
 }
 
+#[derive(Debug)]
+pub enum ReplacementExecutionError {
+    Source(String),
+    Terminal(Box<ironleaf_playtest_host::world_session::TerminalBlocked>),
+}
+
+impl From<String> for ReplacementExecutionError {
+    fn from(error: String) -> Self {
+        Self::Source(error)
+    }
+}
+
 impl ReplacementWorldHandoff {
     /// Binds the exact returned editor to the production terminal checkpoint.
     /// Calling this performs real filesystem I/O and belongs only to the later
@@ -284,6 +306,306 @@ impl ReplacementWorldHandoff {
             parts,
         })
     }
+}
+
+/// Bind the prepared finite plan before Hello/KEY processing, retain the same
+/// socket/auth/cipher owner through the production bounded session, drive one
+/// reviewed replacement sequence, and consume its returned editor in the
+/// production terminal checkpoint. This is executable fixture source; invoking
+/// it performs native, network, service and filesystem I/O and therefore belongs
+/// only to a separately authorized closed qualification run.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_prepared_replacement(
+    prepared: PreparedReplacement,
+    stream: TcpStream,
+    login: NativeLogin,
+    cancellation: Cancellation,
+    listener: &ListenerSessionOwner,
+    pending_output_observed: impl FnOnce() -> Result<(), String>,
+    membership: &UuidAllowlist,
+    store: ironleaf_playtest_host::world_session::TerminalStore,
+    namespace: [u8; 16],
+    epoch: Option<u64>,
+    terminal_deadline: Instant,
+) -> Result<CompletedReplacement, ReplacementExecutionError> {
+    let PreparedReplacement {
+        case,
+        required: _,
+        configuration,
+        bootstrap,
+        plan,
+    } = prepared;
+    let auth_deadline = plan.auth_deadline();
+    let whole_deadline = plan.whole_deadline();
+    if terminal_deadline != whole_deadline {
+        return Err(source(
+            "terminal deadline differs from the preinstalled plan",
+        ));
+    }
+
+    let mut pending =
+        PendingSocketLogin::new_with_plan(stream, login, plan, cancellation.clone(), listener)
+            .map_err(show_source)?;
+    let mut hello_ready = false;
+    for _ in 0..MAXIMUM_POLLS {
+        if Instant::now() >= auth_deadline {
+            return Err(source("replacement Hello deadline expired"));
+        }
+        match pending.poll_hello().map_err(show_source)? {
+            HelloStep::Parsed => {
+                hello_ready = true;
+                break;
+            }
+            HelloStep::Pending => pause_until(auth_deadline).await,
+        }
+    }
+    if !hello_ready {
+        return Err(source("replacement Hello poll budget exhausted"));
+    }
+
+    let mut owner = pending.into_auth().map_err(show_source)?;
+    let mut cipher_ready = false;
+    for _ in 0..MAXIMUM_POLLS {
+        if Instant::now() >= auth_deadline {
+            owner.transport_fault();
+            return Err(source("replacement authentication deadline expired"));
+        }
+        let step = owner.poll_io().map_err(show_source)?;
+        if step.closed {
+            return Err(source("replacement authentication socket closed"));
+        }
+        if step.cipher_ready {
+            cipher_ready = true;
+            break;
+        }
+        pause_until(auth_deadline).await;
+    }
+    if !cipher_ready {
+        owner.transport_fault();
+        return Err(source("replacement authentication poll budget exhausted"));
+    }
+
+    let connection = ironleaf_playtest_host::session_pipeline::run_bounded(
+        &mut owner,
+        configuration,
+        bootstrap,
+        membership,
+    )
+    .await
+    .map_err(show_source)?;
+    let mut driver = ProductionReplacementDriver::new(case, connection)?;
+    match case {
+        ReplacementCase::EarlyConfigurationInput => driver.expect_early_input_refusal()?,
+        ReplacementCase::PendingOutputFault => {
+            drive_pending_output_fault(&mut driver, whole_deadline, pending_output_observed).await?
+        }
+        ReplacementCase::FullSession => {
+            drive_full_session(&mut driver, whole_deadline).await?;
+            drive_terminal_disconnect(&mut driver, whole_deadline).await?;
+        }
+        ReplacementCase::EncryptedContinuation => {
+            drive_encrypted_continuation(&mut driver, whole_deadline).await?;
+            drive_terminal_disconnect(&mut driver, whole_deadline).await?;
+        }
+    }
+
+    let handoff = driver.into_world_handoff()?;
+    drop(owner);
+    handoff
+        .checkpoint_terminal(store, namespace, epoch, terminal_deadline)
+        .map_err(|blocked| ReplacementExecutionError::Terminal(Box::new(blocked)))
+}
+
+async fn drive_full_session(
+    driver: &mut ProductionReplacementDriver<'_>,
+    deadline: Instant,
+) -> Result<(), ReplacementExecutionError> {
+    for _ in 0..MAXIMUM_POLLS {
+        require_fresh(deadline, "full-session deadline expired")?;
+        let progress = driver.poll().map_err(show_source)?;
+        let observation = driver.observation();
+        if observation.configuration_phase
+            == ironleaf_java::configuration_exchange::ExchangePhase::CandidateComplete
+            && observation.play_started
+            && observation.ready_for_actions
+            && observation.keepalives_accepted != 0
+        {
+            return Ok(());
+        }
+        if matches!(
+            progress,
+            DiagnosticProgress::Closed | DiagnosticProgress::Quiesced
+        ) {
+            return Err(source("full session closed before required observations"));
+        }
+        pause_until(deadline).await;
+    }
+    Err(source("full-session poll budget exhausted"))
+}
+
+async fn drive_encrypted_continuation(
+    driver: &mut ProductionReplacementDriver<'_>,
+    deadline: Instant,
+) -> Result<(), ReplacementExecutionError> {
+    let mut model_tick = false;
+    for _ in 0..MAXIMUM_POLLS {
+        require_fresh(deadline, "encrypted-continuation deadline expired")?;
+        let progress = driver.poll().map_err(show_source)?;
+        let observation = driver.observation();
+        if !model_tick
+            && observation.play_started
+            && observation.ready_for_actions
+            && observation.actions >= 2
+        {
+            match driver.tick() {
+                Ok(scheduled) => model_tick |= scheduled,
+                Err(DiagnosticError::Bootstrap(
+                    ironleaf_host::candidate_bootstrap::BootstrapError::OutputPending,
+                )) => {}
+                Err(error) => return Err(show_source(error)),
+            }
+        }
+        if observation.configuration_phase
+            == ironleaf_java::configuration_exchange::ExchangePhase::CandidateComplete
+            && observation.play_started
+            && observation.ready_for_actions
+            && observation.actions >= 2
+            && model_tick
+            && observation.pending_output_bytes == 0
+        {
+            return Ok(());
+        }
+        if matches!(
+            progress,
+            DiagnosticProgress::Closed | DiagnosticProgress::Quiesced
+        ) {
+            return Err(source(
+                "encrypted continuation closed before required observations",
+            ));
+        }
+        pause_until(deadline).await;
+    }
+    Err(source("encrypted-continuation poll budget exhausted"))
+}
+
+async fn drive_pending_output_fault(
+    driver: &mut ProductionReplacementDriver<'_>,
+    deadline: Instant,
+    pending_output_observed: impl FnOnce() -> Result<(), String>,
+) -> Result<(), ReplacementExecutionError> {
+    let mut pending_output_observed = Some(pending_output_observed);
+    for _ in 0..MAXIMUM_POLLS {
+        require_fresh(deadline, "pending-output deadline expired")?;
+        let progress = driver.poll().map_err(show_source)?;
+        let pending_writes = driver
+            .connection
+            .transport()
+            .ok_or_else(|| source("pending-output transport closed before backpressure"))?
+            .pending_writes();
+        if driver.connection.observation().pending_output_bytes != 0
+            && pending_writes > driver.initial_pending_writes
+        {
+            pending_output_observed
+                .take()
+                .ok_or_else(|| source("pending-output observation signalled twice"))?()
+            .map_err(ReplacementExecutionError::Source)?;
+            break;
+        }
+        if matches!(
+            progress,
+            DiagnosticProgress::Closed | DiagnosticProgress::Quiesced
+        ) {
+            return Err(source("pending-output case closed before retained output"));
+        }
+        pause_until(deadline).await;
+    }
+    if pending_output_observed.is_some() {
+        return Err(source("pending-output poll budget exhausted"));
+    }
+    for _ in 0..MAXIMUM_POLLS {
+        require_fresh(deadline, "pending-output fault deadline expired")?;
+        match driver.poll() {
+            Err(DiagnosticError::Transport) if driver.connection.is_closed() => {
+                driver.saw_pending_output_fault = true;
+                return Ok(());
+            }
+            Ok(DiagnosticProgress::Closed | DiagnosticProgress::Quiesced) => {
+                return Err(source("pending-output case closed without transport fault"));
+            }
+            Ok(_) => pause_until(deadline).await,
+            Err(error) => return Err(show_source(error)),
+        }
+    }
+    Err(source("pending-output fault poll budget exhausted"))
+}
+
+async fn drive_terminal_disconnect(
+    driver: &mut ProductionReplacementDriver<'_>,
+    deadline: Instant,
+) -> Result<(), ReplacementExecutionError> {
+    let drain_deadline = (Instant::now() + Duration::from_secs(1)).min(
+        deadline
+            .checked_sub(Duration::from_secs(2))
+            .ok_or_else(|| source("whole-session deadline lacks terminal checkpoint reserve"))?,
+    );
+    let mut quiesced = false;
+    for _ in 0..MAXIMUM_POLLS {
+        require_fresh(drain_deadline, "terminal output drain expired")?;
+        if matches!(
+            driver.poll_quiesce().map_err(show_source)?,
+            DiagnosticProgress::Quiesced
+        ) {
+            quiesced = true;
+            break;
+        }
+        pause_until(drain_deadline).await;
+    }
+    if !quiesced {
+        return Err(source("terminal output drain poll budget exhausted"));
+    }
+
+    let body = ironleaf_java::play_disconnect::encode_literal("Private playtest finished")
+        .map_err(show_source)?;
+    let frame = ironleaf_wire::frame::encode_uncompressed(
+        ironleaf_java::play_disconnect::PACKET_ID,
+        &body,
+        ironleaf_wire::frame::FrameLimits {
+            maximum_body_bytes: 511,
+            maximum_length_prefix_bytes: 5,
+        },
+    )
+    .map_err(show_source)?;
+    for _ in 0..MAXIMUM_POLLS {
+        require_fresh(drain_deadline, "final disconnect drain expired")?;
+        if driver.poll_final_disconnect(&frame).map_err(show_source)? {
+            return Ok(());
+        }
+        pause_until(drain_deadline).await;
+    }
+    Err(source("final disconnect poll budget exhausted"))
+}
+
+fn require_fresh(
+    deadline: Instant,
+    message: &'static str,
+) -> Result<(), ReplacementExecutionError> {
+    if Instant::now() >= deadline {
+        Err(source(message))
+    } else {
+        Ok(())
+    }
+}
+
+async fn pause_until(deadline: Instant) {
+    tokio::time::sleep(POLL_PAUSE.min(deadline.saturating_duration_since(Instant::now()))).await;
+}
+
+fn source(message: &'static str) -> ReplacementExecutionError {
+    ReplacementExecutionError::Source(message.into())
+}
+
+fn show_source(error: impl core::fmt::Debug) -> ReplacementExecutionError {
+    ReplacementExecutionError::Source(show(error))
 }
 
 fn show(error: impl core::fmt::Debug) -> String {
