@@ -1,0 +1,398 @@
+//! Original scripted diagnostics: no socket, authentication or native execution.
+use ironleaf_host::{
+    candidate_bootstrap::*,
+    diagnostic_connection::*,
+    gameplay_slice::*,
+    slice::{NetworkRefusal, SliceHost},
+};
+use ironleaf_integration::{
+    flat_initialization::FlatContext,
+    section_projection::{MapLimits, ProjectionCredits, StateMapping, StateRegistryMap},
+    survival_slice::initialize_survival_slice,
+};
+use ironleaf_java::{
+    configuration::ConfigurationLimits,
+    configuration_exchange::{ConfigurationExchange, ExchangeLimits, ExchangePhase},
+    configuration_frame::CandidateConfigurationPayload,
+    configuration_nested::{self, NestedLimits},
+    driver::{CandidateTransport, ReadResult, TransportFault, WriteResult},
+    gameplay::GameplayLimits,
+    gameplay_inventory::InventoryLimits,
+};
+use ironleaf_model::{BlockState, ChunkPos};
+use ironleaf_nbt::NbtLimits;
+use ironleaf_sim::inventory::ItemId;
+use ironleaf_wire::frame::{FrameLimits, decode_uncompressed, encode_uncompressed};
+use ironleaf_world::flat::{FlatCredits, FlatLimits, FlatSpec};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+fn show(e: impl core::fmt::Debug) -> String {
+    format!("{e:?}")
+}
+fn mapping() -> GameplayMapping {
+    GameplayMapping {
+        default_state: BlockState(2),
+        fill_state: BlockState(9),
+        default_id: 0,
+        fill_id: 1,
+        item: ItemId(23),
+        item_id: 1,
+    }
+}
+fn limits() -> BootstrapLimits {
+    BootstrapLimits {
+        maximum_bytes: MAXIMUM_BOOTSTRAP_BYTES,
+        chunk: ironleaf_host::candidate_chunk::CandidateChunkLimits {
+            maximum_output_bytes: 131072,
+            maximum_cells: 98304,
+            maximum_comparisons: 196608,
+        },
+        gameplay: GameplaySliceLimits {
+            gameplay: GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+            inventory: InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+        },
+    }
+}
+fn budget() -> ProjectionCredits {
+    ProjectionCredits {
+        cells: 98304,
+        comparisons: 196608,
+    }
+}
+fn host() -> Result<SliceHost, String> {
+    let context = FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    };
+    let map = StateRegistryMap::new(
+        &[
+            StateMapping {
+                state: BlockState(2),
+                external_id: 0,
+            },
+            StateMapping {
+                state: BlockState(9),
+                external_id: 1,
+            },
+        ],
+        MapLimits { maximum_entries: 2 },
+    )
+    .map_err(show)?;
+    let pair = initialize_survival_slice(
+        FlatSpec {
+            position: ChunkPos { x: 0, z: 0 },
+            base_y: 0,
+            height: 1,
+            default_state: BlockState(2),
+            fill_state: BlockState(9),
+        },
+        context,
+        &map,
+        ItemId(23),
+        FlatLimits {
+            maximum_cells: 256,
+            maximum_entries: 264,
+        },
+        &mut FlatCredits {
+            cells: 256,
+            entries: 256,
+        },
+    )
+    .map_err(show)?;
+    SliceHost::new(pair, context, BlockState(9), ItemId(23)).map_err(show)
+}
+fn fixture() -> Result<CandidateBootstrap, String> {
+    CandidateBootstrap::new(
+        host()?,
+        mapping(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)
+}
+fn exchange_limits() -> ExchangeLimits {
+    ExchangeLimits {
+        frame: FrameLimits {
+            maximum_body_bytes: 1024,
+            maximum_length_prefix_bytes: 3,
+        },
+        simple: ConfigurationLimits {
+            maximum_payload_bytes: 1024,
+            maximum_rest_bytes: 1024,
+            maximum_cookie_bytes: 512,
+            maximum_list_entries: 64,
+        },
+        nested: NestedLimits {
+            maximum_payload_bytes: 1024,
+            maximum_entries: 64,
+            maximum_text_bytes: 512,
+            maximum_nbt_bytes: 512,
+            maximum_nbt_nodes: 64,
+            maximum_work_units: 100000,
+            nbt: NbtLimits {
+                maximum_bytes: 512,
+                maximum_depth: 8,
+                maximum_tags: 64,
+                maximum_collection_length: 64,
+                maximum_string_bytes: 256,
+            },
+        },
+        maximum_plan_frames: 32,
+        maximum_queued_bytes: 1024,
+        maximum_inbound_frames: 64,
+        maximum_validation_work: 1_048_576,
+    }
+}
+
+fn exchange() -> Result<ConfigurationExchange, String> {
+    let packet = configuration_nested::decode_clientbound(
+        7,
+        &[1, b'r', 1, 1, b'a', 1, 10, 0],
+        exchange_limits().nested,
+    )
+    .map_err(show)?;
+    ConfigurationExchange::new(
+        &[CandidateConfigurationPayload::Nested(packet)],
+        exchange_limits(),
+    )
+    .map_err(show)
+}
+#[derive(Default)]
+struct Trace {
+    reads: usize,
+    writes: Vec<u8>,
+    drops: usize,
+}
+struct Script {
+    trace: Rc<RefCell<Trace>>,
+    input: VecDeque<Vec<u8>>,
+    write_cap: usize,
+    bad_write: bool,
+}
+impl Drop for Script {
+    fn drop(&mut self) {
+        self.trace.borrow_mut().drops += 1;
+    }
+}
+impl CandidateTransport for Script {
+    fn read(&mut self, d: &mut [u8]) -> Result<ReadResult, TransportFault> {
+        self.trace.borrow_mut().reads += 1;
+        let Some(mut bytes) = self.input.pop_front() else {
+            return Ok(ReadResult::Pending);
+        };
+        let n = d.len().min(bytes.len());
+        d[..n].copy_from_slice(&bytes[..n]);
+        bytes.drain(..n);
+        if !bytes.is_empty() {
+            self.input.push_front(bytes);
+        }
+        Ok(ReadResult::Bytes(n))
+    }
+    fn write(&mut self, s: &[u8]) -> Result<WriteResult, TransportFault> {
+        if self.bad_write {
+            return Ok(WriteResult::Bytes(s.len() + 1));
+        }
+        if self.write_cap == 0 {
+            return Ok(WriteResult::Pending);
+        }
+        let n = s.len().min(self.write_cap);
+        self.trace.borrow_mut().writes.extend_from_slice(&s[..n]);
+        Ok(WriteResult::Bytes(n))
+    }
+}
+fn owner(
+    input: Vec<Vec<u8>>,
+    cap: usize,
+    bad: bool,
+) -> Result<(DiagnosticConnection<Script>, Rc<RefCell<Trace>>), String> {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let script = Script {
+        trace: trace.clone(),
+        input: input.into(),
+        write_cap: cap,
+        bad_write: bad,
+    };
+    let owner = DiagnosticConnection::new_diagnostic(
+        script,
+        exchange()?,
+        fixture()?,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .map_err(show)?;
+    Ok((owner, trace))
+}
+#[test]
+fn partial_writes_guard_configuration_ack_and_bootstrap_on_same_input() -> Result<(), String> {
+    let (mut owner, trace) = owner(vec![vec![2], vec![7, 0], vec![1, 3]], 3, false)?;
+    assert_eq!(
+        owner.network_input(&[1, 3]),
+        Err(NetworkRefusal::AuthenticationUnavailable)
+    );
+    owner.poll().map_err(show)?;
+    assert_eq!(trace.borrow().reads, 0);
+    assert_eq!(trace.borrow().writes.as_slice(), &[2, 15, 0]);
+    owner.poll().map_err(show)?; // incomplete selected-packs reply
+    assert_eq!(owner.configuration_phase(), ExchangePhase::AwaitKnownPacks);
+    owner.poll().map_err(show)?; // reply accepted; no early finish ACK permitted
+    assert_eq!(
+        owner.configuration_phase(),
+        ExchangePhase::SendingDataAndFinish
+    );
+    for _ in 0..4 {
+        owner.poll().map_err(show)?;
+    }
+    assert_eq!(owner.configuration_phase(), ExchangePhase::AwaitFinishAck);
+    assert_eq!(owner.bootstrap().queued_bootstrap(), 16);
+    owner.poll().map_err(show)?;
+    assert_eq!(
+        owner.configuration_phase(),
+        ExchangePhase::CandidateComplete
+    );
+    // Begin the private bootstrap drain; retained partial output suppresses reads.
+    for _ in 0..3 {
+        owner.poll().map_err(show)?;
+    }
+    assert_eq!(trace.borrow().reads, 3);
+    assert!(!owner.bootstrap().ready_for_actions());
+    Ok(())
+}
+#[test]
+fn full_drain_loading_and_teleport_gates_route_actual_model() -> Result<(), String> {
+    let frame = FrameLimits {
+        maximum_body_bytes: 4096,
+        maximum_length_prefix_bytes: 5,
+    };
+    let mut incoming = Vec::new();
+    incoming.extend(encode_uncompressed(0x0b, &1_f32.to_be_bytes(), frame).map_err(show)?);
+    incoming.extend(encode_uncompressed(0x2c, &[], frame).map_err(show)?);
+    let ack = ironleaf_java::teleport::encode_accept(
+        ironleaf_java::teleport::TeleportAccept {
+            id: 1,
+            position: [8.0, 1.0, 8.0],
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        ironleaf_java::teleport::TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    incoming.extend(encode_uncompressed(0, ack.as_bytes(), frame).map_err(show)?);
+    let movement =
+        ironleaf_java::gameplay::ServerboundGameplay::Move(ironleaf_java::gameplay::Movement {
+            position: Some([8.5, 1.0, 8.0]),
+            rotation: None,
+            flags: 0,
+        });
+    let move_bytes = ironleaf_java::gameplay::encode_serverbound(
+        &movement,
+        ironleaf_java::gameplay::GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    incoming
+        .extend(encode_uncompressed(movement.id(), move_bytes.as_bytes(), frame).map_err(show)?);
+    let (mut owner, trace) = owner(vec![vec![2, 7, 0], vec![1, 3], incoming], 4096, false)?;
+    for _ in 0..100 {
+        owner.poll().map_err(show)?;
+        if trace.borrow().reads >= 4 {
+            break;
+        }
+    }
+    assert_eq!(
+        owner.configuration_phase(),
+        ExchangePhase::CandidateComplete
+    );
+    assert_eq!(owner.bootstrap().queued_bootstrap(), 0);
+    assert!(owner.bootstrap().ready_for_actions());
+    assert_eq!(
+        owner.bootstrap().gameplay().host().position(),
+        [8.5, 1.0, 8.0]
+    );
+    let bytes = trace.borrow().writes.clone();
+    let mut rest = &bytes[15..]; // offer3 + registry10 + finish2
+    let mut ids = Vec::new();
+    while !rest.is_empty() {
+        let p = decode_uncompressed(
+            rest,
+            FrameLimits {
+                maximum_body_bytes: 262144,
+                maximum_length_prefix_bytes: 5,
+            },
+        )
+        .map_err(show)?
+        .ok_or("frame")?;
+        ids.push(p.id);
+        rest = &rest[p.consumed..];
+    }
+    assert_eq!(ids.len(), 16);
+    assert_eq!(ids[0], 0x32);
+    assert_eq!(ids[15], 0x0b);
+    assert!(owner.tick().map_err(show)?);
+    Ok(())
+}
+#[test]
+fn invalid_count_drops_transport_and_pending_output_never_reads() -> Result<(), String> {
+    let (mut pending, trace) = owner(vec![vec![1, 3]], 0, false)?;
+    assert_eq!(pending.poll().map_err(show)?, DiagnosticProgress::Pending);
+    assert_eq!(trace.borrow().reads, 0);
+    pending.close();
+    assert_eq!(trace.borrow().drops, 1);
+    assert!(matches!(pending.poll(), Err(DiagnosticError::Closed)));
+    let (mut bad, trace) = owner(vec![], 4096, true)?;
+    assert!(matches!(bad.poll(), Err(DiagnosticError::InvalidCount)));
+    assert!(bad.is_closed());
+    assert_eq!(trace.borrow().drops, 1);
+    assert_eq!(bad.configuration_phase(), ExchangePhase::SendingOffer);
+    let (mut early, _) = owner(vec![vec![2, 7, 0, 1, 3]], 4096, false)?;
+    early.poll().map_err(show)?;
+    assert!(matches!(early.poll(), Err(DiagnosticError::EarlyInput)));
+    assert!(early.is_closed());
+    assert_eq!(early.bootstrap().queued_bootstrap(), 16);
+    Ok(())
+}
+
+#[test]
+fn a_partly_drained_offer_cannot_be_reattached_to_another_transport() -> Result<(), String> {
+    let mut configuration = exchange()?;
+    assert!(configuration.is_initial_output_boundary());
+    configuration.consume_written(1).map_err(show)?;
+    assert_eq!(configuration.phase(), ExchangePhase::SendingOffer);
+    assert_eq!(configuration.accepted_frames(), 0);
+    assert!(!configuration.is_initial_output_boundary());
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let script = Script {
+        trace: trace.clone(),
+        input: VecDeque::new(),
+        write_cap: 4096,
+        bad_write: false,
+    };
+    let result = DiagnosticConnection::new_diagnostic(
+        script,
+        configuration,
+        fixture()?,
+        Instant::now() + Duration::from_secs(10),
+    );
+    assert!(matches!(result, Err(DiagnosticError::InvalidInitialState)));
+    let trace = trace.borrow();
+    assert_eq!(trace.reads, 0);
+    assert!(trace.writes.is_empty());
+    assert_eq!(trace.drops, 1);
+    Ok(())
+}

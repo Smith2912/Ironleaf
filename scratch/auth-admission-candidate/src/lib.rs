@@ -3,10 +3,14 @@
 #[cfg(feature = "native-http")]
 mod actual;
 #[cfg(any(test, feature = "native-http"))]
+mod socket;
+#[cfg(any(test, feature = "native-http"))]
 mod state;
 #[cfg(feature = "native-http")]
 pub use actual::ConnectionAdmissionOwner;
 use ironleaf_auth_json_candidate::profile::{ProfileAction, ProfileProperty};
+#[cfg(feature = "native-http")]
+pub use socket::SocketStep;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionError {
@@ -18,6 +22,7 @@ pub enum AdmissionError {
     Cutover,
     Service,
     Mismatch,
+    Socket,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionBlock {

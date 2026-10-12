@@ -9,8 +9,10 @@ dependencies = [
  "ironleaf-integration",
  "ironleaf-java",
  "ironleaf-model",
+ "ironleaf-nbt",
  "ironleaf-sim",
  "ironleaf-storage",
+ "ironleaf-wire",
  "ironleaf-world",
 ]
 

@@ -370,6 +370,11 @@ impl ConfigurationExchange {
     pub fn phase(&self) -> ExchangePhase {
         self.phase
     }
+    /// Fresh output boundary only, not identity, peer or admission evidence.
+    /// A partially consumed initial offer must not be attached to a new transport.
+    pub fn is_initial_output_boundary(&self) -> bool {
+        self.phase == ExchangePhase::SendingOffer && self.offset == 0 && self.accepted == 0
+    }
     pub fn accepted_frames(&self) -> usize {
         self.accepted
     }

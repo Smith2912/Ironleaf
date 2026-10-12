@@ -1,68 +1,71 @@
-# Isolated private admission composition: M73
+# Private connection admission composition (M76)
 
-Original standalone library, unsafe forbid/four security Clippy denies,
-publish=false, no production Cargo/startup/dispatch edge. AdmissionCandidate is
-ALWAYS QualificationIncomplete. No verified identity, LoginSuccess, configuration
-completion, actor grant, public receipt constructor or mocks-to-capability conversion
-exists. Default evidence is an uninhabited private struct, not a mock alternative.
-The native-http feature only supplies source interfaces; enabling it is not
-qualification or permission to make service/reference requests.
+Original isolated library with unsafe forbidden, four security Clippy denies and
+publication disabled. Production has no dependency/startup edge to this package.
+Every AdmissionCandidate still returns QualificationIncomplete. Default Evidence
+is privately uninhabited: no public mock crypto/service/receipt/hash/UUID factory
+can construct it. There is no Login Success, actor grant or admission API.
 
-ConnectionAdmissionOwner privately owns NativeCutover, ServiceOwner, fixed request
-name, shared absolute budget/cancellation and private lifecycle. Construction
-requires an actual opaque NativeLogin; no UUID/hash/service receipt/endpoint/
-provider assertion can be injected. Native key generation precedes construction
-and is not bounded by the later budget. Host must attach the owner to its actual
-socket/Hello state and externally contained worker. Same numeric generations in
-independent owners never make their physical borrowed custody interchangeable.
+Under native-http, ConnectionAdmissionOwner::new now CONSUMES one TcpStream and
+actual NativeLogin with bounded requested name, absolute budget and cancellation.
+The socket is permanently private/nonblocking beside the same native cutover,
+service and lifecycle. No Clone/socket getter/extraction/replacement/reconnect,
+public byte feed, raw output or caller-supplied write-consume method remains.
+A new socket requires a fresh owner. Native key generation still precedes this
+constructor, so an independent supervisor must cover it before any native work.
+Same-socket handshake/Login Hello parsing is NOT implemented: requested name is
+still a bounded caller claim. Preexisting cloned/inherited socket descriptors
+cannot be detected here; exclusive ambient custody is a host prerequisite.
 
-The owner preserves plaintext request drain before canonical KEY, raw encrypted
-tail decryption including outer prefixes, retained stream offsets/backpressure and
-fixed encrypted refusal framing. Staging refusal forbids any later composition
-while preserving already-staged ciphertext for its logical drain. Logical consume counts remain host assertions,
-not socket write receipts. Every mutable/read access also checks shared cancellation
-and absolute deadline; there is no compression/Success/admission cutover.
+poll_io invokes the PRIVATE shared syscall-custody core: at most one4096-byte
+write and read, output first, exact successful returned write counts advance
+request/ciphertext custody. WouldBlock/Interrupted retain bytes; zero write, EOF,
+invalid count, IO/crypto/budget faults close socket and both native directions.
+Observed budget checks occur before and after syscalls/transforms; a syscall can
+outlive the cooperative deadline. Counts prove OS acceptance, not peer receipt.
+KEY may buffer while the plaintext request drains; processing begins only after
+actual request drain and happens once. Coalesced raw encrypted tail retains the
+same cipher offsets, including outer prefixes. Pending plaintext blocks further
+reads BEFORE the syscall; local plaintext consume remains trusted bounded input
+processing, not auth/write authority. Refusal suppresses reads and drains fixed
+already-encrypted Disconnect once before closing the socket.
 
-Only after its own native pair is live can obtain_candidate privately copy the
-opaque signed hash and call its own service with the immutable requested name.
-The same absolute deadline/shared cancellation pass through crypto/service scopes.
-Admitted first poll burns one strict composition attempt BEFORE await. Unpolled
-future drop does nothing; pre-refusal before begin burns nothing. All later error/
-drop paths keep the attempt spent and close cutover through a private Drop guard.
-No second composition in that generation is possible even after a result/drop.
-This stricter policy is separate from ServiceOwner's allowed fresh next-numbered
-requests after dropped custody.
+Only the owner's actual live native pair yields the hash for its own sealed
+service request with immutable requested name. First admitted future poll burns
+one strict composition attempt before await; pre-refusal and unpolled future drop
+burn nothing. Private AttemptGuard transfers socket/cipher/cancellation/lifecycle
+custody together into the borrowed actual result. Error after begin, future drop,
+result discard/drop or owner drop cancels service and closes BOTH socket and cipher.
+Getters recheck socket-open state, hash, service/lifecycle generation/attempt,
+deadline and retained sealed bodies. Numeric metadata/UUID/name/hash copies carry
+no freshness or permission. No public successful candidate can be manufactured
+from a SocketStep or a mock diagnostic. Readonly escaped slices have no continuing
+freshness after a deadline crossing.
 
-Successful result holds mutable cutover custody, the actual sealed service result
-with both bodies/permits, the bound original lifecycle and the same budget/hash.
-Publication and every data getter recheck native hash, service generation/expected
-service attempt, lifecycle generation/cumulative attempt/deadline and body freshness.
-Counters have different reset rules and are NOT equated. Public metadata copies
-or borrows carry no lasting freshness/authority. Dropping/discarding the candidate
-closes its cutover and releases the sealed bodies; it does not grant admission.
-No self-referential owner stores its own service result.
+The exclusive suspended service future/result prevents concurrent poll_io. Peer
+EOF is therefore observed only on an actual later read, not promptly during await
+or retained plaintext/result. Deadline/cancel/drop cleanup is separate. No async
+peer-death monitor, physical socket alias proof, optimizer-resistant erasure,
+actual CFB8/TLS/service/worker test or native interruption follows from source.
 
-Reconnect preflights both counters, stages fresh name/budget/cutover, then commits
-under exclusive access with no await/reentrant mutation. Failed staging consumes
-the supplied fresh NativeLogin but preserves existing owner metadata. A live
-future/result borrow prevents reconnect or cutover mutation. The native global
-one-construction policy currently prevents practical same-worker reconnect; this
-source API is not a reusable server factory.
+Required DNS policy remains externally supervised fresh attempt work with12s
+termination trigger, starting BEFORE native/DNS calls, budget<=10s, whole-domain
+termination and awaited reap/verified emptiness before capacity release. The trigger
+is not a completed lifetime guarantee. Per-attempt isolation and descendant cleanup
+are not established by ordinary child processes or by Railway container existence.
+No backend/security setting or network permission changed in M76.
 
-Required DNS policy is an externally supervised fresh single-attempt worker with
-a hard12-second lifetime, watchdog starting BEFORE native/DNS work, budget<=10s,
-whole-contained-worker kill and awaited reap including threads/descendants on
-deadline/cancel/fault. External capacity stays charged until verified worker exit,
-not merely HTTP future/permit drop. Prevent helper escape and inherit finite
-CPU/memory/PID/FD/network limits. required_dns_policy describes this requirement;
-no caller boolean/token can attest that containment. No supervisor enforcement or
-resolver termination is proved here; qualification/admission remain closed.
+Default tests: six private lifecycle plus eight private shared socket-pump mock
+bodies; one compile-fail doc prevents candidate field construction. The mocks use
+original scripted IO/cipher controls, no TcpStream, native or service execution,
+and never mint AdmissionCandidate. Budget cancellation is mocked before/during IO;
+expiry follows source-reviewed shared checks, not a new timed socket experiment.
+The wrapper/native-http feature is source-reviewed but NOT typechecked/linked/run
+at M76 in this source environment. Parent's M73 combined compilation applies only
+to that earlier immutable pin. Receiver must compile/check borrows/!Send/!Sync and
+qualify actual TCP/native/HTTP against the new pin.
 
-Default six tests exercise only private lifecycle metadata, never construct public
-AdmissionCandidate from mocked crypto/services. One compile-fail doc verifies its
-private construction boundary. Optional-feature borrow/Send/Sync/type/link tests
-and actual crypto/service/socket/worker cleanup need the qualified receiver.
-Parser and service tests have their own evidence; defaults do not execute the
-native-http bridge. Exact source/graph/validation and remaining gates are in the
-[M73 handoff](../../docs/M73_PRIVATE_ADMISSION_HANDOFF.md). All earlier receipts
-remain scoped to their original immutable revisions.
+The existing host DiagnosticConnection separately joins actual configuration
+write/ACK custody and bootstrap/model code using scripted transports. It is
+explicitly diagnostic and not attached to this owner yet. Exact absent wiring and
+host requirements are in [M76 handoff](../../docs/M76_SOCKET_STATE_HANDOFF.md).

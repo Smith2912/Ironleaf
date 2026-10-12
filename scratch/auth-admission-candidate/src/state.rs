@@ -60,12 +60,14 @@ impl Lifecycle {
     /// Root must independently preflight a fresh crypto owner/service reset
     /// BEFORE committing reconnect. This checked number is metadata, not a token.
     /// Refuse when either counter leaves no usable next composition attempt.
+    #[cfg(test)]
     pub(crate) fn preflight_reconnect(&self) -> Result<u64, StateError> {
         if self.attempt == u64::MAX {
             return Err(StateError::Exhausted);
         }
         self.generation.checked_add(1).ok_or(StateError::Exhausted)
     }
+    #[cfg(test)]
     pub(crate) fn reconnect(&mut self) -> Result<(), StateError> {
         let generation = self.preflight_reconnect()?;
         self.generation = generation;

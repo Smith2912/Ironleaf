@@ -2,6 +2,7 @@
 //! Caller-owned trusted payload routes and finite assembly check; no authenticated network gameplay.
 pub mod candidate_bootstrap;
 pub mod candidate_chunk;
+pub mod diagnostic_connection;
 pub mod gameplay_slice;
 pub mod parser;
 pub mod runner;
