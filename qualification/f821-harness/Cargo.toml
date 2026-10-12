@@ -1,0 +1,22 @@
+[package]
+name = "ironleaf-m89-replacement-worker"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+ironleaf-auth-admission-candidate = { path = "../Ironleaf/scratch/auth-admission-candidate", features = ["native-http"] }
+ironleaf-native-offline-candidate = { path = "../Ironleaf/scratch/native-offline-candidate", features = ["native"] }
+ironleaf-attempt-budget-candidate = { path = "../Ironleaf/scratch/attempt-budget-candidate" }
+ironleaf-host = { path = "../Ironleaf/crates/ironleaf-host" }
+ironleaf-integration = { path = "../Ironleaf/crates/ironleaf-integration" }
+ironleaf-java = { path = "../Ironleaf/crates/ironleaf-java" }
+ironleaf-model = { path = "../Ironleaf/crates/ironleaf-model" }
+ironleaf-nbt = { path = "../Ironleaf/crates/ironleaf-nbt" }
+ironleaf-sim = { path = "../Ironleaf/crates/ironleaf-sim" }
+ironleaf-wire = { path = "../Ironleaf/crates/ironleaf-wire" }
+ironleaf-world = { path = "../Ironleaf/crates/ironleaf-world" }
+ironleaf-playtest-host = { path = "../Ironleaf/crates/ironleaf-playtest-host", features = ["native-http"] }
+ironleaf-cipher-cutover-candidate = { path = "../Ironleaf/scratch/cipher-cutover-candidate", features = ["bounded-session"] }
+tokio = { version = "=1.53.2", features = ["rt", "time"] }
+socket2 = "=0.6.5"
