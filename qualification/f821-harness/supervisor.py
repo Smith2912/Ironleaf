@@ -2,7 +2,7 @@
 import base64,hashlib,json,os,pathlib,resource,select,subprocess,sys,threading,time,uuid
 ROOT=pathlib.Path(__file__).resolve().parent
 IMAGE='python@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f'
-CASES=('replacement-full','replacement-early-input','replacement-pending-output','replacement-encrypted-continuation')
+CASES=('replacement-full','replacement-pending-output','replacement-encrypted-continuation','replacement-early-input')
 DOCKER=['docker','--host=unix:///var/run/docker.sock']
 ENV={'PATH':'/usr/local/bin:/usr/bin:/bin','DOCKER_CONFIG':'/nonexistent'}
 BASE_ENV={'PATH':'/usr/local/bin:/usr/bin:/bin','PYTHONDONTWRITEBYTECODE':'1','PYTHONNOUSERSITE':'1','PYTHONOPTIMIZE':'0','HTTP_PROXY':'','HTTPS_PROXY':'','ALL_PROXY':'','http_proxy':'','https_proxy':'','all_proxy':'','LD_PRELOAD':'','LD_AUDIT':'','LD_LIBRARY_PATH':'','OPENSSL_CONF':'/dev/null','OPENSSL_CONF_INCLUDE':'/nonexistent','OPENSSL_MODULES':'/nonexistent','OPENSSL_ENGINES':'/nonexistent'}
