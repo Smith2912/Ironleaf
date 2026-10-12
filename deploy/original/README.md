@@ -121,14 +121,58 @@ linked license inventory and source-only `docs/PROVENANCE.md` are retained separ
 own LICENSE.txt remains in its native prefix. No generated third-party notices
 are committed, relabeled as Ironleaf-owned or published.
 
-Current exact cached archives contain no license text for five declared packages:
-`jni@0.22.4`, `jni-macros@0.22.4`, `jni-sys-macros@0.4.1`, `r-efi@6.0.0`, and
-`rustls-platform-verifier-android@0.2.0`. Staging therefore refuses before output.
-Their required exact-version notice sources and pinned system component inputs
-remain unresolved. Do not fill these gaps by copying generic license strings or
-claim complete distribution coverage. A later reviewed source-input contract is
-needed for missing upstream package notices. GitHub source checkout alone provides
-neither native-input nor notice-input; a prepared private build context is required.
+Four locked archives lack packaged license text: `jni@0.22.4`,
+`jni-macros@0.22.4`, `jni-sys-macros@0.4.1`, and
+`rustls-platform-verifier-android@0.2.0`. Optional reviewed upstream inputs can
+supply those missing notices without altering or substituting the archives:
+
+```sh
+python3 deploy/original/stage-notices.py --lock Cargo.lock \
+  --registry-source /OWNER_SUPPLIED/registry-source \
+  --registry-cache /OWNER_SUPPLIED/registry-cache \
+  --distribution-manifest /OWNER_SUPPLIED/pinned-distribution-notices.json \
+  --supplemental-manifest /OWNER_SUPPLIED/supplemental/manifest.json \
+  --supplemental-root /OWNER_SUPPLIED/supplemental \
+  --output deploy/original/notice-input
+```
+
+Both supplemental flags must appear together. The schema-1 manifest binds the
+exact Cargo.lock SHA256 and contains `packages`, each declaring `name`, `version`,
+`archive_sha256`, `repository`, `commit`, `path_in_vcs`, `license_declaration`, and
+nonempty `files`. Those identities must match Cargo.lock and the locked archive's
+Cargo.toml and clean `.cargo_vcs_info.json`. Archive metadata inspection is bounded
+and refuses duplicate identity members. Each file declares `upstream_path`,
+`path` (`NAME-VERSION/UPSTREAM_PATH`), exact commit-pinned GitHub `url`, `sha256`,
+Git `blob_sha1`, integer `bytes`, and `retrieval` equal to
+`authorized GitHub read-only connector`. Only allowed notice basenames in the
+package's own VCS directory or its ancestors are accepted. Absolute, traversal,
+noncanonical, control-character and backslash paths, symlink components,
+duplicates, changed bytes and unused package entries are refused. Supplements
+are accepted only for missing license text; they cannot override archived notices.
+Existing archive/source notice-set and cumulative file/byte budgets remain.
+
+The source owner must review the actual upstream retrieval receipts, package
+applicability and supplied license bytes before treating a complete bundle as
+ready for an image. A declared URL/retrieval label and a self-consistent blob hash
+do not independently authenticate inclusion in the named Git commit. This script
+performs offline identity checks, not retrieval or legal clearance. It records the
+supplemental manifest SHA256 and preserves declarations and exact copied bytes
+under `supplemental/NAME-VERSION/UPSTREAM_PATH` separately from archive notices.
+
+`r-efi@6.0.0` contains the full MIT grant and copyright notices in root `AUTHORS`.
+That file is accepted only for the reviewed lock checksum, archived VCS commit
+`7e1b0322d31d625f81a5656096330934f9cd835d`, repository/license declaration and
+SHA256 `d027e91dbc9cdbb2f1190068e498bd6b61cff022b6a032b191021ba658d96111`.
+The source bytes must still match the locked archive. This is not a generic
+AUTHORS allowance; other package/version/hash combinations cannot satisfy the
+license-text requirement that way. The entire file is preserved unchanged.
+
+Generated manifests, notices, dependency archives and native inputs remain
+private ignored build inputs, never source-committed. GitHub checkout alone
+provides neither native-input nor notice-input; the existing build worker must
+prepare the complete private context. A complete all-lock notice bundle, its
+upstream receipt review and the build result have not been established by these
+source/helper checks.
 
 This amendment received only offline source/synthetic helper checks, not a Docker
 build or runtime check. The external build reviewer owns container validation;
