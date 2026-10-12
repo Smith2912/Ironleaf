@@ -192,6 +192,7 @@ mod tests {
 mod membership_tests {
     use super::*;
     #[test]
+    #[cfg(not(feature = "guarded-launch"))]
     fn membership_configuration_remains_separate_from_launch_permission() -> Result<(), ConfigError>
     {
         let empty = Config::check_default()?;
@@ -229,6 +230,7 @@ mod membership_tests {
         Ok(())
     }
     #[test]
+    #[cfg(not(feature = "guarded-launch"))]
     fn resume_epoch_and_fresh_mode_are_explicit_and_gate_remains_closed() -> Result<(), ConfigError>
     {
         for epoch in ["0", "18446744073709551615", "-1", "+1", "1 ", ""] {

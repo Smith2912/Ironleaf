@@ -11,7 +11,7 @@ Usage: ironleaf-playtest-host --help\n\
        ironleaf-playtest-host --check-config [--bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID]\n\
        ironleaf-playtest-host --serve --bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID --allow-uuid UUID\n\
        ironleaf-playtest-host --serve --bind IP:PORT --resume-world /var/lib/ironleaf-playtest/RUN_ID --epoch N --allow-uuid UUID\n\
-Gameplay admission remains closed: runtime/cleanup qualification incomplete.\n\
+Direct/default admission remains closed. A guarded build requires live supervisor custody.\n\
 Private membership requires one configured UUID matched only against sealed service identity.\n\
 Check-config validates source configuration and original assembly only; no listener, native call or world write.";
 
@@ -41,12 +41,13 @@ fn main() -> ExitCode {
         Ok(Launch::CheckConfig(config)) => match assembly::assemble() {
             Ok((configuration, bootstrap)) => {
                 println!(
-                    "Original configuration valid: bind={}, fresh-root={}, bootstrap-roles={}, configuration-bytes={}, native-http-compiled={}; admission closed",
+                    "Original configuration valid: bind={}, fresh-root={}, bootstrap-roles={}, configuration-bytes={}, native-http-compiled={}, guarded-launch-compiled={}; no launch attempted",
                     config.bind(),
                     config.fresh_world().display(),
                     bootstrap.queued_bootstrap(),
                     configuration.output_plan().total_bytes,
                     ironleaf_playtest_host::NATIVE_HTTP_COMPILED,
+                    ironleaf_playtest_host::GUARDED_LAUNCH_COMPILED,
                 );
                 ExitCode::SUCCESS
             }

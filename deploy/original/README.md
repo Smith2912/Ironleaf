@@ -1,16 +1,17 @@
-# Independent image packaging, admission closed
+# Independent guarded image packaging
 
 This is a prepared source recipe, not a built, tested, published or deployed image.
-The normal `ironleaf-playtest-host` release binary is the sole application. Its
-`--serve` gate exits 78 before network/native/world effects while runtime and
-cleanup qualification are incomplete. No environment variable or deployment
-SUCCESS can grant gameplay authority. The recipe has no listener healthcheck,
+It builds the guarded `ironleaf-playtest-host` and its fixed Rust PID1 supervisor.
+The guarded host admits only while its live nonce-bound supervisor lease and
+observed containment limits are present; default and `native-http`-only builds
+remain closed. This source change has compile/link evidence only and does not
+qualify startup. The recipe has no listener healthcheck,
 EXPOSE, automatic restart or service selector. Do not use check-config as health.
 
 Image inputs are the full repository context with the root allowlist `.dockerignore`,
 original crates and only their declared scratch dependencies. No historical code,
 assets, account fixture, Git directory, tools, credential or legacy world enters
-the image. Cargo uses the root lock, `--release`, GNU x86_64, native-http and two
+the image. Cargo uses the root lock, `--release`, GNU x86_64, guarded-launch and two
 jobs. Both Linux amd64 base manifests were resolved read-only on 2026-10-12:
 
 - Rust 1.99.0 trixie: `sha256:d3ba1ad5d5b5a180ca8428b4fab8543a1b3933b32a8a7ad90a7ebbaf5497203a`.
@@ -51,21 +52,23 @@ copied. The default provider is built into libcrypto; unused provider modules
 are absent and OPENSSL_MODULES names the packaged empty directory.
 
 Build-time OPENSSL_DIR and IRONLEAF_OPENSSL_359_PREFIX both name the exact image
-prefix `/opt/ironleaf/native/openssl-3.5.9`, with vendoring disabled. The entrypoint
-checks all declared hashes before application exec, rejects ambient loader hooks
-and overrides, then selects only that explicit native directory and config. These
-are packaging controls, not evidence that the loader was exercised. The GNU OS
+prefix `/opt/ironleaf/native/openssl-3.5.9`, with vendoring disabled. The image
+build checks all declared native hashes and embeds an exact native-library runpath.
+Docker directly executes the Rust supervisor; the older shell entrypoint remains
+source history and is neither copied nor executed. Because both binaries are
+dynamically linked, the qualified outer controller must supply the reviewed empty
+loader/proxy environment before exec and verify the final image and executable
+hashes. In-process checks are defense in depth after loader execution. The GNU OS
 loader remains responsible for normal libc/GNU dependencies. No fallback native
 stack is intentionally shipped.
 
-The fixed start command is `ironleaf-playtest-host --serve --bind 0.0.0.0:25565
---fresh-world /var/lib/ironleaf-playtest/fresh-world --allow-uuid UUID`.
-The wrapper requires operator configuration `IRONLEAF_ALLOWED_UUID` and passes it
-as that one bounded argument; missing, malformed, nil or wildcard values fail.
+The fixed image entrypoint is `ironleaf-playtest-supervisor`. It requires operator
+configuration `IRONLEAF_ALLOWED_UUID`, constructs the bounded host arguments and
+supports only explicit fresh or epoch-bound resume mode. Missing, malformed, nil
+or wildcard membership values fail in the host parser.
 This config grants membership eligibility only after actual sealed service UUID
 matching before Finished, never authentication or launch permission.
-Literal bind intent does not
-open a socket while the application gate is closed. USER 2626 is nonroot. Only
+No invocation of that path is authorized by this recipe. USER 2626 is nonroot. Only
 its new parent world directory is prepared; the run root remains absent until a
 qualified application owns creation. There is no VOLUME or legacy mount access.
 Do not attach, modify, convert or chown the existing Anvil volume.
@@ -76,8 +79,8 @@ Preserve existing deployment `2b4dc527-6e1c-4fdc-8be6-8d936c185939`, legacy sour
 `e699c53d1b466ac1501791ba724ef8d95f5029c5` and its original volume/config mappings
 as rollback inputs; their retention/restore evidence must be rechecked later.
 
-Remaining gates: image build and loader inspection, permitted exact-pin runtime
-and worker cleanup qualification, successful authenticated same-socket play,
+Remaining gates: protected image and outer-controller build and hash review,
+permitted exact-pin startup failure/cleanup qualification, successful authenticated same-socket play,
 and user client validation. The platform-blocked M77 fixture is not reproduced
 by these files and must not be routed around. No successful image build,
 application/native/test runtime, live auth, listener exposure, Railway change or
@@ -186,8 +189,8 @@ strictly loads the fixed `IRONLEAF-WORLD01` namespace. No epoch discovery author
 load, no unknown data is overwritten and no mount is changed. World-only resume
 preserves supported saved edits but creates disposable player position/inventory;
 nonempty saved actor/identity tables are refused. Unsupported mapping or missing
-supported ground spawn retains the loaded owner and fails. Neither mode opens
-the launch gate. CLI world-save failure exits74 with explicit sync confirmation
+supported ground spawn retains the loaded owner and fails. Neither mode alone
+opens the launch gate. CLI world-save failure exits74 with explicit sync confirmation
 status, preserves on-disk artifacts, and reports that process exit can lose unsaved
 memory; it is not automatic recovery. The three-second terminal-save reservation
 is inside the original whole thirty-second deadline. I/O containment remains

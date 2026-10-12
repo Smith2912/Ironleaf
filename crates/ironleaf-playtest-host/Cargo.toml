@@ -9,6 +9,7 @@ publish.workspace = true
 [features]
 default = []
 native-http = ["dep:ironleaf-auth-admission-candidate", "ironleaf-auth-admission-candidate/native-http", "dep:ironleaf-native-offline-candidate", "ironleaf-native-offline-candidate/native", "dep:ironleaf-cipher-cutover-candidate", "ironleaf-cipher-cutover-candidate/bounded-session", "dep:ironleaf-attempt-budget-candidate", "dep:tokio"]
+guarded-launch = ["native-http", "dep:getrandom"]
 
 [dependencies]
 ironleaf-host = { path = "../ironleaf-host" }
@@ -25,6 +26,7 @@ ironleaf-native-offline-candidate = { path = "../../scratch/native-offline-candi
 ironleaf-cipher-cutover-candidate = { path = "../../scratch/cipher-cutover-candidate", optional = true }
 ironleaf-attempt-budget-candidate = { path = "../../scratch/attempt-budget-candidate", optional = true }
 tokio = { version = "=1.53.2", default-features = false, features = ["rt", "time"], optional = true }
+getrandom = { version = "=0.4.3", optional = true }
 
 [lints]
 workspace = true

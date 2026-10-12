@@ -1,5 +1,6 @@
-//! Closed production launch boundary. No environment variable, argument or
-//! externally supplied receipt can grant the incomplete runtime qualification.
+//! Production launch boundary. Ordinary/default builds remain closed. The
+//! guarded build requires a live, privately held supervisor lease; arguments,
+//! environment values and saved qualification receipts cannot construct it.
 use crate::config::{Config, ConfigError, MAXIMUM_ARGUMENT_BYTES};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +80,7 @@ pub enum LaunchError {
     Resume(Box<crate::world_session::ResumeFailure>),
     ResumeStage(Box<crate::world_session::ResumeStageBlocked>),
     QualificationIncomplete,
+    GuardedControl,
     Runtime(&'static str),
     World(Box<crate::world_session::TerminalBlocked>),
 }
@@ -86,6 +88,7 @@ impl PartialEq for LaunchError {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::QualificationIncomplete, Self::QualificationIncomplete) => true,
+            (Self::GuardedControl, Self::GuardedControl) => true,
             (Self::Runtime(a), Self::Runtime(b)) => a == b,
             (Self::World(a), Self::World(b)) => core::ptr::eq(a.as_ref(), b.as_ref()),
             (Self::Resume(a), Self::Resume(b)) => core::ptr::eq(a.as_ref(), b.as_ref()),
@@ -95,19 +98,38 @@ impl PartialEq for LaunchError {
     }
 }
 impl Eq for LaunchError {}
-// No constructor exists. A future reviewed integration must replace this
-// uninhabited source gate; configuration and mocks cannot manufacture permission.
+#[cfg(not(feature = "guarded-launch"))]
 enum Unqualified {}
 pub(crate) struct LaunchPermit {
+    #[cfg(feature = "guarded-launch")]
+    lease: crate::guarded_startup::SupervisorLease,
+    #[cfg(not(feature = "guarded-launch"))]
     _unqualified: Unqualified,
 }
+#[cfg(feature = "guarded-launch")]
+fn qualification_gate() -> Result<LaunchPermit, LaunchError> {
+    crate::guarded_startup::SupervisorLease::acquire()
+        .map(|lease| LaunchPermit { lease })
+        .map_err(|_| LaunchError::GuardedControl)
+}
+#[cfg(not(feature = "guarded-launch"))]
 fn qualification_gate() -> Result<LaunchPermit, LaunchError> {
     Err(LaunchError::QualificationIncomplete)
 }
-fn prepare_launch(config: Config, permit: LaunchPermit) -> Result<(), LaunchError> {
+impl LaunchPermit {
+    #[cfg(feature = "guarded-launch")]
+    fn finish(self) -> Result<(), LaunchError> {
+        self.lease.finish().map_err(|_| LaunchError::GuardedControl)
+    }
+    #[cfg(not(feature = "guarded-launch"))]
+    fn finish(self) -> Result<(), LaunchError> {
+        match self._unqualified {}
+    }
+}
+fn prepare_launch(config: Config, permit: &LaunchPermit) -> Result<(), LaunchError> {
     #[cfg(feature = "native-http")]
     {
-        crate::runtime::serve_once(config, &permit)
+        crate::runtime::serve_once(config, permit)
     }
     #[cfg(not(feature = "native-http"))]
     {
@@ -117,10 +139,12 @@ fn prepare_launch(config: Config, permit: LaunchPermit) -> Result<(), LaunchErro
 }
 fn serve_with(
     config: Config,
-    prepare: impl FnOnce(Config, LaunchPermit) -> Result<(), LaunchError>,
+    prepare: impl FnOnce(Config, &LaunchPermit) -> Result<(), LaunchError>,
 ) -> Result<(), LaunchError> {
     let permit = qualification_gate()?;
-    prepare(config, permit)
+    let result = prepare(config, &permit);
+    permit.finish()?;
+    result
 }
 /// Fails before world creation, native setup, runtime creation, authentication
 /// or binding. An absent qualified cleanup/runtime backend remains a blocker.
@@ -194,6 +218,7 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(not(feature = "guarded-launch"))]
     fn production_gate_blocks_before_any_preparation_operation() -> Result<(), ConfigError> {
         let config = Config::checked("0.0.0.0:25565", "/var/lib/ironleaf-playtest/gate-check")?;
         let mut operations = 0usize;

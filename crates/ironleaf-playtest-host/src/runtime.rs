@@ -1,6 +1,6 @@
-//! Ordinary source orchestration behind the uninhabited qualification permit.
-//! No supervisor or cleanup capability is implemented here. A future reviewed
-//! permit producer must retain externally owned worker/capacity custody through
+//! Ordinary source orchestration behind the guarded qualification permit. The
+//! live inner-supervisor lease spans this function. The separately owned outer
+//! controller must retain container cleanup and host capacity custody through
 //! native work, residual HTTP teardown, runtime drop and final worker cleanup.
 //! The first slice is ephemeral; no checkpoint or restart recovery is claimed.
 #![cfg(feature = "native-http")]
@@ -83,8 +83,8 @@ async fn accept_once(listener: &TcpListener, deadline: Instant) -> Result<TcpStr
     }
     Err(LaunchError::Runtime("accept poll budget exhausted"))
 }
-/// Source path only: the gate cannot currently construct this permit, and tests
-/// never invoke this function. All effects are downstream of that same gate.
+/// Guarded source path only. The caller retains the live permit across this
+/// function; all effects remain downstream of that same gate.
 pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), LaunchError> {
     if config.membership().is_empty() {
         return Err(LaunchError::Runtime(
@@ -362,8 +362,8 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
         Ok((editor, result))
     });
     // This is ordinary runtime teardown, never a cleanup receipt. The permit
-    // reference remains borrowed through teardown; actual outer worker cleanup
-    // and capacity release are still unqualified and cannot currently be entered.
+    // reference remains borrowed through teardown; outer domain cleanup and
+    // host-global capacity release remain separately owned and unqualified.
     drop(runtime);
     let (editor, session_result) = result?;
     // Close/runtime drop establish no durability or worker cleanup. Original
