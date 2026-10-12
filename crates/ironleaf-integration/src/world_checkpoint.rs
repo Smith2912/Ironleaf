@@ -135,6 +135,9 @@ impl WorldCheckpointOwner {
     ) -> Result<Self, WorldAdmissionFailure> {
         let checked = (|| {
             check_limits(limits)?;
+            if incoming.editor.position() != (ChunkPos { x: 0, z: 0 }) {
+                return Err(WorldCheckpointError::WrongChunk);
+            }
             if incoming.editor.persisted_generation() != generation {
                 return Err(WorldCheckpointError::GenerationMismatch);
             }

@@ -10,6 +10,7 @@ const USAGE: &str = "Ironleaf original private playtest host\n\
 Usage: ironleaf-playtest-host --help\n\
        ironleaf-playtest-host --check-config [--bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID]\n\
        ironleaf-playtest-host --serve --bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID --allow-uuid UUID\n\
+       ironleaf-playtest-host --serve --bind IP:PORT --resume-world /var/lib/ironleaf-playtest/RUN_ID --epoch N --allow-uuid UUID\n\
 Gameplay admission remains closed: runtime/cleanup qualification incomplete.\n\
 Private membership requires one configured UUID matched only against sealed service identity.\n\
 Check-config validates source configuration and original assembly only; no listener, native call or world write.";
@@ -17,7 +18,7 @@ Check-config validates source configuration and original assembly only; no liste
 fn main() -> ExitCode {
     let mut arguments = Vec::new();
     for argument in std::env::args_os().skip(1) {
-        if arguments.len() == 7 {
+        if arguments.len() == 9 {
             eprintln!("too many arguments\n{USAGE}");
             return ExitCode::from(64);
         }
@@ -56,6 +57,13 @@ fn main() -> ExitCode {
         },
         Ok(Launch::Serve(config)) => match launch::serve(config) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(launch::LaunchError::World(blocked)) => {
+                eprintln!(
+                    "terminal world failure: confirmed-sync={}; refusing further play; on-disk target/temp retained, no automatic retry or cleanup. CLI exit releases failed custody and can lose unsaved in-memory edits.",
+                    blocked.confirmed_sync()
+                );
+                ExitCode::from(74)
+            }
             Err(error) => {
                 eprintln!("playtest launch refused: {error:?}");
                 ExitCode::from(78)

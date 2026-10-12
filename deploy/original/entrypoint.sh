@@ -21,4 +21,12 @@ export IRONLEAF_OPENSSL_359_PREFIX="$native"
 export OPENSSL_NO_VENDOR=1
 export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 export SSL_CERT_DIR=/opt/ironleaf/native/openssl-3.5.9/empty-certs
-exec /usr/local/bin/ironleaf-playtest-host --serve --bind 0.0.0.0:25565 --fresh-world /var/lib/ironleaf-playtest/fresh-world --allow-uuid "$IRONLEAF_ALLOWED_UUID"
+case "${IRONLEAF_WORLD_MODE-fresh}" in
+  fresh)
+    [ "${IRONLEAF_WORLD_EPOCH+x}" != x ] || fail 'fresh mode cannot select a stored epoch'
+    exec /usr/local/bin/ironleaf-playtest-host --serve --bind 0.0.0.0:25565 --fresh-world /var/lib/ironleaf-playtest/fresh-world --allow-uuid "$IRONLEAF_ALLOWED_UUID" ;;
+  resume)
+    [ -n "${IRONLEAF_WORLD_EPOCH-}" ] || fail 'resume requires explicit expected epoch'
+    exec /usr/local/bin/ironleaf-playtest-host --serve --bind 0.0.0.0:25565 --resume-world /var/lib/ironleaf-playtest/fresh-world --epoch "$IRONLEAF_WORLD_EPOCH" --allow-uuid "$IRONLEAF_ALLOWED_UUID" ;;
+  *) fail 'world mode must be fresh or resume' ;;
+esac

@@ -214,6 +214,107 @@ pub fn session_plan(
     .map_err(show)
 }
 
+/// Stage disposable player/bootstrap data from the already loaded world. The
+/// original owner remains untouched until caller accepts this equivalent preview.
+pub fn assemble_from_world(
+    editor: &ironleaf_integration::edit_owner::ChunkEditor,
+) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    use ironleaf_integration::{actors::ActorState, edit_owner::ChunkEditor};
+    use ironleaf_sim::inventory::{Inventory, Stack};
+    let prepared = editor.prepare_checkpoint().map_err(show)?;
+    let snapshot = prepared.snapshot();
+    if editor.is_dirty()
+        || editor.revision() != 0
+        || editor.persisted_generation().is_none()
+        || snapshot.position != (ChunkPos { x: 0, z: 0 })
+        || snapshot.default_state != BlockState(2)
+        || snapshot.entries.len() > 264
+        || snapshot
+            .entries
+            .iter()
+            .any(|(p, state)| !(-64..=319).contains(&p.y) || *state != BlockState(9))
+    {
+        return Err("unsupported or unconfirmed saved world semantics".into());
+    }
+    let spawn = supported_spawn(editor)?;
+    let copy = ChunkEditor::from_stored(
+        snapshot.clone(),
+        editor.persisted_generation().ok_or("missing epoch")?,
+        264,
+    )
+    .map_err(show)?;
+    let mut inventory = Inventory::new(1, 1, 8).map_err(show)?;
+    inventory
+        .set_slot(0, Some(Stack::new(ItemId(23), 8).map_err(show)?))
+        .map_err(show)?;
+    let host = SliceHost::new(
+        (
+            copy,
+            ActorState {
+                position: spawn,
+                inventory,
+            },
+        ),
+        FlatContext {
+            dimension_id: 0,
+            biome_id: 0,
+            minimum_y: -64,
+            maximum_y: 319,
+        },
+        BlockState(9),
+        ItemId(23),
+    )
+    .map_err(show)?;
+    let bootstrap = CandidateBootstrap::new(
+        host,
+        mapping(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)?;
+    if bootstrap
+        .gameplay()
+        .host()
+        .editor()
+        .prepare_checkpoint()
+        .map_err(show)?
+        != prepared
+    {
+        return Err("saved world staging changed checkpoint witness".into());
+    }
+    Ok((exchange()?, bootstrap))
+}
+/// Original fixed-height ground policy: center first, then row-major scan of
+/// all256 cells. Never moves blocks or searches another chunk/dimension/height.
+pub fn supported_spawn(
+    editor: &ironleaf_integration::edit_owner::ChunkEditor,
+) -> Result<ironleaf_model::BlockPos, String> {
+    use ironleaf_model::BlockPos;
+    let supported = |x, z| -> Result<bool, String> {
+        Ok(
+            editor.block(BlockPos { x, y: 0, z }).map_err(show)? == BlockState(9)
+                && editor.block(BlockPos { x, y: 1, z }).map_err(show)? == BlockState(2)
+                && editor.block(BlockPos { x, y: 2, z }).map_err(show)? == BlockState(2),
+        )
+    };
+    if supported(8, 8)? {
+        return Ok(BlockPos { x: 8, y: 1, z: 8 });
+    }
+    for z in 0..16 {
+        for x in 0..16 {
+            if (x, z) != (8, 8) && supported(x, z)? {
+                return Ok(BlockPos { x, y: 1, z });
+            }
+        }
+    }
+    Err("no supported spawn in bounded saved chunk".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

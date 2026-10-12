@@ -107,6 +107,17 @@ pub enum TerminalBlocked {
     Finish(WorldFinishBlocked),
     Deadline(WorldCheckpointOwner),
 }
+impl TerminalBlocked {
+    /// Only actual owner acknowledgement can confirm sync; failure/close/probe
+    /// or an editor generation alone never supplies confirmation.
+    pub fn confirmed_sync(&self) -> bool {
+        match self {
+            Self::Owner { owner, .. } | Self::Deadline(owner) => owner.is_confirmed(),
+            Self::Finish(blocked) => blocked.owner.is_confirmed(),
+            Self::Admission(_) => false,
+        }
+    }
+}
 /// Return the terminal editor to its original lock/namespace/epoch. Reclaim does
 /// not infer durability; only the next actual checkpoint receipt can confirm it.
 #[allow(clippy::result_large_err)]
@@ -133,6 +144,44 @@ pub fn checkpoint_terminal(
         return Err(TerminalBlocked::Deadline(owner));
     }
     owner.finish().map_err(TerminalBlocked::Finish)
+}
+
+#[derive(Debug)]
+pub enum ResumeStageBlocked {
+    Preview {
+        owner: WorldCheckpointOwner,
+        error: String,
+    },
+    Finish(WorldFinishBlocked),
+}
+/// Holds original loaded world/lock while rendering a bounded preview. Failure
+/// returns that entire owner. Success transfers one equivalent world to gameplay
+/// and keeps its original store/epoch; no player state is loaded from disk.
+#[allow(clippy::result_large_err)]
+pub fn stage_resume(
+    owner: WorldCheckpointOwner,
+) -> Result<
+    (
+        ironleaf_java::configuration_exchange::ConfigurationExchange,
+        ironleaf_host::candidate_bootstrap::CandidateBootstrap,
+        HostStore,
+        u64,
+    ),
+    ResumeStageBlocked,
+> {
+    if !owner.is_confirmed() {
+        return Err(ResumeStageBlocked::Preview {
+            owner,
+            error: "loaded world not confirmed".into(),
+        });
+    }
+    let (configuration, bootstrap) = match crate::assembly::assemble_from_world(owner.editor()) {
+        Ok(value) => value,
+        Err(error) => return Err(ResumeStageBlocked::Preview { owner, error }),
+    };
+    let parts = owner.finish().map_err(ResumeStageBlocked::Finish)?;
+    drop(parts.editor); // equivalent preview accepted; only its editor becomes live
+    Ok((configuration, bootstrap, parts.store, parts.generation))
 }
 
 #[cfg(test)]
@@ -309,6 +358,179 @@ mod tests {
             b"uncertain sentinel"
         );
         assert!(owner.finish().is_err());
+        Ok(())
+    }
+    #[test]
+    fn resumed_staging_preserves_saved_edits_and_selects_supported_disposable_spawn()
+    -> Result<(), String> {
+        let root = Root::new()?;
+        let (_, bootstrap) = crate::assembly::assemble()?;
+        let store = open_fresh(&root.0, &[]).map_err(show)?;
+        let parts = checkpoint_terminal(
+            store,
+            bootstrap.into_world_editor(),
+            crate::config::WORLD_NAMESPACE,
+            None,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .map_err(show)?;
+        drop(parts);
+        let mut owner =
+            open_resume(&root.0, &[], crate::config::WORLD_NAMESPACE, 1).map_err(show)?;
+        owner
+            .apply_changed(BlockCommand {
+                position: BlockPos { x: 8, y: 1, z: 8 },
+                expected: BlockState(2),
+                replacement: BlockState(9),
+            })
+            .map_err(show)?;
+        owner.checkpoint().map_err(show)?;
+        drop(owner);
+        let owner = open_resume(&root.0, &[], crate::config::WORLD_NAMESPACE, 2).map_err(show)?;
+        let before = owner.editor().prepare_checkpoint().map_err(show)?;
+        let (_, bootstrap, store, epoch) = stage_resume(owner).map_err(show)?;
+        assert_eq!(epoch, 2);
+        assert_eq!(bootstrap.gameplay().host().position(), [0.0, 1.0, 0.0]);
+        assert_eq!(
+            bootstrap
+                .gameplay()
+                .host()
+                .editor()
+                .prepare_checkpoint()
+                .map_err(show)?,
+            before
+        );
+        assert_eq!(
+            bootstrap
+                .gameplay()
+                .host()
+                .actor()
+                .map_err(show)?
+                .inventory
+                .slots()[0]
+                .ok_or("starter")?
+                .count(),
+            8
+        );
+        assert_eq!(bootstrap.gameplay().accepted_inputs(), 0);
+        let parts = checkpoint_terminal(
+            store,
+            bootstrap.into_world_editor(),
+            crate::config::WORLD_NAMESPACE,
+            Some(2),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .map_err(show)?;
+        assert_eq!(parts.generation, 3);
+        assert_eq!(
+            parts
+                .editor
+                .block(BlockPos { x: 8, y: 1, z: 8 })
+                .map_err(show)?,
+            BlockState(9)
+        );
+        Ok(())
+    }
+    #[test]
+    fn no_supported_spawn_retains_original_confirmed_world_and_writer() -> Result<(), String> {
+        let root = Root::new()?;
+        let store = open_fresh(&root.0, &[]).map_err(show)?;
+        // Empty default-air chunk has no supported y1 cell. Never add a slab.
+        let parts = checkpoint_terminal(
+            store,
+            editor()?,
+            crate::config::WORLD_NAMESPACE,
+            None,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .map_err(show)?;
+        drop(parts);
+        let owner = open_resume(&root.0, &[], crate::config::WORLD_NAMESPACE, 1).map_err(show)?;
+        let failed = stage_resume(owner)
+            .err()
+            .ok_or("unsupported world regenerated")?;
+        let ResumeStageBlocked::Preview { owner, .. } = failed else {
+            return Err("custody missing".into());
+        };
+        assert!(owner.is_confirmed());
+        assert_eq!(
+            owner
+                .editor()
+                .prepare_checkpoint()
+                .map_err(show)?
+                .snapshot()
+                .entries
+                .len(),
+            0
+        );
+        assert!(root.0.join(".ironleaf-writer.lock").exists());
+        assert!(open_fresh(&root.0, &[]).is_err());
+        Ok(())
+    }
+    #[test]
+    fn wrong_chunk_refuses_publication_and_returns_full_custody() -> Result<(), String> {
+        let root = Root::new()?;
+        let store = open_fresh(&root.0, &[]).map_err(show)?;
+        let editor = ChunkEditor::new(
+            ChunkSnapshot {
+                position: ChunkPos { x: 1, z: 0 },
+                default_state: BlockState(2),
+                entries: Vec::new(),
+            },
+            264,
+        )
+        .map_err(show)?;
+        let blocked = checkpoint_terminal(
+            store,
+            editor,
+            [7; 16],
+            None,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .err()
+        .ok_or("unresumable checkpoint published")?;
+        let TerminalBlocked::Admission(failure) = blocked else {
+            return Err("admission custody missing".into());
+        };
+        assert!(matches!(failure.error, WorldCheckpointError::WrongChunk));
+        assert_eq!(failure.incoming.editor.position(), ChunkPos { x: 1, z: 0 });
+        assert!(root.0.join(".ironleaf-writer.lock").exists());
+        assert!(!root.0.join("playable.ilpf").exists());
+        Ok(())
+    }
+    #[test]
+    fn saved_unsupported_mapping_is_not_replaced_or_regenerated() -> Result<(), String> {
+        let root = Root::new()?;
+        let store = open_fresh(&root.0, &[]).map_err(show)?;
+        let editor = ChunkEditor::new(
+            ChunkSnapshot {
+                position: ChunkPos { x: 0, z: 0 },
+                default_state: BlockState(99),
+                entries: Vec::new(),
+            },
+            264,
+        )
+        .map_err(show)?;
+        let parts = checkpoint_terminal(
+            store,
+            editor,
+            crate::config::WORLD_NAMESPACE,
+            None,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .map_err(show)?;
+        drop(parts);
+        let before = fs::read(root.0.join("playable.ilpf")).map_err(show)?;
+        let owner = open_resume(&root.0, &[], crate::config::WORLD_NAMESPACE, 1).map_err(show)?;
+        let failure = stage_resume(owner)
+            .err()
+            .ok_or("unsupported mapping silently replaced")?;
+        assert!(matches!(failure, ResumeStageBlocked::Preview { .. }));
+        assert!(root.0.join(".ironleaf-writer.lock").exists());
+        assert_eq!(
+            fs::read(root.0.join("playable.ilpf")).map_err(show)?,
+            before
+        );
         Ok(())
     }
 }

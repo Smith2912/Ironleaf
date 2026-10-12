@@ -15,7 +15,7 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
     if arguments.is_empty() {
         return Ok(Launch::Disabled);
     }
-    if arguments.len() > 7 {
+    if arguments.len() > 9 {
         return Err(ConfigError::Arguments);
     }
     if arguments
@@ -35,16 +35,23 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
     if checking && arguments.len() == 1 {
         return Ok(Launch::CheckConfig(Config::check_default()?));
     }
-    if arguments.len() != 5 && arguments.len() != 7 {
+    if ![5, 7, 9].contains(&arguments.len()) {
         return Err(ConfigError::Arguments);
     }
     let mut bind = None;
     let mut world = None;
     let mut allowed_uuid = None;
+    let mut resume = false;
+    let mut epoch = None;
     for pair in arguments[1..].chunks_exact(2) {
         match pair[0] {
             "--bind" if bind.is_none() => bind = Some(pair[1]),
             "--fresh-world" if world.is_none() => world = Some(pair[1]),
+            "--resume-world" if world.is_none() => {
+                world = Some(pair[1]);
+                resume = true;
+            }
+            "--epoch" if epoch.is_none() => epoch = Some(pair[1]),
             "--allow-uuid" if allowed_uuid.is_none() => allowed_uuid = Some(pair[1]),
             _ => return Err(ConfigError::Arguments),
         }
@@ -56,6 +63,11 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
     if let Some(uuid) = allowed_uuid {
         config = config.with_allowed_uuid(uuid)?;
     }
+    match (resume, epoch) {
+        (true, Some(value)) => config = config.with_resume_epoch(value)?,
+        (false, None) => {}
+        _ => return Err(ConfigError::Epoch),
+    }
     Ok(if checking {
         Launch::CheckConfig(config)
     } else {
@@ -64,6 +76,8 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
 }
 #[derive(Debug)]
 pub enum LaunchError {
+    Resume(Box<crate::world_session::ResumeFailure>),
+    ResumeStage(Box<crate::world_session::ResumeStageBlocked>),
     QualificationIncomplete,
     Runtime(&'static str),
     World(Box<crate::world_session::TerminalBlocked>),
@@ -74,6 +88,8 @@ impl PartialEq for LaunchError {
             (Self::QualificationIncomplete, Self::QualificationIncomplete) => true,
             (Self::Runtime(a), Self::Runtime(b)) => a == b,
             (Self::World(a), Self::World(b)) => core::ptr::eq(a.as_ref(), b.as_ref()),
+            (Self::Resume(a), Self::Resume(b)) => core::ptr::eq(a.as_ref(), b.as_ref()),
+            (Self::ResumeStage(a), Self::ResumeStage(b)) => core::ptr::eq(a.as_ref(), b.as_ref()),
             _ => false,
         }
     }

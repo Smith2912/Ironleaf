@@ -94,17 +94,34 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
     let started = Instant::now();
     let auth_deadline = started + config.policy().auth_limit;
     let whole_deadline = started + config.policy().whole_limit;
-    let (configuration, bootstrap) =
-        assembly::assemble().map_err(|_| LaunchError::Runtime("fixed core assembly failed"))?;
+    let play_deadline = whole_deadline - crate::config::TERMINAL_SAVE_RESERVE;
+    fresh(auth_deadline)?;
+    let (configuration, bootstrap, world_store, world_epoch) = match config.world_mode() {
+        crate::config::WorldMode::Fresh => {
+            let (configuration, bootstrap) = assembly::assemble()
+                .map_err(|_| LaunchError::Runtime("fixed core assembly failed"))?;
+            ensure_fresh_root(&config)?;
+            let store =
+                crate::world_session::open_fresh(config.fresh_world(), &[Path::new("/pumpkin")])
+                    .map_err(|_| LaunchError::Runtime("fresh world writer acquisition rejected"))?;
+            (configuration, bootstrap, store, None)
+        }
+        crate::config::WorldMode::Resume { epoch } => {
+            let owner = crate::world_session::open_resume(
+                config.fresh_world(),
+                &[Path::new("/pumpkin")],
+                crate::config::WORLD_NAMESPACE,
+                epoch,
+            )
+            .map_err(|error| LaunchError::Resume(Box::new(error)))?;
+            let (configuration, bootstrap, store, generation) =
+                crate::world_session::stage_resume(owner)
+                    .map_err(|error| LaunchError::ResumeStage(Box::new(error)))?;
+            (configuration, bootstrap, store, Some(generation))
+        }
+    };
     let plan = assembly::session_plan(auth_deadline, whole_deadline, &configuration, &bootstrap)
         .map_err(|_| LaunchError::Runtime("finite stage reservations rejected"))?;
-    fresh(auth_deadline)?;
-    ensure_fresh_root(&config)?;
-    // First launcher slice remains explicitly fresh-only. Resume is a separate
-    // strict source API, never an automatic fallback or epoch guess.
-    let world_store =
-        crate::world_session::open_fresh(config.fresh_world(), &[Path::new("/pumpkin")])
-            .map_err(|_| LaunchError::Runtime("fresh world writer acquisition rejected"))?;
     fresh(auth_deadline)?;
     // Exactly one native key owner. External qualified supervision must already
     // exist; this function does not launch a worker or install a native backend.
@@ -217,6 +234,9 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
             .map_err(|_| LaunchError::Runtime("finite scheduler rejected"))?;
         let result = async {
             for _ in 0..MAXIMUM_POLLS {
+                if Instant::now() >= play_deadline {
+                    return Ok(());
+                }
                 fresh(whole_deadline)?;
                 match connection
                     .poll()
@@ -281,8 +301,8 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
     let parts = crate::world_session::checkpoint_terminal(
         world_store,
         editor,
-        *b"IRONLEAF-WORLD01",
-        None,
+        crate::config::WORLD_NAMESPACE,
+        world_epoch,
         whole_deadline,
     )
     .map_err(|blocked| LaunchError::World(Box::new(blocked)))?;

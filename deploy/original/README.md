@@ -134,3 +134,17 @@ This amendment received only offline source/synthetic helper checks, not a Docke
 build or runtime check. The external build reviewer owns container validation;
 its reported Cargo DNS failure and lack of a successful image remain blockers.
 The recipe is prepared packaging, not a distributable release or clearance opinion.
+
+M85 makes world mode explicit: `IRONLEAF_WORLD_MODE` is `fresh` by default or
+`resume` by operator choice. Fresh refuses `IRONLEAF_WORLD_EPOCH` and existing
+run data. Resume requires that explicit expected epoch, uses `--resume-world` and
+strictly loads the fixed `IRONLEAF-WORLD01` namespace. No epoch discovery authorizes
+load, no unknown data is overwritten and no mount is changed. World-only resume
+preserves supported saved edits but creates disposable player position/inventory;
+nonempty saved actor/identity tables are refused. Unsupported mapping or missing
+supported ground spawn retains the loaded owner and fails. Neither mode opens
+the launch gate. CLI world-save failure exits74 with explicit sync confirmation
+status, preserves on-disk artifacts, and reports that process exit can lose unsaved
+memory; it is not automatic recovery. The three-second terminal-save reservation
+is inside the original whole thirty-second deadline. I/O containment remains
+unqualified and this image recipe has not been built/run at M85.

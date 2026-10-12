@@ -5,6 +5,13 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 pub const WORLD_ROOT: &str = "/var/lib/ironleaf-playtest/";
 pub const MAXIMUM_ARGUMENT_BYTES: usize = 128;
 pub const MAXIMUM_RUN_ID_BYTES: usize = 64;
+pub const WORLD_NAMESPACE: [u8; 16] = *b"IRONLEAF-WORLD01";
+pub const TERMINAL_SAVE_RESERVE: Duration = Duration::from_secs(3);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorldMode {
+    Fresh,
+    Resume { epoch: u64 },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -42,11 +49,26 @@ impl FinitePolicy {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
+    world_mode: WorldMode,
     bind: SocketAddr,
     fresh_world: PathBuf,
     membership: ironleaf_host::uuid_allowlist::UuidAllowlist,
 }
 impl Config {
+    pub fn world_mode(&self) -> WorldMode {
+        self.world_mode
+    }
+    pub(crate) fn with_resume_epoch(mut self, text: &str) -> Result<Self, ConfigError> {
+        if text.is_empty() || text.len() > 20 || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ConfigError::Epoch);
+        }
+        let epoch = text.parse::<u64>().map_err(|_| ConfigError::Epoch)?;
+        if epoch == 0 || epoch == u64::MAX {
+            return Err(ConfigError::Epoch);
+        }
+        self.world_mode = WorldMode::Resume { epoch };
+        Ok(self)
+    }
     pub fn membership(&self) -> &ironleaf_host::uuid_allowlist::UuidAllowlist {
         &self.membership
     }
@@ -90,6 +112,7 @@ impl Config {
             return Err(ConfigError::WorldPath);
         }
         Ok(Self {
+            world_mode: WorldMode::Fresh,
             bind,
             fresh_world: PathBuf::from(fresh_world),
             membership: Default::default(),
@@ -101,6 +124,7 @@ impl Config {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigError {
+    Epoch,
     Membership,
     Arguments,
     ArgumentLength,
@@ -203,5 +227,46 @@ mod membership_tests {
             .is_err()
         );
         Ok(())
+    }
+    #[test]
+    fn resume_epoch_and_fresh_mode_are_explicit_and_gate_remains_closed() -> Result<(), ConfigError>
+    {
+        for epoch in ["0", "18446744073709551615", "-1", "+1", "1 ", ""] {
+            assert!(Config::check_default()?.with_resume_epoch(epoch).is_err());
+        }
+        let arguments = [
+            "--serve",
+            "--bind",
+            "127.0.0.1:25565",
+            "--resume-world",
+            "/var/lib/ironleaf-playtest/a",
+            "--epoch",
+            "2",
+            "--allow-uuid",
+            "01010101-0101-0101-0101-010101010101",
+        ];
+        let crate::launch::Launch::Serve(config) = crate::launch::parse_launch(&arguments)? else {
+            return Err(ConfigError::Arguments);
+        };
+        assert_eq!(config.world_mode(), WorldMode::Resume { epoch: 2 });
+        assert_eq!(
+            crate::launch::serve(config),
+            Err(crate::launch::LaunchError::QualificationIncomplete)
+        );
+        let mut invalid = arguments;
+        invalid[3] = "--fresh-world";
+        assert!(crate::launch::parse_launch(&invalid).is_err());
+        assert!(crate::launch::parse_launch(&arguments[..5]).is_err());
+        Ok(())
+    }
+    #[test]
+    fn terminal_time_is_reserved_inside_unchanged_whole_budget() {
+        let start = std::time::Instant::now();
+        let whole = start + FinitePolicy::FIXED.whole_limit;
+        let play_end = whole - TERMINAL_SAVE_RESERVE;
+        assert_eq!(play_end.duration_since(start), Duration::from_secs(27));
+        assert_eq!(play_end + TERMINAL_SAVE_RESERVE, whole);
+        assert_eq!(FinitePolicy::FIXED.auth_limit, Duration::from_secs(10));
+        assert_eq!(FinitePolicy::FIXED.maximum_play_envelopes, 16);
     }
 }
