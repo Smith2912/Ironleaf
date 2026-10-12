@@ -65,6 +65,9 @@ pub struct SliceHost {
 }
 
 impl SliceHost {
+    pub fn into_world_editor(self) -> ChunkEditor {
+        self.owner.into_world_editor()
+    }
     /// Consumes the original world initializer's staged pair and caller assertions.
     /// These opaque state/item rules do not establish lawful Java registry inputs.
     pub fn new(

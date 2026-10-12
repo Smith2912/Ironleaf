@@ -916,3 +916,70 @@ fn unsolicited_keepalive_is_a_charged_control_refusal_without_gameplay_mutation(
     assert!(connection.is_closed());
     Ok(())
 }
+
+#[test]
+fn only_closed_connection_consumingly_hands_back_actual_edited_world() -> Result<(), String> {
+    use ironleaf_java::gameplay::{self, ServerboundGameplay, UseItemOn};
+    use ironleaf_model::{BlockPos, BlockState};
+    let mut incoming = controls_and_actions(0)?;
+    let placement = ServerboundGameplay::UseItemOn(UseItemOn {
+        hand: 0,
+        packed_position: ironleaf_java::packed_position::pack(9, 0, 8).map_err(show)?,
+        face: 1,
+        relative_hit: [0.5; 3],
+        inside: false,
+        world_border_hit: false,
+        sequence: 1,
+    });
+    let body = gameplay::encode_serverbound(
+        &placement,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    incoming.extend(
+        encode_uncompressed(
+            placement.id(),
+            body.as_bytes(),
+            FrameLimits {
+                maximum_body_bytes: 4096,
+                maximum_length_prefix_bytes: 5,
+            },
+        )
+        .map_err(show)?,
+    );
+    let (connection, trace) = bounded_owner(incoming, Instant::now() + Duration::from_secs(30))?;
+    let mut connection = connection
+        .into_world_editor()
+        .err()
+        .ok_or("live world escaped")?;
+    for _ in 0..128 {
+        connection.poll().map_err(show)?;
+        if trace.borrow().actions == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(BlockPos { x: 9, y: 1, z: 8 })
+            .map_err(show)?,
+        BlockState(9)
+    );
+    connection.close();
+    let editor = connection
+        .into_world_editor()
+        .map_err(|_| "closed handback refused")?;
+    assert_eq!(
+        editor.block(BlockPos { x: 9, y: 1, z: 8 }).map_err(show)?,
+        BlockState(9)
+    );
+    assert!(editor.is_dirty());
+    assert_eq!(editor.revision(), 1);
+    assert_eq!(trace.borrow().drops, 1);
+    Ok(())
+}

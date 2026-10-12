@@ -114,6 +114,9 @@ pub struct CandidateBootstrap {
     loaded: bool,
 }
 impl CandidateBootstrap {
+    pub fn into_world_editor(self) -> ironleaf_integration::edit_owner::ChunkEditor {
+        self.gameplay.into_world_editor()
+    }
     /// Consumes incoming trusted staging. Any returned error leaves projection
     /// credits unchanged, discarding all staged owners/packets. Fixed profile
     /// globals air0/stone1/item1 qualify this narrower assembly's mapping.

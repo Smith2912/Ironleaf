@@ -106,7 +106,10 @@ mod tests {
         let now = Instant::now();
         let mut pump = HandshakePump::new(now + Duration::from_secs(10));
         assert!(pump.poll(now, false, || Ok(Progress::Closed)).is_err());
-        let refusal = LaunchError::Runtime("actual retained owner refused");
-        assert_eq!(pump.poll(now, false, || Err(refusal)), Err(refusal));
+        let refusal = "actual retained owner refused";
+        assert_eq!(
+            pump.poll(now, false, || Err(LaunchError::Runtime(refusal))),
+            Err(LaunchError::Runtime(refusal))
+        );
     }
 }

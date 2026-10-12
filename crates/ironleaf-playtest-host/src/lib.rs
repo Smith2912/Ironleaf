@@ -9,5 +9,6 @@ pub mod launch;
 mod runtime;
 #[cfg(feature = "native-http")]
 pub mod session_pipeline;
+pub mod world_session;
 
 pub const NATIVE_HTTP_COMPILED: bool = cfg!(feature = "native-http");

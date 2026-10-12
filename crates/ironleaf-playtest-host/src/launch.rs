@@ -62,11 +62,23 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
         Launch::Serve(config)
     })
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum LaunchError {
     QualificationIncomplete,
     Runtime(&'static str),
+    World(Box<crate::world_session::TerminalBlocked>),
 }
+impl PartialEq for LaunchError {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::QualificationIncomplete, Self::QualificationIncomplete) => true,
+            (Self::Runtime(a), Self::Runtime(b)) => a == b,
+            (Self::World(a), Self::World(b)) => core::ptr::eq(a.as_ref(), b.as_ref()),
+            _ => false,
+        }
+    }
+}
+impl Eq for LaunchError {}
 // No constructor exists. A future reviewed integration must replace this
 // uninhabited source gate; configuration and mocks cannot manufacture permission.
 enum Unqualified {}

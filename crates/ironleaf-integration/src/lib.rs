@@ -41,6 +41,7 @@ pub mod session;
 pub mod session_queue;
 pub mod survival_slice;
 pub mod teleport_pending;
+pub mod world_checkpoint;
 
 use ironleaf_model::{BlockPos, BlockState, BlockWorld};
 use ironleaf_nbt::views::{RootView, view_exact};

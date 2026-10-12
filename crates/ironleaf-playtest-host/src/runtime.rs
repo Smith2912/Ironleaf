@@ -100,6 +100,11 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
         .map_err(|_| LaunchError::Runtime("finite stage reservations rejected"))?;
     fresh(auth_deadline)?;
     ensure_fresh_root(&config)?;
+    // First launcher slice remains explicitly fresh-only. Resume is a separate
+    // strict source API, never an automatic fallback or epoch guess.
+    let world_store =
+        crate::world_session::open_fresh(config.fresh_world(), &[Path::new("/pumpkin")])
+            .map_err(|_| LaunchError::Runtime("fresh world writer acquisition rejected"))?;
     fresh(auth_deadline)?;
     // Exactly one native key owner. External qualified supervision must already
     // exist; this function does not launch a worker or install a native backend.
@@ -260,11 +265,27 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
         .await;
         connection.close();
         cancellation.cancel();
-        result
+        let editor = connection
+            .into_world_editor()
+            .map_err(|_| LaunchError::Runtime("closed world handback rejected"))?;
+        drop(owner);
+        Ok((editor, result))
     });
     // This is ordinary runtime teardown, never a cleanup receipt. The permit
     // reference remains borrowed through teardown; actual outer worker cleanup
     // and capacity release are still unqualified and cannot currently be entered.
     drop(runtime);
-    result
+    let (editor, session_result) = result?;
+    // Close/runtime drop establish no durability or worker cleanup. Original
+    // whole deadline still gates actual publication; failure retains world owner.
+    let parts = crate::world_session::checkpoint_terminal(
+        world_store,
+        editor,
+        *b"IRONLEAF-WORLD01",
+        None,
+        whole_deadline,
+    )
+    .map_err(|blocked| LaunchError::World(Box::new(blocked)))?;
+    drop(parts);
+    session_result
 }

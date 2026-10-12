@@ -74,6 +74,14 @@ pub struct BoundedConnection<T: BoundedTransport> {
     inner: DiagnosticConnection<T>,
 }
 impl<T: BoundedTransport> BoundedConnection<T> {
+    /// Consumes only a closed connection; refusal returns complete live custody.
+    #[allow(clippy::result_large_err)]
+    pub fn into_world_editor(self) -> Result<ironleaf_integration::edit_owner::ChunkEditor, Self> {
+        if !self.is_closed() {
+            return Err(self);
+        }
+        Ok(self.inner.bootstrap.into_world_editor())
+    }
     /// Deadline must be the whole-session deadline declared before authentication.
     /// This cooperative check never substitutes for the owned worker watchdog.
     pub fn new_bounded(

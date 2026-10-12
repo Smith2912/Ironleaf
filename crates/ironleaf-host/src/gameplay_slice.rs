@@ -181,6 +181,10 @@ pub struct GameplaySlice {
     queued: usize,
 }
 impl GameplaySlice {
+    /// Consuming terminal transfer, never an acknowledgement or save.
+    pub fn into_world_editor(self) -> ironleaf_integration::edit_owner::ChunkEditor {
+        self.host.into_world_editor()
+    }
     pub fn new(
         host: SliceHost,
         mapping: GameplayMapping,

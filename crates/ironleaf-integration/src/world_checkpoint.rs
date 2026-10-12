@@ -123,6 +123,37 @@ fn capture(
 }
 
 impl WorldCheckpointOwner {
+    /// Reclaim a stopped session editor under the same caller-owned store and
+    /// expected epoch. Matching metadata supplies no load/durability receipt:
+    /// confirmation is cleared and a real checkpoint is required before finish.
+    #[allow(clippy::result_large_err)]
+    pub fn reclaim(
+        incoming: WorldAdmission,
+        world_id: [u8; 16],
+        generation: Option<u64>,
+        limits: PlayableLimits,
+    ) -> Result<Self, WorldAdmissionFailure> {
+        let checked = (|| {
+            check_limits(limits)?;
+            if incoming.editor.persisted_generation() != generation {
+                return Err(WorldCheckpointError::GenerationMismatch);
+            }
+            capture(&incoming.editor, world_id, limits)?;
+            Ok(())
+        })();
+        if let Err(error) = checked {
+            return Err(WorldAdmissionFailure { incoming, error });
+        }
+        Ok(Self {
+            store: incoming.store,
+            editor: incoming.editor,
+            world_id,
+            limits,
+            generation,
+            confirmed: false,
+            frozen: false,
+        })
+    }
     /// Validate fresh in-memory custody without I/O. Initial target absence is
     /// established by the first commit's expected None, not by this constructor.
     #[allow(clippy::result_large_err)]

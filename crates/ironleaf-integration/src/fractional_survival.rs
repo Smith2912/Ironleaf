@@ -61,6 +61,11 @@ pub struct FractionalSurvival {
     actions: u16,
 }
 impl FractionalSurvival {
+    /// Terminal consuming handback. Session actors/inventory/fractional position
+    /// are deliberately discarded; only the actual owned world editor survives.
+    pub fn into_world_editor(self) -> ChunkEditor {
+        self.editor
+    }
     /// Consumes a staged starter pair. Failure discards incoming staging, never a
     /// live disk owner. Exactly one slot of eight items is required.
     pub fn new(
