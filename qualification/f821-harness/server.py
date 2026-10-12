@@ -41,7 +41,11 @@ def serve(listener,context):
   with LOCK:STATE['accepts']=count
   raw.settimeout(2)
   try:
+   with LOCK:sni_start=len(STATE['sni'])
    with context.wrap_socket(raw,server_side=True) as tls:
+    with LOCK:
+     assert len(STATE['sni'])==sni_start+1
+     connection_sni=STATE['sni'][-1]
     head=bytearray()
     while b'\r\n\r\n' not in head:
      b=tls.recv(1024);assert b;head.extend(b);assert len(head)<=8192
@@ -54,11 +58,12 @@ def serve(listener,context):
     with LOCK:
      ordinal=len(STATE['http']);expected=STATE['expected_hash'];assert ordinal<2
      host=headers.get(b'host');assert host==('discovery.minecraftservices.com' if ordinal==0 else 'sessionserver.mojang.com')
+     assert connection_sni==host
      if ordinal==0:assert target=='/minecraft/client'
      else:
       assert expected is not None
       assert target=='/session/minecraft/hasJoined?'+urllib.parse.urlencode({'username':'Fixture77','serverId':expected})
-     STATE['http'].append({'method':method,'host':host,'target':target,'bytes':len(head)})
+     STATE['http'].append({'method':method,'host':host,'sni':connection_sni,'target':target,'bytes':len(head)})
     if ordinal==0:
      document={'environment':'prod','product':'minecraft','discovery':{'product':'minecraft',**{k:{'endpoints':{}} for k in ('authentication','session','player','profiles','telemetry')}}}
      document['discovery']['session']['endpoints']['verify']={'uri':'https://sessionserver.mojang.com/session/minecraft/hasJoined','validUris':[]}

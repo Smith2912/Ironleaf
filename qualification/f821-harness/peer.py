@@ -222,7 +222,11 @@ def main():
   expected=0 if CASE in ('tls-wrong-san','tls-unknown-ca') or not (CASE.startswith('tls-') or CASE=='encrypted-continuation' or CASE.startswith('replacement-')) else 1 if CASE=='tls-redirect' else 2
   assert len(state['http'])==expected
   if CASE in ('tls-wrong-san','tls-unknown-ca'):assert state['tls_failures']==1 and state['accepts']==1
-  if expected:assert state['sni'][:expected]==(['discovery.minecraftservices.com'] if expected==1 else ['discovery.minecraftservices.com','sessionserver.mojang.com'])
+  if expected:
+   pairs=[(item['host'],item['sni']) for item in state['http']]
+   wanted=[('discovery.minecraftservices.com','discovery.minecraftservices.com')]
+   if expected==2:wanted.append(('sessionserver.mojang.com','sessionserver.mojang.com'))
+   assert pairs==wanted
   assert not frames.buf
   receipt.update(exact_assertions_passed=True,frames=frames.records,wire_bytes_received=frames.bytes,wire_sha256=frames.wire_digest.hexdigest(),received_wire_base64=base64.b64encode(frames.wire).decode(),http=state['http'],sni=state['sni'],tls_failures=state['tls_failures'],elapsed_seconds=time.monotonic()-START,peer_encrypt_bytes=encrypt.bytes if encrypt else 0,peer_encrypt_calls=encrypt.calls if encrypt else 0,peer_decrypt_bytes=decrypt.bytes if decrypt else 0,peer_decrypt_calls=decrypt.calls if decrypt else 0)
   control('stop');print(json.dumps(receipt),flush=True)
