@@ -67,3 +67,25 @@ and perform the same compile-only build. Export without starting the image and
 verify these four files are 0644 with traversable parent directories for 2626:2626;
 retain the 148 native and 420 notice checks and report the new image/OCI digests.
 Prior image/recipe IDs belong only to 7366e413 and are not fix verification.
+
+### Follow-up: restore destination directory traversal
+
+The worker's compile-only rebuild at 3c40a722 preserved 0644 document files but
+also set their two destination directories to root-owned 0644, preventing USER
+2626 from traversing them. The source-only file-mode check missed that COPY
+side effect. The reported image 675b66ff82a145a011d7f6830f4ffa5be2b7dfd8e16bf7b715484403ad03938f
+was not executed and does not verify the final permission fix.
+
+A single nonrecursive RUN chmod 0755 now restores exactly /usr/share/doc/ironleaf
+and /usr/share/doc/ironleaf/docs after every runtime COPY and before USER. The four
+file COPY modes remain 0644. Regression checks now model destination-directory
+mode changes and instruction ordering, refusing a missing, early or post-USER
+correction. All 21 offline packaging checks passed. Executable/native/security
+settings and admission remain unchanged; exported-image verification is pending.
+
+Existing worker must rebuild its compact recipe from this correction's exact
+commit, record new recipe/context/image/OCI identities, retain native/notice hash
+checks, and inspect the export without image startup. Verify both directories
+are 0755, four intended files 0644, every documentation path has traversable
+ancestors, and all documentation remains readable by 2626:2626. Do not treat
+source checks or prior image digests as rebuilt-image permission evidence.

@@ -28,6 +28,7 @@ COPY --chmod=0555 deploy/original/entrypoint.sh /usr/local/bin/ironleaf-entrypoi
 COPY --chmod=0644 LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/ironleaf/
 COPY --chmod=0644 docs/M81_LOCKED_DEPENDENCY_LICENSES.md docs/PROVENANCE.md /usr/share/doc/ironleaf/docs/
 COPY --from=build /opt/ironleaf/notices/ /usr/share/doc/ironleaf/third-party/
+RUN chmod 0755 /usr/share/doc/ironleaf /usr/share/doc/ironleaf/docs
 USER 2626:2626
 WORKDIR /var/lib/ironleaf-playtest
 ENTRYPOINT ["/usr/local/bin/ironleaf-entrypoint"]
