@@ -6,7 +6,7 @@ This directory preserves the source-only harness reviewed for the four bounded
 `a4e1c29c6db003e3a5390c04f97b78969e647c62`).
 
 The current immutable external review package was sealed as
-`8e5ca0f94486e7671bc0b07fb992258313117c3c401fe6a9a03dff386a1c41d3`.
+`6f28ecaefef69843c9832bc73b1b4219973e35855046b0ecf61037090299afa6`.
 That package also covered locally built binaries and the preinstalled OpenSSL
 3.5.9 inputs, which are intentionally excluded from this source-only branch.
 

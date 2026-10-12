@@ -82,9 +82,32 @@ def bootstrap(frames):
   # Every payload is fully bounded and hashed; unimplemented payload semantics
   # remain opaque, not advertised as independent field/client compatibility.
 def configuration(frames,send):
- identity,p=frames.read();assert (identity,p)==(15,b'\0');send(packet(7,b'\0'))
- identity,p=frames.read();assert (identity,p)==(7,b'\1r\1\1a\1\x0a\0')
+ offer=b'\1\x09minecraft\x04core\x0426.3'
+ identity,p=frames.read();assert (identity,p)==(15,offer);send(packet(7,offer))
+ registries=[];entries=0;empty=0
+ for _ in range(32):
+  identity,p=frames.read();assert identity==7
+  registry,at=array(p,0);registry=registry.decode('ascii');assert registry.startswith('minecraft:') and registry not in registries
+  value=integer(p,at);assert value;count,at=value;names=[]
+  for _ in range(count):
+   name,at=array(p,at);name=name.decode('ascii');assert name.startswith('minecraft:') and name not in names and at<len(p) and p[at]==0
+   names.append(name);at+=1
+  assert at==len(p);registries.append(registry);entries+=count;empty+=count==0
+ assert entries==45 and empty==14
+ identity,p=frames.read();assert identity==14
+ value=integer(p);assert value;groups,at=value;decoded=[]
+ for _ in range(groups):
+  registry,at=array(p,at);registry=registry.decode('ascii');value=integer(p,at);assert value;count,at=value;tags=[]
+  for _ in range(count):
+   name,at=array(p,at);name=name.decode('ascii');value=integer(p,at);assert value;members,at=value;ids=[]
+   for _ in range(members):value=integer(p,at);assert value;member,at=value;ids.append(member)
+   tags.append((name,ids))
+  decoded.append((registry,tags))
+ assert at==len(p) and decoded==[
+  ('minecraft:timeline',[('minecraft:in_overworld',[0,1,2,3]),('minecraft:universal',[3])]),
+  ('minecraft:block',[('minecraft:infiniburn_overworld',[334,729])])]
  identity,p=frames.read();assert (identity,p)==(3,b'');send(packet(3,b''))
+ return {'offer':'minecraft:core@26.3','registries':32,'entries':entries,'empty_registries':empty,'tag_groups':2,'tags':3,'tag_members':7}
 def actions(send):
  data=packet(0x0b,struct.pack('>f',1))+packet(0x2c,b'')
  data+=packet(0,vi(1)+struct.pack('>3d2f',8.,1.,8.,0.,0.))
@@ -159,20 +182,20 @@ def main():
      if CASE=='replacement-early-input':
       send(b'\1\3'+packet(3,b''));assert line(ctl)=='replacement-complete';eof(s)
      elif CASE=='replacement-pending-output':
-      send(b'\1\3');configuration(frames,send);assert line(ctl)=='actual-pending-output'
+      send(b'\1\3');receipt['configuration']=configuration(frames,send);assert line(ctl)=='actual-pending-output'
       s.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0));s.close();s=None
       assert line(ctl)=='replacement-complete'
      elif CASE=='replacement-full':
-      send(b'\1\3');configuration(frames,send);bootstrap(frames);answer_keepalive(frames,send);final_disconnect(frames);eof(s);assert line(ctl)=='replacement-complete'
+      send(b'\1\3');receipt['configuration']=configuration(frames,send);bootstrap(frames);answer_keepalive(frames,send);final_disconnect(frames);eof(s);assert line(ctl)=='replacement-complete'
      elif CASE=='replacement-encrypted-continuation':
-      send(b'\1\3');configuration(frames,send);bootstrap(frames);actions(send);health(frames);final_disconnect(frames);eof(s);assert line(ctl)=='replacement-complete'
+      send(b'\1\3');receipt['configuration']=configuration(frames,send);bootstrap(frames);actions(send);health(frames);final_disconnect(frames);eof(s);assert line(ctl)=='replacement-complete'
      else:raise AssertionError('unknown replacement case')
      receipt['same_cipher_finished_config_bootstrap_model']=CASE!='replacement-early-input'
      receipt['terminal_checkpoint_reported']=True
     elif CASE=='encrypted-continuation':
      receipt['listener_session_nonce_sha256']=finished(frames)
      def send(data):s.sendall(encrypt.update(data))
-     send(b'\1\3');configuration(frames,send);bootstrap(frames);actions(send);health(frames);s.shutdown(socket.SHUT_WR);eof(s)
+     send(b'\1\3');receipt['configuration']=configuration(frames,send);bootstrap(frames);actions(send);health(frames);s.shutdown(socket.SHUT_WR);eof(s)
      receipt['same_cipher_finished_config_bootstrap_model']=True
     else:
      assert line(ctl)=='cipher-ready'
