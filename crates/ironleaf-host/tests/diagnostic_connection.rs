@@ -759,12 +759,44 @@ fn retained_early_finish_ack_is_refused_before_configuration_output() -> Result<
         &[1, 3],
     )
     .map_err(show)?;
+    assert_eq!(
+        owner.observation(),
+        BoundedObservation {
+            configuration_phase: ExchangePhase::SendingOffer,
+            play_started: false,
+            ready_for_actions: false,
+            actions: 0,
+            keepalives_issued: 0,
+            keepalives_accepted: 0,
+            pending_output_bytes: 3,
+            quiescing: false,
+            quiesce_drained: false,
+            closed: false,
+        }
+    );
+    assert_eq!(owner.bootstrap().queued_bootstrap(), BOOTSTRAP_PACKETS);
     assert!(matches!(
         owner.poll(),
         Err(DiagnosticError::Configuration(
             ironleaf_java::configuration_exchange::ExchangeError::UnexpectedPacket
         ))
     ));
+    assert_eq!(
+        owner.observation(),
+        BoundedObservation {
+            configuration_phase: ExchangePhase::SendingOffer,
+            play_started: false,
+            ready_for_actions: false,
+            actions: 0,
+            keepalives_issued: 0,
+            keepalives_accepted: 0,
+            pending_output_bytes: 3,
+            quiescing: false,
+            quiesce_drained: false,
+            closed: true,
+        }
+    );
+    assert_eq!(owner.bootstrap().queued_bootstrap(), BOOTSTRAP_PACKETS);
     assert!(trace.borrow().writes.is_empty());
     assert_eq!(trace.borrow().reads, 0);
     assert_eq!(trace.borrow().drops, 1);

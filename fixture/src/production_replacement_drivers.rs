@@ -147,16 +147,37 @@ impl<'a> ProductionReplacementDriver<'a> {
     }
 
     pub fn expect_early_input_refusal(&mut self) -> Result<(), String> {
+        let before = self.connection.observation();
         if self.case != ReplacementCase::EarlyConfigurationInput
-            || self.connection.observation().configuration_phase
-                == ironleaf_java::configuration_exchange::ExchangePhase::CandidateComplete
+            || before.configuration_phase
+                != ironleaf_java::configuration_exchange::ExchangePhase::SendingOffer
+            || before.play_started
+            || before.ready_for_actions
+            || before.actions != 0
+            || before.pending_output_bytes == 0
+            || before.closed
+            || self.connection.bootstrap().queued_bootstrap()
+                != ironleaf_host::candidate_bootstrap::BOOTSTRAP_PACKETS
         {
-            return Err("early-input driver entered after configuration".into());
+            return Err("early-input driver entered outside the initial offer boundary".into());
         }
         match self.connection.poll() {
-            Err(DiagnosticError::EarlyInput)
-                if self.connection.is_closed() && !self.connection.observation().play_started =>
-            {
+            Err(DiagnosticError::Configuration(
+                ironleaf_java::configuration_exchange::ExchangeError::UnexpectedPacket,
+            )) => {
+                let after = self.connection.observation();
+                if after.configuration_phase
+                    != ironleaf_java::configuration_exchange::ExchangePhase::SendingOffer
+                    || after.play_started
+                    || after.ready_for_actions
+                    || after.actions != 0
+                    || after.pending_output_bytes != before.pending_output_bytes
+                    || !after.closed
+                    || self.connection.bootstrap().queued_bootstrap()
+                        != ironleaf_host::candidate_bootstrap::BOOTSTRAP_PACKETS
+                {
+                    return Err("early configuration refusal changed guarded state".into());
+                }
                 self.saw_early_refusal = true;
                 Ok(())
             }
