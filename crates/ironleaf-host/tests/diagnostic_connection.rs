@@ -366,7 +366,13 @@ fn invalid_count_drops_transport_and_pending_output_never_reads() -> Result<(), 
     assert_eq!(bad.configuration_phase(), ExchangePhase::SendingOffer);
     let (mut early, _) = owner(vec![vec![2, 7, 0, 1, 3]], 4096, false)?;
     early.poll().map_err(show)?;
-    assert!(matches!(early.poll(), Err(DiagnosticError::EarlyInput)));
+    assert_eq!(early.poll().map_err(show)?, DiagnosticProgress::Input);
+    assert!(matches!(
+        early.poll(),
+        Err(DiagnosticError::Configuration(
+            ironleaf_java::configuration_exchange::ExchangeError::UnexpectedPacket
+        ))
+    ));
     assert!(early.is_closed());
     assert_eq!(early.bootstrap().queued_bootstrap(), 16);
     Ok(())
@@ -697,5 +703,170 @@ fn bounded_transport_policy_refusal_precedes_model_mutation() -> Result<(), Stri
         );
         assert_eq!(trace.borrow().drops, 1);
     }
+    Ok(())
+}
+
+#[test]
+fn configuration_optional_tail_acceptance_is_independent_of_read_segmentation() -> Result<(), String>
+{
+    use ironleaf_java::configuration::{self, ClientInformation, ServerboundConfiguration};
+    let info = ServerboundConfiguration::ClientInformation(ClientInformation {
+        language: "en",
+        view_distance: 2,
+        chat_visibility: 0,
+        chat_colors: true,
+        model_customization: 0,
+        main_hand: 1,
+        text_filtering: false,
+        allows_listing: true,
+        particles: 0,
+    });
+    let body = configuration::encode_serverbound(&info, exchange_limits().simple).map_err(show)?;
+    let settings = encode_uncompressed(info.id(), &body, exchange_limits().frame).map_err(show)?;
+    let custom = encode_uncompressed(2, b"\x0fminecraft:brand\x02il", exchange_limits().frame)
+        .map_err(show)?;
+    for optional in [settings, custom] {
+        for split in 0..=optional.len() {
+            let mut first = vec![2, 7, 0];
+            first.extend_from_slice(&optional[..split]);
+            let mut input = vec![first];
+            if split < optional.len() {
+                input.push(optional[split..].to_vec());
+            }
+            let (mut connection, trace) = owner(input, 3, false)?;
+            for _ in 0..128 {
+                connection.poll().map_err(show)?;
+                if connection.configuration_phase() == ExchangePhase::AwaitFinishAck
+                    && trace.borrow().reads >= if split == optional.len() { 1 } else { 2 }
+                {
+                    break;
+                }
+            }
+            assert_eq!(
+                connection.configuration_phase(),
+                ExchangePhase::AwaitFinishAck
+            );
+            assert!(!connection.is_closed());
+            assert_eq!(connection.bootstrap().queued_bootstrap(), 16);
+            assert_eq!(trace.borrow().drops, 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fragmented_early_finish_receipt_never_becomes_valid_by_output_drain() -> Result<(), String> {
+    for split in 1..=2 {
+        let ack = [1, 3];
+        let mut first = vec![2, 7, 0];
+        first.extend_from_slice(&ack[..split]);
+        let mut input = vec![first];
+        if split < ack.len() {
+            input.push(ack[split..].to_vec());
+        }
+        let (mut connection, trace) = owner(input, 4096, false)?;
+        assert_eq!(connection.poll().map_err(show)?, DiagnosticProgress::Output);
+        let offer = trace.borrow().writes.clone();
+        let mut refused = false;
+        for _ in 0..8 {
+            match connection.poll() {
+                Err(DiagnosticError::Configuration(
+                    ironleaf_java::configuration_exchange::ExchangeError::UnexpectedPacket,
+                )) => {
+                    refused = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(error) => return Err(show(error)),
+            }
+        }
+        assert!(refused);
+        assert!(connection.is_closed());
+        assert_eq!(trace.borrow().writes, offer);
+        assert_eq!(trace.borrow().drops, 1);
+        assert_eq!(connection.bootstrap().queued_bootstrap(), 16);
+    }
+    Ok(())
+}
+
+#[test]
+fn post_finish_coalesced_play_tail_retains_strict_bootstrap_boundary() -> Result<(), String> {
+    let (mut connection, trace) = owner(vec![vec![2, 7, 0], vec![1, 3, 2, 0x21, 0]], 4096, false)?;
+    let mut refused = false;
+    for _ in 0..16 {
+        match connection.poll() {
+            Err(DiagnosticError::EarlyInput) => {
+                refused = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(error) => return Err(show(error)),
+        }
+    }
+    assert!(refused);
+    assert!(connection.is_closed());
+    assert_eq!(connection.bootstrap().queued_bootstrap(), 16);
+    assert_eq!(connection.bootstrap().gameplay().accepted_inputs(), 0);
+    assert_eq!(trace.borrow().drops, 1);
+    Ok(())
+}
+
+#[test]
+fn correction_deferred_movement_still_exhausts_sixteen_play_envelopes() -> Result<(), String> {
+    let frame = FrameLimits {
+        maximum_body_bytes: 4096,
+        maximum_length_prefix_bytes: 5,
+    };
+    let mut incoming = controls_and_actions(0)?;
+    let refused =
+        ironleaf_java::gameplay::ServerboundGameplay::Move(ironleaf_java::gameplay::Movement {
+            position: Some([100.0, 1.0, 8.0]),
+            rotation: None,
+            flags: 0,
+        });
+    let payload = ironleaf_java::gameplay::encode_serverbound(
+        &refused,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    incoming.extend(encode_uncompressed(refused.id(), payload.as_bytes(), frame).map_err(show)?);
+    for _ in 0..16 {
+        incoming.extend(encode_uncompressed(0x21, &[1], frame).map_err(show)?);
+    }
+    let (mut connection, trace) =
+        bounded_owner(incoming, Instant::now() + Duration::from_secs(30))?;
+    let mut denied = false;
+    for _ in 0..160 {
+        match connection.poll() {
+            Err(DiagnosticError::Budget) => {
+                denied = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(error) => return Err(show(error)),
+        }
+    }
+    assert!(denied);
+    assert!(connection.is_closed());
+    assert_eq!(trace.borrow().play, 1);
+    assert_eq!(trace.borrow().actions, 16);
+    assert_eq!(
+        connection.bootstrap().gameplay().host().position(),
+        [8.0, 1.0, 8.0]
+    );
+    assert_eq!(connection.bootstrap().gameplay().flags(), 0);
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .pending_teleport()
+            .ok_or("correction retained")?
+            .id(),
+        2
+    );
+    assert_eq!(connection.bootstrap().gameplay().accepted_inputs(), 17); // initial ACK plus16 charged Play envelopes
+    assert_eq!(trace.borrow().drops, 1);
     Ok(())
 }

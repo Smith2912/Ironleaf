@@ -213,7 +213,8 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         }
         Ok(())
     }
-    /// At most one write, one read and one frame per call; output always wins.
+    /// At most one write, one read and one frame per call. Retained configuration
+    /// input is classified before output drain can advance its receive phase.
     /// Only the transport's validated returned count advances private output.
     pub fn poll(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
         let result = self.poll_inner();
@@ -233,8 +234,18 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             return Err(DiagnosticError::Budget);
         }
         self.polls += 1;
+        let retained_configuration = self.configuration.phase() != ExchangePhase::CandidateComplete
+            && !self.input.is_empty();
+        if retained_configuration && self.dispatch()? {
+            return Ok(DiagnosticProgress::Input);
+        }
         self.stage_output()?;
-        let source = if let Some(bytes) = self.configuration.peek_output() {
+        // A fragmented retained configuration frame must complete in its
+        // original phase. Holding output here prevents an early progress ACK
+        // from becoming valid merely because its last bytes arrived later.
+        let source = if retained_configuration {
+            None
+        } else if let Some(bytes) = self.configuration.peek_output() {
             Some(bytes)
         } else if !self.output.is_empty() {
             Some(&self.output[self.offset..])
@@ -360,12 +371,12 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             Some(packet.consumed)
         };
         if let Some(n) = consumed {
-            // Original strict boundary policy: never hold an early response across
-            // newly scheduled server output and reinterpret it in a later phase.
+            // Active configuration tails are classified before any subsequent
+            // drain, allowing optional frames without legalizing early receipts.
+            // The transition to bootstrap retains its strict phase boundary.
             if self.input.len() > n
-                && (self.configuration.peek_output().is_some()
-                    || (self.configuration.phase() == ExchangePhase::CandidateComplete
-                        && self.bootstrap.queued_bootstrap() != 0))
+                && self.configuration.phase() == ExchangePhase::CandidateComplete
+                && self.bootstrap.queued_bootstrap() != 0
             {
                 return Err(DiagnosticError::EarlyInput);
             }

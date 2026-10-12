@@ -665,7 +665,6 @@ fn unsupported_inbound_roles_preserve_all_active_phases_counts_and_output() -> R
     // Independently authored exact frames, not captured peer requests.
     let refused = [
         vec![4, 1, 1, b'x', 0],                  // CookieResponse absent payload.
-        vec![3, 2, 1, b'x'],                     // CustomPayload opaque empty rest.
         vec![9, 4, 0, 0, 0, 0, 0, 0, 0, 0],      // KeepAlive.
         vec![5, 5, 0, 0, 0, 0],                  // Pong.
         [&[18, 6][..], &[0; 16], &[0]].concat(), // ResourcePackResult.
@@ -931,7 +930,7 @@ fn core_fragmented_echo_optional_settings_and_fresh_owner_custody_are_bounded() 
     let mut coalesced = reply.clone();
     coalesced.extend_from_slice(&[1, 3]);
     let step = first.receive(&coalesced).map_err(show)?.ok_or("echo")?;
-    assert_eq!(step.consumed, reply.len()); // driver owns and refuses early trailing data
+    assert_eq!(step.consumed, reply.len()); // driver classifies trailing data in this phase
     assert_eq!(second.phase(), ExchangePhase::SendingOffer);
     assert!(second.is_initial_output_boundary());
     assert_eq!(
@@ -942,5 +941,98 @@ fn core_fragmented_echo_optional_settings_and_fresh_owner_custody_are_bounded() 
     assert!(!second.is_initial_output_boundary());
     assert_eq!(first.accepted_frames(), 2);
     assert_eq!(second.accepted_frames(), 0);
+    Ok(())
+}
+
+#[test]
+fn optional_settings_and_opaque_payload_preserve_every_active_phase_and_output()
+-> Result<(), String> {
+    let mut owner = exchange()?;
+    let settings = settings()?;
+    let payload =
+        encode_uncompressed(2, b"\x0fminecraft:brand\x02il", limits().frame).map_err(show)?;
+    for phase in [
+        ExchangePhase::SendingOffer,
+        ExchangePhase::AwaitKnownPacks,
+        ExchangePhase::SendingDataAndFinish,
+        ExchangePhase::AwaitFinishAck,
+    ] {
+        assert_eq!(owner.phase(), phase);
+        if owner.peek_output().is_some_and(|bytes| bytes.len() > 1) {
+            owner.consume_written(1).map_err(show)?;
+        }
+        let output = owner.peek_output().map(<[u8]>::to_vec);
+        let before = owner.accepted_frames();
+        for end in 0..payload.len() {
+            assert!(owner.receive(&payload[..end]).map_err(show)?.is_none());
+            assert_eq!(owner.accepted_frames(), before);
+            assert_eq!(owner.peek_output(), output.as_deref());
+        }
+        assert!(matches!(
+            owner
+                .receive(&settings)
+                .map_err(show)?
+                .ok_or("settings")?
+                .event,
+            ExchangeEvent::ClientInformation(_)
+        ));
+        match owner
+            .receive(&payload)
+            .map_err(show)?
+            .ok_or("payload")?
+            .event
+        {
+            ExchangeEvent::CustomPayload {
+                identifier,
+                payload,
+            } => {
+                assert_eq!(identifier, "minecraft:brand");
+                assert_eq!(payload, b"\x02il");
+            }
+            _ => return Err("payload event".into()),
+        }
+        assert_eq!(owner.accepted_frames(), before + 2);
+        assert_eq!(owner.phase(), phase);
+        assert_eq!(owner.peek_output(), output.as_deref());
+        match phase {
+            ExchangePhase::SendingOffer | ExchangePhase::SendingDataAndFinish => {
+                drain(&mut owner)?;
+            }
+            ExchangePhase::AwaitKnownPacks => {
+                owner.receive(&[2, 7, 0]).map_err(show)?;
+            }
+            _ => {}
+        }
+    }
+    owner.receive(&[1, 3]).map_err(show)?;
+    assert_eq!(owner.receive(&payload).err(), Some(ExchangeError::Complete));
+    Ok(())
+}
+
+#[test]
+fn malformed_custom_payload_is_atomic_and_optional_traffic_exhausts_original_cap()
+-> Result<(), String> {
+    let mut policy = limits();
+    policy.maximum_inbound_frames = 2;
+    policy.simple.maximum_rest_bytes = 1;
+    let mut owner = ConfigurationExchange::new(&[nested(7, REGISTRY)?], policy).map_err(show)?;
+    let output = owner.peek_output().ok_or("offer")?.to_vec();
+    for body in [&b"\x01\xff"[..], &b"\x03x"[..], &b"\x01xab"[..]] {
+        let packet = encode_uncompressed(2, body, policy.frame).map_err(show)?;
+        assert!(owner.receive(&packet).is_err());
+        assert_eq!(owner.accepted_frames(), 0);
+        assert_eq!(owner.phase(), ExchangePhase::SendingOffer);
+        assert_eq!(owner.peek_output(), Some(output.as_slice()));
+    }
+    let packet = encode_uncompressed(2, b"\x01xa", policy.frame).map_err(show)?;
+    owner.receive(&packet).map_err(show)?;
+    owner.receive(&packet).map_err(show)?;
+    assert_eq!(
+        owner.receive(&packet).err(),
+        Some(ExchangeError::InboundLimit)
+    );
+    assert_eq!(owner.accepted_frames(), 2);
+    assert_eq!(owner.phase(), ExchangePhase::SendingOffer);
+    assert_eq!(owner.peek_output(), Some(output.as_slice()));
     Ok(())
 }

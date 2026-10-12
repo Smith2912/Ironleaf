@@ -19,10 +19,12 @@ jobs. Both Linux amd64 base manifests were resolved read-only on 2026-10-12:
 Primary catalog: https://raw.githubusercontent.com/docker-library/official-images/master/library/rust
 Registry metadata: https://registry-1.docker.io/v2/library/rust/manifests/1.99.0-trixie
 and https://registry-1.docker.io/v2/library/debian/manifests/trixie-slim . No
-image was pulled or executed. Digest metadata establishes identity, not runtime
-qualification. Runtime receives CA trust data from the pinned build image and
+M82 image was built or executed. Separate exact-M81 build-only attempts pulled
+these pins, passed native hashes/context copy, and stopped at Cargo registry DNS
+failure before compilation; no final image resulted. Digest metadata and partial
+build steps establish no application or native runtime qualification. Runtime receives CA trust data from the pinned build image and
 copies libgcc_s.so.1 from that same pinned builder; no apt installation or native
-stack rebuild occurs. Readelf-only inspection found libcrypto needs GLIBC_2.38
+OpenSSL stack rebuild occurs. Readelf-only inspection found libcrypto needs GLIBC_2.38
 (libssl needs at most GLIBC_2.34), ruling out bookworm glibc 2.36. Trixie libc6
 is 2.41: https://packages.debian.org/trixie/libc6 . Metadata compatibility is
 not loader execution proof. No OpenSSL CLI/package stack is copied.
@@ -72,5 +74,58 @@ as rollback inputs; their retention/restore evidence must be rechecked later.
 Remaining gates: image build and loader inspection, permitted exact-pin runtime
 and worker cleanup qualification, successful authenticated same-socket play,
 and user client validation. The platform-blocked M77 fixture is not reproduced
-by these files and must not be routed around. No Docker build/run, live auth,
-listener exposure, Railway change or new resource is performed by this task.
+by these files and must not be routed around. No successful image build,
+application/native/test runtime, live auth, listener exposure, Railway change or
+new resource is established by these partial build-only attempts.
+
+## Required offline distribution notices
+
+The recipe now requires ignored `deploy/original/notice-input` before any build.
+`stage-notices.py` reads the authoritative root Cargo.lock, each explicitly named
+cached source package and its existing `.crate` archive. It verifies archive SHA256
+against the lock and exact Cargo.toml identity; it copies every regular
+LICENSE/LICENCE/NOTICE/COPYRIGHT/COPYING file, including nested notices, only when
+source bytes match that locked archive. It never extracts or copies implementation
+code. The source/archive notice sets must agree. Missing/unknown declarations,
+license text, changed bytes, escapes and excessive input sizes fail closed. It
+covers all 161 registry entries in the lock, conservatively including optional and
+other-platform packages; this is not a claim that all enter the Linux binary.
+
+```sh
+python3 deploy/original/stage-notices.py --lock Cargo.lock \
+  --registry-source /workspace/tooling/cargo/registry/src/index.crates.io-1949cf8c6b5b557f \
+  --registry-cache /workspace/tooling/cargo/registry/cache/index.crates.io-1949cf8c6b5b557f \
+  --distribution-manifest /OWNER_SUPPLIED/pinned-distribution-notices.json
+```
+
+The required explicit distribution manifest has exactly four components:
+`rust-stdlib`, `libgcc`, `ca-bundle` from the pinned builder image, and `base-os`
+from the pinned runtime image. Each component declares `name`, `version`, HTTPS
+`origin`, exact `source_image` digest, `source_root`, and nonempty `files`, each with
+relative `path` and exact `sha256`. Only regular allowed notice basenames under
+that root are copied. Rust version must be 1.99.0. No guessed distribution paths
+or invented standard license texts are accepted. No manifest or notice source
+was acquired from executing a container. Declared image origins still require
+independent provenance/coverage review; this collector cannot prove legal sufficiency.
+
+Output preserves exact bytes, package/version/source/checksum records, declared
+system component origins, a bundle SHA256SUMS, and CARGO_LOCK_SHA256. Docker checks
+both bundle hashes and the actual build lock hash, then retains the bundle under
+`/usr/share/doc/ironleaf/third-party`. Root LICENSE/THIRD_PARTY_NOTICES.md and the
+linked license inventory and source-only `docs/PROVENANCE.md` are retained separately; OpenSSL's
+own LICENSE.txt remains in its native prefix. No generated third-party notices
+are committed, relabeled as Ironleaf-owned or published.
+
+Current exact cached archives contain no license text for five declared packages:
+`jni@0.22.4`, `jni-macros@0.22.4`, `jni-sys-macros@0.4.1`, `r-efi@6.0.0`, and
+`rustls-platform-verifier-android@0.2.0`. Staging therefore refuses before output.
+Their required exact-version notice sources and pinned system component inputs
+remain unresolved. Do not fill these gaps by copying generic license strings or
+claim complete distribution coverage. A later reviewed source-input contract is
+needed for missing upstream package notices. GitHub source checkout alone provides
+neither native-input nor notice-input; a prepared private build context is required.
+
+This amendment received only offline source/synthetic helper checks, not a Docker
+build or runtime check. The external build reviewer owns container validation;
+its reported Cargo DNS failure and lack of a successful image remain blockers.
+The recipe is prepared packaging, not a distributable release or clearance opinion.

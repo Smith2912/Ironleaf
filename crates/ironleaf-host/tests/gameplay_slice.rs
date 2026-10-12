@@ -367,3 +367,92 @@ fn constructor_validates_controller_mapping_and_complete_initial_output_limits()
     }
     Ok(())
 }
+
+#[test]
+fn correction_pending_defers_all_valid_movement_variants_without_custody_mutation()
+-> Result<(), String> {
+    let mut owner = fixture(limits())?;
+    drain(&mut owner);
+    send(
+        &mut owner,
+        ServerboundGameplay::Move(Movement {
+            position: Some([100.0, 1.0, 8.0]),
+            rotation: None,
+            flags: 0,
+        }),
+    )?;
+    drain(&mut owner);
+    let pending = owner.pending_teleport().ok_or("correction")?.id();
+    let position = owner.host().position();
+    let actor = owner.host().actor().map_err(show)?.revision;
+    let world = owner.host().editor().revision();
+    let rotation = owner.rotation();
+    let flags = owner.flags();
+    let inputs = owner.accepted_inputs();
+    for movement in [
+        Movement {
+            position: None,
+            rotation: None,
+            flags: 1,
+        },
+        Movement {
+            position: Some([8.25, 1.0, 8.0]),
+            rotation: None,
+            flags: 0,
+        },
+        Movement {
+            position: None,
+            rotation: Some([20.0, 40.0]),
+            flags: 0,
+        },
+        Movement {
+            position: Some([8.25, 1.0, 8.0]),
+            rotation: Some([20.0, 40.0]),
+            flags: 0,
+        },
+    ] {
+        assert!(matches!(
+            send(&mut owner, ServerboundGameplay::Move(movement))?,
+            GameplayReport::DeferredMovement {
+                reason: MovementDeferral::AwaitingCorrection
+            }
+        ));
+        assert_eq!(owner.host().position(), position);
+        assert_eq!(owner.host().actor().map_err(show)?.revision, actor);
+        assert_eq!(owner.host().editor().revision(), world);
+        assert_eq!(owner.rotation(), rotation);
+        assert_eq!(owner.flags(), flags);
+        assert_eq!(
+            owner.pending_teleport().ok_or("retained correction")?.id(),
+            pending
+        );
+        assert_eq!(owner.queued_outputs(), 0);
+        assert_eq!(owner.pending_ack(), None);
+    }
+    assert_eq!(owner.accepted_inputs(), inputs + 4);
+    assert!(matches!(
+        owner.trusted_payload(0x21, &[4]),
+        Err(GameplaySliceError::Gameplay(_))
+    ));
+    assert!(matches!(
+        owner.trusted_payload(0x1e, &[0]),
+        Err(GameplaySliceError::Gameplay(_))
+    ));
+    assert!(matches!(
+        owner.trusted_payload(ServerboundGameplay::SelectedSlot(0).id(), &[0, 0]),
+        Err(GameplaySliceError::PendingPosition)
+    ));
+    let nonfinite = [
+        f64::NAN.to_be_bytes().as_slice(),
+        1.0_f64.to_be_bytes().as_slice(),
+        8.0_f64.to_be_bytes().as_slice(),
+        &[0],
+    ]
+    .concat();
+    assert!(matches!(
+        owner.trusted_payload(0x1e, &nonfinite),
+        Err(GameplaySliceError::Gameplay(_))
+    ));
+    assert_eq!(owner.accepted_inputs(), inputs + 4);
+    Ok(())
+}

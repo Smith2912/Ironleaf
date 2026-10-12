@@ -1,12 +1,16 @@
 # Independently packaged original source. No listener is enabled by this image.
 FROM --platform=linux/amd64 rust:1.99.0-trixie@sha256:d3ba1ad5d5b5a180ca8428b4fab8543a1b3933b32a8a7ad90a7ebbaf5497203a AS build
 WORKDIR /build
+COPY deploy/original/notice-input/ /opt/ironleaf/notices/
+RUN cd /opt/ironleaf/notices && sha256sum --strict --check SHA256SUMS
 COPY deploy/original/native-input/ /opt/ironleaf/native/openssl-3.5.9/
 ENV IRONLEAF_OPENSSL_359_PREFIX=/opt/ironleaf/native/openssl-3.5.9 \
     OPENSSL_DIR=/opt/ironleaf/native/openssl-3.5.9 OPENSSL_NO_VENDOR=1 \
     CARGO_BUILD_JOBS=2
 RUN cd /opt/ironleaf/native/openssl-3.5.9 && sha256sum --strict --check SHA256SUMS
 COPY Cargo.toml Cargo.lock LICENSE THIRD_PARTY_NOTICES.md ./
+RUN sha256sum --strict --check /opt/ironleaf/notices/CARGO_LOCK_SHA256
+COPY docs/M81_LOCKED_DEPENDENCY_LICENSES.md docs/PROVENANCE.md docs/
 COPY crates/ crates/
 COPY scratch/ scratch/
 RUN cargo build --locked --release --target x86_64-unknown-linux-gnu \
@@ -22,6 +26,8 @@ COPY --from=build /opt/ironleaf/native/openssl-3.5.9/ /opt/ironleaf/native/opens
 COPY --from=build /build/target/x86_64-unknown-linux-gnu/release/ironleaf-playtest-host /usr/local/bin/ironleaf-playtest-host
 COPY --chmod=0555 deploy/original/entrypoint.sh /usr/local/bin/ironleaf-entrypoint
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/ironleaf/
+COPY docs/M81_LOCKED_DEPENDENCY_LICENSES.md docs/PROVENANCE.md /usr/share/doc/ironleaf/docs/
+COPY --from=build /opt/ironleaf/notices/ /usr/share/doc/ironleaf/third-party/
 USER 2626:2626
 WORKDIR /var/lib/ironleaf-playtest
 ENTRYPOINT ["/usr/local/bin/ironleaf-entrypoint"]

@@ -605,7 +605,7 @@ fn pending_teleport_requires_matching_id_and_actual_model_acceptance_with_fresh_
     assert_eq!(correction.state.position, [8.0, 1.0, 8.0]);
     assert_eq!(correction.state.delta, [0.0; 3]);
     assert_eq!(correction.flags, 0);
-    let before = observe(&owner)?;
+    let mut before = observe(&owner)?;
     for value in [
         ServerboundGameplay::Move(Movement {
             position: None,
@@ -616,10 +616,18 @@ fn pending_teleport_requires_matching_id_and_actual_model_acceptance_with_fresh_
         action(0, 1, 9, 0, 8)?,
     ] {
         let payload = gameplay::encode_serverbound(&value, limits().gameplay).map_err(show)?;
-        assert!(matches!(
-            owner.trusted_payload(value.id(), payload.as_bytes()),
-            Err(GameplaySliceError::PendingPosition)
-        ));
+        let result = owner.trusted_payload(value.id(), payload.as_bytes());
+        if matches!(value, ServerboundGameplay::Move(_)) {
+            assert!(matches!(
+                result,
+                Ok(GameplayReport::DeferredMovement {
+                    reason: ironleaf_host::gameplay_slice::MovementDeferral::AwaitingCorrection
+                })
+            ));
+            before.inputs += 1;
+        } else {
+            assert!(matches!(result, Err(GameplaySliceError::PendingPosition)));
+        }
         assert_eq!(observe(&owner)?, before);
     }
     assert!(ack(&mut owner, 2, [8.0, 1.0, 8.0], 0.0, 0.0).is_err());
@@ -651,7 +659,7 @@ fn pending_teleport_requires_matching_id_and_actual_model_acceptance_with_fresh_
     assert_eq!(owner.host().position(), before.position);
     assert_eq!(owner.host().actor().map_err(show)?.revision, before.actor);
     assert_eq!(owner.rotation(), before.rotation);
-    assert_eq!(owner.accepted_inputs(), 1);
+    assert_eq!(owner.accepted_inputs(), before.inputs + 1);
     let packets = drain(&mut owner);
     let retry = teleport::decode_correction(
         packets[0].as_bytes(),
@@ -676,7 +684,7 @@ fn pending_teleport_requires_matching_id_and_actual_model_acceptance_with_fresh_
     assert_eq!(owner.rotation(), [350.0, 90.0]);
     assert_eq!(owner.pending_teleport(), None);
     assert_eq!(owner.queued_outputs(), 0);
-    assert_eq!(owner.accepted_inputs(), 2);
+    assert_eq!(owner.accepted_inputs(), before.inputs + 1);
     let before = observe(&owner)?;
     let bytes = teleport::encode_accept(
         TeleportAccept {

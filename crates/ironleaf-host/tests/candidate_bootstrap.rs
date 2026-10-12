@@ -237,7 +237,11 @@ fn coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_mod
     assert!(!owner.ready_for_actions());
     assert!(matches!(
         owner.trusted_payload(0x21, &[0]),
-        Err(BootstrapError::LoadingPending)
+        Ok(BootstrapReport::Gameplay(
+            GameplayReport::DeferredMovement {
+                reason: MovementDeferral::Loading
+            }
+        ))
     ));
     load(&mut owner)?;
     assert!(owner.ready_for_actions());
@@ -463,17 +467,20 @@ fn matching_teleport_id_cannot_authorize_remote_coordinates_or_skip_loading() ->
     assert_eq!(correction[0].id(), 0x49);
     ack(&mut owner, retry, authoritative)?;
     assert!(!owner.ready_for_actions());
-    assert!(
+    assert!(matches!(
         send(
             &mut owner,
             ServerboundGameplay::Move(Movement {
                 position: Some([8.5, 1.0, 8.0]),
                 rotation: None,
-                flags: 0
+                flags: 0,
             })
-        )
-        .is_err()
-    );
+        )?,
+        BootstrapReport::Gameplay(GameplayReport::DeferredMovement {
+            reason: MovementDeferral::Loading
+        })
+    ));
+    assert_eq!(owner.gameplay().host().position(), authoritative);
     owner.trusted_payload(0x2c, &[]).map_err(show)?;
     assert!(!owner.ready_for_actions());
     owner
@@ -569,5 +576,80 @@ fn bootstrap_aggregate_failure_and_invalid_controls_leave_external_credits_or_fl
         .is_err()
     );
     assert_eq!(credits, original);
+    Ok(())
+}
+
+#[test]
+fn loading_and_correction_deferrals_preserve_model_and_charge_existing_input_cap()
+-> Result<(), String> {
+    let mut owner = fixture()?;
+    drain(&mut owner);
+    let position = owner.gameplay().host().position();
+    let pending = owner
+        .gameplay()
+        .pending_teleport()
+        .ok_or("initial correction")?
+        .id();
+    for _ in 0..MAXIMUM_INPUTS {
+        assert!(matches!(
+            owner.trusted_payload(0x21, &[1]),
+            Ok(BootstrapReport::Gameplay(
+                GameplayReport::DeferredMovement {
+                    reason: MovementDeferral::Loading
+                }
+            ))
+        ));
+        assert_eq!(owner.gameplay().host().position(), position);
+        assert_eq!(owner.gameplay().host().actor().map_err(show)?.revision, 0);
+        assert_eq!(owner.gameplay().host().editor().revision(), 0);
+        assert_eq!(owner.gameplay().flags(), 0);
+        assert_eq!(
+            owner.gameplay().pending_teleport().ok_or("retained")?.id(),
+            pending
+        );
+        assert!(!owner.ready_for_actions());
+    }
+    assert_eq!(owner.gameplay().accepted_inputs(), MAXIMUM_INPUTS);
+    assert!(matches!(
+        owner.trusted_payload(0x21, &[0]),
+        Err(BootstrapError::Gameplay(GameplaySliceError::InputLimit))
+    ));
+    let mut fresh = fixture()?;
+    drain(&mut fresh);
+    for (id, payload) in [(0x21, vec![4]), (0x1e, vec![0])] {
+        assert!(matches!(
+            fresh.trusted_payload(id, &payload),
+            Err(BootstrapError::Gameplay(GameplaySliceError::Gameplay(_)))
+        ));
+        assert_eq!(fresh.gameplay().accepted_inputs(), 0);
+    }
+    fresh
+        .trusted_payload(0x0b, &1.0_f32.to_be_bytes())
+        .map_err(show)?;
+    fresh.trusted_payload(0x2c, &[]).map_err(show)?;
+    assert!(matches!(
+        fresh.trusted_payload(0x21, &[0]),
+        Ok(BootstrapReport::Gameplay(
+            GameplayReport::DeferredMovement {
+                reason: MovementDeferral::AwaitingCorrection
+            }
+        ))
+    ));
+    assert!(!fresh.ready_for_actions());
+    let id = fresh.gameplay().pending_teleport().ok_or("pending")?.id();
+    let position = fresh.gameplay().host().position();
+    ack(&mut fresh, id, position)?;
+    assert!(fresh.ready_for_actions());
+    assert!(matches!(
+        send(
+            &mut fresh,
+            ServerboundGameplay::Move(Movement {
+                position: Some([8.25, 1.0, 8.0]),
+                rotation: None,
+                flags: 0,
+            })
+        )?,
+        BootstrapReport::Gameplay(GameplayReport::Movement { result: Ok(_), .. })
+    ));
     Ok(())
 }

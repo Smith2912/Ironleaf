@@ -6,7 +6,7 @@ use crate::{
     },
     gameplay_slice::{
         GameplayMapping, GameplayReport, GameplaySlice, GameplaySliceError, GameplaySliceLimits,
-        OutputPacket,
+        MovementDeferral, OutputPacket,
     },
     slice::{NetworkRefusal, SliceHost},
 };
@@ -482,6 +482,18 @@ impl CandidateBootstrap {
                 .map_err(BootstrapError::Gameplay),
             _ => {
                 if !self.ready_for_actions() {
+                    if (0x1e..=0x21).contains(&id) {
+                        let reason = if !self.loaded || !self.batch_received {
+                            MovementDeferral::Loading
+                        } else {
+                            MovementDeferral::AwaitingCorrection
+                        };
+                        return self
+                            .gameplay
+                            .defer_movement(id, payload, reason)
+                            .map(BootstrapReport::Gameplay)
+                            .map_err(BootstrapError::Gameplay);
+                    }
                     return Err(BootstrapError::LoadingPending);
                 }
                 self.gameplay

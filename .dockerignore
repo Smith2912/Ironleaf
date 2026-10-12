@@ -64,3 +64,10 @@
 **/tests/**
 **/src/*tests.rs
 **/src/handoff.rs
+
+# Exact dependency inventory and offline required notice bundle only.
+!docs/
+!docs/M81_LOCKED_DEPENDENCY_LICENSES.md
+!docs/PROVENANCE.md
+!deploy/original/notice-input/
+!deploy/original/notice-input/**

@@ -70,6 +70,12 @@ pub enum ExchangeError {
 pub enum ExchangeEvent<'a> {
     KnownPacksAccepted,
     ClientInformation(ClientInformation<'a>),
+    /// Codec-bounded opaque extension data. Borrowing it supplies no channel
+    /// meaning, registry mutation, authentication or phase progression.
+    CustomPayload {
+        identifier: &'a str,
+        payload: &'a [u8],
+    },
     FinishAcknowledged,
 }
 #[derive(Debug, Clone, Copy)]
@@ -544,7 +550,10 @@ impl ConfigurationExchange {
         Ok(())
     }
     /// Inspect one uncompressed frame. Errors/incomplete input preserve phase and
-    /// accepted-frame count. Successful optional settings count against lifetime cap.
+    /// accepted-frame count. Codec-valid optional settings and opaque custom
+    /// payloads are accepted in every active phase, including partial output;
+    /// they preserve output offsets and count against the same lifetime cap.
+    /// KnownPacks/Finish ACK still require their respective output drain.
     pub fn receive<'a>(
         &mut self,
         input: &'a [u8],
@@ -587,9 +596,28 @@ impl ConfigurationExchange {
                 ExchangePhase::CandidateComplete,
             ),
             (
-                phase @ (ExchangePhase::AwaitKnownPacks | ExchangePhase::AwaitFinishAck),
+                phase @ (ExchangePhase::SendingOffer
+                | ExchangePhase::AwaitKnownPacks
+                | ExchangePhase::SendingDataAndFinish
+                | ExchangePhase::AwaitFinishAck),
                 ServerboundConfiguration::ClientInformation(info),
             ) => (ExchangeEvent::ClientInformation(info), phase),
+            (
+                phase @ (ExchangePhase::SendingOffer
+                | ExchangePhase::AwaitKnownPacks
+                | ExchangePhase::SendingDataAndFinish
+                | ExchangePhase::AwaitFinishAck),
+                ServerboundConfiguration::CustomPayload {
+                    identifier,
+                    payload,
+                },
+            ) => (
+                ExchangeEvent::CustomPayload {
+                    identifier,
+                    payload,
+                },
+                phase,
+            ),
             _ => return Err(ExchangeError::UnexpectedPacket),
         };
         self.phase = phase;

@@ -7,6 +7,7 @@
 use crate::{
     assembly,
     config::Config,
+    handshake_pump::{HandshakePump, Progress as HandshakeProgress},
     launch::{LaunchError, LaunchPermit},
     session_pipeline,
 };
@@ -49,6 +50,11 @@ fn ensure_fresh_root(config: &Config) -> Result<(), LaunchError> {
     }
     // create_dir is exclusive for this final component: existing roots, files,
     // symlinks and stale run IDs all fail. Never create ancestors or delete roots.
+    // Inspect the existing empty parent and every ancestor before any mutation.
+    // Postcreation validation remains necessary; no race-proof reservation is
+    // claimed, and failures never trigger automatic directory cleanup/reuse.
+    ironleaf_storage::fresh_root::validate_fresh_root(parent, &[Path::new("/pumpkin")])
+        .map_err(|_| LaunchError::Runtime("fresh root parent validation rejected"))?;
     std::fs::create_dir(root)
         .map_err(|_| LaunchError::Runtime("fresh root already exists or cannot be created"))?;
     ironleaf_storage::fresh_root::validate_fresh_root(root, &[Path::new("/pumpkin")])
@@ -140,6 +146,53 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
         let mut owner = pending
             .into_auth()
             .map_err(|_| LaunchError::Runtime("same-socket auth transfer rejected"))?;
+        // Write the actual retained challenge and process its response on this
+        // socket before service/hash/session transfer can require the cipher pair.
+        let mut pump = HandshakePump::new(auth_deadline);
+        loop {
+            let step = pump.poll(Instant::now(), cancellation.is_cancelled(), || {
+                let step = owner
+                    .poll_io()
+                    .map_err(|_| LaunchError::Runtime("retained handshake rejected"))?;
+                Ok(if step.closed {
+                    HandshakeProgress::Closed
+                } else if step.cipher_ready {
+                    HandshakeProgress::Ready
+                } else {
+                    HandshakeProgress::Pending
+                })
+            });
+            match step {
+                Ok(HandshakeProgress::Ready) => {
+                    if cancellation.is_cancelled() || fresh(auth_deadline).is_err() {
+                        owner.transport_fault();
+                        cancellation.cancel();
+                        return Err(LaunchError::Runtime(
+                            "original auth deadline or cancellation refused readiness",
+                        ));
+                    }
+                    break;
+                }
+                Ok(HandshakeProgress::Pending) => {
+                    tokio::time::sleep(
+                        PAUSE.min(auth_deadline.saturating_duration_since(Instant::now())),
+                    )
+                    .await;
+                }
+                Err(error) => {
+                    owner.transport_fault();
+                    cancellation.cancel();
+                    return Err(error);
+                }
+                Ok(HandshakeProgress::Closed) => {
+                    owner.transport_fault();
+                    cancellation.cancel();
+                    return Err(LaunchError::Runtime(
+                        "handshake did not reach cipher readiness",
+                    ));
+                }
+            }
+        }
         let mut connection = session_pipeline::run_bounded(&mut owner, configuration, bootstrap)
             .await
             .map_err(|_| LaunchError::Runtime("sealed bounded session transfer rejected"))?;
@@ -179,7 +232,18 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
                         Err(_) => return Err(LaunchError::Runtime("bounded model tick rejected")),
                     }
                 }
-                tokio::time::sleep(PAUSE).await;
+                let wake_at_ns = match decision {
+                    TickDecision::Wait { wake_at_ns } => wake_at_ns,
+                    TickDecision::Ready(batch) => batch.wake_at_ns,
+                    TickDecision::Expired => {
+                        return Err(LaunchError::Runtime("original deadline expired"));
+                    }
+                };
+                let pause = Duration::from_nanos(wake_at_ns)
+                    .saturating_sub(started.elapsed())
+                    .min(whole_deadline.saturating_duration_since(Instant::now()))
+                    .min(PAUSE);
+                tokio::time::sleep(pause).await;
             }
             Err(LaunchError::Runtime("whole-session poll budget exhausted"))
         }

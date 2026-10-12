@@ -2,6 +2,8 @@
 //! Gameplay admission remains closed pending runtime/cleanup qualification.
 pub mod assembly;
 pub mod config;
+#[cfg(any(feature = "native-http", test))]
+mod handshake_pump;
 pub mod launch;
 #[cfg(feature = "native-http")]
 mod runtime;

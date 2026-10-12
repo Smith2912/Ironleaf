@@ -50,8 +50,18 @@ pub enum GameplaySliceError {
     Inventory(gameplay_inventory::InventoryCodecError),
     Sequence(SequenceError),
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MovementDeferral {
+    Loading,
+    AwaitingCorrection,
+}
 #[derive(Debug)]
 pub enum GameplayReport {
+    /// Valid envelope consumed without accepting any movement metadata or model
+    /// effect. Loading/ACK custody remains unchanged; this is not a credit refund.
+    DeferredMovement {
+        reason: MovementDeferral,
+    },
     Movement {
         result: Result<Option<SliceOutcome>, FractionalFailure>,
         position: [f64; 3],
@@ -709,7 +719,27 @@ impl GameplaySlice {
             result,
         })
     }
-    /// Trusted-host payload entry only. Malformed, stale, pending-position and
+    pub(crate) fn defer_movement(
+        &mut self,
+        id: i32,
+        payload: &[u8],
+        reason: MovementDeferral,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        if self.queued != 0 {
+            return Err(GameplaySliceError::OutputPending);
+        }
+        if self.inputs == MAXIMUM_INPUTS {
+            return Err(GameplaySliceError::InputLimit);
+        }
+        let value = gameplay::decode_serverbound(id, payload, self.limits.gameplay)
+            .map_err(GameplaySliceError::Gameplay)?;
+        if !matches!(value, ServerboundGameplay::Move(_)) {
+            return Err(GameplaySliceError::Unsupported);
+        }
+        self.inputs += 1;
+        Ok(GameplayReport::DeferredMovement { reason })
+    }
+    /// Trusted-host payload entry only. Malformed, stale, nonmovement pending-position and
     /// backpressured inputs consume no model/receipt state or input allowance.
     /// Structurally accepted model/policy refusals count once, and may queue only
     /// preencoded authoritative corrections. No output is a send/acceptance proof.
@@ -737,6 +767,12 @@ impl GameplaySlice {
             let value = gameplay::decode_serverbound(id, payload, self.limits.gameplay)
                 .map_err(GameplaySliceError::Gameplay)?;
             if self.teleport.pending().is_some() {
+                if matches!(value, ServerboundGameplay::Move(_)) {
+                    self.inputs += 1;
+                    return Ok(GameplayReport::DeferredMovement {
+                        reason: MovementDeferral::AwaitingCorrection,
+                    });
+                }
                 return Err(GameplaySliceError::PendingPosition);
             }
             match value {
