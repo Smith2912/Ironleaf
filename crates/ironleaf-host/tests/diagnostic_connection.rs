@@ -11,7 +11,7 @@ use ironleaf_integration::{
     survival_slice::initialize_survival_slice,
 };
 use ironleaf_java::{
-    configuration::ConfigurationLimits,
+    configuration::{self, ClientInformation, ConfigurationLimits, ServerboundConfiguration},
     configuration_exchange::{ConfigurationExchange, ExchangeLimits, ExchangePhase},
     configuration_frame::CandidateConfigurationPayload,
     configuration_nested::{self, NestedLimits},
@@ -698,6 +698,75 @@ fn bounded_expired_whole_deadline_closes_without_any_transport_work() -> Result<
     assert_eq!(trace.borrow().reads, 0);
     assert!(trace.borrow().writes.is_empty());
     assert_eq!(trace.borrow().actions, 0);
+    assert_eq!(trace.borrow().drops, 1);
+    Ok(())
+}
+
+#[test]
+fn retained_login_tail_is_classified_before_configuration_output() -> Result<(), String> {
+    let information = ServerboundConfiguration::ClientInformation(ClientInformation {
+        language: "en",
+        view_distance: 2,
+        chat_visibility: 0,
+        chat_colors: true,
+        model_customization: 0,
+        main_hand: 1,
+        text_filtering: false,
+        allows_listing: true,
+        particles: 0,
+    });
+    let payload =
+        configuration::encode_serverbound(&information, exchange_limits().simple).map_err(show)?;
+    let retained =
+        encode_uncompressed(information.id(), &payload, exchange_limits().frame).map_err(show)?;
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let transport = Script {
+        trace: trace.clone(),
+        input: VecDeque::new(),
+        write_cap: 4096,
+        bad_write: false,
+    };
+    let mut owner = BoundedConnection::new_bounded_with_retained_input(
+        transport,
+        exchange()?,
+        fixture()?,
+        Instant::now() + Duration::from_secs(30),
+        &retained,
+    )
+    .map_err(show)?;
+    assert_eq!(owner.poll().map_err(show)?, DiagnosticProgress::Input);
+    assert!(trace.borrow().writes.is_empty());
+    assert_eq!(trace.borrow().reads, 0);
+    owner.close();
+    assert_eq!(trace.borrow().drops, 1);
+    Ok(())
+}
+
+#[test]
+fn retained_early_finish_ack_is_refused_before_configuration_output() -> Result<(), String> {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let transport = Script {
+        trace: trace.clone(),
+        input: VecDeque::new(),
+        write_cap: 4096,
+        bad_write: false,
+    };
+    let mut owner = BoundedConnection::new_bounded_with_retained_input(
+        transport,
+        exchange()?,
+        fixture()?,
+        Instant::now() + Duration::from_secs(30),
+        &[1, 3],
+    )
+    .map_err(show)?;
+    assert!(matches!(
+        owner.poll(),
+        Err(DiagnosticError::Configuration(
+            ironleaf_java::configuration_exchange::ExchangeError::UnexpectedPacket
+        ))
+    ));
+    assert!(trace.borrow().writes.is_empty());
+    assert_eq!(trace.borrow().reads, 0);
     assert_eq!(trace.borrow().drops, 1);
     Ok(())
 }

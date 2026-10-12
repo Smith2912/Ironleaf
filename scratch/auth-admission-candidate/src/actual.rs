@@ -795,9 +795,13 @@ impl EvidenceCustody<'_> {
                 .is_empty()
             {
                 let mut raw = [0; 4096];
+                // Never decrypt more bytes than this phase owner can receive.
+                // Otherwise a complete first frame could advance the caller
+                // while a coalesced next frame remained hidden in cutover
+                // custody and was classified only after output progression.
                 let read = self
                     .socket
-                    .read_cipher(&mut raw, &self.budget)
+                    .read_cipher(&mut raw[..output.len()], &self.budget)
                     .map_err(|error| match error {
                         SocketError::Eof => AdmissionError::SocketEof,
                         _ => AdmissionError::Socket,
@@ -1253,9 +1257,12 @@ impl BoundedSessionOwner<'_> {
                 .is_empty()
             {
                 let mut raw = [0; 4096];
+                // Keep every newly decrypted byte in the caller's current
+                // bounded phase buffer; no coalesced tail may be hidden behind
+                // a successful logical read.
                 let read = self
                     .socket
-                    .read_cipher(&mut raw, &self.budget)
+                    .read_cipher(&mut raw[..output.len()], &self.budget)
                     .map_err(|error| match error {
                         SocketError::Eof => AdmissionError::SocketEof,
                         _ => AdmissionError::Socket,

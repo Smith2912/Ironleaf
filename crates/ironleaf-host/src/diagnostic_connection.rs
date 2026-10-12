@@ -200,21 +200,40 @@ impl<T: BoundedTransport> BoundedConnection<T> {
         bootstrap: CandidateBootstrap,
         deadline: Instant,
     ) -> Result<Self, DiagnosticError> {
+        Self::new_bounded_with_retained_input(transport, configuration, bootstrap, deadline, &[])
+    }
+    /// Transfer already decrypted bytes from the Login boundary into this
+    /// connection's original bounded input custody. They are charged once and
+    /// classified before any newly scheduled Configuration output can advance
+    /// the receive phase. This transfers bytes only, never admission authority.
+    pub fn new_bounded_with_retained_input(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap,
+        deadline: Instant,
+        retained_input: &[u8],
+    ) -> Result<Self, DiagnosticError> {
+        if retained_input.len() > INPUT || retained_input.len() > BYTES {
+            return Err(DiagnosticError::Budget);
+        }
+        let mut inner = DiagnosticConnection::new_inner(
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            Duration::from_secs(30),
+            Some(SessionHooks {
+                begin_play: T::begin_play,
+                before_action: T::before_action,
+            }),
+        )?;
+        inner.input.extend_from_slice(retained_input);
+        inner.bytes = retained_input.len();
         Ok(Self {
             shutdown: Vec::new(),
             shutdown_offset: 0,
             shutdown_done: false,
-            inner: DiagnosticConnection::new_inner(
-                transport,
-                configuration,
-                bootstrap,
-                deadline,
-                Duration::from_secs(30),
-                Some(SessionHooks {
-                    begin_play: T::begin_play,
-                    before_action: T::before_action,
-                }),
-            )?,
+            inner,
         })
     }
     pub fn bootstrap(&self) -> &CandidateBootstrap {

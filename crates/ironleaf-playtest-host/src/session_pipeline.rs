@@ -19,6 +19,22 @@ const SEGMENT: usize = 4096;
 fn canonical_ack(bytes: &[u8]) -> bool {
     bytes == [1, 3]
 }
+fn acknowledged_prefix(bytes: &[u8]) -> Result<Option<usize>, AdmissionError> {
+    let Some(packet) = decode_uncompressed(bytes, framing()).map_err(|_| AdmissionError::Input)?
+    else {
+        return Ok(None);
+    };
+    if !canonical_ack(&bytes[..packet.consumed])
+        || !matches!(
+            login::decode_serverbound(packet.id, packet.payload, login_limits())
+                .map_err(|_| AdmissionError::Input)?,
+            ServerboundLogin::Acknowledged
+        )
+    {
+        return Err(AdmissionError::Mismatch);
+    }
+    Ok(Some(packet.consumed))
+}
 struct PendingWrite {
     bytes: [u8; SEGMENT],
     length: usize,
@@ -246,7 +262,9 @@ pub async fn run_bounded<'a>(
         pending: PendingWrite::new(),
     };
     let mut written = 0usize;
-    let mut ack = [0u8; 6];
+    // One native segment holds the exact ACK plus an optional bounded first
+    // Configuration fragment. The tail transfers into host input custody.
+    let mut ack = [0u8; SEGMENT];
     let mut ack_len = 0usize;
     for _ in 0..4096 {
         transport.session.check()?;
@@ -260,9 +278,6 @@ pub async fn run_bounded<'a>(
             }
         } else {
             // Login ACK must arrive only after actual Finished output drain.
-            if transport.session.pending_plaintext()? {
-                return Err(AdmissionError::Mismatch);
-            }
             match transport
                 .read(&mut ack[ack_len..])
                 .map_err(|_| AdmissionError::Socket)?
@@ -271,25 +286,13 @@ pub async fn run_bounded<'a>(
                 ReadResult::Pending => {}
                 ReadResult::Eof => return Err(AdmissionError::Socket),
             }
-            if let Some(packet) = decode_uncompressed(&ack[..ack_len], framing())
-                .map_err(|_| AdmissionError::Input)?
-            {
-                if !canonical_ack(&ack[..ack_len])
-                    || packet.consumed != ack_len
-                    || transport.session.pending_plaintext()?
-                    || !matches!(
-                        login::decode_serverbound(packet.id, packet.payload, login_limits())
-                            .map_err(|_| AdmissionError::Input)?,
-                        ServerboundLogin::Acknowledged
-                    )
-                {
-                    return Err(AdmissionError::Mismatch);
-                }
-                return ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded(
+            if let Some(consumed) = acknowledged_prefix(&ack[..ack_len])? {
+                return ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded_with_retained_input(
                     transport,
                     configuration,
                     bootstrap,
                     deadline,
+                    &ack[consumed..ack_len],
                 )
                 .map_err(|_| AdmissionError::Input);
             }
@@ -300,4 +303,19 @@ pub async fn run_bounded<'a>(
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     Err(AdmissionError::Exhausted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acknowledged_prefix_retains_only_bounded_coalesced_tail() -> Result<(), AdmissionError> {
+        assert_eq!(acknowledged_prefix(&[])?, None);
+        assert_eq!(acknowledged_prefix(&[1])?, None);
+        assert_eq!(acknowledged_prefix(&[1, 3])?, Some(2));
+        assert_eq!(acknowledged_prefix(&[1, 3, 2, 0, 0])?, Some(2));
+        assert!(acknowledged_prefix(&[2, 3, 0]).is_err());
+        Ok(())
+    }
 }
