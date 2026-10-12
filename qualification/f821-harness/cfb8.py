@@ -1,5 +1,5 @@
 import ctypes
-LIB=ctypes.CDLL('/helpers/cfb8.so')
+LIB=ctypes.CDLL('/helpers/libironleaf_cfb8.so')
 class State(ctypes.Structure):
  _fields_=[('key',ctypes.c_ubyte*176),('iv',ctypes.c_ubyte*16),('encrypt',ctypes.c_int)]
 assert ctypes.sizeof(State)==196

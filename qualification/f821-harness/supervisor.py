@@ -178,7 +178,7 @@ def one(case,run_dir,manifest_sha,image_id):
   worker_mounts={ROOT/'worker.py':'/worker.py',binary:'/probe',pathlib.Path('/workspace/tooling/openssl-3.5.9'):'/workspace/tooling/openssl-3.5.9',ca:'/fixture/ca.pem',empty:'/fixture/empty-certs',hosts:'/etc/hosts'}
   record['created']['worker']=create('worker',names['worker'],token,case,worker_mounts,network,digest,image_id)
   worker=Actor('worker',names['worker']);actors.append(worker)
-  peer_mounts={ROOT/'peer.py':'/peer.py',ROOT/'reference.py':'/helpers/reference.py',ROOT/'cfb8.py':'/helpers/cfb8.py',ROOT/'cfb8.so':'/helpers/cfb8.so'}
+  peer_mounts={ROOT/'peer.py':'/peer.py',ROOT/'reference.py':'/helpers/reference.py',ROOT/'cfb8.py':'/helpers/cfb8.py',ROOT/'cfb8.so':'/helpers/libironleaf_cfb8.so'}
   record['created']['peer']=create('peer',names['peer'],token,case,peer_mounts,network,None,image_id)
   peer=Actor('peer',names['peer']);actors.append(peer)
   while any(a.active or a.p.poll() is None for a in actors):pump(actors)
