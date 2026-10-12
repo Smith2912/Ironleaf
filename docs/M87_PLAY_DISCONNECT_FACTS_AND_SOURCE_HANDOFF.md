@@ -47,10 +47,14 @@ native-no-run,native-release,fmt}.log. No registry/lock changes.
 Unsaved policy unchanged: terminal-onlybest-effort. Actualmodelacceptance is NOT
 committedcheckpoint untilactualsyncreceipt; failedIO can loseunsavedmemory atCLI
 exit. Existingmarker remainsfail-stop reconciliationfence, notrecoveredbytes.
-Userchoice needed beforebroaderredesign: permitvolatileacceptededits, or require
-boundedcommit-before-successwithstoragefailure/uncertainty freeze. No unbounded
-retry, extraIOprivilege or fabricateddurability guarantee. QualifiedIOcontainment
-andstorage behavior still required even for stronger sourcepolicy.
+User accepted disposable first-playtest world semantics on2026-10-12 after being
+asked whether a crash could lose recent edits: "yeah thats fine for the test world".
+Terminal-only best effort is therefore accepted for this bounded test; stronger
+commit-before-success redesign is not a first-test prerequisite. This choice does
+not apply to the legacy world, promise saved player progression, excuse dishonest
+save-failure reporting or qualify runtime/host behavior. No unbounded retry, extra
+I/O privilege or fabricated durability guarantee. All other gates remain closed.
+Current acceptance checklist: FIRST_PLAYTEST_ACCEPTANCE_CHECKLIST.md.
 
 No gate removed, listeners/liveauthentication/nativeTLS/client/runtimefixture,
 blockedM77 reroute, deployment/Railway/legacydata changes. Platformhost/worker/
