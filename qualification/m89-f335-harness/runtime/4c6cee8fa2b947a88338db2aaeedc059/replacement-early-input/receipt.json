@@ -1,0 +1,773 @@
+{
+  "case": "replacement-early-input",
+  "token": "3bd9dba7ff8f484c933e4d8faf58dc7b",
+  "names": {
+    "server": "ironleaf-m89-3bd9dba7ff8f-server",
+    "worker": "ironleaf-m89-3bd9dba7ff8f-worker",
+    "peer": "ironleaf-m89-3bd9dba7ff8f-peer"
+  },
+  "external_capacity_released": true,
+  "aggregate_container_memory_limit_bytes": 939524096,
+  "aggregate_cpu_limit": 3,
+  "aggregate_pid_limit": 96,
+  "created": {
+    "server": {
+      "id": "014c1f2918e41eea3fa160cb3a96c322c0e2f8d662689e0d1775efc10ae0cf31",
+      "image_id": "sha256:ce3ff9524414289fc922d9d5dc1de87abc77a39ff2ff5007435839f2af1d7569",
+      "controls": {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONOPTIMIZE": "0",
+        "HTTP_PROXY": "",
+        "HTTPS_PROXY": "",
+        "ALL_PROXY": "",
+        "http_proxy": "",
+        "https_proxy": "",
+        "all_proxy": "",
+        "LD_PRELOAD": "",
+        "LD_AUDIT": "",
+        "LD_LIBRARY_PATH": "",
+        "OPENSSL_CONF": "/dev/null",
+        "OPENSSL_CONF_INCLUDE": "/nonexistent",
+        "OPENSSL_MODULES": "/nonexistent",
+        "OPENSSL_ENGINES": "/nonexistent"
+      },
+      "mounts": {
+        "/workspace/ironleaf-f335-harness/server.py": "/server.py",
+        "/workspace/tooling/openssl-3.5.9": "/workspace/tooling/openssl-3.5.9"
+      },
+      "host_config": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "none",
+          "Config": {}
+        },
+        "NetworkMode": "none",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [
+          0,
+          0
+        ],
+        "CapAdd": null,
+        "CapDrop": [
+          "ALL"
+        ],
+        "CgroupnsMode": "private",
+        "Dns": [],
+        "DnsOptions": [],
+        "DnsSearch": [],
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges"
+        ],
+        "Tmpfs": {
+          "/tmp": "rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000"
+        },
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 134217728,
+        "NanoCpus": 1000000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": [],
+        "BlkioDeviceReadBps": [],
+        "BlkioDeviceWriteBps": [],
+        "BlkioDeviceReadIOps": [],
+        "BlkioDeviceWriteIOps": [],
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": [],
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 268435456,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 32,
+        "Ulimits": [
+          {
+            "Name": "core",
+            "Hard": 0,
+            "Soft": 0
+          },
+          {
+            "Name": "nofile",
+            "Hard": 128,
+            "Soft": 128
+          }
+        ],
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "Mounts": [
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/server.py",
+            "Target": "/server.py",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/tooling/openssl-3.5.9",
+            "Target": "/workspace/tooling/openssl-3.5.9",
+            "ReadOnly": true
+          }
+        ],
+        "MaskedPaths": [
+          "/proc/asound",
+          "/proc/acpi",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/sys/firmware",
+          "/sys/devices/virtual/powercap"
+        ],
+        "ReadonlyPaths": [
+          "/proc/bus",
+          "/proc/fs",
+          "/proc/irq",
+          "/proc/sys",
+          "/proc/sysrq-trigger"
+        ]
+      },
+      "host_pid_namespace_mode": ""
+    },
+    "worker": {
+      "id": "5ab934ba67ad12b0d395f47bcccfe7ee4a59eae093fd56e395825defc1f57b11",
+      "image_id": "sha256:ce3ff9524414289fc922d9d5dc1de87abc77a39ff2ff5007435839f2af1d7569",
+      "controls": {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONOPTIMIZE": "0",
+        "HTTP_PROXY": "",
+        "HTTPS_PROXY": "",
+        "ALL_PROXY": "",
+        "http_proxy": "",
+        "https_proxy": "",
+        "all_proxy": "",
+        "LD_PRELOAD": "",
+        "LD_AUDIT": "",
+        "LD_LIBRARY_PATH": "",
+        "OPENSSL_CONF": "/dev/null",
+        "OPENSSL_CONF_INCLUDE": "/nonexistent",
+        "OPENSSL_MODULES": "/nonexistent",
+        "OPENSSL_ENGINES": "/nonexistent",
+        "FIXTURE_ROOT_SHA256": "9b9e011b6fbbaac31701367b1c6a09fdf46b140f8ae097107e3c5350ab91862d"
+      },
+      "mounts": {
+        "/workspace/ironleaf-f335-harness/worker.py": "/worker.py",
+        "/workspace/ironleaf-f335-harness/qualified-worker": "/probe",
+        "/workspace/tooling/openssl-3.5.9": "/workspace/tooling/openssl-3.5.9",
+        "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-early-input/ca.pem": "/fixture/ca.pem",
+        "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-early-input/empty-certs": "/fixture/empty-certs",
+        "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-early-input/hosts": "/etc/hosts"
+      },
+      "host_config": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "none",
+          "Config": {}
+        },
+        "NetworkMode": "container:014c1f2918e41eea3fa160cb3a96c322c0e2f8d662689e0d1775efc10ae0cf31",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [
+          0,
+          0
+        ],
+        "CapAdd": null,
+        "CapDrop": [
+          "ALL"
+        ],
+        "CgroupnsMode": "private",
+        "Dns": [],
+        "DnsOptions": [],
+        "DnsSearch": [],
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges"
+        ],
+        "Tmpfs": {
+          "/tmp": "rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000"
+        },
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 536870912,
+        "NanoCpus": 1000000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": [],
+        "BlkioDeviceReadBps": [],
+        "BlkioDeviceWriteBps": [],
+        "BlkioDeviceReadIOps": [],
+        "BlkioDeviceWriteIOps": [],
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": [],
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 1073741824,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 32,
+        "Ulimits": [
+          {
+            "Name": "core",
+            "Hard": 0,
+            "Soft": 0
+          },
+          {
+            "Name": "nofile",
+            "Hard": 128,
+            "Soft": 128
+          }
+        ],
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "Mounts": [
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/worker.py",
+            "Target": "/worker.py",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/qualified-worker",
+            "Target": "/probe",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/tooling/openssl-3.5.9",
+            "Target": "/workspace/tooling/openssl-3.5.9",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-early-input/ca.pem",
+            "Target": "/fixture/ca.pem",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-early-input/empty-certs",
+            "Target": "/fixture/empty-certs",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-early-input/hosts",
+            "Target": "/etc/hosts",
+            "ReadOnly": true
+          }
+        ],
+        "MaskedPaths": [
+          "/proc/asound",
+          "/proc/acpi",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/sys/firmware",
+          "/sys/devices/virtual/powercap"
+        ],
+        "ReadonlyPaths": [
+          "/proc/bus",
+          "/proc/fs",
+          "/proc/irq",
+          "/proc/sys",
+          "/proc/sysrq-trigger"
+        ]
+      },
+      "host_pid_namespace_mode": ""
+    },
+    "peer": {
+      "id": "257a9c7fea8ddbfa198619802ccd2ce457f0ca10d0b2681203ea66e87ec9f30d",
+      "image_id": "sha256:ce3ff9524414289fc922d9d5dc1de87abc77a39ff2ff5007435839f2af1d7569",
+      "controls": {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONOPTIMIZE": "0",
+        "HTTP_PROXY": "",
+        "HTTPS_PROXY": "",
+        "ALL_PROXY": "",
+        "http_proxy": "",
+        "https_proxy": "",
+        "all_proxy": "",
+        "LD_PRELOAD": "",
+        "LD_AUDIT": "",
+        "LD_LIBRARY_PATH": "",
+        "OPENSSL_CONF": "/dev/null",
+        "OPENSSL_CONF_INCLUDE": "/nonexistent",
+        "OPENSSL_MODULES": "/nonexistent",
+        "OPENSSL_ENGINES": "/nonexistent"
+      },
+      "mounts": {
+        "/workspace/ironleaf-f335-harness/peer.py": "/peer.py",
+        "/workspace/ironleaf-f335-harness/reference.py": "/helpers/reference.py",
+        "/workspace/ironleaf-f335-harness/cfb8.py": "/helpers/cfb8.py",
+        "/workspace/ironleaf-f335-harness/cfb8.so": "/helpers/libironleaf_cfb8.so"
+      },
+      "host_config": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "none",
+          "Config": {}
+        },
+        "NetworkMode": "container:014c1f2918e41eea3fa160cb3a96c322c0e2f8d662689e0d1775efc10ae0cf31",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [
+          0,
+          0
+        ],
+        "CapAdd": null,
+        "CapDrop": [
+          "ALL"
+        ],
+        "CgroupnsMode": "private",
+        "Dns": [],
+        "DnsOptions": [],
+        "DnsSearch": [],
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges"
+        ],
+        "Tmpfs": {
+          "/tmp": "rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000"
+        },
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 268435456,
+        "NanoCpus": 1000000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": [],
+        "BlkioDeviceReadBps": [],
+        "BlkioDeviceWriteBps": [],
+        "BlkioDeviceReadIOps": [],
+        "BlkioDeviceWriteIOps": [],
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": [],
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 536870912,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 32,
+        "Ulimits": [
+          {
+            "Name": "core",
+            "Hard": 0,
+            "Soft": 0
+          },
+          {
+            "Name": "nofile",
+            "Hard": 128,
+            "Soft": 128
+          }
+        ],
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "Mounts": [
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/peer.py",
+            "Target": "/peer.py",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/reference.py",
+            "Target": "/helpers/reference.py",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/cfb8.py",
+            "Target": "/helpers/cfb8.py",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/cfb8.so",
+            "Target": "/helpers/libironleaf_cfb8.so",
+            "ReadOnly": true
+          }
+        ],
+        "MaskedPaths": [
+          "/proc/asound",
+          "/proc/acpi",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/sys/firmware",
+          "/sys/devices/virtual/powercap"
+        ],
+        "ReadonlyPaths": [
+          "/proc/bus",
+          "/proc/fs",
+          "/proc/irq",
+          "/proc/sys",
+          "/proc/sysrq-trigger"
+        ]
+      },
+      "host_pid_namespace_mode": ""
+    }
+  },
+  "cleanup_trigger": "normal-completion",
+  "outer_clock_start_monotonic": 5347.386275138,
+  "public_CA_sha256": "9b9e011b6fbbaac31701367b1c6a09fdf46b140f8ae097107e3c5350ab91862d",
+  "leaf_DER_sha256": "9fe7b8e496d98c6779e44e5dfb85e4f2b32ab943193021a3c2440c1e089bfdda",
+  "fixture_EC_keys": 2,
+  "work_complete_monotonic": 5351.412635844,
+  "native_RSA_keys": 1,
+  "stopped_states": {
+    "ironleaf-m89-3bd9dba7ff8f-server": {
+      "Status": "exited",
+      "Running": false,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 0,
+      "ExitCode": 0,
+      "Error": "",
+      "StartedAt": "2026-10-12T21:34:57.068412848Z",
+      "FinishedAt": "2026-10-12T21:35:01.013629601Z"
+    },
+    "ironleaf-m89-3bd9dba7ff8f-worker": {
+      "Status": "exited",
+      "Running": false,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 0,
+      "ExitCode": 0,
+      "Error": "",
+      "StartedAt": "2026-10-12T21:34:59.070771849Z",
+      "FinishedAt": "2026-10-12T21:35:01.012403936Z"
+    },
+    "ironleaf-m89-3bd9dba7ff8f-peer": {
+      "Status": "exited",
+      "Running": false,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 0,
+      "ExitCode": 0,
+      "Error": "",
+      "StartedAt": "2026-10-12T21:35:00.664427326Z",
+      "FinishedAt": "2026-10-12T21:35:00.964414868Z"
+    }
+  },
+  "actors": {
+    "server": {
+      "attach_pid": 45825,
+      "attach_exit": 0,
+      "attach_reaped": true,
+      "raw_stdout": "{\"ready\":true,\"case\":\"replacement-early-input\",\"public_ca\":\"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJkVENDQVJ5Z0F3SUJBZ0lVUU02WTRzbHRVSFlzbm9GQWVQbFlhMkZSQ3ZJd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1RUYzNJR1pwZUhSMWNtVWdRMEV3SGhjTk1qWXhNREV5TWpFek5EVTNXaGNOTWpZeApNREV6TWpFek5EVTNXakFaTVJjd0ZRWURWUVFEREE1Tk56Y2dabWw0ZEhWeVpTQkRRVEJaTUJNR0J5cUdTTTQ5CkFnRUdDQ3FHU000OUF3RUhBMElBQk5ZSzVDczRKRzRuUEE4bmJDaUpmMGhEL0NncGJXK0hwa2N3ZVNvMVBydGwKMnNhaU5KVmh0VGxCM0t3YWdlc255Sk5obnFPd09UMXV3R213US8rZFA0NmpRakJBTUE4R0ExVWRFd0VCL3dRRgpNQU1CQWY4d0RnWURWUjBQQVFIL0JBUURBZ0VHTUIwR0ExVWREZ1FXQkJTVWQzRkQvTmVHc2ZuOVNubWs0NlFvCldyb2hYekFLQmdncWhrak9QUVFEQWdOSEFEQkVBaUJ0N1FkRVdTQ1NPMnpBSmxQVjlXMFNpN3FlaXFmRldCN28KUnRZaUxxSzR1Z0lnRmh4ZmE3dmU2NjViMERqL0lvSS8wb1llZVA1ME94ZXpiL2tTcTNBNGZmYz0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=\",\"root_pem_sha256\":\"9b9e011b6fbbaac31701367b1c6a09fdf46b140f8ae097107e3c5350ab91862d\",\"leaf_der_sha256\":\"9fe7b8e496d98c6779e44e5dfb85e4f2b32ab943193021a3c2440c1e089bfdda\",\"normal_port443\":true,\"fixture_ec_keys\":2}\n{\"final\":{\"case\":\"replacement-early-input\",\"http\":[{\"method\":\"GET\",\"host\":\"discovery.minecraftservices.com\",\"sni\":\"discovery.minecraftservices.com\",\"sni_callbacks\":2,\"target\":\"/minecraft/client\",\"bytes\":113},{\"method\":\"GET\",\"host\":\"sessionserver.mojang.com\",\"sni\":\"sessionserver.mojang.com\",\"sni_callbacks\":2,\"target\":\"/session/minecraft/hasJoined?username=Fixture77&serverId=-2432bc8e8d4e5e0ff8331ed04d353ba1820273d0\",\"bytes\":187}],\"sni\":[\"discovery.minecraftservices.com\",\"discovery.minecraftservices.com\",\"sessionserver.mojang.com\",\"sessionserver.mojang.com\"],\"tls_failures\":0,\"accepts\":2,\"expected_hash\":\"-2432bc8e8d4e5e0ff8331ed04d353ba1820273d0\",\"release\":false,\"fatal\":null},\"threads_reaped\":true}\n",
+      "raw_stderr": "",
+      "observations": [
+        {
+          "ready": true,
+          "case": "replacement-early-input",
+          "public_ca": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJkVENDQVJ5Z0F3SUJBZ0lVUU02WTRzbHRVSFlzbm9GQWVQbFlhMkZSQ3ZJd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1RUYzNJR1pwZUhSMWNtVWdRMEV3SGhjTk1qWXhNREV5TWpFek5EVTNXaGNOTWpZeApNREV6TWpFek5EVTNXakFaTVJjd0ZRWURWUVFEREE1Tk56Y2dabWw0ZEhWeVpTQkRRVEJaTUJNR0J5cUdTTTQ5CkFnRUdDQ3FHU000OUF3RUhBMElBQk5ZSzVDczRKRzRuUEE4bmJDaUpmMGhEL0NncGJXK0hwa2N3ZVNvMVBydGwKMnNhaU5KVmh0VGxCM0t3YWdlc255Sk5obnFPd09UMXV3R213US8rZFA0NmpRakJBTUE4R0ExVWRFd0VCL3dRRgpNQU1CQWY4d0RnWURWUjBQQVFIL0JBUURBZ0VHTUIwR0ExVWREZ1FXQkJTVWQzRkQvTmVHc2ZuOVNubWs0NlFvCldyb2hYekFLQmdncWhrak9QUVFEQWdOSEFEQkVBaUJ0N1FkRVdTQ1NPMnpBSmxQVjlXMFNpN3FlaXFmRldCN28KUnRZaUxxSzR1Z0lnRmh4ZmE3dmU2NjViMERqL0lvSS8wb1llZVA1ME94ZXpiL2tTcTNBNGZmYz0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=",
+          "root_pem_sha256": "9b9e011b6fbbaac31701367b1c6a09fdf46b140f8ae097107e3c5350ab91862d",
+          "leaf_der_sha256": "9fe7b8e496d98c6779e44e5dfb85e4f2b32ab943193021a3c2440c1e089bfdda",
+          "normal_port443": true,
+          "fixture_ec_keys": 2
+        },
+        {
+          "final": {
+            "case": "replacement-early-input",
+            "http": [
+              {
+                "method": "GET",
+                "host": "discovery.minecraftservices.com",
+                "sni": "discovery.minecraftservices.com",
+                "sni_callbacks": 2,
+                "target": "/minecraft/client",
+                "bytes": 113
+              },
+              {
+                "method": "GET",
+                "host": "sessionserver.mojang.com",
+                "sni": "sessionserver.mojang.com",
+                "sni_callbacks": 2,
+                "target": "/session/minecraft/hasJoined?username=Fixture77&serverId=-2432bc8e8d4e5e0ff8331ed04d353ba1820273d0",
+                "bytes": 187
+              }
+            ],
+            "sni": [
+              "discovery.minecraftservices.com",
+              "discovery.minecraftservices.com",
+              "sessionserver.mojang.com",
+              "sessionserver.mojang.com"
+            ],
+            "tls_failures": 0,
+            "accepts": 2,
+            "expected_hash": "-2432bc8e8d4e5e0ff8331ed04d353ba1820273d0",
+            "release": false,
+            "fatal": null
+          },
+          "threads_reaped": true
+        }
+      ],
+      "elapsed_to_collection": 4.533348810999996
+    },
+    "worker": {
+      "attach_pid": 45904,
+      "attach_exit": 0,
+      "attach_reaped": true,
+      "raw_stdout": "{\"case\": \"replacement-early-input\", \"argv\": [\"/probe\", \"replacement-early-input\"], \"exit\": 0, \"child_reaped\": true, \"exact_assertions_passed\": true, \"root_public_pem_sha256\": \"9b9e011b6fbbaac31701367b1c6a09fdf46b140f8ae097107e3c5350ab91862d\", \"environment_before_exec\": {\"PATH\": \"/usr/bin:/bin\", \"LD_LIBRARY_PATH\": \"\", \"LD_PRELOAD\": \"\", \"LD_AUDIT\": \"\", \"OPENSSL_CONF\": \"/dev/null\", \"OPENSSL_CONF_INCLUDE\": \"/nonexistent\", \"OPENSSL_MODULES\": \"/nonexistent\", \"OPENSSL_ENGINES\": \"/nonexistent\", \"HTTP_PROXY\": \"\", \"HTTPS_PROXY\": \"\", \"ALL_PROXY\": \"\", \"http_proxy\": \"\", \"https_proxy\": \"\", \"all_proxy\": \"\", \"SSL_CERT_FILE\": \"/fixture/ca.pem\", \"SSL_CERT_DIR\": \"/fixture/empty-certs\", \"IRONLEAF_M77_CLOSED_FIXTURE\": \"qualified-receiver\"}, \"mapping_observations\": [{\"phase\": \"MARK native-before\", \"mapped_sha256\": {\"/usr/lib/x86_64-linux-gnu/libc.so.6\": \"9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92\", \"/usr/lib/x86_64-linux-gnu/libgcc_s.so.1\": \"30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af\", \"/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3\": \"9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906\", \"/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2\": \"c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307\"}, \"seconds\": 0.04791817799923592}, {\"phase\": \"MARK native-created\", \"mapped_sha256\": {\"/usr/lib/x86_64-linux-gnu/libc.so.6\": \"9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92\", \"/usr/lib/x86_64-linux-gnu/libgcc_s.so.1\": \"30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af\", \"/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3\": \"9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906\", \"/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2\": \"c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307\"}, \"seconds\": 0.08985927999947307}, {\"phase\": \"MARK passed\", \"mapped_sha256\": {\"/usr/lib/x86_64-linux-gnu/libc.so.6\": \"9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92\", \"/usr/lib/x86_64-linux-gnu/libgcc_s.so.1\": \"30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af\", \"/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3\": \"9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906\", \"/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2\": \"c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307\"}, \"seconds\": 1.7105204769995908}], \"raw_stdout\": \"MARK native-before\\nMARK native-created\\nMARK listeners-ready\\nCHECKPOINT case=replacement-early-input generation=1 visible=true\\nMARK passed\\n\", \"raw_stderr\": \"\", \"elapsed_seconds\": 1.7162140589998671, \"native_RSA_keys\": 1, \"private_key_view\": \"server private tmpfs/PID namespace never mounted/shared; /tmp/pki and PID1 root equivalent absent\"}\n",
+      "raw_stderr": "",
+      "observations": [
+        {
+          "case": "replacement-early-input",
+          "argv": [
+            "/probe",
+            "replacement-early-input"
+          ],
+          "exit": 0,
+          "child_reaped": true,
+          "exact_assertions_passed": true,
+          "root_public_pem_sha256": "9b9e011b6fbbaac31701367b1c6a09fdf46b140f8ae097107e3c5350ab91862d",
+          "environment_before_exec": {
+            "PATH": "/usr/bin:/bin",
+            "LD_LIBRARY_PATH": "",
+            "LD_PRELOAD": "",
+            "LD_AUDIT": "",
+            "OPENSSL_CONF": "/dev/null",
+            "OPENSSL_CONF_INCLUDE": "/nonexistent",
+            "OPENSSL_MODULES": "/nonexistent",
+            "OPENSSL_ENGINES": "/nonexistent",
+            "HTTP_PROXY": "",
+            "HTTPS_PROXY": "",
+            "ALL_PROXY": "",
+            "http_proxy": "",
+            "https_proxy": "",
+            "all_proxy": "",
+            "SSL_CERT_FILE": "/fixture/ca.pem",
+            "SSL_CERT_DIR": "/fixture/empty-certs",
+            "IRONLEAF_M77_CLOSED_FIXTURE": "qualified-receiver"
+          },
+          "mapping_observations": [
+            {
+              "phase": "MARK native-before",
+              "mapped_sha256": {
+                "/usr/lib/x86_64-linux-gnu/libc.so.6": "9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92",
+                "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1": "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af",
+                "/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3": "9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906",
+                "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2": "c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307"
+              },
+              "seconds": 0.04791817799923592
+            },
+            {
+              "phase": "MARK native-created",
+              "mapped_sha256": {
+                "/usr/lib/x86_64-linux-gnu/libc.so.6": "9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92",
+                "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1": "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af",
+                "/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3": "9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906",
+                "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2": "c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307"
+              },
+              "seconds": 0.08985927999947307
+            },
+            {
+              "phase": "MARK passed",
+              "mapped_sha256": {
+                "/usr/lib/x86_64-linux-gnu/libc.so.6": "9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92",
+                "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1": "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af",
+                "/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3": "9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906",
+                "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2": "c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307"
+              },
+              "seconds": 1.7105204769995908
+            }
+          ],
+          "raw_stdout": "MARK native-before\nMARK native-created\nMARK listeners-ready\nCHECKPOINT case=replacement-early-input generation=1 visible=true\nMARK passed\n",
+          "raw_stderr": "",
+          "elapsed_seconds": 1.7162140589998671,
+          "native_RSA_keys": 1,
+          "private_key_view": "server private tmpfs/PID namespace never mounted/shared; /tmp/pki and PID1 root equivalent absent"
+        }
+      ],
+      "elapsed_to_collection": 2.5337081389998275
+    },
+    "peer": {
+      "attach_pid": 45977,
+      "attach_exit": 0,
+      "attach_reaped": true,
+      "raw_stdout": "{\"case\": \"replacement-early-input\", \"native_generated_keys\": 0, \"authority\": \"synthetic unauthenticated peer only\", \"semantic_scope\": \"all canonical frame boundaries/IDs/payload hashes; explicit config/Finished/loading/teleport/health checks; other bootstrap payload fields opaque\", \"request_der_sha256\": \"bb303c4c7a46a961b0aebc50d65564cb444941c4e81027299f88632a13d4a483\", \"independently_derived_server_id\": \"-2432bc8e8d4e5e0ff8331ed04d353ba1820273d0\", \"listener_session_nonce_sha256\": \"43da0cb038abc88d8bbf5132806f19a4f85573ddc8fe6cb5c4e6745c3768afc6\", \"same_cipher_finished_config_bootstrap_model\": false, \"terminal_checkpoint_reported\": true, \"exact_assertions_passed\": true, \"frames\": [{\"id\": 1, \"payload_bytes\": 171, \"payload_sha256\": \"4d525beb582300d55cd5b4f3353ab16ce7c463910057e9468af768c2c3affaea\"}, {\"id\": 2, \"payload_bytes\": 43, \"payload_sha256\": \"0e9f9574ed9e19a9b3f4fce19723c0f955afcbf955ad88e13fdd40549fa1ed08\"}], \"wire_bytes_received\": 219, \"wire_sha256\": \"3fc7fad8a20286f8485a7b9b8f1e42ccbc54b975d9f8db14310bbb46539090da\", \"received_wire_base64\": \"rAEBAKIBMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC/Vba3Wu2O0d8g4Jpslkn7J3h+enlO0ayu/zPPiYNBnvtfi/RGWiQrPNkMWiP+YOy2LnMGtbPlzdlPPXP/+mAjDzmu9UIFlO5efs35TkTmX8CE5N7SBt864bhRDiZDLS1G/xwIWSJ/2F2o/GvTPBI0ROzAFHE/3/PJnZ3LepC3TwIDAQABBAzYwRIB7jYTD3pyByqxrn0Kl8V0aFFeqI8N8jnsDd3kQdWjsC6JdHK3XyxSt7ABHh06\", \"http\": [{\"method\": \"GET\", \"host\": \"discovery.minecraftservices.com\", \"sni\": \"discovery.minecraftservices.com\", \"sni_callbacks\": 2, \"target\": \"/minecraft/client\", \"bytes\": 113}, {\"method\": \"GET\", \"host\": \"sessionserver.mojang.com\", \"sni\": \"sessionserver.mojang.com\", \"sni_callbacks\": 2, \"target\": \"/session/minecraft/hasJoined?username=Fixture77&serverId=-2432bc8e8d4e5e0ff8331ed04d353ba1820273d0\", \"bytes\": 187}], \"sni\": [\"discovery.minecraftservices.com\", \"discovery.minecraftservices.com\", \"sessionserver.mojang.com\", \"sessionserver.mojang.com\"], \"tls_failures\": 0, \"elapsed_seconds\": 0.12498617200071749, \"peer_encrypt_bytes\": 4, \"peer_encrypt_calls\": 1, \"peer_decrypt_bytes\": 45, \"peer_decrypt_calls\": 1}\n",
+      "raw_stderr": "",
+      "observations": [
+        {
+          "case": "replacement-early-input",
+          "native_generated_keys": 0,
+          "authority": "synthetic unauthenticated peer only",
+          "semantic_scope": "all canonical frame boundaries/IDs/payload hashes; explicit config/Finished/loading/teleport/health checks; other bootstrap payload fields opaque",
+          "request_der_sha256": "bb303c4c7a46a961b0aebc50d65564cb444941c4e81027299f88632a13d4a483",
+          "independently_derived_server_id": "-2432bc8e8d4e5e0ff8331ed04d353ba1820273d0",
+          "listener_session_nonce_sha256": "43da0cb038abc88d8bbf5132806f19a4f85573ddc8fe6cb5c4e6745c3768afc6",
+          "same_cipher_finished_config_bootstrap_model": false,
+          "terminal_checkpoint_reported": true,
+          "exact_assertions_passed": true,
+          "frames": [
+            {
+              "id": 1,
+              "payload_bytes": 171,
+              "payload_sha256": "4d525beb582300d55cd5b4f3353ab16ce7c463910057e9468af768c2c3affaea"
+            },
+            {
+              "id": 2,
+              "payload_bytes": 43,
+              "payload_sha256": "0e9f9574ed9e19a9b3f4fce19723c0f955afcbf955ad88e13fdd40549fa1ed08"
+            }
+          ],
+          "wire_bytes_received": 219,
+          "wire_sha256": "3fc7fad8a20286f8485a7b9b8f1e42ccbc54b975d9f8db14310bbb46539090da",
+          "received_wire_base64": "rAEBAKIBMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC/Vba3Wu2O0d8g4Jpslkn7J3h+enlO0ayu/zPPiYNBnvtfi/RGWiQrPNkMWiP+YOy2LnMGtbPlzdlPPXP/+mAjDzmu9UIFlO5efs35TkTmX8CE5N7SBt864bhRDiZDLS1G/xwIWSJ/2F2o/GvTPBI0ROzAFHE/3/PJnZ3LepC3TwIDAQABBAzYwRIB7jYTD3pyByqxrn0Kl8V0aFFeqI8N8jnsDd3kQdWjsC6JdHK3XyxSt7ABHh06",
+          "http": [
+            {
+              "method": "GET",
+              "host": "discovery.minecraftservices.com",
+              "sni": "discovery.minecraftservices.com",
+              "sni_callbacks": 2,
+              "target": "/minecraft/client",
+              "bytes": 113
+            },
+            {
+              "method": "GET",
+              "host": "sessionserver.mojang.com",
+              "sni": "sessionserver.mojang.com",
+              "sni_callbacks": 2,
+              "target": "/session/minecraft/hasJoined?username=Fixture77&serverId=-2432bc8e8d4e5e0ff8331ed04d353ba1820273d0",
+              "bytes": 187
+            }
+          ],
+          "sni": [
+            "discovery.minecraftservices.com",
+            "discovery.minecraftservices.com",
+            "sessionserver.mojang.com",
+            "sessionserver.mojang.com"
+          ],
+          "tls_failures": 0,
+          "elapsed_seconds": 0.12498617200071749,
+          "peer_encrypt_bytes": 4,
+          "peer_encrypt_calls": 1,
+          "peer_decrypt_bytes": 45,
+          "peer_decrypt_calls": 1
+        }
+      ],
+      "elapsed_to_collection": 0.9350973150003483
+    }
+  },
+  "cleanup_errors": [],
+  "cleanup_complete_monotonic": 5351.919636007,
+  "watchdog_state": {
+    "trigger": null,
+    "kill_attempts": [],
+    "controller_alive": true,
+    "creation": {}
+  }
+}

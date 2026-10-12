@@ -1,0 +1,957 @@
+{
+  "case": "replacement-pending-output",
+  "token": "27a73a3a51f842a397253987b1361d72",
+  "names": {
+    "server": "ironleaf-m89-27a73a3a51f8-server",
+    "worker": "ironleaf-m89-27a73a3a51f8-worker",
+    "peer": "ironleaf-m89-27a73a3a51f8-peer"
+  },
+  "external_capacity_released": true,
+  "aggregate_container_memory_limit_bytes": 939524096,
+  "aggregate_cpu_limit": 3,
+  "aggregate_pid_limit": 96,
+  "created": {
+    "server": {
+      "id": "8d60679c3dc86901855e9d98777330e60042f2b902c03af21d1f1e74d260e62c",
+      "image_id": "sha256:ce3ff9524414289fc922d9d5dc1de87abc77a39ff2ff5007435839f2af1d7569",
+      "controls": {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONOPTIMIZE": "0",
+        "HTTP_PROXY": "",
+        "HTTPS_PROXY": "",
+        "ALL_PROXY": "",
+        "http_proxy": "",
+        "https_proxy": "",
+        "all_proxy": "",
+        "LD_PRELOAD": "",
+        "LD_AUDIT": "",
+        "LD_LIBRARY_PATH": "",
+        "OPENSSL_CONF": "/dev/null",
+        "OPENSSL_CONF_INCLUDE": "/nonexistent",
+        "OPENSSL_MODULES": "/nonexistent",
+        "OPENSSL_ENGINES": "/nonexistent"
+      },
+      "mounts": {
+        "/workspace/ironleaf-f335-harness/server.py": "/server.py",
+        "/workspace/tooling/openssl-3.5.9": "/workspace/tooling/openssl-3.5.9"
+      },
+      "host_config": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "none",
+          "Config": {}
+        },
+        "NetworkMode": "none",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [
+          0,
+          0
+        ],
+        "CapAdd": null,
+        "CapDrop": [
+          "ALL"
+        ],
+        "CgroupnsMode": "private",
+        "Dns": [],
+        "DnsOptions": [],
+        "DnsSearch": [],
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges"
+        ],
+        "Tmpfs": {
+          "/tmp": "rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000"
+        },
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 134217728,
+        "NanoCpus": 1000000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": [],
+        "BlkioDeviceReadBps": [],
+        "BlkioDeviceWriteBps": [],
+        "BlkioDeviceReadIOps": [],
+        "BlkioDeviceWriteIOps": [],
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": [],
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 268435456,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 32,
+        "Ulimits": [
+          {
+            "Name": "core",
+            "Hard": 0,
+            "Soft": 0
+          },
+          {
+            "Name": "nofile",
+            "Hard": 128,
+            "Soft": 128
+          }
+        ],
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "Mounts": [
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/server.py",
+            "Target": "/server.py",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/tooling/openssl-3.5.9",
+            "Target": "/workspace/tooling/openssl-3.5.9",
+            "ReadOnly": true
+          }
+        ],
+        "MaskedPaths": [
+          "/proc/asound",
+          "/proc/acpi",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/sys/firmware",
+          "/sys/devices/virtual/powercap"
+        ],
+        "ReadonlyPaths": [
+          "/proc/bus",
+          "/proc/fs",
+          "/proc/irq",
+          "/proc/sys",
+          "/proc/sysrq-trigger"
+        ]
+      },
+      "host_pid_namespace_mode": ""
+    },
+    "worker": {
+      "id": "b00bf4e7bb1edba38c136c342ad3bb6c71aef2878b04f18dd60b96e272d80339",
+      "image_id": "sha256:ce3ff9524414289fc922d9d5dc1de87abc77a39ff2ff5007435839f2af1d7569",
+      "controls": {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONOPTIMIZE": "0",
+        "HTTP_PROXY": "",
+        "HTTPS_PROXY": "",
+        "ALL_PROXY": "",
+        "http_proxy": "",
+        "https_proxy": "",
+        "all_proxy": "",
+        "LD_PRELOAD": "",
+        "LD_AUDIT": "",
+        "LD_LIBRARY_PATH": "",
+        "OPENSSL_CONF": "/dev/null",
+        "OPENSSL_CONF_INCLUDE": "/nonexistent",
+        "OPENSSL_MODULES": "/nonexistent",
+        "OPENSSL_ENGINES": "/nonexistent",
+        "FIXTURE_ROOT_SHA256": "93b92661d18fc5af7b27b2ea3735ad90cf308513026a5c8a191151b76d492b26"
+      },
+      "mounts": {
+        "/workspace/ironleaf-f335-harness/worker.py": "/worker.py",
+        "/workspace/ironleaf-f335-harness/qualified-worker": "/probe",
+        "/workspace/tooling/openssl-3.5.9": "/workspace/tooling/openssl-3.5.9",
+        "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-pending-output/ca.pem": "/fixture/ca.pem",
+        "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-pending-output/empty-certs": "/fixture/empty-certs",
+        "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-pending-output/hosts": "/etc/hosts"
+      },
+      "host_config": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "none",
+          "Config": {}
+        },
+        "NetworkMode": "container:8d60679c3dc86901855e9d98777330e60042f2b902c03af21d1f1e74d260e62c",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [
+          0,
+          0
+        ],
+        "CapAdd": null,
+        "CapDrop": [
+          "ALL"
+        ],
+        "CgroupnsMode": "private",
+        "Dns": [],
+        "DnsOptions": [],
+        "DnsSearch": [],
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges"
+        ],
+        "Tmpfs": {
+          "/tmp": "rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000"
+        },
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 536870912,
+        "NanoCpus": 1000000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": [],
+        "BlkioDeviceReadBps": [],
+        "BlkioDeviceWriteBps": [],
+        "BlkioDeviceReadIOps": [],
+        "BlkioDeviceWriteIOps": [],
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": [],
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 1073741824,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 32,
+        "Ulimits": [
+          {
+            "Name": "core",
+            "Hard": 0,
+            "Soft": 0
+          },
+          {
+            "Name": "nofile",
+            "Hard": 128,
+            "Soft": 128
+          }
+        ],
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "Mounts": [
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/worker.py",
+            "Target": "/worker.py",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/qualified-worker",
+            "Target": "/probe",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/tooling/openssl-3.5.9",
+            "Target": "/workspace/tooling/openssl-3.5.9",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-pending-output/ca.pem",
+            "Target": "/fixture/ca.pem",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-pending-output/empty-certs",
+            "Target": "/fixture/empty-certs",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/runtime/4c6cee8fa2b947a88338db2aaeedc059/replacement-pending-output/hosts",
+            "Target": "/etc/hosts",
+            "ReadOnly": true
+          }
+        ],
+        "MaskedPaths": [
+          "/proc/asound",
+          "/proc/acpi",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/sys/firmware",
+          "/sys/devices/virtual/powercap"
+        ],
+        "ReadonlyPaths": [
+          "/proc/bus",
+          "/proc/fs",
+          "/proc/irq",
+          "/proc/sys",
+          "/proc/sysrq-trigger"
+        ]
+      },
+      "host_pid_namespace_mode": ""
+    },
+    "peer": {
+      "id": "c2dcea99a7c539ba8d3b6bd0379cb3878198cd823230b45fb516cbbe5f93a8d6",
+      "image_id": "sha256:ce3ff9524414289fc922d9d5dc1de87abc77a39ff2ff5007435839f2af1d7569",
+      "controls": {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONOPTIMIZE": "0",
+        "HTTP_PROXY": "",
+        "HTTPS_PROXY": "",
+        "ALL_PROXY": "",
+        "http_proxy": "",
+        "https_proxy": "",
+        "all_proxy": "",
+        "LD_PRELOAD": "",
+        "LD_AUDIT": "",
+        "LD_LIBRARY_PATH": "",
+        "OPENSSL_CONF": "/dev/null",
+        "OPENSSL_CONF_INCLUDE": "/nonexistent",
+        "OPENSSL_MODULES": "/nonexistent",
+        "OPENSSL_ENGINES": "/nonexistent"
+      },
+      "mounts": {
+        "/workspace/ironleaf-f335-harness/peer.py": "/peer.py",
+        "/workspace/ironleaf-f335-harness/reference.py": "/helpers/reference.py",
+        "/workspace/ironleaf-f335-harness/cfb8.py": "/helpers/cfb8.py",
+        "/workspace/ironleaf-f335-harness/cfb8.so": "/helpers/libironleaf_cfb8.so"
+      },
+      "host_config": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "none",
+          "Config": {}
+        },
+        "NetworkMode": "container:8d60679c3dc86901855e9d98777330e60042f2b902c03af21d1f1e74d260e62c",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [
+          0,
+          0
+        ],
+        "CapAdd": null,
+        "CapDrop": [
+          "ALL"
+        ],
+        "CgroupnsMode": "private",
+        "Dns": [],
+        "DnsOptions": [],
+        "DnsSearch": [],
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges"
+        ],
+        "Tmpfs": {
+          "/tmp": "rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000"
+        },
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 268435456,
+        "NanoCpus": 1000000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": [],
+        "BlkioDeviceReadBps": [],
+        "BlkioDeviceWriteBps": [],
+        "BlkioDeviceReadIOps": [],
+        "BlkioDeviceWriteIOps": [],
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": [],
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 536870912,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 32,
+        "Ulimits": [
+          {
+            "Name": "core",
+            "Hard": 0,
+            "Soft": 0
+          },
+          {
+            "Name": "nofile",
+            "Hard": 128,
+            "Soft": 128
+          }
+        ],
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "Mounts": [
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/peer.py",
+            "Target": "/peer.py",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/reference.py",
+            "Target": "/helpers/reference.py",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/cfb8.py",
+            "Target": "/helpers/cfb8.py",
+            "ReadOnly": true
+          },
+          {
+            "Type": "bind",
+            "Source": "/workspace/ironleaf-f335-harness/cfb8.so",
+            "Target": "/helpers/libironleaf_cfb8.so",
+            "ReadOnly": true
+          }
+        ],
+        "MaskedPaths": [
+          "/proc/asound",
+          "/proc/acpi",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/sys/firmware",
+          "/sys/devices/virtual/powercap"
+        ],
+        "ReadonlyPaths": [
+          "/proc/bus",
+          "/proc/fs",
+          "/proc/irq",
+          "/proc/sys",
+          "/proc/sysrq-trigger"
+        ]
+      },
+      "host_pid_namespace_mode": ""
+    }
+  },
+  "cleanup_trigger": "normal-completion",
+  "outer_clock_start_monotonic": 5336.017770399,
+  "public_CA_sha256": "93b92661d18fc5af7b27b2ea3735ad90cf308513026a5c8a191151b76d492b26",
+  "leaf_DER_sha256": "5abefeb4b71ed1359cb68f61e4abac3e079cd3b8c336da51ad1700fe3b01553a",
+  "fixture_EC_keys": 2,
+  "work_complete_monotonic": 5339.001129564,
+  "native_RSA_keys": 1,
+  "stopped_states": {
+    "ironleaf-m89-27a73a3a51f8-server": {
+      "Status": "exited",
+      "Running": false,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 0,
+      "ExitCode": 0,
+      "Error": "",
+      "StartedAt": "2026-10-12T21:34:45.700969965Z",
+      "FinishedAt": "2026-10-12T21:34:48.569236547Z"
+    },
+    "ironleaf-m89-27a73a3a51f8-worker": {
+      "Status": "exited",
+      "Running": false,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 0,
+      "ExitCode": 0,
+      "Error": "",
+      "StartedAt": "2026-10-12T21:34:47.527345167Z",
+      "FinishedAt": "2026-10-12T21:34:48.608045225Z"
+    },
+    "ironleaf-m89-27a73a3a51f8-peer": {
+      "Status": "exited",
+      "Running": false,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 0,
+      "ExitCode": 0,
+      "Error": "",
+      "StartedAt": "2026-10-12T21:34:48.085959285Z",
+      "FinishedAt": "2026-10-12T21:34:48.559397271Z"
+    }
+  },
+  "actors": {
+    "server": {
+      "attach_pid": 44924,
+      "attach_exit": 0,
+      "attach_reaped": true,
+      "raw_stdout": "{\"ready\":true,\"case\":\"replacement-pending-output\",\"public_ca\":\"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJkekNDQVJ5Z0F3SUJBZ0lVSnNuMXAzN2pVU3RIc1p0YmE4Z3NqRkl1bHJVd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1RUYzNJR1pwZUhSMWNtVWdRMEV3SGhjTk1qWXhNREV5TWpFek5EUTFXaGNOTWpZeApNREV6TWpFek5EUTFXakFaTVJjd0ZRWURWUVFEREE1Tk56Y2dabWw0ZEhWeVpTQkRRVEJaTUJNR0J5cUdTTTQ5CkFnRUdDQ3FHU000OUF3RUhBMElBQkpyeFhNNDRHdDFwZDhnMk1ZNWplY3o3MWs4MmZHMGJVSTdUVmkwb1E4TnkKL0ZYV2svQlB3Y1lhQmhqRGdDdzNNSXFVdFJvOE45Tm1IdXJQZ3p6eGdpT2pRakJBTUE4R0ExVWRFd0VCL3dRRgpNQU1CQWY4d0RnWURWUjBQQVFIL0JBUURBZ0VHTUIwR0ExVWREZ1FXQkJRdmJIam51TC9DRXhrTmJ6YU1EWmVVClUvRUp3REFLQmdncWhrak9QUVFEQWdOSkFEQkdBaUVBNC9Ec1I3UFJpOWxCbUFKR01leDVoOUVLRUZ4NFg5dDEKZ2d2Z3ZxTUh4NVVDSVFDSHZmN0Z2alc2L1BiVWlQdnVsdmVucGlWWHMrVldybWMxdmNjbFNrUVpQZz09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K\",\"root_pem_sha256\":\"93b92661d18fc5af7b27b2ea3735ad90cf308513026a5c8a191151b76d492b26\",\"leaf_der_sha256\":\"5abefeb4b71ed1359cb68f61e4abac3e079cd3b8c336da51ad1700fe3b01553a\",\"normal_port443\":true,\"fixture_ec_keys\":2}\n{\"final\":{\"case\":\"replacement-pending-output\",\"http\":[{\"method\":\"GET\",\"host\":\"discovery.minecraftservices.com\",\"sni\":\"discovery.minecraftservices.com\",\"sni_callbacks\":2,\"target\":\"/minecraft/client\",\"bytes\":113},{\"method\":\"GET\",\"host\":\"sessionserver.mojang.com\",\"sni\":\"sessionserver.mojang.com\",\"sni_callbacks\":2,\"target\":\"/session/minecraft/hasJoined?username=Fixture77&serverId=-6fefcdd32b97082e2256eb289e50f457d8dbffcd\",\"bytes\":187}],\"sni\":[\"discovery.minecraftservices.com\",\"discovery.minecraftservices.com\",\"sessionserver.mojang.com\",\"sessionserver.mojang.com\"],\"tls_failures\":0,\"accepts\":2,\"expected_hash\":\"-6fefcdd32b97082e2256eb289e50f457d8dbffcd\",\"release\":false,\"fatal\":null},\"threads_reaped\":true}\n",
+      "raw_stderr": "",
+      "observations": [
+        {
+          "ready": true,
+          "case": "replacement-pending-output",
+          "public_ca": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJkekNDQVJ5Z0F3SUJBZ0lVSnNuMXAzN2pVU3RIc1p0YmE4Z3NqRkl1bHJVd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1RUYzNJR1pwZUhSMWNtVWdRMEV3SGhjTk1qWXhNREV5TWpFek5EUTFXaGNOTWpZeApNREV6TWpFek5EUTFXakFaTVJjd0ZRWURWUVFEREE1Tk56Y2dabWw0ZEhWeVpTQkRRVEJaTUJNR0J5cUdTTTQ5CkFnRUdDQ3FHU000OUF3RUhBMElBQkpyeFhNNDRHdDFwZDhnMk1ZNWplY3o3MWs4MmZHMGJVSTdUVmkwb1E4TnkKL0ZYV2svQlB3Y1lhQmhqRGdDdzNNSXFVdFJvOE45Tm1IdXJQZ3p6eGdpT2pRakJBTUE4R0ExVWRFd0VCL3dRRgpNQU1CQWY4d0RnWURWUjBQQVFIL0JBUURBZ0VHTUIwR0ExVWREZ1FXQkJRdmJIam51TC9DRXhrTmJ6YU1EWmVVClUvRUp3REFLQmdncWhrak9QUVFEQWdOSkFEQkdBaUVBNC9Ec1I3UFJpOWxCbUFKR01leDVoOUVLRUZ4NFg5dDEKZ2d2Z3ZxTUh4NVVDSVFDSHZmN0Z2alc2L1BiVWlQdnVsdmVucGlWWHMrVldybWMxdmNjbFNrUVpQZz09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K",
+          "root_pem_sha256": "93b92661d18fc5af7b27b2ea3735ad90cf308513026a5c8a191151b76d492b26",
+          "leaf_der_sha256": "5abefeb4b71ed1359cb68f61e4abac3e079cd3b8c336da51ad1700fe3b01553a",
+          "normal_port443": true,
+          "fixture_ec_keys": 2
+        },
+        {
+          "final": {
+            "case": "replacement-pending-output",
+            "http": [
+              {
+                "method": "GET",
+                "host": "discovery.minecraftservices.com",
+                "sni": "discovery.minecraftservices.com",
+                "sni_callbacks": 2,
+                "target": "/minecraft/client",
+                "bytes": 113
+              },
+              {
+                "method": "GET",
+                "host": "sessionserver.mojang.com",
+                "sni": "sessionserver.mojang.com",
+                "sni_callbacks": 2,
+                "target": "/session/minecraft/hasJoined?username=Fixture77&serverId=-6fefcdd32b97082e2256eb289e50f457d8dbffcd",
+                "bytes": 187
+              }
+            ],
+            "sni": [
+              "discovery.minecraftservices.com",
+              "discovery.minecraftservices.com",
+              "sessionserver.mojang.com",
+              "sessionserver.mojang.com"
+            ],
+            "tls_failures": 0,
+            "accepts": 2,
+            "expected_hash": "-6fefcdd32b97082e2256eb289e50f457d8dbffcd",
+            "release": false,
+            "fatal": null
+          },
+          "threads_reaped": true
+        }
+      ],
+      "elapsed_to_collection": 3.4523291419991438
+    },
+    "worker": {
+      "attach_pid": 44999,
+      "attach_exit": 0,
+      "attach_reaped": true,
+      "raw_stdout": "{\"case\": \"replacement-pending-output\", \"argv\": [\"/probe\", \"replacement-pending-output\"], \"exit\": 0, \"child_reaped\": true, \"exact_assertions_passed\": true, \"root_public_pem_sha256\": \"93b92661d18fc5af7b27b2ea3735ad90cf308513026a5c8a191151b76d492b26\", \"environment_before_exec\": {\"PATH\": \"/usr/bin:/bin\", \"LD_LIBRARY_PATH\": \"\", \"LD_PRELOAD\": \"\", \"LD_AUDIT\": \"\", \"OPENSSL_CONF\": \"/dev/null\", \"OPENSSL_CONF_INCLUDE\": \"/nonexistent\", \"OPENSSL_MODULES\": \"/nonexistent\", \"OPENSSL_ENGINES\": \"/nonexistent\", \"HTTP_PROXY\": \"\", \"HTTPS_PROXY\": \"\", \"ALL_PROXY\": \"\", \"http_proxy\": \"\", \"https_proxy\": \"\", \"all_proxy\": \"\", \"SSL_CERT_FILE\": \"/fixture/ca.pem\", \"SSL_CERT_DIR\": \"/fixture/empty-certs\", \"IRONLEAF_M77_CLOSED_FIXTURE\": \"qualified-receiver\"}, \"mapping_observations\": [{\"phase\": \"MARK native-before\", \"mapped_sha256\": {\"/usr/lib/x86_64-linux-gnu/libc.so.6\": \"9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92\", \"/usr/lib/x86_64-linux-gnu/libgcc_s.so.1\": \"30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af\", \"/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3\": \"9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906\", \"/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2\": \"c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307\"}, \"seconds\": 0.042470139999750245}, {\"phase\": \"MARK native-created\", \"mapped_sha256\": {\"/usr/lib/x86_64-linux-gnu/libc.so.6\": \"9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92\", \"/usr/lib/x86_64-linux-gnu/libgcc_s.so.1\": \"30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af\", \"/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3\": \"9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906\", \"/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2\": \"c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307\"}, \"seconds\": 0.08284258900039276}, {\"phase\": \"MARK passed\", \"mapped_sha256\": {\"/usr/lib/x86_64-linux-gnu/libc.so.6\": \"9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92\", \"/usr/lib/x86_64-linux-gnu/libgcc_s.so.1\": \"30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af\", \"/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3\": \"9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906\", \"/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2\": \"c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307\"}, \"seconds\": 0.8443220990002374}], \"raw_stdout\": \"MARK native-before\\nMARK native-created\\nMARK listeners-ready\\nCHECKPOINT case=replacement-pending-output generation=1 visible=true\\nMARK passed\\n\", \"raw_stderr\": \"\", \"elapsed_seconds\": 0.8521342329995605, \"native_RSA_keys\": 1, \"private_key_view\": \"server private tmpfs/PID namespace never mounted/shared; /tmp/pki and PID1 root equivalent absent\"}\n",
+      "raw_stderr": "",
+      "observations": [
+        {
+          "case": "replacement-pending-output",
+          "argv": [
+            "/probe",
+            "replacement-pending-output"
+          ],
+          "exit": 0,
+          "child_reaped": true,
+          "exact_assertions_passed": true,
+          "root_public_pem_sha256": "93b92661d18fc5af7b27b2ea3735ad90cf308513026a5c8a191151b76d492b26",
+          "environment_before_exec": {
+            "PATH": "/usr/bin:/bin",
+            "LD_LIBRARY_PATH": "",
+            "LD_PRELOAD": "",
+            "LD_AUDIT": "",
+            "OPENSSL_CONF": "/dev/null",
+            "OPENSSL_CONF_INCLUDE": "/nonexistent",
+            "OPENSSL_MODULES": "/nonexistent",
+            "OPENSSL_ENGINES": "/nonexistent",
+            "HTTP_PROXY": "",
+            "HTTPS_PROXY": "",
+            "ALL_PROXY": "",
+            "http_proxy": "",
+            "https_proxy": "",
+            "all_proxy": "",
+            "SSL_CERT_FILE": "/fixture/ca.pem",
+            "SSL_CERT_DIR": "/fixture/empty-certs",
+            "IRONLEAF_M77_CLOSED_FIXTURE": "qualified-receiver"
+          },
+          "mapping_observations": [
+            {
+              "phase": "MARK native-before",
+              "mapped_sha256": {
+                "/usr/lib/x86_64-linux-gnu/libc.so.6": "9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92",
+                "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1": "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af",
+                "/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3": "9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906",
+                "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2": "c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307"
+              },
+              "seconds": 0.042470139999750245
+            },
+            {
+              "phase": "MARK native-created",
+              "mapped_sha256": {
+                "/usr/lib/x86_64-linux-gnu/libc.so.6": "9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92",
+                "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1": "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af",
+                "/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3": "9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906",
+                "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2": "c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307"
+              },
+              "seconds": 0.08284258900039276
+            },
+            {
+              "phase": "MARK passed",
+              "mapped_sha256": {
+                "/usr/lib/x86_64-linux-gnu/libc.so.6": "9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92",
+                "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1": "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af",
+                "/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3": "9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906",
+                "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2": "c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307"
+              },
+              "seconds": 0.8443220990002374
+            }
+          ],
+          "raw_stdout": "MARK native-before\nMARK native-created\nMARK listeners-ready\nCHECKPOINT case=replacement-pending-output generation=1 visible=true\nMARK passed\n",
+          "raw_stderr": "",
+          "elapsed_seconds": 0.8521342329995605,
+          "native_RSA_keys": 1,
+          "private_key_view": "server private tmpfs/PID namespace never mounted/shared; /tmp/pki and PID1 root equivalent absent"
+        }
+      ],
+      "elapsed_to_collection": 1.6284213230001114
+    },
+    "peer": {
+      "attach_pid": 45074,
+      "attach_exit": 0,
+      "attach_reaped": true,
+      "raw_stdout": "{\"case\": \"replacement-pending-output\", \"native_generated_keys\": 0, \"authority\": \"synthetic unauthenticated peer only\", \"semantic_scope\": \"all canonical frame boundaries/IDs/payload hashes; explicit config/Finished/loading/teleport/health checks; other bootstrap payload fields opaque\", \"request_der_sha256\": \"b73cc000eecd3edb45a907e2be41cc6a51dd5240aae0369624bdae2227eb1085\", \"independently_derived_server_id\": \"-6fefcdd32b97082e2256eb289e50f457d8dbffcd\", \"listener_session_nonce_sha256\": \"7fad82543028f73743feb5b6cd620c9d4ac262d34ce073b52645fb792426a426\", \"configuration\": {\"offer\": \"minecraft:core@26.3\", \"registries\": 32, \"entries\": 45, \"empty_registries\": 14, \"tag_groups\": 2, \"tags\": 3, \"tag_members\": 7}, \"same_cipher_finished_config_bootstrap_model\": true, \"terminal_checkpoint_reported\": true, \"exact_assertions_passed\": true, \"frames\": [{\"id\": 1, \"payload_bytes\": 171, \"payload_sha256\": \"e1fdfef42871cca41a0bb86d49c6816856b91defae657bf658fa5e1b3d9da406\"}, {\"id\": 2, \"payload_bytes\": 43, \"payload_sha256\": \"b9b6e63cbac5f69dab11b9b1d6836416edf427b34b1cc92f90ab5e7fd88c8d91\"}, {\"id\": 15, \"payload_bytes\": 21, \"payload_sha256\": \"a847df6698425dc7f850afd2d7e1d56ed7cdd6dc5017e8a6ed0f5a31ba2e9f76\"}, {\"id\": 7, \"payload_bytes\": 44, \"payload_sha256\": \"184aca5af5ec77766cb009be2e6c9478705532228c9f8007fbcc4b8c48a1a842\"}, {\"id\": 7, \"payload_bytes\": 21, \"payload_sha256\": \"f7c7aaf94373863e99465321557568dd10a9e4c358851da329effa04933c7625\"}, {\"id\": 7, \"payload_bytes\": 24, \"payload_sha256\": \"504dce6eaa77eb0c24bfe2633bd5143a0bf77f15fda48c3d03432ba3e62e2096\"}, {\"id\": 7, \"payload_bytes\": 25, \"payload_sha256\": \"a56f5a3bea06a07b4dc7cbced1c2d55788d021e2098bea62cf1e04d65824fd06\"}, {\"id\": 7, \"payload_bytes\": 40, \"payload_sha256\": \"3f9d6133db174301ced393ef0730b9e5cfe341a69d0c82ec1d59dc0b4a1d140a\"}, {\"id\": 7, \"payload_bytes\": 49, \"payload_sha256\": \"ee0deb9990b5e182ff07d95469f1f7607a5cd23b4a0630e40b8e9b344e51a460\"}, {\"id\": 7, \"payload_bytes\": 44, \"payload_sha256\": \"c6d6326c51712af869116da2871f2de6d2c464703e8df2c3ff0b69def4925fce\"}, {\"id\": 7, \"payload_bytes\": 48, \"payload_sha256\": \"32b05ceed300f6b9198cb2d132bf8fdaf7b9485a1967754f031aa84a02a8189c\"}, {\"id\": 7, \"payload_bytes\": 45, \"payload_sha256\": \"3cf44d9e2780d79f7fe8c4382d7911b384c37c21fba4f52ba7f6b0e920cef105\"}, {\"id\": 7, \"payload_bytes\": 40, \"payload_sha256\": \"e3f8b50b54e9b9eb60fd1dfe935aa3e475d5899c27591be43b40c19e2b269469\"}, {\"id\": 7, \"payload_bytes\": 48, \"payload_sha256\": \"b7a8d2ec72abb9fa19afcfd57f48c11ee5901933f4b5848d3ef6e20d1957941b\"}, {\"id\": 7, \"payload_bytes\": 48, \"payload_sha256\": \"93cbdc6ea8a4764765cbeda26a06f355ebdb093c0770a4c9c68b9f5e7a0b9678\"}, {\"id\": 7, \"payload_bytes\": 44, \"payload_sha256\": \"544a4272547123431d11daac177eaf56fa4c175c2b863eeb9f66b0623649399b\"}, {\"id\": 7, \"payload_bytes\": 52, \"payload_sha256\": \"25c0ceb67c3344dc797f17d2f26ca41c7f67ace3792a5f3af8fddf5efd238665\"}, {\"id\": 7, \"payload_bytes\": 48, \"payload_sha256\": \"ade4e6e43de2d4a53206014f5809ce2512d1af4b2779dfbe669fd66b02851d79\"}, {\"id\": 7, \"payload_bytes\": 56, \"payload_sha256\": \"3fbd20343c6bfe01a4268b149ab701ef13fb851413a306b6d64f4ac288c882f0\"}, {\"id\": 7, \"payload_bytes\": 45, \"payload_sha256\": \"cb6b8da5bd8269750f90349ace0bb70d5892f7e55a5164eb27be8c23016c4e66\"}, {\"id\": 7, \"payload_bytes\": 33, \"payload_sha256\": \"850ec8aa5f337dbe09d0af248cdfc84eed1733512e47af5aa96c2179c4ef4d17\"}, {\"id\": 7, \"payload_bytes\": 47, \"payload_sha256\": \"0357109541fd0c7e45a399a8cbb5d0d122e659180d3fb076ff58e467e203895a\"}, {\"id\": 7, \"payload_bytes\": 540, \"payload_sha256\": \"5e59accc86cfee8f1009a8c4e7d196e89d660bb573085367efbedadfe2213668\"}, {\"id\": 7, \"payload_bytes\": 26, \"payload_sha256\": \"8f8dca6aae7e1b923fb7dc025cc3a4dd0211ae816af218988793bf475e727d2b\"}, {\"id\": 7, \"payload_bytes\": 23, \"payload_sha256\": \"2cfe0fd8f73ddbafbead350f55900088b37b0e4347b886d09a73c175ee49fb39\"}, {\"id\": 7, \"payload_bytes\": 24, \"payload_sha256\": \"e95c8fb986866c70788aff42565f90184d46291c13907b21dc880c053f741ddc\"}, {\"id\": 7, \"payload_bytes\": 22, \"payload_sha256\": \"bf45b26fbf938eaf5988bf28395693135c061797b5e0f50797f85cc5397f71c0\"}, {\"id\": 7, \"payload_bytes\": 28, \"payload_sha256\": \"7da9e13fbf1fed8e6187f2a4dcf839eb2a95718be3ad7dedbce66b6f0a4258d4\"}, {\"id\": 7, \"payload_bytes\": 25, \"payload_sha256\": \"4458da90545169de085d5428b716205e095915332e2d9917d9e9caa376cceb1e\"}, {\"id\": 7, \"payload_bytes\": 18, \"payload_sha256\": \"a87af79594b49bb872eebd35ad304a1cf70171b7ce308ccdf31201a1e5222014\"}, {\"id\": 7, \"payload_bytes\": 44, \"payload_sha256\": \"a57ca796caf748ed74783149f24c486a466ee5ddc1726ca3ce67d659ceadd171\"}, {\"id\": 7, \"payload_bytes\": 102, \"payload_sha256\": \"390de08a8aee2cc8a0450c5ca10363a72464390a6e557691ac4409d997474970\"}, {\"id\": 7, \"payload_bytes\": 33, \"payload_sha256\": \"f5070bd7759ea866434dfd40be2b7ea78a553a1e3b60ab81235fc7b36dfaa59b\"}, {\"id\": 7, \"payload_bytes\": 29, \"payload_sha256\": \"ead5e5ca67aed4db68a53f1cd8c629729bc1496263ecca1c988db187bdceaadf\"}, {\"id\": 7, \"payload_bytes\": 41, \"payload_sha256\": \"24003672ecbe7ca90d68d2aef2d8e7a5cce232feb98cd755e032327ca3746431\"}, {\"id\": 14, \"payload_bytes\": 124, \"payload_sha256\": \"bdd6981807e5860cdb5953401fa1585599da340811a0cb9448db3983e9bb94e4\"}, {\"id\": 3, \"payload_bytes\": 0, \"payload_sha256\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}], \"wire_bytes_received\": 2191, \"wire_sha256\": \"204e6aa4ecb08ff4204b96af05865ad8fde2aa3424fe0b8b82566d5100e50d9c\", \"received_wire_base64\": \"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\", \"http\": [{\"method\": \"GET\", \"host\": \"discovery.minecraftservices.com\", \"sni\": \"discovery.minecraftservices.com\", \"sni_callbacks\": 2, \"target\": \"/minecraft/client\", \"bytes\": 113}, {\"method\": \"GET\", \"host\": \"sessionserver.mojang.com\", \"sni\": \"sessionserver.mojang.com\", \"sni_callbacks\": 2, \"target\": \"/session/minecraft/hasJoined?username=Fixture77&serverId=-6fefcdd32b97082e2256eb289e50f457d8dbffcd\", \"bytes\": 187}], \"sni\": [\"discovery.minecraftservices.com\", \"discovery.minecraftservices.com\", \"sessionserver.mojang.com\", \"sessionserver.mojang.com\"], \"tls_failures\": 0, \"elapsed_seconds\": 0.29707625999981246, \"peer_encrypt_bytes\": 27, \"peer_encrypt_calls\": 3, \"peer_decrypt_bytes\": 2017, \"peer_decrypt_calls\": 4}\n",
+      "raw_stderr": "",
+      "observations": [
+        {
+          "case": "replacement-pending-output",
+          "native_generated_keys": 0,
+          "authority": "synthetic unauthenticated peer only",
+          "semantic_scope": "all canonical frame boundaries/IDs/payload hashes; explicit config/Finished/loading/teleport/health checks; other bootstrap payload fields opaque",
+          "request_der_sha256": "b73cc000eecd3edb45a907e2be41cc6a51dd5240aae0369624bdae2227eb1085",
+          "independently_derived_server_id": "-6fefcdd32b97082e2256eb289e50f457d8dbffcd",
+          "listener_session_nonce_sha256": "7fad82543028f73743feb5b6cd620c9d4ac262d34ce073b52645fb792426a426",
+          "configuration": {
+            "offer": "minecraft:core@26.3",
+            "registries": 32,
+            "entries": 45,
+            "empty_registries": 14,
+            "tag_groups": 2,
+            "tags": 3,
+            "tag_members": 7
+          },
+          "same_cipher_finished_config_bootstrap_model": true,
+          "terminal_checkpoint_reported": true,
+          "exact_assertions_passed": true,
+          "frames": [
+            {
+              "id": 1,
+              "payload_bytes": 171,
+              "payload_sha256": "e1fdfef42871cca41a0bb86d49c6816856b91defae657bf658fa5e1b3d9da406"
+            },
+            {
+              "id": 2,
+              "payload_bytes": 43,
+              "payload_sha256": "b9b6e63cbac5f69dab11b9b1d6836416edf427b34b1cc92f90ab5e7fd88c8d91"
+            },
+            {
+              "id": 15,
+              "payload_bytes": 21,
+              "payload_sha256": "a847df6698425dc7f850afd2d7e1d56ed7cdd6dc5017e8a6ed0f5a31ba2e9f76"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 44,
+              "payload_sha256": "184aca5af5ec77766cb009be2e6c9478705532228c9f8007fbcc4b8c48a1a842"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 21,
+              "payload_sha256": "f7c7aaf94373863e99465321557568dd10a9e4c358851da329effa04933c7625"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 24,
+              "payload_sha256": "504dce6eaa77eb0c24bfe2633bd5143a0bf77f15fda48c3d03432ba3e62e2096"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 25,
+              "payload_sha256": "a56f5a3bea06a07b4dc7cbced1c2d55788d021e2098bea62cf1e04d65824fd06"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 40,
+              "payload_sha256": "3f9d6133db174301ced393ef0730b9e5cfe341a69d0c82ec1d59dc0b4a1d140a"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 49,
+              "payload_sha256": "ee0deb9990b5e182ff07d95469f1f7607a5cd23b4a0630e40b8e9b344e51a460"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 44,
+              "payload_sha256": "c6d6326c51712af869116da2871f2de6d2c464703e8df2c3ff0b69def4925fce"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 48,
+              "payload_sha256": "32b05ceed300f6b9198cb2d132bf8fdaf7b9485a1967754f031aa84a02a8189c"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 45,
+              "payload_sha256": "3cf44d9e2780d79f7fe8c4382d7911b384c37c21fba4f52ba7f6b0e920cef105"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 40,
+              "payload_sha256": "e3f8b50b54e9b9eb60fd1dfe935aa3e475d5899c27591be43b40c19e2b269469"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 48,
+              "payload_sha256": "b7a8d2ec72abb9fa19afcfd57f48c11ee5901933f4b5848d3ef6e20d1957941b"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 48,
+              "payload_sha256": "93cbdc6ea8a4764765cbeda26a06f355ebdb093c0770a4c9c68b9f5e7a0b9678"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 44,
+              "payload_sha256": "544a4272547123431d11daac177eaf56fa4c175c2b863eeb9f66b0623649399b"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 52,
+              "payload_sha256": "25c0ceb67c3344dc797f17d2f26ca41c7f67ace3792a5f3af8fddf5efd238665"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 48,
+              "payload_sha256": "ade4e6e43de2d4a53206014f5809ce2512d1af4b2779dfbe669fd66b02851d79"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 56,
+              "payload_sha256": "3fbd20343c6bfe01a4268b149ab701ef13fb851413a306b6d64f4ac288c882f0"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 45,
+              "payload_sha256": "cb6b8da5bd8269750f90349ace0bb70d5892f7e55a5164eb27be8c23016c4e66"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 33,
+              "payload_sha256": "850ec8aa5f337dbe09d0af248cdfc84eed1733512e47af5aa96c2179c4ef4d17"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 47,
+              "payload_sha256": "0357109541fd0c7e45a399a8cbb5d0d122e659180d3fb076ff58e467e203895a"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 540,
+              "payload_sha256": "5e59accc86cfee8f1009a8c4e7d196e89d660bb573085367efbedadfe2213668"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 26,
+              "payload_sha256": "8f8dca6aae7e1b923fb7dc025cc3a4dd0211ae816af218988793bf475e727d2b"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 23,
+              "payload_sha256": "2cfe0fd8f73ddbafbead350f55900088b37b0e4347b886d09a73c175ee49fb39"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 24,
+              "payload_sha256": "e95c8fb986866c70788aff42565f90184d46291c13907b21dc880c053f741ddc"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 22,
+              "payload_sha256": "bf45b26fbf938eaf5988bf28395693135c061797b5e0f50797f85cc5397f71c0"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 28,
+              "payload_sha256": "7da9e13fbf1fed8e6187f2a4dcf839eb2a95718be3ad7dedbce66b6f0a4258d4"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 25,
+              "payload_sha256": "4458da90545169de085d5428b716205e095915332e2d9917d9e9caa376cceb1e"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 18,
+              "payload_sha256": "a87af79594b49bb872eebd35ad304a1cf70171b7ce308ccdf31201a1e5222014"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 44,
+              "payload_sha256": "a57ca796caf748ed74783149f24c486a466ee5ddc1726ca3ce67d659ceadd171"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 102,
+              "payload_sha256": "390de08a8aee2cc8a0450c5ca10363a72464390a6e557691ac4409d997474970"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 33,
+              "payload_sha256": "f5070bd7759ea866434dfd40be2b7ea78a553a1e3b60ab81235fc7b36dfaa59b"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 29,
+              "payload_sha256": "ead5e5ca67aed4db68a53f1cd8c629729bc1496263ecca1c988db187bdceaadf"
+            },
+            {
+              "id": 7,
+              "payload_bytes": 41,
+              "payload_sha256": "24003672ecbe7ca90d68d2aef2d8e7a5cce232feb98cd755e032327ca3746431"
+            },
+            {
+              "id": 14,
+              "payload_bytes": 124,
+              "payload_sha256": "bdd6981807e5860cdb5953401fa1585599da340811a0cb9448db3983e9bb94e4"
+            },
+            {
+              "id": 3,
+              "payload_bytes": 0,
+              "payload_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ],
+          "wire_bytes_received": 2191,
+          "wire_sha256": "204e6aa4ecb08ff4204b96af05865ad8fde2aa3424fe0b8b82566d5100e50d9c",
+          "received_wire_base64": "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",
+          "http": [
+            {
+              "method": "GET",
+              "host": "discovery.minecraftservices.com",
+              "sni": "discovery.minecraftservices.com",
+              "sni_callbacks": 2,
+              "target": "/minecraft/client",
+              "bytes": 113
+            },
+            {
+              "method": "GET",
+              "host": "sessionserver.mojang.com",
+              "sni": "sessionserver.mojang.com",
+              "sni_callbacks": 2,
+              "target": "/session/minecraft/hasJoined?username=Fixture77&serverId=-6fefcdd32b97082e2256eb289e50f457d8dbffcd",
+              "bytes": 187
+            }
+          ],
+          "sni": [
+            "discovery.minecraftservices.com",
+            "discovery.minecraftservices.com",
+            "sessionserver.mojang.com",
+            "sessionserver.mojang.com"
+          ],
+          "tls_failures": 0,
+          "elapsed_seconds": 0.29707625999981246,
+          "peer_encrypt_bytes": 27,
+          "peer_encrypt_calls": 3,
+          "peer_decrypt_bytes": 2017,
+          "peer_decrypt_calls": 4
+        }
+      ],
+      "elapsed_to_collection": 1.0664474709992646
+    }
+  },
+  "cleanup_errors": [],
+  "cleanup_complete_monotonic": 5339.470117007,
+  "watchdog_state": {
+    "trigger": null,
+    "kill_attempts": [],
+    "controller_alive": true,
+    "creation": {}
+  }
+}

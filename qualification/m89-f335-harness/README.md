@@ -23,3 +23,9 @@ reused to authorize rebuilt bytes.
 This harness provides evidence only for four closed synthetic cases. It does not
 open `LaunchPermit`, expose a listener, use a live account or production world,
 qualify a client join, or establish public or deployment readiness.
+
+The reviewed package subsequently ran once as runtime
+`4c6cee8fa2b947a88338db2aaeedc059`. All four cases passed. The committed matrix
+receipt SHA-256 is
+`1834e19d33e5854c799f59d61c910ba62a50ad62d28503833df799c2cbb36a61`.
+See `RUNTIME_RESULT.md` for the bounded result and cleanup evidence.
