@@ -1,0 +1,21 @@
+[package]
+name = "ironleaf-attempt-worker-candidate"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "ironleaf-worker-dummy"
+path = "src/dummy.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
