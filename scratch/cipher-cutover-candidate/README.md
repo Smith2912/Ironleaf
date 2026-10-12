@@ -8,7 +8,7 @@ The owner buffers at most8192 input bytes, checks one uncompressed complete KEY 
 
 Later input continues the same retained inbound cipher offset. Pending plaintext backpressure refuses new input without transforming it. Plaintext may be logically consumed in partial counts; no decompressor or admitted play/configuration packet dispatcher exists. The native backend retains its64-update-per-direction/256KiB lifetime bound; mock fixtures do not qualify actual CFB8 or native resource usage. Buffer caps are logical, not RSS guarantees, and future transport must retain any unaccepted bytes.
 
-The only public encrypted output is a fixed Login Disconnect stating Authentication unavailable. Packet encoding and outer framing precede encryption. Zero/partial output counts retain already-transformed ciphertext, with no second transform per write. Complete disconnect drain closes the owner. Native/capacity/invalid-consume/explicit-transport faults are terminal; ordinary output/plaintext backpressure, repeated process_key misuse and preencode failure preserve state. No LoginSuccess, SetCompression, configuration-completion or admission API exists. Compression and broader transition handling remain unimplemented; no safe-omission/client-acceptance claim is made.
+The normal refusal output is a fixed Login Disconnect stating Authentication unavailable. Packet encoding and outer framing precede encryption. Zero/partial output counts retain already-transformed ciphertext, with no second transform per write. Complete disconnect drain closes the owner. Native/capacity/invalid-consume/explicit-transport faults are terminal; ordinary output/plaintext backpressure, repeated process_key misuse and preencode failure preserve state. No LoginSuccess, SetCompression, configuration-completion or admission API exists. Compression and broader transition handling remain unimplemented; no safe-omission/client-acceptance claim is made.
 
 The signed hash accessor borrows the successful native pair's material; it is not an authenticated identity, HTTP receipt or network permission. The actual connection must attach this owner only after its appropriate Hello/KEY state, with verified control-write receipts and failed-write close. This component's logical counts alone prove no underlying transport receipt. The native one-context-attempt limitation also prevents treating it as a reusable server adapter.
 
@@ -24,3 +24,15 @@ custody; expiring one owner cannot advance another's retained plaintext/pair
 offset. They use only original mock byte transforms and no sockets/native calls.
 They are partial evidence for the socket-bound design in
 ../../docs/M75_CONTAINMENT_AND_SERVER_DECISION.md, not actual TCP association.
+
+M77 adds stage_diagnostic_output: one nonempty plaintext segment<=4096 on the
+EXISTING live pair, refusing retained plaintext/output/refusal mixing and checking
+expiry before/after transform. It retains ciphertext across partial writes and
+requires equal output length; crypto/capacity/expiry failures close. It exposes no
+native handle, key, reset, profile, identity or admission capability; NativeDuplex
+already had a bounded raw stage-outgoing primitive. Normal ConnectionAdmissionOwner
+hides this cutover; only a PRIVATE test+native-http continuation encodes Finished/
+configuration with actual sealed service evidence. Native64-update/256KiB quotas
+remain cumulative and unchanged. Three new pure mock bodies (13 total) cover
+staging/partial output/offsets, guards/caps/refusal mixing, failure/expiry; no native
+quota or actual TCP validation is implied. See M77_SAME_SOCKET_CLOSED_HANDOFF.md.

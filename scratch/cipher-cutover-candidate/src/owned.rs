@@ -1,4 +1,4 @@
-//! Raw coalesced tail custody and bounded encrypted disconnect only.
+//! Raw coalesced tail custody and bounded diagnostic ciphertext staging.
 use ironleaf_java::login::{self, ClientboundLogin, LoginLimits, ServerboundLogin};
 use ironleaf_wire::frame::{self, FrameLimits};
 use std::time::{Duration, Instant};
@@ -304,6 +304,36 @@ impl<B: Backend> Owner<B> {
         self.plain_len -= n;
         Ok(())
     }
+    fn stage_diagnostic_output(&mut self, plaintext: &[u8]) -> Result<(), CutoverError> {
+        self.poll_deadline()?;
+        if self.disconnect {
+            return Err(CutoverError::Closed);
+        }
+        if self.plain_len != 0 {
+            return Err(CutoverError::PlaintextPending);
+        }
+        let Some(pair) = self.pair.as_mut() else {
+            return Err(CutoverError::Malformed);
+        };
+        if !pair.outgoing().is_empty() {
+            return Err(CutoverError::OutputPending);
+        }
+        if plaintext.is_empty() {
+            return Err(CutoverError::Malformed);
+        }
+        if plaintext.len() > SEGMENT {
+            return self.fail(CutoverError::InputCapacity);
+        }
+        if Instant::now() >= self.deadline {
+            return self.fail(CutoverError::Expired);
+        }
+        // NativeDuplex owns the shared outbound lifetime quota, including prior
+        // diagnostic/refusal updates. Never replace its pair or reset counters.
+        if pair.encrypt(plaintext).is_err() || pair.outgoing().len() != plaintext.len() {
+            return self.fail(CutoverError::Crypto);
+        }
+        self.poll_deadline()
+    }
     fn stage_refusal(&mut self) -> Result<(), CutoverError> {
         self.poll_deadline()?;
         if self.closed || self.disconnect {
@@ -315,8 +345,8 @@ impl<B: Backend> Owner<B> {
         if !pair.outgoing().is_empty() {
             return Err(CutoverError::OutputPending);
         }
-        // Only a fixed encrypted Login Disconnect is public, never Success or
-        // SetCompression. Encoding and outer framing precede encryption.
+        // This refusal path frames only a fixed Disconnect. The diagnostic
+        // staging seam carries bytes without interpreting or granting admission.
         let payload = login::encode_clientbound(
             &ClientboundLogin::Disconnect { reason: REFUSAL },
             login_limits(),
@@ -399,7 +429,8 @@ impl Backend for ironleaf_native_offline_candidate::NativeLogin {
     }
 }
 /// Socket-free native consumer, usable only in a qualified receiver. No Login
-/// Success/configuration/admission API. Logical consume counts are host assertions.
+/// Success encoder or admission API. Diagnostic bytes carry no identity authority;
+/// logical consume counts remain host assertions.
 #[cfg(feature = "native")]
 pub struct NativeCutover {
     inner: Owner<ironleaf_native_offline_candidate::NativeLogin>,
@@ -441,6 +472,14 @@ impl NativeCutover {
     pub fn stage_refusal(&mut self) -> Result<(), CutoverError> {
         self.inner.stage_refusal()
     }
+    /// Stages one nonempty already-framed diagnostic segment, at most4096 bytes,
+    /// on the SAME live pair. Pending plaintext/output or refusal prevents it.
+    /// Native outbound64-update/256KiB lifetime limits include all prior output;
+    /// crypto/quota failure closes both directions. This performs no packet
+    /// encoding, socket write, Login Success, identity validation or admission.
+    pub fn stage_diagnostic_output(&mut self, plaintext: &[u8]) -> Result<(), CutoverError> {
+        self.inner.stage_diagnostic_output(plaintext)
+    }
     pub fn transport_fault(&mut self) {
         self.inner.close();
     }
@@ -467,6 +506,8 @@ mod tests {
         write_offset: u8,
         calls: Rc<Cell<usize>>,
         fail_at: Option<usize>,
+        encrypt_calls: Rc<Cell<usize>>,
+        fail_encrypt: bool,
     }
     impl Duplex for Pair {
         fn decrypt(&mut self, input: &[u8]) -> Result<(), CutoverError> {
@@ -496,6 +537,10 @@ mod tests {
             Ok(())
         }
         fn encrypt(&mut self, input: &[u8]) -> Result<(), CutoverError> {
+            self.encrypt_calls.set(self.encrypt_calls.get() + 1);
+            if self.fail_encrypt {
+                return Err(CutoverError::Crypto);
+            }
             self.outgoing = input
                 .iter()
                 .map(|b| {
@@ -549,6 +594,8 @@ mod tests {
                 write_offset: 0,
                 calls: self.transforms.clone(),
                 fail_at: self.fail_at,
+                encrypt_calls: Rc::new(Cell::new(0)),
+                fail_encrypt: false,
             })
         }
     }
@@ -613,7 +660,7 @@ mod tests {
         // Deterministic private expiry injection; no sleeping or alternate
         // public clock/deadline-reset API. Cover all logical transport phases.
         for phase in 0..4 {
-            for operation in 0..6 {
+            for operation in 0..7 {
                 let mut owner = owner(false, None)?;
                 let backend = owner.backend.as_ref().ok_or(CutoverError::Closed)?;
                 let responses = backend.responses.clone();
@@ -645,6 +692,7 @@ mod tests {
                     2 => owner.consume_output(0),
                     3 => owner.consume_plaintext(0),
                     4 => owner.stage_refusal(),
+                    5 => owner.stage_diagnostic_output(&[9]),
                     _ => owner.poll_deadline(),
                 };
                 assert_eq!(result, Err(CutoverError::Expired));
@@ -995,6 +1043,145 @@ mod tests {
         second.receive(&coded(&[7, 8], 2))?;
         assert_eq!(second.plaintext()?, [7, 8]);
         assert_eq!((first_transforms.get(), second_transforms.get()), (1, 2));
+        Ok(())
+    }
+    #[test]
+    fn diagnostic_segments_retain_partial_ciphertext_and_outbound_offset()
+    -> Result<(), CutoverError> {
+        let mut owner = owner(false, None)?;
+        drain(&mut owner)?;
+        let mut input = key()?;
+        input.extend(coded(&[8, 9], 0));
+        owner.receive(&input)?;
+        owner.process_key()?;
+        let calls = owner
+            .pair
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .encrypt_calls
+            .clone();
+        assert_eq!(
+            owner.stage_diagnostic_output(&[1, 2, 3]),
+            Err(CutoverError::PlaintextPending)
+        );
+        assert_eq!(calls.get(), 0);
+        assert_eq!(owner.plaintext()?, [8, 9]);
+        owner.consume_plaintext(2)?;
+        owner.stage_diagnostic_output(&[1, 2, 3])?;
+        assert_eq!(owner.output()?, [1, 3, 1]);
+        assert_eq!(calls.get(), 1);
+        owner.consume_output(0)?;
+        owner.consume_output(1)?;
+        assert_eq!(owner.output()?, [3, 1]);
+        assert_eq!(
+            owner.stage_diagnostic_output(&[4]),
+            Err(CutoverError::OutputPending)
+        );
+        assert_eq!(calls.get(), 1);
+        assert_eq!(owner.output()?, [3, 1]);
+        owner.consume_output(2)?;
+        let next = [5_u8; SEGMENT];
+        owner.stage_diagnostic_output(&next)?;
+        assert_eq!(owner.output()?, coded(&next, 3));
+        assert_eq!(calls.get(), 2);
+        owner.consume_output(SEGMENT)?;
+        assert!(!owner.closed && owner.pair.is_some());
+        // Outbound transforms cannot consume inbound stream progress.
+        owner.receive(&coded(&[6], 2))?;
+        assert_eq!(owner.plaintext()?, [6]);
+        Ok(())
+    }
+    #[test]
+    fn diagnostic_bounds_and_refusal_mixing_preserve_or_close_exact_custody()
+    -> Result<(), CutoverError> {
+        let mut before_key = owner(false, None)?;
+        let request = before_key.output()?.to_vec();
+        assert_eq!(
+            before_key.stage_diagnostic_output(&[1]),
+            Err(CutoverError::Malformed)
+        );
+        assert_eq!(before_key.output()?, request);
+        assert!(!before_key.closed);
+        let mut live = owner(false, None)?;
+        drain(&mut live)?;
+        live.receive(&key()?)?;
+        live.process_key()?;
+        let calls = live
+            .pair
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .encrypt_calls
+            .clone();
+        assert_eq!(
+            live.stage_diagnostic_output(&[]),
+            Err(CutoverError::Malformed)
+        );
+        assert_eq!(calls.get(), 0);
+        live.stage_diagnostic_output(&[7])?;
+        assert_eq!(live.stage_refusal(), Err(CutoverError::OutputPending));
+        assert_eq!(live.output()?, [7]);
+        assert_eq!(calls.get(), 1);
+        live.consume_output(1)?;
+        live.stage_refusal()?;
+        let refusal = live.output()?.to_vec();
+        assert_eq!(
+            live.stage_diagnostic_output(&[2]),
+            Err(CutoverError::Closed)
+        );
+        assert_eq!(live.output()?, refusal);
+        assert_eq!(calls.get(), 2);
+        live.consume_output(refusal.len())?;
+        assert!(live.closed);
+        let mut oversized = owner(false, None)?;
+        drain(&mut oversized)?;
+        oversized.receive(&key()?)?;
+        oversized.process_key()?;
+        let calls = oversized
+            .pair
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .encrypt_calls
+            .clone();
+        assert_eq!(
+            oversized.stage_diagnostic_output(&[0; SEGMENT + 1]),
+            Err(CutoverError::InputCapacity)
+        );
+        assert!(oversized.closed && oversized.pair.is_none());
+        assert_eq!(calls.get(), 0);
+        Ok(())
+    }
+    #[test]
+    fn diagnostic_crypto_failure_and_expiry_close_without_reusing_pair() -> Result<(), CutoverError>
+    {
+        for expired in [false, true] {
+            let mut owner = owner(false, None)?;
+            drain(&mut owner)?;
+            owner.receive(&key()?)?;
+            owner.process_key()?;
+            let pair = owner.pair.as_mut().ok_or(CutoverError::Closed)?;
+            let calls = pair.encrypt_calls.clone();
+            pair.fail_encrypt = true;
+            if expired {
+                owner.deadline = Instant::now();
+            }
+            assert_eq!(
+                owner.stage_diagnostic_output(&[1]),
+                Err(if expired {
+                    CutoverError::Expired
+                } else {
+                    CutoverError::Crypto
+                })
+            );
+            assert_eq!(calls.get(), usize::from(!expired));
+            assert!(owner.closed && owner.pair.is_none() && owner.backend.is_none());
+            assert_eq!(
+                owner.stage_diagnostic_output(&[2]),
+                Err(CutoverError::Closed)
+            );
+            assert_eq!(owner.output(), Err(CutoverError::Closed));
+            assert_eq!(owner.plaintext(), Err(CutoverError::Closed));
+            assert_eq!(calls.get(), usize::from(!expired));
+        }
         Ok(())
     }
 }

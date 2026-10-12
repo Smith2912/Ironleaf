@@ -14,9 +14,20 @@ native-http = ["dep:ironleaf-native-offline-candidate", "dep:ironleaf-cipher-cut
 [dependencies]
 ironleaf-auth-json-candidate = { path = "../auth-json-candidate" }
 ironleaf-attempt-budget-candidate = { path = "../attempt-budget-candidate" }
+ironleaf-java = { path = "../../crates/ironleaf-java" }
+ironleaf-wire = { path = "../../crates/ironleaf-wire" }
 ironleaf-native-offline-candidate = { path = "../native-offline-candidate", optional = true }
 ironleaf-cipher-cutover-candidate = { path = "../cipher-cutover-candidate", optional = true }
 ironleaf-session-service-candidate = { path = "../session-service-candidate", optional = true }
+
+[dev-dependencies]
+ironleaf-host = { path = "../../crates/ironleaf-host" }
+ironleaf-integration = { path = "../../crates/ironleaf-integration" }
+ironleaf-model = { path = "../../crates/ironleaf-model" }
+ironleaf-sim = { path = "../../crates/ironleaf-sim" }
+ironleaf-world = { path = "../../crates/ironleaf-world" }
+ironleaf-nbt = { path = "../../crates/ironleaf-nbt" }
+tokio = { version = "=1.53.2", default-features = false, features = ["rt", "time"] }
 
 [lints.rust]
 unsafe_code = "forbid"

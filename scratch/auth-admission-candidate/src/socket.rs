@@ -17,6 +17,8 @@ pub(crate) enum SocketError {
     Cutover,
     Budget,
     Count,
+    #[cfg(test)]
+    Eof,
 }
 trait Transport {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize>;
@@ -59,6 +61,101 @@ impl<T: Transport> Association<T> {
         if let Some(mut io) = self.io.take() {
             io.close();
         }
+    }
+    fn read_prelude(
+        &mut self,
+        prelude: &mut crate::intro::Prelude,
+        budget: &AttemptBudget,
+    ) -> Result<crate::intro::HelloStep, SocketError> {
+        let result = (|| {
+            budget.check().map_err(|_| SocketError::Budget)?;
+            if !self.is_open() || self.cipher_ready {
+                return Err(SocketError::Closed);
+            }
+            if prelude.ready() {
+                return Ok(crate::intro::HelloStep::Parsed);
+            }
+            let room = prelude.room().min(SEGMENT);
+            if room == 0 {
+                return Err(SocketError::Count);
+            }
+            let count = match self
+                .io
+                .as_mut()
+                .ok_or(SocketError::Closed)?
+                .read(&mut self.scratch[..room])
+            {
+                Ok(0) => return Err(SocketError::Transport),
+                Ok(n) if n <= room => n,
+                Ok(_) => return Err(SocketError::Count),
+                Err(error) if pending(&error) => 0,
+                Err(_) => return Err(SocketError::Transport),
+            };
+            budget.check().map_err(|_| SocketError::Budget)?;
+            if count == 0 {
+                return Ok(crate::intro::HelloStep::Pending);
+            }
+            prelude
+                .receive(&self.scratch[..count])
+                .map_err(|_| SocketError::Cutover)
+        })();
+        self.scratch.fill(0);
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+    #[cfg(test)]
+    fn write_cipher(
+        &mut self,
+        bytes: &[u8],
+        budget: &AttemptBudget,
+    ) -> Result<Option<usize>, SocketError> {
+        let result = (|| {
+            budget.check().map_err(|_| SocketError::Budget)?;
+            if bytes.is_empty() || bytes.len() > SEGMENT {
+                return Err(SocketError::Count);
+            }
+            let result = self.io.as_mut().ok_or(SocketError::Closed)?.write(bytes);
+            budget.check().map_err(|_| SocketError::Budget)?;
+            match result {
+                Ok(n) if n != 0 && n <= bytes.len() => Ok(Some(n)),
+                Ok(_) => Err(SocketError::Count),
+                Err(error) if pending(&error) => Ok(None),
+                Err(_) => Err(SocketError::Transport),
+            }
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+    #[cfg(test)]
+    fn read_cipher(
+        &mut self,
+        bytes: &mut [u8],
+        budget: &AttemptBudget,
+    ) -> Result<Option<usize>, SocketError> {
+        let result = (|| {
+            budget.check().map_err(|_| SocketError::Budget)?;
+            if bytes.is_empty() || bytes.len() > SEGMENT {
+                return Err(SocketError::Count);
+            }
+            let result = self.io.as_mut().ok_or(SocketError::Closed)?.read(bytes);
+            budget.check().map_err(|_| SocketError::Budget)?;
+            match result {
+                Ok(n) if n != 0 && n <= bytes.len() => Ok(Some(n)),
+                Ok(0) => Err(SocketError::Eof),
+                Ok(_) => Err(SocketError::Count),
+                Err(error) if pending(&error) => Ok(None),
+                Err(_) => Err(SocketError::Transport),
+            }
+        })();
+        if result.is_err() {
+            self.close();
+            bytes.fill(0);
+        }
+        result
     }
     fn poll(
         &mut self,
@@ -225,6 +322,36 @@ mod native {
         }
         pub(crate) fn is_open(&self) -> bool {
             self.inner.is_open()
+        }
+        pub(crate) fn read_prelude(
+            &mut self,
+            prelude: &mut crate::intro::Prelude,
+            budget: &AttemptBudget,
+        ) -> Result<crate::intro::HelloStep, SocketError> {
+            self.inner.read_prelude(prelude, budget)
+        }
+        #[cfg(test)]
+        pub(crate) fn write_cipher(
+            &mut self,
+            bytes: &[u8],
+            budget: &AttemptBudget,
+        ) -> Result<Option<usize>, SocketError> {
+            self.inner.write_cipher(bytes, budget)
+        }
+        #[cfg(test)]
+        pub(crate) fn read_cipher(
+            &mut self,
+            bytes: &mut [u8],
+            budget: &AttemptBudget,
+        ) -> Result<Option<usize>, SocketError> {
+            self.inner.read_cipher(bytes, budget)
+        }
+        #[cfg(test)]
+        pub(crate) fn is_loopback(&self) -> bool {
+            self.inner.io.as_ref().is_some_and(|io| {
+                io.0.peer_addr().is_ok_and(|addr| addr.ip().is_loopback())
+                    && io.0.local_addr().is_ok_and(|addr| addr.ip().is_loopback())
+            })
         }
         pub(crate) fn poll(
             &mut self,

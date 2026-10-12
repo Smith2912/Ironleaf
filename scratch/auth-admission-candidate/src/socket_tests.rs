@@ -414,3 +414,92 @@ fn refusal_only_writes_and_closes_after_actual_final_drain() -> Result<(), Socke
     );
     Ok(())
 }
+
+#[test]
+fn prelude_reads_only_this_transport_and_keeps_opaque_tail() -> Result<(), SocketError> {
+    use ironleaf_java::login::{self, LoginLimits, ServerboundLogin};
+    use ironleaf_wire::frame::{FrameLimits, encode_uncompressed};
+    let limits = FrameLimits {
+        maximum_body_bytes: 1024,
+        maximum_length_prefix_bytes: 3,
+    };
+    let mut payload = vec![0x89, 6, 9];
+    payload.extend_from_slice(b"localhost");
+    payload.extend([0x63, 0xe7, 2]);
+    let mut bytes = encode_uncompressed(0, &payload, limits).map_err(|_| SocketError::Cutover)?;
+    let hello = login::encode_serverbound(
+        &ServerboundLogin::Hello {
+            name: "Fixture77",
+            profile_id: [0x42; 16],
+        },
+        LoginLimits {
+            maximum_payload_bytes: 127,
+            maximum_array_bytes: 0,
+            maximum_rest_bytes: 0,
+        },
+    )
+    .map_err(|_| SocketError::Cutover)?;
+    bytes.extend(encode_uncompressed(0, &hello, limits).map_err(|_| SocketError::Cutover)?);
+    bytes.extend([9, 1, 0xff, 0x81, 0]);
+    let (mut owner, _, trace) = fixture(vec![], vec![ReadPlan::Data(bytes)], vec![]);
+    let mut prelude = crate::intro::Prelude::new();
+    let budget = budget()?;
+    assert_eq!(
+        owner.read_prelude(&mut prelude, &budget)?,
+        crate::intro::HelloStep::Parsed
+    );
+    assert_eq!(
+        owner.read_prelude(&mut prelude, &budget)?,
+        crate::intro::HelloStep::Parsed
+    );
+    assert_eq!(trace.borrow().as_slice(), [Call::Read(4096)]);
+    let ready = prelude.take_ready().map_err(|_| SocketError::Cutover)?;
+    assert_eq!(ready.name(), "Fixture77");
+    assert_eq!(ready.tail(), [9, 1, 0xff, 0x81, 0]);
+    assert!(owner.scratch.iter().all(|byte| *byte == 0));
+    owner.close();
+    Ok(())
+}
+
+#[test]
+fn private_cipher_syscalls_report_only_validated_counts_and_close_on_fault()
+-> Result<(), SocketError> {
+    let (mut owner, _, trace) = fixture(
+        vec![],
+        vec![
+            ReadPlan::Error(io::ErrorKind::Interrupted),
+            ReadPlan::Data(vec![7, 8]),
+        ],
+        vec![
+            WritePlan::Error(io::ErrorKind::WouldBlock),
+            WritePlan::Count(2),
+            WritePlan::Count(4),
+        ],
+    );
+    let budget = budget()?;
+    let mut input = [0; 4];
+    assert_eq!(owner.write_cipher(&[1, 2, 3], &budget)?, None);
+    assert_eq!(owner.write_cipher(&[1, 2, 3], &budget)?, Some(2));
+    assert_eq!(owner.read_cipher(&mut input, &budget)?, None);
+    assert_eq!(owner.read_cipher(&mut input, &budget)?, Some(2));
+    assert_eq!(&input[..2], &[7, 8]);
+    assert_eq!(owner.write_cipher(&[3], &budget), Err(SocketError::Count));
+    assert!(!owner.is_open());
+    assert_eq!(trace.borrow().last(), Some(&Call::Close));
+    let (mut over, _, _) = fixture(vec![], vec![ReadPlan::Count(5)], vec![]);
+    assert_eq!(
+        over.read_cipher(&mut input, &budget),
+        Err(SocketError::Count)
+    );
+    assert!(input.iter().all(|b| *b == 0));
+    assert!(!over.is_open());
+    let (mut eof, _, _) = fixture(vec![], vec![ReadPlan::Count(0)], vec![]);
+    input.fill(9);
+    assert_eq!(eof.read_cipher(&mut input, &budget), Err(SocketError::Eof));
+    assert!(input.iter().all(|b| *b == 0));
+    assert!(!eof.is_open());
+    let (mut zero, _, _) = fixture(vec![], vec![], vec![WritePlan::Count(0)]);
+    assert_eq!(zero.write_cipher(&[1], &budget), Err(SocketError::Count));
+    assert!(!zero.is_open());
+    Ok(())
+}

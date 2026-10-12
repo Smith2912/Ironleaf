@@ -1,71 +1,80 @@
-# Private connection admission composition (M76)
+# Private same-socket composition and closed fixture (M77)
 
-Original isolated library with unsafe forbidden, four security Clippy denies and
+Original isolated library, unsafe forbidden, four security Clippy denies and
 publication disabled. Production has no dependency/startup edge to this package.
-Every AdmissionCandidate still returns QualificationIncomplete. Default Evidence
-is privately uninhabited: no public mock crypto/service/receipt/hash/UUID factory
-can construct it. There is no Login Success, actor grant or admission API.
+AdmissionCandidate remains ALWAYS QualificationIncomplete. Default Evidence is
+privately uninhabited; no mocked crypto/service/receipt/UUID/hash factory can create
+public admission. No public configuration/Success continuation or listener exists.
 
-Under native-http, ConnectionAdmissionOwner::new now CONSUMES one TcpStream and
-actual NativeLogin with bounded requested name, absolute budget and cancellation.
-The socket is permanently private/nonblocking beside the same native cutover,
-service and lifecycle. No Clone/socket getter/extraction/replacement/reconnect,
-public byte feed, raw output or caller-supplied write-consume method remains.
-A new socket requires a fresh owner. Native key generation still precedes this
-constructor, so an independent supervisor must cover it before any native work.
-Same-socket handshake/Login Hello parsing is NOT implemented: requested name is
-still a bounded caller claim. Preexisting cloned/inherited socket descriptors
-cannot be detected here; exclusive ambient custody is a host prerequisite.
+Under native-http, PendingSocketLogin::new consumes TcpStream, actual NativeLogin,
+absolute deadline and cancellation, with NO caller name. Its only introduction
+input comes from that same private nonblocking socket. It parses canonical bounded
+protocol777 LOGIN2 handshake then Login Hello, copies a nonempty name<=16UTF16 units/
+48UTF8 bytes, discards the claimed UUID as identity evidence, and retains every
+following byte raw (KEY framing/coalesced encrypted tail included). It parses at
+most those two frames per call in an8192-byte buffer. Malformed/version/selector/
+capacity faults clear/close; fragmented input remains pending. The ready metadata
+is private and cannot be constructed through public APIs.
 
-poll_io invokes the PRIVATE shared syscall-custody core: at most one4096-byte
-write and read, output first, exact successful returned write counts advance
-request/ciphertext custody. WouldBlock/Interrupted retain bytes; zero write, EOF,
-invalid count, IO/crypto/budget faults close socket and both native directions.
-Observed budget checks occur before and after syscalls/transforms; a syscall can
-outlive the cooperative deadline. Counts prove OS acceptance, not peer receipt.
-KEY may buffer while the plaintext request drains; processing begins only after
-actual request drain and happens once. Coalesced raw encrypted tail retains the
-same cipher offsets, including outer prefixes. Pending plaintext blocks further
-reads BEFORE the syscall; local plaintext consume remains trusted bounded input
-processing, not auth/write authority. Refusal suppresses reads and drains fixed
-already-encrypted Disconnect once before closing the socket.
+Consuming into_auth transfers the SAME socket/key/challenge/deadline/cancellation
+once, feeds untouched raw tail into NativeCutover, and disarms pending-owner cleanup
+only after successful transfer. It neither processes KEY before actual request drain
+nor resets budgets. The old public stream+name ConnectionAdmissionOwner constructor
+is removed. No Clone/getter/extraction/replacement/reconnect/raw byte feed or caller
+write-count method exists. Native key generation precedes Pending construction:
+external supervision must begin before it. Prior socket aliases/inherited descriptors
+cannot be detected by Rust ownership; fresh accept/move without clone is a premise.
 
-Only the owner's actual live native pair yields the hash for its own sealed
-service request with immutable requested name. First admitted future poll burns
-one strict composition attempt before await; pre-refusal and unpolled future drop
-burn nothing. Private AttemptGuard transfers socket/cipher/cancellation/lifecycle
-custody together into the borrowed actual result. Error after begin, future drop,
-result discard/drop or owner drop cancels service and closes BOTH socket and cipher.
-Getters recheck socket-open state, hash, service/lifecycle generation/attempt,
-deadline and retained sealed bodies. Numeric metadata/UUID/name/hash copies carry
-no freshness or permission. No public successful candidate can be manufactured
-from a SocketStep or a mock diagnostic. Readonly escaped slices have no continuing
-freshness after a deadline crossing.
+poll_io invokes the private shared syscall-custody core, at most one4096-byte write
+and read. Exact successful OS counts alone advance output. Pending/interrupted
+retain ciphertext; EOF/zero write/fault/invalid count/budget/crypto failure closes
+socket and cipher. KEY processes once after actual plaintext request drain; raw
+tail and later input retain native offsets. Pending plaintext blocks reads; refusal
+only drains already-encrypted Disconnect. Counts prove local acceptance, not peer
+receipt. Deadline checks are cooperative and cannot preempt syscalls/native calls.
 
-The exclusive suspended service future/result prevents concurrent poll_io. Peer
-EOF is therefore observed only on an actual later read, not promptly during await
-or retained plaintext/result. Deadline/cancel/drop cleanup is separate. No async
-peer-death monitor, physical socket alias proof, optimizer-resistant erasure,
-actual CFB8/TLS/service/worker test or native interruption follows from source.
+Only the owner's actual pair yields its private digest for its own sealed service
+request with same-socket derived name. First admitted poll burns the attempt before
+await. Actual Evidence holds socket/cipher/service/lifecycle/budget and getters
+recheck correspondence; after-begin error/future drop/result discard/owner drop
+cancel and close all. The suspended service future/result prevents concurrent IO,
+so EOF detection during await/result/plaintext custody remains deferred. Copied
+UUID/hash/name/SocketStep metadata is never authority. No public mock can substitute.
 
-Required DNS policy remains externally supervised fresh attempt work with12s
-termination trigger, starting BEFORE native/DNS calls, budget<=10s, whole-domain
-termination and awaited reap/verified emptiness before capacity release. The trigger
-is not a completed lifetime guarantee. Per-attempt isolation and descendant cleanup
-are not established by ordinary child processes or by Railway container existence.
-No backend/security setting or network permission changed in M76.
+PRIVATE cfg(test,native-http) handoff obtains actual sealed evidence internally,
+retains it throughout the same encrypted adapter, frames Login Finished from that
+profile, drains matching ciphertext using actual syscall counts and requires exact
+canonical ACK01 03 without residue. It then owns the existing DiagnosticConnection
+configuration/bootstrap/model on that SAME socket/pair. Partial output retains exact
+plaintext↔ciphertext correspondence; there is no second pair, re-encryption on
+Pending/partial writes, key export, copied receipt or arbitrary socket setter.
+The explicit fixture-session nonce[0x77;16] is synthetic and distinct from service
+UUID; it is not a production session-nonce policy. Fresh configuration/bootstrap
+preflight occurs before HTTP/Finished. Only private read EOF has a preserved EOF
+classification; other faults cannot be counted as successful closure.
 
-Default tests: six private lifecycle plus eight private shared socket-pump mock
-bodies; one compile-fail doc prevents candidate field construction. The mocks use
-original scripted IO/cipher controls, no TcpStream, native or service execution,
-and never mint AdmissionCandidate. Budget cancellation is mocked before/during IO;
-expiry follows source-reviewed shared checks, not a new timed socket experiment.
-The wrapper/native-http feature is source-reviewed but NOT typechecked/linked/run
-at M76 in this source environment. Parent's M73 combined compilation applies only
-to that earlier immutable pin. Receiver must compile/check borrows/!Send/!Sync and
-qualify actual TCP/native/HTTP against the new pin.
+The supported native unit entry is ignored, loopback-only and requires explicit
+receiver intent, exact fixture hosts/CA controls, fresh single-key process, independent
+watchdog and reviewed external client/TLS peers. It remains UNCOMPILED/UNRUN here at
+native-http. Normal builds expose neither that entry nor a successful admission
+transition. Its original10s deadline starts before native initialization and remains
+unchanged through auth/config/model; there is NO longer-lived play transition.
+Conservative outbound fixture reservation must fit existing native64-update/256KiB
+quotas. Inbound segmentation/quota failures still refuse; no counters reset and no
+unrestricted gameplay or Minecraft client compatibility is asserted.
 
-The existing host DiagnosticConnection separately joins actual configuration
-write/ACK custody and bootstrap/model code using scripted transports. It is
-explicitly diagnostic and not attached to this owner yet. Exact absent wiring and
-host requirements are in [M76 handoff](../../docs/M76_SOCKET_STATE_HANDOFF.md).
+Default evidence:26 original tests (six private lifecycle, ten shared IO mocks,
+eight intro parser bodies, two handoff correspondence/preflight bodies) and one
+private-construction compile-fail document. None opens TCP or runs native/TLS/HTTP.
+The cutover package separately has13 mock bodies. Defaults pass fmt/offline check/
+Rust no-run linking/Clippy; combined feature/new pending/actual continuation/ignored
+entry require qualified receiver type/link/borrow/runtime checks at the NEW pin.
+Dependency lock has177 packages; all161 registry blocks remain byte-identical to
+M76, with only original internal fixture paths and already-locked Tokio1.53.2 added.
+
+Required containment policy remains externally supervised work with12s termination
+trigger, native budget<=10s, whole-domain kill/awaited reap/verified emptiness before
+capacity release. Trigger is not a completed lifetime guarantee. No backend, bwrap,
+security, network or Railway setting changed. Exact supported test command, finite
+closed-loopback matrix and remaining client/runtime gates are in
+[M77 handoff](../../docs/M77_SAME_SOCKET_CLOSED_HANDOFF.md).

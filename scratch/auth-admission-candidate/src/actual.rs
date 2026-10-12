@@ -1,6 +1,9 @@
 //! Actual opaque native owner + actual sealed service path, never mock providers.
+#[cfg(test)]
+use crate::socket::SocketError;
 use crate::{
     AdmissionCandidate, AdmissionError,
+    intro::{HelloStep, Prelude},
     socket::{SocketCustody, SocketStep},
     state,
 };
@@ -83,10 +86,140 @@ impl Hash {
     }
 }
 
-/// Owns one consumed socket and its private cipher/service attempt. Caller must
-/// supply exclusive ambient socket custody (preexisting FD aliases cannot be
-/// detected here) and a qualified isolated worker. Name is still a caller claim:
-/// bounded same-socket handshake/Login Hello parsing remains a separate gate.
+/// Pending same-socket handshake/Login Hello custody. No caller name/UUID/bytes
+/// can supply the private parsed identity claim. Native construction precedes
+/// this owner and still requires the independent prelaunch watchdog.
+/// Descriptor aliases created before handoff cannot be detected here.
+pub struct PendingSocketLogin {
+    socket: Option<SocketCustody>,
+    login: Option<NativeLogin>,
+    prelude: Prelude,
+    budget: AttemptBudget,
+    cancellation: Cancellation,
+    transferred: bool,
+}
+impl core::fmt::Debug for PendingSocketLogin {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("PendingSocketLogin { content: [redacted] }")
+    }
+}
+impl PendingSocketLogin {
+    pub fn new(
+        stream: TcpStream,
+        login: NativeLogin,
+        deadline: Instant,
+        cancellation: Cancellation,
+    ) -> Result<Self, AdmissionError> {
+        let budget = AttemptBudget::new(deadline, cancellation.clone()).map_err(budget_error)?;
+        budget.check().map_err(budget_error)?;
+        let socket = SocketCustody::new(stream).map_err(|_| AdmissionError::Socket)?;
+        budget.check().map_err(budget_error)?;
+        Ok(Self {
+            socket: Some(socket),
+            login: Some(login),
+            prelude: Prelude::new(),
+            budget,
+            cancellation,
+            transferred: false,
+        })
+    }
+    fn close(&mut self) {
+        self.cancellation.cancel();
+        if let Some(socket) = self.socket.as_mut() {
+            socket.close();
+        }
+        self.socket = None;
+        self.login = None;
+    }
+    /// Closed fixture route only, never a caller-supplied address assertion.
+    #[cfg(test)]
+    pub(super) fn is_loopback(&self) -> Result<bool, AdmissionError> {
+        self.budget.check().map_err(budget_error)?;
+        let socket = self.socket.as_ref().ok_or(AdmissionError::Socket)?;
+        Ok(socket.is_open() && socket.is_loopback())
+    }
+    /// At most one bounded read on the permanently owned socket. Once parsed,
+    /// this stops reading and retains every coalesced trailing byte as raw tail.
+    pub fn poll_hello(&mut self) -> Result<HelloStep, AdmissionError> {
+        if let Err(error) = self.budget.check() {
+            self.close();
+            return Err(budget_error(error));
+        }
+        let result = match self.socket.as_mut() {
+            Some(socket) => socket.read_prelude(&mut self.prelude, &self.budget),
+            None => return Err(AdmissionError::Socket),
+        };
+        match result {
+            Ok(step) => {
+                if let Err(error) = self.budget.check() {
+                    self.close();
+                    return Err(budget_error(error));
+                }
+                Ok(step)
+            }
+            Err(_) => {
+                self.close();
+                Err(AdmissionError::Socket)
+            }
+        }
+    }
+    /// Consumes the pending owner; failure closes socket/native custody. No
+    /// deadline reset, new socket or externally supplied name/tail is accepted.
+    pub fn into_auth(mut self) -> Result<ConnectionAdmissionOwner, AdmissionError> {
+        self.budget.check().map_err(budget_error)?;
+        if !self.socket.as_ref().is_some_and(|socket| socket.is_open()) {
+            return Err(AdmissionError::Socket);
+        }
+        let parsed = self
+            .prelude
+            .take_ready()
+            .map_err(|_| AdmissionError::Input)?;
+        let name = Name::new(parsed.name())?;
+        let login = self.login.take().ok_or(AdmissionError::Refused)?;
+        let mut cutover = NativeCutover::new(login, self.budget.deadline())
+            .map_err(|_| AdmissionError::Cutover)?;
+        if let Err(error) = self.budget.check() {
+            cutover.transport_fault();
+            return Err(budget_error(error));
+        }
+        if cutover.receive(parsed.tail()).is_err() {
+            cutover.transport_fault();
+            return Err(AdmissionError::Cutover);
+        }
+        if let Err(error) = self.budget.check() {
+            cutover.transport_fault();
+            return Err(budget_error(error));
+        }
+        let Some(socket) = self.socket.take() else {
+            cutover.transport_fault();
+            return Err(AdmissionError::Socket);
+        };
+        // Every fallible operation completed while pending owned the socket.
+        // Disarm only after construction; otherwise pending Drop cancels the
+        // same token and would invalidate the successful transferred owner.
+        let owner = ConnectionAdmissionOwner::from_prelude(
+            socket,
+            name,
+            cutover,
+            self.budget.clone(),
+            self.cancellation.clone(),
+        );
+        self.transferred = true;
+        Ok(owner)
+    }
+}
+impl Drop for PendingSocketLogin {
+    fn drop(&mut self) {
+        if !self.transferred {
+            self.close();
+        }
+    }
+}
+
+/// Owns the same consumed socket and its private cipher/service attempt. Only
+/// PendingSocketLogin can construct this from its private parsed Hello claim.
+/// The name is a request claim, never an authenticated identity; claimed UUID
+/// is discarded by the prelude. Ambient alias/worker qualification remains required.
 /// Neither construction nor the feature flag proves that external containment.
 /// No injectable service receipt, UUID, hash, endpoint, mock backend or grant API.
 pub struct ConnectionAdmissionOwner {
@@ -105,19 +238,14 @@ impl core::fmt::Debug for ConnectionAdmissionOwner {
     }
 }
 impl ConnectionAdmissionOwner {
-    pub fn new(
-        stream: TcpStream,
-        name: &str,
-        login: NativeLogin,
-        deadline: Instant,
+    fn from_prelude(
+        socket: SocketCustody,
+        name: Name,
+        cutover: NativeCutover,
+        budget: AttemptBudget,
         cancellation: Cancellation,
-    ) -> Result<Self, AdmissionError> {
-        let name = Name::new(name)?;
-        let budget = AttemptBudget::new(deadline, cancellation.clone()).map_err(budget_error)?;
-        budget.check().map_err(budget_error)?;
-        let socket = SocketCustody::new(stream).map_err(|_| AdmissionError::Socket)?;
-        let cutover = NativeCutover::new(login, deadline).map_err(|_| AdmissionError::Cutover)?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             socket,
             cutover,
             service: ServiceOwner::new(),
@@ -126,7 +254,7 @@ impl ConnectionAdmissionOwner {
             budget,
             cancellation,
             refusal_staged: false,
-        })
+        }
     }
     fn check_mut(&mut self) -> Result<(), AdmissionError> {
         if let Err(error) = self.budget.check() {
@@ -142,6 +270,11 @@ impl ConnectionAdmissionOwner {
             return Err(AdmissionError::Cutover);
         }
         Ok(())
+    }
+    #[cfg(test)]
+    pub(super) fn is_loopback(&self) -> Result<bool, AdmissionError> {
+        self.budget.check().map_err(budget_error)?;
+        Ok(self.socket.is_open() && self.socket.is_loopback())
     }
     /// One bounded nonblocking read/write pass on ONLY the consumed socket.
     /// Successful OS counts alone advance output; no supplied bytes/counts can
@@ -202,7 +335,7 @@ impl ConnectionAdmissionOwner {
     /// Original strict one composition per generation, burned at admitted begin
     /// on FIRST POLL before awaiting. Pre-refusal before begin burns nothing.
     /// Dropping an unpolled future starts nothing. A live future/result exclusively
-    /// borrows this owner; reconnect/cutover mutation cannot overlap it.
+    /// borrows this owner; socket/cutover mutation cannot overlap it.
     ///
     /// ```compile_fail
     /// use ironleaf_auth_admission_candidate::ConnectionAdmissionOwner;
@@ -369,7 +502,7 @@ impl Drop for Evidence<'_> {
     }
 }
 impl Evidence<'_> {
-    fn check(&self) -> Result<(), AdmissionError> {
+    pub(super) fn check(&self) -> Result<(), AdmissionError> {
         self.budget.check().map_err(budget_error)?;
         if !self.socket.is_open() {
             return Err(AdmissionError::Socket);
@@ -394,6 +527,149 @@ impl Evidence<'_> {
             .candidate_uuid()
             .map_err(|_| AdmissionError::Service)?;
         self.budget.check().map_err(budget_error)
+    }
+    #[cfg(test)]
+    fn close(&mut self) {
+        self.cancellation.cancel();
+        self.socket.close();
+        self.cutover.transport_fault();
+    }
+    #[cfg(test)]
+    pub(super) fn deadline(&self) -> Result<Instant, AdmissionError> {
+        self.check()?;
+        Ok(self.budget.deadline())
+    }
+    #[cfg(test)]
+    pub(super) fn is_loopback(&self) -> Result<bool, AdmissionError> {
+        self.check()?;
+        Ok(self.socket.is_loopback())
+    }
+    #[cfg(test)]
+    pub(super) fn stage_diagnostic_output(&mut self, bytes: &[u8]) -> Result<(), AdmissionError> {
+        let result = (|| {
+            self.check()?;
+            self.cutover
+                .stage_diagnostic_output(bytes)
+                .map_err(|_| AdmissionError::Cutover)?;
+            self.check()
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+    #[cfg(test)]
+    pub(super) fn cipher_output(&self) -> Result<&[u8], AdmissionError> {
+        self.check()?;
+        self.cutover.output().map_err(|_| AdmissionError::Cutover)
+    }
+    /// Write only this pair's retained output. No foreign ciphertext/count can
+    /// claim drain. Pending retains it; successful actual count is consumed once.
+    #[cfg(test)]
+    pub(super) fn write_cipher(&mut self, maximum: usize) -> Result<Option<usize>, AdmissionError> {
+        let result = (|| {
+            self.check()?;
+            if maximum == 0 || maximum > 4096 {
+                return Err(AdmissionError::Input);
+            }
+            let bytes = self.cutover.output().map_err(|_| AdmissionError::Cutover)?;
+            let offered = bytes.len().min(maximum);
+            if offered == 0 {
+                return Ok(None);
+            }
+            let count = self
+                .socket
+                .write_cipher(&bytes[..offered], &self.budget)
+                .map_err(|_| AdmissionError::Socket)?;
+            self.check()?;
+            if let Some(n) = count {
+                if n == 0 || n > offered {
+                    return Err(AdmissionError::Socket);
+                }
+                self.cutover
+                    .consume_output(n)
+                    .map_err(|_| AdmissionError::Cutover)?;
+            }
+            self.check()?;
+            Ok(count)
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+    #[cfg(test)]
+    pub(super) fn pending_plaintext(&self) -> Result<bool, AdmissionError> {
+        self.check()?;
+        Ok(!self
+            .cutover
+            .plaintext()
+            .map_err(|_| AdmissionError::Cutover)?
+            .is_empty())
+    }
+    /// Consume retained plaintext first, otherwise read/decrypt one bounded raw
+    /// segment from the SAME socket/pair. No detached raw-input injection exists.
+    /// Failure clears the caller buffer logically; no optimizer-resistant erasure.
+    #[cfg(test)]
+    pub(super) fn read_plaintext(
+        &mut self,
+        output: &mut [u8],
+    ) -> Result<Option<usize>, AdmissionError> {
+        let result = (|| {
+            self.check()?;
+            if output.is_empty() || output.len() > 4096 {
+                return Err(AdmissionError::Input);
+            }
+            if self
+                .cutover
+                .plaintext()
+                .map_err(|_| AdmissionError::Cutover)?
+                .is_empty()
+            {
+                let mut raw = [0; 4096];
+                let read = self
+                    .socket
+                    .read_cipher(&mut raw, &self.budget)
+                    .map_err(|error| match error {
+                        SocketError::Eof => AdmissionError::SocketEof,
+                        _ => AdmissionError::Socket,
+                    })?;
+                self.check()?;
+                let Some(n) = read else {
+                    return Ok(None);
+                };
+                if n == 0 || n > raw.len() {
+                    return Err(AdmissionError::Socket);
+                }
+                let decrypted = self
+                    .cutover
+                    .receive(&raw[..n])
+                    .map_err(|_| AdmissionError::Cutover);
+                raw.fill(0);
+                decrypted?;
+                self.check()?;
+            }
+            let plain = self
+                .cutover
+                .plaintext()
+                .map_err(|_| AdmissionError::Cutover)?;
+            let count = plain.len().min(output.len());
+            if count == 0 {
+                return Err(AdmissionError::Cutover);
+            }
+            output[..count].copy_from_slice(&plain[..count]);
+            self.check()?;
+            self.cutover
+                .consume_plaintext(count)
+                .map_err(|_| AdmissionError::Cutover)?;
+            self.check()?;
+            Ok(Some(count))
+        })();
+        if result.is_err() {
+            output.fill(0);
+            self.close();
+        }
+        result
     }
     pub(crate) fn uuid(&self) -> Result<[u8; 16], AdmissionError> {
         self.check()?;
