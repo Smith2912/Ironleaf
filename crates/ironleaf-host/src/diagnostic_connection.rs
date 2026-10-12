@@ -21,6 +21,7 @@ const FRAMES: usize = 320;
 const BYTES: usize = 2_097_152;
 #[derive(Debug)]
 pub enum DiagnosticError {
+    ShutdownInProgress,
     ShutdownFrame,
     Quiescing,
     Control(crate::keepalive::ControlError),
@@ -177,6 +178,9 @@ impl<T: BoundedTransport> BoundedConnection<T> {
     }
     /// Output-only terminal transition. Quiesced is not a protocol-close receipt.
     pub fn poll_quiesce(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
+        if !self.shutdown.is_empty() && !self.shutdown_done {
+            return Err(DiagnosticError::ShutdownInProgress);
+        }
         self.inner.quiescing = true;
         self.inner.poll()
     }
@@ -226,9 +230,15 @@ impl<T: BoundedTransport> BoundedConnection<T> {
         self.inner.close();
     }
     pub fn poll(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
+        if !self.shutdown.is_empty() && !self.shutdown_done {
+            return Err(DiagnosticError::ShutdownInProgress);
+        }
         self.inner.poll()
     }
     pub fn tick(&mut self) -> Result<bool, DiagnosticError> {
+        if !self.shutdown.is_empty() && !self.shutdown_done {
+            return Err(DiagnosticError::ShutdownInProgress);
+        }
         self.inner.tick()
     }
 }

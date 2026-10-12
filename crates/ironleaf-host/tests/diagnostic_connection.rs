@@ -1157,6 +1157,20 @@ fn reserved_final_byte_frame_preserves_pending_suffix_and_stages_once() -> Resul
     trace.borrow_mut().write_override = Some(0);
     assert!(!connection.poll_shutdown_frame(&frame).map_err(show)?);
     assert_eq!(trace.borrow().shutdown_stages, 1);
+    assert!(matches!(
+        connection.poll_quiesce(),
+        Err(DiagnosticError::ShutdownInProgress)
+    ));
+    assert!(matches!(
+        connection.poll(),
+        Err(DiagnosticError::ShutdownInProgress)
+    ));
+    assert!(matches!(
+        connection.tick(),
+        Err(DiagnosticError::ShutdownInProgress)
+    ));
+    assert!(!connection.is_closed());
+    assert_eq!(trace.borrow().shutdown_stages, 1);
     trace.borrow_mut().write_override = Some(1);
     let mut done = false;
     for _ in 0..16 {
@@ -1172,5 +1186,56 @@ fn reserved_final_byte_frame_preserves_pending_suffix_and_stages_once() -> Resul
     assert!(trace.borrow().shutdown_suffix.is_empty());
     assert_eq!(trace.borrow().drops, 1);
     assert!(connection.poll_shutdown_frame(&frame).map_err(show)?); // no secondstage/write
+    Ok(())
+}
+
+#[test]
+fn reviewed_ascii_disconnect_frame_drains_once_with_interleaving_refusal() -> Result<(), String> {
+    let (mut connection, trace) = bounded_owner(
+        controls_and_actions(0)?,
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    for _ in 0..128 {
+        connection.poll().map_err(show)?;
+        if trace.borrow().play == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        connection.poll_quiesce().map_err(show)?,
+        DiagnosticProgress::Quiesced
+    );
+    let body = ironleaf_java::play_disconnect::encode_literal("Bye").map_err(show)?;
+    let frame = encode_uncompressed(
+        ironleaf_java::play_disconnect::PACKET_ID,
+        &body,
+        FrameLimits {
+            maximum_body_bytes: 511,
+            maximum_length_prefix_bytes: 5,
+        },
+    )
+    .map_err(show)?;
+    assert_eq!(frame, [7, 0x20, 8, 0, 3, 0x42, 0x79, 0x65]);
+    let start = trace.borrow().writes.len();
+    trace.borrow_mut().write_override = Some(1);
+    assert!(!connection.poll_shutdown_frame(&frame).map_err(show)?);
+    assert_eq!(trace.borrow().writes.len() - start, 1);
+    assert!(matches!(
+        connection.poll_quiesce(),
+        Err(DiagnosticError::ShutdownInProgress)
+    ));
+    assert!(matches!(
+        connection.poll(),
+        Err(DiagnosticError::ShutdownInProgress)
+    ));
+    for _ in 0..16 {
+        if connection.poll_shutdown_frame(&frame).map_err(show)? {
+            break;
+        }
+    }
+    assert!(connection.is_closed());
+    assert_eq!(trace.borrow().shutdown_stages, 1);
+    assert_eq!(trace.borrow().writes[start..], frame);
+    assert_eq!(trace.borrow().actions, 0);
     Ok(())
 }

@@ -31,6 +31,7 @@ pub use status::{StatusError, StatusInfo};
 pub mod retained_sizes;
 
 pub mod play;
+pub mod play_disconnect;
 pub mod play_frame;
 
 pub mod bootstrap_state;

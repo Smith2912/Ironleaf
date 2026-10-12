@@ -95,6 +95,18 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
     let auth_deadline = started + config.policy().auth_limit;
     let whole_deadline = started + config.policy().whole_limit;
     let play_deadline = whole_deadline - crate::config::TERMINAL_SAVE_RESERVE;
+    let body = ironleaf_java::play_disconnect::encode_literal("Private playtest finished")
+        .map_err(|_| LaunchError::Runtime("fixed disconnect literal rejected"))?;
+    let shutdown_frame = ironleaf_wire::frame::encode_uncompressed(
+        ironleaf_java::play_disconnect::PACKET_ID,
+        &body,
+        ironleaf_wire::frame::FrameLimits {
+            maximum_body_bytes: 511,
+            maximum_length_prefix_bytes: 5,
+        },
+    )
+    .map_err(|_| LaunchError::Runtime("fixed disconnect framing rejected"))?;
+
     fresh(auth_deadline)?;
     let (configuration, bootstrap, world_store, world_epoch) = match config.world_mode() {
         crate::config::WorldMode::Fresh => {
@@ -314,8 +326,33 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
                 "terminal retained output drain unconfirmed",
             ));
         }
-        // Output-only quiescence is never claimed as protocol disconnect. No
-        // final Play frame is emitted until its finite contract is supplied.
+        let mut final_frame_drained = false;
+        if output_drained && !connection.is_closed() {
+            for _ in 0..MAXIMUM_POLLS {
+                if Instant::now() >= drain_deadline {
+                    break;
+                }
+                match connection.poll_shutdown_frame(&shutdown_frame) {
+                    Ok(true) => {
+                        final_frame_drained = true;
+                        break;
+                    }
+                    Ok(false) => {
+                        tokio::time::sleep(
+                            PAUSE.min(drain_deadline.saturating_duration_since(Instant::now())),
+                        )
+                        .await
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        if result.is_ok() && !final_frame_drained {
+            result = Err(LaunchError::Runtime(
+                "final disconnect frame drain unconfirmed",
+            ));
+        }
+        // Actual output count is not peer receipt, world save or worker cleanup.
         connection.close();
         cancellation.cancel();
         let editor = connection
