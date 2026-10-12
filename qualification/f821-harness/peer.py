@@ -97,7 +97,10 @@ def health(frames):
  raise AssertionError('health not decoded')
 def finished(frames):
  identity,p=frames.read();assert identity==2;uuid=p[:16];name,at=array(p,16);count=integer(p,at);assert count;props,at=count
- assert uuid==bytes(15)+b'\1' and uuid!=bytes([0x44])*16 and name==b'Fixture77' and props==0 and p[at:]==bytes([0x77])*16
+ session_nonce=p[at:]
+ assert uuid==bytes(15)+b'\1' and uuid!=bytes([0x44])*16 and name==b'Fixture77' and props==0
+ assert len(session_nonce)==16 and session_nonce not in (bytes(16),uuid,bytes([0x44])*16,bytes([0x77])*16)
+ return hashlib.sha256(session_nonce).hexdigest()
 def final_disconnect(frames):
  identity,p=frames.read();assert identity==0x20 and p==b'\x08\x00\x19Private playtest finished'
 def answer_keepalive(frames,send):
@@ -151,7 +154,7 @@ def main():
     if CASE.startswith('tls-') or CASE=='encrypted-continuation' or CASE.startswith('replacement-'):control('expect',hash=digest)
     s.sendall(key[:1]);time.sleep(.01);s.sendall(key[1:]+tail);frames.cipher=decrypt;receipt['independently_derived_server_id']=digest
     if CASE.startswith('replacement-'):
-     finished(frames)
+     receipt['listener_session_nonce_sha256']=finished(frames)
      def send(data):s.sendall(encrypt.update(data))
      if CASE=='replacement-early-input':
       send(b'\1\3'+packet(3,b''));assert line(ctl)=='replacement-complete';eof(s)
@@ -167,7 +170,7 @@ def main():
      receipt['same_cipher_finished_config_bootstrap_model']=CASE!='replacement-early-input'
      receipt['terminal_checkpoint_reported']=True
     elif CASE=='encrypted-continuation':
-     finished(frames)
+     receipt['listener_session_nonce_sha256']=finished(frames)
      def send(data):s.sendall(encrypt.update(data))
      send(b'\1\3');configuration(frames,send);bootstrap(frames);actions(send);health(frames);s.shutdown(socket.SHUT_WR);eof(s)
      receipt['same_cipher_finished_config_bootstrap_model']=True
