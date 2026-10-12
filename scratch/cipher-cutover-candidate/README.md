@@ -58,9 +58,73 @@ pre-call limits, failed-attempt accounting, inconsistent counters, coalesced tai
 fragmented-update exhaustion, reservation/deadline checks and shutdown separation.
 
 No cleanup-bound transition exists in this component: bootstrap/play reservations
-remain unusable, the whole deadline never replaces auth expiry, and no16-action
+remain unusable, the whole deadline never replaces auth expiry, and no actual16-action
 play ledger runs. The legacy NativeCutover::new path remains the diagnostic
 10-second/64-update path; existing configuration diagnostics using that path do
 not enforce SessionPlan reservations. No compression or admission is introduced.
 Default17 tests and all-target Clippy passed; native source/link checks and runtime
 qualification are separate receipts, with no native runtime execution here.
+
+
+The private Ledger now includes Auth/Bootstrap/Play/Shutdown state and a16-action
+counter. Only cfg(test) functions carrying a private original MockCleanup token
+can enter continuation. Bootstrap/play/shutdown after continuation enforce the
+original whole deadline, retain cumulative native work across stage boundaries,
+and spend only that stage's reservations; shutdown is absorbing. Auth shutdown
+continues to enforce auth expiry. The action cap neither replenishes on stages nor
+borrows shutdown credit. Three additional pure tests exercise all64 cumulative
+updates per direction, all16 actions, shutdown exclusion and distinct immutable
+deadline semantics. No native/public transition or cleanup factory exists, so
+actual planned owners still run only Auth/Shutdown under the auth deadline. This
+future ledger is source/test preparation behind closed admission, not playable
+or native/runtime evidence.
+
+M80 validation for this future-phase preparation: default formatting/all-target
+check/no-run link/all-target Clippy with warnings denied passed;20 pure tests
+passed within a60-second watchdog. The native feature separately passed all-target
+check/no-run link/all-target Clippy using explicit OPENSSL_DIR and
+IRONLEAF_OPENSSL_359_PREFIX=/workspace/tooling/openssl-3.5.9, OPENSSL_NO_VENDOR=1.
+Native test binaries were not executed. Owned target root was
+/tmp/ironleaf-m80-cipher-check; no runtime/host/admission qualification follows.
+
+
+M81 supersedes the M79/M80 closed-transition source gap with an optional
+bounded-session feature (native + the existing session-service/http path crate).
+NativeCutover::into_bounded_session consumes actual opaque AuthWorkComplete and
+returns NativeSessionCutover together with the sealed SessionProfile. The cutover
+requires an already attached SessionPlan, empty pending plaintext/output, exact
+original auth deadline equality, sealed request hash matching THIS pair's native
+hash, fresh auth before/after consuming release, and consistent cumulative usage.
+Comparison adds binding to the sealed completion; copied hashes/UUIDs alone cannot
+construct completion or enter continuation. The original Owner and cipher pair
+move directly; no replacement/reset/new backend or native symbol occurs.
+
+Bootstrap uses its reserved segments and the original predeclared whole deadline.
+enter_play is transport phase accounting after actual host ACK/loading checks;
+it requires empty pending buffers and grants no identity/public admission. Play
+uses its own reserved segments; action charges before mutation and closes at the
+17th attempt. stage_shutdown_output takes appropriate already-framed shutdown
+bytes, uses only shutdown reserves and closes on complete drain. Partial writes
+retain ciphertext without new updates. Drop clears Rust staging and drops the
+same pair. Session profile cancellation and the actual socket stay with the
+receiver's physical owner; no host assertion or boolean cleanup receipt is used.
+Production public admission and external listeners remain closed; new-feature
+compilation/link/runtime receipts must be stated separately for the exact pin.
+
+
+NativeSessionCutover::consume_output reports whether a successful final shutdown
+drain intentionally closed the owner, allowing the physical receiver to return
+the completed OS count and close without polling an already closed pair. Errors
+never report a successful drain. One additional source-only mock checks zero and
+partial drains, exact final close, retained charges/no extra transform, closed
+absorption and shutdown credit refusal before native use.
+
+M81 checks on this source: default formatting/all-target check/no-run link/
+all-target Clippy (-D warnings) passed and21 pure tests passed under a60-second
+watchdog. The bounded-session feature separately passed all-target check/no-run
+link/all-target Clippy with explicit3.5.9 prefix and OPENSSL_NO_VENDOR=1; no native
+binary was executed. Captured stdout/stderr logs are
+/tmp/ironleaf-m81-cipher-default-{fmt,check,link,clippy,test}.log and
+/tmp/ironleaf-m81-cipher-bounded-{check,link,clippy}.log; target root is
+/tmp/ironleaf-m81-cipher-check. Receipts apply to the checked source, with final
+commit/tree binding owned by the parent. No runtime/client/host admission receipt.

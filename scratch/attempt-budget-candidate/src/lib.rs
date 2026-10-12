@@ -61,6 +61,23 @@ impl AttemptBudget {
             cancellation,
         })
     }
+    /// Consumes the fresh auth budget, preserving its exact cancellation source.
+    /// The sealed actual caller supplies its whole deadline declared before
+    /// authentication. No post-authentication now-plus-duration extension.
+    pub fn into_session(self, whole_deadline: Instant) -> Result<SessionBudget, BudgetError> {
+        self.check()?;
+        let now = Instant::now();
+        if whole_deadline <= now || whole_deadline.duration_since(now) > Duration::from_secs(30) {
+            return Err(BudgetError::InvalidDeadline);
+        }
+        self.check()?;
+        Ok(SessionBudget {
+            inner: AttemptBudget {
+                deadline: whole_deadline,
+                cancellation: self.cancellation,
+            },
+        })
+    }
     /// Cancellation has priority over expiry. Checks actual monotonic time.
     pub fn check(&self) -> Result<(), BudgetError> {
         if self.cancellation.is_cancelled() {
@@ -123,6 +140,97 @@ impl AttemptBudget {
             }
         })
         .await
+    }
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+/// Sealed cooperative clock access for socket operations. Implementations only
+/// preserve a declared deadline and cancellation; no admission or cleanup
+/// authority follows, and detached work is not reaped by supervision.
+///
+/// ```compile_fail
+/// use ironleaf_attempt_budget_candidate::{BudgetClock, BudgetError};
+/// use std::{future::Future, time::{Duration, Instant}};
+/// struct Forged;
+/// impl BudgetClock for Forged {
+///     fn check(&self) -> Result<(), BudgetError> { Ok(()) }
+///     fn deadline(&self) -> Instant { Instant::now() }
+///     fn remaining(&self) -> Result<Duration, BudgetError> { Ok(Duration::from_secs(30)) }
+///     async fn supervise<F: Future>(&self, work: F) -> Result<F::Output, BudgetError> { Ok(work.await) }
+/// }
+/// ```
+pub trait BudgetClock: sealed::Sealed {
+    fn check(&self) -> Result<(), BudgetError>;
+    fn deadline(&self) -> Instant;
+    fn remaining(&self) -> Result<Duration, BudgetError>;
+    fn supervise<F: Future>(&self, work: F)
+    -> impl Future<Output = Result<F::Output, BudgetError>>;
+}
+impl sealed::Sealed for AttemptBudget {}
+impl BudgetClock for AttemptBudget {
+    fn check(&self) -> Result<(), BudgetError> {
+        AttemptBudget::check(self)
+    }
+    fn deadline(&self) -> Instant {
+        AttemptBudget::deadline(self)
+    }
+    fn remaining(&self) -> Result<Duration, BudgetError> {
+        AttemptBudget::remaining(self)
+    }
+    async fn supervise<F: Future>(&self, work: F) -> Result<F::Output, BudgetError> {
+        AttemptBudget::supervise(self, work).await
+    }
+}
+/// Whole-session cooperative budget with the original cancellation custody.
+/// A sealed actual wrapper must supply its absolute deadline declared before
+/// authentication. The constructor's 30-second accidental-use guard is not
+/// proof of that declaration. No fresh post-authentication duration is allowed.
+#[derive(Clone, Debug)]
+pub struct SessionBudget {
+    inner: AttemptBudget,
+}
+impl SessionBudget {
+    pub fn new(deadline: Instant, cancellation: Cancellation) -> Result<Self, BudgetError> {
+        let now = Instant::now();
+        if deadline <= now || deadline.duration_since(now) > Duration::from_secs(30) {
+            return Err(BudgetError::InvalidDeadline);
+        }
+        Ok(Self {
+            inner: AttemptBudget {
+                deadline,
+                cancellation,
+            },
+        })
+    }
+    pub fn check(&self) -> Result<(), BudgetError> {
+        self.inner.check()
+    }
+    pub fn deadline(&self) -> Instant {
+        self.inner.deadline()
+    }
+    pub fn remaining(&self) -> Result<Duration, BudgetError> {
+        self.inner.remaining()
+    }
+    /// Same drop and detached-work limitations as `AttemptBudget::supervise`.
+    pub async fn supervise<F: Future>(&self, work: F) -> Result<F::Output, BudgetError> {
+        self.inner.supervise(work).await
+    }
+}
+impl sealed::Sealed for SessionBudget {}
+impl BudgetClock for SessionBudget {
+    fn check(&self) -> Result<(), BudgetError> {
+        SessionBudget::check(self)
+    }
+    fn deadline(&self) -> Instant {
+        SessionBudget::deadline(self)
+    }
+    fn remaining(&self) -> Result<Duration, BudgetError> {
+        SessionBudget::remaining(self)
+    }
+    async fn supervise<F: Future>(&self, work: F) -> Result<F::Output, BudgetError> {
+        SessionBudget::supervise(self, work).await
     }
 }
 

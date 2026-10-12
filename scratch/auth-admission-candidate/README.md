@@ -110,3 +110,23 @@ listener; the facade itself does not prove that association or process-wide
 capacity. It owns up to four noncloneable physical leases per facade, using
 checked generations and terminal quarantine on uncertain release. The native
 worker’s existing one-key construction restriction remains unchanged.
+
+Current M80 supersedes the transition gaps above: approved success-only completed
+request custody now permits a consuming actual bounded-session path. It does not
+claim all helpers/threads reaped. ConnectionAdmissionOwner::obtain_bounded_session
+moves Evidence and its sealed profile, same socket, cipher pair, cancellation and
+listener lease into distinct BoundedSessionOwner. The original preinstalled plan
+supplies whole expiry; no auth-expiring getter remains in session custody and no
+cumulative counter resets. Host BoundedConnection enters Play only after full
+configuration/bootstrap gates and charges at most16 complete framed envelopes
+before payload decode/model mutation. Shutdown reserve is isolated; final actual
+shutdown OS count survives intentional close. Public admission stays blocked.
+
+The separate ignored actual_bounded_loopback_pipeline is source-only, compiled
+but UNRUN, with explicit M80 intent and predeclared10s auth/30s whole deadlines.
+Legacy actual_closed_loopback_pipeline remains its10s diagnostic path. Parent
+reports M77 verification was platform-blocked during preparation; no runtime
+result exists and this task did not recreate or reroute it. Full joining, native/
+TLS/TCP continuation and worker cleanup remain unverified. Read the
+[M80 bounded-session source handoff](../../docs/M80_BOUNDED_SESSION_SOURCE_HANDOFF.md)
+for exact source/validation scope and remaining gates.

@@ -272,3 +272,107 @@ fn dropping_outer_future_releases_pending_work_without_cancelling_other_owners()
         Ok(())
     })
 }
+
+#[test]
+fn session_clock_extends_no_auth_deadline_and_shares_cancellation() -> TestResult {
+    let cancel = Cancellation::new();
+    let auth_deadline = Instant::now() + Duration::from_secs(5);
+    let whole_deadline = Instant::now() + Duration::from_secs(20);
+    let auth = AttemptBudget::new(auth_deadline, cancel.clone())?;
+    let session = SessionBudget::new(whole_deadline, cancel.clone())?;
+    let copy = session.clone();
+    assert_eq!(auth.deadline(), auth_deadline);
+    assert_eq!(session.deadline(), whole_deadline);
+    assert_eq!(copy.deadline(), whole_deadline);
+    fn clock_check(clock: &impl BudgetClock) -> Result<Duration, BudgetError> {
+        clock.check()?;
+        clock.remaining()
+    }
+    assert!(clock_check(&auth)? <= Duration::from_secs(5));
+    assert!(clock_check(&session)? <= Duration::from_secs(20));
+    for invalid in [Instant::now(), Instant::now() + Duration::from_secs(31)] {
+        assert!(matches!(
+            SessionBudget::new(invalid, cancel.clone()),
+            Err(BudgetError::InvalidDeadline)
+        ));
+    }
+    cancel.cancel();
+    assert_eq!(clock_check(&auth), Err(BudgetError::Cancelled));
+    assert_eq!(clock_check(&session), Err(BudgetError::Cancelled));
+    assert_eq!(clock_check(&copy), Err(BudgetError::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn session_supervisor_refuses_cancelled_or_expired_without_poll() -> TestResult {
+    let cancel = Cancellation::new();
+    let mut session = SessionBudget::new(Instant::now() + Duration::from_secs(20), cancel.clone())?;
+    cancel.cancel();
+    let wake = Arc::new(WakeCount(AtomicUsize::new(0)));
+    let waker = context(&wake);
+    let mut cx = Context::from_waker(&waker);
+    for error in [BudgetError::Cancelled, BudgetError::Deadline] {
+        if error == BudgetError::Deadline {
+            session.inner.cancellation = Cancellation::new();
+            session.inner.deadline = Instant::now();
+        }
+        let (work, polls, drops) = work(true, None);
+        {
+            let mut future = pin!(BudgetClock::supervise(&session, work));
+            assert_eq!(future.as_mut().poll(&mut cx), Poll::Ready(Err(error)));
+        }
+        assert_eq!((polls.get(), drops.get()), (0, 1));
+    }
+    Ok(())
+}
+
+#[test]
+fn session_pending_work_uses_declared_deadline_and_is_dropped() -> TestResult {
+    runtime()?.block_on(async {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let session = SessionBudget::new(deadline, Cancellation::new())?;
+        let (work, polls, drops) = work(false, None);
+        let wake = Arc::new(WakeCount(AtomicUsize::new(0)));
+        let waker = context(&wake);
+        let mut cx = Context::from_waker(&waker);
+        {
+            let mut future = pin!(session.supervise(work));
+            assert_eq!(future.as_mut().poll(&mut cx), Poll::Pending);
+            tokio::time::advance(Duration::from_secs(21)).await;
+            assert!(wake.0.load(Ordering::SeqCst) > 0);
+            assert_eq!(
+                future.as_mut().poll(&mut cx),
+                Poll::Ready(Err(BudgetError::Deadline))
+            );
+        }
+        assert_eq!(session.deadline(), deadline);
+        assert_eq!((polls.get(), drops.get()), (1, 1));
+        Ok(())
+    })
+}
+
+#[test]
+fn consuming_auth_budget_preserves_cancellation_and_refuses_stale_transition() -> TestResult {
+    let cancellation = Cancellation::new();
+    let whole_deadline = Instant::now() + Duration::from_secs(20);
+    let auth = budget(cancellation.clone())?;
+    let session = auth.into_session(whole_deadline)?;
+    assert_eq!(session.deadline(), whole_deadline);
+    cancellation.cancel();
+    assert_eq!(session.check(), Err(BudgetError::Cancelled));
+    assert!(matches!(
+        budget(cancellation)?.into_session(whole_deadline),
+        Err(BudgetError::Cancelled)
+    ));
+    let mut expired = budget(Cancellation::new())?;
+    expired.deadline = Instant::now();
+    assert!(matches!(
+        expired.into_session(whole_deadline),
+        Err(BudgetError::Deadline)
+    ));
+    assert!(matches!(
+        budget(Cancellation::new())?.into_session(Instant::now() + Duration::from_secs(31)),
+        Err(BudgetError::InvalidDeadline)
+    ));
+    Ok(())
+}

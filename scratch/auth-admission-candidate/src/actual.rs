@@ -1,5 +1,4 @@
 //! Actual opaque native owner + actual sealed service path, never mock providers.
-#[cfg(test)]
 use crate::socket::SocketError;
 use crate::{
     AdmissionCandidate, AdmissionError,
@@ -8,10 +7,13 @@ use crate::{
     socket::{SocketCustody, SocketStep},
     state,
 };
+use ironleaf_attempt_budget_candidate::SessionBudget;
 use ironleaf_attempt_budget_candidate::{AttemptBudget, BudgetError, Cancellation};
 use ironleaf_auth_json_candidate::profile::{ProfileAction, ProfileProperty};
+use ironleaf_cipher_cutover_candidate::NativeSessionCutover;
 use ironleaf_cipher_cutover_candidate::{NativeCutover, SessionPlan};
 use ironleaf_native_offline_candidate::{NativeLogin, NativeSessionNonce};
+use ironleaf_session_service_candidate::SessionProfile;
 use ironleaf_session_service_candidate::{AdmissionBlocked, ReleasedProfile, ServiceOwner};
 use std::{net::TcpStream, time::Instant};
 
@@ -291,7 +293,7 @@ impl Drop for PendingSocketLogin {
 /// No injectable service receipt, UUID, hash, endpoint, mock backend or grant API.
 pub struct ConnectionAdmissionOwner {
     socket: SocketCustody,
-    cutover: NativeCutover,
+    cutover: Option<NativeCutover>,
     session: Option<SessionLease<NativeSessionNonce>>,
     service: ServiceOwner,
     lifecycle: state::Lifecycle,
@@ -316,7 +318,7 @@ impl ConnectionAdmissionOwner {
     ) -> Self {
         Self {
             socket,
-            cutover,
+            cutover: Some(cutover),
             session: Some(session),
             service: ServiceOwner::new(),
             lifecycle: state::Lifecycle::new(),
@@ -343,7 +345,11 @@ impl ConnectionAdmissionOwner {
             self.transport_fault();
             return Err(AdmissionError::Socket);
         }
-        if self.cutover.poll_deadline().is_err() {
+        if self
+            .cutover
+            .as_mut()
+            .is_none_or(|c| c.poll_deadline().is_err())
+        {
             self.transport_fault();
             return Err(AdmissionError::Cutover);
         }
@@ -361,10 +367,11 @@ impl ConnectionAdmissionOwner {
     /// asynchronous peer-death monitor runs during service await/result custody.
     pub fn poll_io(&mut self) -> Result<SocketStep, AdmissionError> {
         self.check_mut()?;
-        let step = match self
-            .socket
-            .poll(&mut self.cutover, &self.budget, self.refusal_staged)
-        {
+        let step = match self.socket.poll(
+            self.cutover.as_mut().ok_or(AdmissionError::Refused)?,
+            &self.budget,
+            self.refusal_staged,
+        ) {
             Ok(step) => step,
             Err(_) => {
                 self.transport_fault();
@@ -384,13 +391,19 @@ impl ConnectionAdmissionOwner {
             return Err(AdmissionError::Socket);
         }
         self.cutover
+            .as_ref()
+            .ok_or(AdmissionError::Refused)?
             .plaintext()
             .map_err(|_| AdmissionError::Cutover)
     }
     /// Bounded trusted local plaintext consumption, not a socket-write receipt.
     pub fn consume_plaintext(&mut self, n: usize) -> Result<(), AdmissionError> {
         self.check_mut()?;
-        if self.cutover.consume_plaintext(n).is_err() {
+        if self
+            .cutover
+            .as_mut()
+            .is_none_or(|c| c.consume_plaintext(n).is_err())
+        {
             self.transport_fault();
             return Err(AdmissionError::Cutover);
         }
@@ -398,7 +411,11 @@ impl ConnectionAdmissionOwner {
     }
     pub fn stage_refusal(&mut self) -> Result<(), AdmissionError> {
         self.check_mut()?;
-        if self.cutover.stage_refusal().is_err() {
+        if self
+            .cutover
+            .as_mut()
+            .is_none_or(|c| c.stage_refusal().is_err())
+        {
             self.transport_fault();
             return Err(AdmissionError::Cutover);
         }
@@ -407,7 +424,9 @@ impl ConnectionAdmissionOwner {
     }
     pub fn transport_fault(&mut self) {
         self.cancellation.cancel();
-        self.cutover.transport_fault();
+        if let Some(cutover) = self.cutover.as_mut() {
+            cutover.transport_fault();
+        }
         self.socket.close();
         self.session = None;
     }
@@ -429,7 +448,7 @@ impl ConnectionAdmissionOwner {
         if self.refusal_staged {
             return Err(AdmissionError::Refused);
         }
-        let hash = Hash::from_cutover(&self.cutover)?;
+        let hash = Hash::from_cutover(self.cutover.as_ref().ok_or(AdmissionError::Refused)?)?;
         let expected_attempt = self
             .service
             .attempts()
@@ -475,6 +494,26 @@ impl ConnectionAdmissionOwner {
         )?;
         Ok(AdmissionCandidate { evidence })
     }
+    /// Consume actual completed service custody into the same bounded connection.
+    /// The preinstalled plan supplies the whole deadline; no identity, deadline
+    /// or cleanup assertion can be supplied by the caller.
+    ///
+    /// ```compile_fail
+    /// use ironleaf_auth_admission_candidate::ConnectionAdmissionOwner;
+    /// fn cannot_overlap(owner: &mut ConnectionAdmissionOwner) {
+    ///     let future = owner.obtain_bounded_session();
+    ///     owner.transport_fault();
+    ///     let _retained = std::hint::black_box(future);
+    /// }
+    /// ```
+    pub async fn obtain_bounded_session(
+        &mut self,
+    ) -> Result<BoundedSessionOwner<'_>, AdmissionError> {
+        self.obtain_candidate()
+            .await?
+            .evidence
+            .into_bounded_session()
+    }
     // No reconnect/replacement/extraction API. A new socket requires a new owner.
 }
 impl Drop for ConnectionAdmissionOwner {
@@ -486,7 +525,7 @@ struct AttemptGuard<'a> {
     session: Option<&'a mut Option<SessionLease<NativeSessionNonce>>>,
     socket: Option<&'a mut SocketCustody>,
     cancellation: Option<Cancellation>,
-    cutover: Option<&'a mut NativeCutover>,
+    cutover: Option<&'a mut Option<NativeCutover>>,
     request: Option<state::Request<'a>>,
 }
 impl Drop for AttemptGuard<'_> {
@@ -498,7 +537,9 @@ impl Drop for AttemptGuard<'_> {
             socket.close();
         }
         if let Some(cutover) = self.cutover.as_mut() {
-            cutover.transport_fault();
+            if let Some(cutover) = cutover.as_mut() {
+                cutover.transport_fault();
+            }
         }
         if let Some(session) = self.session.as_mut() {
             session.take();
@@ -527,7 +568,11 @@ impl<'a> AttemptGuard<'a> {
         {
             return Err(AdmissionError::Mismatch);
         }
-        let cutover = self.cutover.as_mut().ok_or(AdmissionError::Refused)?;
+        let cutover = self
+            .cutover
+            .as_mut()
+            .and_then(|slot| slot.as_mut())
+            .ok_or(AdmissionError::Refused)?;
         cutover
             .poll_deadline()
             .map_err(|_| AdmissionError::Cutover)?;
@@ -556,15 +601,17 @@ impl<'a> AttemptGuard<'a> {
             self.session.take(),
         ) {
             (Some(socket), Some(cancellation), Some(cutover), Some(session)) => Ok(Evidence {
-                session,
-                socket,
-                cancellation,
-                cutover,
-                lifecycle,
-                profile,
-                hash,
-                budget,
-                service_attempt,
+                custody: Some(EvidenceCustody {
+                    session,
+                    socket,
+                    cancellation,
+                    cutover,
+                    lifecycle,
+                    profile,
+                    hash,
+                    budget,
+                    service_attempt,
+                }),
             }),
             (socket, cancellation, cutover, session) => {
                 self.socket = socket;
@@ -576,26 +623,25 @@ impl<'a> AttemptGuard<'a> {
         }
     }
 }
-pub(crate) struct Evidence<'a> {
+struct EvidenceCustody<'a> {
     session: &'a mut Option<SessionLease<NativeSessionNonce>>,
     socket: &'a mut SocketCustody,
     cancellation: Cancellation,
-    cutover: &'a mut NativeCutover,
+    cutover: &'a mut Option<NativeCutover>,
     lifecycle: state::Bound<'a>,
     profile: ReleasedProfile<'a>,
     hash: Hash,
     budget: AttemptBudget,
     service_attempt: u64,
 }
-impl Drop for Evidence<'_> {
-    fn drop(&mut self) {
-        self.cancellation.cancel();
-        self.socket.close();
-        self.cutover.transport_fault();
-        self.session.take();
+impl EvidenceCustody<'_> {
+    fn cutover(&self) -> Result<&NativeCutover, AdmissionError> {
+        self.cutover.as_ref().ok_or(AdmissionError::Refused)
     }
-}
-impl Evidence<'_> {
+    #[cfg(test)]
+    fn cutover_mut(&mut self) -> Result<&mut NativeCutover, AdmissionError> {
+        self.cutover.as_mut().ok_or(AdmissionError::Refused)
+    }
     #[cfg(test)]
     pub(super) fn session_nonce(&self) -> Result<[u8; 16], AdmissionError> {
         self.check()?;
@@ -635,17 +681,18 @@ impl Evidence<'_> {
         {
             return Err(AdmissionError::Mismatch);
         }
-        self.hash.matches(self.cutover)?;
+        self.hash.matches(self.cutover()?)?;
         self.profile
             .candidate_uuid()
             .map_err(|_| AdmissionError::Service)?;
         self.budget.check().map_err(budget_error)
     }
-    #[cfg(test)]
     fn close(&mut self) {
         self.cancellation.cancel();
         self.socket.close();
-        self.cutover.transport_fault();
+        if let Some(cutover) = self.cutover.as_mut() {
+            cutover.transport_fault();
+        }
         self.session.take();
     }
     #[cfg(test)]
@@ -662,7 +709,7 @@ impl Evidence<'_> {
     pub(super) fn stage_diagnostic_output(&mut self, bytes: &[u8]) -> Result<(), AdmissionError> {
         let result = (|| {
             self.check()?;
-            self.cutover
+            self.cutover_mut()?
                 .stage_diagnostic_output(bytes)
                 .map_err(|_| AdmissionError::Cutover)?;
             self.check()
@@ -675,12 +722,473 @@ impl Evidence<'_> {
     #[cfg(test)]
     pub(super) fn cipher_output(&self) -> Result<&[u8], AdmissionError> {
         self.check()?;
-        self.cutover.output().map_err(|_| AdmissionError::Cutover)
+        self.cutover()?
+            .output()
+            .map_err(|_| AdmissionError::Cutover)
     }
     /// Write only this pair's retained output. No foreign ciphertext/count can
     /// claim drain. Pending retains it; successful actual count is consumed once.
     #[cfg(test)]
     pub(super) fn write_cipher(&mut self, maximum: usize) -> Result<Option<usize>, AdmissionError> {
+        let result = (|| {
+            self.check()?;
+            if maximum == 0 || maximum > 4096 {
+                return Err(AdmissionError::Input);
+            }
+            let bytes = self
+                .cutover
+                .as_ref()
+                .ok_or(AdmissionError::Refused)?
+                .output()
+                .map_err(|_| AdmissionError::Cutover)?;
+            let offered = bytes.len().min(maximum);
+            if offered == 0 {
+                return Ok(None);
+            }
+            let count = self
+                .socket
+                .write_cipher(&bytes[..offered], &self.budget)
+                .map_err(|_| AdmissionError::Socket)?;
+            self.check()?;
+            if let Some(n) = count {
+                if n == 0 || n > offered {
+                    return Err(AdmissionError::Socket);
+                }
+                self.cutover_mut()?
+                    .consume_output(n)
+                    .map_err(|_| AdmissionError::Cutover)?;
+            }
+            self.check()?;
+            Ok(count)
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+    #[cfg(test)]
+    pub(super) fn pending_plaintext(&self) -> Result<bool, AdmissionError> {
+        self.check()?;
+        Ok(!self
+            .cutover()?
+            .plaintext()
+            .map_err(|_| AdmissionError::Cutover)?
+            .is_empty())
+    }
+    /// Consume retained plaintext first, otherwise read/decrypt one bounded raw
+    /// segment from the SAME socket/pair. No detached raw-input injection exists.
+    /// Failure clears the caller buffer logically; no optimizer-resistant erasure.
+    #[cfg(test)]
+    pub(super) fn read_plaintext(
+        &mut self,
+        output: &mut [u8],
+    ) -> Result<Option<usize>, AdmissionError> {
+        let result = (|| {
+            self.check()?;
+            if output.is_empty() || output.len() > 4096 {
+                return Err(AdmissionError::Input);
+            }
+            if self
+                .cutover()?
+                .plaintext()
+                .map_err(|_| AdmissionError::Cutover)?
+                .is_empty()
+            {
+                let mut raw = [0; 4096];
+                let read = self
+                    .socket
+                    .read_cipher(&mut raw, &self.budget)
+                    .map_err(|error| match error {
+                        SocketError::Eof => AdmissionError::SocketEof,
+                        _ => AdmissionError::Socket,
+                    })?;
+                self.check()?;
+                let Some(n) = read else {
+                    return Ok(None);
+                };
+                if n == 0 || n > raw.len() {
+                    return Err(AdmissionError::Socket);
+                }
+                let decrypted = self
+                    .cutover_mut()?
+                    .receive(&raw[..n])
+                    .map_err(|_| AdmissionError::Cutover);
+                raw.fill(0);
+                decrypted?;
+                self.check()?;
+            }
+            let plain = self
+                .cutover()?
+                .plaintext()
+                .map_err(|_| AdmissionError::Cutover)?;
+            let count = plain.len().min(output.len());
+            if count == 0 {
+                return Err(AdmissionError::Cutover);
+            }
+            output[..count].copy_from_slice(&plain[..count]);
+            self.check()?;
+            self.cutover_mut()?
+                .consume_plaintext(count)
+                .map_err(|_| AdmissionError::Cutover)?;
+            self.check()?;
+            Ok(Some(count))
+        })();
+        if result.is_err() {
+            output.fill(0);
+            self.close();
+        }
+        result
+    }
+    pub(crate) fn uuid(&self) -> Result<[u8; 16], AdmissionError> {
+        self.check()?;
+        self.profile
+            .candidate_uuid()
+            .map_err(|_| AdmissionError::Service)
+    }
+    pub(crate) fn name(&self) -> Result<&str, AdmissionError> {
+        self.check()?;
+        self.profile
+            .requested_name()
+            .map_err(|_| AdmissionError::Service)
+    }
+    pub(crate) fn returned_name(&self) -> Result<Option<&str>, AdmissionError> {
+        self.check()?;
+        self.profile
+            .returned_name()
+            .map_err(|_| AdmissionError::Service)
+    }
+    pub(crate) fn properties(&self) -> Result<&[ProfileProperty], AdmissionError> {
+        self.check()?;
+        self.profile
+            .properties()
+            .map_err(|_| AdmissionError::Service)
+    }
+    pub(crate) fn actions(&self) -> Result<&[ProfileAction], AdmissionError> {
+        self.check()?;
+        self.profile.actions().map_err(|_| AdmissionError::Service)
+    }
+    pub(crate) fn generation(&self) -> Result<u64, AdmissionError> {
+        self.check()?;
+        self.lifecycle.generation().map_err(state_error)
+    }
+    pub(crate) fn attempt(&self) -> Result<u64, AdmissionError> {
+        self.check()?;
+        self.lifecycle.attempt().map_err(state_error)
+    }
+}
+
+pub(crate) struct Evidence<'a> {
+    custody: Option<EvidenceCustody<'a>>,
+}
+impl Drop for Evidence<'_> {
+    fn drop(&mut self) {
+        if let Some(custody) = self.custody.as_mut() {
+            custody.close();
+        }
+    }
+}
+impl<'a> Evidence<'a> {
+    fn held(&self) -> Result<&EvidenceCustody<'a>, AdmissionError> {
+        self.custody.as_ref().ok_or(AdmissionError::Refused)
+    }
+    #[cfg(test)]
+    fn held_mut(&mut self) -> Result<&mut EvidenceCustody<'a>, AdmissionError> {
+        self.custody.as_mut().ok_or(AdmissionError::Refused)
+    }
+    #[cfg(test)]
+    pub(crate) fn check(&self) -> Result<(), AdmissionError> {
+        self.held()?.check()
+    }
+    pub(crate) fn uuid(&self) -> Result<[u8; 16], AdmissionError> {
+        self.held()?.uuid()
+    }
+    pub(crate) fn name(&self) -> Result<&str, AdmissionError> {
+        self.held()?.name()
+    }
+    pub(crate) fn returned_name(&self) -> Result<Option<&str>, AdmissionError> {
+        self.held()?.returned_name()
+    }
+    pub(crate) fn properties(&self) -> Result<&[ProfileProperty], AdmissionError> {
+        self.held()?.properties()
+    }
+    pub(crate) fn actions(&self) -> Result<&[ProfileAction], AdmissionError> {
+        self.held()?.actions()
+    }
+    pub(crate) fn generation(&self) -> Result<u64, AdmissionError> {
+        self.held()?.generation()
+    }
+    pub(crate) fn attempt(&self) -> Result<u64, AdmissionError> {
+        self.held()?.attempt()
+    }
+    #[cfg(test)]
+    pub(crate) fn session_nonce(&self) -> Result<[u8; 16], AdmissionError> {
+        self.held()?.session_nonce()
+    }
+    #[cfg(test)]
+    pub(crate) fn deadline(&self) -> Result<Instant, AdmissionError> {
+        self.held()?.deadline()
+    }
+    #[cfg(test)]
+    pub(crate) fn is_loopback(&self) -> Result<bool, AdmissionError> {
+        self.held()?.is_loopback()
+    }
+    #[cfg(test)]
+    pub(crate) fn cipher_output(&self) -> Result<&[u8], AdmissionError> {
+        self.held()?.cipher_output()
+    }
+    #[cfg(test)]
+    pub(crate) fn pending_plaintext(&self) -> Result<bool, AdmissionError> {
+        self.held()?.pending_plaintext()
+    }
+    #[cfg(test)]
+    pub(crate) fn stage_diagnostic_output(&mut self, bytes: &[u8]) -> Result<(), AdmissionError> {
+        self.held_mut()?.stage_diagnostic_output(bytes)
+    }
+    #[cfg(test)]
+    pub(crate) fn write_cipher(&mut self, maximum: usize) -> Result<Option<usize>, AdmissionError> {
+        self.held_mut()?.write_cipher(maximum)
+    }
+    #[cfg(test)]
+    pub(crate) fn read_plaintext(
+        &mut self,
+        output: &mut [u8],
+    ) -> Result<Option<usize>, AdmissionError> {
+        self.held_mut()?.read_plaintext(output)
+    }
+    fn into_bounded_session(mut self) -> Result<BoundedSessionOwner<'a>, AdmissionError> {
+        self.held()?.check()?;
+        let custody = self.custody.take().ok_or(AdmissionError::Refused)?;
+        let EvidenceCustody {
+            session,
+            socket,
+            cancellation,
+            cutover,
+            lifecycle,
+            profile,
+            hash: _,
+            budget,
+            service_attempt,
+        } = custody;
+        let mut guard = SessionTransferGuard {
+            session: Some(session),
+            socket: Some(socket),
+            cancellation: Some(cancellation),
+        };
+        let original = cutover.take().ok_or(AdmissionError::Refused)?;
+        let (mut native, profile) = original
+            .into_bounded_session(profile)
+            .map_err(|_| AdmissionError::Cutover)?;
+        let whole_deadline = native.whole_deadline();
+        let lifecycle = lifecycle
+            .into_session(whole_deadline)
+            .map_err(state_error)?;
+        let budget = budget.into_session(whole_deadline).map_err(budget_error)?;
+        native
+            .poll_deadline()
+            .map_err(|_| AdmissionError::Cutover)?;
+        budget.check().map_err(budget_error)?;
+        match (
+            guard.session.take(),
+            guard.socket.take(),
+            guard.cancellation.take(),
+        ) {
+            (Some(session), Some(socket), Some(cancellation)) => {
+                let bounded = BoundedSessionOwner {
+                    session,
+                    socket,
+                    cancellation,
+                    cutover: native,
+                    lifecycle,
+                    profile,
+                    budget,
+                    service_attempt,
+                };
+                bounded.check()?;
+                Ok(bounded)
+            }
+            (session, socket, cancellation) => {
+                guard.session = session;
+                guard.socket = socket;
+                guard.cancellation = cancellation;
+                Err(AdmissionError::Refused)
+            }
+        }
+    }
+}
+struct SessionTransferGuard<'a> {
+    session: Option<&'a mut Option<SessionLease<NativeSessionNonce>>>,
+    socket: Option<&'a mut SocketCustody>,
+    cancellation: Option<Cancellation>,
+}
+impl Drop for SessionTransferGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(cancellation) = &self.cancellation {
+            cancellation.cancel();
+        }
+        if let Some(socket) = self.socket.as_mut() {
+            socket.close();
+        }
+        if let Some(session) = self.session.as_mut() {
+            session.take();
+        }
+    }
+}
+
+/// Finite private session custody produced only by actual completed authentication.
+/// Owns the retained native pair and exclusively borrows the same physical socket,
+/// listener lease, service lineage and lifecycle. Public admission remains blocked.
+///
+/// ```compile_fail
+/// use ironleaf_auth_admission_candidate::BoundedSessionOwner;
+/// fn cannot_forge(existing: BoundedSessionOwner<'_>) {
+///     let _session = BoundedSessionOwner { ..existing };
+/// }
+/// ```
+pub struct BoundedSessionOwner<'a> {
+    session: &'a mut Option<SessionLease<NativeSessionNonce>>,
+    socket: &'a mut SocketCustody,
+    cancellation: Cancellation,
+    cutover: NativeSessionCutover,
+    lifecycle: state::SessionBound<'a>,
+    profile: SessionProfile<'a>,
+    budget: SessionBudget,
+    service_attempt: u64,
+}
+impl core::fmt::Debug for BoundedSessionOwner<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("BoundedSessionOwner { content: [redacted] }")
+    }
+}
+impl Drop for BoundedSessionOwner<'_> {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+impl BoundedSessionOwner<'_> {
+    fn close(&mut self) {
+        self.cancellation.cancel();
+        self.socket.close();
+        self.cutover.transport_fault();
+        self.session.take();
+    }
+    pub fn check(&self) -> Result<(), AdmissionError> {
+        self.budget.check().map_err(budget_error)?;
+        self.session
+            .as_ref()
+            .ok_or(AdmissionError::Refused)?
+            .check()
+            .map_err(|_| AdmissionError::Refused)?;
+        if !self.socket.is_open() {
+            return Err(AdmissionError::Socket);
+        }
+        self.lifecycle.check().map_err(state_error)?;
+        self.profile.check().map_err(|_| AdmissionError::Service)?;
+        if self.profile.whole_deadline() != self.budget.deadline()
+            || self.lifecycle.deadline() != self.budget.deadline()
+            || self.cutover.whole_deadline() != self.budget.deadline()
+            || self.profile.auth_deadline() != self.lifecycle.auth_deadline()
+            || self
+                .profile
+                .generation()
+                .map_err(|_| AdmissionError::Service)?
+                != self.lifecycle.generation().map_err(state_error)?
+            || self
+                .profile
+                .attempt()
+                .map_err(|_| AdmissionError::Service)?
+                != self.service_attempt
+        {
+            return Err(AdmissionError::Mismatch);
+        }
+        self.cutover
+            .cipher_usage()
+            .map_err(|_| AdmissionError::Cutover)?
+            .ok_or(AdmissionError::Refused)?;
+        self.budget.check().map_err(budget_error)
+    }
+    pub fn session_nonce(&self) -> Result<[u8; 16], AdmissionError> {
+        self.check()?;
+        self.session
+            .as_ref()
+            .ok_or(AdmissionError::Refused)?
+            .cached_nonce()
+            .map_err(|_| AdmissionError::Refused)
+    }
+    pub fn enter_play(&mut self) -> Result<(), AdmissionError> {
+        let result = (|| {
+            self.check()?;
+            self.cutover
+                .enter_play()
+                .map_err(|_| AdmissionError::Cutover)?;
+            self.check()
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+    pub fn action(&mut self) -> Result<(), AdmissionError> {
+        let result = (|| {
+            self.check()?;
+            self.cutover.action().map_err(|_| AdmissionError::Cutover)?;
+            self.check()
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+    pub fn stage_shutdown_output(&mut self, bytes: &[u8]) -> Result<(), AdmissionError> {
+        let result = (|| {
+            self.check()?;
+            self.cutover
+                .stage_shutdown_output(bytes)
+                .map_err(|_| AdmissionError::Cutover)?;
+            self.check()
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+    pub fn cipher_usage(
+        &self,
+    ) -> Result<ironleaf_native_offline_candidate::NativeDuplexUsage, AdmissionError> {
+        self.check()?;
+        self.cutover
+            .cipher_usage()
+            .map_err(|_| AdmissionError::Cutover)?
+            .ok_or(AdmissionError::Refused)
+    }
+    pub fn deadline(&self) -> Result<Instant, AdmissionError> {
+        self.check()?;
+        Ok(self.budget.deadline())
+    }
+    pub fn is_loopback(&self) -> Result<bool, AdmissionError> {
+        self.check()?;
+        Ok(self.socket.is_loopback())
+    }
+    pub fn stage_output(&mut self, bytes: &[u8]) -> Result<(), AdmissionError> {
+        let result = (|| {
+            self.check()?;
+            self.cutover
+                .stage_session_output(bytes)
+                .map_err(|_| AdmissionError::Cutover)?;
+            self.check()
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+    pub fn cipher_output(&self) -> Result<&[u8], AdmissionError> {
+        self.check()?;
+        self.cutover.output().map_err(|_| AdmissionError::Cutover)
+    }
+    /// Write only this pair's retained output. No foreign ciphertext/count can
+    /// claim drain. Pending retains it; successful actual count is consumed once.
+    /// A final shutdown count remains successful while the same custody closes.
+    pub fn write_cipher(&mut self, maximum: usize) -> Result<Option<usize>, AdmissionError> {
         let result = (|| {
             self.check()?;
             if maximum == 0 || maximum > 4096 {
@@ -700,9 +1208,18 @@ impl Evidence<'_> {
                 if n == 0 || n > offered {
                     return Err(AdmissionError::Socket);
                 }
-                self.cutover
+                let shutdown_drained = self
+                    .cutover
                     .consume_output(n)
                     .map_err(|_| AdmissionError::Cutover)?;
+                if shutdown_drained {
+                    // This count came from the same socket write and consumed
+                    // the final retained shutdown bytes. The pair now closes
+                    // intentionally; check its clock before reporting the count.
+                    self.budget.check().map_err(budget_error)?;
+                    self.close();
+                    return Ok(Some(n));
+                }
             }
             self.check()?;
             Ok(count)
@@ -712,8 +1229,7 @@ impl Evidence<'_> {
         }
         result
     }
-    #[cfg(test)]
-    pub(super) fn pending_plaintext(&self) -> Result<bool, AdmissionError> {
+    pub fn pending_plaintext(&self) -> Result<bool, AdmissionError> {
         self.check()?;
         Ok(!self
             .cutover
@@ -724,11 +1240,7 @@ impl Evidence<'_> {
     /// Consume retained plaintext first, otherwise read/decrypt one bounded raw
     /// segment from the SAME socket/pair. No detached raw-input injection exists.
     /// Failure clears the caller buffer logically; no optimizer-resistant erasure.
-    #[cfg(test)]
-    pub(super) fn read_plaintext(
-        &mut self,
-        output: &mut [u8],
-    ) -> Result<Option<usize>, AdmissionError> {
+    pub fn read_plaintext(&mut self, output: &mut [u8]) -> Result<Option<usize>, AdmissionError> {
         let result = (|| {
             self.check()?;
             if output.is_empty() || output.len() > 4096 {
@@ -785,39 +1297,39 @@ impl Evidence<'_> {
         }
         result
     }
-    pub(crate) fn uuid(&self) -> Result<[u8; 16], AdmissionError> {
+    pub fn uuid(&self) -> Result<[u8; 16], AdmissionError> {
         self.check()?;
         self.profile
             .candidate_uuid()
             .map_err(|_| AdmissionError::Service)
     }
-    pub(crate) fn name(&self) -> Result<&str, AdmissionError> {
+    pub fn name(&self) -> Result<&str, AdmissionError> {
         self.check()?;
         self.profile
             .requested_name()
             .map_err(|_| AdmissionError::Service)
     }
-    pub(crate) fn returned_name(&self) -> Result<Option<&str>, AdmissionError> {
+    pub fn returned_name(&self) -> Result<Option<&str>, AdmissionError> {
         self.check()?;
         self.profile
             .returned_name()
             .map_err(|_| AdmissionError::Service)
     }
-    pub(crate) fn properties(&self) -> Result<&[ProfileProperty], AdmissionError> {
+    pub fn properties(&self) -> Result<&[ProfileProperty], AdmissionError> {
         self.check()?;
         self.profile
             .properties()
             .map_err(|_| AdmissionError::Service)
     }
-    pub(crate) fn actions(&self) -> Result<&[ProfileAction], AdmissionError> {
+    pub fn actions(&self) -> Result<&[ProfileAction], AdmissionError> {
         self.check()?;
         self.profile.actions().map_err(|_| AdmissionError::Service)
     }
-    pub(crate) fn generation(&self) -> Result<u64, AdmissionError> {
+    pub fn generation(&self) -> Result<u64, AdmissionError> {
         self.check()?;
         self.lifecycle.generation().map_err(state_error)
     }
-    pub(crate) fn attempt(&self) -> Result<u64, AdmissionError> {
+    pub fn attempt(&self) -> Result<u64, AdmissionError> {
         self.check()?;
         self.lifecycle.attempt().map_err(state_error)
     }

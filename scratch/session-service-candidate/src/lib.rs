@@ -13,7 +13,8 @@ use ironleaf_auth_json_candidate::{
 };
 #[cfg(feature = "http")]
 use ironleaf_http_candidate::transport::{
-    AttemptBudget, Cancellation, CandidateTransport, UntrustedBody,
+    AttemptBudget, AuthAttemptTransport, Cancellation, CompletedAuthRequests,
+    CompletedSessionRequests, UntrustedBody,
 };
 use std::time::Instant;
 
@@ -115,10 +116,11 @@ impl ServiceOwner {
         let mut attempt = self.begin(name, signed_hash, deadline)?;
         attempt.check()?;
         budget.check().map_err(|_| ServiceError::Transport)?;
-        let transport = CandidateTransport::new().map_err(|_| ServiceError::Transport)?;
+        let mut transport =
+            AuthAttemptTransport::new(&budget).map_err(|_| ServiceError::Transport)?;
         attempt.check()?;
         let discovery = transport
-            .discovery_candidate(&budget)
+            .discovery()
             .await
             .map_err(|_| ServiceError::Transport);
         attempt.check()?;
@@ -137,12 +139,10 @@ impl ServiceOwner {
         .map_err(|_| ServiceError::State)?;
         attempt.check()?;
         let verify = transport
-            .verification_candidate(
+            .verification(
                 &destination,
                 attempt.stamp.values.name()?,
                 attempt.stamp.values.hash()?,
-                None,
-                &budget,
             )
             .await
             .map_err(|_| ServiceError::Transport);
@@ -154,7 +154,8 @@ impl ServiceOwner {
             role: Role::Verify,
         })?;
         let mut candidate = attempt.finish()?;
-        candidate.receipt.lifetime = Some(ReleaseLifetime::Http(budget));
+        let completed = transport.complete().map_err(|_| ServiceError::Transport)?;
+        candidate.receipt.lifetime = Some(ReleaseLifetime::Http(completed));
         candidate.receipt.check()?;
         Ok(candidate)
     }
@@ -216,7 +217,7 @@ impl<'a> AdmissionBlocked<'a> {
     /// cancellation remain binding; this releases no resolver/native helper or
     /// host resource domain and grants no play or production admission authority.
     #[cfg(any(test, feature = "http"))]
-    pub fn release(self) -> Result<ReleasedProfile<'a>, ServiceError> {
+    pub fn release(self) -> Result<AuthWorkComplete<'a>, ServiceError> {
         self.receipt.check()?;
         self.profile.uuid().map_err(ServiceError::Binding)?;
         let Self { profile, receipt } = self;
@@ -224,14 +225,16 @@ impl<'a> AdmissionBlocked<'a> {
             deadline,
             bodies,
             lifetime,
+            values,
         } = receipt;
         let lifetime = lifetime.ok_or(ServiceError::State)?;
         lifetime.check()?;
         drop(bodies);
-        let released = ReleasedProfile {
+        let released = AuthWorkComplete {
             profile,
             deadline,
             lifetime,
+            values,
         };
         // Cleanup time never refreshes freshness. Refusal drops sealed custody.
         released.check()?;
@@ -262,19 +265,22 @@ impl core::fmt::Debug for AdmissionBlocked<'_> {
 /// ```
 ///
 /// ```compile_fail
-/// use ironleaf_session_service_candidate::ReleasedProfile;
-/// fn forge(existing: ReleasedProfile<'_>) {
-///     let _profile = ReleasedProfile { ..existing };
+/// use ironleaf_session_service_candidate::AuthWorkComplete;
+/// fn forge(existing: AuthWorkComplete<'_>) {
+///     let _profile = AuthWorkComplete { ..existing };
 /// }
 /// ```
 #[cfg(any(test, feature = "http"))]
-pub struct ReleasedProfile<'a> {
+pub struct AuthWorkComplete<'a> {
     profile: BoundProfile<'a>,
     deadline: Instant,
     lifetime: ReleaseLifetime,
+    values: Values,
 }
 #[cfg(any(test, feature = "http"))]
-impl ReleasedProfile<'_> {
+pub type ReleasedProfile<'a> = AuthWorkComplete<'a>;
+#[cfg(any(test, feature = "http"))]
+impl<'a> AuthWorkComplete<'a> {
     fn check(&self) -> Result<(), ServiceError> {
         if Instant::now() >= self.deadline {
             return Err(ServiceError::Expired);
@@ -288,6 +294,54 @@ impl ReleasedProfile<'_> {
     }
     pub fn admission(&self) -> AdmissionBlock {
         AdmissionBlock::QualificationIncomplete
+    }
+    /// Supplementary binding check only; the string carries no standalone authority.
+    pub fn signed_hash(&self) -> Result<&str, ServiceError> {
+        self.check()?;
+        self.values.hash()
+    }
+    /// Consumes actual completed request custody while auth-fresh. Caller must
+    /// supply the immutable whole deadline declared before the first cipher use.
+    /// No resolver/dispatcher/domain cleanup or public admission is asserted.
+    #[cfg(feature = "http")]
+    pub fn into_session(self, whole_deadline: Instant) -> Result<SessionProfile<'a>, ServiceError> {
+        self.check()?;
+        let Self {
+            profile,
+            deadline,
+            lifetime,
+            values,
+        } = self;
+        #[cfg(not(test))]
+        let ReleaseLifetime::Http(completed) = lifetime;
+        #[cfg(test)]
+        let completed = match lifetime {
+            ReleaseLifetime::Http(completed) => completed,
+            ReleaseLifetime::Mock(_) => return Err(ServiceError::Refused),
+        };
+        if completed
+            .auth_deadline()
+            .map_err(|_| ServiceError::Transport)?
+            != deadline
+        {
+            return Err(ServiceError::Mismatch);
+        }
+        let work = completed
+            .into_session(whole_deadline)
+            .map_err(|_| ServiceError::Transport)?;
+        let profile = profile
+            .into_session(whole_deadline)
+            .map_err(ServiceError::Binding)?;
+        let session = SessionProfile {
+            profile,
+            work,
+            values,
+        };
+        session.check()?;
+        if Instant::now() >= deadline {
+            return Err(ServiceError::Expired);
+        }
+        Ok(session)
     }
     pub fn auth_deadline(&self) -> Result<Instant, ServiceError> {
         self.check()?;
@@ -324,16 +378,85 @@ impl ReleasedProfile<'_> {
     pub fn discard(self) {}
 }
 #[cfg(any(test, feature = "http"))]
-impl core::fmt::Debug for ReleasedProfile<'_> {
+impl core::fmt::Debug for AuthWorkComplete<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("ReleasedProfile { content: [redacted] }")
+        f.write_str("AuthWorkComplete { content: [redacted] }")
+    }
+}
+/// Sealed bounded-session profile from consumed actual auth work. Its same
+/// connection borrow and cancellation remain binding to the predeclared deadline.
+/// Async dispatcher residual remains charged to the same worker until final cleanup.
+#[cfg(feature = "http")]
+pub struct SessionProfile<'a> {
+    profile: ironleaf_auth_json_candidate::binding::SessionBoundProfile<'a>,
+    work: CompletedSessionRequests,
+    values: Values,
+}
+#[cfg(feature = "http")]
+impl SessionProfile<'_> {
+    pub fn check(&self) -> Result<(), ServiceError> {
+        self.work.check().map_err(|_| ServiceError::Transport)?;
+        self.profile.uuid().map_err(ServiceError::Binding)?;
+        if self.profile.auth_deadline() != self.work.auth_deadline()
+            || self.profile.whole_deadline() != self.work.whole_deadline()
+        {
+            return Err(ServiceError::Mismatch);
+        }
+        self.work.check().map_err(|_| ServiceError::Transport)
+    }
+    pub fn admission(&self) -> AdmissionBlock {
+        AdmissionBlock::QualificationIncomplete
+    }
+    pub fn candidate_uuid(&self) -> Result<[u8; 16], ServiceError> {
+        self.check()?;
+        self.profile.uuid().map_err(ServiceError::Binding)
+    }
+    pub fn requested_name(&self) -> Result<&str, ServiceError> {
+        self.check()?;
+        self.profile.requested_name().map_err(ServiceError::Binding)
+    }
+    pub fn generation(&self) -> Result<u64, ServiceError> {
+        self.check()?;
+        Ok(self.profile.generation())
+    }
+    pub fn attempt(&self) -> Result<u64, ServiceError> {
+        self.check()?;
+        Ok(self.profile.attempt())
+    }
+    pub fn properties(&self) -> Result<&[ProfileProperty], ServiceError> {
+        self.check()?;
+        self.profile.properties().map_err(ServiceError::Binding)
+    }
+    pub fn actions(&self) -> Result<&[ProfileAction], ServiceError> {
+        self.check()?;
+        self.profile.actions().map_err(ServiceError::Binding)
+    }
+    pub fn returned_name(&self) -> Result<Option<&str>, ServiceError> {
+        self.check()?;
+        self.profile.returned_name().map_err(ServiceError::Binding)
+    }
+    pub fn signed_hash(&self) -> Result<&str, ServiceError> {
+        self.check()?;
+        self.values.hash()
+    }
+    pub fn auth_deadline(&self) -> Instant {
+        self.profile.auth_deadline()
+    }
+    pub fn whole_deadline(&self) -> Instant {
+        self.profile.whole_deadline()
+    }
+}
+#[cfg(feature = "http")]
+impl core::fmt::Debug for SessionProfile<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SessionProfile { content: [redacted] }")
     }
 }
 // Retains freshness/cancellation only, never response buffers or permits.
 #[cfg(any(test, feature = "http"))]
 enum ReleaseLifetime {
     #[cfg(feature = "http")]
-    Http(AttemptBudget),
+    Http(CompletedAuthRequests),
     #[cfg(test)]
     Mock([(Instant, std::rc::Rc<std::cell::Cell<bool>>); 2]),
 }
@@ -342,7 +465,7 @@ impl ReleaseLifetime {
     fn check(&self) -> Result<(), ServiceError> {
         match self {
             #[cfg(feature = "http")]
-            Self::Http(budget) => budget.check().map_err(|_| ServiceError::Transport),
+            Self::Http(work) => work.check().map_err(|_| ServiceError::Transport),
             #[cfg(test)]
             Self::Mock(bodies) => {
                 for (deadline, cancelled) in bodies {
@@ -363,6 +486,8 @@ struct Receipt {
     bodies: [Body; 2],
     #[cfg(any(test, feature = "http"))]
     lifetime: Option<ReleaseLifetime>,
+    #[cfg(any(test, feature = "http"))]
+    values: Values,
 }
 impl Receipt {
     fn check(&self) -> Result<(), ServiceError> {
@@ -425,7 +550,6 @@ impl Values {
     fn name(&self) -> Result<&str, ServiceError> {
         core::str::from_utf8(&self.name[..self.name_len]).map_err(|_| ServiceError::Input)
     }
-    #[cfg(feature = "http")]
     fn hash(&self) -> Result<&str, ServiceError> {
         core::str::from_utf8(&self.hash[..self.hash_len]).map_err(|_| ServiceError::Input)
     }
@@ -571,6 +695,7 @@ impl<'a> Attempt<'a> {
                 lifetime,
                 #[cfg(all(feature = "http", not(test)))]
                 lifetime: None,
+                values: self.stamp.values,
             },
         })
     }

@@ -55,3 +55,12 @@ property forms/duplicates/signatures, known actions, caps/refusals, compact UUID
 optional exact-name policy; private expiry fixture checks all new getters. No HTTP,
 native or reference operation ran. Older M69/M70 receipts keep their exact old
 parser scope; see the new [M73 handoff](../../docs/M73_PRIVATE_ADMISSION_HANDOFF.md).
+
+M80 adds consuming BoundProfile::into_session -> SessionBoundProfile, preserving
+the private connection borrow and moving the existing ParsedProfile. Transfer
+checks original auth freshness; session getters use the supplied absolute whole
+expiry, with original auth expiry retained as audit metadata. This syntactic
+primitive supplies no HTTP/cleanup/admission authority. The actual sealed wrapper
+consumes AuthWorkComplete and takes its deadline only from the preinstalled cipher
+plan. Three new unit and three compile-fail fixtures cover deadline/owner custody,
+forging and replay. [M80 source handoff](../../docs/M80_BOUNDED_SESSION_SOURCE_HANDOFF.md).

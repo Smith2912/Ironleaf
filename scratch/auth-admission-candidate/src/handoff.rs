@@ -208,6 +208,72 @@ mod actual {
             }
         }
     }
+    pub(crate) struct BoundedEncryptedTransport<'a> {
+        session: crate::BoundedSessionOwner<'a>,
+        pending: PendingWrite,
+    }
+    impl CandidateTransport for BoundedEncryptedTransport<'_> {
+        fn write(&mut self, source: &[u8]) -> Result<WriteResult, TransportFault> {
+            self.session.check().map_err(|_| TransportFault)?;
+            if self.pending.remaining() == 0 {
+                let source = &source[..source.len().min(SEGMENT)];
+                self.pending.stage(source).map_err(|_| TransportFault)?;
+                self.session
+                    .stage_output(source)
+                    .map_err(|_| TransportFault)?;
+                if self
+                    .session
+                    .cipher_output()
+                    .map_err(|_| TransportFault)?
+                    .len()
+                    != source.len()
+                {
+                    return Err(TransportFault);
+                }
+            }
+            let offered = self.pending.matches(source).map_err(|_| TransportFault)?;
+            let Some(actual) = self
+                .session
+                .write_cipher(offered)
+                .map_err(|_| TransportFault)?
+            else {
+                return Ok(WriteResult::Pending);
+            };
+            // Same CFB8 segment: logical plaintext receipt equals actual OS count.
+            if actual == 0 || actual > offered {
+                return Err(TransportFault);
+            }
+            self.pending
+                .advance(actual, offered)
+                .map_err(|_| TransportFault)?;
+            self.session.check().map_err(|_| TransportFault)?;
+            Ok(WriteResult::Bytes(actual))
+        }
+        fn read(&mut self, destination: &mut [u8]) -> Result<ReadResult, TransportFault> {
+            self.session.check().map_err(|_| TransportFault)?;
+            if self.pending.remaining() != 0 {
+                return Ok(ReadResult::Pending);
+            }
+            let cap = destination.len().min(SEGMENT);
+            if cap == 0 {
+                return Err(TransportFault);
+            }
+            match self.session.read_plaintext(&mut destination[..cap]) {
+                Ok(Some(n)) if n > 0 && n <= cap => Ok(ReadResult::Bytes(n)),
+                Ok(None) => Ok(ReadResult::Pending),
+                Err(AdmissionError::SocketEof) => Ok(ReadResult::Eof),
+                _ => Err(TransportFault),
+            }
+        }
+    }
+    impl ironleaf_java::driver::BoundedTransport for BoundedEncryptedTransport<'_> {
+        fn begin_play(&mut self) -> Result<(), TransportFault> {
+            self.session.enter_play().map_err(|_| TransportFault)
+        }
+        fn before_action(&mut self) -> Result<(), TransportFault> {
+            self.session.action().map_err(|_| TransportFault)
+        }
+    }
     fn framing() -> FrameLimits {
         FrameLimits {
             maximum_body_bytes: 4096,
@@ -336,9 +402,122 @@ mod actual {
         }
         Err(AdmissionError::Exhausted)
     }
+    pub(crate) async fn run_bounded<'a>(
+        owner: &'a mut ConnectionAdmissionOwner,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap,
+    ) -> Result<
+        ironleaf_host::diagnostic_connection::BoundedConnection<BoundedEncryptedTransport<'a>>,
+        AdmissionError,
+    > {
+        if !configuration.is_initial_output_boundary()
+            || bootstrap.queued_bootstrap() != ironleaf_host::candidate_bootstrap::BOOTSTRAP_PACKETS
+            || bootstrap.loaded()
+            || bootstrap.batch_received()
+        {
+            return Err(AdmissionError::Input);
+        }
+        if !owner.is_loopback()? {
+            return Err(AdmissionError::Refused);
+        }
+        let evidence = owner.obtain_bounded_session().await?;
+        evidence.check()?;
+        if !evidence.is_loopback()? {
+            return Err(AdmissionError::Refused);
+        }
+        let uuid = evidence.uuid()?;
+        let name = evidence.name()?;
+        let properties = evidence.properties()?;
+        let mut borrowed = [Property {
+            name: "",
+            value: "",
+            signature: None,
+        }; 16];
+        if properties.len() > borrowed.len() {
+            return Err(AdmissionError::Input);
+        }
+        for (slot, property) in borrowed.iter_mut().zip(properties) {
+            *slot = Property {
+                name: property.name(),
+                value: property.value(),
+                signature: property.signature(),
+            };
+        }
+        let packet = ClientboundLogin::Finished {
+            profile_id: uuid,
+            name,
+            properties: Properties::from_slice(&borrowed[..properties.len()])
+                .map_err(|_| AdmissionError::Input)?,
+            session_id: evidence.session_nonce()?,
+        };
+        let payload = login::encode_clientbound(&packet, login_limits())
+            .map_err(|_| AdmissionError::Input)?;
+        let frame = encode_uncompressed(packet.id(), &payload, framing())
+            .map_err(|_| AdmissionError::Input)?;
+        let deadline = evidence.deadline()?;
+        let mut transport = BoundedEncryptedTransport {
+            session: evidence,
+            pending: PendingWrite::new(),
+        };
+        let mut written = 0usize;
+        let mut ack = [0u8; 6];
+        let mut ack_len = 0usize;
+        for _ in 0..4096 {
+            transport.session.check()?;
+            if written < frame.len() {
+                match transport
+                    .write(&frame[written..])
+                    .map_err(|_| AdmissionError::Socket)?
+                {
+                    WriteResult::Bytes(n) => written += n,
+                    WriteResult::Pending => {}
+                }
+            } else {
+                // Login ACK must arrive only after actual Finished output drain.
+                if transport.session.pending_plaintext()? {
+                    return Err(AdmissionError::Mismatch);
+                }
+                match transport
+                    .read(&mut ack[ack_len..])
+                    .map_err(|_| AdmissionError::Socket)?
+                {
+                    ReadResult::Bytes(n) => ack_len += n,
+                    ReadResult::Pending => {}
+                    ReadResult::Eof => return Err(AdmissionError::Socket),
+                }
+                if let Some(packet) = decode_uncompressed(&ack[..ack_len], framing())
+                    .map_err(|_| AdmissionError::Input)?
+                {
+                    if !canonical_ack(&ack[..ack_len])
+                        || packet.consumed != ack_len
+                        || transport.session.pending_plaintext()?
+                        || !matches!(
+                            login::decode_serverbound(packet.id, packet.payload, login_limits())
+                                .map_err(|_| AdmissionError::Input)?,
+                            ServerboundLogin::Acknowledged
+                        )
+                    {
+                        return Err(AdmissionError::Mismatch);
+                    }
+                    return ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded(
+                        transport,
+                        configuration,
+                        bootstrap,
+                        deadline,
+                    )
+                    .map_err(|_| AdmissionError::Input);
+                }
+                if ack_len == ack.len() {
+                    return Err(AdmissionError::Input);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Err(AdmissionError::Exhausted)
+    }
 }
 #[cfg(feature = "native-http")]
-pub(crate) use actual::run_closed;
+pub(crate) use actual::{run_bounded, run_closed};
 
 #[test]
 fn actual_partial_count_preserves_correspondence_and_pending_capacity() -> Result<(), AdmissionError>
@@ -416,7 +595,7 @@ fn changed_source_zero_overcount_and_independent_buffers_preserve_custody()
 
 #[cfg(feature = "native-http")]
 mod receiver {
-    use super::{fixed_fixture_hosts, fixture_cipher_budget, run_closed};
+    use super::{fixed_fixture_hosts, fixture_cipher_budget, run_bounded, run_closed};
     use crate::{HelloStep, ListenerSessionOwner, PendingSocketLogin};
     use ironleaf_attempt_budget_candidate::Cancellation;
     use ironleaf_host::{
@@ -732,6 +911,133 @@ mod receiver {
                     Err(DiagnosticError::Eof) if health_scheduled=>{
                         assert!(connection.is_closed());
                         println!("M78 core fixture: model movement and scheduled output drained; peer EOF observed");
+                        return Ok(());
+                    }
+                    Err(error)=>return Err(show(error)),
+                }
+                let host=connection.bootstrap().gameplay().host();
+                if !health_scheduled && connection.bootstrap().ready_for_actions()
+                    && host.position()==[8.5,1.0,8.0] && host.accepted_actions()>=2 {
+                    health_scheduled=connection.tick().map_err(show)?;
+                    if !health_scheduled{return Err("loaded health tick did not schedule output".to_owned());}
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            Err("finite configuration/model/EOF budget exhausted".to_owned())
+        })
+    }
+    #[test]
+    #[ignore = "requires independently qualified native/closed TLS/client worker"]
+    fn actual_bounded_loopback_pipeline() -> Result<(), String> {
+        // Includes potentially blocking filesystem preparation and native startup;
+        // only an already running external watchdog can preempt those calls.
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(10);
+        let whole_deadline = started + Duration::from_secs(30);
+        if std::env::var("IRONLEAF_M80_BOUNDED_FIXTURE").as_deref() != Ok("qualified-receiver") {
+            return Err("explicit qualified-receiver fixture intent missing".to_owned());
+        }
+        closed_tls_preparation(deadline)?;
+        let configuration = exchange()?;
+        let bootstrap = fixture()?;
+        // Same-owner core exchange reports the fully staged offer/data/Finish plan.
+        // This reservation covers Finished<=4096 and sixteen model output segments;
+        // it grants no native quota reset or inbound segmentation guarantee.
+        let (output_bytes, output_calls) =
+            fixture_cipher_budget(bootstrap.staged_bytes(), configuration.output_plan())
+                .map_err(show)?;
+        println!(
+            "M80 bounded fixture output reservation: {output_bytes} bytes, {output_calls} updates"
+        );
+        // Deadline starts before the first native constructor. No TLS/HTTP client
+        // initialization occurs before native controlled-worker initialization.
+        if Instant::now() >= deadline {
+            return Err("fixture construction expired".to_owned());
+        }
+        // Predeclare exact maximum native update counts before native initialization.
+        // Finished/configuration/bootstrap controls remain Bootstrap credit; only
+        // post-ready complete action envelopes spend Play credit. Segmentation
+        // spends actual native updates and may exhaust these finite reservations.
+        let bootstrap_calls = output_calls.checked_sub(16).ok_or("invalid fixture plan")?;
+        let bootstrap_out = vec![4096usize; bootstrap_calls];
+        let plan = ironleaf_cipher_cutover_candidate::SessionPlan::new(
+            deadline,
+            whole_deadline,
+            [
+                ironleaf_cipher_cutover_candidate::StageSegments {
+                    incoming: &[4096; 2],
+                    outgoing: &[],
+                },
+                ironleaf_cipher_cutover_candidate::StageSegments {
+                    incoming: &[4096; 32],
+                    outgoing: &bootstrap_out,
+                },
+                ironleaf_cipher_cutover_candidate::StageSegments {
+                    incoming: &[4096; 16],
+                    outgoing: &[4096; 16],
+                },
+                ironleaf_cipher_cutover_candidate::StageSegments {
+                    incoming: &[],
+                    outgoing: &[512],
+                },
+            ],
+            ironleaf_cipher_cutover_candidate::CompressionPolicy::NoCompression,
+        )
+        .map_err(show)?;
+        let login = NativeLogin::new(KeyMode::LegacyLogin1024).map_err(show)?;
+        if Instant::now() >= deadline {
+            return Err("native construction expired".to_owned());
+        }
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 25477)).map_err(show)?;
+        listener.set_nonblocking(true).map_err(show)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(show)?;
+        runtime.block_on(async move {
+            let mut accepted=None;
+            for _ in 0..4096 {
+                if Instant::now()>=deadline{return Err("accept expired".to_owned());}
+                match listener.accept() {
+                    Ok((stream,peer))=>{
+                        if !peer.ip().is_loopback(){return Err("nonloopback fixture peer".to_owned());}
+                        accepted=Some(stream);break;
+                    }
+                    Err(error) if matches!(error.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::Interrupted)=>{},
+                    Err(error)=>return Err(show(error)),
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            // One accepted socket only; there is no accept loop or socket swap.
+            drop(listener);
+            let stream=accepted.ok_or("finite accept budget exhausted")?;
+            let cancellation=Cancellation::new();
+            let listener_session=ListenerSessionOwner::new();
+            let mut pending=PendingSocketLogin::new_with_plan(stream,login,plan,cancellation,&listener_session).map_err(show)?;
+            if !pending.is_loopback().map_err(show)?{return Err("pending association not loopback".to_owned());}
+            let mut parsed=false;
+            for _ in 0..4096 {
+                if pending.poll_hello().map_err(show)?==HelloStep::Parsed{parsed=true;break;}
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            if !parsed{return Err("finite introduction budget exhausted".to_owned());}
+            let mut owner=pending.into_auth().map_err(show)?;
+            let mut ready=false;
+            for _ in 0..4096 {
+                if owner.poll_io().map_err(show)?.cipher_ready{ready=true;break;}
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            if !ready{return Err("finite KEY budget exhausted".to_owned());}
+            let mut connection=run_bounded(&mut owner,configuration,bootstrap).await.map_err(show)?;
+            let mut health_scheduled=false;
+            for _ in 0..4096 {
+                match connection.poll() {
+                    Ok(_)=>{},
+                    // Output-first polling reaches EOF only after retained output
+                    // drains. This proves OS acceptance, never peer receipt.
+                    Err(DiagnosticError::Eof) if health_scheduled=>{
+                        assert!(connection.is_closed());
+                        println!("M80 bounded fixture: model movement and scheduled output drained; peer EOF observed");
                         return Ok(());
                     }
                     Err(error)=>return Err(show(error)),

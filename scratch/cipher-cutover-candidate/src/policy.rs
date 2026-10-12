@@ -1,5 +1,6 @@
 //! Original finite reservations enforced against the retained pair before use.
-//! No cleanup or admission capability and no transition beyond authentication.
+//! Actual continuation requires consuming sealed completed service work.
+//! The ledger owns no identity/admission authority; pure tests use mock tokens.
 use crate::owned::CutoverError;
 use std::time::{Duration, Instant};
 
@@ -18,8 +19,8 @@ pub(crate) struct Usage {
     pub(crate) bytes: usize,
 }
 /// Noncloneable, immutable plan installed before the first cipher update.
-/// Order is authentication, bootstrap, play, shutdown. Reserved continuation
-/// work cannot be used: a concrete cleanup-bound transition is still absent.
+/// Order is authentication, bootstrap, play, shutdown. Actual continuation
+/// requires consuming sealed service completion through bounded-session.
 pub struct SessionPlan {
     auth_deadline: Instant,
     whole_deadline: Instant,
@@ -78,11 +79,34 @@ impl SessionPlan {
         self.whole_deadline
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Auth,
+    #[cfg_attr(
+        all(not(test), not(feature = "bounded-session")),
+        expect(
+            dead_code,
+            reason = "Continuation requires the bounded-session feature"
+        )
+    )]
+    Bootstrap,
+    #[cfg_attr(
+        all(not(test), not(feature = "bounded-session")),
+        expect(
+            dead_code,
+            reason = "Continuation requires the bounded-session feature"
+        )
+    )]
+    Play,
+    ShutdownAuth,
+    ShutdownContinuation,
+}
 pub(crate) struct Ledger {
     plan: SessionPlan,
     used: [[Usage; 2]; 4],
     total: [Usage; 2],
-    shutdown: bool,
+    phase: Phase,
+    actions: u8,
 }
 impl Ledger {
     pub(crate) fn new(plan: SessionPlan) -> Self {
@@ -90,7 +114,8 @@ impl Ledger {
             plan,
             used: [[Usage::default(); 2]; 4],
             total: [Usage::default(); 2],
-            shutdown: false,
+            phase: Phase::Auth,
+            actions: 0,
         }
     }
     pub(crate) fn verify(&self, actual: [Usage; 2]) -> Result<(), CutoverError> {
@@ -99,6 +124,62 @@ impl Ledger {
         } else {
             Ok(())
         }
+    }
+    fn check(&self) -> Result<(), CutoverError> {
+        let deadline = match self.phase {
+            Phase::Auth | Phase::ShutdownAuth => self.plan.auth_deadline,
+            Phase::Bootstrap | Phase::Play | Phase::ShutdownContinuation => {
+                self.plan.whole_deadline
+            }
+        };
+        if Instant::now() >= deadline {
+            Err(CutoverError::Expired)
+        } else {
+            Ok(())
+        }
+    }
+    /// Only a sealed-completion owner can enter Play in production.
+    #[cfg_attr(
+        all(not(test), not(feature = "bounded-session")),
+        expect(
+            dead_code,
+            reason = "Continuation requires the bounded-session feature"
+        )
+    )]
+    pub(crate) fn action(&mut self) -> Result<(), CutoverError> {
+        self.check()?;
+        if self.phase != Phase::Play || self.actions >= 16 {
+            return Err(CutoverError::Policy);
+        }
+        self.actions += 1;
+        Ok(())
+    }
+    #[cfg(any(test, feature = "bounded-session"))]
+    pub(crate) fn enter_completed_bootstrap(
+        &mut self,
+        actual: [Usage; 2],
+    ) -> Result<(), CutoverError> {
+        self.verify(actual)?;
+        self.check()?;
+        if self.phase != Phase::Auth {
+            return Err(CutoverError::Policy);
+        }
+        self.phase = Phase::Bootstrap;
+        self.check()
+    }
+    #[cfg(any(test, feature = "bounded-session"))]
+    pub(crate) fn enter_play(&mut self, actual: [Usage; 2]) -> Result<(), CutoverError> {
+        self.verify(actual)?;
+        self.check()?;
+        if self.phase != Phase::Bootstrap {
+            return Err(CutoverError::Policy);
+        }
+        self.phase = Phase::Play;
+        Ok(())
+    }
+    #[cfg(feature = "bounded-session")]
+    pub(crate) fn whole_deadline(&self) -> Instant {
+        self.plan.whole_deadline
     }
     /// Charge before native call; even failed admitted calls never refund.
     pub(crate) fn charge(
@@ -109,13 +190,28 @@ impl Ledger {
         actual: [Usage; 2],
     ) -> Result<(), CutoverError> {
         self.verify(actual)?;
-        if Instant::now() >= self.plan.auth_deadline {
-            return Err(CutoverError::Expired);
-        }
-        if self.shutdown && !shutdown || bytes == 0 || bytes > 4096 {
+        self.check()?;
+        if matches!(
+            self.phase,
+            Phase::ShutdownAuth | Phase::ShutdownContinuation
+        ) && !shutdown
+            || bytes == 0
+            || bytes > 4096
+        {
             return Err(CutoverError::Policy);
         }
-        let stage = if shutdown { 3 } else { 0 };
+        let stage = if shutdown {
+            3
+        } else {
+            match self.phase {
+                Phase::Auth => 0,
+                Phase::Bootstrap => 1,
+                Phase::Play => 2,
+                Phase::ShutdownAuth | Phase::ShutdownContinuation => {
+                    return Err(CutoverError::Policy);
+                }
+            }
+        };
         let next = Usage {
             updates: self.used[stage][direction].updates + 1,
             bytes: self.used[stage][direction].bytes + bytes,
@@ -127,7 +223,164 @@ impl Ledger {
         self.used[stage][direction] = next;
         self.total[direction].updates += 1;
         self.total[direction].bytes += bytes;
-        self.shutdown |= shutdown;
+        if shutdown {
+            self.phase = if matches!(self.phase, Phase::Auth | Phase::ShutdownAuth) {
+                Phase::ShutdownAuth
+            } else {
+                Phase::ShutdownContinuation
+            };
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // Private original mock token: cannot be created in native/public code and
+    // contains no identity, cleanup receipt, socket or service authority.
+    struct MockCleanup;
+    fn enter_bootstrap(ledger: &mut Ledger, _: MockCleanup) -> Result<(), CutoverError> {
+        ledger.enter_completed_bootstrap(ledger.total)
+    }
+    fn enter_play(ledger: &mut Ledger) -> Result<(), CutoverError> {
+        ledger.enter_play(ledger.total)
+    }
+    fn ledger() -> Result<Ledger, CutoverError> {
+        let now = Instant::now();
+        Ok(Ledger::new(SessionPlan::new(
+            now + Duration::from_secs(5),
+            now + Duration::from_secs(20),
+            std::array::from_fn(|_| StageSegments {
+                incoming: &[4096; 16],
+                outgoing: &[4096; 16],
+            }),
+            CompressionPolicy::NoCompression,
+        )?))
+    }
+    fn snapshot(ledger: &Ledger) -> ([[Usage; 2]; 4], [Usage; 2], Phase, u8) {
+        (ledger.used, ledger.total, ledger.phase, ledger.actions)
+    }
+    #[test]
+    fn mock_continuation_spends_each_reserved_stage_without_reset() -> Result<(), CutoverError> {
+        let mut ledger = ledger()?;
+        let mut actual = [Usage::default(); 2];
+        for phase in [
+            Phase::Auth,
+            Phase::Bootstrap,
+            Phase::Play,
+            Phase::ShutdownContinuation,
+        ] {
+            match phase {
+                Phase::Bootstrap => enter_bootstrap(&mut ledger, MockCleanup)?,
+                Phase::Play => enter_play(&mut ledger)?,
+                _ => (),
+            }
+            for direction in 0..2 {
+                for _ in 0..16 {
+                    ledger.charge(
+                        direction,
+                        4096,
+                        phase == Phase::ShutdownContinuation,
+                        actual,
+                    )?;
+                    actual[direction].updates += 1;
+                    actual[direction].bytes += 4096;
+                    ledger.verify(actual)?;
+                }
+            }
+            assert_eq!(ledger.phase, phase);
+            let before = snapshot(&ledger);
+            assert_eq!(
+                ledger.charge(0, 1, phase == Phase::ShutdownContinuation, actual),
+                Err(CutoverError::Policy)
+            );
+            assert_eq!(snapshot(&ledger), before);
+        }
+        assert_eq!(
+            actual,
+            [Usage {
+                updates: 64,
+                bytes: 256 * 1024
+            }; 2]
+        );
+        let before = snapshot(&ledger);
+        assert_eq!(ledger.charge(0, 1, true, actual), Err(CutoverError::Policy));
+        assert_eq!(ledger.action(), Err(CutoverError::Policy));
+        assert_eq!(snapshot(&ledger), before);
+        Ok(())
+    }
+    #[test]
+    fn mock_play_actions_are_sixteen_and_shutdown_is_absorbing() -> Result<(), CutoverError> {
+        let mut ledger = ledger()?;
+        let before = snapshot(&ledger);
+        assert_eq!(ledger.action(), Err(CutoverError::Policy));
+        assert_eq!(snapshot(&ledger), before);
+        enter_bootstrap(&mut ledger, MockCleanup)?;
+        assert_eq!(ledger.action(), Err(CutoverError::Policy));
+        enter_play(&mut ledger)?;
+        for _ in 0..16 {
+            ledger.action()?;
+        }
+        let before = snapshot(&ledger);
+        assert_eq!(ledger.action(), Err(CutoverError::Policy));
+        assert_eq!(snapshot(&ledger), before);
+        ledger.charge(1, 1, true, [Usage::default(); 2])?;
+        let before = snapshot(&ledger);
+        assert_eq!(ledger.action(), Err(CutoverError::Policy));
+        assert_eq!(
+            ledger.charge(0, 1, false, ledger.total),
+            Err(CutoverError::Policy)
+        );
+        assert_eq!(
+            enter_bootstrap(&mut ledger, MockCleanup),
+            Err(CutoverError::Policy)
+        );
+        assert_eq!(enter_play(&mut ledger), Err(CutoverError::Policy));
+        assert_eq!(snapshot(&ledger), before);
+        Ok(())
+    }
+    #[test]
+    fn mock_continuation_keeps_auth_and_whole_expiry_distinct() -> Result<(), CutoverError> {
+        let mut expired_auth = ledger()?;
+        expired_auth.plan.auth_deadline = Instant::now();
+        let before = snapshot(&expired_auth);
+        assert_eq!(
+            enter_bootstrap(&mut expired_auth, MockCleanup),
+            Err(CutoverError::Expired)
+        );
+        assert_eq!(
+            expired_auth.charge(1, 1, true, expired_auth.total),
+            Err(CutoverError::Expired)
+        );
+        assert_eq!(snapshot(&expired_auth), before);
+        for phase in [Phase::Bootstrap, Phase::Play, Phase::ShutdownContinuation] {
+            let mut ledger = ledger()?;
+            let auth = ledger.plan.auth_deadline;
+            let whole = ledger.plan.whole_deadline;
+            enter_bootstrap(&mut ledger, MockCleanup)?;
+            if phase != Phase::Bootstrap {
+                enter_play(&mut ledger)?;
+            }
+            if phase == Phase::ShutdownContinuation {
+                ledger.charge(0, 1, true, ledger.total)?;
+            }
+            assert_eq!(
+                (ledger.plan.auth_deadline, ledger.plan.whole_deadline),
+                (auth, whole)
+            );
+            // Test-only expiry injection changes no production/public deadline.
+            ledger.plan.auth_deadline = Instant::now();
+            ledger.check()?;
+            ledger.plan.whole_deadline = Instant::now();
+            let before = snapshot(&ledger);
+            assert_eq!(
+                ledger.charge(1, 1, phase == Phase::ShutdownContinuation, ledger.total),
+                Err(CutoverError::Expired)
+            );
+            assert_eq!(ledger.action(), Err(CutoverError::Expired));
+            assert_eq!(snapshot(&ledger), before);
+        }
         Ok(())
     }
 }

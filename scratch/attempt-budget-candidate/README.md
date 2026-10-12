@@ -11,3 +11,13 @@ The reviewed registry pin is Tokio1.53.2, checksum `e95f91fcc7a621e8b030f6aa23c7
 Return or dropping the outer future drops owned work. This is cooperative: synchronous work inside a poll is not interrupted, and started detached DNS/NSS/native operations may outlive the future. A ready output, copied deadline or successful check carries no lasting freshness/authorization. No immediate timer cleanup of separately retained bodies, process memory/worker bound or physical network cancellation follows. Callers must retain the same budget in returned owners and check access; transport must propagate remaining duration into library request limits as well as supervise waits.
 
 Seven original fixtures cover constructor limits/clone/remaining, cancellation and expiry pre-refusal with zero work polls, registered pending work wake/drop, cancellation during pending/ready work polls, multiple waiters and late subscribers, paused-time send/read sharing one100ms deadline (advance60ms, then the remaining duration to that same preserved absolute deadline plus1ms, observing a timer wake before manual repoll), and dropping pending supervision. The remaining-duration calculation avoids drift between the runtime's initially paused time and the later std deadline construction; it does not reset the budget. Private expiry injection uses no public reset API. These are original mock future tests, not HTTP/native/DNS qualification. The subscription registration race follows pinned Tokio watch API semantics; no cross-thread schedule enumeration or wake latency claim follows.
+
+M80 adds a separate SessionBudget with an absolute<=30-second guard and consuming
+AttemptBudget::into_session move. The original cancellation and auth deadline are
+checked before transfer; callers of the actual bounded path take the whole deadline
+only from the plan installed before authentication. No duration refresh is implied.
+A sealed BudgetClock permits only these two budget types. Four new original tests
+and a fake-clock compile-fail fixture cover cancellation, expiry, consuming transfer
+and whole-session limits. No tasks/network/native work are introduced by these
+primitives. [M80 source handoff](../../docs/M80_BOUNDED_SESSION_SOURCE_HANDOFF.md)
+records the sealed actual completion required separately.

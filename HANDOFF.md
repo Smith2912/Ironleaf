@@ -1,12 +1,16 @@
 # Desktop-to-cloud rewrite handoff, 2026-10-11
 
 Current source recovery (2026-10-12): follow
+[M80 bounded-session source handoff](docs/M80_BOUNDED_SESSION_SOURCE_HANDOFF.md),
+[M80 completion contract proposal](docs/M80_COMPLETED_ATTEMPT_CONTRACT_PROPOSAL.md),
 [M79 source policy and local release](docs/M79_SOURCE_POLICY_AND_LOCAL_RELEASE.md)
 and [M78 migration](docs/M78_SOURCE_MIGRATION_HANDOFF.md). The M50 setup,
 Java25/Mojang readiness and old status-matrix instructions below are historical;
-they do not govern current source work. Auth-to-play still requires a reviewed
-helper cleanup/lifetime contract; native runtime qualification belongs to the
-separate exact-pin receiver task. No Railway mutation is authorized here.
+they do not govern current source work. The successful-attempt cleanup/lifetime
+contract is now reviewed and implemented in M80.
+Actual source transfer is bounded and public admission remains closed. Native
+runtime qualification remains unrun; the separate M77 verification task was
+platform-blocked and must not be recreated here. No Railway mutation is authorized.
 
 The user requested cloud continuation before powering off the PC. Desktop edits
 are paused after publication of this handoff. This document prepares a resume;

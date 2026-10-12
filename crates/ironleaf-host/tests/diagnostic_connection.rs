@@ -15,7 +15,7 @@ use ironleaf_java::{
     configuration_exchange::{ConfigurationExchange, ExchangeLimits, ExchangePhase},
     configuration_frame::CandidateConfigurationPayload,
     configuration_nested::{self, NestedLimits},
-    driver::{CandidateTransport, ReadResult, TransportFault, WriteResult},
+    driver::{BoundedTransport, CandidateTransport, ReadResult, TransportFault, WriteResult},
     gameplay::GameplayLimits,
     gameplay_inventory::InventoryLimits,
 };
@@ -177,6 +177,10 @@ struct Trace {
     reads: usize,
     writes: Vec<u8>,
     drops: usize,
+    play: usize,
+    actions: usize,
+    refuse_play: bool,
+    refuse_action: bool,
 }
 struct Script {
     trace: Rc<RefCell<Trace>>,
@@ -468,5 +472,230 @@ fn same_diagnostic_transport_drains_fixed_core_profile_then_finish_and_bootstrap
     assert_eq!(&ids[33..36], &[14, 3, 0x32]);
     assert_eq!(ids[50], 0x0b);
     assert_eq!(config_bytes, plan.total_bytes);
+    Ok(())
+}
+
+impl BoundedTransport for Script {
+    fn begin_play(&mut self) -> Result<(), TransportFault> {
+        let mut trace = self.trace.borrow_mut();
+        trace.play += 1;
+        if trace.refuse_play {
+            return Err(TransportFault);
+        }
+        Ok(())
+    }
+    fn before_action(&mut self) -> Result<(), TransportFault> {
+        let mut trace = self.trace.borrow_mut();
+        trace.actions += 1;
+        if trace.refuse_action {
+            return Err(TransportFault);
+        }
+        Ok(())
+    }
+}
+fn bounded_owner(
+    incoming: Vec<u8>,
+    deadline: Instant,
+) -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let transport = Script {
+        trace: trace.clone(),
+        input: vec![vec![2, 7, 0], vec![1, 3], incoming].into(),
+        write_cap: 4096,
+        bad_write: false,
+    };
+    Ok((
+        BoundedConnection::new_bounded(transport, exchange()?, fixture()?, deadline)
+            .map_err(show)?,
+        trace,
+    ))
+}
+fn controls_and_actions(actions: usize) -> Result<Vec<u8>, String> {
+    let frame = FrameLimits {
+        maximum_body_bytes: 4096,
+        maximum_length_prefix_bytes: 5,
+    };
+    let mut incoming = encode_uncompressed(0x0b, &1_f32.to_be_bytes(), frame).map_err(show)?;
+    incoming.extend(encode_uncompressed(0x2c, &[], frame).map_err(show)?);
+    let ack = ironleaf_java::teleport::encode_accept(
+        ironleaf_java::teleport::TeleportAccept {
+            id: 1,
+            position: [8.0, 1.0, 8.0],
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        ironleaf_java::teleport::TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    incoming.extend(encode_uncompressed(0, ack.as_bytes(), frame).map_err(show)?);
+    for action in 1..=actions {
+        let movement =
+            ironleaf_java::gameplay::ServerboundGameplay::Move(ironleaf_java::gameplay::Movement {
+                position: Some([8.0 + action as f64 / 100.0, 1.0, 8.0]),
+                rotation: None,
+                flags: 0,
+            });
+        let payload = ironleaf_java::gameplay::encode_serverbound(
+            &movement,
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
+        incoming
+            .extend(encode_uncompressed(movement.id(), payload.as_bytes(), frame).map_err(show)?);
+    }
+    Ok(incoming)
+}
+#[test]
+fn bounded_sixteen_actions_then_seventeenth_refused_before_mutation() -> Result<(), String> {
+    let (mut owner, trace) = bounded_owner(
+        controls_and_actions(17)?,
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    let mut denied = false;
+    for _ in 0..160 {
+        match owner.poll() {
+            Ok(_) => {}
+            Err(DiagnosticError::Budget) => {
+                denied = true;
+                break;
+            }
+            Err(error) => return Err(show(error)),
+        }
+    }
+    assert!(denied);
+    assert!(owner.is_closed());
+    assert_eq!(trace.borrow().play, 1);
+    assert_eq!(trace.borrow().actions, 16);
+    assert_eq!(trace.borrow().drops, 1);
+    assert_eq!(
+        owner.bootstrap().gameplay().host().position(),
+        [8.16, 1.0, 8.0]
+    );
+    Ok(())
+}
+#[test]
+fn bounded_loading_controls_are_not_actions_and_tick_does_not_refill() -> Result<(), String> {
+    let (mut owner, trace) = bounded_owner(
+        controls_and_actions(16)?,
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    for _ in 0..160 {
+        owner.poll().map_err(show)?;
+        if trace.borrow().actions == 16 {
+            break;
+        }
+        if !owner.bootstrap().ready_for_actions() {
+            assert_eq!(trace.borrow().play, 0);
+            assert_eq!(trace.borrow().actions, 0);
+        }
+    }
+    assert_eq!(trace.borrow().actions, 16);
+    assert!(owner.bootstrap().ready_for_actions());
+    owner.tick().map_err(show)?;
+    for _ in 0..8 {
+        owner.poll().map_err(show)?;
+    }
+    assert_eq!(trace.borrow().play, 1);
+    assert_eq!(trace.borrow().actions, 16);
+    owner.close();
+    assert_eq!(trace.borrow().drops, 1);
+    Ok(())
+}
+#[test]
+fn bounded_rejected_complete_payload_is_charged_before_decode() -> Result<(), String> {
+    let mut incoming = controls_and_actions(0)?;
+    incoming.extend(
+        encode_uncompressed(
+            0x7fff,
+            &[],
+            FrameLimits {
+                maximum_body_bytes: 4096,
+                maximum_length_prefix_bytes: 5,
+            },
+        )
+        .map_err(show)?,
+    );
+    let (mut owner, trace) = bounded_owner(incoming, Instant::now() + Duration::from_secs(30))?;
+    let mut refused = false;
+    for _ in 0..100 {
+        match owner.poll() {
+            Ok(_) => {}
+            Err(DiagnosticError::Bootstrap(_)) => {
+                refused = true;
+                break;
+            }
+            Err(error) => return Err(show(error)),
+        }
+    }
+    assert!(refused);
+    assert_eq!(trace.borrow().play, 1);
+    assert_eq!(trace.borrow().actions, 1);
+    assert_eq!(
+        owner.bootstrap().gameplay().host().position(),
+        [8.0, 1.0, 8.0]
+    );
+    assert_eq!(trace.borrow().drops, 1);
+    Ok(())
+}
+#[test]
+fn bounded_expired_whole_deadline_closes_without_any_transport_work() -> Result<(), String> {
+    let bootstrap = fixture()?;
+    let configuration = exchange()?;
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let script = Script {
+        trace: trace.clone(),
+        input: VecDeque::new(),
+        write_cap: 4096,
+        bad_write: false,
+    };
+    let deadline = Instant::now() + Duration::from_millis(2);
+    let mut owner =
+        BoundedConnection::new_bounded(script, configuration, bootstrap, deadline).map_err(show)?;
+    while Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(matches!(owner.poll(), Err(DiagnosticError::Expired)));
+    assert!(owner.is_closed());
+    assert_eq!(trace.borrow().reads, 0);
+    assert!(trace.borrow().writes.is_empty());
+    assert_eq!(trace.borrow().actions, 0);
+    assert_eq!(trace.borrow().drops, 1);
+    Ok(())
+}
+
+#[test]
+fn bounded_transport_policy_refusal_precedes_model_mutation() -> Result<(), String> {
+    for refuse_play in [true, false] {
+        let (mut owner, trace) = bounded_owner(
+            controls_and_actions(1)?,
+            Instant::now() + Duration::from_secs(30),
+        )?;
+        trace.borrow_mut().refuse_play = refuse_play;
+        trace.borrow_mut().refuse_action = !refuse_play;
+        let mut refused = false;
+        for _ in 0..100 {
+            match owner.poll() {
+                Ok(_) => {}
+                Err(DiagnosticError::Transport | DiagnosticError::Budget) => {
+                    refused = true;
+                    break;
+                }
+                Err(error) => return Err(show(error)),
+            }
+        }
+        assert!(refused);
+        assert!(owner.is_closed());
+        assert_eq!(trace.borrow().play, 1);
+        assert_eq!(trace.borrow().actions, usize::from(!refuse_play));
+        assert_eq!(
+            owner.bootstrap().gameplay().host().position(),
+            [8.0, 1.0, 8.0]
+        );
+        assert_eq!(trace.borrow().drops, 1);
+    }
     Ok(())
 }

@@ -201,6 +201,121 @@ impl BoundProfile<'_> {
     }
 }
 
+/// Session-scoped syntactic custody. This is not authentication, HTTP work
+/// completion, cleanup evidence, or admission authority. Only a sealed actual
+/// wrapper may pair this move with success-only completion and a deadline
+/// declared before authentication. The original owner borrow remains live.
+///
+/// ```compile_fail
+/// use ironleaf_auth_json_candidate::binding::SessionBoundProfile;
+/// let _ = SessionBoundProfile { owner: (), profile: () };
+/// ```
+///
+/// ```compile_fail
+/// use ironleaf_auth_json_candidate::{binding::ConnectionOwner, json::JsonLimits};
+/// use std::time::{Duration, Instant};
+/// let mut owner = ConnectionOwner::new();
+/// let Ok(request) = owner.start("First", Instant::now() + Duration::from_secs(2)) else { return; };
+/// let body = br#"{"id":"00000000-0000-0000-0000-000000000000","properties":null,"profileActions":[]}"#;
+/// let Ok(bound) = request.finish(body, JsonLimits::default()) else { return; };
+/// let Ok(session) = bound.into_session(Instant::now() + Duration::from_secs(3)) else { return; };
+/// let _ = owner.reconnect();
+/// let _ = session.uuid();
+/// ```
+///
+/// ```compile_fail
+/// use ironleaf_auth_json_candidate::{binding::ConnectionOwner, json::JsonLimits};
+/// use std::time::{Duration, Instant};
+/// let mut owner = ConnectionOwner::new();
+/// let Ok(request) = owner.start("First", Instant::now() + Duration::from_secs(2)) else { return; };
+/// let body = br#"{"id":"00000000-0000-0000-0000-000000000000","properties":null,"profileActions":[]}"#;
+/// let Ok(bound) = request.finish(body, JsonLimits::default()) else { return; };
+/// let _ = bound.into_session(Instant::now() + Duration::from_secs(3));
+/// let _ = bound.uuid();
+/// ```
+pub struct SessionBoundProfile<'a> {
+    owner: &'a ConnectionOwner,
+    profile: ParsedProfile,
+    name: [u8; 48],
+    name_len: usize,
+    auth_deadline: Instant,
+    whole_deadline: Instant,
+}
+impl core::fmt::Debug for SessionBoundProfile<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SessionBoundProfile { content: [redacted] }")
+    }
+}
+impl<'a> BoundProfile<'a> {
+    /// Consumes the syntax guard while its original authentication deadline is
+    /// fresh. Moves the parsed profile and owner borrow without reconstructing
+    /// either from UUIDs or strings. The 30-second guard prevents accidental
+    /// unbounded use; callers must supply their predeclared whole deadline,
+    /// never create a new now-plus-duration play budget here.
+    pub fn into_session(
+        self,
+        whole_deadline: Instant,
+    ) -> Result<SessionBoundProfile<'a>, BindingError> {
+        self.current()?;
+        let now = Instant::now();
+        if whole_deadline <= now || whole_deadline.duration_since(now) > Duration::from_secs(30) {
+            return Err(BindingError::Deadline);
+        }
+        // Recheck original freshness immediately before committing the move.
+        self.current()?;
+        Ok(SessionBoundProfile {
+            owner: self.owner,
+            profile: self.profile,
+            name: self.name,
+            name_len: self.name_len,
+            auth_deadline: self.deadline,
+            whole_deadline,
+        })
+    }
+}
+impl SessionBoundProfile<'_> {
+    fn current(&self) -> Result<(), BindingError> {
+        let _identity = &self.owner.identity;
+        if Instant::now() >= self.whole_deadline {
+            return Err(BindingError::Deadline);
+        }
+        Ok(())
+    }
+    pub fn uuid(&self) -> Result<[u8; 16], BindingError> {
+        self.current()?;
+        Ok(self.profile.uuid())
+    }
+    pub fn requested_name(&self) -> Result<&str, BindingError> {
+        self.current()?;
+        core::str::from_utf8(&self.name[..self.name_len]).map_err(|_| BindingError::Name)
+    }
+    pub fn properties(&self) -> Result<&[ProfileProperty], BindingError> {
+        self.current()?;
+        Ok(self.profile.properties())
+    }
+    pub fn actions(&self) -> Result<&[ProfileAction], BindingError> {
+        self.current()?;
+        Ok(self.profile.actions())
+    }
+    pub fn returned_name(&self) -> Result<Option<&str>, BindingError> {
+        self.current()?;
+        Ok(self.profile.returned_name())
+    }
+    pub fn generation(&self) -> u64 {
+        self.owner.generation
+    }
+    pub fn attempt(&self) -> u64 {
+        self.owner.attempt
+    }
+    /// Immutable original authentication deadline, retained only for audit.
+    pub fn auth_deadline(&self) -> Instant {
+        self.auth_deadline
+    }
+    pub fn whole_deadline(&self) -> Instant {
+        self.whole_deadline
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +352,76 @@ mod tests {
             assert_eq!(result.returned_name(), Err(BindingError::Deadline));
         }
         assert_eq!(owner.attempts(), 2);
+        Ok(())
+    }
+    #[test]
+    fn session_move_retains_identity_data_and_absolute_deadlines() -> Result<(), BindingError> {
+        let mut owner = ConnectionOwner::new();
+        let owner_pointer = core::ptr::from_ref(&owner);
+        let auth_deadline = Instant::now() + Duration::from_secs(2);
+        let whole_deadline = Instant::now() + Duration::from_secs(4);
+        let input = br#"{"id":"00000000-0000-0000-0000-000000000000","name":"First","properties":null,"profileActions":[]}"#;
+        let bound = owner
+            .start("First", auth_deadline)?
+            .finish(input, JsonLimits::default())?;
+        let session = bound.into_session(whole_deadline)?;
+        assert!(core::ptr::eq(session.owner, owner_pointer));
+        assert_eq!(session.auth_deadline(), auth_deadline);
+        assert_eq!(session.whole_deadline(), whole_deadline);
+        assert_eq!(session.uuid()?, [0; 16]);
+        assert_eq!(session.requested_name()?, "First");
+        assert_eq!(session.returned_name()?, Some("First"));
+        assert!(session.properties()?.is_empty());
+        assert!(session.actions()?.is_empty());
+        assert_eq!((session.generation(), session.attempt()), (1, 1));
+        drop(session);
+        owner.reconnect()?;
+        assert_eq!((owner.generation(), owner.attempts()), (2, 0));
+        Ok(())
+    }
+    #[test]
+    fn session_move_refuses_stale_auth_or_invalid_whole_deadline() -> Result<(), BindingError> {
+        let input = br#"{"id":"00000000-0000-0000-0000-000000000000","properties":null,"profileActions":[]}"#;
+        let mut owner = ConnectionOwner::new();
+        for invalid in [Instant::now(), Instant::now() + Duration::from_secs(31)] {
+            let bound = owner
+                .start("First", Instant::now() + Duration::from_secs(2))?
+                .finish(input, JsonLimits::default())?;
+            assert!(matches!(
+                bound.into_session(invalid),
+                Err(BindingError::Deadline)
+            ));
+        }
+        let mut bound = owner
+            .start("First", Instant::now() + Duration::from_secs(2))?
+            .finish(input, JsonLimits::default())?;
+        bound.deadline = Instant::now();
+        assert!(matches!(
+            bound.into_session(Instant::now() + Duration::from_secs(4)),
+            Err(BindingError::Deadline)
+        ));
+        assert_eq!(owner.attempts(), 3);
+        Ok(())
+    }
+    #[test]
+    fn session_access_uses_whole_deadline_and_retains_auth_audit() -> Result<(), BindingError> {
+        let input = br#"{"id":"00000000-0000-0000-0000-000000000000","properties":null,"profileActions":[]}"#;
+        let mut owner = ConnectionOwner::new();
+        let bound = owner
+            .start("First", Instant::now() + Duration::from_secs(2))?
+            .finish(input, JsonLimits::default())?;
+        let mut session = bound.into_session(Instant::now() + Duration::from_secs(4))?;
+        // Deterministic private fixture represents elapsed auth time after move.
+        // There is no production mutation API for either absolute deadline.
+        session.auth_deadline = Instant::now();
+        assert_eq!(session.uuid()?, [0; 16]);
+        assert_eq!(session.requested_name()?, "First");
+        session.whole_deadline = Instant::now();
+        assert_eq!(session.uuid(), Err(BindingError::Deadline));
+        assert_eq!(session.requested_name(), Err(BindingError::Deadline));
+        assert!(matches!(session.properties(), Err(BindingError::Deadline)));
+        assert_eq!(session.actions(), Err(BindingError::Deadline));
+        assert_eq!(session.returned_name(), Err(BindingError::Deadline));
         Ok(())
     }
 }

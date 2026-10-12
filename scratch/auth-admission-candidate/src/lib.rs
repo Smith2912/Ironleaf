@@ -15,7 +15,9 @@ mod socket;
 #[cfg(any(test, feature = "native-http"))]
 mod state;
 #[cfg(feature = "native-http")]
-pub use actual::{ConnectionAdmissionOwner, ListenerSessionOwner, PendingSocketLogin};
+pub use actual::{
+    BoundedSessionOwner, ConnectionAdmissionOwner, ListenerSessionOwner, PendingSocketLogin,
+};
 #[cfg(feature = "native-http")]
 pub use intro::HelloStep;
 use ironleaf_auth_json_candidate::profile::{ProfileAction, ProfileProperty};
@@ -33,7 +35,6 @@ pub enum AdmissionError {
     Service,
     Mismatch,
     Socket,
-    #[cfg(test)]
     SocketEof,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

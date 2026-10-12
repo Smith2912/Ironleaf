@@ -7,6 +7,13 @@ const MAXIMUM_LIFETIME: Duration = Duration::from_secs(10);
 const INPUT: usize = 8192;
 const REQUEST: usize = 512;
 const SEGMENT: usize = 4096;
+#[cfg(feature = "bounded-session")]
+fn service_error(error: ironleaf_session_service_candidate::ServiceError) -> CutoverError {
+    match error {
+        ironleaf_session_service_candidate::ServiceError::Expired => CutoverError::Expired,
+        _ => CutoverError::Policy,
+    }
+}
 const REFUSAL: &str = r#"{"text":"Authentication unavailable"}"#;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CutoverError {
@@ -322,6 +329,9 @@ impl<B: Backend> Owner<B> {
         Ok(())
     }
     fn stage_diagnostic_output(&mut self, plaintext: &[u8]) -> Result<(), CutoverError> {
+        self.stage_output(plaintext, false)
+    }
+    fn stage_output(&mut self, plaintext: &[u8], shutdown: bool) -> Result<(), CutoverError> {
         self.poll_deadline()?;
         if self.disconnect {
             return Err(CutoverError::Closed);
@@ -347,20 +357,22 @@ impl<B: Backend> Owner<B> {
         // NativeDuplex owns the shared outbound lifetime quota, including prior
         // diagnostic/refusal updates. Never replace its pair or reset counters.
         if let Some(policy) = self.policy.as_mut() {
-            if let Err(error) = policy.charge(1, plaintext.len(), false, pair.usage()) {
+            if let Err(error) = policy.charge(1, plaintext.len(), shutdown, pair.usage()) {
                 return self.fail(error);
             }
         }
         let result = pair.encrypt(plaintext);
         if let Some(policy) = self.policy.as_ref() {
-            if let Err(error) = policy.verify(pair.usage()) {
+            if let Err(error) = policy.verify(Duplex::usage(pair)) {
                 return self.fail(error);
             }
         }
         if result.is_err() || pair.outgoing().len() != plaintext.len() {
             return self.fail(CutoverError::Crypto);
         }
-        self.poll_deadline()
+        self.poll_deadline()?;
+        self.disconnect |= shutdown;
+        Ok(())
     }
     fn stage_refusal(&mut self) -> Result<(), CutoverError> {
         self.poll_deadline()?;
@@ -392,7 +404,7 @@ impl<B: Backend> Owner<B> {
         }
         let result = pair.encrypt(&bytes);
         if let Some(policy) = self.policy.as_ref() {
-            if let Err(error) = policy.verify(pair.usage()) {
+            if let Err(error) = policy.verify(Duplex::usage(pair)) {
                 return self.fail(error);
             }
         }
@@ -414,7 +426,7 @@ fn decrypt_into<D: Duplex>(
     policy: &mut Option<Ledger>,
 ) -> Result<usize, CutoverError> {
     if let Some(policy) = policy.as_ref() {
-        policy.verify(pair.usage())?;
+        policy.verify(Duplex::usage(pair))?;
     }
     let mut offset = 0;
     for chunk in input.chunks(SEGMENT) {
@@ -426,7 +438,7 @@ fn decrypt_into<D: Duplex>(
         }
         let result = pair.decrypt(chunk);
         if let Some(policy) = policy.as_ref() {
-            policy.verify(pair.usage())?;
+            policy.verify(Duplex::usage(pair))?;
         }
         result?;
         if Instant::now() >= deadline {
@@ -516,6 +528,71 @@ impl NativeCutover {
             inner: Owner::new(login, deadline)?,
         })
     }
+    /// Consume actual completed HTTP auth work and its sealed profile. The
+    /// SAME owner/pair survives; the original attached plan supplies deadlines.
+    /// No copied identity, host assertion or new cipher grants continuation.
+    #[cfg(feature = "bounded-session")]
+    pub fn into_bounded_session<'a>(
+        mut self,
+        completion: ironleaf_session_service_candidate::AuthWorkComplete<'a>,
+    ) -> Result<
+        (
+            NativeSessionCutover,
+            ironleaf_session_service_candidate::SessionProfile<'a>,
+        ),
+        CutoverError,
+    > {
+        self.inner.poll_deadline()?;
+        let Some(policy) = self.inner.policy.as_ref() else {
+            return self.inner.fail(CutoverError::Policy);
+        };
+        let whole_deadline = policy.whole_deadline();
+        if self.inner.plain_len != 0 {
+            return self.inner.fail(CutoverError::PlaintextPending);
+        }
+        let Some(pair) = self.inner.pair.as_ref() else {
+            return self.inner.fail(CutoverError::Malformed);
+        };
+        if !pair.outgoing().is_empty() {
+            return self.inner.fail(CutoverError::OutputPending);
+        }
+        if let Err(error) = policy.verify(Duplex::usage(pair)) {
+            return self.inner.fail(error);
+        }
+        let auth_deadline = match completion.auth_deadline() {
+            Ok(deadline) => deadline,
+            Err(error) => return self.inner.fail(service_error(error)),
+        };
+        if auth_deadline != self.inner.deadline {
+            return self.inner.fail(CutoverError::Policy);
+        }
+        let hash = match pair.server_hash().as_str() {
+            Ok(hash) => hash,
+            Err(_) => return self.inner.fail(CutoverError::Crypto),
+        };
+        if !matches!(completion.signed_hash(), Ok(bound) if bound == hash) {
+            return self.inner.fail(CutoverError::Policy);
+        }
+        let profile = match completion.into_session(whole_deadline) {
+            Ok(profile) => profile,
+            Err(error) => return self.inner.fail(service_error(error)),
+        };
+        // Crossing auth expiry during consuming release cannot extend freshness.
+        self.inner.poll_deadline()?;
+        let Some(pair) = self.inner.pair.as_ref() else {
+            return self.inner.fail(CutoverError::Closed);
+        };
+        let actual = Duplex::usage(pair);
+        let Some(policy) = self.inner.policy.as_mut() else {
+            return self.inner.fail(CutoverError::Policy);
+        };
+        if let Err(error) = policy.enter_completed_bootstrap(actual) {
+            return self.inner.fail(error);
+        }
+        self.inner.deadline = whole_deadline;
+        self.inner.poll_deadline()?;
+        Ok((NativeSessionCutover { inner: self.inner }, profile))
+    }
     pub fn receive(&mut self, bytes: &[u8]) -> Result<(), CutoverError> {
         self.inner.receive(bytes)
     }
@@ -581,6 +658,105 @@ impl NativeCutover {
     }
     /// Same-pair cumulative attempted cipher work only. Metadata is not native
     /// qualification, socket delivery or an admission capability; no reset.
+    pub fn cipher_usage(
+        &self,
+    ) -> Result<Option<ironleaf_native_offline_candidate::NativeDuplexUsage>, CutoverError> {
+        self.inner.check()?;
+        Ok(self.inner.pair.as_ref().map(|pair| pair.usage()))
+    }
+}
+
+/// Private bounded continuation transport; carries no public admission grant.
+/// Auth entry consumes real opaque service completion. Logical phase progression
+/// still requires the actual host's protocol ACK/loading checks.
+#[cfg(feature = "bounded-session")]
+pub struct NativeSessionCutover {
+    inner: Owner<ironleaf_native_offline_candidate::NativeLogin>,
+}
+#[cfg(feature = "bounded-session")]
+impl core::fmt::Debug for NativeSessionCutover {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("NativeSessionCutover { content: [redacted] }")
+    }
+}
+#[cfg(feature = "bounded-session")]
+impl Drop for NativeSessionCutover {
+    fn drop(&mut self) {
+        self.inner.close();
+    }
+}
+#[cfg(feature = "bounded-session")]
+impl NativeSessionCutover {
+    pub fn whole_deadline(&self) -> Instant {
+        self.inner.deadline
+    }
+    pub fn receive(&mut self, bytes: &[u8]) -> Result<(), CutoverError> {
+        self.inner.receive(bytes)
+    }
+    pub fn output(&self) -> Result<&[u8], CutoverError> {
+        self.inner.output()
+    }
+    /// True only after a successful final shutdown drain closes this owner.
+    /// Invalid counts, expiry and previously closed state remain errors.
+    pub fn consume_output(&mut self, n: usize) -> Result<bool, CutoverError> {
+        self.inner.consume_output(n)?;
+        Ok(self.inner.closed)
+    }
+    pub fn plaintext(&self) -> Result<&[u8], CutoverError> {
+        self.inner.plaintext()
+    }
+    pub fn consume_plaintext(&mut self, n: usize) -> Result<(), CutoverError> {
+        self.inner.consume_plaintext(n)
+    }
+    pub fn stage_session_output(&mut self, plaintext: &[u8]) -> Result<(), CutoverError> {
+        self.inner.stage_output(plaintext, false)
+    }
+    pub fn stage_shutdown_output(&mut self, plaintext: &[u8]) -> Result<(), CutoverError> {
+        self.inner.stage_output(plaintext, true)
+    }
+    /// Phase accounting only: the host must own actual bootstrap ACK/loading
+    /// state. Empty pending buffers cannot establish identity or admission.
+    pub fn enter_play(&mut self) -> Result<(), CutoverError> {
+        self.inner.poll_deadline()?;
+        if self.inner.plain_len != 0 {
+            return Err(CutoverError::PlaintextPending);
+        }
+        let Some(pair) = self.inner.pair.as_ref() else {
+            return self.inner.fail(CutoverError::Closed);
+        };
+        if !pair.outgoing().is_empty() {
+            return Err(CutoverError::OutputPending);
+        }
+        let actual = Duplex::usage(pair);
+        let Some(policy) = self.inner.policy.as_mut() else {
+            return self.inner.fail(CutoverError::Policy);
+        };
+        if let Err(error) = policy.enter_play(actual) {
+            return self.inner.fail(error);
+        }
+        self.inner.poll_deadline()
+    }
+    /// Charge one bounded action before the actual gameplay state mutation.
+    pub fn action(&mut self) -> Result<(), CutoverError> {
+        self.inner.poll_deadline()?;
+        let Some(pair) = self.inner.pair.as_ref() else {
+            return self.inner.fail(CutoverError::Closed);
+        };
+        let actual = Duplex::usage(pair);
+        let Some(policy) = self.inner.policy.as_mut() else {
+            return self.inner.fail(CutoverError::Policy);
+        };
+        if let Err(error) = policy.verify(actual).and_then(|()| policy.action()) {
+            return self.inner.fail(error);
+        }
+        self.inner.poll_deadline()
+    }
+    pub fn poll_deadline(&mut self) -> Result<(), CutoverError> {
+        self.inner.poll_deadline()
+    }
+    pub fn transport_fault(&mut self) {
+        self.inner.close();
+    }
     pub fn cipher_usage(
         &self,
     ) -> Result<Option<ironleaf_native_offline_candidate::NativeDuplexUsage>, CutoverError> {
@@ -1487,6 +1663,60 @@ mod tests {
             ),
             Err(CutoverError::InvalidDeadline)
         ));
+        Ok(())
+    }
+    #[test]
+    fn planned_shutdown_final_drain_preserves_charges_and_never_reencrypts()
+    -> Result<(), CutoverError> {
+        // Source-only mock transform; no cleanup or native authority.
+        let mut owner = planned_owner(&[], &[], &[3])?;
+        drain(&mut owner)?;
+        owner.receive(&key()?)?;
+        owner.process_key()?;
+        owner.stage_output(&[1, 2, 3], true)?;
+        let pair = owner.pair.as_ref().ok_or(CutoverError::Closed)?;
+        let calls = pair.encrypt_calls.clone();
+        let usage = Duplex::usage(pair);
+        owner
+            .policy
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .verify(usage)?;
+        owner.consume_output(0)?;
+        owner.consume_output(1)?;
+        assert!(!owner.closed);
+        assert_eq!(owner.output()?.len(), 2);
+        assert_eq!(calls.get(), 1);
+        owner.consume_output(2)?;
+        assert!(owner.closed);
+        assert!(owner.pair.is_none());
+        assert_eq!(calls.get(), 1);
+        owner
+            .policy
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .verify(usage)?;
+        assert_eq!(owner.consume_output(0), Err(CutoverError::Closed));
+        assert_eq!(owner.stage_output(&[4], true), Err(CutoverError::Closed));
+        assert_eq!(calls.get(), 1);
+        let mut owner = planned_owner(&[], &[], &[1])?;
+        drain(&mut owner)?;
+        owner.receive(&key()?)?;
+        owner.process_key()?;
+        let calls = owner
+            .pair
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .encrypt_calls
+            .clone();
+        assert_eq!(owner.stage_output(&[1, 2], true), Err(CutoverError::Policy));
+        assert_eq!(calls.get(), 0);
+        assert!(owner.closed);
+        owner
+            .policy
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .verify([Usage::default(); 2])?;
         Ok(())
     }
 }

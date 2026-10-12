@@ -30,6 +30,17 @@ pub trait CandidateTransport {
     fn write(&mut self, source: &[u8]) -> Result<WriteResult, TransportFault>;
 }
 
+/// Session policy hooks for a bounded owner. Implementing this trait alone does
+/// not establish identity or admission; an admitted transport retains its own
+/// sealed evidence and cumulative ledger. Hooks must be nonblocking.
+pub trait BoundedTransport: CandidateTransport {
+    /// Enter Play once configuration and every bootstrap control have completed.
+    fn begin_play(&mut self) -> Result<(), TransportFault>;
+    /// Charge one complete framed envelope before decoding or model mutation.
+    /// Rejected gameplay and repeated controls in Play also consume an action.
+    fn before_action(&mut self) -> Result<(), TransportFault>;
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum DriverBuildError {
     InvalidLimits,

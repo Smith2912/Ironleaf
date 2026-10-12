@@ -499,6 +499,7 @@ version = "0.0.0"
 dependencies = [
  "ironleaf-java",
  "ironleaf-native-offline-candidate",
+ "ironleaf-session-service-candidate",
  "ironleaf-wire",
 ]
 

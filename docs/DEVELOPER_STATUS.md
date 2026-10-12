@@ -1,12 +1,23 @@
 # Ironleaf developer status
 
-Current source checkpoint: [M79 policy and local release](M79_SOURCE_POLICY_AND_LOCAL_RELEASE.md).
+M80 implements reviewed success-only completion, consuming same-socket/cipher
+session transfer, session profile/budget, whole expiry and16 pre-mutation action
+credit under closed public admission. See
+[current source handoff](M80_BOUNDED_SESSION_SOURCE_HANDOFF.md). The
+[completion contract proposal](M80_COMPLETED_ATTEMPT_CONTRACT_PROPOSAL.md) traces
+successful awaited resolver completion, distinguishes remaining HTTP1 dispatchers
+and failed-worker cleanup, and preserves the reviewed privately owned contract.
+Real-client and whole-worker cleanup verification remain unrun; the separate
+M77 qualification task was platform-blocked. Earlier entries below are historical.
+
+Historical source checkpoint: [M79 policy and local release](M79_SOURCE_POLICY_AND_LOCAL_RELEASE.md).
 The workspace passes775 original tests. Planned cutover enforces actual cumulative
 auth/shutdown reservations, and sealed profile transfer releases local Rust service
 bodies while retaining original freshness. Native-http check/link/Clippy passed;
-native/TCP/TLS runtime remains UNRUN here. Auth-to-play and a complete playtest
-instance remain blocked by the reviewed helper cleanup/lifetime contract and host
-qualification. Earlier milestone descriptions below retain historical context.
+native/TCP/TLS runtime was UNRUN there. At M79, auth-to-play was blocked pending
+the helper contract subsequently reviewed and implemented in M80. A complete
+playtest instance still requires runtime/host qualification. Earlier milestone
+descriptions below retain historical context.
 
 Latest M53 cloud validation passes576 isolated original tests, offline all-target
 checking, fixture linkage, formatting and warnings-denied Clippy. The opt-in26.3

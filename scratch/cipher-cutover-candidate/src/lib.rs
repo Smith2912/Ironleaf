@@ -9,3 +9,6 @@ pub use owned::{CutoverError, CutoverStep, NativeCutover};
 mod policy;
 #[cfg(feature = "native")]
 pub use policy::{CompressionPolicy, SessionPlan, StageSegments};
+
+#[cfg(feature = "bounded-session")]
+pub use owned::NativeSessionCutover;

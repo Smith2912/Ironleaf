@@ -1,6 +1,6 @@
 # Isolated sealed session service candidate
 
-This original standalone package binds actual transport-produced discovery and verification bodies to one private requested-name/signed-hash attempt. Its public results are AdmissionBlocked and its consuming service-only ReleasedProfile; both remain admission-blocked. There is no VerifiedIdentity, accepted flag, public receipt constructor, production admission consumer, LoginGate bypass, executable or automatic network operation. Explicit caller polling of the optional HTTP method is required; source publication does not authorize a service/account request.
+This original standalone package binds actual transport-produced discovery and verification bodies to one private requested-name/signed-hash attempt. Its public custody results are AdmissionBlocked, consuming AuthWorkComplete and bounded SessionProfile; all remain production-admission-blocked. There is no VerifiedIdentity, accepted flag, public receipt constructor, production admission consumer, LoginGate bypass, executable or automatic network operation. Explicit caller polling of the optional HTTP method is required; source publication does not authorize a service/account request.
 
 The default Cargo feature set uses std and the original auth-json-candidate path dependency. Private original mock bodies exist only under cfg(test). They are not an alternate public receipt factory. Feature http adds the original http-candidate as a path dependency. Its 161 exact registry package entries are preserved verbatim in this package's lock; the remaining four entries are original path packages, including the new attempt-budget-candidate. No registry dependency/version was added or re-resolved by the author. M72 changes the HTTP candidate source and path graph; M66/M70 qualification receipts remain pinned to their old bytes. The optional HTTP graph includes its existing OpenSSL dependency and must not be compiled/linked/executed against this worker's unqualified system native library. Default tests invoke no HTTP/native code. Actual HTTP feature type/link/runtime qualification belongs to the separately qualified receiver.
 
@@ -31,16 +31,32 @@ its private hash from its own native pair and calls this service privately; arbi
 strings accepted by this standalone wrapper cannot manufacture that composition's
 public diagnostic candidate. See [M73 handoff](../../docs/M73_PRIVATE_ADMISSION_HANDOFF.md).
 
-The HTTP candidate now supports a consuming `AdmissionBlocked::release()` into
-opaque `ReleasedProfile`. This moves the same sealed `BoundProfile` and connection
-borrow, drops both complete Rust response buffers and permits synchronously, and
-checks the original auth deadline/cancellation before and after cleanup. The
-released profile remains bound to that original deadline; no whole/play deadline
-or lasting authentication authority is added. Its admission remains
-`QualificationIncomplete`. UUID/name copies cannot construct this custody.
+The actual HTTP path now owns a fresh, nonclone `AuthAttemptTransport`, with the
+same fixed HTTPS GET policy and exactly one discovery followed by one verification.
+It burns each stage before await. Failure, cancellation, timeout, dropped future or
+wrong order cannot mint request completion or reuse that owner. Shared diagnostic
+transport remains separate and cannot furnish this completion.
 
-This is a service-only Rust custody contract. The transport retains a process
-shared reqwest client; no resolver/native-helper or host-domain kill/reap capability
-is provided or attested. A future auth-to-play transition still needs reviewed
-cleanup architecture evidence. Pure mock release fixtures validate local custody
-only and cannot construct actual socket/native admission evidence.
+`AdmissionBlocked::release()` consumes both bodies and local permits into opaque
+`AuthWorkComplete` (`ReleasedProfile` is an alias). It moves the same sealed
+`BoundProfile`, original request stamp, and actual `CompletedAuthRequests` custody;
+checks the same auth deadline/cancellation before and after synchronous buffer
+cleanup; and exports no copied identity authority. Its supplemental signed hash
+allows the native owner to compare this exact request against its retained pair.
+
+Only actual HTTP completion can consume `AuthWorkComplete::into_session` into
+`SessionProfile`. Pure mock lifetime variants are refused. The syntax profile and
+original cancellation move once into the caller's immutable whole deadline,
+declared before the first cipher update and validated by the actual native owner.
+No now-plus-play duration is created here. Session profile getters check that same
+whole deadline and cancellation; original auth deadline remains immutable audit
+metadata. Public admission stays `QualificationIncomplete`.
+
+The approved service-only contract attests these successful owned requests and
+local Rust-body/permit cleanup. Default GAI jobs are awaited before connection;
+Happy Eyeballs races inline TCP futures over the completed address list; pool-zero
+bypasses background connection races. HTTP/1 dispatcher residual remains charged
+to the same worker until final qualified kill/reap/empty-domain cleanup. Neither
+completion type attests native NSS/global cleanup, dispatcher termination, external
+capacity, host resource domains or production readiness. Failed/dropped resolver
+work still requires that final domain cleanup and yields no successful transfer.

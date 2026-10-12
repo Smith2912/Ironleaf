@@ -61,3 +61,27 @@ graph/lints remain unchanged. Remaining Gson/property edge cases/downstream acti
 header containment and same-private-attempt authentication/admission are independent
 gates. This handoff implies no live account/service/reference permission; parent
 retains environment and execution control.
+
+
+The source-only actual auth path now has a fresh per-attempt `AuthAttemptTransport`:
+exactly one discovery then one verification, immutable original budget, no clone or
+client/URL extraction, and the same builder policy as existing shared diagnostics.
+Every operation burns its stage before await; failed or dropped operations cannot
+retry or produce completion. Only two successful actual fixed GETs passing status,
+URL and head validation plus complete EOF collection produce nonclone opaque
+`CompletedAuthRequests`. Consuming this token can move the original cancellation
+into a caller-predeclared bounded whole budget; the token grants no identity or
+host cleanup authority. Shared diagnostic APIs cannot produce it.
+
+Pinned dependency source contract: reqwest0.13.5 DNS/gai.rs22-30 delegates to
+hyper-util0.1.21 connect/dns.rs117-148, awaiting the blocking GAI job before returning
+addresses. connect/http.rs559-577 collects that entire list before TCP;
+731-755/978-1007 race IPv4/IPv6 inline TCP futures, not extra DNS jobs. Pool max
+idle0 disables the pool (legacy/pool.rs114-139); legacy/client.rs391-400 bypasses
+background connection races. HTTP/1 dispatchers still spawn at client.rs569-596
+and TokioExecutor discards joins at rt/tokio.rs117-127. Full EOF is not dispatcher
+termination or native NSS/global cleanup. Tokio1.53.2 task/blocking.rs106-120 makes
+started GAI abort ineffective; cancellation/drop/timeout yields no completion and
+requires final qualified worker cleanup. Residual dispatchers stay charged to the
+same worker until final cleanup; no cleanup boolean or new resolver/backend exists.
+These are local pinned-source facts, not new runtime/host qualification receipts.

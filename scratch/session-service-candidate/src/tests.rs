@@ -363,6 +363,7 @@ fn consuming_release_drops_bodies_but_keeps_sealed_binding_and_auth_freshness()
     let mut released = candidate.release()?;
     assert_eq!(held.get(), 0);
     assert_eq!(released.auth_deadline()?, original_deadline);
+    assert_eq!(released.signed_hash()?, "-1");
     assert_eq!(released.candidate_uuid()?, [255; 16]);
     assert_eq!(released.requested_name()?, "First");
     assert_eq!((released.generation()?, released.attempt()?), (1, 1));
@@ -375,7 +376,7 @@ fn consuming_release_drops_bodies_but_keeps_sealed_binding_and_auth_freshness()
     );
     assert_eq!(
         format!("{released:?}"),
-        "ReleasedProfile { content: [redacted] }"
+        "AuthWorkComplete { content: [redacted] }"
     );
     cancel.set(true);
     assert_eq!(released.candidate_uuid(), Err(ServiceError::Cancelled));
@@ -439,6 +440,21 @@ fn consuming_release_rechecks_cancellation_after_bodies_drop() -> Result<(), Ser
     assert!(matches!(candidate.release(), Err(ServiceError::Cancelled)));
     assert_eq!(held.get(), 0);
     assert!(cancel.get());
+    assert_eq!(owner.attempts(), 1);
+    Ok(())
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn pure_mock_release_cannot_mint_session_custody() -> Result<(), ServiceError> {
+    let (held, cancel) = controls();
+    let mut owner = ServiceOwner::new();
+    let released = complete(&mut owner, "First", &held, &cancel)?.release()?;
+    assert_eq!(held.get(), 0);
+    assert!(matches!(
+        released.into_session(deadline()),
+        Err(ServiceError::Refused)
+    ));
     assert_eq!(owner.attempts(), 1);
     Ok(())
 }

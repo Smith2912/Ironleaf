@@ -144,3 +144,54 @@ fn generation_and_attempt_exhaustion_refuse_without_wrapping_or_mutation() -> Re
     assert_eq!(snapshot(&owner), before);
     Ok(())
 }
+
+#[test]
+fn consuming_session_lifecycle_keeps_lineage_and_distinct_immutable_deadlines()
+-> Result<(), StateError> {
+    let mut owner = Lifecycle::new();
+    let auth = Instant::now() + Duration::from_secs(5);
+    let whole = Instant::now() + Duration::from_secs(20);
+    let bound = owner.begin(true, auth)?.finish()?;
+    {
+        let mut session = bound.into_session(whole)?;
+        assert_eq!((session.generation()?, session.attempt()?), (1, 1));
+        assert_eq!((session.auth_deadline(), session.deadline()), (auth, whole));
+        // Only test injection alters stored clocks; actual transitions never refresh.
+        session.auth_deadline = Instant::now();
+        session.check()?;
+        session.whole_deadline = Instant::now();
+        assert_eq!(session.check(), Err(StateError::Expired));
+        assert_eq!(session.generation(), Err(StateError::Expired));
+    }
+    assert!(matches!(
+        owner.begin(true, auth),
+        Err(StateError::AlreadyUsed)
+    ));
+    Ok(())
+}
+
+#[test]
+fn expired_or_invalid_session_transfer_never_revives_auth() -> Result<(), StateError> {
+    for invalid in 0..3 {
+        let mut owner = Lifecycle::new();
+        let auth = Instant::now() + Duration::from_secs(5);
+        let mut bound = owner.begin(true, auth)?.finish()?;
+        let whole = match invalid {
+            0 => {
+                bound.deadline = Instant::now();
+                Instant::now() + Duration::from_secs(20)
+            }
+            1 => auth - Duration::from_secs(1),
+            _ => Instant::now() + Duration::from_secs(31),
+        };
+        assert!(matches!(
+            bound.into_session(whole),
+            Err(StateError::Expired | StateError::InvalidDeadline)
+        ));
+        assert!(matches!(
+            owner.begin(true, auth),
+            Err(StateError::AlreadyUsed)
+        ));
+    }
+    Ok(())
+}

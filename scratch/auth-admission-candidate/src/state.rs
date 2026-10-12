@@ -137,6 +137,57 @@ impl Bound<'_> {
     }
 }
 
+/// Consuming lifecycle metadata transfer only; actual sealed service/cipher
+/// completion must be established by the composition owner separately.
+pub(crate) struct SessionBound<'a> {
+    owner: &'a Lifecycle,
+    auth_deadline: Instant,
+    whole_deadline: Instant,
+}
+impl<'a> Bound<'a> {
+    pub(crate) fn into_session(
+        self,
+        whole_deadline: Instant,
+    ) -> Result<SessionBound<'a>, StateError> {
+        self.check()?;
+        let now = Instant::now();
+        if whole_deadline < self.deadline
+            || whole_deadline <= now
+            || whole_deadline.duration_since(now) > Duration::from_secs(30)
+        {
+            return Err(StateError::InvalidDeadline);
+        }
+        Ok(SessionBound {
+            owner: self.owner,
+            auth_deadline: self.deadline,
+            whole_deadline,
+        })
+    }
+}
+impl SessionBound<'_> {
+    pub(crate) fn check(&self) -> Result<(), StateError> {
+        if Instant::now() >= self.whole_deadline {
+            Err(StateError::Expired)
+        } else {
+            Ok(())
+        }
+    }
+    pub(crate) fn generation(&self) -> Result<u64, StateError> {
+        self.check()?;
+        Ok(self.owner.generation)
+    }
+    pub(crate) fn attempt(&self) -> Result<u64, StateError> {
+        self.check()?;
+        Ok(self.owner.attempt)
+    }
+    pub(crate) fn auth_deadline(&self) -> Instant {
+        self.auth_deadline
+    }
+    pub(crate) fn deadline(&self) -> Instant {
+        self.whole_deadline
+    }
+}
+
 #[cfg(test)]
 #[path = "state_tests.rs"]
 mod tests;

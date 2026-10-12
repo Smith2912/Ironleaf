@@ -6,6 +6,7 @@ use crate::{
     session_response_body::{SessionResponseBody, SessionResponseBodyLimits},
 };
 use ironleaf_attempt_budget_candidate::BudgetError;
+use ironleaf_attempt_budget_candidate::SessionBudget;
 pub use ironleaf_attempt_budget_candidate::{AttemptBudget, Cancellation};
 use reqwest::{
     Client, Response,
@@ -85,29 +86,31 @@ impl core::fmt::Debug for UntrustedBody {
         f.write_str("UntrustedBody { content: [redacted] }")
     }
 }
+fn build_client() -> Result<Client, TransportError> {
+    Client::builder()
+        .https_only(true)
+        .http1_only()
+        .http1_max_headers(MAXIMUM_HEADERS)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .no_gzip()
+        .no_brotli()
+        .no_zstd()
+        .no_deflate()
+        .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(2))
+        .read_timeout(Duration::from_secs(2))
+        .pool_max_idle_per_host(0)
+        .build()
+        .map_err(|_| TransportError::Client)
+}
+
 impl CandidateTransport {
     /// Constructs policy only; does not send a request. Default certificate and
     /// hostname checks remain enabled. Runtime/roots/TLS/DNS require qualification.
     pub fn new() -> Result<Self, TransportError> {
-        let shared = CLIENT.get_or_init(|| {
-            Client::builder()
-                .https_only(true)
-                .http1_only()
-                .http1_max_headers(MAXIMUM_HEADERS)
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .no_gzip()
-                .no_brotli()
-                .no_zstd()
-                .no_deflate()
-                .timeout(Duration::from_secs(10))
-                .connect_timeout(Duration::from_secs(2))
-                .read_timeout(Duration::from_secs(2))
-                .pool_max_idle_per_host(0)
-                .build()
-                .map_err(|_| TransportError::Client)
-        });
+        let shared = CLIENT.get_or_init(build_client);
         let client = shared.as_ref().map_err(|error| *error)?.clone();
         Ok(Self { client })
     }
@@ -117,7 +120,7 @@ impl CandidateTransport {
         &self,
         budget: &AttemptBudget,
     ) -> Result<UntrustedBody, TransportError> {
-        self.fetch(DISCOVERY_URI, None, budget).await
+        fetch(&self.client, DISCOVERY_URI, None, budget).await
     }
     /// The selector checks caller assertions, not discovery provenance. This
     /// candidate cannot authenticate identity or create any production admission.
@@ -139,45 +142,195 @@ impl CandidateTransport {
         )
         .map_err(|_| TransportError::Query)?;
         let query = core::str::from_utf8(&bytes).map_err(|_| TransportError::Query)?;
-        self.fetch(destination.uri(), Some(query), budget).await
-    }
-    async fn fetch(
-        &self,
-        uri: &str,
-        query: Option<&str>,
-        budget: &AttemptBudget,
-    ) -> Result<UntrustedBody, TransportError> {
-        budget.check().map_err(budget_error)?;
-        let permit = Permit::acquire()?;
-        budget.check().map_err(budget_error)?;
-        let mut url = reqwest::Url::parse(uri).map_err(|_| TransportError::Request)?;
-        url.set_query(query);
-        let expected = url.clone();
-        let send = self
-            .client
-            .get(url)
-            .timeout(budget.remaining().map_err(budget_error)?)
-            .header("Accept-Encoding", "identity")
-            .send();
-        let mut response = budget
-            .supervise(send)
-            .await
-            .map_err(budget_error)?
-            .map_err(|_| TransportError::Request)?;
-        budget.check().map_err(budget_error)?;
-        if response.status() != reqwest::StatusCode::OK || response.url() != &expected {
-            return Err(TransportError::Head);
-        }
-        let declared = validate_head(response.headers())?;
-        let bytes = collect(&mut response, declared, budget).await?;
-        budget.check().map_err(budget_error)?;
-        Ok(UntrustedBody {
-            bytes,
-            _permit: permit,
-            budget: budget.clone(),
-        })
+        fetch(&self.client, destination.uri(), Some(query), budget).await
     }
 }
+async fn fetch(
+    client: &Client,
+    uri: &str,
+    query: Option<&str>,
+    budget: &AttemptBudget,
+) -> Result<UntrustedBody, TransportError> {
+    budget.check().map_err(budget_error)?;
+    let permit = Permit::acquire()?;
+    budget.check().map_err(budget_error)?;
+    let mut url = reqwest::Url::parse(uri).map_err(|_| TransportError::Request)?;
+    url.set_query(query);
+    let expected = url.clone();
+    let send = client
+        .get(url)
+        .timeout(budget.remaining().map_err(budget_error)?)
+        .header("Accept-Encoding", "identity")
+        .send();
+    let mut response = budget
+        .supervise(send)
+        .await
+        .map_err(budget_error)?
+        .map_err(|_| TransportError::Request)?;
+    budget.check().map_err(budget_error)?;
+    if response.status() != reqwest::StatusCode::OK || response.url() != &expected {
+        return Err(TransportError::Head);
+    }
+    let declared = validate_head(response.headers())?;
+    let bytes = collect(&mut response, declared, budget).await?;
+    budget.check().map_err(budget_error)?;
+    Ok(UntrustedBody {
+        bytes,
+        _permit: permit,
+        budget: budget.clone(),
+    })
+}
+/// One fresh private client, exactly one discovery followed by one verification.
+/// No clone, URL override, retry or request entry exists after consumption. A
+/// failed/dropped operation burns this owner's sequence and cannot mint completion.
+pub struct AuthAttemptTransport {
+    client: Client,
+    budget: AttemptBudget,
+    sequence: AuthSequence,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthSequence {
+    Fresh,
+    DiscoveryComplete,
+    VerificationComplete,
+    Burned,
+}
+impl AuthSequence {
+    fn begin(&mut self, expected: Self) -> Result<(), TransportError> {
+        if *self != expected {
+            *self = Self::Burned;
+            return Err(TransportError::Request);
+        }
+        *self = Self::Burned;
+        Ok(())
+    }
+}
+impl AuthAttemptTransport {
+    pub fn new(budget: &AttemptBudget) -> Result<Self, TransportError> {
+        budget.check().map_err(budget_error)?;
+        let client = build_client()?;
+        budget.check().map_err(budget_error)?;
+        Ok(Self {
+            client,
+            budget: budget.clone(),
+            sequence: AuthSequence::Fresh,
+        })
+    }
+    pub async fn discovery(&mut self) -> Result<UntrustedBody, TransportError> {
+        self.sequence.begin(AuthSequence::Fresh)?;
+        let body = fetch(&self.client, DISCOVERY_URI, None, &self.budget).await?;
+        self.budget.check().map_err(budget_error)?;
+        self.sequence = AuthSequence::DiscoveryComplete;
+        Ok(body)
+    }
+    pub async fn verification(
+        &mut self,
+        destination: &ValidatedVerifyDestination,
+        requested_name: &str,
+        digest: &str,
+    ) -> Result<UntrustedBody, TransportError> {
+        self.sequence.begin(AuthSequence::DiscoveryComplete)?;
+        let bytes = crate::auth_destination::build_query(
+            requested_name,
+            digest,
+            None,
+            crate::auth_destination::MAXIMUM_QUERY_BYTES,
+        )
+        .map_err(|_| TransportError::Query)?;
+        let query = core::str::from_utf8(&bytes).map_err(|_| TransportError::Query)?;
+        let body = fetch(&self.client, destination.uri(), Some(query), &self.budget).await?;
+        self.budget.check().map_err(budget_error)?;
+        self.sequence = AuthSequence::VerificationComplete;
+        Ok(body)
+    }
+    /// Mint only after this fresh owner's two actual fixed-route requests completed
+    /// status/URL/head checks and full EOF collection. Their default GAI jobs were
+    /// awaited before TCP/TLS; pool-zero prevents detached connection racing.
+    /// This does not attest dispatcher shutdown, native NSS/global cleanup or host
+    /// resource-domain emptiness. Residual work stays charged to the same worker.
+    pub fn complete(mut self) -> Result<CompletedAuthRequests, TransportError> {
+        self.sequence.begin(AuthSequence::VerificationComplete)?;
+        self.budget.check().map_err(budget_error)?;
+        let Self { client, budget, .. } = self;
+        drop(client);
+        budget.check().map_err(budget_error)?;
+        Ok(CompletedAuthRequests { budget })
+    }
+}
+impl core::fmt::Debug for AuthAttemptTransport {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("AuthAttemptTransport { content: [redacted] }")
+    }
+}
+/// Opaque successful per-attempt request custody, never a host cleanup receipt.
+/// Cannot be copied, forged from a boolean, or obtained by the shared diagnostics.
+///
+/// ```compile_fail
+/// use ironleaf_auth_dependency_review::transport::CompletedAuthRequests;
+/// fn forge(existing: CompletedAuthRequests) { let _ = CompletedAuthRequests { ..existing }; }
+/// ```
+pub struct CompletedAuthRequests {
+    budget: AttemptBudget,
+}
+impl CompletedAuthRequests {
+    pub fn check(&self) -> Result<(), TransportError> {
+        self.budget.check().map_err(budget_error)
+    }
+    /// Consume the original cancellation into a caller-predeclared whole budget.
+    /// This primitive does not attest when that deadline was declared.
+    pub fn into_session(
+        self,
+        whole_deadline: std::time::Instant,
+    ) -> Result<CompletedSessionRequests, TransportError> {
+        self.check()?;
+        let auth_deadline = self.budget.deadline();
+        let budget = self
+            .budget
+            .into_session(whole_deadline)
+            .map_err(budget_error)?;
+        budget.check().map_err(budget_error)?;
+        if std::time::Instant::now() >= auth_deadline {
+            return Err(TransportError::Deadline);
+        }
+        Ok(CompletedSessionRequests {
+            budget,
+            auth_deadline,
+        })
+    }
+    pub fn auth_deadline(&self) -> Result<std::time::Instant, TransportError> {
+        self.check()?;
+        Ok(self.budget.deadline())
+    }
+}
+impl core::fmt::Debug for CompletedAuthRequests {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("CompletedAuthRequests { content: [redacted] }")
+    }
+}
+
+/// Consumed actual request completion, preserving cancellation for the bounded
+/// whole lifetime. It remains inseparable from its private construction path.
+pub struct CompletedSessionRequests {
+    budget: SessionBudget,
+    auth_deadline: std::time::Instant,
+}
+impl CompletedSessionRequests {
+    pub fn check(&self) -> Result<(), TransportError> {
+        self.budget.check().map_err(budget_error)
+    }
+    pub fn auth_deadline(&self) -> std::time::Instant {
+        self.auth_deadline
+    }
+    pub fn whole_deadline(&self) -> std::time::Instant {
+        self.budget.deadline()
+    }
+}
+impl core::fmt::Debug for CompletedSessionRequests {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("CompletedSessionRequests { content: [redacted] }")
+    }
+}
+
 fn budget_error(error: BudgetError) -> TransportError {
     match error {
         BudgetError::Cancelled => TransportError::Cancelled,
@@ -267,6 +420,29 @@ mod tests {
 
     // Source fixtures only. The receiver must run these serially because one
     // fixture deliberately exercises the process-wide request/body permit pool.
+    #[test]
+    fn owned_auth_sequence_burns_partial_failed_and_repeated_roles() -> Result<(), TransportError> {
+        let mut sequence = AuthSequence::Fresh;
+        assert!(sequence.begin(AuthSequence::DiscoveryComplete).is_err());
+        assert!(sequence == AuthSequence::Burned);
+        assert!(sequence.begin(AuthSequence::Fresh).is_err());
+        let mut sequence = AuthSequence::Fresh;
+        sequence.begin(AuthSequence::Fresh)?;
+        // Dropped/failed discovery leaves Burned before any await begins.
+        assert!(sequence.begin(AuthSequence::DiscoveryComplete).is_err());
+        let mut sequence = AuthSequence::DiscoveryComplete;
+        assert!(sequence.begin(AuthSequence::Fresh).is_err());
+        let mut sequence = AuthSequence::DiscoveryComplete;
+        sequence.begin(AuthSequence::DiscoveryComplete)?;
+        // Dropped/failed verification cannot be consumed or retried.
+        assert!(sequence.begin(AuthSequence::VerificationComplete).is_err());
+        assert!(sequence.begin(AuthSequence::DiscoveryComplete).is_err());
+        let mut sequence = AuthSequence::VerificationComplete;
+        sequence.begin(AuthSequence::VerificationComplete)?;
+        assert!(sequence.begin(AuthSequence::VerificationComplete).is_err());
+        Ok(())
+    }
+
     #[test]
     fn normalized_head_rejects_ambiguous_length_and_encodings() -> Result<(), String> {
         let mut headers = HeaderMap::new();

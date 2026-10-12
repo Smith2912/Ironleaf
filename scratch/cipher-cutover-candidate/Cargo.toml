@@ -9,12 +9,15 @@ publish = false
 
 [features]
 default = []
+bounded-session = ["native", "dep:ironleaf-session-service-candidate", "ironleaf-session-service-candidate/http"]
 native = ["dep:ironleaf-native-offline-candidate", "ironleaf-native-offline-candidate/native"]
 
 [dependencies]
 ironleaf-java = { path = "../../crates/ironleaf-java" }
 ironleaf-wire = { path = "../../crates/ironleaf-wire" }
 ironleaf-native-offline-candidate = { path = "../native-offline-candidate", optional = true }
+
+ironleaf-session-service-candidate = { path = "../session-service-candidate", optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"

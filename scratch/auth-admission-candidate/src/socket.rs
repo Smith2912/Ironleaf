@@ -1,5 +1,7 @@
 //! Private syscall-custody core; mocks can never manufacture admission evidence.
+#[cfg(test)]
 use ironleaf_attempt_budget_candidate::AttemptBudget;
+use ironleaf_attempt_budget_candidate::BudgetClock;
 use std::io;
 
 const SEGMENT: usize = 4096;
@@ -17,7 +19,6 @@ pub(crate) enum SocketError {
     Cutover,
     Budget,
     Count,
-    #[cfg(test)]
     Eof,
 }
 trait Transport {
@@ -65,7 +66,7 @@ impl<T: Transport> Association<T> {
     fn read_prelude(
         &mut self,
         prelude: &mut crate::intro::Prelude,
-        budget: &AttemptBudget,
+        budget: &impl BudgetClock,
     ) -> Result<crate::intro::HelloStep, SocketError> {
         let result = (|| {
             budget.check().map_err(|_| SocketError::Budget)?;
@@ -105,11 +106,10 @@ impl<T: Transport> Association<T> {
         }
         result
     }
-    #[cfg(test)]
     fn write_cipher(
         &mut self,
         bytes: &[u8],
-        budget: &AttemptBudget,
+        budget: &impl BudgetClock,
     ) -> Result<Option<usize>, SocketError> {
         let result = (|| {
             budget.check().map_err(|_| SocketError::Budget)?;
@@ -130,11 +130,10 @@ impl<T: Transport> Association<T> {
         }
         result
     }
-    #[cfg(test)]
     fn read_cipher(
         &mut self,
         bytes: &mut [u8],
-        budget: &AttemptBudget,
+        budget: &impl BudgetClock,
     ) -> Result<Option<usize>, SocketError> {
         let result = (|| {
             budget.check().map_err(|_| SocketError::Budget)?;
@@ -160,7 +159,7 @@ impl<T: Transport> Association<T> {
     fn poll(
         &mut self,
         control: &mut impl CutoverIo,
-        budget: &AttemptBudget,
+        budget: &impl BudgetClock,
         refusal: bool,
     ) -> Result<SocketStep, SocketError> {
         let result = self.pump(control, budget, refusal);
@@ -174,7 +173,7 @@ impl<T: Transport> Association<T> {
     fn pump(
         &mut self,
         control: &mut impl CutoverIo,
-        budget: &AttemptBudget,
+        budget: &impl BudgetClock,
         refusal: bool,
     ) -> Result<SocketStep, SocketError> {
         budget.check().map_err(|_| SocketError::Budget)?;
@@ -326,27 +325,24 @@ mod native {
         pub(crate) fn read_prelude(
             &mut self,
             prelude: &mut crate::intro::Prelude,
-            budget: &AttemptBudget,
+            budget: &impl BudgetClock,
         ) -> Result<crate::intro::HelloStep, SocketError> {
             self.inner.read_prelude(prelude, budget)
         }
-        #[cfg(test)]
         pub(crate) fn write_cipher(
             &mut self,
             bytes: &[u8],
-            budget: &AttemptBudget,
+            budget: &impl BudgetClock,
         ) -> Result<Option<usize>, SocketError> {
             self.inner.write_cipher(bytes, budget)
         }
-        #[cfg(test)]
         pub(crate) fn read_cipher(
             &mut self,
             bytes: &mut [u8],
-            budget: &AttemptBudget,
+            budget: &impl BudgetClock,
         ) -> Result<Option<usize>, SocketError> {
             self.inner.read_cipher(bytes, budget)
         }
-        #[cfg(test)]
         pub(crate) fn is_loopback(&self) -> bool {
             self.inner.io.as_ref().is_some_and(|io| {
                 io.0.peer_addr().is_ok_and(|addr| addr.ip().is_loopback())
@@ -356,7 +352,7 @@ mod native {
         pub(crate) fn poll(
             &mut self,
             cutover: &mut NativeCutover,
-            budget: &AttemptBudget,
+            budget: &impl BudgetClock,
             refusal: bool,
         ) -> Result<SocketStep, SocketError> {
             self.inner.poll(cutover, budget, refusal)

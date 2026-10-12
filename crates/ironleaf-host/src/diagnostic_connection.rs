@@ -1,11 +1,11 @@
-//! Original scripted-transport diagnostic only. Never authenticates or admits a peer.
+//! Original caller-transport drivers. These facades never authenticate or admit a peer.
 //! Callbacks must be nonblocking. Deadline checks use the local monotonic clock;
 //! expiry is cooperative, not a timer or process-containment guarantee.
 use crate::candidate_bootstrap::{BootstrapError, CandidateBootstrap, MAXIMUM_BOOTSTRAP_BYTES};
 use crate::slice::NetworkRefusal;
 use ironleaf_java::{
     configuration_exchange::{ConfigurationExchange, ExchangeError, ExchangePhase},
-    driver::{CandidateTransport, ReadResult, WriteResult},
+    driver::{BoundedTransport, CandidateTransport, ReadResult, TransportFault, WriteResult},
 };
 use ironleaf_wire::{
     WireError,
@@ -56,6 +56,61 @@ pub struct DiagnosticConnection<T: CandidateTransport> {
     polls: usize,
     frames: usize,
     bytes: usize,
+    hooks: Option<SessionHooks<T>>,
+    play_started: bool,
+    actions: usize,
+}
+struct SessionHooks<T> {
+    begin_play: fn(&mut T) -> Result<(), TransportFault>,
+    before_action: fn(&mut T) -> Result<(), TransportFault>,
+}
+/// Finite driver facade. A generic implementation supplies policy hooks, not
+/// admission authority. The actual sealed session owns its deadline and ledger;
+/// this facade cannot renew either and exposes no mutable transport.
+pub struct BoundedConnection<T: BoundedTransport> {
+    inner: DiagnosticConnection<T>,
+}
+impl<T: BoundedTransport> BoundedConnection<T> {
+    /// Deadline must be the whole-session deadline declared before authentication.
+    /// This cooperative check never substitutes for the owned worker watchdog.
+    pub fn new_bounded(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap,
+        deadline: Instant,
+    ) -> Result<Self, DiagnosticError> {
+        Ok(Self {
+            inner: DiagnosticConnection::new_inner(
+                transport,
+                configuration,
+                bootstrap,
+                deadline,
+                Duration::from_secs(30),
+                Some(SessionHooks {
+                    begin_play: T::begin_play,
+                    before_action: T::before_action,
+                }),
+            )?,
+        })
+    }
+    pub fn bootstrap(&self) -> &CandidateBootstrap {
+        self.inner.bootstrap()
+    }
+    pub fn configuration_phase(&self) -> ExchangePhase {
+        self.inner.configuration_phase()
+    }
+    pub fn is_closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+    pub fn close(&mut self) {
+        self.inner.close();
+    }
+    pub fn poll(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
+        self.inner.poll()
+    }
+    pub fn tick(&mut self) -> Result<bool, DiagnosticError> {
+        self.inner.tick()
+    }
 }
 impl<T: CandidateTransport> DiagnosticConnection<T> {
     /// Absolute local monotonic deadline, at most ten seconds from construction.
@@ -65,8 +120,25 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         bootstrap: CandidateBootstrap,
         deadline: Instant,
     ) -> Result<Self, DiagnosticError> {
+        Self::new_inner(
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            Duration::from_secs(10),
+            None,
+        )
+    }
+    fn new_inner(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap,
+        deadline: Instant,
+        maximum_duration: Duration,
+        hooks: Option<SessionHooks<T>>,
+    ) -> Result<Self, DiagnosticError> {
         let now = Instant::now();
-        if deadline <= now || deadline.duration_since(now) > Duration::from_secs(10) {
+        if deadline <= now || deadline.duration_since(now) > maximum_duration {
             return Err(DiagnosticError::InvalidDeadline);
         }
         if !configuration.is_initial_output_boundary()
@@ -95,6 +167,9 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             polls: 0,
             frames: 0,
             bytes: 0,
+            hooks,
+            play_started: false,
+            actions: 0,
         })
     }
     pub fn network_input(&self, _bytes: &[u8]) -> Result<(), NetworkRefusal> {
@@ -249,6 +324,12 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                 .map_err(DiagnosticError::Configuration)?
                 .map(|step| step.consumed)
         } else {
+            if self.bootstrap.ready_for_actions()
+                && self.bootstrap.queued_bootstrap() == 0
+                && self.bootstrap.gameplay().queued_outputs() == 0
+            {
+                self.enter_play()?;
+            }
             let Some(packet) = decode_uncompressed(
                 &self.input,
                 FrameLimits {
@@ -260,6 +341,19 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             else {
                 return Ok(false);
             };
+            if self.play_started {
+                if let Some(hooks) = &self.hooks {
+                    if self.actions >= 16 {
+                        return Err(DiagnosticError::Budget);
+                    }
+                    self.actions += 1;
+                    (hooks.before_action)(self.transport.as_mut().ok_or(DiagnosticError::Closed)?)
+                        .map_err(|_| DiagnosticError::Budget)?;
+                    if Instant::now() >= self.deadline {
+                        return Err(DiagnosticError::Expired);
+                    }
+                }
+            }
             self.bootstrap
                 .trusted_payload(packet.id, packet.payload)
                 .map_err(DiagnosticError::Bootstrap)?;
@@ -282,6 +376,19 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             Ok(false)
         }
     }
+    fn enter_play(&mut self) -> Result<(), DiagnosticError> {
+        if !self.play_started {
+            if let Some(hooks) = &self.hooks {
+                (hooks.begin_play)(self.transport.as_mut().ok_or(DiagnosticError::Closed)?)
+                    .map_err(|_| DiagnosticError::Transport)?;
+                if Instant::now() >= self.deadline {
+                    return Err(DiagnosticError::Expired);
+                }
+            }
+            self.play_started = true;
+        }
+        Ok(())
+    }
     /// Explicit original tick after all retained connection output has drained.
     pub fn tick(&mut self) -> Result<bool, DiagnosticError> {
         if self.is_closed() {
@@ -300,6 +407,15 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             return Err(DiagnosticError::Budget);
         }
         self.polls += 1;
+        if self.bootstrap.ready_for_actions()
+            && self.bootstrap.queued_bootstrap() == 0
+            && self.bootstrap.gameplay().queued_outputs() == 0
+        {
+            if let Err(error) = self.enter_play() {
+                self.close();
+                return Err(error);
+            }
+        }
         self.bootstrap.tick().map_err(DiagnosticError::Bootstrap)
     }
 }
