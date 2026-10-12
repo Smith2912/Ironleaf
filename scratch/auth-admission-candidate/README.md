@@ -89,9 +89,21 @@ NoCompression. No external listener or production actor admission is enabled.
 policy.rs is compiled ONLY for tests: original immutable auth deadline<=10s,
 predeclared whole deadline<=30s,16 actions, direction/stage/shutdown reservations
 and64-update/256KiB cumulative planning. AuthCleanup is uninhabited. This is WIP,
-not an implemented auth-to-play transition: concrete service/helper cleanup and
-consuming same-socket/profile/cipher transfer remain absent. The independent
-planning ledger does not enforce native counters. No expired Evidence is promoted.
+not an implemented auth-to-play transition. M79 adds concrete consuming Rust
+response-body/permit release and retains the sealed profile, same socket/pair,
+original auth deadline and cancellation in Evidence. Resolver/helper-domain reap
+and a reviewed post-auth lifetime contract remain absent. The test-only planning
+ledger does not enforce native counters. No expired Evidence is promoted.
+
+`PendingSocketLogin::new_with_plan` installs a noncloneable cutover SessionPlan
+before KEY or any cipher use. That separate actual path enforces auth/shutdown
+stage reservations against the same native pair's cumulative attempted usage,
+including failed attempts; bootstrap/play credit stays inaccessible. The legacy
+constructor and ignored receiver remain10s diagnostic paths without this staged
+plan. No action-limit or longer whole-session transition is enabled. M79 combined
+native-http all-target check, no-run linking and Clippy passed against the installed
+explicit OpenSSL3.5.9 prefix; actual native/TCP/TLS runtime checks remain UNRUN.
+See [M79 source evidence](../../docs/M79_SOURCE_POLICY_AND_LOCAL_RELEASE.md).
 
 The host must create and retain exactly one ListenerSessionOwner per actual
 listener; the facade itself does not prove that association or process-wide

@@ -21,6 +21,7 @@ fn body(
             deadline: deadline(),
             cancelled: cancelled.clone(),
             held: held.clone(),
+            cancel_on_drop: false,
         }),
         stamp,
         role,
@@ -348,5 +349,96 @@ fn sealed_profile_metadata_and_service_counters_recheck_retained_receipts()
     assert_eq!(held.get(), 2);
     result.discard();
     assert_eq!(held.get(), 0);
+    Ok(())
+}
+
+#[test]
+fn consuming_release_drops_bodies_but_keeps_sealed_binding_and_auth_freshness()
+-> Result<(), ServiceError> {
+    let (held, cancel) = controls();
+    let mut owner = ServiceOwner::new();
+    let candidate = complete(&mut owner, "First", &held, &cancel)?;
+    let original_deadline = candidate.receipt.deadline;
+    assert_eq!(held.get(), 2);
+    let mut released = candidate.release()?;
+    assert_eq!(held.get(), 0);
+    assert_eq!(released.auth_deadline()?, original_deadline);
+    assert_eq!(released.candidate_uuid()?, [255; 16]);
+    assert_eq!(released.requested_name()?, "First");
+    assert_eq!((released.generation()?, released.attempt()?), (1, 1));
+    assert_eq!(released.returned_name()?, None);
+    assert!(released.properties()?.is_empty());
+    assert!(released.actions()?.is_empty());
+    assert_eq!(
+        released.admission(),
+        AdmissionBlock::QualificationIncomplete
+    );
+    assert_eq!(
+        format!("{released:?}"),
+        "ReleasedProfile { content: [redacted] }"
+    );
+    cancel.set(true);
+    assert_eq!(released.candidate_uuid(), Err(ServiceError::Cancelled));
+    assert_eq!(released.requested_name(), Err(ServiceError::Cancelled));
+    assert_eq!(released.auth_deadline(), Err(ServiceError::Cancelled));
+    assert_eq!(released.generation(), Err(ServiceError::Cancelled));
+    assert_eq!(released.attempt(), Err(ServiceError::Cancelled));
+    assert_eq!(released.returned_name(), Err(ServiceError::Cancelled));
+    assert!(matches!(
+        released.properties(),
+        Err(ServiceError::Cancelled)
+    ));
+    assert_eq!(released.actions(), Err(ServiceError::Cancelled));
+    cancel.set(false);
+    released.deadline = Instant::now();
+    assert_eq!(released.candidate_uuid(), Err(ServiceError::Expired));
+    released.discard();
+    assert_eq!(owner.attempts(), 1);
+    Ok(())
+}
+
+#[test]
+fn consuming_release_refuses_expiry_cancellation_and_missing_lifetime() -> Result<(), ServiceError>
+{
+    for condition in 0..3 {
+        let (held, cancel) = controls();
+        let mut owner = ServiceOwner::new();
+        let mut candidate = complete(&mut owner, "First", &held, &cancel)?;
+        let expected = match condition {
+            0 => {
+                candidate.receipt.deadline = Instant::now();
+                ServiceError::Expired
+            }
+            1 => {
+                cancel.set(true);
+                ServiceError::Cancelled
+            }
+            _ => {
+                candidate.receipt.lifetime = None;
+                ServiceError::State
+            }
+        };
+        assert!(matches!(candidate.release(), Err(error) if error == expected));
+        assert_eq!(held.get(), 0);
+        assert_eq!(owner.attempts(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn consuming_release_rechecks_cancellation_after_bodies_drop() -> Result<(), ServiceError> {
+    let (held, cancel) = controls();
+    let mut owner = ServiceOwner::new();
+    let mut candidate = complete(&mut owner, "First", &held, &cancel)?;
+    match &mut candidate.receipt.bodies[0].content {
+        Content::Mock(body) => body.cancel_on_drop = true,
+        #[cfg(feature = "http")]
+        Content::Http(_) => return Err(ServiceError::State),
+    }
+    assert!(!cancel.get());
+    assert!(matches!(candidate.release(), Err(ServiceError::Cancelled)));
+    assert_eq!(held.get(), 0);
+    assert!(cancel.get());
+    assert_eq!(owner.attempts(), 1);
     Ok(())
 }

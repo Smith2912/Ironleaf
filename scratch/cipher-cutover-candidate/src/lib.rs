@@ -4,3 +4,8 @@
 mod owned;
 #[cfg(feature = "native")]
 pub use owned::{CutoverError, CutoverStep, NativeCutover};
+
+#[cfg(any(test, feature = "native"))]
+mod policy;
+#[cfg(feature = "native")]
+pub use policy::{CompressionPolicy, SessionPlan, StageSegments};

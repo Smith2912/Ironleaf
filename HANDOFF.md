@@ -1,5 +1,13 @@
 # Desktop-to-cloud rewrite handoff, 2026-10-11
 
+Current source recovery (2026-10-12): follow
+[M79 source policy and local release](docs/M79_SOURCE_POLICY_AND_LOCAL_RELEASE.md)
+and [M78 migration](docs/M78_SOURCE_MIGRATION_HANDOFF.md). The M50 setup,
+Java25/Mojang readiness and old status-matrix instructions below are historical;
+they do not govern current source work. Auth-to-play still requires a reviewed
+helper cleanup/lifetime contract; native runtime qualification belongs to the
+separate exact-pin receiver task. No Railway mutation is authorized here.
+
 The user requested cloud continuation before powering off the PC. Desktop edits
 are paused after publication of this handoff. This document prepares a resume;
 it does not claim that a cloud environment is attached, populated or validated.

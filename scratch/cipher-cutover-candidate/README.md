@@ -43,3 +43,24 @@ checks remain unchanged. RNG failure closes; missing post-KEY backend refuses
 without replacing/resetting a cipher. Metadata proves no admission, peer delivery
 or cleanup. No new mocks in this package;13 defaults pass. Metadata-only native
 compilation is separate from qualified foreign linking/runtime evidence.
+
+M79 adds a noncloneable SessionPlan and NativeCutover::new_with_plan. Plans are
+attached before KEY tail processing or any cipher update. Auth deadline remains
+immutable and at most10 seconds; whole deadline is predeclared at most30 seconds.
+The plan supplies actual native segment lengths for auth/bootstrap/play/shutdown,
+with total64 updates/256KiB per direction and each nonempty segment<=4096. At each
+actual call, the auth/shutdown ledger first reconciles the SAME pair's cumulative
+usage, refuses exhausted stage credit before native use, charges an admitted
+attempt, and reconciles again even on failure. Failure closes without refund or
+counter reset. Shutdown credit is separate from auth credit. Pending partial OS
+writes continue to spend no additional updates. Four new pure mock tests cover
+pre-call limits, failed-attempt accounting, inconsistent counters, coalesced tail,
+fragmented-update exhaustion, reservation/deadline checks and shutdown separation.
+
+No cleanup-bound transition exists in this component: bootstrap/play reservations
+remain unusable, the whole deadline never replaces auth expiry, and no16-action
+play ledger runs. The legacy NativeCutover::new path remains the diagnostic
+10-second/64-update path; existing configuration diagnostics using that path do
+not enforce SessionPlan reservations. No compression or admission is introduced.
+Default17 tests and all-target Clippy passed; native source/link checks and runtime
+qualification are separate receipts, with no native runtime execution here.

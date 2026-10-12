@@ -10,9 +10,9 @@ use crate::{
 };
 use ironleaf_attempt_budget_candidate::{AttemptBudget, BudgetError, Cancellation};
 use ironleaf_auth_json_candidate::profile::{ProfileAction, ProfileProperty};
-use ironleaf_cipher_cutover_candidate::NativeCutover;
+use ironleaf_cipher_cutover_candidate::{NativeCutover, SessionPlan};
 use ironleaf_native_offline_candidate::{NativeLogin, NativeSessionNonce};
-use ironleaf_session_service_candidate::{AdmissionBlocked, ServiceOwner};
+use ironleaf_session_service_candidate::{AdmissionBlocked, ReleasedProfile, ServiceOwner};
 use std::{net::TcpStream, time::Instant};
 
 fn state_error(error: state::StateError) -> AdmissionError {
@@ -123,6 +123,7 @@ pub struct PendingSocketLogin {
     budget: AttemptBudget,
     cancellation: Cancellation,
     transferred: bool,
+    plan: Option<SessionPlan>,
 }
 impl core::fmt::Debug for PendingSocketLogin {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -153,7 +154,22 @@ impl PendingSocketLogin {
             budget,
             cancellation,
             transferred: false,
+            plan: None,
         })
+    }
+    /// Attach a predeclared finite cipher plan before KEY or any cipher update.
+    /// The plan's original auth deadline bounds introduction and service work;
+    /// its whole deadline grants no continuation or cleanup authority.
+    pub fn new_with_plan(
+        stream: TcpStream,
+        login: NativeLogin,
+        plan: SessionPlan,
+        cancellation: Cancellation,
+        listener: &ListenerSessionOwner,
+    ) -> Result<Self, AdmissionError> {
+        let mut pending = Self::new(stream, login, plan.auth_deadline(), cancellation, listener)?;
+        pending.plan = Some(plan);
+        Ok(pending)
     }
     fn close(&mut self) {
         self.cancellation.cancel();
@@ -222,8 +238,11 @@ impl PendingSocketLogin {
             })
             .map_err(|_| AdmissionError::Cutover)?;
         self.budget.check().map_err(budget_error)?;
-        let mut cutover = NativeCutover::new(login, self.budget.deadline())
-            .map_err(|_| AdmissionError::Cutover)?;
+        let mut cutover = match self.plan.take() {
+            Some(plan) => NativeCutover::new_with_plan(login, plan),
+            None => NativeCutover::new(login, self.budget.deadline()),
+        }
+        .map_err(|_| AdmissionError::Cutover)?;
         if let Err(error) = self.budget.check() {
             cutover.transport_fault();
             return Err(budget_error(error));
@@ -523,6 +542,11 @@ impl<'a> AttemptGuard<'a> {
             .ok_or(AdmissionError::Refused)?
             .finish()
             .map_err(state_error)?;
+        // Consume the sealed service result, synchronously release its Rust
+        // bodies/permits, and retain the SAME auth deadline and cancellation.
+        // This is not resolver/helper-domain reap or post-auth play authority.
+        let profile = profile.release().map_err(|_| AdmissionError::Service)?;
+        budget.check().map_err(budget_error)?;
         // Transfer socket/cipher/cancellation/session custodians together. Incomplete private state is
         // restored to this guard so even that refusal closes every owned part.
         match (
@@ -558,7 +582,7 @@ pub(crate) struct Evidence<'a> {
     cancellation: Cancellation,
     cutover: &'a mut NativeCutover,
     lifecycle: state::Bound<'a>,
-    profile: AdmissionBlocked<'a>,
+    profile: ReleasedProfile<'a>,
     hash: Hash,
     budget: AttemptBudget,
     service_attempt: u64,
@@ -593,6 +617,11 @@ impl Evidence<'_> {
         }
         self.lifecycle.check().map_err(state_error)?;
         if self.lifecycle.deadline().map_err(state_error)? != self.budget.deadline()
+            || self
+                .profile
+                .auth_deadline()
+                .map_err(|_| AdmissionError::Service)?
+                != self.budget.deadline()
             || self
                 .profile
                 .generation()

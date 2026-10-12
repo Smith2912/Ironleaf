@@ -1,6 +1,6 @@
 # Isolated sealed session service candidate
 
-This original standalone package binds actual transport-produced discovery and verification bodies to one private requested-name/signed-hash attempt. Its ONLY public result is AdmissionBlocked. There is no VerifiedIdentity, accepted flag, public receipt constructor, production admission consumer, LoginGate bypass, executable or automatic network operation. Explicit caller polling of the optional HTTP method is required; source publication does not authorize a service/account request.
+This original standalone package binds actual transport-produced discovery and verification bodies to one private requested-name/signed-hash attempt. Its public results are AdmissionBlocked and its consuming service-only ReleasedProfile; both remain admission-blocked. There is no VerifiedIdentity, accepted flag, public receipt constructor, production admission consumer, LoginGate bypass, executable or automatic network operation. Explicit caller polling of the optional HTTP method is required; source publication does not authorize a service/account request.
 
 The default Cargo feature set uses std and the original auth-json-candidate path dependency. Private original mock bodies exist only under cfg(test). They are not an alternate public receipt factory. Feature http adds the original http-candidate as a path dependency. Its 161 exact registry package entries are preserved verbatim in this package's lock; the remaining four entries are original path packages, including the new attempt-budget-candidate. No registry dependency/version was added or re-resolved by the author. M72 changes the HTTP candidate source and path graph; M66/M70 qualification receipts remain pinned to their old bytes. The optional HTTP graph includes its existing OpenSSL dependency and must not be compiled/linked/executed against this worker's unqualified system native library. Default tests invoke no HTTP/native code. Actual HTTP feature type/link/runtime qualification belongs to the separately qualified receiver.
 
@@ -30,3 +30,17 @@ and verifies every getter refuses afterward. The native-http composition derives
 its private hash from its own native pair and calls this service privately; arbitrary
 strings accepted by this standalone wrapper cannot manufacture that composition's
 public diagnostic candidate. See [M73 handoff](../../docs/M73_PRIVATE_ADMISSION_HANDOFF.md).
+
+The HTTP candidate now supports a consuming `AdmissionBlocked::release()` into
+opaque `ReleasedProfile`. This moves the same sealed `BoundProfile` and connection
+borrow, drops both complete Rust response buffers and permits synchronously, and
+checks the original auth deadline/cancellation before and after cleanup. The
+released profile remains bound to that original deadline; no whole/play deadline
+or lasting authentication authority is added. Its admission remains
+`QualificationIncomplete`. UUID/name copies cannot construct this custody.
+
+This is a service-only Rust custody contract. The transport retains a process
+shared reqwest client; no resolver/native-helper or host-domain kill/reap capability
+is provided or attested. A future auth-to-play transition still needs reviewed
+cleanup architecture evidence. Pure mock release fixtures validate local custody
+only and cannot construct actual socket/native admission evidence.

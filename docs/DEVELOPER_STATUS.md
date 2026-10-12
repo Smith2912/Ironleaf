@@ -1,5 +1,13 @@
 # Ironleaf developer status
 
+Current source checkpoint: [M79 policy and local release](M79_SOURCE_POLICY_AND_LOCAL_RELEASE.md).
+The workspace passes775 original tests. Planned cutover enforces actual cumulative
+auth/shutdown reservations, and sealed profile transfer releases local Rust service
+bodies while retaining original freshness. Native-http check/link/Clippy passed;
+native/TCP/TLS runtime remains UNRUN here. Auth-to-play and a complete playtest
+instance remain blocked by the reviewed helper cleanup/lifetime contract and host
+qualification. Earlier milestone descriptions below retain historical context.
+
 Latest M53 cloud validation passes576 isolated original tests, offline all-target
 checking, fixture linkage, formatting and warnings-denied Clippy. The opt-in26.3
 candidate uses bounded status version independence and exact ping-first echo,

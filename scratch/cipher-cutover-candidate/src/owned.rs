@@ -1,4 +1,5 @@
 //! Raw coalesced tail custody and bounded diagnostic ciphertext staging.
+use crate::policy::{Ledger, SessionPlan, Usage};
 use ironleaf_java::login::{self, ClientboundLogin, LoginLimits, ServerboundLogin};
 use ironleaf_wire::frame::{self, FrameLimits};
 use std::time::{Duration, Instant};
@@ -17,6 +18,7 @@ pub enum CutoverError {
     PlaintextPending,
     Malformed,
     Crypto,
+    Policy,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CutoverStep {
@@ -24,6 +26,7 @@ pub enum CutoverStep {
     CipherReadyAdmissionBlocked,
 }
 trait Duplex {
+    fn usage(&self) -> [Usage; 2];
     fn decrypt(&mut self, input: &[u8]) -> Result<(), CutoverError>;
     fn incoming(&self) -> &[u8];
     fn consume_incoming(&mut self, n: usize) -> Result<(), CutoverError>;
@@ -39,6 +42,7 @@ trait Backend {
 }
 struct Owner<B: Backend> {
     deadline: Instant,
+    policy: Option<Ledger>,
     backend: Option<B>,
     pair: Option<B::Pair>,
     input: [u8; INPUT],
@@ -105,6 +109,7 @@ impl<B: Backend> Owner<B> {
         }
         Ok(Self {
             deadline,
+            policy: None,
             backend: Some(backend),
             pair: None,
             input: [0; INPUT],
@@ -117,6 +122,11 @@ impl<B: Backend> Owner<B> {
             closed: false,
             disconnect: false,
         })
+    }
+    fn new_with_plan(backend: B, plan: SessionPlan) -> Result<Self, CutoverError> {
+        let mut owner = Self::new(backend, plan.auth_deadline())?;
+        owner.policy = Some(Ledger::new(plan));
+        Ok(owner)
     }
     fn close(&mut self) {
         self.closed = true;
@@ -162,7 +172,13 @@ impl<B: Backend> Owner<B> {
                 return self.fail(CutoverError::InputCapacity);
             }
             let result = match self.pair.as_mut() {
-                Some(pair) => decrypt_into(pair, bytes, &mut self.plain, self.deadline),
+                Some(pair) => decrypt_into(
+                    pair,
+                    bytes,
+                    &mut self.plain,
+                    self.deadline,
+                    &mut self.policy,
+                ),
                 None => Err(CutoverError::Closed),
             };
             match result {
@@ -244,6 +260,7 @@ impl<B: Backend> Owner<B> {
             &self.input[consumed..self.input_len],
             &mut self.plain,
             self.deadline,
+            &mut self.policy,
         ) {
             Ok(length) => length,
             Err(error) => return self.fail(error),
@@ -329,7 +346,18 @@ impl<B: Backend> Owner<B> {
         }
         // NativeDuplex owns the shared outbound lifetime quota, including prior
         // diagnostic/refusal updates. Never replace its pair or reset counters.
-        if pair.encrypt(plaintext).is_err() || pair.outgoing().len() != plaintext.len() {
+        if let Some(policy) = self.policy.as_mut() {
+            if let Err(error) = policy.charge(1, plaintext.len(), false, pair.usage()) {
+                return self.fail(error);
+            }
+        }
+        let result = pair.encrypt(plaintext);
+        if let Some(policy) = self.policy.as_ref() {
+            if let Err(error) = policy.verify(pair.usage()) {
+                return self.fail(error);
+            }
+        }
+        if result.is_err() || pair.outgoing().len() != plaintext.len() {
             return self.fail(CutoverError::Crypto);
         }
         self.poll_deadline()
@@ -357,7 +385,18 @@ impl<B: Backend> Owner<B> {
         if Instant::now() >= self.deadline {
             return self.fail(CutoverError::Expired);
         }
-        if pair.encrypt(&bytes).is_err() {
+        if let Some(policy) = self.policy.as_mut() {
+            if let Err(error) = policy.charge(1, bytes.len(), true, pair.usage()) {
+                return self.fail(error);
+            }
+        }
+        let result = pair.encrypt(&bytes);
+        if let Some(policy) = self.policy.as_ref() {
+            if let Err(error) = policy.verify(pair.usage()) {
+                return self.fail(error);
+            }
+        }
+        if result.is_err() {
             return self.fail(CutoverError::Crypto);
         }
         self.poll_deadline()?;
@@ -372,13 +411,24 @@ fn decrypt_into<D: Duplex>(
     input: &[u8],
     output: &mut [u8; INPUT],
     deadline: Instant,
+    policy: &mut Option<Ledger>,
 ) -> Result<usize, CutoverError> {
+    if let Some(policy) = policy.as_ref() {
+        policy.verify(pair.usage())?;
+    }
     let mut offset = 0;
     for chunk in input.chunks(SEGMENT) {
         if Instant::now() >= deadline {
             return Err(CutoverError::Expired);
         }
-        pair.decrypt(chunk)?;
+        if let Some(policy) = policy.as_mut() {
+            policy.charge(0, chunk.len(), false, pair.usage())?;
+        }
+        let result = pair.decrypt(chunk);
+        if let Some(policy) = policy.as_ref() {
+            policy.verify(pair.usage())?;
+        }
+        result?;
         if Instant::now() >= deadline {
             return Err(CutoverError::Expired);
         }
@@ -395,6 +445,13 @@ fn decrypt_into<D: Duplex>(
 }
 #[cfg(feature = "native")]
 impl Duplex for ironleaf_native_offline_candidate::NativeDuplex {
+    fn usage(&self) -> [Usage; 2] {
+        let actual = self.usage();
+        [actual.incoming(), actual.outgoing()].map(|direction| Usage {
+            updates: usize::from(direction.updates()),
+            bytes: direction.bytes() as usize,
+        })
+    }
     fn decrypt(&mut self, input: &[u8]) -> Result<(), CutoverError> {
         self.stage_incoming(input).map_err(|_| CutoverError::Crypto)
     }
@@ -443,6 +500,14 @@ impl core::fmt::Debug for NativeCutover {
 }
 #[cfg(feature = "native")]
 impl NativeCutover {
+    pub fn new_with_plan(
+        login: ironleaf_native_offline_candidate::NativeLogin,
+        plan: SessionPlan,
+    ) -> Result<Self, CutoverError> {
+        Ok(Self {
+            inner: Owner::new_with_plan(login, plan)?,
+        })
+    }
     pub fn new(
         login: ironleaf_native_offline_candidate::NativeLogin,
         deadline: Instant,
@@ -538,9 +603,15 @@ mod tests {
         fail_at: Option<usize>,
         encrypt_calls: Rc<Cell<usize>>,
         fail_encrypt: bool,
+        usage: [Usage; 2],
     }
     impl Duplex for Pair {
+        fn usage(&self) -> [Usage; 2] {
+            self.usage
+        }
         fn decrypt(&mut self, input: &[u8]) -> Result<(), CutoverError> {
+            self.usage[0].updates += 1;
+            self.usage[0].bytes += input.len();
             let n = self.calls.get() + 1;
             self.calls.set(n);
             if self.fail_at == Some(n) {
@@ -567,6 +638,8 @@ mod tests {
             Ok(())
         }
         fn encrypt(&mut self, input: &[u8]) -> Result<(), CutoverError> {
+            self.usage[1].updates += 1;
+            self.usage[1].bytes += input.len();
             self.encrypt_calls.set(self.encrypt_calls.get() + 1);
             if self.fail_encrypt {
                 return Err(CutoverError::Crypto);
@@ -626,6 +699,7 @@ mod tests {
                 fail_at: self.fail_at,
                 encrypt_calls: Rc::new(Cell::new(0)),
                 fail_encrypt: false,
+                usage: [Usage::default(); 2],
             })
         }
     }
@@ -1212,6 +1286,207 @@ mod tests {
             assert_eq!(owner.plaintext(), Err(CutoverError::Closed));
             assert_eq!(calls.get(), usize::from(!expired));
         }
+        Ok(())
+    }
+    fn planned(
+        incoming: &[usize],
+        outgoing: &[usize],
+        shutdown: &[usize],
+    ) -> Result<SessionPlan, CutoverError> {
+        let now = Instant::now();
+        SessionPlan::new(
+            now + Duration::from_secs(5),
+            now + Duration::from_secs(20),
+            [
+                crate::policy::StageSegments { incoming, outgoing },
+                crate::policy::StageSegments {
+                    incoming: &[4096],
+                    outgoing: &[4096],
+                },
+                crate::policy::StageSegments {
+                    incoming: &[4096],
+                    outgoing: &[4096],
+                },
+                crate::policy::StageSegments {
+                    incoming: &[],
+                    outgoing: shutdown,
+                },
+            ],
+            crate::policy::CompressionPolicy::NoCompression,
+        )
+    }
+    fn planned_owner(
+        incoming: &[usize],
+        outgoing: &[usize],
+        shutdown: &[usize],
+    ) -> Result<Owner<Mock>, CutoverError> {
+        Owner::new_with_plan(
+            Mock {
+                offline: false,
+                responses: Rc::new(Cell::new(0)),
+                transforms: Rc::new(Cell::new(0)),
+                reject: false,
+                fail_at: None,
+            },
+            planned(incoming, outgoing, shutdown)?,
+        )
+    }
+    #[test]
+    fn planned_auth_quota_precedes_actual_call_and_shutdown_credit_is_separate()
+    -> Result<(), CutoverError> {
+        // Pure original mock checks custody/accounting; no native authority.
+        let mut owner = planned_owner(&[2], &[1], &[512])?;
+        drain(&mut owner)?;
+        let mut bytes = key()?;
+        bytes.extend(coded(&[2, 3], 0));
+        owner.receive(&bytes)?;
+        owner.process_key()?;
+        owner.consume_plaintext(2)?;
+        owner.stage_diagnostic_output(&[5])?;
+        owner.consume_output(1)?;
+        let calls = owner
+            .pair
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .encrypt_calls
+            .clone();
+        owner.stage_refusal()?;
+        assert_eq!(calls.get(), 2);
+        let actual = owner.pair.as_ref().ok_or(CutoverError::Closed)?.usage();
+        owner
+            .policy
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .verify(actual)?;
+        assert_eq!(
+            actual[0],
+            Usage {
+                updates: 1,
+                bytes: 2
+            }
+        );
+        assert_eq!(actual[1].updates, 2);
+        let mut owner = planned_owner(&[], &[1], &[512])?;
+        drain(&mut owner)?;
+        owner.receive(&key()?)?;
+        owner.process_key()?;
+        owner.stage_diagnostic_output(&[1])?;
+        owner.consume_output(1)?;
+        let calls = owner
+            .pair
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .encrypt_calls
+            .clone();
+        assert_eq!(
+            owner.stage_diagnostic_output(&[2]),
+            Err(CutoverError::Policy)
+        );
+        assert_eq!(calls.get(), 1);
+        assert!(owner.closed);
+        Ok(())
+    }
+    #[test]
+    fn planned_failed_update_never_refunds_and_counter_mismatch_closes() -> Result<(), CutoverError>
+    {
+        for mismatch in [false, true] {
+            let mut owner = planned_owner(&[], &[3], &[])?;
+            drain(&mut owner)?;
+            owner.receive(&key()?)?;
+            owner.process_key()?;
+            let pair = owner.pair.as_mut().ok_or(CutoverError::Closed)?;
+            let calls = pair.encrypt_calls.clone();
+            pair.fail_encrypt = true;
+            if mismatch {
+                pair.usage[1].updates = 1;
+            }
+            assert_eq!(
+                owner.stage_diagnostic_output(&[1, 2, 3]),
+                Err(if mismatch {
+                    CutoverError::Policy
+                } else {
+                    CutoverError::Crypto
+                })
+            );
+            assert_eq!(calls.get(), usize::from(!mismatch));
+            let ledger = owner.policy.as_ref().ok_or(CutoverError::Closed)?;
+            ledger.verify(if mismatch {
+                [Usage::default(); 2]
+            } else {
+                [
+                    Usage::default(),
+                    Usage {
+                        updates: 1,
+                        bytes: 3,
+                    },
+                ]
+            })?;
+            assert!(owner.closed);
+        }
+        Ok(())
+    }
+    #[test]
+    fn planned_coalesced_tail_and_fragment_counts_spend_auth_before_native()
+    -> Result<(), CutoverError> {
+        let mut owner = planned_owner(&[2], &[], &[])?;
+        drain(&mut owner)?;
+        owner.receive(&key()?)?;
+        owner.process_key()?;
+        owner.receive(&coded(&[1], 0))?;
+        owner.consume_plaintext(1)?;
+        let calls = owner
+            .pair
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .calls
+            .clone();
+        assert_eq!(owner.receive(&coded(&[2], 1)), Err(CutoverError::Policy));
+        assert_eq!(calls.get(), 1);
+        assert!(owner.closed);
+        let mut owner = planned_owner(&[], &[], &[])?;
+        drain(&mut owner)?;
+        let mut bytes = key()?;
+        bytes.push(7);
+        owner.receive(&bytes)?;
+        let calls = owner
+            .backend
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .transforms
+            .clone();
+        assert_eq!(owner.process_key(), Err(CutoverError::Policy));
+        assert_eq!(calls.get(), 0);
+        assert!(owner.closed);
+        Ok(())
+    }
+    #[test]
+    fn plan_deadlines_and_total_reservations_are_immutable_and_bounded() -> Result<(), CutoverError>
+    {
+        let plan = planned(&[], &[], &[])?;
+        assert!(plan.whole_deadline() > plan.auth_deadline());
+        for length in [0, 4097, usize::MAX] {
+            assert!(matches!(
+                planned(&[length], &[], &[]),
+                Err(CutoverError::Policy)
+            ));
+        }
+        assert!(matches!(
+            planned(&[1; 63], &[], &[]),
+            Err(CutoverError::Policy)
+        ));
+        let now = Instant::now();
+        assert!(matches!(
+            SessionPlan::new(
+                now + Duration::from_secs(11),
+                now + Duration::from_secs(20),
+                std::array::from_fn(|_| crate::policy::StageSegments {
+                    incoming: &[],
+                    outgoing: &[]
+                }),
+                crate::policy::CompressionPolicy::NoCompression
+            ),
+            Err(CutoverError::InvalidDeadline)
+        ));
         Ok(())
     }
 }

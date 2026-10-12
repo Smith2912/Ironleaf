@@ -153,7 +153,10 @@ impl ServiceOwner {
             stamp: attempt.stamp,
             role: Role::Verify,
         })?;
-        attempt.finish()
+        let mut candidate = attempt.finish()?;
+        candidate.receipt.lifetime = Some(ReleaseLifetime::Http(budget));
+        candidate.receipt.check()?;
+        Ok(candidate)
     }
 }
 impl core::fmt::Debug for ServiceOwner {
@@ -174,7 +177,7 @@ pub struct AdmissionBlocked<'a> {
     profile: BoundProfile<'a>,
     receipt: Receipt,
 }
-impl AdmissionBlocked<'_> {
+impl<'a> AdmissionBlocked<'a> {
     pub fn admission(&self) -> AdmissionBlock {
         AdmissionBlock::QualificationIncomplete
     }
@@ -208,6 +211,32 @@ impl AdmissionBlocked<'_> {
         self.receipt.check()?;
         self.profile.returned_name().map_err(ServiceError::Binding)
     }
+    /// Consume fresh sealed custody and synchronously drop the two complete Rust
+    /// response bodies and their permits. The original authentication deadline and
+    /// cancellation remain binding; this releases no resolver/native helper or
+    /// host resource domain and grants no play or production admission authority.
+    #[cfg(any(test, feature = "http"))]
+    pub fn release(self) -> Result<ReleasedProfile<'a>, ServiceError> {
+        self.receipt.check()?;
+        self.profile.uuid().map_err(ServiceError::Binding)?;
+        let Self { profile, receipt } = self;
+        let Receipt {
+            deadline,
+            bodies,
+            lifetime,
+        } = receipt;
+        let lifetime = lifetime.ok_or(ServiceError::State)?;
+        lifetime.check()?;
+        drop(bodies);
+        let released = ReleasedProfile {
+            profile,
+            deadline,
+            lifetime,
+        };
+        // Cleanup time never refreshes freshness. Refusal drops sealed custody.
+        released.check()?;
+        Ok(released)
+    }
     /// Explicit consuming discard; no receipt/provenance bytes are exported.
     pub fn discard(self) {}
 }
@@ -216,14 +245,133 @@ impl core::fmt::Debug for AdmissionBlocked<'_> {
         f.write_str("AdmissionBlocked { content: [redacted] }")
     }
 }
+/// Sealed profile custody after Rust response-buffer/permit release only.
+/// The same connection borrow, absolute auth deadline, and cancellation survive.
+/// It cannot be constructed from copied identity data or used for public admission.
+///
+/// ```compile_fail
+/// use ironleaf_session_service_candidate::ServiceOwner;
+/// use ironleaf_http_candidate::transport::Cancellation;
+/// use std::time::{Duration, Instant};
+/// async fn cannot_reset_held_release(owner: &mut ServiceOwner) {
+///     let Ok(candidate) = owner.obtain_candidate("First", "0", Instant::now() + Duration::from_secs(2), Cancellation::default()).await else { return; };
+///     let Ok(released) = candidate.release() else { return; };
+///     let _ = owner.reconnect();
+///     let _ = released.candidate_uuid();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use ironleaf_session_service_candidate::ReleasedProfile;
+/// fn forge(existing: ReleasedProfile<'_>) {
+///     let _profile = ReleasedProfile { ..existing };
+/// }
+/// ```
+#[cfg(any(test, feature = "http"))]
+pub struct ReleasedProfile<'a> {
+    profile: BoundProfile<'a>,
+    deadline: Instant,
+    lifetime: ReleaseLifetime,
+}
+#[cfg(any(test, feature = "http"))]
+impl ReleasedProfile<'_> {
+    fn check(&self) -> Result<(), ServiceError> {
+        if Instant::now() >= self.deadline {
+            return Err(ServiceError::Expired);
+        }
+        self.lifetime.check()?;
+        self.profile.uuid().map_err(ServiceError::Binding)?;
+        if Instant::now() >= self.deadline {
+            return Err(ServiceError::Expired);
+        }
+        Ok(())
+    }
+    pub fn admission(&self) -> AdmissionBlock {
+        AdmissionBlock::QualificationIncomplete
+    }
+    pub fn auth_deadline(&self) -> Result<Instant, ServiceError> {
+        self.check()?;
+        Ok(self.deadline)
+    }
+    pub fn candidate_uuid(&self) -> Result<[u8; 16], ServiceError> {
+        self.check()?;
+        self.profile.uuid().map_err(ServiceError::Binding)
+    }
+    pub fn requested_name(&self) -> Result<&str, ServiceError> {
+        self.check()?;
+        self.profile.requested_name().map_err(ServiceError::Binding)
+    }
+    pub fn generation(&self) -> Result<u64, ServiceError> {
+        self.check()?;
+        Ok(self.profile.generation())
+    }
+    pub fn attempt(&self) -> Result<u64, ServiceError> {
+        self.check()?;
+        Ok(self.profile.attempt())
+    }
+    pub fn properties(&self) -> Result<&[ProfileProperty], ServiceError> {
+        self.check()?;
+        self.profile.properties().map_err(ServiceError::Binding)
+    }
+    pub fn actions(&self) -> Result<&[ProfileAction], ServiceError> {
+        self.check()?;
+        self.profile.actions().map_err(ServiceError::Binding)
+    }
+    pub fn returned_name(&self) -> Result<Option<&str>, ServiceError> {
+        self.check()?;
+        self.profile.returned_name().map_err(ServiceError::Binding)
+    }
+    pub fn discard(self) {}
+}
+#[cfg(any(test, feature = "http"))]
+impl core::fmt::Debug for ReleasedProfile<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("ReleasedProfile { content: [redacted] }")
+    }
+}
+// Retains freshness/cancellation only, never response buffers or permits.
+#[cfg(any(test, feature = "http"))]
+enum ReleaseLifetime {
+    #[cfg(feature = "http")]
+    Http(AttemptBudget),
+    #[cfg(test)]
+    Mock([(Instant, std::rc::Rc<std::cell::Cell<bool>>); 2]),
+}
+#[cfg(any(test, feature = "http"))]
+impl ReleaseLifetime {
+    fn check(&self) -> Result<(), ServiceError> {
+        match self {
+            #[cfg(feature = "http")]
+            Self::Http(budget) => budget.check().map_err(|_| ServiceError::Transport),
+            #[cfg(test)]
+            Self::Mock(bodies) => {
+                for (deadline, cancelled) in bodies {
+                    if cancelled.get() {
+                        return Err(ServiceError::Cancelled);
+                    }
+                    if Instant::now() >= *deadline {
+                        return Err(ServiceError::Expired);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
 struct Receipt {
     deadline: Instant,
     bodies: [Body; 2],
+    #[cfg(any(test, feature = "http"))]
+    lifetime: Option<ReleaseLifetime>,
 }
 impl Receipt {
     fn check(&self) -> Result<(), ServiceError> {
         if Instant::now() >= self.deadline {
             return Err(ServiceError::Expired);
+        }
+        #[cfg(any(test, feature = "http"))]
+        if let Some(lifetime) = &self.lifetime {
+            lifetime.check()?;
         }
         for body in &self.bodies {
             body.bytes()?;
@@ -405,11 +553,24 @@ impl<'a> Attempt<'a> {
         }
         let discovery = self.discovery.take().ok_or(ServiceError::State)?;
         let verify = self.verify.take().ok_or(ServiceError::State)?;
+        #[cfg(test)]
+        let lifetime = match (&discovery.content, &verify.content) {
+            (Content::Mock(discovery), Content::Mock(verify)) => Some(ReleaseLifetime::Mock([
+                (discovery.deadline, discovery.cancelled.clone()),
+                (verify.deadline, verify.cancelled.clone()),
+            ])),
+            #[cfg(feature = "http")]
+            _ => None,
+        };
         Ok(AdmissionBlocked {
             profile,
             receipt: Receipt {
                 deadline: self.deadline,
                 bodies: [discovery, verify],
+                #[cfg(test)]
+                lifetime,
+                #[cfg(all(feature = "http", not(test)))]
+                lifetime: None,
             },
         })
     }
@@ -420,11 +581,15 @@ struct MockBody {
     deadline: Instant,
     cancelled: std::rc::Rc<std::cell::Cell<bool>>,
     held: std::rc::Rc<std::cell::Cell<usize>>,
+    cancel_on_drop: bool,
 }
 #[cfg(test)]
 impl Drop for MockBody {
     fn drop(&mut self) {
         self.held.set(self.held.get() - 1);
+        if self.cancel_on_drop {
+            self.cancelled.set(true);
+        }
     }
 }
 #[cfg(test)]
