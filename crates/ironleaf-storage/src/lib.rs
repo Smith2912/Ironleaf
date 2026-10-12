@@ -1,6 +1,7 @@
 //! Original in-memory Ironleaf chunk NBT record; no vanilla storage compatibility.
 
 pub mod actors;
+pub mod fresh_root;
 pub mod host;
 pub mod journal;
 pub mod playable;
