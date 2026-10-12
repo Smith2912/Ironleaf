@@ -215,10 +215,16 @@ impl ChildGuard {
         self.cleanup_attempted = true;
         if self.worker.terminate_whole().is_err() {
             self.poison();
-            return match self.observed()? {
-                Some(_) => Err(WorkerError::Backend),
-                None => Err(WorkerError::Unreaped),
-            };
+            // A failed kill permanently quarantines this charged slot even if
+            // a concurrent natural exit can subsequently be reaped and proved
+            // empty. Record cleanup to avoid retrying it, but never release.
+            if let Ok(Some(_)) = self.worker.try_reap() {
+                if self.worker.verify_empty().is_ok() {
+                    self.reaped = true;
+                    return Err(WorkerError::Backend);
+                }
+            }
+            return Err(WorkerError::Unreaped);
         }
         let exit = match self.worker.reap() {
             Ok(exit) => exit,

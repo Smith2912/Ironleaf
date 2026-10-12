@@ -901,4 +901,100 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn equal_request_bytes_do_not_share_drain_key_or_close_custody() -> Result<(), CutoverError> {
+        // Original independent private mocks, not sockets or native crypto.
+        let mut first = owner(false, None)?;
+        let mut second = owner(false, None)?;
+        let first_responses = first
+            .backend
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .responses
+            .clone();
+        let second_responses = second
+            .backend
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .responses
+            .clone();
+        let retained = second.output()?.to_vec();
+        assert_eq!(first.output()?, retained);
+        drain(&mut first)?;
+        first.receive(&key()?)?;
+        second.receive(&key()?)?;
+        assert_eq!(second.process_key(), Err(CutoverError::OutputPending));
+        assert_eq!(second_responses.get(), 0);
+        assert_eq!(second.output()?, retained);
+        assert_eq!(
+            first.process_key()?,
+            CutoverStep::CipherReadyAdmissionBlocked
+        );
+        assert_eq!(first_responses.get(), 1);
+        first.close();
+        assert!(first.closed && first.backend.is_none() && first.pair.is_none());
+        assert!(!second.closed);
+        assert_eq!(second.output()?, retained);
+        assert_eq!(second.process_key(), Err(CutoverError::OutputPending));
+        assert_eq!(second_responses.get(), 0);
+        drain(&mut second)?;
+        assert_eq!(
+            second.process_key()?,
+            CutoverStep::CipherReadyAdmissionBlocked
+        );
+        assert_eq!(second_responses.get(), 1);
+        assert_eq!(first.receive(&coded(&[3], 0)), Err(CutoverError::Closed));
+        assert_eq!(first.process_key(), Err(CutoverError::Closed));
+        assert_eq!(first.output(), Err(CutoverError::Closed));
+        second.receive(&coded(&[3], 0))?;
+        assert_eq!(second.plaintext()?, [3]);
+        second.consume_plaintext(1)?;
+        second.receive(&coded(&[5], 1))?;
+        assert_eq!(second.plaintext()?, [5]);
+        assert_eq!((first_responses.get(), second_responses.get()), (1, 1));
+        Ok(())
+    }
+    #[test]
+    fn expired_old_owner_cannot_advance_another_owners_retained_pair() -> Result<(), CutoverError> {
+        let mut first = owner(false, None)?;
+        let mut second = owner(false, None)?;
+        let first_transforms = first
+            .backend
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .transforms
+            .clone();
+        let second_transforms = second
+            .backend
+            .as_ref()
+            .ok_or(CutoverError::Closed)?
+            .transforms
+            .clone();
+        for (owner, tail) in [(&mut first, &[9][..]), (&mut second, &[4, 5][..])] {
+            drain(owner)?;
+            let mut input = key()?;
+            input.extend(coded(tail, 0));
+            owner.receive(&input)?;
+            assert_eq!(
+                owner.process_key()?,
+                CutoverStep::CipherReadyAdmissionBlocked
+            );
+        }
+        first.deadline = Instant::now();
+        assert_eq!(first.plaintext(), Err(CutoverError::Expired));
+        assert_eq!(first.poll_deadline(), Err(CutoverError::Expired));
+        assert!(first.closed && first.pair.is_none());
+        assert_eq!(first.receive(&coded(&[7, 8], 2)), Err(CutoverError::Closed));
+        assert_eq!(first.stage_refusal(), Err(CutoverError::Closed));
+        assert_eq!(first.consume_plaintext(0), Err(CutoverError::Closed));
+        second.poll_deadline()?;
+        assert_eq!(second.plaintext()?, [4, 5]);
+        second.consume_plaintext(1)?;
+        assert_eq!(second.plaintext()?, [5]);
+        second.consume_plaintext(1)?;
+        second.receive(&coded(&[7, 8], 2))?;
+        assert_eq!(second.plaintext()?, [7, 8]);
+        assert_eq!((first_transforms.get(), second_transforms.get()), (1, 2));
+        Ok(())
+    }
 }

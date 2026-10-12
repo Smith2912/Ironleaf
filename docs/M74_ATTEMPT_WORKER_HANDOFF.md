@@ -49,7 +49,10 @@ hashes and no ambient loader injection or non-CLOEXEC handles; exclusive SIGCHLD
 child ownership; strict user/PID/net/mount capabilities and nested-userns disable;
 independently bounded dedicated process/UID/cgroup memory/PID/CPU domain with
 outer observer. prlimit AS256MiB/CPU5:6/nofile64 are per-process; nproc32 is real-UID,
-not aggregate attempt enforcement. Tmpfs8MiB, core0 and fsize128KiB are fixed.
+not aggregate attempt enforcement. Scratch tmpfs8MiB, core0 and fsize128KiB are fixed. The separate sandbox
+root tmpfs is writable and is not covered by the8MiB scratch cap; readonly runtime
+binds do not make the sandbox root readonly. Inspect every writable mount,
+including private dev/proc, and enforce aggregate writable storage/memory externally.
 No setup/security changes are authorized by this handoff.
 
 ## Exact positive receiver matrix (pending)
@@ -102,3 +105,13 @@ network namespace, or a separately reviewed dedicated contained network profile
 must be explicitly qualified. No public routing/trust override or evidence minting
 seam was added. No live service request may substitute for the missing fixture.
 All successful candidates still refuse admission with QualificationIncomplete.
+
+## M75 correction to M74 failure policy
+
+M74 kept the fatal latch after every kill error but could release the slot if a
+subsequent poll reaped a concurrent natural exit and verified emptiness. M75
+chooses the stricter policy: EVERY kill error permanently retains the charged slot,
+even after verified reap, and the added ninth private race test checks that a
+second pool sharing the domain refuses before launch. This is no positive OS
+failed-kill or completed cleanup evidence. The M74 eight-test receipt remains
+historical; the M75 nine-test receipt covers the corrected source.

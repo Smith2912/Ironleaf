@@ -397,3 +397,51 @@ fn closure_owned_guard_drop_cleans_up_before_releasing_slot() {
         assert_eq!(pool.shared.poisoned.load(Ordering::Acquire), fail.is_some());
     }
 }
+
+#[test]
+fn failed_kill_keeps_charge_even_when_later_observation_confirms_exit() {
+    let pool = pool();
+    pool.shared.occupied.store(1, Ordering::Release);
+    let (worker, trace) = mock(Some(CLEAN_EXIT), Some(Event::Terminate), None);
+    {
+        let mut guard = ChildGuard {
+            worker,
+            lease: Lease {
+                shared: pool.shared.clone(),
+                index: 0,
+                released: false,
+            },
+            reaped: false,
+            cleanup_attempted: false,
+        };
+        assert_eq!(guard.terminate_reap(), Err(WorkerError::Backend));
+        assert_eq!(
+            events(&trace),
+            [Event::Terminate, Event::Poll, Event::Verify]
+        );
+        assert_eq!(bits(&pool), 1);
+        assert!(pool.shared.poisoned.load(Ordering::Acquire));
+    }
+    // Later confirmed exit is cleanup evidence, not permission to reclaim a
+    // slot whose termination failed. Guard drop must not repeat cleanup.
+    assert_eq!(
+        events(&trace),
+        [Event::Terminate, Event::Poll, Event::Verify]
+    );
+    assert_eq!(bits(&pool), 1);
+    let sharing_pool = WorkerPool {
+        shared: pool.shared.clone(),
+    };
+    let called = AtomicBool::new(false);
+    assert_eq!(
+        sharing_pool
+            .start_with(deadline(), || {
+                called.store(true, Ordering::Release);
+                Err(WorkerError::Launch)
+            })
+            .err(),
+        Some(WorkerError::Poisoned)
+    );
+    assert!(!called.load(Ordering::Acquire));
+    assert_eq!(bits(&sharing_pool), 1);
+}
