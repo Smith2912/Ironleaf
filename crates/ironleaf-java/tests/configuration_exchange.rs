@@ -711,3 +711,236 @@ fn unsupported_inbound_roles_preserve_all_active_phases_counts_and_output() -> R
     }
     Ok(())
 }
+
+// Fixed-profile inputs are original immutable artifacts, never captured client bytes.
+const CORE_ECHO: &[u8] = b"\x01\x09minecraft\x04core\x0426.3";
+fn core_limits() -> ExchangeLimits {
+    let mut value = limits();
+    value.frame.maximum_body_bytes = 4096;
+    value.simple.maximum_payload_bytes = 4096;
+    value.nested.maximum_payload_bytes = 4096;
+    value.nested.maximum_entries = 256;
+    value.nested.maximum_text_bytes = 4096;
+    value.maximum_plan_frames = 33;
+    value.maximum_queued_bytes = 65536;
+    value
+}
+fn core_reply(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    encode_uncompressed(7, bytes, core_limits().frame).map_err(show)
+}
+#[test]
+fn fixed_core_echo_releases_32_omitted_registries_and_tags_before_separate_finish()
+-> Result<(), String> {
+    use ironleaf_java::configuration_nested::ClientboundNested;
+    let mut owner = ConfigurationExchange::new_core_profile(core_limits()).map_err(show)?;
+    let plan = owner.output_plan();
+    let mut offer = vec![22, 15];
+    offer.extend_from_slice(CORE_ECHO);
+    assert_eq!(owner.peek_output(), Some(offer.as_slice()));
+    assert_eq!(plan.offer_bytes, offer.len());
+    assert_eq!(plan.finish_bytes, 2);
+    assert_eq!(plan.total_bytes, plan.offer_bytes + plan.data_bytes + 2);
+    assert_eq!(plan.maximum_cipher_updates(4096).map_err(show)?, 3);
+    let reply = core_reply(CORE_ECHO)?;
+    assert_eq!(
+        owner.receive(&reply).err(),
+        Some(ExchangeError::UnexpectedPacket)
+    );
+    owner.consume_written(offer.len() - 1).map_err(show)?;
+    assert!(!owner.is_initial_output_boundary());
+    assert_eq!(
+        owner.receive(&reply).err(),
+        Some(ExchangeError::UnexpectedPacket)
+    );
+    owner.consume_written(1).map_err(show)?;
+    let step = owner.receive(&reply).map_err(show)?.ok_or("core echo")?;
+    assert!(matches!(step.event, ExchangeEvent::KnownPacksAccepted));
+    let data = owner.peek_output().ok_or("data")?.to_vec();
+    assert_eq!(data.len(), plan.data_bytes);
+    let mut rest = data.as_slice();
+    let mut registries = 0;
+    let mut entries = 0;
+    let mut empty = 0;
+    let mut tag_groups = 0;
+    while !rest.is_empty() {
+        let frame = ironleaf_wire::frame::decode_uncompressed(rest, core_limits().frame)
+            .map_err(show)?
+            .ok_or("frame")?;
+        assert!(frame.id == 7 || frame.id == 14);
+        match configuration_nested::decode_clientbound(
+            frame.id,
+            frame.payload,
+            core_limits().nested,
+        )
+        .map_err(show)?
+        {
+            ClientboundNested::RegistryData { entries: list, .. } => {
+                assert_eq!(tag_groups, 0);
+                registries += 1;
+                entries += list.len();
+                empty += usize::from(list.is_empty());
+                for entry in list.iter() {
+                    assert!(entry.map_err(show)?.value.is_none());
+                }
+            }
+            ClientboundNested::Tags(groups) => {
+                assert_eq!(registries, 32);
+                tag_groups = groups.len();
+                assert!(rest[..frame.consumed].ends_with(&[2, 0xce, 2, 0xd9, 5]));
+            }
+            _ => return Err("unexpected role in fixed core profile output".to_owned()),
+        }
+        rest = &rest[frame.consumed..];
+    }
+    assert_eq!((registries, entries, empty, tag_groups), (32, 45, 14, 2));
+    assert_eq!(
+        owner.receive(&[1, 3]).err(),
+        Some(ExchangeError::UnexpectedPacket)
+    );
+    owner.consume_written(data.len() - 1).map_err(show)?;
+    assert_eq!(owner.peek_output(), Some(&data[data.len() - 1..]));
+    assert_eq!(owner.consume_written(2), Err(ExchangeError::WriteCount));
+    owner.consume_written(1).map_err(show)?;
+    assert_eq!(owner.phase(), ExchangePhase::SendingDataAndFinish);
+    assert_eq!(owner.peek_output(), Some(&[1, 3][..]));
+    assert_eq!(
+        owner.receive(&[1, 3]).err(),
+        Some(ExchangeError::UnexpectedPacket)
+    );
+    owner.consume_written(1).map_err(show)?;
+    assert_eq!(owner.peek_output(), Some(&[3][..]));
+    owner.consume_written(1).map_err(show)?;
+    assert_eq!(owner.phase(), ExchangePhase::AwaitFinishAck);
+    assert!(matches!(
+        owner.receive(&[1, 3]).map_err(show)?.ok_or("ACK")?.event,
+        ExchangeEvent::FinishAcknowledged
+    ));
+    assert_eq!(owner.phase(), ExchangePhase::CandidateComplete);
+    assert_eq!(owner.accepted_frames(), 2);
+    Ok(())
+}
+#[test]
+fn core_empty_extra_duplicate_wrong_version_and_malformed_replies_never_release_data()
+-> Result<(), String> {
+    let wrong = b"\x01\x09minecraft\x04core\x0426.2";
+    let extra = [&[2][..], &CORE_ECHO[1..], &CORE_ECHO[1..]].concat();
+    let foreign = b"\x01\x09minecraft\x05other\x0426.3";
+    for payload in [
+        &[0][..],
+        wrong.as_slice(),
+        extra.as_slice(),
+        foreign.as_slice(),
+    ] {
+        let mut owner = ConfigurationExchange::new_core_profile(core_limits()).map_err(show)?;
+        let offer = owner.peek_output().ok_or("offer")?.len();
+        owner.consume_written(offer).map_err(show)?;
+        let reply = core_reply(payload)?;
+        assert_eq!(
+            owner.receive(&reply).err(),
+            Some(ExchangeError::Core(
+                ironleaf_java::core_profile_preview::CorePreviewError::PackMismatch
+            ))
+        );
+        assert_eq!(owner.phase(), ExchangePhase::AwaitKnownPacks);
+        assert_eq!(owner.accepted_frames(), 0);
+        assert!(owner.peek_output().is_none());
+        let valid = core_reply(CORE_ECHO)?;
+        owner.receive(&valid).map_err(show)?.ok_or("valid")?;
+        assert_eq!(
+            owner.peek_output().ok_or("data")?.len(),
+            owner.output_plan().data_bytes
+        );
+    }
+    let mut owner = ConfigurationExchange::new_core_profile(core_limits()).map_err(show)?;
+    let offer = owner.peek_output().ok_or("offer")?.len();
+    owner.consume_written(offer).map_err(show)?;
+    assert!(owner.receive(&[2, 7, 1]).is_err());
+    assert_eq!(owner.accepted_frames(), 0);
+    assert_eq!(owner.phase(), ExchangePhase::AwaitKnownPacks);
+    assert_eq!(
+        owner.receive(&[1, 3]).err(),
+        Some(ExchangeError::UnexpectedPacket)
+    );
+    Ok(())
+}
+#[test]
+fn core_constructor_aggregate_plan_work_and_current_codec_caps_are_atomic() -> Result<(), String> {
+    let owner = ConfigurationExchange::new_core_profile(core_limits()).map_err(show)?;
+    let total = owner.output_plan().total_bytes;
+    let mut exact = core_limits();
+    exact.maximum_queued_bytes = total;
+    assert!(ConfigurationExchange::new_core_profile(exact).is_ok());
+    exact.maximum_queued_bytes = total - 1;
+    assert_eq!(
+        ConfigurationExchange::new_core_profile(exact).err(),
+        Some(ExchangeError::QueueLimit)
+    );
+    let mut policy = core_limits();
+    policy.maximum_plan_frames = 32;
+    assert_eq!(
+        ConfigurationExchange::new_core_profile(policy).err(),
+        Some(ExchangeError::PlanLimit)
+    );
+    let mut policy = core_limits();
+    policy.maximum_validation_work = 0;
+    assert_eq!(
+        ConfigurationExchange::new_core_profile(policy).err(),
+        Some(ExchangeError::WorkLimit)
+    );
+    let mut policy = core_limits();
+    policy.nested.maximum_entries = 0;
+    assert!(ConfigurationExchange::new_core_profile(policy).is_err());
+    let mut policy = core_limits();
+    policy.simple.maximum_list_entries = 0;
+    assert!(ConfigurationExchange::new_core_profile(policy).is_err());
+    let mut policy = core_limits();
+    policy.frame.maximum_body_bytes = 1;
+    assert!(ConfigurationExchange::new_core_profile(policy).is_err());
+    assert_eq!(
+        owner.output_plan().maximum_cipher_updates(0),
+        Err(ExchangeError::InvalidLimits)
+    );
+    assert_eq!(
+        owner.output_plan().maximum_cipher_updates(4097),
+        Err(ExchangeError::InvalidLimits)
+    );
+    Ok(())
+}
+#[test]
+fn core_fragmented_echo_optional_settings_and_fresh_owner_custody_are_bounded() -> Result<(), String>
+{
+    let mut first = ConfigurationExchange::new_core_profile(core_limits()).map_err(show)?;
+    let mut second = ConfigurationExchange::new_core_profile(core_limits()).map_err(show)?;
+    let reply = core_reply(CORE_ECHO)?;
+    let offer = first.peek_output().ok_or("offer")?.len();
+    first.consume_written(offer).map_err(show)?;
+    let settings = settings()?;
+    assert!(matches!(
+        first
+            .receive(&settings)
+            .map_err(show)?
+            .ok_or("settings")?
+            .event,
+        ExchangeEvent::ClientInformation(_)
+    ));
+    assert_eq!(first.phase(), ExchangePhase::AwaitKnownPacks);
+    for end in 0..reply.len() {
+        assert!(first.receive(&reply[..end]).map_err(show)?.is_none());
+        assert_eq!(first.accepted_frames(), 1);
+    }
+    let mut coalesced = reply.clone();
+    coalesced.extend_from_slice(&[1, 3]);
+    let step = first.receive(&coalesced).map_err(show)?.ok_or("echo")?;
+    assert_eq!(step.consumed, reply.len()); // driver owns and refuses early trailing data
+    assert_eq!(second.phase(), ExchangePhase::SendingOffer);
+    assert!(second.is_initial_output_boundary());
+    assert_eq!(
+        second.receive(&reply).err(),
+        Some(ExchangeError::UnexpectedPacket)
+    );
+    second.consume_written(1).map_err(show)?;
+    assert!(!second.is_initial_output_boundary());
+    assert_eq!(first.accepted_frames(), 2);
+    assert_eq!(second.accepted_frames(), 0);
+    Ok(())
+}

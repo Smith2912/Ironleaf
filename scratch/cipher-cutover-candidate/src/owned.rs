@@ -457,6 +457,28 @@ impl NativeCutover {
     pub fn process_key(&mut self) -> Result<CutoverStep, CutoverError> {
         self.inner.process_key()
     }
+    /// Generates session metadata using ONLY this cutover's existing login RNG.
+    /// The host must lazily cache it before successful KEY processing drops the
+    /// login backend. After KEY this method refuses without replacing the pair,
+    /// regenerating a key/context, or changing cipher counters. Listener reuse
+    /// while active and reset when empty belong to the host, not this primitive.
+    pub fn generate_session_nonce(
+        &mut self,
+    ) -> Result<ironleaf_native_offline_candidate::NativeSessionNonce, CutoverError> {
+        self.inner.poll_deadline()?;
+        if self.inner.disconnect {
+            return Err(CutoverError::Closed);
+        }
+        let nonce = match self.inner.backend.as_ref() {
+            Some(backend) => match backend.generate_session_nonce() {
+                Ok(nonce) => nonce,
+                Err(_) => return self.inner.fail(CutoverError::Crypto),
+            },
+            None => return Err(CutoverError::Malformed),
+        };
+        self.inner.poll_deadline()?;
+        Ok(nonce)
+    }
     pub fn output(&self) -> Result<&[u8], CutoverError> {
         self.inner.output()
     }
@@ -491,6 +513,14 @@ impl NativeCutover {
     ) -> Result<Option<&ironleaf_native_offline_candidate::ServerHash>, CutoverError> {
         self.inner.check()?;
         Ok(self.inner.pair.as_ref().map(|pair| pair.server_hash()))
+    }
+    /// Same-pair cumulative attempted cipher work only. Metadata is not native
+    /// qualification, socket delivery or an admission capability; no reset.
+    pub fn cipher_usage(
+        &self,
+    ) -> Result<Option<ironleaf_native_offline_candidate::NativeDuplexUsage>, CutoverError> {
+        self.inner.check()?;
+        Ok(self.inner.pair.as_ref().map(|pair| pair.usage()))
     }
 }
 

@@ -36,3 +36,10 @@ configuration with actual sealed service evidence. Native64-update/256KiB quotas
 remain cumulative and unchanged. Three new pure mock bodies (13 total) cover
 staging/partial output/offsets, guards/caps/refusal mixing, failure/expiry; no native
 quota or actual TCP validation is implied. See M77_SAME_SOCKET_CLOSED_HANDOFF.md.
+
+M78 adds pre-KEY generate_session_nonce delegation to the same retained native
+backend and readonly cipher_usage metadata from the same live pair. Deadline
+checks remain unchanged. RNG failure closes; missing post-KEY backend refuses
+without replacing/resetting a cipher. Metadata proves no admission, peer delivery
+or cleanup. No new mocks in this package;13 defaults pass. Metadata-only native
+compilation is separate from qualified foreign linking/runtime evidence.

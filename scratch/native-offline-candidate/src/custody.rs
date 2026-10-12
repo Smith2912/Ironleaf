@@ -1,12 +1,75 @@
 //! Isolated original offline custody candidate. No authentication or service call.
 #[cfg(feature = "native")]
 use crate::ffi;
-use std::rc::Rc;
 #[cfg(feature = "native")]
-use std::{fmt, marker::PhantomData};
+use std::fmt;
+use std::marker::PhantomData;
+use std::rc::Rc;
 
 const BUFFER: usize = 4096;
 const MAXIMUM_UPDATES: u8 = 64;
+/// Cumulative attempted work on one cipher direction, not execution/provider,
+/// socket delivery, authenticated identity or permission evidence. No reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeDirectionUsage {
+    updates: u8,
+    bytes: u32,
+}
+impl NativeDirectionUsage {
+    pub fn updates(self) -> u8 {
+        self.updates
+    }
+    pub fn bytes(self) -> u32 {
+        self.bytes
+    }
+}
+/// Read-only metadata for the two independently retained cipher directions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeDuplexUsage {
+    incoming: NativeDirectionUsage,
+    outgoing: NativeDirectionUsage,
+}
+impl NativeDuplexUsage {
+    pub fn incoming(self) -> NativeDirectionUsage {
+        self.incoming
+    }
+    pub fn outgoing(self) -> NativeDirectionUsage {
+        self.outgoing
+    }
+}
+/// Public session metadata, not a profile UUID, authenticated identity or grant.
+/// No public constructor, cloning or randomness source injection exists. The
+/// bytes may be copied as metadata; thread confinement carries no freshness.
+pub struct NativeSessionNonce {
+    bytes: [u8; 16],
+    _thread: PhantomData<Rc<()>>,
+}
+impl NativeSessionNonce {
+    pub fn as_bytes(&self) -> &[u8; 16] {
+        &self.bytes
+    }
+}
+impl core::fmt::Debug for NativeSessionNonce {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("NativeSessionNonce { content: [redacted] }")
+    }
+}
+fn session_nonce_from_random(
+    generate: impl FnOnce(&mut [u8; 16]) -> Result<(), Error>,
+) -> Result<NativeSessionNonce, Error> {
+    let mut bytes = [0; 16];
+    if let Err(error) = generate(&mut bytes) {
+        bytes.fill(0);
+        return Err(error);
+    }
+    // UUID randomUUID version 4 and RFC variant, preserving the other 122 bits.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(NativeSessionNonce {
+        bytes,
+        _thread: PhantomData,
+    })
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Unavailable,
@@ -102,6 +165,7 @@ struct Direction<C: Cipher> {
     length: usize,
     written: usize,
     updates: u8,
+    attempted_bytes: u32,
 }
 impl<C: Cipher> Direction<C> {
     fn new(cipher: C) -> Self {
@@ -111,6 +175,7 @@ impl<C: Cipher> Direction<C> {
             length: 0,
             written: 0,
             updates: 0,
+            attempted_bytes: 0,
         }
     }
     fn refuse(&mut self, error: Error) -> Error {
@@ -136,10 +201,14 @@ impl<C: Cipher> Direction<C> {
         if self.updates == MAXIMUM_UPDATES {
             return Err(self.refuse(Error::Capacity));
         }
-        self.updates += 1;
         let Some(cipher) = self.cipher.as_mut() else {
             return Err(Error::Refused);
         };
+        // Structural checks bound input<=4096 and update starts<=64, hence
+        // cumulative attempted bytes<=262144. Count a failed admitted call too;
+        // retaining/draining output never refunds work or resets either count.
+        self.updates += 1;
+        self.attempted_bytes += input.len() as u32;
         if cipher
             .update(input, &mut self.bytes[..input.len()])
             .is_err()
@@ -152,6 +221,12 @@ impl<C: Cipher> Direction<C> {
     }
     fn pending(&self) -> &[u8] {
         &self.bytes[self.written..self.length]
+    }
+    fn usage(&self) -> NativeDirectionUsage {
+        NativeDirectionUsage {
+            updates: self.updates,
+            bytes: self.attempted_bytes,
+        }
     }
     fn consume(&mut self, count: usize) -> Result<(), Error> {
         if self.cipher.is_none() {
@@ -173,6 +248,14 @@ struct Duplex<C: Cipher, P> {
     incoming: Direction<C>,
     outgoing: Direction<C>,
     proof: P,
+}
+impl<C: Cipher, P> Duplex<C, P> {
+    fn usage(&self) -> NativeDuplexUsage {
+        NativeDuplexUsage {
+            incoming: self.incoming.usage(),
+            outgoing: self.outgoing.usage(),
+        }
+    }
 }
 
 pub(crate) fn implicit_valid(
@@ -216,6 +299,12 @@ impl NativeLogin {
     pub fn public_request_key(&self) -> &[u8] {
         self.inner.backend.public_request_key()
     }
+    /// Generates one session nonce through THIS login owner's retained, checked
+    /// provider RNG chain. Listener lazy caching/reuse/reset belongs to its host;
+    /// this method supplies no admission and constructs no context/key/cipher.
+    pub fn generate_session_nonce(&self) -> Result<NativeSessionNonce, Error> {
+        session_nonce_from_random(|output| self.inner.backend.generate_session_nonce(output))
+    }
     pub fn respond(&mut self, secret: &[u8], token: &[u8]) -> Result<NativeDuplex, Error> {
         self.inner.respond(secret, token).map(|inner| NativeDuplex {
             inner,
@@ -232,6 +321,9 @@ pub struct NativeDuplex {
 }
 #[cfg(feature = "native")]
 impl NativeDuplex {
+    pub fn usage(&self) -> NativeDuplexUsage {
+        self.inner.usage()
+    }
     pub fn server_hash(&self) -> &crate::server_hash::ServerHash {
         &self.inner.proof
     }
@@ -323,6 +415,92 @@ pub(crate) fn native_rejection_fixture(
 mod tests {
     use super::*;
     use std::cell::Cell;
+    #[test]
+    fn session_nonce_preserves_random_bits_except_uuid_version_and_variant() -> Result<(), Error> {
+        for fill in 0..=u8::MAX {
+            let calls = Cell::new(0);
+            let nonce = session_nonce_from_random(|bytes| {
+                calls.set(calls.get() + 1);
+                assert_eq!(*bytes, [0; 16]);
+                bytes.fill(fill);
+                Ok(())
+            })?;
+            let mut expected = [fill; 16];
+            expected[6] = (fill & 15) | 64;
+            expected[8] = (fill & 63) | 128;
+            assert_eq!(nonce.as_bytes(), &expected);
+            assert_eq!(calls.get(), 1);
+            assert_eq!(
+                format!("{nonce:?}"),
+                "NativeSessionNonce { content: [redacted] }"
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn session_nonce_random_failure_never_publishes_partial_metadata() {
+        for error in [
+            Error::Unavailable,
+            Error::Rejected,
+            Error::Capacity,
+            Error::Refused,
+        ] {
+            let calls = Cell::new(0);
+            let result = session_nonce_from_random(|bytes| {
+                calls.set(calls.get() + 1);
+                bytes[..7].fill(0xa5);
+                Err(error)
+            });
+            assert!(matches!(result, Err(actual) if actual == error));
+            assert_eq!(calls.get(), 1);
+        }
+    }
+    #[test]
+    fn cumulative_usage_counts_attempts_not_partial_receipts_or_refused_work() -> Result<(), Error>
+    {
+        let mut owner = login((true, 16), (true, 4), [1, 2, 3, 4]);
+        let mut pair = owner.respond(&[0; 128], &[0; 128])?;
+        assert_eq!(pair.usage().incoming().updates(), 0);
+        assert_eq!(pair.usage().outgoing().bytes(), 0);
+        pair.outgoing.stage(&[])?;
+        assert_eq!(pair.usage().outgoing().updates(), 0);
+        pair.outgoing.stage(&[1, 2, 3])?;
+        let first = pair.usage();
+        assert_eq!(
+            (first.outgoing().updates(), first.outgoing().bytes()),
+            (1, 3)
+        );
+        assert_eq!(
+            (first.incoming().updates(), first.incoming().bytes()),
+            (0, 0)
+        );
+        pair.outgoing.consume(0)?;
+        pair.outgoing.consume(1)?;
+        assert_eq!(pair.usage(), first);
+        assert_eq!(pair.outgoing.stage(&[9]), Err(Error::Capacity));
+        assert_eq!(pair.usage(), first);
+        pair.outgoing.consume(2)?;
+        pair.outgoing.stage(&[4, 5])?;
+        assert_eq!(
+            (
+                pair.usage().outgoing().updates(),
+                pair.usage().outgoing().bytes()
+            ),
+            (2, 5)
+        );
+        if let Some(cipher) = pair.incoming.cipher.as_mut() {
+            cipher.fail = true;
+        }
+        assert_eq!(pair.incoming.stage(&[9; 7]), Err(Error::Rejected));
+        let failed = pair.usage();
+        assert_eq!(
+            (failed.incoming().updates(), failed.incoming().bytes()),
+            (1, 7)
+        );
+        assert_eq!(pair.incoming.stage(&[0]), Err(Error::Refused));
+        assert_eq!(pair.usage(), failed);
+        Ok(())
+    }
     struct MockCipher {
         calls: Rc<Cell<usize>>,
         offset: u8,
@@ -521,7 +699,10 @@ mod tests {
             pair.outgoing.consume(BUFFER)?;
         }
         pair.outgoing.stage(&[7; BUFFER])?;
+        assert_eq!(pair.usage().outgoing().updates(), MAXIMUM_UPDATES);
+        assert_eq!(pair.usage().outgoing().bytes(), 262144);
         let last = pair.outgoing.pending().to_vec();
+        let usage = pair.usage();
         pair.outgoing.consume(0)?;
         assert_eq!(pair.outgoing.stage(&[8]), Err(Error::Capacity));
         assert_eq!(pair.outgoing.pending(), last);
@@ -534,6 +715,7 @@ mod tests {
         assert_eq!(pair.outgoing.stage(&[8]), Err(Error::Capacity));
         assert!(pair.outgoing.pending().is_empty());
         assert_eq!(pair.outgoing.stage(&[]), Err(Error::Refused));
+        assert_eq!(pair.usage(), usage);
         assert_eq!(
             owner.backend.cipher_calls.get(),
             usize::from(MAXIMUM_UPDATES)

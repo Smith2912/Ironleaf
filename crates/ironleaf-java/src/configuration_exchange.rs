@@ -7,6 +7,10 @@ use crate::{
     },
     configuration_frame::CandidateConfigurationPayload,
     configuration_nested::{self, ClientboundNested, NestedError, NestedLimits},
+    core_profile::CandidateCoreProfile,
+    core_profile_preview::{
+        CorePreviewError, CorePreviewLimits, CoreProfilePreview, PREVIEW_FRAMES,
+    },
 };
 use ironleaf_wire::{
     WireError,
@@ -60,6 +64,7 @@ pub enum ExchangeError {
     Wire(WireError),
     Simple(ConfigurationError),
     Nested(NestedError),
+    Core(CorePreviewError),
 }
 #[derive(Debug, Clone, Copy)]
 pub enum ExchangeEvent<'a> {
@@ -80,6 +85,7 @@ pub struct ConfigurationExchange {
     offset: usize,
     accepted: usize,
     limits: ExchangeLimits,
+    core_finish_start: Option<usize>,
 }
 fn same(a: &str, b: &str, work: &mut usize) -> Result<bool, ExchangeError> {
     let cost = a
@@ -107,7 +113,144 @@ fn unique<'a>(
     names.push(name);
     Ok(())
 }
+const CORE_PACK: &[u8] = b"\x01\x09minecraft\x04core\x0426.3";
+fn debit_name(name: &str, work: &mut usize) -> Result<(), ExchangeError> {
+    *work = work
+        .checked_sub(name.len().checked_add(1).ok_or(ExchangeError::WorkLimit)?)
+        .ok_or(ExchangeError::WorkLimit)?;
+    Ok(())
+}
+fn validate_limits(limits: ExchangeLimits) -> Result<(), ExchangeError> {
+    limits.simple.validate().map_err(ExchangeError::Simple)?;
+    limits.nested.validate().map_err(ExchangeError::Nested)?;
+    if limits.maximum_plan_frames > MAX_PLAN
+        || limits.maximum_queued_bytes > MAX_BYTES
+        || limits.maximum_inbound_frames > MAX_INBOUND
+        || limits.maximum_inbound_frames < 2
+        || limits.maximum_validation_work > MAX_WORK
+        || limits.frame.maximum_body_bytes > MAX_BYTES
+        || limits.frame.maximum_body_bytes == 0
+        || !(1..=5).contains(&limits.frame.maximum_length_prefix_bytes)
+        || limits.simple.maximum_payload_bytes > MAX_BYTES
+        || limits.nested.maximum_payload_bytes > MAX_BYTES
+    {
+        return Err(ExchangeError::InvalidLimits);
+    }
+    Ok(())
+}
+/// Readonly original output plan metadata, never a transport/cipher receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExchangeOutputPlan {
+    pub offer_bytes: usize,
+    pub data_bytes: usize,
+    pub finish_bytes: usize,
+    pub total_bytes: usize,
+}
+impl ExchangeOutputPlan {
+    /// Upper bound when each offer/data/finish group is staged in maximally
+    /// sized segments, retaining each segment across partial writes. Smaller
+    /// independently staged slices can require more updates. Actual prior and
+    /// inbound quotas and socket scheduling remain separate.
+    pub fn maximum_cipher_updates(self, segment: usize) -> Result<usize, ExchangeError> {
+        if segment == 0 || segment > 4096 {
+            return Err(ExchangeError::InvalidLimits);
+        }
+        [self.offer_bytes, self.data_bytes, self.finish_bytes]
+            .into_iter()
+            .try_fold(0usize, |sum, n| {
+                let calls = n
+                    .checked_add(segment - 1)
+                    .ok_or(ExchangeError::QueueLimit)?
+                    / segment;
+                sum.checked_add(calls).ok_or(ExchangeError::QueueLimit)
+            })
+    }
+}
 impl ConfigurationExchange {
+    /// Fixed reviewed core profile only. All 33 omitted-data frames are planned
+    /// through the existing renderer before publication, using an internal pack
+    /// tuple solely for allocation planning. They remain hidden until THIS owner's
+    /// received framed reply matches that exact single tuple. No identity grant.
+    pub fn new_core_profile(limits: ExchangeLimits) -> Result<Self, ExchangeError> {
+        validate_limits(limits)?;
+        if limits.maximum_plan_frames < PREVIEW_FRAMES {
+            return Err(ExchangeError::PlanLimit);
+        }
+        let profile = CandidateCoreProfile::new()
+            .map_err(|_| ExchangeError::Core(CorePreviewError::ProfileInvalid))?;
+        // Charge bounded fixed-manifest traversal before codec output allocation.
+        let mut work = limits.maximum_validation_work;
+        for registry in profile.registries() {
+            debit_name(registry.registry, &mut work)?;
+            for entry in registry.entries {
+                debit_name(entry, &mut work)?;
+            }
+        }
+        for tag in profile.timeline_tags() {
+            debit_name(tag.registry, &mut work)?;
+            debit_name(tag.name, &mut work)?;
+            for entry in tag.entries {
+                debit_name(entry, &mut work)?;
+            }
+        }
+        for tag in profile.static_tag_bindings() {
+            debit_name(tag.registry, &mut work)?;
+            debit_name(tag.name, &mut work)?;
+            for member in tag.members {
+                debit_name(member.name(), &mut work)?;
+            }
+        }
+        let preview = CoreProfilePreview::new().map_err(ExchangeError::Core)?;
+        let preview_limits = CorePreviewLimits {
+            maximum_output_bytes: limits.maximum_queued_bytes,
+            maximum_frames: PREVIEW_FRAMES,
+            frame: limits.frame,
+            simple: limits.simple,
+            nested: limits.nested,
+        };
+        let offer = preview.offer(preview_limits).map_err(ExchangeError::Core)?;
+        let planning_pack = crate::configuration::KnownPacks::from_encoded(CORE_PACK, 1)
+            .map_err(ExchangeError::Simple)?;
+        let rendered = preview
+            .render(planning_pack, preview_limits)
+            .map_err(ExchangeError::Core)?;
+        let finish = encode_uncompressed(3, &[], limits.frame).map_err(ExchangeError::Wire)?;
+        let total = offer
+            .len()
+            .checked_add(rendered.total_bytes())
+            .and_then(|n| n.checked_add(finish.len()))
+            .ok_or(ExchangeError::QueueLimit)?;
+        if total > limits.maximum_queued_bytes {
+            return Err(ExchangeError::QueueLimit);
+        }
+        let mut data = Vec::new();
+        data.try_reserve_exact(total - offer.len())
+            .map_err(|_| ExchangeError::AllocationCapacity)?;
+        for frame in rendered.frames() {
+            data.extend_from_slice(frame);
+        }
+        let finish_start = data.len();
+        data.extend_from_slice(&finish);
+        Ok(Self {
+            phase: ExchangePhase::SendingOffer,
+            offer,
+            data,
+            offset: 0,
+            accepted: 0,
+            limits,
+            core_finish_start: Some(finish_start),
+        })
+    }
+    pub fn output_plan(&self) -> ExchangeOutputPlan {
+        let finish_bytes = 2; // fixed original uncompressed [1,3]
+        ExchangeOutputPlan {
+            offer_bytes: self.offer.len(),
+            data_bytes: self.data.len() - finish_bytes,
+            finish_bytes,
+            total_bytes: self.offer.len() + self.data.len(),
+        }
+    }
+
     /// All frames and semantic policy validate before any transcript is exposed.
     /// Empty known-pack negotiation never elides any registry entry values.
     pub fn new(
@@ -129,21 +272,7 @@ impl ConfigurationExchange {
         plan: &[CandidateConfigurationPayload<'_>],
         limits: ExchangeLimits,
     ) -> Result<Self, ExchangeError> {
-        limits.simple.validate().map_err(ExchangeError::Simple)?;
-        limits.nested.validate().map_err(ExchangeError::Nested)?;
-        if limits.maximum_plan_frames > MAX_PLAN
-            || limits.maximum_queued_bytes > MAX_BYTES
-            || limits.maximum_inbound_frames > MAX_INBOUND
-            || limits.maximum_inbound_frames < 2
-            || limits.maximum_validation_work > MAX_WORK
-            || limits.frame.maximum_body_bytes > MAX_BYTES
-            || limits.frame.maximum_body_bytes == 0
-            || !(1..=5).contains(&limits.frame.maximum_length_prefix_bytes)
-            || limits.simple.maximum_payload_bytes > MAX_BYTES
-            || limits.nested.maximum_payload_bytes > MAX_BYTES
-        {
-            return Err(ExchangeError::InvalidLimits);
-        }
+        validate_limits(limits)?;
         let caller_frames = preamble
             .len()
             .checked_add(plan.len())
@@ -365,6 +494,7 @@ impl ConfigurationExchange {
             offset: 0,
             accepted: 0,
             limits,
+            core_finish_start: None,
         })
     }
     pub fn phase(&self) -> ExchangePhase {
@@ -381,7 +511,13 @@ impl ConfigurationExchange {
     pub fn peek_output(&self) -> Option<&[u8]> {
         match self.phase {
             ExchangePhase::SendingOffer => Some(&self.offer[self.offset..]),
-            ExchangePhase::SendingDataAndFinish => Some(&self.data[self.offset..]),
+            ExchangePhase::SendingDataAndFinish => {
+                let end = self
+                    .core_finish_start
+                    .filter(|end| self.offset < *end)
+                    .unwrap_or(self.data.len());
+                Some(&self.data[self.offset..end])
+            }
             _ => None,
         }
     }
@@ -393,6 +529,11 @@ impl ConfigurationExchange {
         }
         self.offset += count;
         if count == length {
+            if self.phase == ExchangePhase::SendingDataAndFinish
+                && self.core_finish_start == Some(self.offset)
+            {
+                return Ok(());
+            }
             self.offset = 0;
             self.phase = match self.phase {
                 ExchangePhase::SendingOffer => ExchangePhase::AwaitKnownPacks,
@@ -423,7 +564,17 @@ impl ConfigurationExchange {
             .map_err(ExchangeError::Simple)?;
         let (event, phase) = match (self.phase, packet) {
             (ExchangePhase::AwaitKnownPacks, ServerboundConfiguration::KnownPacks(packs)) => {
-                if !packs.is_empty() {
+                if self.core_finish_start.is_some() {
+                    let mut entries = packs.iter();
+                    let exact = packs.len() == 1
+                        && entries.next().is_some_and(|p| {
+                            p.namespace == "minecraft" && p.id == "core" && p.version == "26.3"
+                        })
+                        && entries.next().is_none();
+                    if !exact {
+                        return Err(ExchangeError::Core(CorePreviewError::PackMismatch));
+                    }
+                } else if !packs.is_empty() {
                     return Err(ExchangeError::SelectedPacks);
                 }
                 (

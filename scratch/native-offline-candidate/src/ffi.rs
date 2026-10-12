@@ -610,6 +610,30 @@ impl Native {
     pub(crate) fn public_request_key(&self) -> &[u8] {
         self.request_der.as_bytes()
     }
+    pub(crate) fn generate_session_nonce(&self, output: &mut [u8; 16]) -> Result<(), Error> {
+        let _errors = ErrorFrame::new();
+        let context = &self.key.context;
+        context.check_random()?;
+        // SAFETY: retained Context owns this exact provider public CTR-DRBG;
+        // output is initialized fixed16-byte distinct storage. No global RAND
+        // dispatch, new context/provider, additional input or pointer escape.
+        let status = unsafe {
+            EVP_RAND_generate(
+                context.public,
+                output.as_mut_ptr(),
+                16,
+                256,
+                0,
+                ptr::null(),
+                0,
+            )
+        };
+        if status != 1 || context.check_random().is_err() {
+            output.fill(0);
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
 }
 impl Backend for Native {
     type Cipher = NativeCipher;

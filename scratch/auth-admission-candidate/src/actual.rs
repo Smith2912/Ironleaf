@@ -4,13 +4,14 @@ use crate::socket::SocketError;
 use crate::{
     AdmissionCandidate, AdmissionError,
     intro::{HelloStep, Prelude},
+    listener_session::{ListenerSession, SessionLease},
     socket::{SocketCustody, SocketStep},
     state,
 };
 use ironleaf_attempt_budget_candidate::{AttemptBudget, BudgetError, Cancellation};
 use ironleaf_auth_json_candidate::profile::{ProfileAction, ProfileProperty};
 use ironleaf_cipher_cutover_candidate::NativeCutover;
-use ironleaf_native_offline_candidate::NativeLogin;
+use ironleaf_native_offline_candidate::{NativeLogin, NativeSessionNonce};
 use ironleaf_session_service_candidate::{AdmissionBlocked, ServiceOwner};
 use std::{net::TcpStream, time::Instant};
 
@@ -86,6 +87,30 @@ impl Hash {
     }
 }
 
+/// Owns one listener's bounded session nonce lifetime. Acquiring a physical
+/// connection lease does not generate randomness. This metadata grants no
+/// authentication/admission authority; active custody is thread-confined.
+pub struct ListenerSessionOwner {
+    session: ListenerSession<NativeSessionNonce>,
+}
+impl ListenerSessionOwner {
+    pub fn new() -> Self {
+        Self {
+            session: ListenerSession::new(),
+        }
+    }
+}
+impl Default for ListenerSessionOwner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl core::fmt::Debug for ListenerSessionOwner {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("ListenerSessionOwner { content: [redacted] }")
+    }
+}
+
 /// Pending same-socket handshake/Login Hello custody. No caller name/UUID/bytes
 /// can supply the private parsed identity claim. Native construction precedes
 /// this owner and still requires the independent prelaunch watchdog.
@@ -93,6 +118,7 @@ impl Hash {
 pub struct PendingSocketLogin {
     socket: Option<SocketCustody>,
     login: Option<NativeLogin>,
+    session: Option<SessionLease<NativeSessionNonce>>,
     prelude: Prelude,
     budget: AttemptBudget,
     cancellation: Cancellation,
@@ -109,14 +135,20 @@ impl PendingSocketLogin {
         login: NativeLogin,
         deadline: Instant,
         cancellation: Cancellation,
+        listener: &ListenerSessionOwner,
     ) -> Result<Self, AdmissionError> {
         let budget = AttemptBudget::new(deadline, cancellation.clone()).map_err(budget_error)?;
         budget.check().map_err(budget_error)?;
+        let session = listener
+            .session
+            .acquire()
+            .map_err(|_| AdmissionError::Exhausted)?;
         let socket = SocketCustody::new(stream).map_err(|_| AdmissionError::Socket)?;
         budget.check().map_err(budget_error)?;
         Ok(Self {
             socket: Some(socket),
             login: Some(login),
+            session: Some(session),
             prelude: Prelude::new(),
             budget,
             cancellation,
@@ -130,6 +162,7 @@ impl PendingSocketLogin {
         }
         self.socket = None;
         self.login = None;
+        self.session = None;
     }
     /// Closed fixture route only, never a caller-supplied address assertion.
     #[cfg(test)]
@@ -176,6 +209,19 @@ impl PendingSocketLogin {
             .map_err(|_| AdmissionError::Input)?;
         let name = Name::new(parsed.name())?;
         let login = self.login.take().ok_or(AdmissionError::Refused)?;
+        // Lazy first demand, after the same socket's Hello and before KEY can
+        // consume/drop this login backend. Reuse the opaque cached listener
+        // nonce while any physical lease lives; no new key/context is created.
+        self.session
+            .as_ref()
+            .ok_or(AdmissionError::Refused)?
+            .nonce(|| {
+                login
+                    .generate_session_nonce()
+                    .map_err(|_| crate::listener_session::ListenerError::Source)
+            })
+            .map_err(|_| AdmissionError::Cutover)?;
+        self.budget.check().map_err(budget_error)?;
         let mut cutover = NativeCutover::new(login, self.budget.deadline())
             .map_err(|_| AdmissionError::Cutover)?;
         if let Err(error) = self.budget.check() {
@@ -190,6 +236,7 @@ impl PendingSocketLogin {
             cutover.transport_fault();
             return Err(budget_error(error));
         }
+        let session = self.session.take().ok_or(AdmissionError::Refused)?;
         let Some(socket) = self.socket.take() else {
             cutover.transport_fault();
             return Err(AdmissionError::Socket);
@@ -201,6 +248,7 @@ impl PendingSocketLogin {
             socket,
             name,
             cutover,
+            session,
             self.budget.clone(),
             self.cancellation.clone(),
         );
@@ -225,6 +273,7 @@ impl Drop for PendingSocketLogin {
 pub struct ConnectionAdmissionOwner {
     socket: SocketCustody,
     cutover: NativeCutover,
+    session: Option<SessionLease<NativeSessionNonce>>,
     service: ServiceOwner,
     lifecycle: state::Lifecycle,
     name: Name,
@@ -242,12 +291,14 @@ impl ConnectionAdmissionOwner {
         socket: SocketCustody,
         name: Name,
         cutover: NativeCutover,
+        session: SessionLease<NativeSessionNonce>,
         budget: AttemptBudget,
         cancellation: Cancellation,
     ) -> Self {
         Self {
             socket,
             cutover,
+            session: Some(session),
             service: ServiceOwner::new(),
             lifecycle: state::Lifecycle::new(),
             name,
@@ -260,6 +311,14 @@ impl ConnectionAdmissionOwner {
         if let Err(error) = self.budget.check() {
             self.transport_fault();
             return Err(budget_error(error));
+        }
+        if self
+            .session
+            .as_ref()
+            .is_none_or(|s| s.cached_nonce().is_err())
+        {
+            self.transport_fault();
+            return Err(AdmissionError::Refused);
         }
         if !self.socket.is_open() {
             self.transport_fault();
@@ -331,6 +390,7 @@ impl ConnectionAdmissionOwner {
         self.cancellation.cancel();
         self.cutover.transport_fault();
         self.socket.close();
+        self.session = None;
     }
     /// Original strict one composition per generation, burned at admitted begin
     /// on FIRST POLL before awaiting. Pre-refusal before begin burns nothing.
@@ -362,6 +422,7 @@ impl ConnectionAdmissionOwner {
             .begin(true, self.budget.deadline())
             .map_err(state_error)?;
         let guard = AttemptGuard {
+            session: Some(&mut self.session),
             socket: Some(&mut self.socket),
             cancellation: Some(self.cancellation.clone()),
             cutover: Some(&mut self.cutover),
@@ -403,6 +464,7 @@ impl Drop for ConnectionAdmissionOwner {
     }
 }
 struct AttemptGuard<'a> {
+    session: Option<&'a mut Option<SessionLease<NativeSessionNonce>>>,
     socket: Option<&'a mut SocketCustody>,
     cancellation: Option<Cancellation>,
     cutover: Option<&'a mut NativeCutover>,
@@ -418,6 +480,9 @@ impl Drop for AttemptGuard<'_> {
         }
         if let Some(cutover) = self.cutover.as_mut() {
             cutover.transport_fault();
+        }
+        if let Some(session) = self.session.as_mut() {
+            session.take();
         }
     }
 }
@@ -458,14 +523,16 @@ impl<'a> AttemptGuard<'a> {
             .ok_or(AdmissionError::Refused)?
             .finish()
             .map_err(state_error)?;
-        // Transfer all three custodians together. Incomplete private state is
+        // Transfer socket/cipher/cancellation/session custodians together. Incomplete private state is
         // restored to this guard so even that refusal closes every owned part.
         match (
             self.socket.take(),
             self.cancellation.take(),
             self.cutover.take(),
+            self.session.take(),
         ) {
-            (Some(socket), Some(cancellation), Some(cutover)) => Ok(Evidence {
+            (Some(socket), Some(cancellation), Some(cutover), Some(session)) => Ok(Evidence {
+                session,
                 socket,
                 cancellation,
                 cutover,
@@ -475,16 +542,18 @@ impl<'a> AttemptGuard<'a> {
                 budget,
                 service_attempt,
             }),
-            (socket, cancellation, cutover) => {
+            (socket, cancellation, cutover, session) => {
                 self.socket = socket;
                 self.cancellation = cancellation;
                 self.cutover = cutover;
+                self.session = session;
                 Err(AdmissionError::Refused)
             }
         }
     }
 }
 pub(crate) struct Evidence<'a> {
+    session: &'a mut Option<SessionLease<NativeSessionNonce>>,
     socket: &'a mut SocketCustody,
     cancellation: Cancellation,
     cutover: &'a mut NativeCutover,
@@ -499,10 +568,25 @@ impl Drop for Evidence<'_> {
         self.cancellation.cancel();
         self.socket.close();
         self.cutover.transport_fault();
+        self.session.take();
     }
 }
 impl Evidence<'_> {
+    #[cfg(test)]
+    pub(super) fn session_nonce(&self) -> Result<[u8; 16], AdmissionError> {
+        self.check()?;
+        self.session
+            .as_ref()
+            .ok_or(AdmissionError::Refused)?
+            .cached_nonce()
+            .map_err(|_| AdmissionError::Refused)
+    }
     pub(super) fn check(&self) -> Result<(), AdmissionError> {
+        self.session
+            .as_ref()
+            .ok_or(AdmissionError::Refused)?
+            .check()
+            .map_err(|_| AdmissionError::Refused)?;
         self.budget.check().map_err(budget_error)?;
         if !self.socket.is_open() {
             return Err(AdmissionError::Socket);
@@ -533,6 +617,7 @@ impl Evidence<'_> {
         self.cancellation.cancel();
         self.socket.close();
         self.cutover.transport_fault();
+        self.session.take();
     }
     #[cfg(test)]
     pub(super) fn deadline(&self) -> Result<Instant, AdmissionError> {

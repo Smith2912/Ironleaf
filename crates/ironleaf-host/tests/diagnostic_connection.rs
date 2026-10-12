@@ -396,3 +396,77 @@ fn a_partly_drained_offer_cannot_be_reattached_to_another_transport() -> Result<
     assert_eq!(trace.drops, 1);
     Ok(())
 }
+
+#[test]
+fn same_diagnostic_transport_drains_fixed_core_profile_then_finish_and_bootstrap()
+-> Result<(), String> {
+    let mut policy = exchange_limits();
+    policy.frame.maximum_body_bytes = 4096;
+    policy.simple.maximum_payload_bytes = 4096;
+    policy.nested.maximum_payload_bytes = 4096;
+    policy.nested.maximum_entries = 256;
+    policy.nested.maximum_text_bytes = 4096;
+    policy.maximum_plan_frames = 33;
+    policy.maximum_queued_bytes = 65536;
+    let configuration = ConfigurationExchange::new_core_profile(policy).map_err(show)?;
+    let plan = configuration.output_plan();
+    let echo = b"\x01\x09minecraft\x04core\x0426.3";
+    let reply = encode_uncompressed(7, echo, policy.frame).map_err(show)?;
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let script = Script {
+        trace: trace.clone(),
+        input: vec![reply, vec![1, 3]].into(),
+        write_cap: 4096,
+        bad_write: false,
+    };
+    let mut connection = DiagnosticConnection::new_diagnostic(
+        script,
+        configuration,
+        fixture()?,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .map_err(show)?;
+    assert_eq!(
+        connection.network_input(&[1, 3]),
+        Err(NetworkRefusal::AuthenticationUnavailable)
+    );
+    for _ in 0..100 {
+        connection.poll().map_err(show)?;
+        if trace.borrow().reads >= 3 {
+            break;
+        }
+    }
+    assert_eq!(
+        connection.configuration_phase(),
+        ExchangePhase::CandidateComplete
+    );
+    assert_eq!(connection.bootstrap().queued_bootstrap(), 0);
+    assert!(!connection.bootstrap().ready_for_actions());
+    let trace = trace.borrow();
+    let mut input = trace.writes.as_slice();
+    let mut ids = Vec::new();
+    let mut config_bytes = 0usize;
+    while !input.is_empty() {
+        let packet = decode_uncompressed(
+            input,
+            FrameLimits {
+                maximum_body_bytes: 262144,
+                maximum_length_prefix_bytes: 5,
+            },
+        )
+        .map_err(show)?
+        .ok_or("frame")?;
+        if ids.len() < 35 {
+            config_bytes += packet.consumed;
+        }
+        ids.push(packet.id);
+        input = &input[packet.consumed..];
+    }
+    assert_eq!(ids.len(), 51);
+    assert_eq!(ids[0], 15);
+    assert!(ids[1..33].iter().all(|id| *id == 7));
+    assert_eq!(&ids[33..36], &[14, 3, 0x32]);
+    assert_eq!(ids[50], 0x0b);
+    assert_eq!(config_bytes, plan.total_bytes);
+    Ok(())
+}

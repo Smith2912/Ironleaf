@@ -154,3 +154,18 @@ faults/destruction/ERR effects, optimized timing/oracle composition and erasure
 remain receiver qualifications. Cached DER162/294 is the exact production hash
 input following empty ID and secret16. SPKI/true-authentication reference-format
 confirmation remains pending; standard-format policy is explicitly original.
+
+## M78 source additions
+
+Opaque NativeSessionNonce uses one fixed16-byte call on the existing checked
+public RNG in the retained key context, with existing ERR-frame discipline and
+pre/post provider checks. Version4/variant bits are applied after success. No new
+FFI symbol, provider, context, key or software installation. No public constructor,
+Clone or injectable randomness. Generate before successful KEY drops that backend.
+NativeDuplex now reports cumulative attempted updates/bytes by direction; admitted
+failed updates count, drains/refused calls do not reset or refund. Existing64
+updates and4096-byte segments still imply256KiB per direction. Three new original
+fixtures bring defaults to17. Native metadata compilation has no foreign linking
+or execution; exact new-pin receiver qualification remains required. Earlier
+M70 receipts and unresolved-at-the-time prose retain their historical scope;
+resolved finite format facts are recorded in M71 and M78 handoffs.

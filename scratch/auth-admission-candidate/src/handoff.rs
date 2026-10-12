@@ -1,20 +1,36 @@
 //! Private supported closed-fixture orchestration, never production admission.
-//! Synthetic session nonce is fixture-local, distinct from the sealed service UUID.
+//! Checked listener session nonce is distinct from the sealed service UUID.
 use crate::AdmissionError;
 
 const SEGMENT: usize = 4096;
+const COMPRESSION: crate::policy::CompressionPolicy =
+    crate::policy::CompressionPolicy::NoCompression;
 // Original exact uncompressed LoginAcknowledged fixture boundary.
 fn canonical_ack(bytes: &[u8]) -> bool {
-    bytes == [1, 3]
+    match COMPRESSION {
+        crate::policy::CompressionPolicy::NoCompression => bytes == [1, 3],
+    }
 }
 // Conservative ORIGINAL fixture output plan, not a general session budget.
 // Inbound segmentation/call quotas remain independently enforced by NativeDuplex.
-fn fixture_cipher_budget(staged_bootstrap: usize) -> Result<(usize, usize), AdmissionError> {
+fn fixture_cipher_budget(
+    staged_bootstrap: usize,
+    configuration: ironleaf_java::configuration_exchange::ExchangeOutputPlan,
+) -> Result<(usize, usize), AdmissionError> {
+    let config_sum = configuration
+        .offer_bytes
+        .checked_add(configuration.data_bytes)
+        .and_then(|n| n.checked_add(configuration.finish_bytes))
+        .ok_or(AdmissionError::Input)?;
+    if configuration.total_bytes != config_sum {
+        return Err(AdmissionError::Input);
+    }
     let framed_bootstrap = staged_bootstrap
         .checked_add(10 * 17)
         .ok_or(AdmissionError::Input)?;
     let bytes = framed_bootstrap
-        .checked_add(1024 + 4096 + 16 * SEGMENT)
+        .checked_add(configuration.total_bytes)
+        .and_then(|n| n.checked_add(4096 + 16 * SEGMENT))
         .ok_or(AdmissionError::Input)?;
     let chunks = framed_bootstrap
         .checked_add(SEGMENT - 1)
@@ -23,7 +39,13 @@ fn fixture_cipher_budget(staged_bootstrap: usize) -> Result<(usize, usize), Admi
     // Fragmentation per output packet: ceil(total/4096)+N bounds sum of ceils;
     // add fixed config, Finished, health and sixteen reserved model messages.
     let calls = chunks
-        .checked_add(16 + 1 + 2 + 1 + 16)
+        .checked_add(16 + 1 + 1 + 16)
+        .and_then(|n| {
+            configuration
+                .maximum_cipher_updates(SEGMENT)
+                .ok()
+                .and_then(|calls| n.checked_add(calls))
+        })
         .ok_or(AdmissionError::Input)?;
     if bytes > 256 * 1024 || calls > 64 {
         return Err(AdmissionError::Input);
@@ -247,7 +269,7 @@ mod actual {
             name,
             properties: Properties::from_slice(&borrowed[..properties.len()])
                 .map_err(|_| AdmissionError::Input)?,
-            session_id: [0x77; 16],
+            session_id: evidence.session_nonce()?,
         };
         let payload = login::encode_clientbound(&packet, login_limits())
             .map_err(|_| AdmissionError::Input)?;
@@ -347,14 +369,20 @@ fn changed_source_zero_overcount_and_independent_buffers_preserve_custody()
         &b"discovery.minecraftservices.com sessionserver.mojang.com\n"[..],
         &[0xff][..],
     ] { assert!(matches!(fixed_fixture_hosts(hosts),Err(AdmissionError::Input))); }
-    let exact_bootstrap = 28 * SEGMENT - 10 * 17;
-    assert_eq!(fixture_cipher_budget(exact_bootstrap)?.1, 64);
+    let config = ironleaf_java::configuration_exchange::ExchangeOutputPlan {
+        offer_bytes: 23,
+        data_bytes: 2048,
+        finish_bytes: 2,
+        total_bytes: 2073,
+    };
+    let exact_bootstrap = 27 * SEGMENT - 10 * 17;
+    assert_eq!(fixture_cipher_budget(exact_bootstrap, config)?.1, 64);
     assert!(matches!(
-        fixture_cipher_budget(exact_bootstrap + 1),
+        fixture_cipher_budget(exact_bootstrap + 1, config),
         Err(AdmissionError::Input)
     ));
     assert!(matches!(
-        fixture_cipher_budget(usize::MAX),
+        fixture_cipher_budget(usize::MAX, config),
         Err(AdmissionError::Input)
     ));
     assert!(canonical_ack(&[1, 3]));
@@ -389,7 +417,7 @@ fn changed_source_zero_overcount_and_independent_buffers_preserve_custody()
 #[cfg(feature = "native-http")]
 mod receiver {
     use super::{fixed_fixture_hosts, fixture_cipher_budget, run_closed};
-    use crate::{HelloStep, PendingSocketLogin};
+    use crate::{HelloStep, ListenerSessionOwner, PendingSocketLogin};
     use ironleaf_attempt_budget_candidate::Cancellation;
     use ironleaf_host::{
         candidate_bootstrap::*, diagnostic_connection::DiagnosticError, gameplay_slice::*,
@@ -403,8 +431,7 @@ mod receiver {
     use ironleaf_java::{
         configuration::ConfigurationLimits,
         configuration_exchange::{ConfigurationExchange, ExchangeLimits},
-        configuration_frame::CandidateConfigurationPayload,
-        configuration_nested::{self, NestedLimits},
+        configuration_nested::NestedLimits,
         gameplay::GameplayLimits,
         gameplay_inventory::InventoryLimits,
     };
@@ -517,19 +544,19 @@ mod receiver {
     fn exchange_limits() -> ExchangeLimits {
         ExchangeLimits {
             frame: FrameLimits {
-                maximum_body_bytes: 1024,
+                maximum_body_bytes: 4096,
                 maximum_length_prefix_bytes: 3,
             },
             simple: ConfigurationLimits {
-                maximum_payload_bytes: 1024,
+                maximum_payload_bytes: 4096,
                 maximum_rest_bytes: 1024,
                 maximum_cookie_bytes: 512,
                 maximum_list_entries: 64,
             },
             nested: NestedLimits {
-                maximum_payload_bytes: 1024,
-                maximum_entries: 64,
-                maximum_text_bytes: 512,
+                maximum_payload_bytes: 4096,
+                maximum_entries: 256,
+                maximum_text_bytes: 4096,
                 maximum_nbt_bytes: 512,
                 maximum_nbt_nodes: 64,
                 maximum_work_units: 100000,
@@ -541,27 +568,16 @@ mod receiver {
                     maximum_string_bytes: 256,
                 },
             },
-            maximum_plan_frames: 32,
-            maximum_queued_bytes: 1024,
+            maximum_plan_frames: 33,
+            maximum_queued_bytes: 65536,
             maximum_inbound_frames: 64,
             maximum_validation_work: 1_048_576,
         }
     }
 
     fn exchange() -> Result<ConfigurationExchange, String> {
-        let packet = configuration_nested::decode_clientbound(
-            7,
-            &[1, b'r', 1, 1, b'a', 1, 10, 0],
-            exchange_limits().nested,
-        )
-        .map_err(show)?;
-        ConfigurationExchange::new(
-            &[CandidateConfigurationPayload::Nested(packet)],
-            exchange_limits(),
-        )
-        .map_err(show)
+        ConfigurationExchange::new_core_profile(exchange_limits()).map_err(show)
     }
-
     fn fixture_file(path: &str, maximum: usize, deadline: Instant) -> Result<Vec<u8>, String> {
         use std::io::Read;
         if Instant::now() >= deadline {
@@ -642,19 +658,20 @@ mod receiver {
         // Includes potentially blocking filesystem preparation and native startup;
         // only an already running external watchdog can preempt those calls.
         let deadline = Instant::now() + Duration::from_secs(10);
-        if std::env::var("IRONLEAF_M77_CLOSED_FIXTURE").as_deref() != Ok("qualified-receiver") {
+        if std::env::var("IRONLEAF_M78_CLOSED_FIXTURE").as_deref() != Ok("qualified-receiver") {
             return Err("explicit qualified-receiver fixture intent missing".to_owned());
         }
         closed_tls_preparation(deadline)?;
         let configuration = exchange()?;
         let bootstrap = fixture()?;
-        // Exact fixed original builders use config queue<=1024. This conservative
-        // reservation covers Finished<=4096 and sixteen model output segments;
+        // Same-owner core exchange reports the fully staged offer/data/Finish plan.
+        // This reservation covers Finished<=4096 and sixteen model output segments;
         // it grants no native quota reset or inbound segmentation guarantee.
         let (output_bytes, output_calls) =
-            fixture_cipher_budget(bootstrap.staged_bytes()).map_err(show)?;
+            fixture_cipher_budget(bootstrap.staged_bytes(), configuration.output_plan())
+                .map_err(show)?;
         println!(
-            "M77 original fixture output reservation: {output_bytes} bytes, {output_calls} updates"
+            "M78 core fixture output reservation: {output_bytes} bytes, {output_calls} updates"
         );
         // Deadline starts before the first native constructor. No TLS/HTTP client
         // initialization occurs before native controlled-worker initialization.
@@ -689,7 +706,8 @@ mod receiver {
             drop(listener);
             let stream=accepted.ok_or("finite accept budget exhausted")?;
             let cancellation=Cancellation::new();
-            let mut pending=PendingSocketLogin::new(stream,login,deadline,cancellation).map_err(show)?;
+            let listener_session=ListenerSessionOwner::new();
+            let mut pending=PendingSocketLogin::new(stream,login,deadline,cancellation,&listener_session).map_err(show)?;
             if !pending.is_loopback().map_err(show)?{return Err("pending association not loopback".to_owned());}
             let mut parsed=false;
             for _ in 0..4096 {
@@ -713,7 +731,7 @@ mod receiver {
                     // drains. This proves OS acceptance, never peer receipt.
                     Err(DiagnosticError::Eof) if health_scheduled=>{
                         assert!(connection.is_closed());
-                        println!("M77 closed fixture: model movement and scheduled output drained; peer EOF observed");
+                        println!("M78 core fixture: model movement and scheduled output drained; peer EOF observed");
                         return Ok(());
                     }
                     Err(error)=>return Err(show(error)),

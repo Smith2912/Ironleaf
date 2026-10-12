@@ -7,11 +7,15 @@ mod handoff;
 #[cfg(any(test, feature = "native-http"))]
 mod intro;
 #[cfg(any(test, feature = "native-http"))]
+mod listener_session;
+#[cfg(test)]
+mod policy;
+#[cfg(any(test, feature = "native-http"))]
 mod socket;
 #[cfg(any(test, feature = "native-http"))]
 mod state;
 #[cfg(feature = "native-http")]
-pub use actual::{ConnectionAdmissionOwner, PendingSocketLogin};
+pub use actual::{ConnectionAdmissionOwner, ListenerSessionOwner, PendingSocketLogin};
 #[cfg(feature = "native-http")]
 pub use intro::HelloStep;
 use ironleaf_auth_json_candidate::profile::{ProfileAction, ProfileProperty};

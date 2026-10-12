@@ -1,4 +1,4 @@
-# Private same-socket composition and closed fixture (M77)
+# Private same-socket composition and closed fixture (M78 WIP)
 
 Original isolated library, unsafe forbidden, four security Clippy denies and
 publication disabled. Production has no dependency/startup edge to this package.
@@ -7,7 +7,7 @@ privately uninhabited; no mocked crypto/service/receipt/UUID/hash factory can cr
 public admission. No public configuration/Success continuation or listener exists.
 
 Under native-http, PendingSocketLogin::new consumes TcpStream, actual NativeLogin,
-absolute deadline and cancellation, with NO caller name. Its only introduction
+absolute deadline, cancellation and a reference to ListenerSessionOwner, with NO caller name. Its only introduction
 input comes from that same private nonblocking socket. It parses canonical bounded
 protocol777 LOGIN2 handshake then Login Hello, copies a nonempty name<=16UTF16 units/
 48UTF8 bytes, discards the claimed UUID as identity evidence, and retains every
@@ -48,12 +48,14 @@ canonical ACK01 03 without residue. It then owns the existing DiagnosticConnecti
 configuration/bootstrap/model on that SAME socket/pair. Partial output retains exact
 plaintext↔ciphertext correspondence; there is no second pair, re-encryption on
 Pending/partial writes, key export, copied receipt or arbitrary socket setter.
-The explicit fixture-session nonce[0x77;16] is synthetic and distinct from service
-UUID; it is not a production session-nonce policy. Fresh configuration/bootstrap
+Finished uses the checked listener lease nonce. First demand occurs after Hello,
+before KEY can drop the existing NativeLogin backend, using that context’s checked
+RNG. The listener cache is reused while physical leases live and reset on last
+release. It is distinct from service UUID and confers no identity authority. Fresh configuration/bootstrap
 preflight occurs before HTTP/Finished. Only private read EOF has a preserved EOF
 classification; other faults cannot be counted as successful closure.
 
-The supported native unit entry is ignored, loopback-only and requires explicit
+The supported M78 native unit entry is ignored, loopback-only and requires explicit
 receiver intent, exact fixture hosts/CA controls, fresh single-key process, independent
 watchdog and reviewed external client/TLS peers. It remains UNCOMPILED/UNRUN here at
 native-http. Normal builds expose neither that entry nor a successful admission
@@ -63,8 +65,8 @@ Conservative outbound fixture reservation must fit existing native64-update/256K
 quotas. Inbound segmentation/quota failures still refuse; no counters reset and no
 unrestricted gameplay or Minecraft client compatibility is asserted.
 
-Default evidence:26 original tests (six private lifecycle, ten shared IO mocks,
-eight intro parser bodies, two handoff correspondence/preflight bodies) and one
+Default evidence:38 original tests (the prior26 plus eight listener custody and
+four finite policy bodies) and one
 private-construction compile-fail document. None opens TCP or runs native/TLS/HTTP.
 The cutover package separately has13 mock bodies. Defaults pass fmt/offline check/
 Rust no-run linking/Clippy; combined feature/new pending/actual continuation/ignored
@@ -77,4 +79,22 @@ trigger, native budget<=10s, whole-domain kill/awaited reap/verified emptiness b
 capacity release. Trigger is not a completed lifetime guarantee. No backend, bwrap,
 security, network or Railway setting changed. Exact supported test command, finite
 closed-loopback matrix and remaining client/runtime gates are in
-[M77 handoff](../../docs/M77_SAME_SOCKET_CLOSED_HANDOFF.md).
+[M78 migration handoff](../../docs/M78_SOURCE_MIGRATION_HANDOFF.md).
+
+The core-pack configuration path now uses the existing fixed one-pack preview:
+exact same-owner minecraft/core/26.3 echo,33 omitted-data registry/tag frames,
+separately drained Finish, then Finish ACK. The supported fixture explicitly uses
+NoCompression. No external listener or production actor admission is enabled.
+
+policy.rs is compiled ONLY for tests: original immutable auth deadline<=10s,
+predeclared whole deadline<=30s,16 actions, direction/stage/shutdown reservations
+and64-update/256KiB cumulative planning. AuthCleanup is uninhabited. This is WIP,
+not an implemented auth-to-play transition: concrete service/helper cleanup and
+consuming same-socket/profile/cipher transfer remain absent. The independent
+planning ledger does not enforce native counters. No expired Evidence is promoted.
+
+The host must create and retain exactly one ListenerSessionOwner per actual
+listener; the facade itself does not prove that association or process-wide
+capacity. It owns up to four noncloneable physical leases per facade, using
+checked generations and terminal quarantine on uncertain release. The native
+worker’s existing one-key construction restriction remains unchanged.
