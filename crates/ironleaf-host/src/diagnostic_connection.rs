@@ -47,6 +47,19 @@ pub enum DiagnosticProgress {
     Input,
     Closed,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundedObservation {
+    pub configuration_phase: ExchangePhase,
+    pub play_started: bool,
+    pub ready_for_actions: bool,
+    pub actions: usize,
+    pub keepalives_issued: u8,
+    pub keepalives_accepted: u8,
+    pub pending_output_bytes: usize,
+    pub quiescing: bool,
+    pub quiesce_drained: bool,
+    pub closed: bool,
+}
 
 /// Owning a caller transport establishes only diagnostic association. No socket,
 /// HTTP receipt, identity, cipher, same-peer or network-admission proof is produced.
@@ -83,6 +96,35 @@ pub struct BoundedConnection<T: BoundedTransport> {
     shutdown_done: bool,
 }
 impl<T: BoundedTransport> BoundedConnection<T> {
+    /// Readonly production-driver evidence. It exposes no transport mutation,
+    /// peer receipt, checkpoint claim, or deadline renewal.
+    pub fn observation(&self) -> BoundedObservation {
+        let configuration = self
+            .inner
+            .configuration
+            .peek_output()
+            .map_or(0, <[u8]>::len);
+        let control = self.inner.control.output().map_or(0, <[u8]>::len);
+        BoundedObservation {
+            configuration_phase: self.inner.configuration.phase(),
+            play_started: self.inner.play_started,
+            ready_for_actions: self.inner.bootstrap.ready_for_actions(),
+            actions: self.inner.actions,
+            keepalives_issued: self.inner.control.issued(),
+            keepalives_accepted: self.inner.control.accepted(),
+            pending_output_bytes: configuration
+                .saturating_add(self.inner.output.len().saturating_sub(self.inner.offset))
+                .saturating_add(control),
+            quiescing: self.inner.quiescing,
+            quiesce_drained: self.inner.quiesce_drained,
+            closed: self.inner.is_closed(),
+        }
+    }
+    /// Readonly access for exact transport-owned nonce and cumulative native
+    /// usage assertions. No socket/cipher operation is exposed here.
+    pub fn transport(&self) -> Option<&T> {
+        self.inner.transport.as_ref()
+    }
     /// Caller must supply a separately reviewed Play final-frame contract. This
     /// validates byte custody/framing only, never meaning, peer receipt or save.
     /// Requires prior output-only quiescence and actual Play phase. At most512
