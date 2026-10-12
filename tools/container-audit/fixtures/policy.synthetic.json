@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "production": {
+    "manifest": "crates/example-server/Cargo.toml",
+    "package": "example-server",
+    "bin": "example-server",
+    "features": [],
+    "start": [
+      "/usr/local/bin/example-server"
+    ]
+  },
+  "graph": {
+    "origin": "original-ironleaf",
+    "review_receipt": "SYNTHETIC ONLY: replace with immutable reviewed graph receipt",
+    "inputs": {
+      "Cargo.toml": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "Cargo.lock": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "crates/example-server/Cargo.toml": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "crates/example-server/src/main.rs": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+  },
+  "copies": [
+    {
+      "from": "context",
+      "sources": [
+        "Cargo.toml"
+      ],
+      "destination": "/source/"
+    },
+    {
+      "from": "context",
+      "sources": [
+        "Cargo.lock"
+      ],
+      "destination": "/source/"
+    },
+    {
+      "from": "context",
+      "sources": [
+        "crates/example-server/Cargo.toml"
+      ],
+      "destination": "/source/crates/example-server/"
+    },
+    {
+      "from": "context",
+      "sources": [
+        "crates/example-server/src/main.rs"
+      ],
+      "destination": "/source/crates/example-server/src/"
+    },
+    {
+      "from": "builder",
+      "sources": [
+        "/source/target/release/example-server"
+      ],
+      "destination": "/usr/local/bin/example-server"
+    }
+  ],
+  "reviewed_runs": [
+    "cargo build --release --locked --manifest-path crates/example-server/Cargo.toml -p example-server --bin example-server -j 2"
+  ],
+  "native": {
+    "enabled": false
+  }
+}

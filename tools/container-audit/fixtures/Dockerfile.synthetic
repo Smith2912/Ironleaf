@@ -1,0 +1,12 @@
+# Synthetic packaging declarations only; no image is built or run.
+FROM rust:example@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa AS builder
+WORKDIR /source
+COPY ["Cargo.toml", "/source/"]
+COPY ["Cargo.lock", "/source/"]
+COPY ["crates/example-server/Cargo.toml", "/source/crates/example-server/"]
+COPY ["crates/example-server/src/main.rs", "/source/crates/example-server/src/"]
+RUN cargo build --release --locked --manifest-path crates/example-server/Cargo.toml -p example-server --bin example-server -j 2
+FROM debian:example@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb AS runtime
+COPY --from=builder ["/source/target/release/example-server", "/usr/local/bin/example-server"]
+USER 10001
+ENTRYPOINT ["/usr/local/bin/example-server"]
