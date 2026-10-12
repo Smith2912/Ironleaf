@@ -59,7 +59,12 @@ loader remains responsible for normal libc/GNU dependencies. No fallback native
 stack is intentionally shipped.
 
 The fixed start command is `ironleaf-playtest-host --serve --bind 0.0.0.0:25565
---fresh-world /var/lib/ironleaf-playtest/fresh-world`. Literal bind intent does not
+--fresh-world /var/lib/ironleaf-playtest/fresh-world --allow-uuid UUID`.
+The wrapper requires operator configuration `IRONLEAF_ALLOWED_UUID` and passes it
+as that one bounded argument; missing, malformed, nil or wildcard values fail.
+This config grants membership eligibility only after actual sealed service UUID
+matching before Finished, never authentication or launch permission.
+Literal bind intent does not
 open a socket while the application gate is closed. USER 2626 is nonroot. Only
 its new parent world directory is prepared; the run root remains absent until a
 qualified application owns creation. There is no VOLUME or legacy mount access.

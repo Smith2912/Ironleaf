@@ -21,6 +21,7 @@ const FRAMES: usize = 320;
 const BYTES: usize = 2_097_152;
 #[derive(Debug)]
 pub enum DiagnosticError {
+    Control(crate::keepalive::ControlError),
     InvalidDeadline,
     InvalidInitialState,
     EarlyInput,
@@ -46,6 +47,8 @@ pub enum DiagnosticProgress {
 /// Owning a caller transport establishes only diagnostic association. No socket,
 /// HTTP receipt, identity, cipher, same-peer or network-admission proof is produced.
 pub struct DiagnosticConnection<T: CandidateTransport> {
+    control: crate::keepalive::KeepAlive,
+    clock_origin: Instant,
     transport: Option<T>,
     configuration: ConfigurationExchange,
     bootstrap: CandidateBootstrap,
@@ -158,6 +161,8 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             .map_err(|_| DiagnosticError::AllocationCapacity)?;
         Ok(Self {
             transport: Some(transport),
+            control: crate::keepalive::KeepAlive::new().map_err(DiagnosticError::Control)?,
+            clock_origin: now,
             configuration,
             bootstrap,
             input,
@@ -185,13 +190,19 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         self.transport.is_none()
     }
     pub fn close(&mut self) {
+        self.control.close(self.control_now());
         self.transport.take();
         self.input.clear();
         self.output.clear();
         self.offset = 0;
     }
+    fn control_now(&self) -> u64 {
+        u64::try_from(self.clock_origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
     fn stage_output(&mut self) -> Result<(), DiagnosticError> {
-        if self.configuration.phase() != ExchangePhase::CandidateComplete || !self.output.is_empty()
+        if self.configuration.phase() != ExchangePhase::CandidateComplete
+            || !self.output.is_empty()
+            || self.control.output().is_some()
         {
             return Ok(());
         }
@@ -234,6 +245,23 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             return Err(DiagnosticError::Budget);
         }
         self.polls += 1;
+        self.control
+            .poll(
+                self.control_now(),
+                u64::try_from(
+                    self.deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_nanos(),
+                )
+                .unwrap_or(u64::MAX),
+                self.play_started
+                    && self.bootstrap.ready_for_actions()
+                    && self.bootstrap.queued_bootstrap() == 0
+                    && self.bootstrap.gameplay().queued_outputs() == 0
+                    && self.output.is_empty()
+                    && self.input.is_empty(),
+            )
+            .map_err(DiagnosticError::Control)?;
         let retained_configuration = self.configuration.phase() != ExchangePhase::CandidateComplete
             && !self.input.is_empty();
         if retained_configuration && self.dispatch()? {
@@ -243,6 +271,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         // A fragmented retained configuration frame must complete in its
         // original phase. Holding output here prevents an early progress ACK
         // from becoming valid merely because its last bytes arrived later.
+        let mut writing_control = false;
         let source = if retained_configuration {
             None
         } else if let Some(bytes) = self.configuration.peek_output() {
@@ -250,7 +279,8 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         } else if !self.output.is_empty() {
             Some(&self.output[self.offset..])
         } else {
-            None
+            writing_control = true;
+            self.control.output()
         };
         if let Some(source) = source {
             let source = &source[..source.len().min(4096).min(BYTES - self.bytes)];
@@ -278,6 +308,10 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                         self.configuration
                             .consume_written(n)
                             .map_err(DiagnosticError::Configuration)?;
+                    } else if writing_control {
+                        self.control
+                            .written(n, self.control_now())
+                            .map_err(DiagnosticError::Control)?;
                     } else {
                         self.offset += n;
                         if self.offset == self.output.len() {
@@ -365,9 +399,15 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                     }
                 }
             }
-            self.bootstrap
-                .trusted_payload(packet.id, packet.payload)
-                .map_err(DiagnosticError::Bootstrap)?;
+            if packet.id == 0x1c {
+                self.control
+                    .accept(packet.payload, self.control_now())
+                    .map_err(DiagnosticError::Control)?;
+            } else {
+                self.bootstrap
+                    .trusted_payload(packet.id, packet.payload)
+                    .map_err(DiagnosticError::Bootstrap)?;
+            }
             Some(packet.consumed)
         };
         if let Some(n) = consumed {
@@ -397,6 +437,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                 }
             }
             self.play_started = true;
+            self.control.begin(self.control_now());
         }
         Ok(())
     }
@@ -409,7 +450,9 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             self.close();
             return Err(DiagnosticError::Expired);
         }
-        if self.configuration.phase() != ExchangePhase::CandidateComplete || !self.output.is_empty()
+        if self.configuration.phase() != ExchangePhase::CandidateComplete
+            || !self.output.is_empty()
+            || self.control.output().is_some()
         {
             return Err(DiagnosticError::Bootstrap(BootstrapError::OutputPending));
         }

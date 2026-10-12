@@ -44,8 +44,17 @@ impl FinitePolicy {
 pub struct Config {
     bind: SocketAddr,
     fresh_world: PathBuf,
+    membership: ironleaf_host::uuid_allowlist::UuidAllowlist,
 }
 impl Config {
+    pub fn membership(&self) -> &ironleaf_host::uuid_allowlist::UuidAllowlist {
+        &self.membership
+    }
+    pub(crate) fn with_allowed_uuid(mut self, value: &str) -> Result<Self, ConfigError> {
+        self.membership = ironleaf_host::uuid_allowlist::UuidAllowlist::single(value)
+            .map_err(|_| ConfigError::Membership)?;
+        Ok(self)
+    }
     pub fn bind(&self) -> SocketAddr {
         self.bind
     }
@@ -83,6 +92,7 @@ impl Config {
         Ok(Self {
             bind,
             fresh_world: PathBuf::from(fresh_world),
+            membership: Default::default(),
         })
     }
     pub(crate) fn check_default() -> Result<Self, ConfigError> {
@@ -91,6 +101,7 @@ impl Config {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigError {
+    Membership,
     Arguments,
     ArgumentLength,
     Bind,
@@ -150,5 +161,47 @@ mod tests {
                 Err(ConfigError::Bind)
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod membership_tests {
+    use super::*;
+    #[test]
+    fn membership_configuration_remains_separate_from_launch_permission() -> Result<(), ConfigError>
+    {
+        let empty = Config::check_default()?;
+        assert!(empty.membership().is_empty());
+        let configured = empty.with_allowed_uuid("01010101-0101-0101-0101-010101010101")?;
+        assert!(configured.membership().contains(&[1; 16]));
+        assert_eq!(
+            crate::launch::serve(configured),
+            Err(crate::launch::LaunchError::QualificationIncomplete)
+        );
+        let parsed = crate::launch::parse_launch(&[
+            "--serve",
+            "--bind",
+            "127.0.0.1:25565",
+            "--fresh-world",
+            "/var/lib/ironleaf-playtest/a",
+            "--allow-uuid",
+            "01010101-0101-0101-0101-010101010101",
+        ])?;
+        assert!(
+            matches!(parsed,crate::launch::Launch::Serve(config) if config.membership().contains(&[1;16]))
+        );
+        assert!(
+            crate::launch::parse_launch(&[
+                "--serve",
+                "--bind",
+                "127.0.0.1:25565",
+                "--fresh-world",
+                "/var/lib/ironleaf-playtest/a",
+                "--allow-uuid",
+                "*"
+            ])
+            .is_err()
+        );
+        Ok(())
     }
 }

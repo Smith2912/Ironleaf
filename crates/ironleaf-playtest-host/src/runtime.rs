@@ -86,6 +86,11 @@ async fn accept_once(listener: &TcpListener, deadline: Instant) -> Result<TcpStr
 /// Source path only: the gate cannot currently construct this permit, and tests
 /// never invoke this function. All effects are downstream of that same gate.
 pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), LaunchError> {
+    if config.membership().is_empty() {
+        return Err(LaunchError::Runtime(
+            "private membership configuration missing",
+        ));
+    }
     let started = Instant::now();
     let auth_deadline = started + config.policy().auth_limit;
     let whole_deadline = started + config.policy().whole_limit;
@@ -193,9 +198,14 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
                 }
             }
         }
-        let mut connection = session_pipeline::run_bounded(&mut owner, configuration, bootstrap)
-            .await
-            .map_err(|_| LaunchError::Runtime("sealed bounded session transfer rejected"))?;
+        let mut connection = session_pipeline::run_bounded(
+            &mut owner,
+            configuration,
+            bootstrap,
+            config.membership(),
+        )
+        .await
+        .map_err(|_| LaunchError::Runtime("sealed bounded session transfer rejected"))?;
         let deadline_ns = u64::try_from(config.policy().whole_limit.as_nanos())
             .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;
         let mut scheduler = TickScheduler::new(0, deadline_ns, 50_000_000, 1)

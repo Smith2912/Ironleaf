@@ -870,3 +870,49 @@ fn correction_deferred_movement_still_exhausts_sixteen_play_envelopes() -> Resul
     assert_eq!(trace.borrow().drops, 1);
     Ok(())
 }
+
+#[test]
+fn unsolicited_keepalive_is_a_charged_control_refusal_without_gameplay_mutation()
+-> Result<(), String> {
+    let mut incoming = controls_and_actions(0)?;
+    incoming.extend(
+        encode_uncompressed(
+            0x1c,
+            &1_i64.to_be_bytes(),
+            FrameLimits {
+                maximum_body_bytes: 4096,
+                maximum_length_prefix_bytes: 5,
+            },
+        )
+        .map_err(show)?,
+    );
+    let (mut connection, trace) =
+        bounded_owner(incoming, Instant::now() + Duration::from_secs(30))?;
+    let mut refused = false;
+    for _ in 0..128 {
+        match connection.poll() {
+            Err(DiagnosticError::Control(ironleaf_host::keepalive::ControlError::Correlation(
+                ironleaf_java::correlation::CorrelationError::NoRequest,
+            ))) => {
+                refused = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(error) => return Err(show(error)),
+        }
+    }
+    assert!(refused);
+    assert_eq!(trace.borrow().actions, 1);
+    assert_eq!(trace.borrow().play, 1);
+    assert_eq!(connection.bootstrap().gameplay().accepted_inputs(), 1);
+    assert_eq!(
+        connection.bootstrap().gameplay().host().position(),
+        [8.0, 1.0, 8.0]
+    );
+    assert_eq!(
+        connection.bootstrap().gameplay().host().editor().revision(),
+        0
+    );
+    assert!(connection.is_closed());
+    Ok(())
+}

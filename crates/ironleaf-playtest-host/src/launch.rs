@@ -15,7 +15,7 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
     if arguments.is_empty() {
         return Ok(Launch::Disabled);
     }
-    if arguments.len() > 5 {
+    if arguments.len() > 7 {
         return Err(ConfigError::Arguments);
     }
     if arguments
@@ -35,22 +35,27 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
     if checking && arguments.len() == 1 {
         return Ok(Launch::CheckConfig(Config::check_default()?));
     }
-    if arguments.len() != 5 {
+    if arguments.len() != 5 && arguments.len() != 7 {
         return Err(ConfigError::Arguments);
     }
     let mut bind = None;
     let mut world = None;
+    let mut allowed_uuid = None;
     for pair in arguments[1..].chunks_exact(2) {
         match pair[0] {
             "--bind" if bind.is_none() => bind = Some(pair[1]),
             "--fresh-world" if world.is_none() => world = Some(pair[1]),
+            "--allow-uuid" if allowed_uuid.is_none() => allowed_uuid = Some(pair[1]),
             _ => return Err(ConfigError::Arguments),
         }
     }
-    let config = Config::checked(
+    let mut config = Config::checked(
         bind.ok_or(ConfigError::Arguments)?,
         world.ok_or(ConfigError::Arguments)?,
     )?;
+    if let Some(uuid) = allowed_uuid {
+        config = config.with_allowed_uuid(uuid)?;
+    }
     Ok(if checking {
         Launch::CheckConfig(config)
     } else {

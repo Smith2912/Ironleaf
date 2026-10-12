@@ -154,6 +154,7 @@ pub async fn run_bounded<'a>(
     owner: &'a mut ConnectionAdmissionOwner,
     configuration: ConfigurationExchange,
     bootstrap: CandidateBootstrap,
+    membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
 ) -> Result<
     ironleaf_host::diagnostic_connection::BoundedConnection<BoundedEncryptedTransport<'a>>,
     AdmissionError,
@@ -168,6 +169,14 @@ pub async fn run_bounded<'a>(
     let evidence = owner.obtain_bounded_session().await?;
     evidence.check()?;
     let uuid = evidence.uuid()?;
+    // Only this retained sealed service UUID is eligible for membership. The
+    // claimed Hello UUID/name and arbitrary policy bytes are not authentication.
+    if !membership.contains(&uuid) {
+        // BoundedSessionOwner::drop cancels and closes its retained socket and
+        // cutover directly; no second borrow or replacement owner is needed.
+        drop(evidence);
+        return Err(AdmissionError::Refused);
+    }
     let name = evidence.name()?;
     let properties = evidence.properties()?;
     let mut borrowed = [Property {

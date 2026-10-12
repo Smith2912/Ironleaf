@@ -15,7 +15,6 @@ ironleaf-storage = { path = "../ironleaf-storage" }
 ironleaf-world = { path = "../ironleaf-world" }
 ironleaf-wire = { path = "../ironleaf-wire" }
 
-[dev-dependencies]
 ironleaf-nbt = { path = "../ironleaf-nbt" }
 
 [lints]

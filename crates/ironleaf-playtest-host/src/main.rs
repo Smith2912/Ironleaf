@@ -9,14 +9,15 @@ use std::process::ExitCode;
 const USAGE: &str = "Ironleaf original private playtest host\n\
 Usage: ironleaf-playtest-host --help\n\
        ironleaf-playtest-host --check-config [--bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID]\n\
-       ironleaf-playtest-host --serve --bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID\n\
+       ironleaf-playtest-host --serve --bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID --allow-uuid UUID\n\
 Gameplay admission remains closed: runtime/cleanup qualification incomplete.\n\
+Private membership requires one configured UUID matched only against sealed service identity.\n\
 Check-config validates source configuration and original assembly only; no listener, native call or world write.";
 
 fn main() -> ExitCode {
     let mut arguments = Vec::new();
     for argument in std::env::args_os().skip(1) {
-        if arguments.len() == 5 {
+        if arguments.len() == 7 {
             eprintln!("too many arguments\n{USAGE}");
             return ExitCode::from(64);
         }
