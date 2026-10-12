@@ -16,6 +16,7 @@ use ironleaf_storage::{
 };
 use ironleaf_world::snapshot::SnapshotLimits;
 use std::{path::Path, time::Instant};
+pub type TerminalStore = HostStore;
 pub const LIMITS: PlayableLimits = PlayableLimits {
     maximum_bytes: 65536,
     maximum_identities: 0,

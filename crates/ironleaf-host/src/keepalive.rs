@@ -43,6 +43,7 @@ pub(crate) struct KeepAlive {
     correlation: CorrelationOwner,
     next: Option<u64>,
     issued: u8,
+    accepted: u8,
 }
 impl KeepAlive {
     pub(crate) fn new() -> Result<Self, ControlError> {
@@ -62,6 +63,7 @@ impl KeepAlive {
             correlation,
             next: None,
             issued: 0,
+            accepted: 0,
         })
     }
     pub(crate) fn begin(&mut self, now: u64) {
@@ -145,7 +147,14 @@ impl KeepAlive {
         self.correlation
             .accept_serverbound(&self.delivery, packet, now)
             .map_err(ControlError::Correlation)?;
+        self.accepted = self.accepted.checked_add(1).ok_or(ControlError::Expired)?;
         Ok(())
+    }
+    pub(crate) fn issued(&self) -> u8 {
+        self.issued
+    }
+    pub(crate) fn accepted(&self) -> u8 {
+        self.accepted
     }
     pub(crate) fn close(&mut self, now: u64) {
         let _ = self.correlation.close(&mut self.delivery, now);

@@ -12,7 +12,7 @@ use ironleaf_java::{
     login::{self, ClientboundLogin, LoginLimits, Properties, Property, ServerboundLogin},
 };
 use ironleaf_wire::frame::{FrameLimits, decode_uncompressed, encode_uncompressed};
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 const SEGMENT: usize = 4096;
 // Explicit first-slice NoCompression framing; no SetCompression transition.
@@ -84,6 +84,35 @@ impl PendingWrite {
 pub struct BoundedEncryptedTransport<'a> {
     session: BoundedSessionOwner<'a>,
     pending: PendingWrite,
+    pending_writes: usize,
+    usage_witness: CipherUsageWitness,
+}
+#[derive(Clone)]
+pub struct CipherUsageWitness(Rc<Cell<ironleaf_native_offline_candidate::NativeDuplexUsage>>);
+impl CipherUsageWitness {
+    pub fn get(&self) -> ironleaf_native_offline_candidate::NativeDuplexUsage {
+        self.0.get()
+    }
+}
+impl BoundedEncryptedTransport<'_> {
+    pub fn session_nonce(&self) -> Result<[u8; 16], AdmissionError> {
+        self.session.session_nonce()
+    }
+    pub fn cipher_usage(
+        &self,
+    ) -> Result<ironleaf_native_offline_candidate::NativeDuplexUsage, AdmissionError> {
+        self.session.cipher_usage()
+    }
+    pub fn pending_writes(&self) -> usize {
+        self.pending_writes
+    }
+    pub fn usage_witness(&self) -> CipherUsageWitness {
+        self.usage_witness.clone()
+    }
+    fn refresh_usage_witness(&self) -> Result<(), AdmissionError> {
+        self.usage_witness.0.set(self.session.cipher_usage()?);
+        Ok(())
+    }
 }
 impl CandidateTransport for BoundedEncryptedTransport<'_> {
     fn write(&mut self, source: &[u8]) -> Result<WriteResult, TransportFault> {
@@ -94,6 +123,7 @@ impl CandidateTransport for BoundedEncryptedTransport<'_> {
             self.session
                 .stage_output(source)
                 .map_err(|_| TransportFault)?;
+            self.refresh_usage_witness().map_err(|_| TransportFault)?;
             if self
                 .session
                 .cipher_output()
@@ -110,6 +140,7 @@ impl CandidateTransport for BoundedEncryptedTransport<'_> {
             .write_cipher(offered)
             .map_err(|_| TransportFault)?
         else {
+            self.pending_writes = self.pending_writes.saturating_add(1);
             return Ok(WriteResult::Pending);
         };
         // Same CFB8 segment: logical plaintext receipt equals actual OS count.
@@ -132,7 +163,10 @@ impl CandidateTransport for BoundedEncryptedTransport<'_> {
             return Err(TransportFault);
         }
         match self.session.read_plaintext(&mut destination[..cap]) {
-            Ok(Some(n)) if n > 0 && n <= cap => Ok(ReadResult::Bytes(n)),
+            Ok(Some(n)) if n > 0 && n <= cap => {
+                self.refresh_usage_witness().map_err(|_| TransportFault)?;
+                Ok(ReadResult::Bytes(n))
+            }
             Ok(None) => Ok(ReadResult::Pending),
             Err(AdmissionError::SocketEof) => Ok(ReadResult::Eof),
             _ => Err(TransportFault),
@@ -148,6 +182,7 @@ impl ironleaf_java::driver::BoundedTransport for BoundedEncryptedTransport<'_> {
         self.session
             .stage_shutdown_output(frame)
             .map_err(|_| TransportFault)?;
+        self.refresh_usage_witness().map_err(|_| TransportFault)?;
         if self
             .session
             .cipher_output()
@@ -257,9 +292,12 @@ pub async fn run_bounded<'a>(
     let frame =
         encode_uncompressed(packet.id(), &payload, framing()).map_err(|_| AdmissionError::Input)?;
     let deadline = evidence.deadline()?;
+    let usage = evidence.cipher_usage()?;
     let mut transport = BoundedEncryptedTransport {
         session: evidence,
         pending: PendingWrite::new(),
+        pending_writes: 0,
+        usage_witness: CipherUsageWitness(Rc::new(Cell::new(usage))),
     };
     let mut written = 0usize;
     // One native segment holds the exact ACK plus an optional bounded first
@@ -287,6 +325,7 @@ pub async fn run_bounded<'a>(
                 ReadResult::Eof => return Err(AdmissionError::Socket),
             }
             if let Some(consumed) = acknowledged_prefix(&ack[..ack_len])? {
+                transport.refresh_usage_witness()?;
                 return ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded_with_retained_input(
                     transport,
                     configuration,
