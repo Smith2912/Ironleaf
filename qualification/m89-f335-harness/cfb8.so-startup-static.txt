@@ -1,0 +1,253 @@
+
+Dynamic section at offset 0x2dd0 contains 26 entries:
+  Tag        Type                         Name/Value
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x000000000000000c (INIT)               0x1000
+ 0x000000000000000d (FINI)               0x1aa8
+ 0x0000000000000019 (INIT_ARRAY)         0x3dc0
+ 0x000000000000001b (INIT_ARRAYSZ)       8 (bytes)
+ 0x000000000000001a (FINI_ARRAY)         0x3dc8
+ 0x000000000000001c (FINI_ARRAYSZ)       8 (bytes)
+ 0x000000006ffffef5 (GNU_HASH)           0x260
+ 0x0000000000000005 (STRTAB)             0x368
+ 0x0000000000000006 (SYMTAB)             0x290
+ 0x000000000000000a (STRSZ)              153 (bytes)
+ 0x000000000000000b (SYMENT)             24 (bytes)
+ 0x0000000000000003 (PLTGOT)             0x3fb0
+ 0x0000000000000002 (PLTRELSZ)           72 (bytes)
+ 0x0000000000000014 (PLTREL)             RELA
+ 0x0000000000000017 (JMPREL)             0x4e0
+ 0x0000000000000007 (RELA)               0x438
+ 0x0000000000000008 (RELASZ)             168 (bytes)
+ 0x0000000000000009 (RELAENT)            24 (bytes)
+ 0x000000000000001e (FLAGS)              BIND_NOW
+ 0x000000006ffffffb (FLAGS_1)            Flags: NOW
+ 0x000000006ffffffe (VERNEED)            0x418
+ 0x000000006fffffff (VERNEEDNUM)         1
+ 0x000000006ffffff0 (VERSYM)             0x402
+ 0x000000006ffffff9 (RELACOUNT)          3
+ 0x0000000000000000 (NULL)               0x0
+
+There are 27 section headers, starting at offset 0x35a0:
+
+Section Headers:
+  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
+  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
+  [ 1] .note.gnu.build-id NOTE            0000000000000238 000238 000024 00   A  0   0  4
+  [ 2] .gnu.hash         GNU_HASH        0000000000000260 000260 000030 00   A  3   0  8
+  [ 3] .dynsym           DYNSYM          0000000000000290 000290 0000d8 18   A  4   1  8
+  [ 4] .dynstr           STRTAB          0000000000000368 000368 000099 00   A  0   0  1
+  [ 5] .gnu.version      VERSYM          0000000000000402 000402 000012 02   A  3   0  2
+  [ 6] .gnu.version_r    VERNEED         0000000000000418 000418 000020 00   A  4   1  8
+  [ 7] .rela.dyn         RELA            0000000000000438 000438 0000a8 18   A  3   0  8
+  [ 8] .rela.plt         RELA            00000000000004e0 0004e0 000048 18  AI  3  20  8
+  [ 9] .init             PROGBITS        0000000000001000 001000 000017 00  AX  0   0  4
+  [10] .plt              PROGBITS        0000000000001020 001020 000040 10  AX  0   0 16
+  [11] .plt.got          PROGBITS        0000000000001060 001060 000008 08  AX  0   0  8
+  [12] .text             PROGBITS        0000000000001080 001080 000a26 00  AX  0   0 64
+  [13] .fini             PROGBITS        0000000000001aa8 001aa8 000009 00  AX  0   0  4
+  [14] .rodata           PROGBITS        0000000000002000 002000 000060 10  AM  0   0 16
+  [15] .eh_frame_hdr     PROGBITS        0000000000002060 002060 00003c 00   A  0   0  4
+  [16] .eh_frame         PROGBITS        00000000000020a0 0020a0 0001a8 00   A  0   0  8
+  [17] .init_array       INIT_ARRAY      0000000000003dc0 002dc0 000008 08  WA  0   0  8
+  [18] .fini_array       FINI_ARRAY      0000000000003dc8 002dc8 000008 08  WA  0   0  8
+  [19] .dynamic          DYNAMIC         0000000000003dd0 002dd0 0001e0 10  WA  4   0  8
+  [20] .got              PROGBITS        0000000000003fb0 002fb0 000050 08  WA  0   0  8
+  [21] .data             PROGBITS        0000000000004000 003000 000008 00  WA  0   0  8
+  [22] .bss              NOBITS          0000000000004020 003008 000140 00  WA  0   0 32
+  [23] .comment          PROGBITS        0000000000000000 003008 00001f 01  MS  0   0  1
+  [24] .symtab           SYMTAB          0000000000000000 003028 0002e8 18     25  23  8
+  [25] .strtab           STRTAB          0000000000000000 003310 0001a5 00      0   0  1
+  [26] .shstrtab         STRTAB          0000000000000000 0034b5 0000e8 00      0   0  1
+Key to Flags:
+  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
+  L (link order), O (extra OS processing required), G (group), T (TLS),
+  C (compressed), x (unknown), o (OS specific), E (exclude),
+  D (mbind), l (large), p (processor specific)
+
+
+Relocation section '.rela.dyn' at offset 0x438 contains 7 entries:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+0000000000003dc0  0000000000000008 R_X86_64_RELATIVE                         1130
+0000000000003dc8  0000000000000008 R_X86_64_RELATIVE                         10f0
+0000000000004000  0000000000000008 R_X86_64_RELATIVE                         4000
+0000000000003fe0  0000000100000006 R_X86_64_GLOB_DAT      0000000000000000 _ITM_deregisterTMCloneTable + 0
+0000000000003fe8  0000000200000006 R_X86_64_GLOB_DAT      0000000000000000 __gmon_start__ + 0
+0000000000003ff0  0000000400000006 R_X86_64_GLOB_DAT      0000000000000000 _ITM_registerTMCloneTable + 0
+0000000000003ff8  0000000500000006 R_X86_64_GLOB_DAT      0000000000000000 __cxa_finalize@GLIBC_2.2.5 + 0
+
+Relocation section '.rela.plt' at offset 0x4e0 contains 3 entries:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+0000000000003fc8  0000000700000007 R_X86_64_JUMP_SLOT     0000000000001820 cfb_update + 0
+0000000000003fd0  0000000800000007 R_X86_64_JUMP_SLOT     0000000000001590 cfb_init + 0
+0000000000003fd8  0000000300000007 R_X86_64_JUMP_SLOT     0000000000000000 memmove@GLIBC_2.2.5 + 0
+
+
+/workspace/ironleaf-f335-harness/cfb8.so:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+0000000000001130 <frame_dummy>:
+    1130:	f3 0f 1e fa          	endbr64
+    1134:	e9 77 ff ff ff       	jmp    10b0 <register_tm_clones>
+    1139:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+
+0000000000001140 <block>:
+    1140:	41 57                	push   %r15
+    1142:	48 89 d0             	mov    %rdx,%rax
+    1145:	b9 01 00 00 00       	mov    $0x1,%ecx
+    114a:	48 8d 57 10          	lea    0x10(%rdi),%rdx
+    114e:	41 56                	push   %r14
+    1150:	41 55                	push   %r13
+    1152:	41 54                	push   %r12
+    1154:	55                   	push   %rbp
+    1155:	48 8d 2d 04 2f 00 00 	lea    0x2f04(%rip),%rbp        # 4060 <box>
+    115c:	53                   	push   %rbx
+    115d:	f3 0f 6f 06          	movdqu (%rsi),%xmm0
+    1161:	f3 0f 6f 0f          	movdqu (%rdi),%xmm1
+    1165:	48 89 c7             	mov    %rax,%rdi
+    1168:	66 0f ef c1          	pxor   %xmm1,%xmm0
+    116c:	48 8d 74 24 e8       	lea    -0x18(%rsp),%rsi
+    1171:	4c 8d 7c 24 f8       	lea    -0x8(%rsp),%r15
+    1176:	66 2e 0f 1f 84 00 00 	cs nopw 0x0(%rax,%rax,1)
+    117d:	00 00 00 
+    1180:	0f 29 44 24 d8       	movaps %xmm0,-0x28(%rsp)
+    1185:	48 89 f3             	mov    %rsi,%rbx
+    1188:	49 89 f2             	mov    %rsi,%r10
+    118b:	45 31 c9             	xor    %r9d,%r9d
+    118e:	31 c0                	xor    %eax,%eax
+    1190:	45 8d 04 01          	lea    (%r9,%rax,1),%r8d
+    1194:	41 83 e0 03          	and    $0x3,%r8d
+    1198:	46 8d 04 80          	lea    (%rax,%r8,4),%r8d
+    119c:	4d 63 c0             	movslq %r8d,%r8
+    119f:	46 0f b6 44 04 d8    	movzbl -0x28(%rsp,%r8,1),%r8d
+    11a5:	46 0f b6 44 05 00    	movzbl 0x0(%rbp,%r8,1),%r8d
+    11ab:	45 88 04 02          	mov    %r8b,(%r10,%rax,1)
+    11af:	48 83 c0 01          	add    $0x1,%rax
+    11b3:	48 83 f8 04          	cmp    $0x4,%rax
+    11b7:	75 d7                	jne    1190 <block+0x50>
+    11b9:	41 83 c1 01          	add    $0x1,%r9d
+    11bd:	49 83 c2 04          	add    $0x4,%r10
+    11c1:	41 83 f9 04          	cmp    $0x4,%r9d
+    11c5:	75 c7                	jne    118e <block+0x4e>
+    11c7:	83 f9 0a             	cmp    $0xa,%ecx
+    11ca:	0f 84 a0 03 00 00    	je     1570 <block+0x430>
+
+/workspace/ironleaf-f335-harness/cfb8.so:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+00000000000010f0 <__do_global_dtors_aux>:
+    10f0:	f3 0f 1e fa          	endbr64
+    10f4:	80 3d 25 2f 00 00 00 	cmpb   $0x0,0x2f25(%rip)        # 4020 <completed.0>
+    10fb:	75 2b                	jne    1128 <__do_global_dtors_aux+0x38>
+    10fd:	55                   	push   %rbp
+    10fe:	48 83 3d f2 2e 00 00 	cmpq   $0x0,0x2ef2(%rip)        # 3ff8 <__cxa_finalize@GLIBC_2.2.5>
+    1105:	00 
+    1106:	48 89 e5             	mov    %rsp,%rbp
+    1109:	74 0c                	je     1117 <__do_global_dtors_aux+0x27>
+    110b:	48 8b 3d ee 2e 00 00 	mov    0x2eee(%rip),%rdi        # 4000 <__dso_handle>
+    1112:	e8 49 ff ff ff       	call   1060 <__cxa_finalize@plt>
+    1117:	e8 64 ff ff ff       	call   1080 <deregister_tm_clones>
+    111c:	c6 05 fd 2e 00 00 01 	movb   $0x1,0x2efd(%rip)        # 4020 <completed.0>
+    1123:	5d                   	pop    %rbp
+    1124:	c3                   	ret
+    1125:	0f 1f 00             	nopl   (%rax)
+    1128:	c3                   	ret
+    1129:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+
+0000000000001130 <frame_dummy>:
+    1130:	f3 0f 1e fa          	endbr64
+    1134:	e9 77 ff ff ff       	jmp    10b0 <register_tm_clones>
+    1139:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+
+0000000000001140 <block>:
+    1140:	41 57                	push   %r15
+    1142:	48 89 d0             	mov    %rdx,%rax
+    1145:	b9 01 00 00 00       	mov    $0x1,%ecx
+    114a:	48 8d 57 10          	lea    0x10(%rdi),%rdx
+    114e:	41 56                	push   %r14
+    1150:	41 55                	push   %r13
+    1152:	41 54                	push   %r12
+    1154:	55                   	push   %rbp
+    1155:	48 8d 2d 04 2f 00 00 	lea    0x2f04(%rip),%rbp        # 4060 <box>
+    115c:	53                   	push   %rbx
+    115d:	f3 0f 6f 06          	movdqu (%rsi),%xmm0
+    1161:	f3 0f 6f 0f          	movdqu (%rdi),%xmm1
+    1165:	48 89 c7             	mov    %rax,%rdi
+    1168:	66 0f ef c1          	pxor   %xmm1,%xmm0
+    116c:	48 8d 74 24 e8       	lea    -0x18(%rsp),%rsi
+    1171:	4c 8d 7c 24 f8       	lea    -0x8(%rsp),%r15
+    1176:	66 2e 0f 1f 84 00 00 	cs nopw 0x0(%rax,%rax,1)
+    117d:	00 00 00 
+    1180:	0f 29 44 24 d8       	movaps %xmm0,-0x28(%rsp)
+    1185:	48 89 f3             	mov    %rsi,%rbx
+    1188:	49 89 f2             	mov    %rsi,%r10
+    118b:	45 31 c9             	xor    %r9d,%r9d
+    118e:	31 c0                	xor    %eax,%eax
+
+/workspace/ironleaf-f335-harness/cfb8.so:     file format elf64-x86-64
+
+
+Disassembly of section .init:
+
+0000000000001000 <_init>:
+    1000:	48 83 ec 08          	sub    $0x8,%rsp
+    1004:	48 8b 05 dd 2f 00 00 	mov    0x2fdd(%rip),%rax        # 3fe8 <__gmon_start__@Base>
+    100b:	48 85 c0             	test   %rax,%rax
+    100e:	74 02                	je     1012 <_init+0x12>
+    1010:	ff d0                	call   *%rax
+    1012:	48 83 c4 08          	add    $0x8,%rsp
+    1016:	c3                   	ret
+
+Disassembly of section .plt:
+
+0000000000001020 <cfb_update@plt-0x10>:
+    1020:	ff 35 92 2f 00 00    	push   0x2f92(%rip)        # 3fb8 <_GLOBAL_OFFSET_TABLE_+0x8>
+    1026:	ff 25 94 2f 00 00    	jmp    *0x2f94(%rip)        # 3fc0 <_GLOBAL_OFFSET_TABLE_+0x10>
+    102c:	0f 1f 40 00          	nopl   0x0(%rax)
+
+0000000000001030 <cfb_update@plt>:
+    1030:	ff 25 92 2f 00 00    	jmp    *0x2f92(%rip)        # 3fc8 <cfb_update@@Base+0x27a8>
+    1036:	68 00 00 00 00       	push   $0x0
+    103b:	e9 e0 ff ff ff       	jmp    1020 <_init+0x20>
+
+0000000000001040 <cfb_init@plt>:
+    1040:	ff 25 8a 2f 00 00    	jmp    *0x2f8a(%rip)        # 3fd0 <cfb_init@@Base+0x2a40>
+    1046:	68 01 00 00 00       	push   $0x1
+    104b:	e9 d0 ff ff ff       	jmp    1020 <_init+0x20>
+
+0000000000001050 <memmove@plt>:
+    1050:	ff 25 82 2f 00 00    	jmp    *0x2f82(%rip)        # 3fd8 <memmove@GLIBC_2.2.5>
+    1056:	68 02 00 00 00       	push   $0x2
+    105b:	e9 c0 ff ff ff       	jmp    1020 <_init+0x20>
+
+Disassembly of section .plt.got:
+
+0000000000001060 <__cxa_finalize@plt>:
+    1060:	ff 25 92 2f 00 00    	jmp    *0x2f92(%rip)        # 3ff8 <__cxa_finalize@GLIBC_2.2.5>
+    1066:	66 90                	xchg   %ax,%ax
+
+Disassembly of section .text:
+
+0000000000001080 <deregister_tm_clones>:
+    1080:	48 8d 3d 81 2f 00 00 	lea    0x2f81(%rip),%rdi        # 4008 <__TMC_END__>
+    1087:	48 8d 05 7a 2f 00 00 	lea    0x2f7a(%rip),%rax        # 4008 <__TMC_END__>
+    108e:	48 39 f8             	cmp    %rdi,%rax
+    1091:	74 15                	je     10a8 <deregister_tm_clones+0x28>
+    1093:	48 8b 05 46 2f 00 00 	mov    0x2f46(%rip),%rax        # 3fe0 <_ITM_deregisterTMCloneTable@Base>
+    109a:	48 85 c0             	test   %rax,%rax
+    109d:	74 09                	je     10a8 <deregister_tm_clones+0x28>
+    109f:	ff                   	.byte 0xff
+
+/workspace/ironleaf-f335-harness/cfb8.so:     file format elf64-x86-64
+
+
+Disassembly of section .fini:
+
+0000000000001aa8 <_fini>:
+    1aa8:	48 83 ec 08          	sub    $0x8,%rsp
+    1aac:	48 83 c4 08          	add    $0x8,%rsp
+    1ab0:	c3                   	ret

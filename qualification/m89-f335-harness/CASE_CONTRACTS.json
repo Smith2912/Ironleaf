@@ -1,0 +1,23 @@
+{
+  "target_commit": "f335b2ee4cec1d2539a8eb44cd8c65c0d1dcff18",
+  "scope": "closed synthetic production-path replacement qualification only",
+  "cases": [
+    {
+      "case": "replacement-full",
+      "contract": "sealed authentication, Configuration, Play, accepted keepalive, output quiescence, final disconnect and terminal checkpoint"
+    },
+    {
+      "case": "replacement-early-input",
+      "contract": "coalesced Login ACK plus early Configuration Finish is refused before Play, then exact returned editor is checkpointed"
+    },
+    {
+      "case": "replacement-pending-output",
+      "contract": "actual post-Login retained output and pending write signal precede peer RST, exact terminal Transport closure and checkpoint"
+    },
+    {
+      "case": "replacement-encrypted-continuation",
+      "contract": "same nonce and cumulative bidirectional cipher usage across Configuration, Play actions, model tick, final disconnect and checkpoint"
+    }
+  ],
+  "authority": "synthetic fixture observations grant no admission, startup permit, client compatibility or public readiness"
+}

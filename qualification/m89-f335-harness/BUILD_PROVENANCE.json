@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "target_commit": "f335b2ee4cec1d2539a8eb44cd8c65c0d1dcff18",
+  "target_tree": "4ceb94a8e7787bd11682206ebc2afef777760647",
+  "product_checkout_clean": true,
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1",
+  "cargo": "cargo 1.99.0 (5f94df478 2026-08-27)",
+  "cc": "cc (Debian 14.2.0-19) 14.2.0",
+  "build_commands": [
+    "cc -shared -fPIC -O2 -Wall -Wextra -Werror -Wl,-z,relro,-z,now -o cfb8.so cfb8.c",
+    "IRONLEAF_OPENSSL_359_PREFIX=/workspace/tooling/openssl-3.5.9 CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 RUSTFLAGS='-C link-arg=-Wl,-rpath,/workspace/tooling/openssl-3.5.9/lib' cargo test --locked --offline --no-run",
+    "IRONLEAF_OPENSSL_359_PREFIX=/workspace/tooling/openssl-3.5.9 CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 RUSTFLAGS='-C link-arg=-Wl,-rpath,/workspace/tooling/openssl-3.5.9/lib' cargo build --release --locked --offline"
+  ],
+  "worker_elf": {
+    "runpath": "/workspace/tooling/openssl-3.5.9/lib",
+    "needed": [
+      "libcrypto.so.3",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-x86-64.so.2"
+    ],
+    "bind_now": true,
+    "pie": true
+  },
+  "fixture_runtime_executed": false
+}

@@ -1,0 +1,102 @@
+{
+  "complete": true,
+  "completeness_scope": "exact four-case source, build, runtime and containment inputs",
+  "container_image": "python@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f",
+  "expected": {
+    "cases": 4,
+    "fixture_EC_keys": 8,
+    "native_RSA_keys": 4
+  },
+  "files": {
+    "/workspace/tooling/openssl-3.5.9/bin/openssl": {
+      "bytes": 1250536,
+      "sha256": "cd64c06f2921a55c6e42e8c3fb4008e188cc0f29b51ab5046c1b6df1b4269d94"
+    },
+    "/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3": {
+      "bytes": 7209168,
+      "sha256": "9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906"
+    },
+    "BUILD_PROVENANCE.json": {
+      "bytes": 1305,
+      "sha256": "6da167a6105d9c9aff1387c7aa09f2e0e90dbe92131f7834631b21d62223abc5"
+    },
+    "CASE_CONTRACTS.json": {
+      "bytes": 1091,
+      "sha256": "4af7d0143ed1464f83a6a55ff7095fffc999601b9fc57b6d0835f7e763bcd4ad"
+    },
+    "Cargo.lock": {
+      "bytes": 42173,
+      "sha256": "4fb21978c1158d9ab5fb2f6be5bec63432257c54c139a242663a9091f5304c88"
+    },
+    "Cargo.toml": {
+      "bytes": 1349,
+      "sha256": "852deaf3ec6f96b4088eb6a4f5145740e3da18101d564a4923486f961bc2f30f"
+    },
+    "cfb8.c": {
+      "bytes": 2985,
+      "sha256": "29eb498a47cd15697deb90046e4c49908309d930afa8416e2384878a1b9da273"
+    },
+    "cfb8.py": {
+      "bytes": 1036,
+      "sha256": "1d88b98e1701e3cbff747f1f2f351310ab1e1d62b170a2b0271be64db530c006"
+    },
+    "cfb8.so": {
+      "bytes": 15456,
+      "sha256": "1be165f991ea891e4a5ff25926b62e22ba58538f736d29c2a6e385276e7312ef"
+    },
+    "peer.py": {
+      "bytes": 14528,
+      "sha256": "9b2efa3963b23ba63cf53a72036e1e637424843eca55d3e49174e6b22aa76470"
+    },
+    "qualified-worker": {
+      "bytes": 7986928,
+      "sha256": "c2ab5408b5719c60fa1961a2d8fe739ef086c76d7fdbc701e273785befa2d00f"
+    },
+    "reference.py": {
+      "bytes": 2810,
+      "sha256": "75b416780de0185e7cb8a50f3ee37fd518f79af492ba1fd05c894c599e102d92"
+    },
+    "run.py": {
+      "bytes": 2287,
+      "sha256": "37bf440dd1c0d10a31ff5960db48579a45d267df76e7de0b75cf7fefe0870559"
+    },
+    "seal.py": {
+      "bytes": 4416,
+      "sha256": "9dca3d82a26851c36bb537b97f54ee16f8ceb8436b3eebef47a4d34b1842a380"
+    },
+    "server.py": {
+      "bytes": 8717,
+      "sha256": "b1ab33d844bb132fecfae3056f1bca869461690b360dbddba38a2f57d6df85f2"
+    },
+    "src/diagnostic.rs": {
+      "bytes": 10082,
+      "sha256": "e8b4a8b2ce11c336ffdb1092610c7a835734d269b3e7844efcc9f2d902b34b9e"
+    },
+    "src/main.rs": {
+      "bytes": 18454,
+      "sha256": "550202af5f6b74a8d5f23eab109b65133c2626b07a6f2931fa168a55ae03810a"
+    },
+    "src/production_replacement_drivers.rs": {
+      "bytes": 24632,
+      "sha256": "9b0c9390d5ba87b5083dfc2bc20749c59ecc39bf9425b0ef95da6d05b2c56160"
+    },
+    "static-audit.py": {
+      "bytes": 5012,
+      "sha256": "1b60c4543e6bc2482a2df6a7b3c940575b3b2ee4f54caae947340efc2630bd5d"
+    },
+    "supervisor.py": {
+      "bytes": 16914,
+      "sha256": "1ceba2cc0ecaa3ba120535d8a8990125a72323f0e70d573fe0345d78493bd4bd"
+    },
+    "worker.py": {
+      "bytes": 5048,
+      "sha256": "72cc8f2b9fe22081653d6b19feb025562de53bf08745f24bc1bc70e89522629f"
+    }
+  },
+  "missing": [],
+  "runtime_executed": false,
+  "runtime_qualified": false,
+  "schema": 3,
+  "target_commit": "f335b2ee4cec1d2539a8eb44cd8c65c0d1dcff18",
+  "target_tree": "4ceb94a8e7787bd11682206ebc2afef777760647"
+}
