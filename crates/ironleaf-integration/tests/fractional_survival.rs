@@ -1,5 +1,6 @@
 //! Original opaque fixtures; no Java packet or authenticated-host evidence.
 use ironleaf_integration::{
+    action_sequence::{ActionDecision, ActionSequence, SequenceError},
     actors::ActorState,
     edit_owner::ChunkEditor,
     flat_initialization::FlatContext,
@@ -57,11 +58,132 @@ fn action_error(e: FractionalFailure) -> Box<dyn std::error::Error> {
     format!("action {:?}", e.error).into()
 }
 #[test]
-fn fractions_advance_real_revision_and_boundaries_correct_without_mutation()
+fn break_survives_same_cell_updates_and_still_applies_with_current_reach()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut owner = fixture()?;
+    let mut sequence = ActionSequence::new();
+    let target = BlockPos { x: 7, y: 0, z: 8 };
+    sequence
+        .stage_action(0, 0, target, 0, 0)
+        .map_err(|e| format!("sequence {e:?}"))?
+        .commit();
+    for position in [[8.0, 1.0, 8.0], [8.75, 1.0, 8.25], [8.5, 1.0, 8.5]] {
+        let report = owner.move_to(0, position).map_err(action_error)?;
+        assert_eq!(report.actor_revision, 0);
+        assert_eq!(owner.position(), position);
+        assert_eq!(revision(&owner)?, 0);
+    }
+    let stop = sequence
+        .stage_action(1, 3, target, revision(&owner)?, owner.editor().revision())
+        .map_err(|e| format!("sequence {e:?}"))?;
+    assert!(matches!(stop.decision(), ActionDecision::Break(_)));
+    owner
+        .break_block(0, 0, target, BlockState(9))
+        .map_err(action_error)?;
+    stop.commit();
+    assert_eq!(sequence.attempt(), None);
+    assert_eq!(sequence.take_tick_ack(), Some(1));
+    assert_eq!(owner.accepted_actions(), 4);
+    assert_eq!(
+        owner
+            .editor()
+            .block(target)
+            .map_err(|e| format!("block {e:?}"))?,
+        BlockState(2)
+    );
+    Ok(())
+}
+
+#[test]
+fn same_cell_motion_cannot_grant_out_of_reach_break_or_stale_actor_access()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut owner = fixture()?;
+    let mut sequence = ActionSequence::new();
+    let target = BlockPos { x: 5, y: 0, z: 8 };
+    sequence
+        .stage_action(0, 0, target, 0, 0)
+        .map_err(|e| format!("sequence {e:?}"))?
+        .commit();
+    owner.move_to(0, [8.25, 1.0, 8.0]).map_err(action_error)?;
+    let stop = sequence
+        .stage_action(1, 3, target, 0, 0)
+        .map_err(|e| format!("sequence {e:?}"))?;
+    assert!(matches!(stop.decision(), ActionDecision::Break(_)));
+    assert!(matches!(
+        owner.break_block(0, 0, target, BlockState(9)),
+        Err(FractionalFailure {
+            error: FractionalError::Reach,
+            ..
+        })
+    ));
+    stop.commit();
+    assert_eq!(owner.editor().revision(), 0);
+    assert_eq!(owner.accepted_actions(), 1);
+    owner
+        .place(0, 0, BlockPos { x: 9, y: 1, z: 8 }, BlockState(2))
+        .map_err(action_error)?;
+    assert_eq!(revision(&owner)?, 1);
+    assert!(matches!(
+        owner.move_to(0, owner.position()),
+        Err(FractionalFailure {
+            error: FractionalError::Actor(_),
+            ..
+        })
+    ));
+    assert_eq!(owner.accepted_actions(), 2);
+    Ok(())
+}
+
+#[test]
+fn cell_crossings_and_world_changes_still_invalidate_captured_break_custody()
+-> Result<(), Box<dyn std::error::Error>> {
+    let target = BlockPos { x: 7, y: 0, z: 8 };
+    for change_world in [false, true] {
+        let mut owner = fixture()?;
+        let mut sequence = ActionSequence::new();
+        sequence
+            .stage_action(0, 0, target, 0, 0)
+            .map_err(|e| format!("sequence {e:?}"))?
+            .commit();
+        if change_world {
+            owner
+                .break_block(0, 0, BlockPos { x: 9, y: 0, z: 8 }, BlockState(9))
+                .map_err(action_error)?;
+            assert_eq!(revision(&owner)?, 0);
+            assert_eq!(owner.editor().revision(), 1);
+        } else {
+            owner.move_to(0, [9.0, 1.0, 8.0]).map_err(action_error)?;
+            assert_eq!(revision(&owner)?, 1);
+            assert_eq!(owner.editor().revision(), 0);
+        }
+        let before = (
+            sequence.attempt(),
+            sequence.pending_ack(),
+            sequence.last_sequence(),
+        );
+        assert_eq!(
+            sequence
+                .stage_action(1, 3, target, revision(&owner)?, owner.editor().revision())
+                .err(),
+            Some(SequenceError::RevisionMismatch)
+        );
+        assert_eq!(
+            (
+                sequence.attempt(),
+                sequence.pending_ack(),
+                sequence.last_sequence()
+            ),
+            before
+        );
+    }
+    Ok(())
+}
+#[test]
+fn same_cell_fractions_retain_revision_and_boundaries_correct_without_mutation()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut owner = fixture()?;
     owner.move_to(0, [8.75, 1.0, 8.25]).map_err(action_error)?;
-    assert_eq!(revision(&owner)?, 1);
+    assert_eq!(revision(&owner)?, 0);
     assert_eq!(
         owner.actor().map_err(|e| format!("view {e:?}"))?.position,
         BlockPos { x: 8, y: 1, z: 8 }
@@ -73,12 +195,12 @@ fn fractions_advance_real_revision_and_boundaries_correct_without_mutation()
         [-0.1, 1.0, 8.0],
     ] {
         let refusal = owner
-            .move_to(1, target)
+            .move_to(0, target)
             .err()
             .ok_or("missing original refusal")?;
         assert_eq!(refusal.correction, [8.75, 1.0, 8.25]);
         assert_eq!(owner.position(), refusal.correction);
-        assert_eq!(revision(&owner)?, 1);
+        assert_eq!(revision(&owner)?, 0);
     }
     Ok(())
 }
