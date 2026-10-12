@@ -200,6 +200,7 @@ fn encode_envelope(
 
 #[derive(Debug)]
 pub struct HostStore {
+    retain_marker: bool,
     root: PathBuf,
     limits: RecordLimits,
     maximum_file_bytes: usize,
@@ -208,6 +209,11 @@ pub struct HostStore {
 }
 
 impl HostStore {
+    /// Retain this already-owned reconciliation fence on drop. No new receipt,
+    /// I/O, retry or automatic recovery is performed; a later open must refuse.
+    pub fn retain_reconciliation_marker(&mut self) {
+        self.retain_marker = true;
+    }
     /// Root and all ancestors must remain trusted and stable throughout use.
     /// This rejects a symlink root and requires an existing directory; it never
     /// creates directories or automatically removes stale locks or temporary files.
@@ -236,6 +242,7 @@ impl HostStore {
                 }
             })?;
         Ok(Self {
+            retain_marker: false,
             root,
             limits,
             maximum_file_bytes,
@@ -478,6 +485,8 @@ fn directory_durability(_root: &Path) -> Durability {
 impl Drop for HostStore {
     fn drop(&mut self) {
         drop(self.lock.take());
-        let _ = fs::remove_file(&self.lock_path);
+        if !self.retain_marker {
+            let _ = fs::remove_file(&self.lock_path);
+        }
     }
 }

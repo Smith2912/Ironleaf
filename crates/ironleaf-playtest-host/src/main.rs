@@ -57,9 +57,10 @@ fn main() -> ExitCode {
         },
         Ok(Launch::Serve(config)) => match launch::serve(config) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(launch::LaunchError::World(blocked)) => {
+            Err(launch::LaunchError::World(mut blocked)) => {
+                blocked.retain_reconciliation_marker();
                 eprintln!(
-                    "terminal world failure: confirmed-sync={}; refusing further play; on-disk target/temp retained, no automatic retry or cleanup. CLI exit releases failed custody and can lose unsaved in-memory edits.",
+                    "terminal world failure: confirmed-sync={}; reconciliation marker and target/temp retained; automatic future open refused. No retry/cleanup. CLI exit can lose unsaved memory; marker is not recovery or durability.",
                     blocked.confirmed_sync()
                 );
                 ExitCode::from(74)

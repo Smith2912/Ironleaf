@@ -123,6 +123,9 @@ fn capture(
 }
 
 impl WorldCheckpointOwner {
+    pub fn retain_reconciliation_marker(&mut self) {
+        self.store.retain_reconciliation_marker();
+    }
     /// Reclaim a stopped session editor under the same caller-owned store and
     /// expected epoch. Matching metadata supplies no load/durability receipt:
     /// confirmation is cleared and a real checkpoint is required before finish.

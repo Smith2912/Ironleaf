@@ -21,6 +21,8 @@ const FRAMES: usize = 320;
 const BYTES: usize = 2_097_152;
 #[derive(Debug)]
 pub enum DiagnosticError {
+    ShutdownFrame,
+    Quiescing,
     Control(crate::keepalive::ControlError),
     InvalidDeadline,
     InvalidInitialState,
@@ -38,6 +40,7 @@ pub enum DiagnosticError {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticProgress {
+    Quiesced,
     Pending,
     Output,
     Input,
@@ -47,6 +50,8 @@ pub enum DiagnosticProgress {
 /// Owning a caller transport establishes only diagnostic association. No socket,
 /// HTTP receipt, identity, cipher, same-peer or network-admission proof is produced.
 pub struct DiagnosticConnection<T: CandidateTransport> {
+    quiescing: bool,
+    quiesce_drained: bool,
     control: crate::keepalive::KeepAlive,
     clock_origin: Instant,
     transport: Option<T>,
@@ -72,8 +77,109 @@ struct SessionHooks<T> {
 /// this facade cannot renew either and exposes no mutable transport.
 pub struct BoundedConnection<T: BoundedTransport> {
     inner: DiagnosticConnection<T>,
+    shutdown: Vec<u8>,
+    shutdown_offset: usize,
+    shutdown_done: bool,
 }
 impl<T: BoundedTransport> BoundedConnection<T> {
+    /// Caller must supply a separately reviewed Play final-frame contract. This
+    /// validates byte custody/framing only, never meaning, peer receipt or save.
+    /// Requires prior output-only quiescence and actual Play phase. At most512
+    /// bytes/one native final segment; no reads, ticks or renewed deadline.
+    pub fn poll_shutdown_frame(&mut self, frame: &[u8]) -> Result<bool, DiagnosticError> {
+        let result = (|| {
+            if Instant::now() >= self.inner.deadline {
+                return Err(DiagnosticError::Expired);
+            }
+            if self.shutdown_done {
+                return if self.shutdown == frame {
+                    Ok(true)
+                } else {
+                    Err(DiagnosticError::ShutdownFrame)
+                };
+            }
+            if !self.inner.quiescing
+                || !self.inner.quiesce_drained
+                || !self.inner.play_started
+                || self.inner.is_closed()
+                || self.inner.configuration.peek_output().is_some()
+                || !self.inner.output.is_empty()
+                || self.inner.control.output().is_some()
+            {
+                return Err(DiagnosticError::ShutdownFrame);
+            }
+            if self.inner.polls >= POLLS || self.inner.bytes >= BYTES {
+                return Err(DiagnosticError::Budget);
+            }
+            self.inner.polls += 1;
+            if self.shutdown.is_empty() {
+                if frame.is_empty() || frame.len() > 512 {
+                    return Err(DiagnosticError::ShutdownFrame);
+                }
+                let parsed = decode_uncompressed(
+                    frame,
+                    FrameLimits {
+                        maximum_body_bytes: 511,
+                        maximum_length_prefix_bytes: 5,
+                    },
+                )
+                .map_err(DiagnosticError::Frame)?
+                .ok_or(DiagnosticError::ShutdownFrame)?;
+                if parsed.consumed != frame.len() {
+                    return Err(DiagnosticError::ShutdownFrame);
+                }
+                self.shutdown
+                    .try_reserve_exact(frame.len())
+                    .map_err(|_| DiagnosticError::AllocationCapacity)?;
+                self.shutdown.extend_from_slice(frame);
+                self.inner
+                    .transport
+                    .as_mut()
+                    .ok_or(DiagnosticError::Closed)?
+                    .stage_shutdown(frame)
+                    .map_err(|_| DiagnosticError::Transport)?;
+            } else if self.shutdown != frame {
+                return Err(DiagnosticError::ShutdownFrame);
+            }
+            let source = &self.shutdown[self.shutdown_offset..];
+            match self
+                .inner
+                .transport
+                .as_mut()
+                .ok_or(DiagnosticError::Closed)?
+                .write_shutdown(source)
+                .map_err(|_| DiagnosticError::Transport)?
+            {
+                WriteResult::Pending => Ok(false),
+                WriteResult::Bytes(n) => {
+                    if n == 0 || n > source.len() || n > BYTES - self.inner.bytes {
+                        return Err(DiagnosticError::InvalidCount);
+                    }
+                    self.inner.bytes += n;
+                    self.shutdown_offset += n;
+                    if Instant::now() >= self.inner.deadline {
+                        return Err(DiagnosticError::Expired);
+                    }
+                    if self.shutdown_offset == self.shutdown.len() {
+                        self.shutdown_done = true;
+                        self.inner.close();
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                }
+            }
+        })();
+        if result.is_err() {
+            self.inner.close();
+        }
+        result
+    }
+    /// Output-only terminal transition. Quiesced is not a protocol-close receipt.
+    pub fn poll_quiesce(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
+        self.inner.quiescing = true;
+        self.inner.poll()
+    }
     /// Consumes only a closed connection; refusal returns complete live custody.
     #[allow(clippy::result_large_err)]
     pub fn into_world_editor(self) -> Result<ironleaf_integration::edit_owner::ChunkEditor, Self> {
@@ -91,6 +197,9 @@ impl<T: BoundedTransport> BoundedConnection<T> {
         deadline: Instant,
     ) -> Result<Self, DiagnosticError> {
         Ok(Self {
+            shutdown: Vec::new(),
+            shutdown_offset: 0,
+            shutdown_done: false,
             inner: DiagnosticConnection::new_inner(
                 transport,
                 configuration,
@@ -169,6 +278,8 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             .map_err(|_| DiagnosticError::AllocationCapacity)?;
         Ok(Self {
             transport: Some(transport),
+            quiescing: false,
+            quiesce_drained: false,
             control: crate::keepalive::KeepAlive::new().map_err(DiagnosticError::Control)?,
             clock_origin: now,
             configuration,
@@ -253,24 +364,27 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             return Err(DiagnosticError::Budget);
         }
         self.polls += 1;
-        self.control
-            .poll(
-                self.control_now(),
-                u64::try_from(
-                    self.deadline
-                        .saturating_duration_since(Instant::now())
-                        .as_nanos(),
+        if !self.quiescing {
+            self.control
+                .poll(
+                    self.control_now(),
+                    u64::try_from(
+                        self.deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_nanos(),
+                    )
+                    .unwrap_or(u64::MAX),
+                    self.play_started
+                        && self.bootstrap.ready_for_actions()
+                        && self.bootstrap.queued_bootstrap() == 0
+                        && self.bootstrap.gameplay().queued_outputs() == 0
+                        && self.output.is_empty()
+                        && self.input.is_empty(),
                 )
-                .unwrap_or(u64::MAX),
-                self.play_started
-                    && self.bootstrap.ready_for_actions()
-                    && self.bootstrap.queued_bootstrap() == 0
-                    && self.bootstrap.gameplay().queued_outputs() == 0
-                    && self.output.is_empty()
-                    && self.input.is_empty(),
-            )
-            .map_err(DiagnosticError::Control)?;
-        let retained_configuration = self.configuration.phase() != ExchangePhase::CandidateComplete
+                .map_err(DiagnosticError::Control)?;
+        }
+        let retained_configuration = !self.quiescing
+            && self.configuration.phase() != ExchangePhase::CandidateComplete
             && !self.input.is_empty();
         if retained_configuration && self.dispatch()? {
             return Ok(DiagnosticProgress::Input);
@@ -291,6 +405,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             self.control.output()
         };
         if let Some(source) = source {
+            self.quiesce_drained = false;
             let source = &source[..source.len().min(4096).min(BYTES - self.bytes)];
             let length = source.len();
             let written = self
@@ -330,6 +445,10 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                     return Ok(DiagnosticProgress::Output);
                 }
             }
+        }
+        if self.quiescing {
+            self.quiesce_drained = true;
+            return Ok(DiagnosticProgress::Quiesced);
         }
         if self.dispatch()? {
             return Ok(DiagnosticProgress::Input);
@@ -451,6 +570,9 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
     }
     /// Explicit original tick after all retained connection output has drained.
     pub fn tick(&mut self) -> Result<bool, DiagnosticError> {
+        if self.quiescing {
+            return Err(DiagnosticError::Quiescing);
+        }
         if self.is_closed() {
             return Err(DiagnosticError::Closed);
         }

@@ -34,6 +34,15 @@ pub trait CandidateTransport {
 /// not establish identity or admission; an admitted transport retains its own
 /// sealed evidence and cumulative ledger. Hooks must be nonblocking.
 pub trait BoundedTransport: CandidateTransport {
+    /// Reserved final-segment hooks; bytes alone establish no packet semantics.
+    /// Default refuses. Real owner must retain same ciphers/ledger and report
+    /// the actual final count even when that count intentionally closes custody.
+    fn stage_shutdown(&mut self, _frame: &[u8]) -> Result<(), TransportFault> {
+        Err(TransportFault)
+    }
+    fn write_shutdown(&mut self, _source: &[u8]) -> Result<WriteResult, TransportFault> {
+        Err(TransportFault)
+    }
     /// Enter Play once configuration and every bootstrap control have completed.
     fn begin_play(&mut self) -> Result<(), TransportFault>;
     /// Charge one complete framed envelope before decoding or model mutation.

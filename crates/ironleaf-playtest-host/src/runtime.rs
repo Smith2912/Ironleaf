@@ -232,7 +232,7 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
             .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;
         let mut scheduler = TickScheduler::new(0, deadline_ns, 50_000_000, 1)
             .map_err(|_| LaunchError::Runtime("finite scheduler rejected"))?;
-        let result = async {
+        let mut result = async {
             for _ in 0..MAXIMUM_POLLS {
                 if Instant::now() >= play_deadline {
                     return Ok(());
@@ -242,7 +242,7 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
                     .poll()
                     .map_err(|_| LaunchError::Runtime("bounded connection closed or exhausted"))?
                 {
-                    DiagnosticProgress::Closed => return Ok(()),
+                    DiagnosticProgress::Closed | DiagnosticProgress::Quiesced => return Ok(()),
                     DiagnosticProgress::Pending
                     | DiagnosticProgress::Input
                     | DiagnosticProgress::Output => {}
@@ -283,6 +283,39 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
             Err(LaunchError::Runtime("whole-session poll budget exhausted"))
         }
         .await;
+        // At most one second inside the existing three-second terminal window;
+        // no reads/ticks/new control requests, and no fabricated final packet.
+        let drain_deadline = (Instant::now() + std::time::Duration::from_secs(1))
+            .min(whole_deadline - std::time::Duration::from_secs(2));
+        let mut output_drained = false;
+        if !connection.is_closed() {
+            for _ in 0..MAXIMUM_POLLS {
+                if Instant::now() >= drain_deadline {
+                    break;
+                }
+                match connection.poll_quiesce() {
+                    Ok(DiagnosticProgress::Quiesced) => {
+                        output_drained = true;
+                        break;
+                    }
+                    Ok(DiagnosticProgress::Closed) => break,
+                    Ok(_) => {
+                        tokio::time::sleep(
+                            PAUSE.min(drain_deadline.saturating_duration_since(Instant::now())),
+                        )
+                        .await
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        if result.is_ok() && !output_drained {
+            result = Err(LaunchError::Runtime(
+                "terminal retained output drain unconfirmed",
+            ));
+        }
+        // Output-only quiescence is never claimed as protocol disconnect. No
+        // final Play frame is emitted until its finite contract is supplied.
         connection.close();
         cancellation.cancel();
         let editor = connection

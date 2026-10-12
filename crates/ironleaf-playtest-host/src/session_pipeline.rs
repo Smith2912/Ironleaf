@@ -124,6 +124,41 @@ impl CandidateTransport for BoundedEncryptedTransport<'_> {
     }
 }
 impl ironleaf_java::driver::BoundedTransport for BoundedEncryptedTransport<'_> {
+    fn stage_shutdown(&mut self, frame: &[u8]) -> Result<(), TransportFault> {
+        if self.pending.remaining() != 0 || frame.is_empty() || frame.len() > 512 {
+            return Err(TransportFault);
+        }
+        self.pending.stage(frame).map_err(|_| TransportFault)?;
+        self.session
+            .stage_shutdown_output(frame)
+            .map_err(|_| TransportFault)?;
+        if self
+            .session
+            .cipher_output()
+            .map_err(|_| TransportFault)?
+            .len()
+            != frame.len()
+        {
+            return Err(TransportFault);
+        }
+        Ok(())
+    }
+    fn write_shutdown(&mut self, source: &[u8]) -> Result<WriteResult, TransportFault> {
+        let offered = self.pending.matches(source).map_err(|_| TransportFault)?;
+        let Some(actual) = self
+            .session
+            .write_cipher(offered)
+            .map_err(|_| TransportFault)?
+        else {
+            return Ok(WriteResult::Pending);
+        };
+        self.pending
+            .advance(actual, offered)
+            .map_err(|_| TransportFault)?;
+        // Native write_cipher already checks clock and returns its final actual
+        // count after intentional close. Never convert that success via recheck.
+        Ok(WriteResult::Bytes(actual))
+    }
     fn begin_play(&mut self) -> Result<(), TransportFault> {
         self.session.enter_play().map_err(|_| TransportFault)
     }

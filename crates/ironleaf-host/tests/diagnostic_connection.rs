@@ -174,6 +174,10 @@ fn exchange() -> Result<ConfigurationExchange, String> {
 }
 #[derive(Default)]
 struct Trace {
+    shutdown_stages: usize,
+    shutdown_suffix: Vec<u8>,
+    injected: VecDeque<Vec<u8>>,
+    write_override: Option<usize>,
     reads: usize,
     writes: Vec<u8>,
     drops: usize,
@@ -196,7 +200,11 @@ impl Drop for Script {
 impl CandidateTransport for Script {
     fn read(&mut self, d: &mut [u8]) -> Result<ReadResult, TransportFault> {
         self.trace.borrow_mut().reads += 1;
-        let Some(mut bytes) = self.input.pop_front() else {
+        let Some(mut bytes) = self
+            .input
+            .pop_front()
+            .or_else(|| self.trace.borrow_mut().injected.pop_front())
+        else {
             return Ok(ReadResult::Pending);
         };
         let n = d.len().min(bytes.len());
@@ -214,7 +222,12 @@ impl CandidateTransport for Script {
         if self.write_cap == 0 {
             return Ok(WriteResult::Pending);
         }
-        let n = s.len().min(self.write_cap);
+        let n = s
+            .len()
+            .min(self.trace.borrow().write_override.unwrap_or(self.write_cap));
+        if n == 0 {
+            return Ok(WriteResult::Pending);
+        }
         self.trace.borrow_mut().writes.extend_from_slice(&s[..n]);
         Ok(WriteResult::Bytes(n))
     }
@@ -482,6 +495,22 @@ fn same_diagnostic_transport_drains_fixed_core_profile_then_finish_and_bootstrap
 }
 
 impl BoundedTransport for Script {
+    fn stage_shutdown(&mut self, frame: &[u8]) -> Result<(), TransportFault> {
+        let mut trace = self.trace.borrow_mut();
+        trace.shutdown_stages += 1;
+        trace.shutdown_suffix = frame.to_vec();
+        Ok(())
+    }
+    fn write_shutdown(&mut self, source: &[u8]) -> Result<WriteResult, TransportFault> {
+        if self.trace.borrow().shutdown_suffix != source {
+            return Err(TransportFault);
+        }
+        let result = CandidateTransport::write(self, source)?;
+        if let WriteResult::Bytes(n) = result {
+            self.trace.borrow_mut().shutdown_suffix.drain(..n);
+        }
+        Ok(result)
+    }
     fn begin_play(&mut self) -> Result<(), TransportFault> {
         let mut trace = self.trace.borrow_mut();
         trace.play += 1;
@@ -981,5 +1010,167 @@ fn only_closed_connection_consumingly_hands_back_actual_edited_world() -> Result
     assert!(editor.is_dirty());
     assert_eq!(editor.revision(), 1);
     assert_eq!(trace.borrow().drops, 1);
+    Ok(())
+}
+
+#[test]
+fn solicited_keepalive_partial_delivery_coalesced_correction_and_movement() -> Result<(), String> {
+    use ironleaf_java::gameplay::{self, Movement, ServerboundGameplay};
+    let frame = FrameLimits {
+        maximum_body_bytes: 4096,
+        maximum_length_prefix_bytes: 5,
+    };
+    let (mut connection, trace) = bounded_owner(
+        controls_and_actions(0)?,
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    for _ in 0..128 {
+        connection.poll().map_err(show)?;
+        if trace.borrow().play == 1 {
+            break;
+        }
+    }
+    assert_eq!(trace.borrow().play, 1);
+    // Real local clock only; scripted transport/no socket/native/auth execution.
+    // Bound5.05s lets original first-challenge cadence elapse without a clock bypass.
+    std::thread::sleep(Duration::from_millis(5050));
+    let start = trace.borrow().writes.len();
+    trace.borrow_mut().write_override = Some(3);
+    connection.poll().map_err(show)?;
+    assert_eq!(trace.borrow().writes.len() - start, 3);
+    for _ in 0..8 {
+        connection.poll().map_err(show)?;
+        if trace.borrow().writes.len() - start == 10 {
+            break;
+        }
+    }
+    let bytes = trace.borrow().writes[start..].to_vec();
+    let request = decode_uncompressed(&bytes, frame)
+        .map_err(show)?
+        .ok_or("request")?;
+    assert_eq!(request.id, 0x2d);
+    assert_eq!(request.payload, 1_i64.to_be_bytes());
+    assert_eq!(request.consumed, bytes.len());
+    let movement = ServerboundGameplay::Move(Movement {
+        position: Some([100.0, 1.0, 8.0]),
+        rotation: None,
+        flags: 0,
+    });
+    let body = gameplay::encode_serverbound(
+        &movement,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    let mut coalesced = encode_uncompressed(movement.id(), body.as_bytes(), frame).map_err(show)?;
+    coalesced.extend(encode_uncompressed(0x1c, &1_i64.to_be_bytes(), frame).map_err(show)?);
+    coalesced.extend(encode_uncompressed(0x21, &[1], frame).map_err(show)?);
+    trace.borrow_mut().injected.push_back(coalesced);
+    for _ in 0..128 {
+        connection.poll().map_err(show)?;
+        if trace.borrow().actions == 3 {
+            break;
+        }
+    }
+    assert!(!connection.is_closed());
+    assert_eq!(trace.borrow().actions, 3);
+    assert_eq!(trace.borrow().play, 1);
+    assert_eq!(connection.bootstrap().gameplay().accepted_inputs(), 3); // initialACK+refusedmove+deferredmove; control separate
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .pending_teleport()
+            .ok_or("correction")?
+            .id(),
+        2
+    );
+    assert_eq!(
+        connection.bootstrap().gameplay().host().position(),
+        [8.0, 1.0, 8.0]
+    );
+    assert_eq!(connection.bootstrap().gameplay().flags(), 0);
+    connection.close();
+    Ok(())
+}
+
+#[test]
+fn quiesce_drains_retained_output_without_reads_actions_or_tick_resume() -> Result<(), String> {
+    let (mut connection, trace) = bounded_owner(
+        controls_and_actions(0)?,
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    trace.borrow_mut().write_override = Some(1);
+    assert_eq!(
+        connection.poll_quiesce().map_err(show)?,
+        DiagnosticProgress::Output
+    );
+    let mut drained = false;
+    for _ in 0..8 {
+        if connection.poll_quiesce().map_err(show)? == DiagnosticProgress::Quiesced {
+            drained = true;
+            break;
+        }
+    }
+    assert!(drained);
+    assert_eq!(trace.borrow().reads, 0);
+    assert_eq!(trace.borrow().actions, 0);
+    assert_eq!(trace.borrow().writes, vec![2, 0x0f, 0]);
+    assert!(matches!(connection.tick(), Err(DiagnosticError::Quiescing)));
+    assert_eq!(
+        connection.poll().map_err(show)?,
+        DiagnosticProgress::Quiesced
+    );
+    assert_eq!(trace.borrow().reads, 0);
+    connection.close();
+    Ok(())
+}
+
+#[test]
+fn reserved_final_byte_frame_preserves_pending_suffix_and_stages_once() -> Result<(), String> {
+    let (mut connection, trace) = bounded_owner(
+        controls_and_actions(0)?,
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    for _ in 0..128 {
+        connection.poll().map_err(show)?;
+        if trace.borrow().play == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        connection.poll_quiesce().map_err(show)?,
+        DiagnosticProgress::Quiesced
+    );
+    // Synthetic byte contract ONLY, not a claimed Minecraft disconnect layout.
+    let frame = encode_uncompressed(
+        0x7fff,
+        &[1, 2, 3],
+        FrameLimits {
+            maximum_body_bytes: 511,
+            maximum_length_prefix_bytes: 5,
+        },
+    )
+    .map_err(show)?;
+    let start = trace.borrow().writes.len();
+    trace.borrow_mut().write_override = Some(0);
+    assert!(!connection.poll_shutdown_frame(&frame).map_err(show)?);
+    assert_eq!(trace.borrow().shutdown_stages, 1);
+    trace.borrow_mut().write_override = Some(1);
+    let mut done = false;
+    for _ in 0..16 {
+        if connection.poll_shutdown_frame(&frame).map_err(show)? {
+            done = true;
+            break;
+        }
+    }
+    assert!(done);
+    assert!(connection.is_closed());
+    assert_eq!(trace.borrow().shutdown_stages, 1);
+    assert_eq!(trace.borrow().writes[start..], frame);
+    assert!(trace.borrow().shutdown_suffix.is_empty());
+    assert_eq!(trace.borrow().drops, 1);
+    assert!(connection.poll_shutdown_frame(&frame).map_err(show)?); // no secondstage/write
     Ok(())
 }

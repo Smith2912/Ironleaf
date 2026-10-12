@@ -108,6 +108,16 @@ pub enum TerminalBlocked {
     Deadline(WorldCheckpointOwner),
 }
 impl TerminalBlocked {
+    /// Retain the already-owned disk fence, not an unsaved-data durability claim.
+    pub fn retain_reconciliation_marker(&mut self) {
+        match self {
+            Self::Owner { owner, .. } | Self::Deadline(owner) => {
+                owner.retain_reconciliation_marker()
+            }
+            Self::Finish(blocked) => blocked.owner.retain_reconciliation_marker(),
+            Self::Admission(blocked) => blocked.incoming.store.retain_reconciliation_marker(),
+        }
+    }
     /// Only actual owner acknowledgement can confirm sync; failure/close/probe
     /// or an editor generation alone never supplies confirmation.
     pub fn confirmed_sync(&self) -> bool {
@@ -531,6 +541,23 @@ mod tests {
             fs::read(root.0.join("playable.ilpf")).map_err(show)?,
             before
         );
+        Ok(())
+    }
+    #[test]
+    fn unconfirmed_cli_failure_can_keep_existing_reconciliation_fence_on_drop() -> Result<(), String>
+    {
+        let root = Root::new()?;
+        let store = open_fresh(&root.0, &[]).map_err(show)?;
+        let mut failure = checkpoint_terminal(store, editor()?, [7; 16], None, Instant::now())
+            .err()
+            .ok_or("expired commit ran")?;
+        assert!(!failure.confirmed_sync());
+        failure.retain_reconciliation_marker();
+        drop(failure);
+        assert!(root.0.join(".ironleaf-writer.lock").exists());
+        assert!(!root.0.join("playable.ilpf").exists());
+        assert!(open_fresh(&root.0, &[]).is_err());
+        assert!(open_resume(&root.0, &[], [7; 16], 1).is_err());
         Ok(())
     }
 }
