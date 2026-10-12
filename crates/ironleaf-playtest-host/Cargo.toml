@@ -10,6 +10,12 @@ publish.workspace = true
 default = []
 native-http = ["dep:ironleaf-auth-admission-candidate", "ironleaf-auth-admission-candidate/native-http", "dep:ironleaf-native-offline-candidate", "ironleaf-native-offline-candidate/native", "dep:ironleaf-cipher-cutover-candidate", "ironleaf-cipher-cutover-candidate/bounded-session", "dep:ironleaf-attempt-budget-candidate", "dep:tokio"]
 guarded-launch = ["native-http", "dep:getrandom"]
+outer-controller = ["dep:getrandom"]
+
+[[bin]]
+name = "ironleaf-playtest-controller"
+path = "src/bin/ironleaf-playtest-controller.rs"
+required-features = ["outer-controller"]
 
 [dependencies]
 ironleaf-host = { path = "../ironleaf-host" }
