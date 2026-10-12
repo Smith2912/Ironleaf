@@ -1,0 +1,1513 @@
+{
+  "files": {
+    "Cargo.lock": {
+      "bytes": 41846,
+      "sha256": "3aa943d09665db2d371715bbdda40ad0d86317045bc8f3b43b4b707a649f3652"
+    },
+    "Cargo.toml": {
+      "bytes": 822,
+      "sha256": "d207965efd19974733c22fa2b5098e624fa14af7a13e7daaf2918a97c083a5e5"
+    },
+    "crates/ironleaf-host/Cargo.toml": {
+      "bytes": 592,
+      "sha256": "c80517ac3bf5a4d3c54ff62b9c1b4f81728fab18bb99d0886a1bed42fb6a6931"
+    },
+    "crates/ironleaf-host/src/candidate_bootstrap.rs": {
+      "bytes": 19344,
+      "sha256": "a1aea655f5abd00f0cf847547745d0d96cb78b79dc0a2ee6df7753ebcef4ec77"
+    },
+    "crates/ironleaf-host/src/candidate_chunk.rs": {
+      "bytes": 10100,
+      "sha256": "8eb86e6fb2a312cbe59a877fc003c174a0726d65dc9335fc1f4815b700df762f"
+    },
+    "crates/ironleaf-host/src/diagnostic_connection.rs": {
+      "bytes": 23237,
+      "sha256": "b53003a775ae1988731266cbc625cd9facb4cbd63ed31c9c7076623f2ef01e8c"
+    },
+    "crates/ironleaf-host/src/gameplay_slice.rs": {
+      "bytes": 28246,
+      "sha256": "eabdf6b0446031adf07627f299739dd727ea9a09b1e8a2649495ea2f2fd6d73b"
+    },
+    "crates/ironleaf-host/src/keepalive.rs": {
+      "bytes": 7595,
+      "sha256": "5d3b503cb753572ccc9087f85d425ca5f0d8e74eb654c5910d39bf47941c56e8"
+    },
+    "crates/ironleaf-host/src/lib.rs": {
+      "bytes": 2033,
+      "sha256": "d98dd95ffe3cdc8cb265ab43f822b47660a1fac8c0b2cb44e2ac6e19a125923b"
+    },
+    "crates/ironleaf-host/src/main.rs": {
+      "bytes": 5653,
+      "sha256": "0e18e081600f825cabff6a70f1ab745ef65839ad9ad00da508c6fb22289bdd1d"
+    },
+    "crates/ironleaf-host/src/parser.rs": {
+      "bytes": 3995,
+      "sha256": "279e4ced053ab9d567334f4264071392df129ef99914dd3532df0a3c4d61887f"
+    },
+    "crates/ironleaf-host/src/runner.rs": {
+      "bytes": 2926,
+      "sha256": "95fae02baeff9f41fe5b4a2a0dd769f4dbd49e3114528516b05bd83f4bf09469"
+    },
+    "crates/ironleaf-host/src/slice.rs": {
+      "bytes": 7143,
+      "sha256": "00632e5e5e90eb8e9f9630edcf1f2a5d56dd9bdd01aae9596356b555afff6dad"
+    },
+    "crates/ironleaf-host/src/tick_scheduler.rs": {
+      "bytes": 4758,
+      "sha256": "4bcbe0655cfd0d6bd91f54f3debbccb5eef3e931f027372af53f8e379bf88905"
+    },
+    "crates/ironleaf-host/src/uuid_allowlist.rs": {
+      "bytes": 2795,
+      "sha256": "d219e840dcde58f7c81d17a8c61e96aff3308ecadfac6d8b2bcda42aef1c67e5"
+    },
+    "crates/ironleaf-host/tests/candidate_bootstrap.rs": {
+      "bytes": 19909,
+      "sha256": "d0ebc7149285d62d4fb693fc0612f956d382a27486f2eaaa6c9c6c1fa43837da"
+    },
+    "crates/ironleaf-host/tests/candidate_bootstrap_coordinates.rs": {
+      "bytes": 13115,
+      "sha256": "ca4801f794707ca51c440679641e0c5ad11f6cfb5f20e55815ee68037d268b9e"
+    },
+    "crates/ironleaf-host/tests/candidate_chunk.rs": {
+      "bytes": 14763,
+      "sha256": "4deadb4f651869faa5df9f41c903c8844c4b0a4a1203a5b68c2efa89438f3f94"
+    },
+    "crates/ironleaf-host/tests/diagnostic_connection.rs": {
+      "bytes": 40549,
+      "sha256": "9a8b17371b90abcb8ef34a217b034f4b864b8148e2118a2f486ba554ada4b074"
+    },
+    "crates/ironleaf-host/tests/gameplay_actions.rs": {
+      "bytes": 25648,
+      "sha256": "d93af901cc1a47101b503af0591805a97e75259cbe5279377ceefc5faf41de84"
+    },
+    "crates/ironleaf-host/tests/gameplay_slice.rs": {
+      "bytes": 13932,
+      "sha256": "934e3a780cb45810799d583ee888042af982b19a68b81d4343ed2f622b6f1f8f"
+    },
+    "crates/ironleaf-host/tests/operator.rs": {
+      "bytes": 6207,
+      "sha256": "a187ead0ce0f3c4ea70f923b477141a4b82d3b02bf61c7ea7fce02df4e798be4"
+    },
+    "crates/ironleaf-host/tests/parser.rs": {
+      "bytes": 5372,
+      "sha256": "e96f18110a3b2492351f9eb8c52f46732c8efa0626ef2de296e983af966f3478"
+    },
+    "crates/ironleaf-host/tests/runner.rs": {
+      "bytes": 9227,
+      "sha256": "db3be13955c0fbc240f94f03ab2c33d4ab86a36b5ae9bf161c5cc8fd682d8f7e"
+    },
+    "crates/ironleaf-host/tests/slice.rs": {
+      "bytes": 7841,
+      "sha256": "37452ea296797c87f32846f45db79abf34e23e336035781fe6855579cc0b5710"
+    },
+    "crates/ironleaf-integration/Cargo.toml": {
+      "bytes": 493,
+      "sha256": "159fa7ac316ad061586dc91d499d0cc4ec53972f337b123b97f9c575d615e700"
+    },
+    "crates/ironleaf-integration/src/action_sequence.rs": {
+      "bytes": 6029,
+      "sha256": "2b1fadb4cb088a6f3d74ebc49a422e9afe30a06015011c0c766a4d33b936ed81"
+    },
+    "crates/ironleaf-integration/src/actor_checkpoint.rs": {
+      "bytes": 2187,
+      "sha256": "f195458411dbd06a0e2611b346249f44114917fdefeabc9f81193042cb5ccb35"
+    },
+    "crates/ironleaf-integration/src/actor_intents.rs": {
+      "bytes": 7821,
+      "sha256": "1adb19ddaf5455d7e2b550246f5bd1d8bafa349d80633ebbb79718044bbfa0c3"
+    },
+    "crates/ironleaf-integration/src/actor_sweep.rs": {
+      "bytes": 6698,
+      "sha256": "4277379411896370e47cea234c68fb1db41ba13d43798796c50faeacdbf5e76c"
+    },
+    "crates/ironleaf-integration/src/actors.rs": {
+      "bytes": 41251,
+      "sha256": "60e26567ac6d48dd36cc1865b485cae9c5b5483f0ff4965b106a50b69b27fc99"
+    },
+    "crates/ironleaf-integration/src/bindings.rs": {
+      "bytes": 5417,
+      "sha256": "e503166f7b603892ecf78848bddeeb3d542df936f658129fc0832a8f00d2d6dd"
+    },
+    "crates/ironleaf-integration/src/block_selection.rs": {
+      "bytes": 12750,
+      "sha256": "3d56523a09f18faeef787536452011c35775a301792456a7b0360fefd533a1c2"
+    },
+    "crates/ironleaf-integration/src/body_actor_frame.rs": {
+      "bytes": 1441,
+      "sha256": "c145ad36879ae9c4fbf16f2c54ac0b9c4104debd7f03c9f1d128230923e59534"
+    },
+    "crates/ironleaf-integration/src/body_actor_intents.rs": {
+      "bytes": 7811,
+      "sha256": "abf2693cba4fd98ad5272189d32aab1dbd15f34e9c3f2e3d3f0bd74c6670f432"
+    },
+    "crates/ironleaf-integration/src/body_admission.rs": {
+      "bytes": 5599,
+      "sha256": "83e46d0448c3f55ebf751837963d7aa7e0f59280db1e530b61fd9591284d2455"
+    },
+    "crates/ironleaf-integration/src/body_collision_motion.rs": {
+      "bytes": 6811,
+      "sha256": "4cd0d7c5e7ae4a356ba8e3cd83f99c2d985990c82422857ab5a5861a6db77f71"
+    },
+    "crates/ironleaf-integration/src/body_motion.rs": {
+      "bytes": 7301,
+      "sha256": "1f9d5d13921adc33c8f7a26135e32f6648f00781be972887a2393c80817979fa"
+    },
+    "crates/ironleaf-integration/src/body_sweep.rs": {
+      "bytes": 13183,
+      "sha256": "e19ea4ca9d6b95e2d11725e79560cd35733d31b96a45e165ad62cb6d860254dc"
+    },
+    "crates/ironleaf-integration/src/bound_actor_frame.rs": {
+      "bytes": 1430,
+      "sha256": "8b4131670010d23bb7590837fb54383e55c1fa8723bebdf605cbdc92ebb4c044"
+    },
+    "crates/ironleaf-integration/src/bound_actor_intents.rs": {
+      "bytes": 6059,
+      "sha256": "a6d3a40349d98f067da0b8a31dd752491eb6750a17a40bdcc39640ebe6a6e2e6"
+    },
+    "crates/ironleaf-integration/src/bound_block_intents.rs": {
+      "bytes": 7963,
+      "sha256": "a523e68fa0ea7fd3f3d6c58671ea7e76b09911398d0356a934a36aae57c1b22b"
+    },
+    "crates/ironleaf-integration/src/checkpoint.rs": {
+      "bytes": 1896,
+      "sha256": "62391584e40af2f61ff413ef93679f12f9d1fae27af4ac1b691bcd1f5017c90a"
+    },
+    "crates/ironleaf-integration/src/collision_motion_queue.rs": {
+      "bytes": 14357,
+      "sha256": "0ef6548e31fc9853371cd3fcbff8c7fd199f1fc33ec7a1ff8e8fafe723b607fc"
+    },
+    "crates/ironleaf-integration/src/coordinated_checkpoint.rs": {
+      "bytes": 6213,
+      "sha256": "0c203c1e1a3d93824245df4f963a9133a442d214e1d36168f83a698ab7a8ac34"
+    },
+    "crates/ironleaf-integration/src/edit_owner.rs": {
+      "bytes": 17265,
+      "sha256": "393634f2f75d25451af5126386392bcdfe8f4363f696c6a52b04b6ce517760de"
+    },
+    "crates/ironleaf-integration/src/editor_section_projection.rs": {
+      "bytes": 4092,
+      "sha256": "ef1e10d268cd66afbdb908e4181f758691113757c3f46d8cc002e56e86ff7231"
+    },
+    "crates/ironleaf-integration/src/flat_initialization.rs": {
+      "bytes": 3411,
+      "sha256": "e8a4fea973b6d37d61bd027f1e3bd6581ab1a7940c1e7f3f289415b8af23d719"
+    },
+    "crates/ironleaf-integration/src/fractional_survival.rs": {
+      "bytes": 12695,
+      "sha256": "148054f06c1947312ad08a570185a58f0349e3c72a40384d388ad8be47777910"
+    },
+    "crates/ironleaf-integration/src/generation.rs": {
+      "bytes": 2553,
+      "sha256": "01090a948ed3fd740bf06c5e0c4e4d11ebac31075470e22f029f01c453877adb"
+    },
+    "crates/ironleaf-integration/src/generation_jobs.rs": {
+      "bytes": 10837,
+      "sha256": "1a23aaffb9edcd6e694f6c4e2951548a7dd26cf15ac1110777d8db2a1b74bc56"
+    },
+    "crates/ironleaf-integration/src/item_placement.rs": {
+      "bytes": 8297,
+      "sha256": "f8f8c95fd9bf743ac8d0b2281204b2a89f8882f407a1a0dab4ceaec1736adab0"
+    },
+    "crates/ironleaf-integration/src/item_placement_queue.rs": {
+      "bytes": 5516,
+      "sha256": "c455f87d062ab1ca9bd39e6f60738a3c3423c0e109effe79d0e55c23d2fb6c26"
+    },
+    "crates/ironleaf-integration/src/lib.rs": {
+      "bytes": 10007,
+      "sha256": "5a5fa57bccbd58d21b7c7e69eb18464341a8cb60931d6b9ad4e62f3445dea2a8"
+    },
+    "crates/ironleaf-integration/src/lifecycle.rs": {
+      "bytes": 5522,
+      "sha256": "54374e17d336f18070b48b8fd0303487c8b1737d22819de8e96f26286bdb6f31"
+    },
+    "crates/ironleaf-integration/src/movement.rs": {
+      "bytes": 854,
+      "sha256": "d9fe6b2288055bc45684d8572f4da9addabfa8206a6c18677417e6bb2ffe3f86"
+    },
+    "crates/ironleaf-integration/src/occupancy.rs": {
+      "bytes": 10657,
+      "sha256": "12fe2796ab3b147370bf5a0bfb30baf7a75db39ddf3783356aa886ef431f7b73"
+    },
+    "crates/ironleaf-integration/src/occupied_placement.rs": {
+      "bytes": 5713,
+      "sha256": "59735cbb71f97f66fcbf53ceb97dd2160d0af962da1e5889e56721073f2151d0"
+    },
+    "crates/ironleaf-integration/src/occupied_placement_queue.rs": {
+      "bytes": 7311,
+      "sha256": "4c3d33c6bdbcb2494cca01d44e8e09e9100e19aeb91b3560f987abe6d3125dcf"
+    },
+    "crates/ironleaf-integration/src/placement.rs": {
+      "bytes": 9781,
+      "sha256": "12d39f94da7c082654f83ff3b950dcf48243218b929285739b384e11c7590272"
+    },
+    "crates/ironleaf-integration/src/playable_owner.rs": {
+      "bytes": 18660,
+      "sha256": "775bc97b98161c6fdf54e43bfa513216d6127d9c19b10d78732b8e04461f2907"
+    },
+    "crates/ironleaf-integration/src/player_identity.rs": {
+      "bytes": 8866,
+      "sha256": "7371866d6d10219c4cf4251427408587271d753530e0d836588e7161c835923a"
+    },
+    "crates/ironleaf-integration/src/recovery_plan.rs": {
+      "bytes": 13473,
+      "sha256": "e8c58efc8a4bd5bccaabfdb40beb0d1dca002ce6a6abb01a28e955b30fc7eeae"
+    },
+    "crates/ironleaf-integration/src/recovery_receipts.rs": {
+      "bytes": 5749,
+      "sha256": "66119211a0bcbcc2a7dffcea5013ffda58bdca961911d38641ce9a9a812639d3"
+    },
+    "crates/ironleaf-integration/src/resident_actor_admission.rs": {
+      "bytes": 4092,
+      "sha256": "edeefc5f6098f14bd3c797dd72dff6fb98e588b1c2db6a6a07552e3717815a44"
+    },
+    "crates/ironleaf-integration/src/resident_interactions.rs": {
+      "bytes": 13637,
+      "sha256": "8b6c31ed61c75f5e51b3fb1d18326ad5f0de2bf4d80917aae0c58cc6ac99995d"
+    },
+    "crates/ironleaf-integration/src/retained_sizes.rs": {
+      "bytes": 4276,
+      "sha256": "05598d95c658343d226a06029e59293b82ba157dcd9079aa5482c6912e7d52b8"
+    },
+    "crates/ironleaf-integration/src/section_light.rs": {
+      "bytes": 10115,
+      "sha256": "b182ed01797a7a68cd8c6f91a6c7e4ba6b2f325e88a2cc0f1c1b1be344087e6b"
+    },
+    "crates/ironleaf-integration/src/section_palette.rs": {
+      "bytes": 6870,
+      "sha256": "88e78bd125af7f65b0f8805321e7caa7fd081c41728268acf35aeef075e31118"
+    },
+    "crates/ironleaf-integration/src/section_projection.rs": {
+      "bytes": 6463,
+      "sha256": "f301598b1d2d3ebde3567b5867efeef503fe23c360499068acc9050b90c207cb"
+    },
+    "crates/ironleaf-integration/src/session.rs": {
+      "bytes": 18108,
+      "sha256": "aa4fea07393dc51b7c2c2544b88caaf58007d8e2dae2dbc6fd61deb3199d72b9"
+    },
+    "crates/ironleaf-integration/src/session_queue.rs": {
+      "bytes": 2271,
+      "sha256": "4ecdbd34424a84fc012cdf4f71d4123ad6aa6ef9490e6a16eea2f9bf3addb62c"
+    },
+    "crates/ironleaf-integration/src/survival_slice.rs": {
+      "bytes": 4824,
+      "sha256": "8cdb4f70fadfb73697789e3183fe33ef47599aaf413f9c7702271336a2e0b51a"
+    },
+    "crates/ironleaf-integration/src/teleport_pending.rs": {
+      "bytes": 6547,
+      "sha256": "24de3a6768474692d2c5126fa9de6c9732cec65c2e2c62f5bda9dad58e524281"
+    },
+    "crates/ironleaf-integration/src/world_checkpoint.rs": {
+      "bytes": 25764,
+      "sha256": "c1eff437d6f389dfb885b74e49706e9a391718bcc0fb864239a5f82868dae116"
+    },
+    "crates/ironleaf-integration/tests/action_sequence.rs": {
+      "bytes": 6397,
+      "sha256": "08c37833f25d10e62ad470a8972abc6233c395724dabe9979780fd9b0ee4a3fc"
+    },
+    "crates/ironleaf-integration/tests/actor_admission.rs": {
+      "bytes": 6434,
+      "sha256": "0c8bc185ed771eb9d92512c57433b38dafbe2339e08a2c69511b328077a3407b"
+    },
+    "crates/ironleaf-integration/tests/actor_checkpoint.rs": {
+      "bytes": 11455,
+      "sha256": "4408639b7412013e2e23869080e342e7307596c7b93e074fc1d96305ccba6c7b"
+    },
+    "crates/ironleaf-integration/tests/actor_intent_frame.rs": {
+      "bytes": 4220,
+      "sha256": "a7c92a6e0639fb2f53105a5c833ae27a732c1bc884019ebd11b92aeb29641d04"
+    },
+    "crates/ironleaf-integration/tests/actor_intents.rs": {
+      "bytes": 16729,
+      "sha256": "8b30f915ed8be2e679fed53a7408ed949f2233bd3b22e9e5395de80b9ba4d27f"
+    },
+    "crates/ironleaf-integration/tests/actors.rs": {
+      "bytes": 11431,
+      "sha256": "0133dc31aaa8ccef9bed5f355da0538c0e32d2bf45fdf994cca0cb811b23977d"
+    },
+    "crates/ironleaf-integration/tests/bindings.rs": {
+      "bytes": 6702,
+      "sha256": "a5965b1203dfa970381b9fbc01c916c3a0eb00ca732c7a11d38eea0fddaa96a2"
+    },
+    "crates/ironleaf-integration/tests/block_selection.rs": {
+      "bytes": 15161,
+      "sha256": "039eb4ca3e0fbfa39398a35667310031900a9c1123686f31a0dbe4d24040e661"
+    },
+    "crates/ironleaf-integration/tests/body_actor_intents.rs": {
+      "bytes": 28022,
+      "sha256": "ab6d2587ae4b1a886d788fa9b876c1255b72a21b92c4f8cfc3d8646d50344667"
+    },
+    "crates/ironleaf-integration/tests/body_admission.rs": {
+      "bytes": 10032,
+      "sha256": "fd372d0a71d0a13b829939bb164d2d5469ad9e2e1532b52ec5e55e0b2839aff8"
+    },
+    "crates/ironleaf-integration/tests/body_collision_motion.rs": {
+      "bytes": 27020,
+      "sha256": "bc38f921b01144cb91c2824ce78ad8ecf661d8c647df16fcce328b23c2703cdc"
+    },
+    "crates/ironleaf-integration/tests/body_motion.rs": {
+      "bytes": 25342,
+      "sha256": "2b8ca766e8e818407b9f6cedd8420546e41294f7c229ab29e39beca6533d1e1f"
+    },
+    "crates/ironleaf-integration/tests/bound_actor_frame.rs": {
+      "bytes": 4314,
+      "sha256": "a42bc426b0d5dce8c5bcf832876ecab33cf044de332cef3cff05cc8108df35a2"
+    },
+    "crates/ironleaf-integration/tests/bound_actor_intents.rs": {
+      "bytes": 17163,
+      "sha256": "66b49b01aadc07d0d3bcbd7271678f17fdc9c3f4333fbe3128dc042346bcb37c"
+    },
+    "crates/ironleaf-integration/tests/bound_block_intents.rs": {
+      "bytes": 21453,
+      "sha256": "d1957f9b0e18786a839557b8f8df3827bda239a201653078659f6a461ce6227c"
+    },
+    "crates/ironleaf-integration/tests/checkpoint.rs": {
+      "bytes": 4889,
+      "sha256": "9b52b02b69b49fa71ce8b2fb684cc49a0ad46c5f0ad6ed01bc93e4d51ee76853"
+    },
+    "crates/ironleaf-integration/tests/chunk_record.rs": {
+      "bytes": 5088,
+      "sha256": "ed29dc45ba1b932fcc5d96401b57a75e913cd1dfbbaecc4ac30d4a3be19d8565"
+    },
+    "crates/ironleaf-integration/tests/collision_motion_queue.rs": {
+      "bytes": 25729,
+      "sha256": "a98aecf617afb4f2c074a99bb57325f9b261e498915473d813cbd91d7f699640"
+    },
+    "crates/ironleaf-integration/tests/coordinated_checkpoint.rs": {
+      "bytes": 6945,
+      "sha256": "f1a8a5b175bd2c6a84d3b09468f844dcb090d46f5ae29da0ea0759d9646ea609"
+    },
+    "crates/ironleaf-integration/tests/edit_owner.rs": {
+      "bytes": 8043,
+      "sha256": "993e8143fa9cf191fe3dc14c0fc1508e51f37a5d39b5972b0b5bc1eb51159941"
+    },
+    "crates/ironleaf-integration/tests/editor_section_palette.rs": {
+      "bytes": 10306,
+      "sha256": "821e55c4a6eb030106d13ea625442f2c563a9e59f71cb8ea5b92c32aaf5a9c05"
+    },
+    "crates/ironleaf-integration/tests/editor_section_projection.rs": {
+      "bytes": 11387,
+      "sha256": "babee743849e8b4a66463301bdc72a6c224c57dc95ef43d2069d9cbcf9fe0f4e"
+    },
+    "crates/ironleaf-integration/tests/flat_initialization.rs": {
+      "bytes": 7170,
+      "sha256": "b62377a66cedf1192c2ba642c66f33ce76afca569c73d57283e51487b108c4d3"
+    },
+    "crates/ironleaf-integration/tests/fractional_survival.rs": {
+      "bytes": 10678,
+      "sha256": "93e15955f148fe907b5ffd81d47993b01cab2dd78af8fe59d5b9b55a11ed17d6"
+    },
+    "crates/ironleaf-integration/tests/generation.rs": {
+      "bytes": 4041,
+      "sha256": "94703b7f8e1f0e3ec1410628c63389e8a911795520e5522237918535824b259b"
+    },
+    "crates/ironleaf-integration/tests/generation_jobs.rs": {
+      "bytes": 21041,
+      "sha256": "f9620850620e3c3a9bbcb9ee549df9297216767049dac8f00faff3dcbb76c9e5"
+    },
+    "crates/ironleaf-integration/tests/item_placement.rs": {
+      "bytes": 24883,
+      "sha256": "058156177e3fa576fbd718a7361782a4a351bdf0d80c32bbe38a3b41b3ad34a5"
+    },
+    "crates/ironleaf-integration/tests/item_placement_queue.rs": {
+      "bytes": 22840,
+      "sha256": "76872f64f192765c6f33e51d5a25afc7033fa86232927ccb9c2a5791b06e56af"
+    },
+    "crates/ironleaf-integration/tests/lifecycle.rs": {
+      "bytes": 13182,
+      "sha256": "60c3efa244412e1ae15ab428f1ad4974f283630454209e847e83fbf89bdd48c7"
+    },
+    "crates/ironleaf-integration/tests/movement.rs": {
+      "bytes": 8458,
+      "sha256": "3df7794bf1b9e391218a5f5a555ded3a0f07224d51f791a135564684d7aa0d76"
+    },
+    "crates/ironleaf-integration/tests/nbt_frame.rs": {
+      "bytes": 3724,
+      "sha256": "c4b2e71f3ec37e8e7acfcac0886db9b651ac8488770e16a020b7f1c82d4cd89d"
+    },
+    "crates/ironleaf-integration/tests/nbt_view_frame.rs": {
+      "bytes": 5353,
+      "sha256": "9d5bba535c78a57812b9ed249bd320edd4c146add9299b1d48cc61310d601294"
+    },
+    "crates/ironleaf-integration/tests/occupied_placement.rs": {
+      "bytes": 27405,
+      "sha256": "1d5f91924c12d4f8281ffbf018fe2c4efeb8b29a9e71c1330b1f6134a24d5853"
+    },
+    "crates/ironleaf-integration/tests/occupied_placement_queue.rs": {
+      "bytes": 23344,
+      "sha256": "cc97293d2f5e4e1f03ac2fdc73740cfcd869a761cfec06cc6e3062e256480cc0"
+    },
+    "crates/ironleaf-integration/tests/persisted_editor_publication.rs": {
+      "bytes": 8451,
+      "sha256": "0277be99c5ea68817419b6ad4cae96f370d111c9b0001bb5a263caf2da2502cf"
+    },
+    "crates/ironleaf-integration/tests/placement.rs": {
+      "bytes": 21413,
+      "sha256": "47f4a5e026b80fa12f7478582bdb02d56ab813b7e99f9ebd758fd720020d91be"
+    },
+    "crates/ironleaf-integration/tests/playable_generation.rs": {
+      "bytes": 11852,
+      "sha256": "f62e0572470fb1ea877409116e32139330cbf089d4696eecd06a39e8584aebd8"
+    },
+    "crates/ironleaf-integration/tests/playable_owner.rs": {
+      "bytes": 9375,
+      "sha256": "76d8ead8772304659cc56a4d1387247488c843d0534589c52543e8463f8b8be0"
+    },
+    "crates/ironleaf-integration/tests/player_identity.rs": {
+      "bytes": 11483,
+      "sha256": "3911731ca3714f6e0c7321546ec73cdf11578b523199341a681b4ee2c089920f"
+    },
+    "crates/ironleaf-integration/tests/queued_restore.rs": {
+      "bytes": 2777,
+      "sha256": "234b220fb4973a76a296cdf2e8973084d5a950531ea6b285593563cc98145939"
+    },
+    "crates/ironleaf-integration/tests/recovery_plan.rs": {
+      "bytes": 17965,
+      "sha256": "30f40219a557c9a6ad972df1149a92832d9d0c3fbe11d57966710e89a0551213"
+    },
+    "crates/ironleaf-integration/tests/recovery_receipts.rs": {
+      "bytes": 6071,
+      "sha256": "07ce34af42afc27f113f1496b12ca4833693cc755439144426bcc65d0a30dfee"
+    },
+    "crates/ironleaf-integration/tests/resident_actor_admission.rs": {
+      "bytes": 8722,
+      "sha256": "2747a1d0530082266d23102fbf46c1f3afa308e74a7eb20f2ea2474cf9df59a8"
+    },
+    "crates/ironleaf-integration/tests/resident_interactions.rs": {
+      "bytes": 17897,
+      "sha256": "4707dd59338a3dca44244d4214dfbd938a3ec71a50037fb674b2d6bf96de374c"
+    },
+    "crates/ironleaf-integration/tests/section_light.rs": {
+      "bytes": 14053,
+      "sha256": "19cc1e24ce8be1a4c4c55b136d0e5cec049c64c20f74bc6e9d28264a3b1fafb1"
+    },
+    "crates/ironleaf-integration/tests/section_palette.rs": {
+      "bytes": 16345,
+      "sha256": "3ce67c2497c861fe474c07ddcc8bd994c25c9508c95820c8476361429c1e983f"
+    },
+    "crates/ironleaf-integration/tests/section_projection.rs": {
+      "bytes": 13357,
+      "sha256": "907aae4065fdb453ba05ab94d0d3c54f019edae936c0eb3d860a03fb19c9fc0e"
+    },
+    "crates/ironleaf-integration/tests/serialized_restore.rs": {
+      "bytes": 3251,
+      "sha256": "e82179baf80f0203e9fa798a1cf945d0b4e8ceeb47c54e4eb83fd20855b6cb21"
+    },
+    "crates/ironleaf-integration/tests/session.rs": {
+      "bytes": 18126,
+      "sha256": "d35caefa032727b0ad203cce5b05127acb08fe71ebc72740b857fc9edeb78213"
+    },
+    "crates/ironleaf-integration/tests/session_generation.rs": {
+      "bytes": 14069,
+      "sha256": "5518703654129c376d7a52bab0f4835c5d44a2651a17515749091ec02b7714da"
+    },
+    "crates/ironleaf-integration/tests/session_queue.rs": {
+      "bytes": 9008,
+      "sha256": "bd9026bb2e49eee7a4524c3a13d5d78f1fd000ba606de3549220fdbfed6e62c9"
+    },
+    "crates/ironleaf-integration/tests/survival_slice.rs": {
+      "bytes": 11341,
+      "sha256": "519062073d6e52e1a220e184d852cf51e09d93f96ee004d9970bf86638b6d4ca"
+    },
+    "crates/ironleaf-integration/tests/teleport_pending.rs": {
+      "bytes": 5790,
+      "sha256": "1183517fc72482c58d2afd46d719bf3bb16b045bfef092b0ad2e4074102c923f"
+    },
+    "crates/ironleaf-integration/tests/vertical_slice.rs": {
+      "bytes": 2130,
+      "sha256": "475b67845bbabab72f56f812b34c04fcf2618f601bca3e44b11c563a9aa02199"
+    },
+    "crates/ironleaf-java/Cargo.toml": {
+      "bytes": 293,
+      "sha256": "86b77d9ac1010bb953060ebaca8f86bed8fa99368e03b024f046082e63d9656e"
+    },
+    "crates/ironleaf-java/src/action_position.rs": {
+      "bytes": 3646,
+      "sha256": "806840d5189cdb59684efe4e1bac34dac7ccbaf8f67928a8207b46c6634bed5f"
+    },
+    "crates/ironleaf-java/src/auth_contract.rs": {
+      "bytes": 11368,
+      "sha256": "c11285ed93d65761e8d2e1dbecac1cd74cb609baa66369118e43048aedb854ce"
+    },
+    "crates/ironleaf-java/src/auth_destination.rs": {
+      "bytes": 4631,
+      "sha256": "9aa603c3ff0ca7bdedbfa3c52b758eceb1144c9ba1a9368559993c9f1d1b98ba"
+    },
+    "crates/ironleaf-java/src/bootstrap_state.rs": {
+      "bytes": 6530,
+      "sha256": "b0ceed91a8d0745e31c65d2d0fe60e5a17b1cea61bc92ebd3619b4a88e065159"
+    },
+    "crates/ironleaf-java/src/candidate.rs": {
+      "bytes": 3324,
+      "sha256": "2785a5f35b718486fb5b953c3b1790e85702d761e53a48dbd621ad85bae3e9ec"
+    },
+    "crates/ironleaf-java/src/chunk_builder.rs": {
+      "bytes": 5979,
+      "sha256": "e993919226d77c356696f460a56528fbffc0771b0045d8bd32b9a555f226b028"
+    },
+    "crates/ironleaf-java/src/chunk_builder_frame.rs": {
+      "bytes": 858,
+      "sha256": "e6b3abe01e84242d18df9d59874e85424bb8110d5192a67cfa41e88b8cbcab13"
+    },
+    "crates/ironleaf-java/src/chunk_semantics.rs": {
+      "bytes": 14544,
+      "sha256": "17fd69221eadc72d3b67c9d1302ab9418ad41dcf759fbde912084764f96d1db8"
+    },
+    "crates/ironleaf-java/src/configuration.rs": {
+      "bytes": 21147,
+      "sha256": "c2be31c21156005cae1af27249a300616734b8216b1a1939163d27367c6dc95b"
+    },
+    "crates/ironleaf-java/src/configuration_exchange.rs": {
+      "bytes": 26600,
+      "sha256": "92cea50f3531b274884a7a90502f36ae467358612ee019cfd46c8b6fece2d133"
+    },
+    "crates/ironleaf-java/src/configuration_frame.rs": {
+      "bytes": 4955,
+      "sha256": "efd194fc969869ab64cc62b6789487dc9be11ca714d34fba0fb51d85ddb93adb"
+    },
+    "crates/ironleaf-java/src/configuration_nested.rs": {
+      "bytes": 23100,
+      "sha256": "01c476494adf97027949eaf2c7a1a5eb4bd73de35496060836e7ba0ad11a160f"
+    },
+    "crates/ironleaf-java/src/configuration_nested/builder.rs": {
+      "bytes": 5101,
+      "sha256": "ce4e2974a734a2d2158b7c56c51d4ea1f1b7fc2da295f9a2224a43cc38818210"
+    },
+    "crates/ironleaf-java/src/connections.rs": {
+      "bytes": 12957,
+      "sha256": "be6b0ae8cedb4ac89ccb6b91b504fa9297ffeba646e93053b428460373bb85ce"
+    },
+    "crates/ironleaf-java/src/core_profile.rs": {
+      "bytes": 19564,
+      "sha256": "96ba70917f2a5243b520c17873c7b8ee0becf4b014d1f937d2adc7ad293137b5"
+    },
+    "crates/ironleaf-java/src/core_profile_preview.rs": {
+      "bytes": 11915,
+      "sha256": "c30fb77078bd716d563af252721d87a4914e8f6974accdd7983d7ae45ce56857"
+    },
+    "crates/ironleaf-java/src/correlation.rs": {
+      "bytes": 16190,
+      "sha256": "923a287ce63744f906007dc332e7c37eaa6a9f28f187ede118c4f80fcae2fe2a"
+    },
+    "crates/ironleaf-java/src/delivery.rs": {
+      "bytes": 11689,
+      "sha256": "a2206739aaee2b7fabee6aee54311875be55dd6d18688bf4793a2fee4a93c3b4"
+    },
+    "crates/ironleaf-java/src/delivery_scheduler.rs": {
+      "bytes": 10776,
+      "sha256": "29d12fb8a46eb41600e0a4c714a1ea19b7cd9c32aea5ae63b53aa48981a21ea2"
+    },
+    "crates/ironleaf-java/src/driver.rs": {
+      "bytes": 10567,
+      "sha256": "6864dbaaeba12b670db4cdfffa813bf5a0b24e2f8e052eda2215ae0cdb4a0792"
+    },
+    "crates/ironleaf-java/src/gameplay.rs": {
+      "bytes": 13348,
+      "sha256": "8dafa581df0243c21f8a701b146ac34de44cf00cef21d6c8a3a0fe18f461e1b1"
+    },
+    "crates/ironleaf-java/src/gameplay_inventory.rs": {
+      "bytes": 8870,
+      "sha256": "9795ed5cc1b41951c88021d14ccc2a03b052eb55e94f281d3e8f842090557d5f"
+    },
+    "crates/ironleaf-java/src/join.rs": {
+      "bytes": 12694,
+      "sha256": "89ec872c0dce4678e3f3a0fc836e8cd378209b5d5fe016256e398df6efce03ae"
+    },
+    "crates/ironleaf-java/src/level_setup.rs": {
+      "bytes": 14096,
+      "sha256": "0cdcdefb8c31ae685d2c0c9b9f4f425c7dad38ad46751ca132d3e10664ae5ab9"
+    },
+    "crates/ironleaf-java/src/lib.rs": {
+      "bytes": 1042,
+      "sha256": "806bee5211c3f60f146eb8cab28c4d97121f2ef9b2b15c4f4234d69ac4ee18d7"
+    },
+    "crates/ironleaf-java/src/login.rs": {
+      "bytes": 16021,
+      "sha256": "55ff516e751579859cfd69e3474d94c58df183461c198098b140ad28a368cb44"
+    },
+    "crates/ironleaf-java/src/login_gate.rs": {
+      "bytes": 2335,
+      "sha256": "de33c6e146e5c631de1ca13945f7eddb9be95a93a2b5aba9ac943406b43a3b6d"
+    },
+    "crates/ironleaf-java/src/packed_position.rs": {
+      "bytes": 1695,
+      "sha256": "8659306aa8c55564033a945aa65c0e35b1f3a146313c199e27f42621a6ff7d53"
+    },
+    "crates/ironleaf-java/src/play.rs": {
+      "bytes": 19468,
+      "sha256": "3e3b23094ff5c3c6d61348c98907c88a889a28024df66605bfe9d61e40cb76ff"
+    },
+    "crates/ironleaf-java/src/play_disconnect.rs": {
+      "bytes": 3510,
+      "sha256": "45aee764e058b22359ccd54185773faebe2d3ad7e0ad451b9939ab79a52bf4de"
+    },
+    "crates/ironleaf-java/src/play_frame.rs": {
+      "bytes": 3200,
+      "sha256": "1f673a7fb1b11db2083980ef178651ad0e1cf52f64f963b18cc3f798552a21ba"
+    },
+    "crates/ironleaf-java/src/profile.rs": {
+      "bytes": 2182,
+      "sha256": "b8f65f4a031d715e005f6251e61a0174e9e5a47f569f92fc26cff3022ef0ed1c"
+    },
+    "crates/ironleaf-java/src/retained_sizes.rs": {
+      "bytes": 868,
+      "sha256": "64060427d3d46bc3326409924c4ca08e1834e74b64502eb55efa5fd4afd25595"
+    },
+    "crates/ironleaf-java/src/section_wire.rs": {
+      "bytes": 10615,
+      "sha256": "d4d0a0387cebe75e72ea656dba01d0d1bc1f1e5c5a318c5b44131e34424f1b91"
+    },
+    "crates/ironleaf-java/src/session.rs": {
+      "bytes": 7063,
+      "sha256": "9fb58bf2c729f84deab1f4ebfb05498efb11998722b35052a169028704028780"
+    },
+    "crates/ironleaf-java/src/session_response_body.rs": {
+      "bytes": 4096,
+      "sha256": "888c0913d111533a7f762ba1573c6ce8abc0b70a8ad2610331cec2d22860e2e3"
+    },
+    "crates/ironleaf-java/src/status.rs": {
+      "bytes": 6803,
+      "sha256": "cdd710a45c67a296bacf4793b20e98f7dd9ef4cc5013929549b50633e127eb08"
+    },
+    "crates/ironleaf-java/src/stream.rs": {
+      "bytes": 11508,
+      "sha256": "668bd767eabd841fcb395cf40514099f33bfebd8827b160bf34cb3d8196f9c64"
+    },
+    "crates/ironleaf-java/src/teleport.rs": {
+      "bytes": 8928,
+      "sha256": "5f9a79a6c01dcdcff669f78844da17ce43d8ba34cab83d6c8bbf169563043b9a"
+    },
+    "crates/ironleaf-java/tests/action_position.rs": {
+      "bytes": 7599,
+      "sha256": "e73f4f4471d51a048a2beb89cfee2a80be6360abe575d9fed6cc61a87a43529b"
+    },
+    "crates/ironleaf-java/tests/auth_contract.rs": {
+      "bytes": 13060,
+      "sha256": "5c692b265362320aecf8e3f1bf21b0393272a16e7ee4dcafa612d1e27498c9ed"
+    },
+    "crates/ironleaf-java/tests/auth_destination.rs": {
+      "bytes": 5416,
+      "sha256": "c87e08f078211475e9938b0b6016dea3b0513f97b4949a7cefa563975b01b920"
+    },
+    "crates/ironleaf-java/tests/bootstrap_state.rs": {
+      "bytes": 11571,
+      "sha256": "00811ea76ea721aedf26a86b50ee5d883ef9278832b2dd4dbc78d9994421b1bc"
+    },
+    "crates/ironleaf-java/tests/chunk_builder.rs": {
+      "bytes": 11005,
+      "sha256": "3480ff37c4cf8ac4e69b57c886c0f7b553337b5c787f3c640d1609c97ca8aa83"
+    },
+    "crates/ironleaf-java/tests/chunk_builder_frame.rs": {
+      "bytes": 3549,
+      "sha256": "3c9ea123ad72c8762b5455112ffeb8080b9016d853a90d427d4fe8429682005c"
+    },
+    "crates/ironleaf-java/tests/chunk_semantics.rs": {
+      "bytes": 14037,
+      "sha256": "36290f5cc0c9911200bff8e0e6f2a7d5f8816d5691510023193b8c9688719806"
+    },
+    "crates/ironleaf-java/tests/configuration.rs": {
+      "bytes": 17333,
+      "sha256": "a2a62723012313655ee52c1f57c02e5bff2ee1c53a19babab914053d6edf6da9"
+    },
+    "crates/ironleaf-java/tests/configuration_builder.rs": {
+      "bytes": 10059,
+      "sha256": "b33d00fbdddc06eb3ca6ee333db76d390cde838e2b45a590334e186439132c62"
+    },
+    "crates/ironleaf-java/tests/configuration_exchange.rs": {
+      "bytes": 38806,
+      "sha256": "7393b77edb9044a05fa7d0b2ddc24ec9f9889588b9d55cfeead2d1fb975796b3"
+    },
+    "crates/ironleaf-java/tests/configuration_frame.rs": {
+      "bytes": 8214,
+      "sha256": "23842f631a709c9de6862e4c47eed71d90f7ed5c60513634175dd226e9843944"
+    },
+    "crates/ironleaf-java/tests/configuration_nested.rs": {
+      "bytes": 18118,
+      "sha256": "31dcb70d430d417946d8d6449e8988ff33d1cafc0e29fdc6a5b486ccdbad41a2"
+    },
+    "crates/ironleaf-java/tests/connections.rs": {
+      "bytes": 18819,
+      "sha256": "76e37ab50c295bcd15f3a638d937dbbb02e343148e0a93edd4265aa31d94955e"
+    },
+    "crates/ironleaf-java/tests/core_profile.rs": {
+      "bytes": 16154,
+      "sha256": "0a721cd05ed2f58e02f5d73785d5abbd763abce992e6239c820f88e1dfe0d5ef"
+    },
+    "crates/ironleaf-java/tests/core_profile_preview.rs": {
+      "bytes": 10569,
+      "sha256": "9ea2fe6b5bb8e62367606bc358cf55a671169ff6b7abeebc31199b3080493eaf"
+    },
+    "crates/ironleaf-java/tests/correlation.rs": {
+      "bytes": 24395,
+      "sha256": "be6b36b5c7999e4c23640d85b1dd38278f7d52c21e6e3ba1ba0181d29b7f8694"
+    },
+    "crates/ironleaf-java/tests/delivery_chunk_tests.rs": {
+      "bytes": 4206,
+      "sha256": "88797def8f25d64ed871def2f62d4e1d020c08ce8d9799fdd49da5c8cb0ca0af"
+    },
+    "crates/ironleaf-java/tests/delivery_receipts.rs": {
+      "bytes": 13944,
+      "sha256": "f3e374a8f90b085d2e12a28ed70f26ac22704a70344596d30c13bc8eaaadfc75"
+    },
+    "crates/ironleaf-java/tests/delivery_scheduler.rs": {
+      "bytes": 16662,
+      "sha256": "041feb70d52b72b57759ee8735e2de0c3f3885b776f4dec8b08e789dbadb338e"
+    },
+    "crates/ironleaf-java/tests/delivery_tests.rs": {
+      "bytes": 10421,
+      "sha256": "751518dee29bc898cc7311873b98d8e4cef4f7037a1670c522fdb38561bbf821"
+    },
+    "crates/ironleaf-java/tests/driver.rs": {
+      "bytes": 18436,
+      "sha256": "31984da776c9f731093825674e425455e586c27752a90bd83cfb4cf7e8ccb5ec"
+    },
+    "crates/ironleaf-java/tests/gameplay.rs": {
+      "bytes": 20037,
+      "sha256": "8b71936310a6f9c23dda0961addea30009804e9a3bcaa0136059e619e07d2923"
+    },
+    "crates/ironleaf-java/tests/gameplay_inventory.rs": {
+      "bytes": 13858,
+      "sha256": "5d9fd35dd0b407ccda71730f213f168e0d806c3e31e94b9f8ac79068f9cdf713"
+    },
+    "crates/ironleaf-java/tests/gameplay_relay_vectors.rs": {
+      "bytes": 15276,
+      "sha256": "1a0db4b6e937706da4b4eb3f2c504f7059ded16bfe13bffc7745dcdf9349da15"
+    },
+    "crates/ironleaf-java/tests/java26_3_candidate.rs": {
+      "bytes": 27163,
+      "sha256": "863f09617ed7b55b870960f6cb49421be67206a6ba9602717732ddb6f70421b0"
+    },
+    "crates/ironleaf-java/tests/join.rs": {
+      "bytes": 13800,
+      "sha256": "41e295d0a5bf91c690df4440361555fc18058cbc70ed60f3d497a8ace4c89b93"
+    },
+    "crates/ironleaf-java/tests/level_setup.rs": {
+      "bytes": 17568,
+      "sha256": "944f7ce90727da7bf88d12a9e5b9ac3779992eccdae10c32a95a017cbdeed4f1"
+    },
+    "crates/ironleaf-java/tests/login.rs": {
+      "bytes": 22175,
+      "sha256": "ee91267714afd2198068f72ae3b0062dfffb24590e66dc2e2a09bbd3801be7b5"
+    },
+    "crates/ironleaf-java/tests/login_gate.rs": {
+      "bytes": 2563,
+      "sha256": "0f7e2fa700e0d9e717697d8c7a7ab2673c616cf6db557e7696e498978d4a97b7"
+    },
+    "crates/ironleaf-java/tests/packed_position.rs": {
+      "bytes": 4065,
+      "sha256": "b9bc0cbfecaa52e974c7d245f4851f3ae1e496fe7ea03f9df8c1e2909c833cdc"
+    },
+    "crates/ironleaf-java/tests/play.rs": {
+      "bytes": 12661,
+      "sha256": "75ff7cd67075e1d8033b3465e93f9ba27a73c8611472281184ed0e696345679b"
+    },
+    "crates/ironleaf-java/tests/play_control.rs": {
+      "bytes": 3676,
+      "sha256": "8de1b5eb08402ad383b2bf9f90cb92b5812db9b288129744f60880532cd8b093"
+    },
+    "crates/ironleaf-java/tests/play_frame.rs": {
+      "bytes": 5598,
+      "sha256": "159e1add480e3564670aa7d1e9988d612aafa59cb9d0463cebc17242290ea747"
+    },
+    "crates/ironleaf-java/tests/section_wire.rs": {
+      "bytes": 10648,
+      "sha256": "190668e5c87f94b97f97a6a072d1ee83dca3308152f362d3ba285903f1f1b9f2"
+    },
+    "crates/ironleaf-java/tests/session_contract.rs": {
+      "bytes": 13889,
+      "sha256": "f4c60552cc6fc448b07ef17fdb6b888dac688d4ca799d6e07c53dd9709ee673a"
+    },
+    "crates/ironleaf-java/tests/session_response_body.rs": {
+      "bytes": 4652,
+      "sha256": "b757f51a435b51818bfb4f3fa78580807caad0d300004351ed648132a38339b1"
+    },
+    "crates/ironleaf-java/tests/stream.rs": {
+      "bytes": 22310,
+      "sha256": "18641462f36e03f87dac57effbb83c083370c9c93d468c09d1c129ba53ccf140"
+    },
+    "crates/ironleaf-java/tests/teleport.rs": {
+      "bytes": 18830,
+      "sha256": "5a70fb0d0db437d45c468ef2e9f0186476bdda06b23658b119374e3773fafba1"
+    },
+    "crates/ironleaf-model/Cargo.toml": {
+      "bytes": 188,
+      "sha256": "1c664b41e8c7d614efc16d25837f2d43b3903a8eca6395f33e3824e65868f522"
+    },
+    "crates/ironleaf-model/src/lib.rs": {
+      "bytes": 935,
+      "sha256": "e2ae9ad088e759f9b37f69fcedadfaef242d175b362aebbaf80ac71a00aaf31b"
+    },
+    "crates/ironleaf-nbt/Cargo.toml": {
+      "bytes": 248,
+      "sha256": "668821ace6d2fabeef3be0b101670c39c45dc7a125145a9294811ae44f8a3221"
+    },
+    "crates/ironleaf-nbt/src/lib.rs": {
+      "bytes": 7952,
+      "sha256": "e3bd7264d27202e34e8f566a4d23391e72fda993cb7e2d7e198ff480d07c07d3"
+    },
+    "crates/ironleaf-nbt/src/text.rs": {
+      "bytes": 5540,
+      "sha256": "edc9237fb7d62343befbf1a6d26ab4c1884c89ced4b18f8387f7e9bf6779ae7d"
+    },
+    "crates/ironleaf-nbt/src/text_write.rs": {
+      "bytes": 3146,
+      "sha256": "71ffe44f19f750e1f93e1814674c932c5f43bf026d36f0c668338770bd0b9d8f"
+    },
+    "crates/ironleaf-nbt/src/views.rs": {
+      "bytes": 10879,
+      "sha256": "2a2123092fc609843741afd5aa835393ef8ed68de8381a9aff9cd6890680d4b3"
+    },
+    "crates/ironleaf-nbt/tests/nbt_contract.rs": {
+      "bytes": 12599,
+      "sha256": "9caf15770f9b36edbc59095bff9fe7013c63648e73502dc45acffd040bbd7569"
+    },
+    "crates/ironleaf-nbt/tests/text.rs": {
+      "bytes": 10656,
+      "sha256": "5ea9a0b3c2857b49efcd61d0879840da0f746f32cf09245d3ef8cf5e1b2031f9"
+    },
+    "crates/ironleaf-nbt/tests/text_write.rs": {
+      "bytes": 7236,
+      "sha256": "3d068666949312690a8c6189f4aa059f1fa1a87bb3deeeddc097b02914840247"
+    },
+    "crates/ironleaf-nbt/tests/views.rs": {
+      "bytes": 10571,
+      "sha256": "f2ade399331fc829b62a15673e0691302dece3f00f3652bec0b81644280c16ea"
+    },
+    "crates/ironleaf-playtest-host/Cargo.toml": {
+      "bytes": 1531,
+      "sha256": "c5e742b28e61b1adbc3bd165b1648aeb143e4f42a083573fe934bdd0407c6b58"
+    },
+    "crates/ironleaf-playtest-host/src/assembly.rs": {
+      "bytes": 12090,
+      "sha256": "7ed8e1b6031f25e31b07209a1f4078e353299fdfa3efca715b6de900a098524e"
+    },
+    "crates/ironleaf-playtest-host/src/config.rs": {
+      "bytes": 9871,
+      "sha256": "0605e49adf0f00376317d52683b51fb7d775cfde92172750e8dbc046ffe3ae3b"
+    },
+    "crates/ironleaf-playtest-host/src/handshake_pump.rs": {
+      "bytes": 3627,
+      "sha256": "f8533c9e8b5ac48a07a7abdaf0468f503c7a6c451983c92a141473eaaeb4a16d"
+    },
+    "crates/ironleaf-playtest-host/src/launch.rs": {
+      "bytes": 7074,
+      "sha256": "f7f710eac1b8eaeae14d40c7d8d829658d38de6f301da1d6f3f4122915b888e2"
+    },
+    "crates/ironleaf-playtest-host/src/lib.rs": {
+      "bytes": 471,
+      "sha256": "885fb3f333cb46eed63223632baebc8000f05119c042da13d9bac59981ef116e"
+    },
+    "crates/ironleaf-playtest-host/src/main.rs": {
+      "bytes": 3670,
+      "sha256": "b549aac68418fb5aced94d2f09cd9286fe9c7a7faa90386c4ea9e563878499ae"
+    },
+    "crates/ironleaf-playtest-host/src/runtime.rs": {
+      "bytes": 17056,
+      "sha256": "d01fa12166bd275aa45039689d61639e0c36cf3d218325091477c8cf573b20ee"
+    },
+    "crates/ironleaf-playtest-host/src/session_pipeline.rs": {
+      "bytes": 11364,
+      "sha256": "0e27bc07f66a6a3aba6971d4971e98b1a07d200c43462b758ee100910e23dc9f"
+    },
+    "crates/ironleaf-playtest-host/src/world_session.rs": {
+      "bytes": 20109,
+      "sha256": "a4558e079bba892c993423cec6d8f6b578e96a060a9813e1703ff1c81be5a5a9"
+    },
+    "crates/ironleaf-sim/Cargo.toml": {
+      "bytes": 250,
+      "sha256": "58e2f44598a91a5468684544acf69d6d83baa6e091ebb0891bd1aa602cd46de2"
+    },
+    "crates/ironleaf-sim/src/inventory.rs": {
+      "bytes": 4818,
+      "sha256": "4419de1125a7bce2bc044f69377e091f7f6b595e275ca0a04c310f40daa816c4"
+    },
+    "crates/ironleaf-sim/src/lib.rs": {
+      "bytes": 3996,
+      "sha256": "99274767a3dbdf42fa1038b54f7253671d021bec311243553e119c32660e6437"
+    },
+    "crates/ironleaf-sim/src/movement.rs": {
+      "bytes": 3623,
+      "sha256": "0ede8dd8ae46609a3dcf6e8c05abb2d5883251f2bf11e027b28bd7d38b3574bc"
+    },
+    "crates/ironleaf-sim/src/queue.rs": {
+      "bytes": 2506,
+      "sha256": "be0695ec7c61c2cf831dda851eed764cd6f0a16593e3702c7bab9531f919788a"
+    },
+    "crates/ironleaf-sim/tests/contracts.rs": {
+      "bytes": 8325,
+      "sha256": "589b3c093afc4530e497f9e13821eeea4f6530d1ef8719c05e662e30e8fb9b8f"
+    },
+    "crates/ironleaf-sim/tests/movement.rs": {
+      "bytes": 8302,
+      "sha256": "454af0bc7e5325b045b3c34b005bf6025a95b05b573f0c05d86b5485eeeaabfd"
+    },
+    "crates/ironleaf-sim/tests/queue.rs": {
+      "bytes": 6320,
+      "sha256": "87d09604722308c728a8e4ef62a138dd69722e4ee60455b437d4ac98168666d9"
+    },
+    "crates/ironleaf-status-host/Cargo.toml": {
+      "bytes": 322,
+      "sha256": "9f847f7e4aa0ef89cf34c463eb3504e527a90a8d419027df28044c45e0ba244d"
+    },
+    "crates/ironleaf-status-host/src/config.rs": {
+      "bytes": 5902,
+      "sha256": "38c9476c30c0cd0fbcc12cbdbb26fb105024557ffd74396157899bb05e20b589"
+    },
+    "crates/ironleaf-status-host/src/lib.rs": {
+      "bytes": 140,
+      "sha256": "bf32f5f35602d776cbb119e99c2c12fa85cc9b9bc194f110a1264b4b338de13f"
+    },
+    "crates/ironleaf-status-host/src/main.rs": {
+      "bytes": 1750,
+      "sha256": "af756166753fd12b11a60e438c753d675bc5e824058a16047de07754ff0a5edf"
+    },
+    "crates/ironleaf-status-host/src/runtime.rs": {
+      "bytes": 11298,
+      "sha256": "17d2c9dfa893d33505e6763e8de0d1cae8ecf06d8b9b83cf0d12039379d216a1"
+    },
+    "crates/ironleaf-status-host/src/transport.rs": {
+      "bytes": 2024,
+      "sha256": "b2688e02ef5b4b1b1c885b8b259f9f970f3a03bd5f3d3bbd8acb183346bca017"
+    },
+    "crates/ironleaf-status-host/tests/config.rs": {
+      "bytes": 3328,
+      "sha256": "62a6c54877faee2d204a0c8207e63b101eb94a0350e8f7ea7c923e6ecd6e521f"
+    },
+    "crates/ironleaf-status-host/tests/status_path.rs": {
+      "bytes": 13177,
+      "sha256": "3e2999971df1157344d30a822cfed364e7ce7c332aa87bddc40eb33d79cf9d26"
+    },
+    "crates/ironleaf-status-host/tests/transport.rs": {
+      "bytes": 1410,
+      "sha256": "8fa70315c58a94acb88458e2c34c18085e2b0ed1e8100a835cd6c1aa6ec5a987"
+    },
+    "crates/ironleaf-storage/Cargo.toml": {
+      "bytes": 392,
+      "sha256": "d3494b2568fe1d04f74c7054dc9c2d5c1136b57912c026f3b225727dc698a51e"
+    },
+    "crates/ironleaf-storage/src/actors.rs": {
+      "bytes": 9193,
+      "sha256": "d6e8f8a080fa57b82666482504cc2e6a72ee383d9583dd03b9d3e95f574ad940"
+    },
+    "crates/ironleaf-storage/src/fresh_root.rs": {
+      "bytes": 12260,
+      "sha256": "8e3623ce57b7da9f8351a21aaed50be4d31493fccd8e0dbb3ba4e6168640e37e"
+    },
+    "crates/ironleaf-storage/src/host.rs": {
+      "bytes": 16943,
+      "sha256": "1f739033099d835377b1749f8e7b0be162650d8db7aa9824a18963e9de2dec44"
+    },
+    "crates/ironleaf-storage/src/host/observation.rs": {
+      "bytes": 11664,
+      "sha256": "61bce8e7c2ae12cab97a3f2d2a10402bf7496d998e20757eb3877cfb5f94ee5a"
+    },
+    "crates/ironleaf-storage/src/host/playable.rs": {
+      "bytes": 26305,
+      "sha256": "0da497891d0c811fd1460e488623537ce1eebffd8bf3c93b81bf5f19d44fa2b5"
+    },
+    "crates/ironleaf-storage/src/journal.rs": {
+      "bytes": 15450,
+      "sha256": "ad01ccf50675b3e6a6c7522ad68b791e1da5c9b74d9ec4403600fc73c1556d29"
+    },
+    "crates/ironleaf-storage/src/lib.rs": {
+      "bytes": 10500,
+      "sha256": "4885f28ad29818e31ac6ba6ddb2a4c22b39f24abe0edd33ff93fe75f6353334a"
+    },
+    "crates/ironleaf-storage/src/playable.rs": {
+      "bytes": 12158,
+      "sha256": "d630ad4fa418374b5884da27fb7c7ba310791fd3148a064de54276d2cb57ca83"
+    },
+    "crates/ironleaf-storage/src/resume_root.rs": {
+      "bytes": 8248,
+      "sha256": "ab5900ae77a3da5175e636c827ec72eacce6f22dcb940d3a3097e93bb4d741da"
+    },
+    "crates/ironleaf-storage/tests/actor_records.rs": {
+      "bytes": 10294,
+      "sha256": "156b93a7335e8e47ec6c754a947a148fc210758e97a22f010308275e89b6b2a7"
+    },
+    "crates/ironleaf-storage/tests/host.rs": {
+      "bytes": 12375,
+      "sha256": "a6d1fbefe5770bd2fe8c3b2577570c20d88563ecbd5e66d0210ad36e5328b80d"
+    },
+    "crates/ironleaf-storage/tests/journal.rs": {
+      "bytes": 12255,
+      "sha256": "4a7f11b9969a7169e7fbb541082c613a8a217a38cf299d3c4a31d5784d2c44d4"
+    },
+    "crates/ironleaf-storage/tests/observation.rs": {
+      "bytes": 10746,
+      "sha256": "ad4d0c37eadf3765669ddf56979f30bb94fb4cfd2f9dbad32fa665245f6ae9c7"
+    },
+    "crates/ironleaf-storage/tests/playable.rs": {
+      "bytes": 18934,
+      "sha256": "856c160c77c7a59ed65a95f59040808c897b0d23fff9e18121c13b2feaf692ab"
+    },
+    "crates/ironleaf-storage/tests/record.rs": {
+      "bytes": 13899,
+      "sha256": "6247720c79951018c271ae717633e6fd6d5a78b52722b0044606eaa7bdee522a"
+    },
+    "crates/ironleaf-wire/Cargo.toml": {
+      "bytes": 187,
+      "sha256": "e05362fac14df3dfc5b4e1c9724d2806c5a23b890815fe2f63e5203b36746d6e"
+    },
+    "crates/ironleaf-wire/src/frame.rs": {
+      "bytes": 3108,
+      "sha256": "11407e0229dfe4c03415b5e4be7e8a64d2fb2b9b0c284ac1ef361a0a391eed26"
+    },
+    "crates/ironleaf-wire/src/lib.rs": {
+      "bytes": 376,
+      "sha256": "fdcbad743dc8997fd9ca24bd36035ae69e0dc7903f96eacf04f3767ae6830788"
+    },
+    "crates/ironleaf-wire/src/primitive.rs": {
+      "bytes": 4410,
+      "sha256": "60a4eaf6c73b5249c549f22d2614aa377635107818d2d029c2ca115daaff2801"
+    },
+    "crates/ironleaf-wire/src/profile.rs": {
+      "bytes": 1270,
+      "sha256": "d7e9f01f7cbd2c1de1cf6ef81c682632fac17798717abf55207f19cd048f9b18"
+    },
+    "crates/ironleaf-wire/tests/release_identity.rs": {
+      "bytes": 473,
+      "sha256": "80c4aed667dfca49dcee378d859c0d3d096d734691d6845918ec32ab5c314cc9"
+    },
+    "crates/ironleaf-wire/tests/string_contract.rs": {
+      "bytes": 4245,
+      "sha256": "9063f869e12df495873065bce564028551df5b51167819583e9fafc743736a81"
+    },
+    "crates/ironleaf-wire/tests/wire_contract.rs": {
+      "bytes": 4687,
+      "sha256": "ebdc9c441c1d126fc332007b5e22fb250c5b9ec8610430e9f5fa8fcd1835ea93"
+    },
+    "crates/ironleaf-world/Cargo.toml": {
+      "bytes": 252,
+      "sha256": "be1544d85fb7c4da3970781e44dbdb340560951a53a4a7509af5b1c45d1a2244"
+    },
+    "crates/ironleaf-world/src/flat.rs": {
+      "bytes": 3538,
+      "sha256": "b3420acc207dd3df631858ffc0253f19eccb27e3e3289c6f5825f69cfb37300d"
+    },
+    "crates/ironleaf-world/src/generation.rs": {
+      "bytes": 4595,
+      "sha256": "4b908d37c654f5f2e99e2c890b550c89af53e17c2d3ef25255e571f7bbacb6e1"
+    },
+    "crates/ironleaf-world/src/java_numeric.rs": {
+      "bytes": 3147,
+      "sha256": "7fb99bfac57af54ab604a11588199ccb65c576d915ad368126814fb4752ceb36"
+    },
+    "crates/ironleaf-world/src/lib.rs": {
+      "bytes": 7994,
+      "sha256": "26ca0801c58c5af62bb64a5dc8d4d9c9ad5a9704d8d026fcfeda1e739126b161"
+    },
+    "crates/ironleaf-world/src/snapshot.rs": {
+      "bytes": 7037,
+      "sha256": "1d32eeb114db1e8efecc9b3ed1e0b0ae26941072b84408627b727c248ddc80dd"
+    },
+    "crates/ironleaf-world/tests/flat.rs": {
+      "bytes": 9195,
+      "sha256": "771365eec1dca75f0fe8f4c667356a97c315643e2cdfeb03d964a463a174adf1"
+    },
+    "crates/ironleaf-world/tests/generation.rs": {
+      "bytes": 6694,
+      "sha256": "2474356b4e6a5dfa7ae1eecf5aa0bbab43428e3f121940b7c5cb2d40830f531c"
+    },
+    "crates/ironleaf-world/tests/java_numeric.rs": {
+      "bytes": 4889,
+      "sha256": "535830a2f749aa158f7f52cc929cb4ca6b636be630a97ef4f3fae2b021103b75"
+    },
+    "crates/ironleaf-world/tests/restore.rs": {
+      "bytes": 6420,
+      "sha256": "fbce7dbd6edcac039149b2df0fab541bc3994e50ea2c8a11b19f9c9c3dd4bbbe"
+    },
+    "crates/ironleaf-world/tests/snapshot_codec.rs": {
+      "bytes": 7856,
+      "sha256": "9f7754de6afb5fa81e48cd56514b3ddf842ed9adb3d895b61498d1456f62249d"
+    },
+    "crates/ironleaf-world/tests/snapshot_validation.rs": {
+      "bytes": 5208,
+      "sha256": "0c17a63c6a8037b73da013ec7d486d137b57da17b3ca7be8ea7b90e5ec35e81a"
+    },
+    "crates/ironleaf-world/tests/store.rs": {
+      "bytes": 5502,
+      "sha256": "81cff1f1d3ddf005abd5d245d07c98c8cdc4f00d6939d41dd453a15fb72910bb"
+    },
+    "fixture/CASE_CONTRACTS.json": {
+      "bytes": 3507,
+      "sha256": "bfb9c097cda00d7128d37583507a2778a0951b46779b8ddd6e04f173c35bec2b"
+    },
+    "fixture/Cargo.lock": {
+      "bytes": 42170,
+      "sha256": "542fba7fff840a4ead6234631ff0b39374c8d35ee4d2be1d5689bea906c7160e"
+    },
+    "fixture/Cargo.toml": {
+      "bytes": 1164,
+      "sha256": "9bc60349ce2163fdca1cb4cbb80182143639e44c80acb5a68cf42df22370aabf"
+    },
+    "fixture/cfb8.c": {
+      "bytes": 2985,
+      "sha256": "29eb498a47cd15697deb90046e4c49908309d930afa8416e2384878a1b9da273"
+    },
+    "fixture/cfb8.py": {
+      "bytes": 1024,
+      "sha256": "5c127bef90f9b2f564af0e662779d7ddcd248e6b7d157adf916a8cd3dbafe956"
+    },
+    "fixture/legacy-ca8bf7e-evidence/cargo-metadata.json": {
+      "bytes": 1417297,
+      "sha256": "7d53a90f32f9c38b21d09066fa56de5a4402622205b8f385e3bca881d6b85d7f"
+    },
+    "fixture/legacy-ca8bf7e-evidence/constructor-audit.json": {
+      "bytes": 41289,
+      "sha256": "787ca0812c535559b9c78a6db3b1b46e6768a4cacd6f5936c03e2c6e9782f435"
+    },
+    "fixture/legacy-ca8bf7e-evidence/image-loader-inputs.json": {
+      "bytes": 1033,
+      "sha256": "02a736ec398c4793644763fcd99a549633205a4148865396242080f81e74afdc"
+    },
+    "fixture/legacy-ca8bf7e-evidence/partial-binary-inventory.json": {
+      "bytes": 763,
+      "sha256": "4c53a076d7f3f4e6e5abe0218c95903dee5f0f74f861103278580568a04b5245"
+    },
+    "fixture/legacy-ca8bf7e-evidence/vendor-source-receipt.json": {
+      "bytes": 79491,
+      "sha256": "0039b3a45e082599ad276e0e61f935c04e17b8295cad7879cd549bcca3ab53bc"
+    },
+    "fixture/peer.py": {
+      "bytes": 10909,
+      "sha256": "983ff27cdb4535fad8edd5f154cc6548be38225daa3e6b3263ca86a4594d9fca"
+    },
+    "fixture/reference.py": {
+      "bytes": 2810,
+      "sha256": "75b416780de0185e7cb8a50f3ee37fd518f79af492ba1fd05c894c599e102d92"
+    },
+    "fixture/run.py": {
+      "bytes": 2294,
+      "sha256": "13eeb136c3c8ed2883253cd39f8e9ef1dc59643dc685d81c51a1ef396dd411b2"
+    },
+    "fixture/server.py": {
+      "bytes": 8324,
+      "sha256": "9b56a126693f1d5e7efb69ed2cb6b57693b0a2fe39e534a39c0a24b73d4c49d0"
+    },
+    "fixture/src/diagnostic.rs": {
+      "bytes": 10082,
+      "sha256": "e8b4a8b2ce11c336ffdb1092610c7a835734d269b3e7844efcc9f2d902b34b9e"
+    },
+    "fixture/src/main.rs": {
+      "bytes": 15098,
+      "sha256": "4b3f4fecda61946202e44b1882513af9a963eb5ca5610e6e5d7b4bc15d3af4eb"
+    },
+    "fixture/src/production_replacement_drivers.rs": {
+      "bytes": 2326,
+      "sha256": "f2e87d0b173a4e8d690893284ee183d2c29a183fdbdc5dffbaf65613eac97e98"
+    },
+    "fixture/static-audit.py": {
+      "bytes": 5342,
+      "sha256": "2460c10e51e9ffdec52c50423eb994331939a49125bc05f0fc60bb93c2748424"
+    },
+    "fixture/supervisor.py": {
+      "bytes": 17107,
+      "sha256": "dc63b00197355973997b7bc8c1d3e83e6775ede81adac62135ebd677700f4a21"
+    },
+    "fixture/worker.py": {
+      "bytes": 5048,
+      "sha256": "72cc8f2b9fe22081653d6b19feb025562de53bf08745f24bc1bc70e89522629f"
+    },
+    "scratch/attempt-budget-candidate/Cargo.lock": {
+      "bytes": 637,
+      "sha256": "b66b12ca56dc19759ecb9d69fc9228acfdb39bc203a8b2f23f1fada3033fd6c0"
+    },
+    "scratch/attempt-budget-candidate/Cargo.toml": {
+      "bytes": 492,
+      "sha256": "9dd46c382f2f97dc2442b0ffb27ddf86c66b3bcdbe7f384467e5448d7e2ff5b0"
+    },
+    "scratch/attempt-budget-candidate/README.md": {
+      "bytes": 4511,
+      "sha256": "2fff6579c0325fa5d0f5686af5a073ce9b773b6009f014c50880821a65236e56"
+    },
+    "scratch/attempt-budget-candidate/SHA256SUMS": {
+      "bytes": 386,
+      "sha256": "f32c78e27aa10d93c6fe86d0e94d8276be6bd8ca1d61acff9ba26cb86da1780f"
+    },
+    "scratch/attempt-budget-candidate/src/lib.rs": {
+      "bytes": 8563,
+      "sha256": "6c3efa0508c25ab6501891975daea4d7d8c6d6743bab2fda8a9d642d657ab787"
+    },
+    "scratch/attempt-budget-candidate/src/tests.rs": {
+      "bytes": 13678,
+      "sha256": "3a785981fab192ca0a607c8ac37ed0f73f1a9394de1a70b08f6cc575c036a83c"
+    },
+    "scratch/attempt-worker-candidate/Cargo.lock": {
+      "bytes": 177,
+      "sha256": "4a6b63e64781da4df35e3f8fab75a0f8230ce4000a41737c2c5a9dcf2adf3e02"
+    },
+    "scratch/attempt-worker-candidate/Cargo.toml": {
+      "bytes": 325,
+      "sha256": "65cf60bcfaf9838e95333ac65fdcee25dc46ba87622392286f28cd244bd57477"
+    },
+    "scratch/attempt-worker-candidate/README.md": {
+      "bytes": 4684,
+      "sha256": "ed43b4c055e5793182d54fb128e5d248e6f91b04755d8b16886084a649a6c1a8"
+    },
+    "scratch/attempt-worker-candidate/SHA256SUMS": {
+      "bytes": 630,
+      "sha256": "e3b2540affa9da1dcfd8f09f3d8eb3eddfa0f12fe0a7878ab0f4fb68e84fd972"
+    },
+    "scratch/attempt-worker-candidate/src/core.rs": {
+      "bytes": 15303,
+      "sha256": "bc0ae631c1f0882e9ed5e445ad812da34492f787b37ab3e530722248dd7837c8"
+    },
+    "scratch/attempt-worker-candidate/src/core_tests.rs": {
+      "bytes": 14170,
+      "sha256": "92395de3628e09c10da3081639a9340c327d0b1796c9752d1ba30af2f54b1130"
+    },
+    "scratch/attempt-worker-candidate/src/dummy.rs": {
+      "bytes": 2704,
+      "sha256": "04c51248fa9c8979c78bb60158b1179af0d079fb124dd23be2c2960f2d383a2d"
+    },
+    "scratch/attempt-worker-candidate/src/lib.rs": {
+      "bytes": 243,
+      "sha256": "708ed78db46f485e2f76a2d1061cf6ebc4eb61a78b127502db208bdf92ee037f"
+    },
+    "scratch/attempt-worker-candidate/src/platform.rs": {
+      "bytes": 14306,
+      "sha256": "79671da5ed0c86ee5ef97aeb75792aa02b47256e3239143b8977bc2c3195b201"
+    },
+    "scratch/auth-admission-candidate/Cargo.lock": {
+      "bytes": 41439,
+      "sha256": "80617e3ee352ddc229fd99d8b9ee8a14d110590bfb507f025ee711ba6d41ba98"
+    },
+    "scratch/auth-admission-candidate/Cargo.toml": {
+      "bytes": 1578,
+      "sha256": "640ec214b86a80d1ce13a189d94033c55574ec1acb929570076b63be680e7bf4"
+    },
+    "scratch/auth-admission-candidate/README.md": {
+      "bytes": 9414,
+      "sha256": "ee5628a64d73c2ffd99a9c13b3e8319c5dbe07c07c6d5c591629ce7596ce0a33"
+    },
+    "scratch/auth-admission-candidate/SHA256SUMS": {
+      "bytes": 1132,
+      "sha256": "9a8d8981a370e0c279529ea603fbde68ef0472191feaf27b50cad52cedcd3518"
+    },
+    "scratch/auth-admission-candidate/src/actual.rs": {
+      "bytes": 47817,
+      "sha256": "c85e2ab769ed2906f8e9be4f6f871e718831093da8136ff8853062c1b5eb953c"
+    },
+    "scratch/auth-admission-candidate/src/handoff.rs": {
+      "bytes": 44703,
+      "sha256": "642d659f8a94a5027178155bee44db854a698731e0c4b5463b69ac76e922122b"
+    },
+    "scratch/auth-admission-candidate/src/intro.rs": {
+      "bytes": 7481,
+      "sha256": "fe7df2e09324b6bd7adc5ce822bd592c8b183e5bff77bde73970af01d8ce5fbd"
+    },
+    "scratch/auth-admission-candidate/src/intro_tests.rs": {
+      "bytes": 9417,
+      "sha256": "629ca18a2a25bb68d3fe1b2680d26bd9d193bee0b79170cf52b28a2a242348a6"
+    },
+    "scratch/auth-admission-candidate/src/lib.rs": {
+      "bytes": 4466,
+      "sha256": "9521ee20764f4d7bc3a4c9e2e2a40734dec1354deb5b2439a7029be53478b554"
+    },
+    "scratch/auth-admission-candidate/src/listener_session.rs": {
+      "bytes": 13141,
+      "sha256": "abf3453a3d28cda95647a7e57e2a85aec86156986475b398d8a1aa283943a622"
+    },
+    "scratch/auth-admission-candidate/src/policy.rs": {
+      "bytes": 17908,
+      "sha256": "3c91fd11ed469cb300e3e7dd585a887465b6ca96465b87ce1c273e1d506c508a"
+    },
+    "scratch/auth-admission-candidate/src/socket.rs": {
+      "bytes": 12363,
+      "sha256": "bed0b5df1d8a7ebfcadde84d1efb04724a1cc53e70b4af279476f25df1c5546d"
+    },
+    "scratch/auth-admission-candidate/src/socket_tests.rs": {
+      "bytes": 16293,
+      "sha256": "913b3a6fe7f18ed2f4f6026314f47a55a05e694988ac00b16dfada00f83cbd40"
+    },
+    "scratch/auth-admission-candidate/src/state.rs": {
+      "bytes": 6068,
+      "sha256": "8907f3f2006cfb1dec135cb831f1899cc39da60e214ca7f3f1ee8b64355c1135"
+    },
+    "scratch/auth-admission-candidate/src/state_tests.rs": {
+      "bytes": 7127,
+      "sha256": "47132169ac521db5e3cf80a1efb35c924389e588a229dd02058e00947aafaa1f"
+    },
+    "scratch/auth-json-candidate/Cargo.lock": {
+      "bytes": 172,
+      "sha256": "afa49aba27fe546756cfe89bc848e768e3000bfbdf2823fe155975c7baea0d1a"
+    },
+    "scratch/auth-json-candidate/Cargo.toml": {
+      "bytes": 258,
+      "sha256": "06b3b48d9d7cba07a7e9d3ee91e429c820a4b9e1069354b4e70581633eaaa5e9"
+    },
+    "scratch/auth-json-candidate/README.md": {
+      "bytes": 4635,
+      "sha256": "8b61c3efada93ca997378f99e3425a482001ed82090a9b1bdfdb5e8051686202"
+    },
+    "scratch/auth-json-candidate/SHA256SUMS": {
+      "bytes": 715,
+      "sha256": "70441eb41d8de960e917add83388fe6630f1bd9b968876bd374848b6a42dfc4a"
+    },
+    "scratch/auth-json-candidate/src/binding.rs": {
+      "bytes": 16885,
+      "sha256": "77fe5a41185ad8c1453e78c890ef1982fd911d025415fc8ddd1e5cc51e5604bc"
+    },
+    "scratch/auth-json-candidate/src/discovery.rs": {
+      "bytes": 2815,
+      "sha256": "1e0778d0be4cb6f0c646f635bbf20775820806d9e069e218e0e4039749fdd3ce"
+    },
+    "scratch/auth-json-candidate/src/json.rs": {
+      "bytes": 13884,
+      "sha256": "09fcf6021b870865832123f5537e7d27964371a6eb5c8cbb039a6f49af8c5b1a"
+    },
+    "scratch/auth-json-candidate/src/lib.rs": {
+      "bytes": 437,
+      "sha256": "b53dc9b8977ac122d26e551bd4573ec9021a9d1bfbabf58630e666925eb5b99b"
+    },
+    "scratch/auth-json-candidate/src/profile.rs": {
+      "bytes": 9335,
+      "sha256": "1e2a831d59c1b9f3296b3709e9263e1790236dc20fdf7d982b12e810f2e5b091"
+    },
+    "scratch/auth-json-candidate/tests/candidate.rs": {
+      "bytes": 21429,
+      "sha256": "67dbe09fc930cc5c654a8d6452c422c1dd20bdd168a96f54b5adb0da0191ed79"
+    },
+    "scratch/cipher-cutover-candidate/Cargo.lock": {
+      "bytes": 40193,
+      "sha256": "9ac8af0d8c0c35f49db589763eea4cc3ba7851725e242b5f49fde13b0aa37ed4"
+    },
+    "scratch/cipher-cutover-candidate/Cargo.toml": {
+      "bytes": 816,
+      "sha256": "804ce046056933f74ccda72d887a1ed748b6da0336d2f0cf2ed576db0c0f9d71"
+    },
+    "scratch/cipher-cutover-candidate/README.md": {
+      "bytes": 13699,
+      "sha256": "600a5b295112dfe4db5b14498c072fffb1391932609cfe4577785bd4ba2093a6"
+    },
+    "scratch/cipher-cutover-candidate/SHA256SUMS": {
+      "bytes": 466,
+      "sha256": "8c9459a4dbbe68814f8d47e622dd30e020b817a8f791c4eabbe93314f289fa43"
+    },
+    "scratch/cipher-cutover-candidate/src/lib.rs": {
+      "bytes": 458,
+      "sha256": "6c9c6b8eaa903798516eeca82fd335aa31b008d5d81c24dc0c75c1ce571bd9dc"
+    },
+    "scratch/cipher-cutover-candidate/src/owned.rs": {
+      "bytes": 63795,
+      "sha256": "6858f0765ad8e18b314915e6a74c12b938a4967c200d61a7a347c80c72a72b8a"
+    },
+    "scratch/cipher-cutover-candidate/src/policy.rs": {
+      "bytes": 13593,
+      "sha256": "ab239fec3121041f946dc3152e1bfcf2a7ce266d2ec43b313cb2e7a345465f14"
+    },
+    "scratch/http-candidate/Cargo.lock": {
+      "bytes": 39429,
+      "sha256": "32f930fa2c7a6e4facd9b8208d65e612fbaf81ef28bda880a0deaf0f9ae2fdb3"
+    },
+    "scratch/http-candidate/Cargo.toml": {
+      "bytes": 549,
+      "sha256": "6173151607c391603100fe1a0aca5b64819e00ee650deacd43009d67318bdd54"
+    },
+    "scratch/http-candidate/README.md": {
+      "bytes": 6137,
+      "sha256": "621cd19c98f8e8fba1ee4860c0248ef8cdd2238919c75580ef349099d67af5bf"
+    },
+    "scratch/http-candidate/SHA256SUMS": {
+      "bytes": 575,
+      "sha256": "2a4d7851cc0332ba6ca79071839d2596f9d0ec905398300086c61659cf32f72c"
+    },
+    "scratch/http-candidate/src/auth_destination.rs": {
+      "bytes": 4631,
+      "sha256": "9aa603c3ff0ca7bdedbfa3c52b758eceb1144c9ba1a9368559993c9f1d1b98ba"
+    },
+    "scratch/http-candidate/src/lib.rs": {
+      "bytes": 261,
+      "sha256": "54d5672ba25c305774368cb4f4a7af72506c18cdd79dac282a6ee4f24d3832f3"
+    },
+    "scratch/http-candidate/src/session_response_body.rs": {
+      "bytes": 4096,
+      "sha256": "888c0913d111533a7f762ba1573c6ce8abc0b70a8ad2610331cec2d22860e2e3"
+    },
+    "scratch/http-candidate/src/transport.rs": {
+      "bytes": 21201,
+      "sha256": "df410aa15ec44ea2897490cd724a0961e32e672e64cc5b70d456c182cab5ed1a"
+    },
+    "scratch/native-offline-candidate/ABI_INVENTORY.md": {
+      "bytes": 7122,
+      "sha256": "1990db513fc8682a5af428c34a1034afd88cfb9367c661be973abc8c4006e601"
+    },
+    "scratch/native-offline-candidate/Cargo.lock": {
+      "bytes": 177,
+      "sha256": "944c065d5b1b74b1692408fac61d067c674608b72f32e262fb7eaa1beeff414f"
+    },
+    "scratch/native-offline-candidate/Cargo.toml": {
+      "bytes": 317,
+      "sha256": "724cc52edc33c6c312853e570d991fc9571562176a2e58f9ed8d24d3bfd7298c"
+    },
+    "scratch/native-offline-candidate/README.md": {
+      "bytes": 11195,
+      "sha256": "166e82da9f18e457374f1d22284298e02948b5e4f6593b06940a701ca7729a44"
+    },
+    "scratch/native-offline-candidate/SHA256SUMS": {
+      "bytes": 1069,
+      "sha256": "e016245723b197153fe26ef08d24d666646935219b15e470130ad7024cfbbec4"
+    },
+    "scratch/native-offline-candidate/build.rs": {
+      "bytes": 1309,
+      "sha256": "34e81c2e42ac4d57282f32878d82e438bbae7ca939e6adafed79a2ab94078b58"
+    },
+    "scratch/native-offline-candidate/lint_outside_boundary.rs": {
+      "bytes": 186,
+      "sha256": "88c7c332dc395540004061055db8de198c19b404d0844418c56eb8998f2c5484"
+    },
+    "scratch/native-offline-candidate/lint_production_forbid.rs": {
+      "bytes": 222,
+      "sha256": "e845c748dc956dca7546ead999d5d9f43010f1e54575e3161d5944d321daaa5b"
+    },
+    "scratch/native-offline-candidate/native_not_send_sync.rs": {
+      "bytes": 322,
+      "sha256": "2bcd96f6876acf376bd0bcbede555a675bffc6492b6611089c224164a47a903c"
+    },
+    "scratch/native-offline-candidate/src/custody.rs": {
+      "bytes": 26836,
+      "sha256": "212030292d21483ad34c96767cedf328bc7e4d593c883b73508eca3e886cc2fc"
+    },
+    "scratch/native-offline-candidate/src/ffi.rs": {
+      "bytes": 37388,
+      "sha256": "76dae7fdf9ede7945d7f3e9e711c3f7a7614ad8edfffd701947abcbaa432bea9"
+    },
+    "scratch/native-offline-candidate/src/lib.rs": {
+      "bytes": 856,
+      "sha256": "bb45ce5436cb9e3161b3e876f5cf4f0a97c4ac63bd96e662120e8e9bc5dd063d"
+    },
+    "scratch/native-offline-candidate/src/public_key_der.rs": {
+      "bytes": 5525,
+      "sha256": "d35d5d0ff50ba01827623da8fb3f5fbc8be0ee056706ed83e758fa72f20696a1"
+    },
+    "scratch/native-offline-candidate/src/server_hash.rs": {
+      "bytes": 5677,
+      "sha256": "1c8ece5861f601d96862205da6d9342626aa11e5166e03f3e5c76e0250a8c25a"
+    },
+    "scratch/session-service-candidate/Cargo.lock": {
+      "bytes": 39661,
+      "sha256": "1e352f3567b956d3a524456f5bf1d751256e716c9110148009314c782999c4ae"
+    },
+    "scratch/session-service-candidate/Cargo.toml": {
+      "bytes": 530,
+      "sha256": "b1c8d41a46cdebc168b513458b04966ce7ac9cc3f9971941b79378606817734c"
+    },
+    "scratch/session-service-candidate/README.md": {
+      "bytes": 10900,
+      "sha256": "bc8e70a92a80937601bf1bf3f0b0b2350e7d13c2c681fc354f12f03621afcff5"
+    },
+    "scratch/session-service-candidate/SHA256SUMS": {
+      "bytes": 386,
+      "sha256": "937ab59e5a5431d38b99b46011d0c78c035edc1ea225089dc2efe6e984677a19"
+    },
+    "scratch/session-service-candidate/src/lib.rs": {
+      "bytes": 24817,
+      "sha256": "317b3b7a339b3951269b86f6900ee3a1dc8096bae595e49a7159dd5fec400262"
+    },
+    "scratch/session-service-candidate/src/tests.rs": {
+      "bytes": 16603,
+      "sha256": "4c1487b5da8b7ff69426dd9b679a8a81daf08f6e4bb1bf547b5eef88c7598938"
+    }
+  },
+  "target_commit": "1427b04040af77c35c10e3c016ed60e4127bc0c7"
+}

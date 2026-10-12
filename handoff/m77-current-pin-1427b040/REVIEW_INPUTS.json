@@ -1,0 +1,79 @@
+{
+  "build_provenance_complete": true,
+  "complete": true,
+  "completeness_scope": "exact build-provenance inputs only",
+  "container_image": "python@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f",
+  "expected": {
+    "cases": 22,
+    "fixture_EC_keys": 27,
+    "native_RSA_keys": 19
+  },
+  "files": {
+    "/workspace/tooling/openssl-3.5.9/bin/openssl": {
+      "bytes": 1250536,
+      "sha256": "cd64c06f2921a55c6e42e8c3fb4008e188cc0f29b51ab5046c1b6df1b4269d94"
+    },
+    "/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3": {
+      "bytes": 7209168,
+      "sha256": "9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906"
+    },
+    "fixture/CFB8_COMPILE_RECEIPT.json": {
+      "bytes": 914,
+      "sha256": "162a96c4070c8d43af439bafe921e7318549c93320f7879e55c79bc44bfc5ca4"
+    },
+    "fixture/CURRENT_PIN_CONSTRUCTOR_AUDIT.json": {
+      "bytes": 40703,
+      "sha256": "8e96c8d11812e206face5e46c2845f7b2f3bc5d900b087df339abaa4f1608971"
+    },
+    "fixture/INDEPENDENT_BUILD_REVIEW.md": {
+      "bytes": 2239,
+      "sha256": "52123c03e0ce288a6fb0a3f6f48e098a9228f9a3dc23c1ff2a2ce1368b1e98d6"
+    },
+    "fixture/cfb8.py": {
+      "bytes": 1024,
+      "sha256": "5c127bef90f9b2f564af0e662779d7ddcd248e6b7d157adf916a8cd3dbafe956"
+    },
+    "fixture/cfb8.so": {
+      "bytes": 15456,
+      "sha256": "1be165f991ea891e4a5ff25926b62e22ba58538f736d29c2a6e385276e7312ef"
+    },
+    "fixture/peer.py": {
+      "bytes": 10909,
+      "sha256": "983ff27cdb4535fad8edd5f154cc6548be38225daa3e6b3263ca86a4594d9fca"
+    },
+    "fixture/qualified-ignored-receiver": {
+      "bytes": 71819200,
+      "sha256": "b81ce7ff97258ac1d63107033d06404bcc77e1f4e5de4bdc7e8afc463da41e0f"
+    },
+    "fixture/qualified-worker": {
+      "bytes": 67118840,
+      "sha256": "56f5825caaca9d61631feed40f3e39153804c52bbf02c70eb305537a3219cb97"
+    },
+    "fixture/reference.py": {
+      "bytes": 2810,
+      "sha256": "75b416780de0185e7cb8a50f3ee37fd518f79af492ba1fd05c894c599e102d92"
+    },
+    "fixture/run.py": {
+      "bytes": 2294,
+      "sha256": "13eeb136c3c8ed2883253cd39f8e9ef1dc59643dc685d81c51a1ef396dd411b2"
+    },
+    "fixture/server.py": {
+      "bytes": 8324,
+      "sha256": "9b56a126693f1d5e7efb69ed2cb6b57693b0a2fe39e534a39c0a24b73d4c49d0"
+    },
+    "fixture/supervisor.py": {
+      "bytes": 17107,
+      "sha256": "dc63b00197355973997b7bc8c1d3e83e6775ede81adac62135ebd677700f4a21"
+    },
+    "fixture/worker.py": {
+      "bytes": 5048,
+      "sha256": "72cc8f2b9fe22081653d6b19feb025562de53bf08745f24bc1bc70e89522629f"
+    }
+  },
+  "missing": [],
+  "receipt_kind": "reviewed build-provenance input manifest",
+  "runtime_executed": false,
+  "runtime_qualified": false,
+  "schema": 2,
+  "target_commit": "1427b04040af77c35c10e3c016ed60e4127bc0c7"
+}

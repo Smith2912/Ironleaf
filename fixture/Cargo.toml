@@ -1,0 +1,22 @@
+[package]
+name = "ironleaf-m77-receiver-worker"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+ironleaf-auth-admission-candidate = { path = "../scratch/auth-admission-candidate", features = ["native-http"] }
+ironleaf-native-offline-candidate = { path = "../scratch/native-offline-candidate", features = ["native"] }
+ironleaf-attempt-budget-candidate = { path = "../scratch/attempt-budget-candidate" }
+ironleaf-host = { path = "../crates/ironleaf-host" }
+ironleaf-integration = { path = "../crates/ironleaf-integration" }
+ironleaf-java = { path = "../crates/ironleaf-java" }
+ironleaf-model = { path = "../crates/ironleaf-model" }
+ironleaf-nbt = { path = "../crates/ironleaf-nbt" }
+ironleaf-sim = { path = "../crates/ironleaf-sim" }
+ironleaf-wire = { path = "../crates/ironleaf-wire" }
+ironleaf-world = { path = "../crates/ironleaf-world" }
+ironleaf-playtest-host = { path = "../crates/ironleaf-playtest-host", features = ["native-http"] }
+ironleaf-cipher-cutover-candidate = { path = "../scratch/cipher-cutover-candidate", features = ["bounded-session"] }
+tokio = { version = "=1.53.2", features = ["rt", "time"] }
+socket2 = "=0.6.5"

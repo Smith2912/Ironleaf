@@ -1,0 +1,31 @@
+{
+  "argv": [
+    "/usr/bin/cc",
+    "-fPIC",
+    "-shared",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-Wl,-z,relro,-z,now",
+    "-o",
+    "/workspace/.m77-work/build-provenance/cfb8-build-only.so",
+    "/workspace/.m77-work/candidate/m77-candidate-1427b040/fixture/cfb8.c"
+  ],
+  "compiler_identity": "cc (Debian 14.2.0-19) 14.2.0",
+  "compiler_resolved_path": "/usr/bin/x86_64-linux-gnu-gcc-14",
+  "exit": 0,
+  "input": {
+    "bytes": 2985,
+    "path": "fixture/cfb8.c",
+    "sha256": "29eb498a47cd15697deb90046e4c49908309d930afa8416e2384878a1b9da273"
+  },
+  "output": {
+    "bytes": 15456,
+    "path": "/workspace/.m77-work/build-provenance/cfb8-build-only.so",
+    "sha256": "1be165f991ea891e4a5ff25926b62e22ba58538f736d29c2a6e385276e7312ef"
+  },
+  "receipt_kind": "compile-only C build provenance",
+  "runtime_executed": false,
+  "target_commit": "1427b04040af77c35c10e3c016ed60e4127bc0c7"
+}

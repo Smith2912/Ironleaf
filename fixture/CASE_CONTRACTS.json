@@ -1,0 +1,28 @@
+{
+  "target_commit": "1427b04040af77c35c10e3c016ed60e4127bc0c7",
+  "classification_rule": "retained means the old case remains useful as a lower-level contract; adapted means its driver must use current plan/listener/bounded-session ownership; superseded means current production qualification needs a replacement case through the playtest-host/session pipeline.",
+  "cases": [
+    {"case":"tcp-no-key","classification":"adapted","current_contract":"SessionPlan plus ListenerSessionOwner; auth and whole deadlines"},
+    {"case":"tcp-tail-refusal","classification":"adapted","current_contract":"planned cutover and bounded tail custody"},
+    {"case":"tcp-malformed-key","classification":"retained","current_contract":"malformed KEY remains a lower-level refusal contract"},
+    {"case":"tcp-rejected-pair","classification":"retained","current_contract":"rejected secret/token pair remains a lower-level refusal contract"},
+    {"case":"tcp-eof-before-key","classification":"retained","current_contract":"EOF before cutover remains a socket ownership contract"},
+    {"case":"tcp-eof-after-cipher","classification":"adapted","current_contract":"EOF must be observed through planned cutover ownership"},
+    {"case":"tls-valid-drop","classification":"adapted","current_contract":"candidate release/discard must include AuthWorkComplete and lease cleanup"},
+    {"case":"tls-cancel","classification":"adapted","current_contract":"cancellation must preserve listener and nonce custody"},
+    {"case":"tls-deadline","classification":"adapted","current_contract":"separate auth and whole-session deadlines"},
+    {"case":"tls-future-drop","classification":"adapted","current_contract":"future drop plus completed-auth ownership"},
+    {"case":"tls-name-mismatch","classification":"retained","current_contract":"identity mismatch remains an admission rejection"},
+    {"case":"tls-bad-uuid","classification":"retained","current_contract":"malformed UUID remains an admission rejection"},
+    {"case":"tls-malformed-body","classification":"retained","current_contract":"malformed service response remains an admission rejection"},
+    {"case":"tls-wrong-san","classification":"retained","current_contract":"TLS SAN verification remains required"},
+    {"case":"tls-unknown-ca","classification":"retained","current_contract":"untrusted issuer remains rejected"},
+    {"case":"tls-redirect","classification":"retained","current_contract":"redirect remains rejected"},
+    {"case":"tls-eof-await","classification":"adapted","current_contract":"deferred EOF while bounded authentication owns the socket"},
+    {"case":"tls-eof-held","classification":"adapted","current_contract":"EOF after AuthWorkComplete/SessionProfile handoff"},
+    {"case":"diag-full","classification":"superseded","current_contract":"replace with production ironleaf-playtest-host session pipeline through configuration, play, keepalive, checkpoint and final disconnect"},
+    {"case":"diag-early-ack","classification":"superseded","current_contract":"replace with current configuration-exchange early-input and session-pipeline refusal"},
+    {"case":"diag-pending-rst","classification":"superseded","current_contract":"replace with current production transport pending/output ownership and final fault cleanup"},
+    {"case":"encrypted-continuation","classification":"superseded","current_contract":"replace fictional fixed nonce continuation with BoundedSessionOwner/NativeSessionCutover session nonce and complete production session"}
+  ]
+}
