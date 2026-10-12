@@ -108,10 +108,12 @@ def configuration(frames,send):
   ('minecraft:block',[('minecraft:infiniburn_overworld',[334,729])])]
  identity,p=frames.read();assert (identity,p)==(3,b'');send(packet(3,b''))
  return {'offer':'minecraft:core@26.3','registries':32,'entries':entries,'empty_registries':empty,'tag_groups':2,'tags':3,'tag_members':7}
-def actions(send):
+def play_ready(send):
  data=packet(0x0b,struct.pack('>f',1))+packet(0x2c,b'')
- data+=packet(0,vi(1)+struct.pack('>3d2f',8.,1.,8.,0.,0.))
- data+=packet(0x1e,struct.pack('>3dB',8.5,1.,8.,0));send(data)
+ data+=packet(0,vi(1)+struct.pack('>3d2f',8.,1.,8.,0.,0.));send(data)
+def actions(send):
+ play_ready(send)
+ send(packet(0x1e,struct.pack('>3dB',8.5,1.,8.,0))+packet(0x21,b'\0'))
 def health(frames):
  for _ in range(16):
   identity,p=frames.read()
@@ -186,7 +188,7 @@ def main():
       s.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0));s.close();s=None
       assert line(ctl)=='replacement-complete'
      elif CASE=='replacement-full':
-      send(b'\1\3');receipt['configuration']=configuration(frames,send);bootstrap(frames);answer_keepalive(frames,send);final_disconnect(frames);eof(s);assert line(ctl)=='replacement-complete'
+      send(b'\1\3');receipt['configuration']=configuration(frames,send);bootstrap(frames);play_ready(send);answer_keepalive(frames,send);final_disconnect(frames);eof(s);assert line(ctl)=='replacement-complete'
      elif CASE=='replacement-encrypted-continuation':
       send(b'\1\3');receipt['configuration']=configuration(frames,send);bootstrap(frames);actions(send);health(frames);final_disconnect(frames);eof(s);assert line(ctl)=='replacement-complete'
      else:raise AssertionError('unknown replacement case')
