@@ -77,6 +77,22 @@ impl LoadedPlayable {
     }
 }
 
+/// Namespace and epoch observed in a fully decoded visible checkpoint.
+/// This is not a durability receipt, load authority or freshness reservation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisiblePlayable {
+    world_id: [u8; 16],
+    generation: u64,
+}
+impl VisiblePlayable {
+    pub fn world_id(&self) -> [u8; 16] {
+        self.world_id
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
 enum Fault {
     None,
     #[cfg(test)]
@@ -163,6 +179,25 @@ fn decode(
 }
 
 impl HostStore {
+    /// Decode the visible target under the writer lock without writing or syncing.
+    /// Uses the same bounded strict reader and leftover-temp refusal as load.
+    /// Missing is explicit; malformed/unsafe files are never replaced or repaired.
+    /// Root artifact preflight is separate; this does not inventory unknown files.
+    /// Compare namespace against trusted policy, then call `load_playable` with
+    /// the observed epoch. That call revalidates and supplies its own sync barrier;
+    /// this probe neither constructs a receipt nor replaces strict load checks.
+    pub fn probe_playable(
+        &self,
+        limits: PlayableLimits,
+    ) -> Result<Option<VisiblePlayable>, PlayableHostError> {
+        Ok(self
+            .open_playable(limits)?
+            .map(|(_file, generation, record)| VisiblePlayable {
+                world_id: record.world_id,
+                generation,
+            }))
+    }
+
     fn open_playable(
         &self,
         limits: PlayableLimits,
@@ -417,6 +452,134 @@ mod tests {
             actors: ActorRecord { entries: vec![] },
             identities: vec![],
         }
+    }
+
+    #[test]
+    fn probe_observes_namespace_epoch_without_changing_bytes() -> Result<(), String> {
+        let root = Root::new()?;
+        let mut store = root.store()?;
+        assert_eq!(store.probe_playable(LIMITS).map_err(show)?, None);
+        store
+            .commit_playable(&record(), None, LIMITS)
+            .map_err(show)?;
+        let before = fs::read(root.0.join(TARGET)).map_err(show)?;
+        let visible = store
+            .probe_playable(LIMITS)
+            .map_err(show)?
+            .ok_or("missing probe")?;
+        assert_eq!(visible.world_id(), [3; 16]);
+        assert_eq!(visible.generation(), 1);
+        assert_eq!(fs::read(root.0.join(TARGET)).map_err(show)?, before);
+        assert!(!root.0.join(TEMP).exists());
+        assert!(matches!(
+            store.load_playable([4; 16], visible.generation(), LIMITS),
+            Err(PlayableHostError::WorldMismatch)
+        ));
+        store
+            .commit_playable(&record(), Some(1), LIMITS)
+            .map_err(show)?;
+        assert!(matches!(
+            store.load_playable(visible.world_id(), visible.generation(), LIMITS),
+            Err(PlayableHostError::Host(
+                HostError::GenerationConflict { .. }
+            ))
+        ));
+        let current = store
+            .probe_playable(LIMITS)
+            .map_err(show)?
+            .ok_or("missing current probe")?;
+        assert_eq!(current.generation(), 2);
+        let loaded = store
+            .load_playable(current.world_id(), current.generation(), LIMITS)
+            .map_err(show)?;
+        assert_eq!(
+            loaded.receipt().durability(),
+            Durability::FileAndDirectorySynced
+        );
+        drop(store);
+        crate::resume_root::validate_resume_root(&root.0, &[]).map_err(show)?;
+        let reopened = root.store()?;
+        let observed = reopened
+            .probe_playable(LIMITS)
+            .map_err(show)?
+            .ok_or("missing reopened probe")?;
+        let restored = reopened
+            .load_playable([3; 16], observed.generation(), LIMITS)
+            .map_err(show)?;
+        assert_eq!(restored.record(), &record());
+        assert_eq!(restored.receipt().generation(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn probe_refuses_corruption_and_preserves_leftovers() -> Result<(), String> {
+        let root = Root::new()?;
+        let mut store = root.store()?;
+        fs::write(root.0.join(TARGET), b"malformed checkpoint").map_err(show)?;
+        assert!(store.probe_playable(LIMITS).is_err());
+        assert_eq!(
+            fs::read(root.0.join(TARGET)).map_err(show)?,
+            b"malformed checkpoint"
+        );
+        // Only the exclusively owned synthetic fixture is changed between cases.
+        fs::remove_file(root.0.join(TARGET)).map_err(show)?;
+        store
+            .commit_playable(&record(), None, LIMITS)
+            .map_err(show)?;
+        let before = fs::read(root.0.join(TARGET)).map_err(show)?;
+        for offset in [0, HEADER] {
+            let mut corrupt = before.clone();
+            corrupt[offset] ^= 0xff;
+            fs::write(root.0.join(TARGET), &corrupt).map_err(show)?;
+            assert!(store.probe_playable(LIMITS).is_err());
+            assert_eq!(fs::read(root.0.join(TARGET)).map_err(show)?, corrupt);
+        }
+        let mut zero_epoch = before.clone();
+        zero_epoch[5..HEADER].fill(0);
+        fs::write(root.0.join(TARGET), &zero_epoch).map_err(show)?;
+        assert!(matches!(
+            store.probe_playable(LIMITS),
+            Err(PlayableHostError::InvalidGeneration)
+        ));
+        fs::write(root.0.join(TARGET), &before).map_err(show)?;
+        fs::write(root.0.join(TEMP), b"retained partial").map_err(show)?;
+        assert!(matches!(
+            store.probe_playable(LIMITS),
+            Err(PlayableHostError::Host(HostError::TempExists))
+        ));
+        assert_eq!(
+            fs::read(root.0.join(TEMP)).map_err(show)?,
+            b"retained partial"
+        );
+        assert_eq!(fs::read(root.0.join(TARGET)).map_err(show)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn probe_refuses_oversized_and_nonregular_targets() -> Result<(), String> {
+        let root = Root::new()?;
+        let store = root.store()?;
+        fs::write(
+            root.0.join(TARGET),
+            vec![0; LIMITS.maximum_bytes + HEADER + 1],
+        )
+        .map_err(show)?;
+        assert!(matches!(
+            store.probe_playable(LIMITS),
+            Err(PlayableHostError::Host(HostError::FileLimit))
+        ));
+        assert_eq!(
+            fs::metadata(root.0.join(TARGET)).map_err(show)?.len() as usize,
+            LIMITS.maximum_bytes + HEADER + 1
+        );
+        fs::remove_file(root.0.join(TARGET)).map_err(show)?;
+        fs::create_dir(root.0.join(TARGET)).map_err(show)?;
+        assert!(matches!(
+            store.probe_playable(LIMITS),
+            Err(PlayableHostError::Host(HostError::UnsafePath))
+        ));
+        assert!(root.0.join(TARGET).is_dir());
+        Ok(())
     }
 
     #[test]
