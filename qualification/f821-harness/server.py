@@ -44,8 +44,9 @@ def serve(listener,context):
    with LOCK:sni_start=len(STATE['sni'])
    with context.wrap_socket(raw,server_side=True) as tls:
     with LOCK:
-     assert len(STATE['sni'])==sni_start+1
-     connection_sni=STATE['sni'][-1]
+     connection_snis=STATE['sni'][sni_start:]
+     assert connection_snis and len(connection_snis)<=4 and len(set(connection_snis))==1
+     connection_sni=connection_snis[0]
     head=bytearray()
     while b'\r\n\r\n' not in head:
      b=tls.recv(1024);assert b;head.extend(b);assert len(head)<=8192
@@ -63,7 +64,7 @@ def serve(listener,context):
      else:
       assert expected is not None
       assert target=='/session/minecraft/hasJoined?'+urllib.parse.urlencode({'username':'Fixture77','serverId':expected})
-     STATE['http'].append({'method':method,'host':host,'sni':connection_sni,'target':target,'bytes':len(head)})
+     STATE['http'].append({'method':method,'host':host,'sni':connection_sni,'sni_callbacks':len(connection_snis),'target':target,'bytes':len(head)})
     if ordinal==0:
      document={'environment':'prod','product':'minecraft','discovery':{'product':'minecraft',**{k:{'endpoints':{}} for k in ('authentication','session','player','profiles','telemetry')}}}
      document['discovery']['session']['endpoints']['verify']={'uri':'https://sessionserver.mojang.com/session/minecraft/hasJoined','validUris':[]}
@@ -109,7 +110,9 @@ def main():
   context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(p/'leaf.pem'),str(p/'leaf.key'));context.set_alpn_protocols(['http/1.1'])
   def sni(_sock,name,_ctx):
    assert name in ('discovery.minecraftservices.com','sessionserver.mojang.com')
-   with LOCK:STATE['sni'].append(name)
+   with LOCK:
+    assert len(STATE['sni'])<12
+    STATE['sni'].append(name)
   context.set_servername_callback(sni)
   listener=socket.socket();listener.bind(('127.0.0.1',443));listener.listen(2);listener.settimeout(.05)
   # Unavailable normal443 raises; no alternate port/capability/sysctl fallback.
