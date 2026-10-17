@@ -1,0 +1,81 @@
+//! Pure configuration/timing for the original Railway playtest worker.
+use ironleaf_host::uuid_allowlist::{MembershipError, UuidAllowlist};
+use std::{
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    time::{Duration, Instant},
+};
+pub const STARTUP_LIMIT: Duration = Duration::from_secs(10);
+pub const IDLE_LIMIT: Duration = Duration::from_secs(120);
+pub const WORKER_LIMIT: Duration = Duration::from_secs(160);
+#[derive(Debug)]
+pub struct RailwayConfig {
+    membership: UuidAllowlist,
+}
+impl RailwayConfig {
+    pub fn new(uuid: &str) -> Result<Self, MembershipError> {
+        Ok(Self {
+            membership: UuidAllowlist::single(uuid)?,
+        })
+    }
+    pub fn bind(&self) -> SocketAddr {
+        SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 25565))
+    }
+    pub fn membership(&self) -> &UuidAllowlist {
+        &self.membership
+    }
+}
+/// Scheduling only, never authentication or launch authority. All connection
+/// budgets are declared at accept, before challenge/cipher/service I/O.
+pub fn accept_deadline(started: Instant, ready: Instant) -> Option<Instant> {
+    if ready < started || ready >= started + STARTUP_LIMIT {
+        return None;
+    }
+    Some(
+        (ready + IDLE_LIMIT)
+            .min(started + WORKER_LIMIT - crate::config::FinitePolicy::FIXED.whole_limit),
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fixed_existing_tcp_port_and_real_uuid_policy_without_world_path()
+    -> Result<(), MembershipError> {
+        let uuid = "01010101-0101-0101-0101-010101010101";
+        let config = RailwayConfig::new(uuid)?;
+        assert_eq!(config.bind().to_string(), "0.0.0.0:25565");
+        assert!(config.membership().contains(&[1; 16]));
+        assert!(!format!("{config:?}").contains(uuid));
+        for invalid in ["", "00000000-0000-0000-0000-000000000000", "*"] {
+            assert!(RailwayConfig::new(invalid).is_err());
+        }
+        Ok(())
+    }
+    #[test]
+    fn headless_wait_is_bounded_without_extending_connection_budgets() -> Result<(), String> {
+        let started = Instant::now();
+        for offset in [0, 1, 9] {
+            let ready = started + Duration::from_secs(offset);
+            let accept = accept_deadline(started, ready).ok_or("ready refused")?;
+            assert_eq!(accept, ready + IDLE_LIMIT);
+            assert!(
+                accept + crate::config::FinitePolicy::FIXED.whole_limit <= started + WORKER_LIMIT
+            );
+        }
+        assert!(accept_deadline(started, started + STARTUP_LIMIT).is_none());
+        assert!(accept_deadline(started + Duration::from_secs(1), started).is_none());
+        assert_eq!(
+            crate::config::FinitePolicy::FIXED.auth_limit,
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            crate::config::FinitePolicy::FIXED.whole_limit,
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            crate::config::FinitePolicy::FIXED.maximum_play_envelopes,
+            16
+        );
+        Ok(())
+    }
+}

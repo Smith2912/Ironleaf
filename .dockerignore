@@ -71,3 +71,11 @@
 !docs/PROVENANCE.md
 !deploy/original/notice-input/
 !deploy/original/notice-input/**
+
+# Separate original Railway candidate; existing protected recipe remains intact.
+!deploy/railway-original/
+!deploy/railway-original/Dockerfile
+!deploy/railway-original/entrypoint.sh
+!third_party/
+!third_party/locked-notices/
+!third_party/locked-notices/**

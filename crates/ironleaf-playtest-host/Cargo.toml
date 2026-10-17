@@ -9,9 +9,15 @@ publish.workspace = true
 [features]
 default = []
 dev-host = ["native-http"]
+railway-playtest = ["native-http"]
 native-http = ["dep:ironleaf-auth-admission-candidate", "ironleaf-auth-admission-candidate/native-http", "dep:ironleaf-native-offline-candidate", "ironleaf-native-offline-candidate/native", "dep:ironleaf-cipher-cutover-candidate", "ironleaf-cipher-cutover-candidate/bounded-session", "dep:ironleaf-attempt-budget-candidate", "dep:tokio"]
 guarded-launch = ["native-http", "dep:getrandom"]
 outer-controller = ["dep:getrandom"]
+
+[[bin]]
+name = "ironleaf-railway-playtest"
+path = "src/bin/ironleaf-railway-playtest.rs"
+required-features = ["railway-playtest"]
 
 [[bin]]
 name = "ironleaf-dev-host"

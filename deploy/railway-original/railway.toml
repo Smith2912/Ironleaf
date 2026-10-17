@@ -1,0 +1,10 @@
+# Prepared for the existing ironleaf-test-configured staging service only.
+# Parent selects this path explicitly after verification; no automatic mutation.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/railway-original/Dockerfile"
+
+[deploy]
+restartPolicyType = "NEVER"
+numReplicas = 1
+# No HTTP/TCP health probe: one probe can consume a worker's single connection.

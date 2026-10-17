@@ -1,0 +1,84 @@
+# Original Ironleaf Railway playtest candidate
+
+Prepared for the existing target only: project1b356c1f-9ae3-4808-a6c1-1ae35a36d812,
+staging32097378-36b9-45c6-8ecc-ef9d3244a4dd, service ironleaf-test-configured
+0da3f945-d423-467c-8936-863013def4dc. Parent owns platform selection/deployment.
+No new project, service, domain, volume, resource limit or network route is needed.
+The reported existing TCP route is zephyr.proxy.rlwy.net:59815 ->25565, with1CPU
+and2000000000 bytes of memory. The existing5GB /pumpkin volume remains attached
+and untouched: this code uses only an in-memory world and /app as its working
+directory. It never reads, writes, migrates, chowns or clears the old volume.
+
+The integration branch replaces the legacy baseline's entire tree with original
+4fe750ca source, using the verified self-contained handoff. The replacement commit
+is f34a2423d23991fd0a592c090a7074b5e9682d0f, parent6b553ead. Pumpkin stays only in
+its preserved reference worktree/history; the active workspace has eleven
+ironleaf-* crates and no Pumpkin crates/assets. Railway additions build the new
+opt-in `ironleaf-railway-playtest`, not Pumpkin, the helper, protected host or the
+loopback-only interactive development binary. Protected gates remain unchanged.
+
+The worker is headless (no stdin/EOF cancellation), binds0.0.0.0:25565 and waits
+at most120 seconds after startup for one physical connection. Startup has a
+cooperative10-second limit; process scheduling stays within160 seconds. Each
+accepted connection retains the original10-second authentication deadline,
+30-second whole-session budget,16 active Play envelopes, byte/cipher/poll limits
+and terminal reserve. Those connection budgets start at accept, before challenge,
+cipher or session-service work. Waiting for the player no longer spends their
+connection's30-second budget. This is an explicit hosting-lifecycle change, not
+an increased gameplay allowance or admission bypass.
+
+A small PID1 entrypoint starts workers sequentially. Fresh process custody is
+necessary because the native backend permits only one initialization per process.
+The parent remains running for the previously approved ongoing service; there is
+no scheduled service shutdown. Idle/ordinary session exits restart after one
+second. Startup/setup failure, OS resource kill or hard timeout stops the service.
+Session-level refusals start a fresh attempt; no failed session is continued. No new platform restart policy is needed;
+the prepared config keeps NEVER/one replica. Each worker has1GiB address-space,
+30CPU-second,128-FD and zero-core limits; timeout sends TERM at165s and KILL two
+seconds later. These lower per-process limits do not increase the existing Railway
+1CPU/2GB limits. Their actual hosted runtime behavior remains untested.
+
+The same retained socket/native owner performs real authentication. One
+IRONLEAF_ALLOWED_UUID is required and matched only against sealed service UUID;
+no offline toggle, account token, environment receipt, endpoint override or public
+profile factory is added. Clean worker environment passes only PATH/LANG and that
+UUID. It needs existing discovery.minecraftservices.com and sessionserver.mojang.com
+DNS/HTTPS access with normal certificate checks. Native3.5.9 version/provider/
+implicit-rejection checks remain intact. The inherited OpenSSL source archive
+SHA256603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a was checked
+against the previously publisher-checksummed local archive; no alternate download
+or bypass of denied retrieval was attempted. Docker builds use its official
+release URL and fail on hash mismatch. The source recipe builds/tests OpenSSL,
+compiles original Rust with one job, embeds its library RUNPATH, preserves root
+notices/locked dependency notices/OpenSSL license, and runs a numeric nonroot user.
+There is no ignored native-input directory required from this checkout.
+
+Parent should explicitly select deploy/railway-original/railway.toml (Dockerfile
+path deploy/railway-original/Dockerfile), verify any old start-command override
+cannot select the legacy executable, preserve the existing TCP25565 route and
+volume, and configure the actual eligible UUID. No HTTP/TCP health probe is added:
+a connecting probe or status query can consume the worker's one connection.
+For the user: Java26.3 Direct Connect to the existing TCP address. Connection,
+ordinary-client packet timing and visible gameplay remain unobserved; unsupported
+ChatSessionUpdate/PlayerInput and the16-envelope limit can still end an attempt.
+World changes are disposable and reset for each worker; no persistence promise.
+
+This is prepared SOURCE/build configuration, not a verified container/deployment.
+Local Rust compilation, pure timing/config tests and existing offline regressions
+can pass without proving the Docker/OpenSSL image build, startup, DNS/TLS/native
+runtime, worker termination or client join. No Docker build, push, merge, platform
+mutation, deployment, helper rebuild, credential change or live server occurred
+in this workspace. The parent coordinates actual image/build/deployment checks.
+
+Local validation:873 default workspace tests passed (135 nonempty test binaries);
+three existing mock development/stop tests also passed on the replacement tree.
+Combined railway-playtest/dev-host/guarded-launch/outer-controller all-target
+Clippy passed with warnings denied. The Railway worker compiled/linked locally
+with the existing workspace OpenSSL3.5.9; its debug artifact is Linux x86-64 GNU,
+71084224 bytes, SHA256 a136766990c00a06b932e9344fe473701642880b855ec8e5f4bf1a6bd0bb8680.
+This local artifact has workspace RUNPATH, not the image's /opt RUNPATH; use the
+Docker build for the platform artifact. Shell syntax/format/whitespace checks
+passed. Cargo.lock, protocol/gameplay, protected gate/controller and prior work
+remain unchanged. Docker/image/OpenSSL-build/runtime/client checks remain UNRUN.
+Logs: /workspace/original-railway-{workspace-tests,clippy,worker-build}.log and
+/workspace/original-integration-{workspace-tests,dev-build,stop-tests}.log.
