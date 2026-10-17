@@ -48,8 +48,10 @@ implicit-rejection checks remain intact. The inherited OpenSSL source archive
 SHA256603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a was checked
 against the previously publisher-checksummed local archive; no alternate download
 or bypass of denied retrieval was attempted. Docker builds use its official
-release URL and fail on hash mismatch. The source recipe builds/tests OpenSSL,
-compiles original Rust with one job, embeds its library RUNPATH, preserves root
+release URL and fail on hash mismatch. The source recipe excludes the unused
+optional AFALG kernel engine (the host requires its attested default provider),
+retains the full configured test suite, builds/tests OpenSSL, compiles original
+Rust with one job, embeds its library RUNPATH, preserves root
 notices/locked dependency notices/OpenSSL license, and runs a numeric nonroot user.
 There is no ignored native-input directory required from this checkout.
 
@@ -63,12 +65,15 @@ ordinary-client packet timing and visible gameplay remain unobserved; unsupporte
 ChatSessionUpdate/PlayerInput and the16-envelope limit can still end an attempt.
 World changes are disposable and reset for each worker; no persistence promise.
 
-This is prepared SOURCE/build configuration, not a verified container/deployment.
-Local Rust compilation, pure timing/config tests and existing offline regressions
-can pass without proving the Docker/OpenSSL image build, startup, DNS/TLS/native
-runtime, worker termination or client join. No Docker build, push, merge, platform
-mutation, deployment, helper rebuild, credential change or live server occurred
-in this workspace. The parent coordinates actual image/build/deployment checks.
+This is SOURCE/build configuration, not a verified deployment. Docker is available
+locally. The first image build verified the source archive hash and compiled
+OpenSSL, then its optional AFALG engine test failed (`30-test_afalg.t`). That
+obsolete run was canceled (exit130) before the full suite completed. The recipe
+now excludes that unused engine instead of skipping a test or relaxing runtime
+checks. A fresh image build and bounded isolated startup are pending. Local Rust
+compilation and offline tests do not establish DNS/TLS, client join or hosted
+behavior. Parent owns platform selection/deployment. No old volume access, merge,
+platform mutation, helper rebuild or credential change occurred here.
 
 Local validation:873 default workspace tests passed (135 nonempty test binaries);
 three existing mock development/stop tests also passed on the replacement tree.
@@ -79,6 +84,7 @@ with the existing workspace OpenSSL3.5.9; its debug artifact is Linux x86-64 GNU
 This local artifact has workspace RUNPATH, not the image's /opt RUNPATH; use the
 Docker build for the platform artifact. Shell syntax/format/whitespace checks
 passed. Cargo.lock, protocol/gameplay, protected gate/controller and prior work
-remain unchanged. Docker/image/OpenSSL-build/runtime/client checks remain UNRUN.
+remain unchanged. The revised Docker/image build and runtime/client checks
+remain pending.
 Logs: /workspace/original-railway-{workspace-tests,clippy,worker-build}.log and
 /workspace/original-integration-{workspace-tests,dev-build,stop-tests}.log.

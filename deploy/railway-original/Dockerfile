@@ -5,10 +5,12 @@ WORKDIR /build
 # Digest retained in committed OPENSSL_WORKSPACE_INSTALL_PLAN and independently
 # checked against the existing publisher-checksummed local source archive.
 ADD https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz /tmp/openssl-3.5.9.tar.gz
+# The host uses the attested default provider, never the optional kernel AFALG engine.
+# Exclude that unused engine; retain the full test suite for the configured build.
 RUN echo '603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a  /tmp/openssl-3.5.9.tar.gz' | sha256sum --strict --check \
     && tar -xzf /tmp/openssl-3.5.9.tar.gz -C /tmp \
     && cd /tmp/openssl-3.5.9 \
-    && ./Configure linux-x86_64 shared --prefix=/opt/ironleaf/native/openssl-3.5.9 --openssldir=/opt/ironleaf/native/openssl-3.5.9/ssl --libdir=lib \
+    && ./Configure linux-x86_64 shared no-afalgeng --prefix=/opt/ironleaf/native/openssl-3.5.9 --openssldir=/opt/ironleaf/native/openssl-3.5.9/ssl --libdir=lib \
     && make -j1 \
     && HARNESS_JOBS=1 make test \
     && make install_sw
