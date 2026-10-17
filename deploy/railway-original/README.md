@@ -65,15 +65,25 @@ ordinary-client packet timing and visible gameplay remain unobserved; unsupporte
 ChatSessionUpdate/PlayerInput and the16-envelope limit can still end an attempt.
 World changes are disposable and reset for each worker; no persistence promise.
 
-This is SOURCE/build configuration, not a verified deployment. Docker is available
-locally. The first image build verified the source archive hash and compiled
-OpenSSL, then its optional AFALG engine test failed (`30-test_afalg.t`). That
-obsolete run was canceled (exit130) before the full suite completed. The recipe
-now excludes that unused engine instead of skipping a test or relaxing runtime
-checks. A fresh image build and bounded isolated startup are pending. Local Rust
-compilation and offline tests do not establish DNS/TLS, client join or hosted
-behavior. Parent owns platform selection/deployment. No old volume access, merge,
-platform mutation, helper rebuild or credential change occurred here.
+This source is integrated into main; it is not a verified deployment. Docker is
+available locally. The first image build verified the archive hash and compiled
+OpenSSL, then the optional AFALG engine test failed (`30-test_afalg.t`); that run
+was canceled before its full suite completed. Excluding the unused engine passed
+all 4517 configured OpenSSL tests (347 files). The next attempt exhausted the local
+32GB disk before Cargo. A scratch source stage now assembles the same four input
+sets and copies them once into the builder, avoiding repeated toolchain copies
+with the local `vfs` driver. The Cargo.lock and all notice hash checks still run
+before Cargo in /build, with notice verification isolated in a subshell.
+
+The consolidated build reused the tested OpenSSL layer and passed every input/
+notice hash check. Cargo then failed because its build container could not resolve
+index.crates.io (registry config.json download, Cargo exit101). No runtime image
+was produced and isolated startup/cleanup could not be attempted. No network
+control was changed. The existing Railway builder must still validate its image;
+DNS/TLS authentication, client join and hosted behavior remain unverified. Parent
+owns platform selection/deployment. No old volume access, platform mutation,
+helper rebuild or credential change occurred here. Both the Railway additions and
+the AFALG/source-layer fixes received independent read-only review with no blocker.
 
 Local validation:873 default workspace tests passed (135 nonempty test binaries);
 three existing mock development/stop tests also passed on the replacement tree.
@@ -84,7 +94,7 @@ with the existing workspace OpenSSL3.5.9; its debug artifact is Linux x86-64 GNU
 This local artifact has workspace RUNPATH, not the image's /opt RUNPATH; use the
 Docker build for the platform artifact. Shell syntax/format/whitespace checks
 passed. Cargo.lock, protocol/gameplay, protected gate/controller and prior work
-remain unchanged. The revised Docker/image build and runtime/client checks
-remain pending.
+remain unchanged. Image completion, startup/cleanup and runtime/client checks
+remain pending because of the local Docker build DNS failure.
 Logs: /workspace/original-railway-{workspace-tests,clippy,worker-build}.log and
 /workspace/original-integration-{workspace-tests,dev-build,stop-tests}.log.
