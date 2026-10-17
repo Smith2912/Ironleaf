@@ -1,5 +1,13 @@
 # Prepared source for the EXISTING Railway staging service; not deployed here.
 # Build only original Ironleaf. No ignored native-input or legacy server required.
+# Assemble the exact source inputs without cloning the toolchain per COPY on vfs.
+FROM scratch AS source
+WORKDIR /build
+COPY Cargo.toml Cargo.lock LICENSE THIRD_PARTY_NOTICES.md ./
+COPY crates/ crates/
+COPY scratch/ scratch/
+COPY third_party/locked-notices/ /opt/ironleaf/notices/
+
 FROM --platform=linux/amd64 rust:1.99.0-trixie@sha256:d3ba1ad5d5b5a180ca8428b4fab8543a1b3933b32a8a7ad90a7ebbaf5497203a AS build
 WORKDIR /build
 # Digest retained in committed OPENSSL_WORKSPACE_INSTALL_PLAN and independently
@@ -18,13 +26,10 @@ ENV IRONLEAF_OPENSSL_359_PREFIX=/opt/ironleaf/native/openssl-3.5.9 \
     OPENSSL_DIR=/opt/ironleaf/native/openssl-3.5.9 OPENSSL_NO_VENDOR=1 \
     CARGO_BUILD_JOBS=1 \
     RUSTFLAGS="-C link-arg=-Wl,-rpath,/opt/ironleaf/native/openssl-3.5.9/lib"
-COPY Cargo.toml Cargo.lock LICENSE THIRD_PARTY_NOTICES.md ./
-COPY crates/ crates/
-COPY scratch/ scratch/
-COPY third_party/locked-notices/ /opt/ironleaf/notices/
+COPY --from=source / /
 RUN sha256sum --strict --check /opt/ironleaf/notices/CARGO_LOCK_SHA256 \
-    && cd /opt/ironleaf/notices && sha256sum --strict --check SHA256SUMS
-RUN cargo build --locked --release --target x86_64-unknown-linux-gnu \
+    && (cd /opt/ironleaf/notices && sha256sum --strict --check SHA256SUMS) \
+    && cargo build --locked --release --target x86_64-unknown-linux-gnu \
     -p ironleaf-playtest-host --features railway-playtest --bin ironleaf-railway-playtest
 
 FROM --platform=linux/amd64 debian:trixie-slim@sha256:918311b7b6c4c6f68b232ba516584925f6c78ad82b6fd534b98979df6438e483
