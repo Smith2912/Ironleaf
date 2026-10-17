@@ -1,0 +1,735 @@
+//! Original caller-transport drivers. These facades never authenticate or admit a peer.
+//! Callbacks must be nonblocking. Deadline checks use the local monotonic clock;
+//! expiry is cooperative, not a timer or process-containment guarantee.
+use crate::candidate_bootstrap::{BootstrapError, CandidateBootstrap, MAXIMUM_BOOTSTRAP_BYTES};
+use crate::slice::NetworkRefusal;
+use ironleaf_java::{
+    configuration_exchange::{ConfigurationExchange, ExchangeError, ExchangePhase},
+    driver::{BoundedTransport, CandidateTransport, ReadResult, TransportFault, WriteResult},
+};
+use ironleaf_wire::{
+    WireError,
+    frame::{FrameLimits, decode_uncompressed},
+    primitive::encode_varint,
+};
+use std::time::{Duration, Instant};
+
+const INPUT: usize = 4101;
+const OUTPUT: usize = MAXIMUM_BOOTSTRAP_BYTES + 10;
+const POLLS: usize = 4096;
+const FRAMES: usize = 320;
+const BYTES: usize = 2_097_152;
+#[derive(Debug)]
+pub enum DiagnosticError {
+    ShutdownInProgress,
+    ShutdownFrame,
+    Quiescing,
+    Control(crate::keepalive::ControlError),
+    InvalidDeadline,
+    InvalidInitialState,
+    EarlyInput,
+    AllocationCapacity,
+    Closed,
+    Expired,
+    Budget,
+    Transport,
+    InvalidCount,
+    Eof,
+    Frame(WireError),
+    Configuration(ExchangeError),
+    CustomPayload(ironleaf_java::configuration::ConfigurationError),
+    CustomChannel,
+    ClientInformation(ironleaf_java::configuration::ConfigurationError),
+    ClientTickEnd,
+    Bootstrap(BootstrapError),
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticProgress {
+    Quiesced,
+    Pending,
+    Output,
+    Input,
+    Closed,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundedObservation {
+    pub configuration_phase: ExchangePhase,
+    pub play_started: bool,
+    pub ready_for_actions: bool,
+    pub actions: usize,
+    pub keepalives_issued: u8,
+    pub keepalives_accepted: u8,
+    pub pending_output_bytes: usize,
+    pub quiescing: bool,
+    pub quiesce_drained: bool,
+    pub closed: bool,
+}
+
+/// Owning a caller transport establishes only diagnostic association. No socket,
+/// HTTP receipt, identity, cipher, same-peer or network-admission proof is produced.
+pub struct DiagnosticConnection<T: CandidateTransport> {
+    quiescing: bool,
+    quiesce_drained: bool,
+    control: crate::keepalive::KeepAlive,
+    clock_origin: Instant,
+    transport: Option<T>,
+    configuration: ConfigurationExchange,
+    bootstrap: CandidateBootstrap,
+    input: Vec<u8>,
+    output: Vec<u8>,
+    offset: usize,
+    deadline: Instant,
+    polls: usize,
+    frames: usize,
+    bytes: usize,
+    hooks: Option<SessionHooks<T>>,
+    play_started: bool,
+    actions: usize,
+}
+struct SessionHooks<T> {
+    begin_play: fn(&mut T) -> Result<(), TransportFault>,
+    before_action: fn(&mut T) -> Result<(), TransportFault>,
+}
+/// Finite driver facade. A generic implementation supplies policy hooks, not
+/// admission authority. The actual sealed session owns its deadline and ledger;
+/// this facade cannot renew either and exposes no mutable transport.
+pub struct BoundedConnection<T: BoundedTransport> {
+    inner: DiagnosticConnection<T>,
+    shutdown: Vec<u8>,
+    shutdown_offset: usize,
+    shutdown_done: bool,
+}
+impl<T: BoundedTransport> BoundedConnection<T> {
+    /// Readonly production-driver evidence. It exposes no transport mutation,
+    /// peer receipt, checkpoint claim, or deadline renewal.
+    pub fn observation(&self) -> BoundedObservation {
+        let configuration = self
+            .inner
+            .configuration
+            .peek_output()
+            .map_or(0, <[u8]>::len);
+        let control = self.inner.control.output().map_or(0, <[u8]>::len);
+        BoundedObservation {
+            configuration_phase: self.inner.configuration.phase(),
+            play_started: self.inner.play_started,
+            ready_for_actions: self.inner.bootstrap.ready_for_actions(),
+            actions: self.inner.actions,
+            keepalives_issued: self.inner.control.issued(),
+            keepalives_accepted: self.inner.control.accepted(),
+            pending_output_bytes: configuration
+                .saturating_add(self.inner.output.len().saturating_sub(self.inner.offset))
+                .saturating_add(control),
+            quiescing: self.inner.quiescing,
+            quiesce_drained: self.inner.quiesce_drained,
+            closed: self.inner.is_closed(),
+        }
+    }
+    /// Readonly access for exact transport-owned nonce and cumulative native
+    /// usage assertions. No socket/cipher operation is exposed here.
+    pub fn transport(&self) -> Option<&T> {
+        self.inner.transport.as_ref()
+    }
+    /// Caller must supply a separately reviewed Play final-frame contract. This
+    /// validates byte custody/framing only, never meaning, peer receipt or save.
+    /// Requires prior output-only quiescence and actual Play phase. At most512
+    /// bytes/one native final segment; no reads, ticks or renewed deadline.
+    pub fn poll_shutdown_frame(&mut self, frame: &[u8]) -> Result<bool, DiagnosticError> {
+        let result = (|| {
+            if Instant::now() >= self.inner.deadline {
+                return Err(DiagnosticError::Expired);
+            }
+            if self.shutdown_done {
+                return if self.shutdown == frame {
+                    Ok(true)
+                } else {
+                    Err(DiagnosticError::ShutdownFrame)
+                };
+            }
+            if !self.inner.quiescing
+                || !self.inner.quiesce_drained
+                || !self.inner.play_started
+                || self.inner.is_closed()
+                || self.inner.configuration.peek_output().is_some()
+                || !self.inner.output.is_empty()
+                || self.inner.control.output().is_some()
+            {
+                return Err(DiagnosticError::ShutdownFrame);
+            }
+            if self.inner.polls >= POLLS || self.inner.bytes >= BYTES {
+                return Err(DiagnosticError::Budget);
+            }
+            self.inner.polls += 1;
+            if self.shutdown.is_empty() {
+                if frame.is_empty() || frame.len() > 512 {
+                    return Err(DiagnosticError::ShutdownFrame);
+                }
+                let parsed = decode_uncompressed(
+                    frame,
+                    FrameLimits {
+                        maximum_body_bytes: 511,
+                        maximum_length_prefix_bytes: 5,
+                    },
+                )
+                .map_err(DiagnosticError::Frame)?
+                .ok_or(DiagnosticError::ShutdownFrame)?;
+                if parsed.consumed != frame.len() {
+                    return Err(DiagnosticError::ShutdownFrame);
+                }
+                self.shutdown
+                    .try_reserve_exact(frame.len())
+                    .map_err(|_| DiagnosticError::AllocationCapacity)?;
+                self.shutdown.extend_from_slice(frame);
+                self.inner
+                    .transport
+                    .as_mut()
+                    .ok_or(DiagnosticError::Closed)?
+                    .stage_shutdown(frame)
+                    .map_err(|_| DiagnosticError::Transport)?;
+            } else if self.shutdown != frame {
+                return Err(DiagnosticError::ShutdownFrame);
+            }
+            let source = &self.shutdown[self.shutdown_offset..];
+            match self
+                .inner
+                .transport
+                .as_mut()
+                .ok_or(DiagnosticError::Closed)?
+                .write_shutdown(source)
+                .map_err(|_| DiagnosticError::Transport)?
+            {
+                WriteResult::Pending => Ok(false),
+                WriteResult::Bytes(n) => {
+                    if n == 0 || n > source.len() || n > BYTES - self.inner.bytes {
+                        return Err(DiagnosticError::InvalidCount);
+                    }
+                    self.inner.bytes += n;
+                    self.shutdown_offset += n;
+                    if Instant::now() >= self.inner.deadline {
+                        return Err(DiagnosticError::Expired);
+                    }
+                    if self.shutdown_offset == self.shutdown.len() {
+                        self.shutdown_done = true;
+                        self.inner.close();
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                }
+            }
+        })();
+        if result.is_err() {
+            self.inner.close();
+        }
+        result
+    }
+    /// Output-only terminal transition. Quiesced is not a protocol-close receipt.
+    pub fn poll_quiesce(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
+        if !self.shutdown.is_empty() && !self.shutdown_done {
+            return Err(DiagnosticError::ShutdownInProgress);
+        }
+        self.inner.quiescing = true;
+        self.inner.poll()
+    }
+    /// Consumes only a closed connection; refusal returns complete live custody.
+    #[allow(clippy::result_large_err)]
+    pub fn into_world_editor(self) -> Result<ironleaf_integration::edit_owner::ChunkEditor, Self> {
+        if !self.is_closed() {
+            return Err(self);
+        }
+        Ok(self.inner.bootstrap.into_world_editor())
+    }
+    /// Deadline must be the whole-session deadline declared before authentication.
+    /// This cooperative check never substitutes for the owned worker watchdog.
+    pub fn new_bounded(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap,
+        deadline: Instant,
+    ) -> Result<Self, DiagnosticError> {
+        Self::new_bounded_with_retained_input(transport, configuration, bootstrap, deadline, &[])
+    }
+    /// Transfer already decrypted bytes from the Login boundary into this
+    /// connection's original bounded input custody. They are charged once and
+    /// classified before any newly scheduled Configuration output can advance
+    /// the receive phase. This transfers bytes only, never admission authority.
+    pub fn new_bounded_with_retained_input(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap,
+        deadline: Instant,
+        retained_input: &[u8],
+    ) -> Result<Self, DiagnosticError> {
+        if retained_input.len() > INPUT || retained_input.len() > BYTES {
+            return Err(DiagnosticError::Budget);
+        }
+        let mut inner = DiagnosticConnection::new_inner(
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            Duration::from_secs(30),
+            Some(SessionHooks {
+                begin_play: T::begin_play,
+                before_action: T::before_action,
+            }),
+        )?;
+        inner.input.extend_from_slice(retained_input);
+        inner.bytes = retained_input.len();
+        Ok(Self {
+            shutdown: Vec::new(),
+            shutdown_offset: 0,
+            shutdown_done: false,
+            inner,
+        })
+    }
+    pub fn bootstrap(&self) -> &CandidateBootstrap {
+        self.inner.bootstrap()
+    }
+    pub fn configuration_phase(&self) -> ExchangePhase {
+        self.inner.configuration_phase()
+    }
+    pub fn is_closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+    pub fn close(&mut self) {
+        self.inner.close();
+    }
+    pub fn poll(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
+        if !self.shutdown.is_empty() && !self.shutdown_done {
+            return Err(DiagnosticError::ShutdownInProgress);
+        }
+        self.inner.poll()
+    }
+    pub fn tick(&mut self) -> Result<bool, DiagnosticError> {
+        if !self.shutdown.is_empty() && !self.shutdown_done {
+            return Err(DiagnosticError::ShutdownInProgress);
+        }
+        self.inner.tick()
+    }
+}
+impl<T: CandidateTransport> DiagnosticConnection<T> {
+    /// Absolute local monotonic deadline, at most ten seconds from construction.
+    pub fn new_diagnostic(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap,
+        deadline: Instant,
+    ) -> Result<Self, DiagnosticError> {
+        Self::new_inner(
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            Duration::from_secs(10),
+            None,
+        )
+    }
+    fn new_inner(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap,
+        deadline: Instant,
+        maximum_duration: Duration,
+        hooks: Option<SessionHooks<T>>,
+    ) -> Result<Self, DiagnosticError> {
+        let now = Instant::now();
+        if deadline <= now || deadline.duration_since(now) > maximum_duration {
+            return Err(DiagnosticError::InvalidDeadline);
+        }
+        if !configuration.is_initial_output_boundary()
+            || bootstrap.queued_bootstrap() != crate::candidate_bootstrap::BOOTSTRAP_PACKETS
+            || bootstrap.loaded()
+            || bootstrap.batch_received()
+        {
+            return Err(DiagnosticError::InvalidInitialState);
+        }
+        let mut input = Vec::new();
+        input
+            .try_reserve_exact(INPUT)
+            .map_err(|_| DiagnosticError::AllocationCapacity)?;
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(OUTPUT)
+            .map_err(|_| DiagnosticError::AllocationCapacity)?;
+        Ok(Self {
+            transport: Some(transport),
+            quiescing: false,
+            quiesce_drained: false,
+            control: crate::keepalive::KeepAlive::new().map_err(DiagnosticError::Control)?,
+            clock_origin: now,
+            configuration,
+            bootstrap,
+            input,
+            output,
+            offset: 0,
+            deadline,
+            polls: 0,
+            frames: 0,
+            bytes: 0,
+            hooks,
+            play_started: false,
+            actions: 0,
+        })
+    }
+    pub fn network_input(&self, _bytes: &[u8]) -> Result<(), NetworkRefusal> {
+        Err(NetworkRefusal::AuthenticationUnavailable)
+    }
+    pub fn bootstrap(&self) -> &CandidateBootstrap {
+        &self.bootstrap
+    }
+    pub fn configuration_phase(&self) -> ExchangePhase {
+        self.configuration.phase()
+    }
+    pub fn is_closed(&self) -> bool {
+        self.transport.is_none()
+    }
+    pub fn close(&mut self) {
+        self.control.close(self.control_now());
+        self.transport.take();
+        self.input.clear();
+        self.output.clear();
+        self.offset = 0;
+    }
+    fn control_now(&self) -> u64 {
+        u64::try_from(self.clock_origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+    fn stage_output(&mut self) -> Result<(), DiagnosticError> {
+        if self.configuration.phase() != ExchangePhase::CandidateComplete
+            || !self.output.is_empty()
+            || self.control.output().is_some()
+        {
+            return Ok(());
+        }
+        if let Some(packet) = self.bootstrap.pop_output() {
+            let (id, id_len) = encode_varint(packet.id());
+            let body = packet
+                .as_bytes()
+                .len()
+                .checked_add(id_len)
+                .ok_or(DiagnosticError::Budget)?;
+            let signed = i32::try_from(body).map_err(|_| DiagnosticError::Budget)?;
+            let (prefix, prefix_len) = encode_varint(signed);
+            if body + prefix_len > OUTPUT {
+                return Err(DiagnosticError::Budget);
+            }
+            self.output.extend_from_slice(&prefix[..prefix_len]);
+            self.output.extend_from_slice(&id[..id_len]);
+            self.output.extend_from_slice(packet.as_bytes());
+        }
+        Ok(())
+    }
+    /// At most one write, one read and one frame per call. Retained configuration
+    /// input is classified before output drain can advance its receive phase.
+    /// Only the transport's validated returned count advances private output.
+    pub fn poll(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
+        let result = self.poll_inner();
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+    fn poll_inner(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
+        if self.is_closed() {
+            return Err(DiagnosticError::Closed);
+        }
+        if Instant::now() >= self.deadline {
+            return Err(DiagnosticError::Expired);
+        }
+        if self.polls >= POLLS || self.frames >= FRAMES || self.bytes >= BYTES {
+            return Err(DiagnosticError::Budget);
+        }
+        self.polls += 1;
+        if !self.quiescing {
+            self.control
+                .poll(
+                    self.control_now(),
+                    u64::try_from(
+                        self.deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_nanos(),
+                    )
+                    .unwrap_or(u64::MAX),
+                    self.play_started
+                        && self.bootstrap.ready_for_actions()
+                        && self.bootstrap.queued_bootstrap() == 0
+                        && self.bootstrap.gameplay().queued_outputs() == 0
+                        && self.output.is_empty()
+                        && self.input.is_empty(),
+                )
+                .map_err(DiagnosticError::Control)?;
+        }
+        let retained_configuration = !self.quiescing
+            && self.configuration.phase() != ExchangePhase::CandidateComplete
+            && !self.input.is_empty();
+        if retained_configuration && self.dispatch()? {
+            return Ok(DiagnosticProgress::Input);
+        }
+        self.stage_output()?;
+        // A fragmented retained configuration frame must complete in its
+        // original phase. Holding output here prevents an early progress ACK
+        // from becoming valid merely because its last bytes arrived later.
+        let mut writing_control = false;
+        let source = if retained_configuration {
+            None
+        } else if let Some(bytes) = self.configuration.peek_output() {
+            Some(bytes)
+        } else if !self.output.is_empty() {
+            Some(&self.output[self.offset..])
+        } else {
+            writing_control = true;
+            self.control.output()
+        };
+        if let Some(source) = source {
+            self.quiesce_drained = false;
+            let source = &source[..source.len().min(4096).min(BYTES - self.bytes)];
+            let length = source.len();
+            let written = self
+                .transport
+                .as_mut()
+                .ok_or(DiagnosticError::Closed)?
+                .write(source)
+                .map_err(|_| DiagnosticError::Transport)?;
+            if Instant::now() >= self.deadline {
+                return Err(DiagnosticError::Expired);
+            }
+            match written {
+                WriteResult::Pending => return Ok(DiagnosticProgress::Pending),
+                WriteResult::Bytes(n) => {
+                    if Instant::now() >= self.deadline {
+                        return Err(DiagnosticError::Expired);
+                    }
+                    if n == 0 || n > length {
+                        return Err(DiagnosticError::InvalidCount);
+                    }
+                    self.bytes += n;
+                    if self.configuration.peek_output().is_some() {
+                        self.configuration
+                            .consume_written(n)
+                            .map_err(DiagnosticError::Configuration)?;
+                    } else if writing_control {
+                        self.control
+                            .written(n, self.control_now())
+                            .map_err(DiagnosticError::Control)?;
+                    } else {
+                        self.offset += n;
+                        if self.offset == self.output.len() {
+                            self.output.clear();
+                            self.offset = 0;
+                        }
+                    }
+                    return Ok(DiagnosticProgress::Output);
+                }
+            }
+        }
+        if self.quiescing {
+            self.quiesce_drained = true;
+            return Ok(DiagnosticProgress::Quiesced);
+        }
+        if self.dispatch()? {
+            return Ok(DiagnosticProgress::Input);
+        }
+        let mut read = [0_u8; 4096];
+        let room = (INPUT - self.input.len())
+            .min(read.len())
+            .min(BYTES - self.bytes);
+        if room == 0 {
+            return Err(DiagnosticError::Budget);
+        }
+        let received = self
+            .transport
+            .as_mut()
+            .ok_or(DiagnosticError::Closed)?
+            .read(&mut read[..room])
+            .map_err(|_| DiagnosticError::Transport)?;
+        if Instant::now() >= self.deadline {
+            return Err(DiagnosticError::Expired);
+        }
+        match received {
+            ReadResult::Pending => Ok(DiagnosticProgress::Pending),
+            ReadResult::Eof => Err(DiagnosticError::Eof),
+            ReadResult::Bytes(n) => {
+                if Instant::now() >= self.deadline {
+                    return Err(DiagnosticError::Expired);
+                }
+                if n == 0 || n > room {
+                    return Err(DiagnosticError::InvalidCount);
+                }
+                self.bytes += n;
+                self.input.extend_from_slice(&read[..n]);
+                if self.dispatch()? {
+                    Ok(DiagnosticProgress::Input)
+                } else {
+                    Ok(DiagnosticProgress::Pending)
+                }
+            }
+        }
+    }
+    fn dispatch(&mut self) -> Result<bool, DiagnosticError> {
+        let consumed = if self.configuration.phase() != ExchangePhase::CandidateComplete {
+            self.configuration
+                .receive(&self.input)
+                .map_err(DiagnosticError::Configuration)?
+                .map(|step| step.consumed)
+        } else {
+            if self.bootstrap.ready_for_actions()
+                && self.bootstrap.queued_bootstrap() == 0
+                && self.bootstrap.gameplay().queued_outputs() == 0
+            {
+                self.enter_play()?;
+            }
+            let Some(packet) = decode_uncompressed(
+                &self.input,
+                FrameLimits {
+                    maximum_body_bytes: 4096,
+                    maximum_length_prefix_bytes: 5,
+                },
+            )
+            .map_err(DiagnosticError::Frame)?
+            else {
+                return Ok(false);
+            };
+            if self.play_started {
+                if let Some(hooks) = &self.hooks {
+                    if self.actions >= 16 {
+                        return Err(DiagnosticError::Budget);
+                    }
+                    self.actions += 1;
+                    (hooks.before_action)(self.transport.as_mut().ok_or(DiagnosticError::Closed)?)
+                        .map_err(|_| DiagnosticError::Budget)?;
+                    if Instant::now() >= self.deadline {
+                        return Err(DiagnosticError::Expired);
+                    }
+                }
+            }
+            if packet.id == 0x0d {
+                // End of the client's tick is an empty notification, never an
+                // instruction to tick our model, grant credit or finish loading.
+                if !packet.payload.is_empty() {
+                    return Err(DiagnosticError::ClientTickEnd);
+                }
+            } else if packet.id == ironleaf_java::play_settings::PACKET_ID {
+                // Validate the shared26.3 body including particles. This first
+                // slice keeps fixed radius/model policy; client preferences do
+                // not change admission, loading or authoritative gameplay.
+                ironleaf_java::play_settings::decode(packet.payload)
+                    .map_err(DiagnosticError::ClientInformation)?;
+            } else if packet.id == 0x16 {
+                // Protocol777 Play CustomPayload shares the existing bounded
+                // Configuration payload layout, but carries no phase progress.
+                // Discard the borrowed extension without invoking gameplay or
+                // granting channel semantics. The outer frame/envelope charges
+                // above still apply, including after loading has completed.
+                let ironleaf_java::configuration::ServerboundConfiguration::CustomPayload {
+                    identifier,
+                    ..
+                } = ironleaf_java::configuration::decode_serverbound(
+                    2,
+                    packet.payload,
+                    ironleaf_java::configuration::ConfigurationLimits {
+                        maximum_payload_bytes: 4095,
+                        maximum_rest_bytes: 4095,
+                        maximum_cookie_bytes: 0,
+                        maximum_list_entries: 0,
+                    },
+                )
+                .map_err(DiagnosticError::CustomPayload)?
+                else {
+                    return Err(DiagnosticError::CustomChannel);
+                };
+                if !custom_channel(identifier) {
+                    return Err(DiagnosticError::CustomChannel);
+                }
+            } else if packet.id == 0x1c {
+                self.control
+                    .accept(packet.payload, self.control_now())
+                    .map_err(DiagnosticError::Control)?;
+            } else {
+                self.bootstrap
+                    .trusted_payload(packet.id, packet.payload)
+                    .map_err(DiagnosticError::Bootstrap)?;
+            }
+            Some(packet.consumed)
+        };
+        if let Some(n) = consumed {
+            // Active configuration tails are classified before any subsequent
+            // drain, allowing optional frames without legalizing early receipts.
+            // The transition to bootstrap retains its strict phase boundary.
+            if self.input.len() > n
+                && self.configuration.phase() == ExchangePhase::CandidateComplete
+                && self.bootstrap.queued_bootstrap() != 0
+            {
+                return Err(DiagnosticError::EarlyInput);
+            }
+            self.input.drain(..n);
+            self.frames += 1;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+    fn enter_play(&mut self) -> Result<(), DiagnosticError> {
+        if !self.play_started {
+            if let Some(hooks) = &self.hooks {
+                (hooks.begin_play)(self.transport.as_mut().ok_or(DiagnosticError::Closed)?)
+                    .map_err(|_| DiagnosticError::Transport)?;
+                if Instant::now() >= self.deadline {
+                    return Err(DiagnosticError::Expired);
+                }
+            }
+            self.play_started = true;
+            self.control.begin(self.control_now());
+        }
+        Ok(())
+    }
+    /// Explicit original tick after all retained connection output has drained.
+    pub fn tick(&mut self) -> Result<bool, DiagnosticError> {
+        if self.quiescing {
+            return Err(DiagnosticError::Quiescing);
+        }
+        if self.is_closed() {
+            return Err(DiagnosticError::Closed);
+        }
+        if Instant::now() >= self.deadline {
+            self.close();
+            return Err(DiagnosticError::Expired);
+        }
+        if self.configuration.phase() != ExchangePhase::CandidateComplete
+            || !self.output.is_empty()
+            || self.control.output().is_some()
+        {
+            return Err(DiagnosticError::Bootstrap(BootstrapError::OutputPending));
+        }
+        if self.polls >= POLLS {
+            self.close();
+            return Err(DiagnosticError::Budget);
+        }
+        self.polls += 1;
+        if self.bootstrap.ready_for_actions()
+            && self.bootstrap.queued_bootstrap() == 0
+            && self.bootstrap.gameplay().queued_outputs() == 0
+        {
+            if let Err(error) = self.enter_play() {
+                self.close();
+                return Err(error);
+            }
+        }
+        self.bootstrap.tick().map_err(DiagnosticError::Bootstrap)
+    }
+}
+
+// Original first-slice policy: explicit nonempty namespace/path, at most128
+// ASCII bytes. No allocation, lookup, registration or retained payload data.
+fn custom_channel(identifier: &str) -> bool {
+    if identifier.len() > 128 {
+        return false;
+    }
+    let Some((namespace, path)) = identifier.split_once(':') else {
+        return false;
+    };
+    let common =
+        |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_.-".contains(&byte);
+    !namespace.is_empty()
+        && !path.is_empty()
+        && namespace.bytes().all(common)
+        && path.bytes().all(|byte| common(byte) || byte == b'/')
+}

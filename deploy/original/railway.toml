@@ -1,0 +1,9 @@
+# Prepared configuration only: never automatically target the existing service.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/original/Dockerfile"
+
+[deploy]
+restartPolicyType = "NEVER"
+numReplicas = 1
+# No TCP probe or success-only checker is evidence of gameplay readiness.

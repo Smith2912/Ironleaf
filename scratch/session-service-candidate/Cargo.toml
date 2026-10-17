@@ -1,0 +1,25 @@
+[package]
+name = "ironleaf-session-service-candidate"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace]
+
+[features]
+default = []
+http = ["dep:ironleaf-http-candidate"]
+
+[dependencies]
+ironleaf-auth-json-candidate = { path = "../auth-json-candidate" }
+ironleaf-http-candidate = { package = "ironleaf-auth-dependency-review", path = "../http-candidate", optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"

@@ -1,0 +1,21 @@
+[package]
+name = "ironleaf-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+ironleaf-java = { path = "../ironleaf-java" }
+ironleaf-integration = { path = "../ironleaf-integration" }
+ironleaf-model = { path = "../ironleaf-model" }
+ironleaf-sim = { path = "../ironleaf-sim" }
+ironleaf-storage = { path = "../ironleaf-storage" }
+ironleaf-world = { path = "../ironleaf-world" }
+ironleaf-wire = { path = "../ironleaf-wire" }
+
+ironleaf-nbt = { path = "../ironleaf-nbt" }
+
+[lints]
+workspace = true

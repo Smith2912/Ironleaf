@@ -1,0 +1,333 @@
+//! Finite candidate palette layouts from the parent relay; no direct-width,
+//! registry-membership, dimension, lighting, authentication or send authority.
+//! Structural palettes use opaque nonnegative IDs. The section adapter alone
+//! restricts blocks to qualified air0/stone1 and derives zero-fluid counts.
+use ironleaf_wire::{
+    WireError,
+    primitive::{decode_varint, encode_varint},
+};
+
+pub const BLOCK_CELLS: usize = 4096;
+pub const BIOME_CELLS: usize = 64;
+pub const MAXIMUM_BYTES: usize = 8192;
+pub const MAXIMUM_CELLS: usize = BLOCK_CELLS + BIOME_CELLS;
+pub const MAXIMUM_COMPARISONS: usize = BLOCK_CELLS * 256 + BIOME_CELLS * 8;
+#[derive(Debug, Clone, Copy)]
+pub struct SectionLimits {
+    pub maximum_bytes: usize,
+    pub maximum_cells: usize,
+    pub maximum_comparisons: usize,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionError {
+    InvalidLimits,
+    ByteLimit,
+    CellLimit,
+    ComparisonLimit,
+    NegativeId,
+    PaletteLimit,
+    DuplicateId,
+    UnsupportedBits,
+    PaletteIndex,
+    Padding,
+    NonCanonical,
+    Count,
+    UnsupportedBlock,
+    TrailingPayload,
+    AllocationCapacity,
+    Wire(WireError),
+}
+pub struct SectionInput<'a> {
+    pub blocks: &'a [i32; BLOCK_CELLS],
+    pub biomes: &'a [i32; BIOME_CELLS],
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct SectionData {
+    pub nonair_count: u16,
+    pub fluid_count: u16,
+    pub blocks: [i32; BLOCK_CELLS],
+    pub biomes: [i32; BIOME_CELLS],
+}
+fn limits(policy: SectionLimits, cells: usize, comparisons: usize) -> Result<(), SectionError> {
+    if policy.maximum_bytes > MAXIMUM_BYTES
+        || policy.maximum_cells > MAXIMUM_CELLS
+        || policy.maximum_comparisons > MAXIMUM_COMPARISONS
+    {
+        return Err(SectionError::InvalidLimits);
+    }
+    if policy.maximum_cells < cells {
+        return Err(SectionError::CellLimit);
+    }
+    if policy.maximum_comparisons < comparisons {
+        return Err(SectionError::ComparisonLimit);
+    }
+    Ok(())
+}
+struct Palette<const N: usize> {
+    ids: [i32; 256],
+    indices: [u8; N],
+    length: usize,
+    bits: u8,
+    bytes: usize,
+}
+fn stage<const N: usize>(
+    cells: &[i32; N],
+    capacity: usize,
+    minimum: u8,
+) -> Result<Palette<N>, SectionError> {
+    let mut plan = Palette {
+        ids: [0; 256],
+        indices: [0; N],
+        length: 0,
+        bits: 0,
+        bytes: 0,
+    };
+    for (offset, id) in cells.iter().copied().enumerate() {
+        if id < 0 {
+            return Err(SectionError::NegativeId);
+        }
+        let index = match plan.ids[..plan.length].iter().position(|old| *old == id) {
+            Some(index) => index,
+            None => {
+                if plan.length == capacity {
+                    return Err(SectionError::PaletteLimit);
+                }
+                let index = plan.length;
+                plan.ids[index] = id;
+                plan.length += 1;
+                index
+            }
+        };
+        plan.indices[offset] = index as u8;
+    }
+    if plan.length == 1 {
+        plan.bytes = 1 + encode_varint(plan.ids[0]).1;
+    } else {
+        plan.bits = minimum;
+        while (1_usize << plan.bits) < plan.length {
+            plan.bits += 1;
+        }
+        plan.bytes = 1 + encode_varint(plan.length as i32).1;
+        for id in &plan.ids[..plan.length] {
+            plan.bytes += encode_varint(*id).1;
+        }
+        plan.bytes += N.div_ceil(64 / usize::from(plan.bits)) * 8;
+    }
+    Ok(plan)
+}
+fn append_int(output: &mut Vec<u8>, value: i32) {
+    let (bytes, length) = encode_varint(value);
+    output.extend_from_slice(&bytes[..length]);
+}
+fn render<const N: usize>(plan: &Palette<N>, output: &mut Vec<u8>) {
+    output.push(plan.bits);
+    if plan.bits == 0 {
+        append_int(output, plan.ids[0]);
+        return;
+    }
+    append_int(output, plan.length as i32);
+    for id in &plan.ids[..plan.length] {
+        append_int(output, *id);
+    }
+    let lanes = 64 / usize::from(plan.bits);
+    for indices in plan.indices.chunks(lanes) {
+        let mut word = 0_u64;
+        for (lane, index) in indices.iter().enumerate() {
+            word |= u64::from(*index) << (lane * usize::from(plan.bits));
+        }
+        output.extend_from_slice(&word.to_be_bytes());
+    }
+}
+fn reserve(size: usize, policy: SectionLimits) -> Result<Vec<u8>, SectionError> {
+    if size > policy.maximum_bytes {
+        return Err(SectionError::ByteLimit);
+    }
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(size)
+        .map_err(|_| SectionError::AllocationCapacity)?;
+    Ok(output)
+}
+fn encode_palette<const N: usize>(
+    cells: &[i32; N],
+    capacity: usize,
+    minimum: u8,
+    policy: SectionLimits,
+) -> Result<Vec<u8>, SectionError> {
+    limits(policy, N, N * capacity)?;
+    let plan = stage(cells, capacity, minimum)?;
+    let mut output = reserve(plan.bytes, policy)?;
+    render(&plan, &mut output);
+    Ok(output)
+}
+pub fn encode_block_palette(
+    cells: &[i32; BLOCK_CELLS],
+    policy: SectionLimits,
+) -> Result<Vec<u8>, SectionError> {
+    encode_palette(cells, 256, 4, policy)
+}
+pub fn encode_biome_palette(
+    cells: &[i32; BIOME_CELLS],
+    policy: SectionLimits,
+) -> Result<Vec<u8>, SectionError> {
+    encode_palette(cells, 8, 1, policy)
+}
+fn take<'a>(input: &mut &'a [u8], count: usize) -> Result<&'a [u8], SectionError> {
+    let bytes = input
+        .get(..count)
+        .ok_or(SectionError::Wire(WireError::Incomplete))?;
+    *input = &input[count..];
+    Ok(bytes)
+}
+fn integer(input: &mut &[u8]) -> Result<i32, SectionError> {
+    let (value, count) = decode_varint(input).map_err(SectionError::Wire)?;
+    let (encoded, length) = encode_varint(value);
+    if count != length || input[..count] != encoded[..length] {
+        return Err(SectionError::NonCanonical);
+    }
+    *input = &input[count..];
+    Ok(value)
+}
+fn id(input: &mut &[u8]) -> Result<i32, SectionError> {
+    let value = integer(input)?;
+    if value < 0 {
+        return Err(SectionError::NegativeId);
+    }
+    Ok(value)
+}
+fn decode<const N: usize>(
+    input: &mut &[u8],
+    capacity: usize,
+    minimum: u8,
+    maximum: u8,
+) -> Result<[i32; N], SectionError> {
+    let bits = take(input, 1)?[0];
+    if bits == 0 {
+        return Ok([id(input)?; N]);
+    }
+    if !(minimum..=maximum).contains(&bits) {
+        return Err(SectionError::UnsupportedBits);
+    }
+    let length = integer(input)?;
+    if length <= 0 || length as usize > capacity || length as usize > (1_usize << bits) {
+        return Err(SectionError::PaletteLimit);
+    }
+    let length = length as usize;
+    let mut ids = [0_i32; 256];
+    for index in 0..length {
+        let value = id(input)?;
+        if ids[..index].contains(&value) {
+            return Err(SectionError::DuplicateId);
+        }
+        ids[index] = value;
+    }
+    let mut cells = [0_i32; N];
+    let lanes = 64 / usize::from(bits);
+    let mask = (1_u64 << bits) - 1;
+    for chunk in cells.chunks_mut(lanes) {
+        let raw = take(input, 8)?;
+        let mut bytes = [0_u8; 8];
+        bytes.copy_from_slice(raw);
+        let word = u64::from_be_bytes(bytes);
+        let used = chunk.len() * usize::from(bits);
+        if used < 64 && word >> used != 0 {
+            return Err(SectionError::Padding);
+        }
+        for (lane, cell) in chunk.iter_mut().enumerate() {
+            let index = ((word >> (lane * usize::from(bits))) & mask) as usize;
+            if index >= length {
+                return Err(SectionError::PaletteIndex);
+            }
+            *cell = ids[index];
+        }
+    }
+    Ok(cells)
+}
+fn decode_palette<const N: usize>(
+    payload: &[u8],
+    capacity: usize,
+    minimum: u8,
+    maximum: u8,
+    policy: SectionLimits,
+) -> Result<[i32; N], SectionError> {
+    limits(policy, N, N * capacity)?;
+    if payload.len() > policy.maximum_bytes {
+        return Err(SectionError::ByteLimit);
+    }
+    let mut input = payload;
+    let cells = decode(&mut input, capacity, minimum, maximum)?;
+    if !input.is_empty() {
+        return Err(SectionError::TrailingPayload);
+    }
+    Ok(cells)
+}
+pub fn decode_block_palette(
+    payload: &[u8],
+    policy: SectionLimits,
+) -> Result<[i32; BLOCK_CELLS], SectionError> {
+    decode_palette(payload, 256, 4, 8, policy)
+}
+pub fn decode_biome_palette(
+    payload: &[u8],
+    policy: SectionLimits,
+) -> Result<[i32; BIOME_CELLS], SectionError> {
+    decode_palette(payload, 8, 1, 3, policy)
+}
+fn nonair(blocks: &[i32; BLOCK_CELLS]) -> Result<u16, SectionError> {
+    let mut count = 0_u16;
+    for block in blocks {
+        match block {
+            0 => {}
+            1 => count += 1,
+            _ => return Err(SectionError::UnsupportedBlock),
+        }
+    }
+    Ok(count)
+}
+/// Narrow air0/stone1 section, zero fluids. Biome IDs remain caller-qualified.
+/// Both complete plans and derived counts precede the sole fallible allocation.
+pub fn encode_section(
+    input: SectionInput<'_>,
+    policy: SectionLimits,
+) -> Result<Vec<u8>, SectionError> {
+    limits(policy, MAXIMUM_CELLS, MAXIMUM_COMPARISONS)?;
+    let nonair = nonair(input.blocks)?;
+    let blocks = stage(input.blocks, 256, 4)?;
+    let biomes = stage(input.biomes, 8, 1)?;
+    let mut output = reserve(4 + blocks.bytes + biomes.bytes, policy)?;
+    output.extend_from_slice(&(nonair as i16).to_be_bytes());
+    output.extend_from_slice(&0_i16.to_be_bytes());
+    render(&blocks, &mut output);
+    render(&biomes, &mut output);
+    Ok(output)
+}
+/// Decode without heap allocation, then verify narrow state/count semantics.
+/// Zero padding, distinct palette IDs and canonical VarInts are original policy.
+pub fn decode_section(payload: &[u8], policy: SectionLimits) -> Result<SectionData, SectionError> {
+    limits(policy, MAXIMUM_CELLS, MAXIMUM_COMPARISONS)?;
+    if payload.len() > policy.maximum_bytes {
+        return Err(SectionError::ByteLimit);
+    }
+    let mut input = payload;
+    let bytes = take(&mut input, 4)?;
+    let nonair_count = i16::from_be_bytes([bytes[0], bytes[1]]);
+    let fluid_count = i16::from_be_bytes([bytes[2], bytes[3]]);
+    if !(0..=4096).contains(&nonair_count) || fluid_count != 0 {
+        return Err(SectionError::Count);
+    }
+    let blocks = decode(&mut input, 256, 4, 8)?;
+    let biomes = decode(&mut input, 8, 1, 3)?;
+    if !input.is_empty() {
+        return Err(SectionError::TrailingPayload);
+    }
+    if nonair(&blocks)? != nonair_count as u16 {
+        return Err(SectionError::Count);
+    }
+    Ok(SectionData {
+        nonair_count: nonair_count as u16,
+        fluid_count: 0,
+        blocks,
+        biomes,
+    })
+}
+const _: () = assert!(core::mem::size_of::<SectionData>() <= 16648);

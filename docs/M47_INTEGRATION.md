@@ -1,0 +1,11 @@
+# M47 owned delivery integration evidence
+
+Original `delivery.rs` owns complete already-allocated uncompressed frames under independent frame-count and retained Vec-capacity limits. Private owner/sequence tokens, front-only byte acknowledgement and terminal discard preserve bounded local custody. It is not transport or peer-delivery proof, phase permission, authentication, actual registry evidence or current-world freshness. See [M47_DELIVERY_CONTRACT.md](M47_DELIVERY_CONTRACT.md).
+
+Eight worker prospective bodies/helpers cover constructor/admission bounds, exact unchanged refused vectors, capacity retention through partial offsets, front/foreign/stale tokens, malformed/fragmented/coalesced frames and terminal cleanup. Two root connected bodies/helpers join typed candidate chunk framing to the same allocation and partial/full/abort receipts. Complete source reviews identify no production correction. All scenarios, helpers and assertions remain unexecuted.
+
+The ten new authored fixture bodies make 517 total authored source bodies: 516 enabled on the installed Windows target and one Unix-only source body. These are source counts, not a runtime coverage claim. Parent reports formatting, offline all-target checking, no-run linking and Clippy with warnings denied passed. Tests are promoted to `crates/ironleaf-java/tests/delivery_tests.rs` and `tests/delivery_chunk_tests.rs`. This worker ran none of those compiler commands, fixtures or helpers.
+
+Parent rebuilt the unrun status artifact: 325,120 bytes, SHA256 `4A9D90AD8F0BAF071A253AA814AC7E307575EE01C5DAEA94E783D518ED35EA54`. Its bytes differ from the prior ordinary rebuild despite unchanged status source and policy; no reproducibility claim follows. No binary, socket or server was executed. Parent verified preservation refs and the three old fork dirty-metadata observations unchanged.
+
+Remaining concrete source work includes bounded write scheduling against these owner/front APIs and keepalive/teleport correlation under explicit lifecycle/deadline policies. None of that substitutes for secure login, configuration/bootstrap, valid registry/dimension/section/light data or user-run acceptance. No socket, process, provider, auth call or executable host is connected by this milestone.

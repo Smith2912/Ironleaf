@@ -1,27 +1,23 @@
-# Branch and review guidance
+# Original product review boundary
 
-`main` is the reviewed import baseline. Do not add pending work directly to it.
-Start each focused change from the current reviewed baseline on a branch such as
-`worldgen/<topic>`, `entities/<topic>`, or `players/<topic>`. Keep diagnostics and
-custom SDK work separate. Existing work in other local task folders is outside
-this repository and must not be copied or merged without review and authorization.
+This private rewrite contains the independently authored Ironleaf implementation.
+The preserved main/review branches and their deployment remain the separate
+legacy baseline; shared history is not permission to import its implementation.
+Do not change the default branch, merge the replacement into main or repoint Railway
+as routine cleanup.
 
-Use conventional commits with a scope. Keep source, configuration behavior,
-tests, and documentation changes small enough to review together. Preserve
-license boundaries and upstream attribution. Avoid unrelated generated-file,
-dependency, formatting, or tooling changes. Audit staged files and history before
-each push for secrets, runtime data, decompiled references, build outputs, and
-machine evidence.
+Review every changed source, fixture, manifest and document. Verify explicit
+resource bounds, refusal custody, finite evidence provenance and unresolved
+compatibility gates. Record executed results separately from compile-only and
+parent-reported observations. Run only checks authorized for the current task.
 
-A human reviews and opens pull requests under the inherited [AGENTS.md](AGENTS.md)
-policy. Prepare the description using the inherited template with a concrete
-before/after, exact comparator release, affected callers, validation evidence,
-remaining parity gaps, and the required AI disclosure where applicable. For
-player-visible changes, the human must play-test and attach a screenshot or
-recording. No agent should merge a pending patch or claim parity from compilation.
+Check LICENSE and THIRD_PARTY_NOTICES.md scope. Preserve notices and historical
+GPL grants; excluded archives are not active product guidance. Original source,
+build/runtime dependencies and product documentation must contain no inherited
+Pumpkin implementation. General-purpose third-party libraries need their own
+reviewed licenses/notices.
 
-Review must cover the entire behavior chain and preservation of side effects,
-tick ordering, persistence, packet contracts, and plugin events. Unchecked cases
-remain explicitly unproven. Merge only after the owner accepts the reviewed
-change and its evidence; this guidance does not configure branch protection or
-GitHub security settings.
+Before a normal push, verify the exact branch and private destination, inspect the
+staged paths, keep package publication disabled and preserve unrelated refs.
+No agent-opened PR, public release, default-branch change or deployment follows
+from passing review.

@@ -1,0 +1,22 @@
+[package]
+name = "ironleaf-native-offline-candidate"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+build = "build.rs"
+
+[workspace]
+
+[features]
+default = []
+native = []
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"

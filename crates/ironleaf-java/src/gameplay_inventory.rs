@@ -1,0 +1,266 @@
+//! Finite parent-relayed CB12/CB14/CB6b layouts with original narrow admission policy.
+//! Raw item IDs are opaque caller-bound inputs. Empty component patches preserve
+//! defaults; no component schema, actual defaults, authentication or send permit.
+use ironleaf_wire::{
+    WireError,
+    primitive::{decode_varint, encode_varint},
+};
+
+pub const MENU_SLOTS: usize = 46;
+pub const HOTBAR_START: usize = 36;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InventoryStack {
+    pub count: u8,
+    pub item_id: i32,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerContent {
+    pub state_id: i32,
+    pub slots: [Option<InventoryStack>; MENU_SLOTS],
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerSlot {
+    pub state_id: i32,
+    pub slot: i16,
+    pub stack: Option<InventoryStack>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+// Fixed 46-slot inline custody keeps decoding allocation-free. The selected
+// variant intentionally shares this bounded representation rather than boxing.
+#[allow(clippy::large_enum_variant)]
+pub enum InventoryPayload {
+    Content(ContainerContent),
+    Slot(ContainerSlot),
+    Selected(u8),
+}
+const _: () = assert!(core::mem::size_of::<InventoryPayload>() <= 640);
+impl InventoryPayload {
+    pub fn id(&self) -> i32 {
+        match self {
+            Self::Content(_) => 0x12,
+            Self::Slot(_) => 0x14,
+            Self::Selected(_) => 0x6b,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InventoryLimits {
+    pub maximum_payload_bytes: usize,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryCodecError {
+    InvalidLimits,
+    PayloadLimit,
+    UnknownPacketId(i32),
+    NonCanonical,
+    Container,
+    State,
+    SlotCount,
+    Slot,
+    StackCount,
+    ItemId,
+    ComponentPatch,
+    Carried,
+    Selected,
+    TrailingPayload,
+    AllocationCapacity,
+    Wire(WireError),
+}
+fn policy(limits: InventoryLimits) -> Result<(), InventoryCodecError> {
+    if limits.maximum_payload_bytes > 512 {
+        return Err(InventoryCodecError::InvalidLimits);
+    }
+    Ok(())
+}
+fn canonical(input: &mut &[u8]) -> Result<i32, InventoryCodecError> {
+    let (value, count) = decode_varint(input).map_err(InventoryCodecError::Wire)?;
+    let (encoded, size) = encode_varint(value);
+    if size != count || input[..count] != encoded[..size] {
+        return Err(InventoryCodecError::NonCanonical);
+    }
+    *input = &input[count..];
+    Ok(value)
+}
+fn stack(input: &mut &[u8]) -> Result<Option<InventoryStack>, InventoryCodecError> {
+    let count = canonical(input)?;
+    if count == 0 {
+        return Ok(None);
+    }
+    if !(1..=8).contains(&count) {
+        return Err(InventoryCodecError::StackCount);
+    }
+    let item_id = canonical(input)?;
+    if item_id < 0 {
+        return Err(InventoryCodecError::ItemId);
+    }
+    // Reject additions before interpreting any unknown component value schema.
+    if canonical(input)? != 0 || canonical(input)? != 0 {
+        return Err(InventoryCodecError::ComponentPatch);
+    }
+    Ok(Some(InventoryStack {
+        count: count as u8,
+        item_id,
+    }))
+}
+/// Allocation-free full decoding: container0, exact46-slot content with empty
+/// carried, or one signed BE menu slot0..45.
+/// Canonical encoding and count1..8 are original restrictions, not release maxima.
+pub fn decode_inventory_payload(
+    id: i32,
+    payload: &[u8],
+    limits: InventoryLimits,
+) -> Result<InventoryPayload, InventoryCodecError> {
+    policy(limits)?;
+    if payload.len() > limits.maximum_payload_bytes {
+        return Err(InventoryCodecError::PayloadLimit);
+    }
+    let mut input = payload;
+    let value = match id {
+        0x12 => {
+            if canonical(&mut input)? != 0 {
+                return Err(InventoryCodecError::Container);
+            }
+            let state_id = canonical(&mut input)?;
+            if state_id < 0 {
+                return Err(InventoryCodecError::State);
+            }
+            if canonical(&mut input)? != MENU_SLOTS as i32 {
+                return Err(InventoryCodecError::SlotCount);
+            }
+            let mut slots = [None; MENU_SLOTS];
+            for slot in &mut slots {
+                *slot = stack(&mut input)?;
+            }
+            // No carried stack data is admitted or interpreted.
+            if canonical(&mut input)? != 0 {
+                return Err(InventoryCodecError::Carried);
+            }
+            InventoryPayload::Content(ContainerContent { state_id, slots })
+        }
+        0x6b => {
+            let index = canonical(&mut input)?;
+            if !(0..=8).contains(&index) {
+                return Err(InventoryCodecError::Selected);
+            }
+            InventoryPayload::Selected(index as u8)
+        }
+        0x14 => {
+            if canonical(&mut input)? != 0 {
+                return Err(InventoryCodecError::Container);
+            }
+            let state_id = canonical(&mut input)?;
+            if state_id < 0 {
+                return Err(InventoryCodecError::State);
+            }
+            let bytes = input
+                .get(..2)
+                .ok_or(InventoryCodecError::Wire(WireError::Incomplete))?;
+            let slot = i16::from_be_bytes([bytes[0], bytes[1]]);
+            input = &input[2..];
+            if !(0..MENU_SLOTS as i16).contains(&slot) {
+                return Err(InventoryCodecError::Slot);
+            }
+            InventoryPayload::Slot(ContainerSlot {
+                state_id,
+                slot,
+                stack: stack(&mut input)?,
+            })
+        }
+        _ => return Err(InventoryCodecError::UnknownPacketId(id)),
+    };
+    if !input.is_empty() {
+        return Err(InventoryCodecError::TrailingPayload);
+    }
+    Ok(value)
+}
+fn append(output: &mut Vec<u8>, value: i32) {
+    let (bytes, size) = encode_varint(value);
+    output.extend_from_slice(&bytes[..size]);
+}
+fn stack_size(value: Option<InventoryStack>) -> Result<usize, InventoryCodecError> {
+    match value {
+        None => Ok(1),
+        Some(stack) => {
+            if !(1..=8).contains(&stack.count) {
+                return Err(InventoryCodecError::StackCount);
+            }
+            if stack.item_id < 0 {
+                return Err(InventoryCodecError::ItemId);
+            }
+            Ok(3 + encode_varint(stack.item_id).1)
+        }
+    }
+}
+fn append_stack(output: &mut Vec<u8>, value: Option<InventoryStack>) {
+    match value {
+        None => append(output, 0),
+        Some(stack) => {
+            append(output, i32::from(stack.count));
+            append(output, stack.item_id);
+            append(output, 0);
+            append(output, 0);
+        }
+    }
+}
+/// Full scalar/size preflight before one fallible reservation. Packet/framing ID
+/// is excluded. All stacks emit an empty added/removed patch; no defaults invented.
+pub fn encode_inventory_payload(
+    value: &InventoryPayload,
+    limits: InventoryLimits,
+) -> Result<Vec<u8>, InventoryCodecError> {
+    policy(limits)?;
+    let size = match value {
+        InventoryPayload::Selected(index) => {
+            if *index > 8 {
+                return Err(InventoryCodecError::Selected);
+            }
+            1
+        }
+        InventoryPayload::Slot(value) => {
+            if value.state_id < 0 {
+                return Err(InventoryCodecError::State);
+            }
+            if !(0..MENU_SLOTS as i16).contains(&value.slot) {
+                return Err(InventoryCodecError::Slot);
+            }
+            3 + encode_varint(value.state_id).1 + stack_size(value.stack)?
+        }
+        InventoryPayload::Content(content) => {
+            if content.state_id < 0 {
+                return Err(InventoryCodecError::State);
+            }
+            let mut size = 3 + encode_varint(content.state_id).1;
+            for slot in content.slots {
+                size += stack_size(slot)?;
+            }
+            size
+        }
+    };
+    if size > limits.maximum_payload_bytes {
+        return Err(InventoryCodecError::PayloadLimit);
+    }
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(size)
+        .map_err(|_| InventoryCodecError::AllocationCapacity)?;
+    match value {
+        InventoryPayload::Selected(index) => append(&mut output, i32::from(*index)),
+        InventoryPayload::Slot(value) => {
+            append(&mut output, 0);
+            append(&mut output, value.state_id);
+            output.extend_from_slice(&value.slot.to_be_bytes());
+            append_stack(&mut output, value.stack);
+        }
+        InventoryPayload::Content(content) => {
+            append(&mut output, 0);
+            append(&mut output, content.state_id);
+            append(&mut output, MENU_SLOTS as i32);
+            for slot in content.slots {
+                append_stack(&mut output, slot);
+            }
+            append(&mut output, 0);
+        }
+    }
+    Ok(output)
+}

@@ -1,0 +1,16 @@
+[package]
+name = "ironleaf-storage"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+ironleaf-model = { path = "../ironleaf-model" }
+ironleaf-world = { path = "../ironleaf-world" }
+ironleaf-nbt = { path = "../ironleaf-nbt" }
+ironleaf-wire = { path = "../ironleaf-wire" }
+
+[lints]
+workspace = true

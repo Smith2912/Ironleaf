@@ -1,0 +1,450 @@
+# Provenance and dependencies
+
+## Current forward-only license scope (2026-10-11)
+
+The owner explicitly chose private proprietary original implementation/tests/docs
+and confirmed that this rewrite is solely their project and AI-assisted work, with
+no outside developer, employer or contractor contribution owner. The root LICENSE
+now states that prospective policy; [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) identifies excluded
+archives, specifications/vectors and general-purpose dependencies. This statement
+does not establish copyrightability or legal clearance.
+
+The prior M57 revision 97028622bd123d0b6a1c9fbd9293f743ce168957 and earlier revisions
+retain their recorded GPL notices and valid grants. The following historical
+ledger/milestones describe those revisions, not the current original-code license.
+No inherited implementation is relicensed. Main/review branches and their history
+remain preserved. The previous LICENSE and active PR template were archived byte
+for byte as docs/governance/GPL-3.0.baseline.txt and
+docs/governance/PULL_REQUEST_TEMPLATE.baseline.md; the active template is now
+newly authored project guidance. See [M58 evidence](M58_PROPRIETARY_SCOPE_TRANSITION.md).
+
+
+M60 adds an original bounded opaque response-body collector and fictional
+negative fixtures, with no HTTP, JSON, crypto or identity implementation. Root
+and protocol team viewed public general-purpose OpenSSL binding/API and reqwest
+documentation and RustSec advisories for the linked implementation plan; no
+library code was copied or dependency resolved. Read-only local native metadata
+is distinguished from linked/runtime qualification. No game implementation,
+registry/schema/archive/asset, credential or live-service response was imported.
+Proprietary scope, historical grants and retained third-party notices remain.
+
+M59 independently extends the isolated configuration exchange from finite
+parent-relayed Java 26.3 role/count/order observations, attributed with their
+limits in M59_CONFIGURATION_PREAMBLE.md. New regression inputs are original
+fictional registries and explicit opaque caller bytes, not captured registry/tag
+data. No game implementation, generated schema, archive, asset, credential,
+dependency or lockfile is imported. The proprietary scope, historical grants,
+third-party notices and prior exposure records remain unchanged.
+
+M53 independently extends candidate-only status behavior using three finite
+parent-relayed wire cases. Arbitrary decoded i32 status versions are explicitly
+an original bounded policy, not universally verified official behavior. Seven
+new original scalar/custody fixtures and576 total tests passed on Linux. Shared
+bounded pong encoding, generic strictness and nonstatus/authentication guards
+retain their ownership limits. M53_STATUS_VERSION_AND_EARLY_PING.md records
+separate parent/runtime provenance, local evidence and pending live re-comparison.
+No implementation, JAR, extracted assets/data, dependency or secret was imported.
+
+M52 adds an independently authored candidate-only protocol-1 status exception and
+seven original regressions. One body replays finite parent-supplied wire inputs,
+not imported implementation or locally captured reference runtime. Reported
+official artifact/Java/runtime observations are attributed separately in
+M52_STATUS_DISCOVERY.md;569 local original tests passed. No JAR/game source/data,
+dependency, secret or license change entered this tree, and authentication stays
+closed. Prior exposure and no-clean-room limitations remain unchanged.
+
+M51 cloud continuation adds independently specified bounded flat initialization,
+explicit opaque caller mapping/context custody and paired host identity/actor
+snapshots. All fixture inputs are original fictional declarations; no game
+implementation/data, decompiled source, JAR, assets, secret or dependency was
+imported. Prior exposure below remains accurate. The owner's later execution
+approval enabled bounded isolated original tests: baseline545 and final562 passed
+on Linux, distinct from reference parity or interactive acceptance. Four-team
+review, exact scope and remaining durability/authentication gates are recorded in
+M51_CLOUD_VALIDATION.md. Narrow MSRV-aware deprecation allowances preserve existing
+atomic behavior and package/license inputs.
+
+This is independently authored code in a separate workspace, not a claim of
+legal clean-room development. The broader Ironleaf project previously developed
+and reviewed a Pumpkin fork, so prior reference exposure in project work exists.
+The precise exposure of earlier authors/agents is not reconstructed here. This
+task's implementation was authored by Codex from the owner's requirements and
+public format descriptions, without reading Pumpkin implementation files or
+decompiled Minecraft code to translate them.
+
+Read material: baseline AGENTS.md, BRANCH_REVIEW.md, CONTRIBUTING.md, PR template,
+repository/checkouts/branch metadata, and the architect skill. The agent policy
+includes descriptive implementation names and porting guidance; that exposure is
+acknowledged even though no source was imported. Existing dirty storage paths
+were observed through Git status only. A Git fetch was blocked by approval review
+because it would download inherited implementation blobs; the approved alternative
+is a blank local repository plus a newly authored remote tree with baseline
+ancestry. No baseline clone/fetch succeeded. After publication, a fetch limited
+to the authored rewrite head at depth one was approved to synchronize local Git
+metadata; it downloaded only this reviewed replacement tree, not ancestor trees.
+Old code remains in remote ancestor history;
+the replacement tree does not contain it.
+
+## Specifications consulted on 2026-10-11
+
+- [Historical wiki.vg Protocol, maintained by #mcdevs, archived by c4k3](https://c4k3.github.io/wiki.vg/Protocol.html#Data_types): fixed-width big-endian fields.
+- [VarInt description and published vectors](https://c4k3.github.io/wiki.vg/Protocol.html#VarInt_and_VarLong): signed groups and bounded representation. Test vectors carry #mcdevs attribution.
+- [Uncompressed packet envelope](https://c4k3.github.io/wiki.vg/Protocol.html#Without_compression): framing structure.
+
+The mirror explicitly describes Java 1.12.2. It is historical generic format
+evidence, not 26.3 release evidence. Its implementation pseudocode was present in
+the retrieved page; it was not copied or mechanically translated. New Rust code
+was authored for explicit borrowed parsing and allocation contracts. Attribution
+is retained to #mcdevs for the specification and known-byte vectors. Minecraft
+Wiki protocol/region pages were attempted but unavailable; they are not claimed
+as verified references. No region implementation was authored.
+
+## Material and license ledger
+
+| Material | Origin | Treatment |
+| --- | --- | --- |
+| New Rust code and project docs | Codex authored for Ironleaf in this task | GPL-3.0-only, continuing the project license; no relicensing claim |
+| LICENSE | Reviewed main, blob 3877ae0a7ff6f94ac222fd704e112723db776114 | GPL v3 text retained unchanged |
+| Baseline governance docs and PR template | Smith2912/Ironleaf reviewed main, inherited from Pumpkin | Retained verbatim with upstream names and links; governed by original project notices |
+| Wire vectors/specification concepts | wiki.vg / #mcdevs historical protocol documentation | Attribution and source links retained; no copied implementation code |
+| Rust standard library/toolchain | Existing installed Rust distribution | Standard-library runtime only; upstream MIT/Apache-2.0 licensing and distribution notices remain applicable |
+| Cargo registry or Git dependencies | None | No downloads, vendoring or external dependencies |
+
+No assets, JARs, extracted data, generated vanilla registries or Pumpkin source
+files are retained in this tree. Before adding any dependency, record exact
+version, origin, license, advisories and boundary impact. Before adding release
+data, record lawful provenance and the owner-reviewed schema evidence.
+
+The later team expansion used three real local workers with disjoint source
+ownership. World and simulation teams used the original shared contracts only;
+wire used the historical format description. Team-specific exposure and review
+are recorded in team-wire.md, team-world.md and team-sim.md. Integration reviewed
+every new source and connected their APIs. The official Java 26.3 announcement
+was subsequently consulted for the release dossier; no artifact download followed.
+
+M1 additionally read Mojang's official version-manifest JSON and its linked
+26.3 metadata JSON in memory through an authorized read-only executor request.
+Published metadata hashes and descriptor sizes were recorded; referenced JARs,
+libraries, asset indexes and data were not downloaded. Historical #mcdevs
+handshake/status and server-list ping format descriptions informed the
+independently authored experimental session. Caller-supplied schema values and
+synthetic test IDs are not release data. No Minecraft implementation examples
+were imported. Queue and memory snapshot restore remain original design.
+
+M2 used the explicitly authorized metadata-only archive route. Lead read the
+baseline metadata identity report and independently checked the existing official
+bundler's hash/size against a fresh official manifest, then read only nested
+version.json in memory. JAVA_26_3_DOSSIER.md records exact hashes and facts. No
+archive, classes, extracted assets, implementation or registries entered this
+tree. A bounded filename inventory of the baseline evidence directory exposed
+reference filenames; no inherited source/asset file contents were read. Protocol
+research's incidental search-result exposure is recorded in M2_PROTOCOL_RESEARCH.md.
+ILCS snapshot serialization is independently designed internal infrastructure,
+not a Minecraft storage format. No new third-party dependencies were added.
+
+M3 consulted the historical #mcdevs NBT format description at
+https://c4k3.github.io/wiki.vg/NBT.html#Specification and Oracle's public Java 25
+DataInput modified UTF-8 specification at
+https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/DataInput.html#modified-utf-8.
+Retrieved page exposure included example format listings and library links; no
+linked implementation, archive or example game file was imported. New synthetic
+test bytes were independently authored. The borrowed structural parser intentionally
+preserves text bytes, avoiding a false strict-UTF-8 or modified-UTF-8 claim.
+Named/unnamed root modes and strict signed-length rules are explicit contracts,
+not inferred release parity. No artifact metadata lookup was needed during M3.
+New ironleaf-nbt depends only on the authored wire crate and Rust standard library;
+the dependency/license ledger remains otherwise unchanged.
+
+M4 consulted Oracle Java 25 DataInput's modified UTF-8 and readUTF public contracts,
+plus public Character UTF-16 and Rust decode_utf16 API descriptions. Displayed
+format/decoding expressions were reference exposure, not copied implementation.
+New text validation was independently authored with explicit canonical and
+documented-group acceptance modes. This evidence establishes public encoding
+mechanics, not Minecraft 26.3 usage or runtime acceptance. Typed views reuse only
+this branch's authored bounded parser. Float bits, raw name ordering and duplicate
+lookup are original inspection contracts; no game registry/schema was consulted.
+Synthetic tests connect actual framed views and text validation without execution.
+No new dependency, game artifact, imported implementation or runtime program.
+
+M5 consulted Oracle Java 25 DataOutput.writeUTF public format/API prose:
+https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/DataOutput.html#writeUTF(java.lang.String)
+Displayed encoding expressions were prior reference exposure; no JDK implementation
+was imported or mechanically translated. Canonical raw-unit encoding and the
+IronleafChunk v1 schema were independently authored. Names/field order/state
+meaning are original internal contracts, not a vanilla save or packet mapping.
+The new storage crate uses only original model/world/nbt crates and Rust std;
+GPL-3.0-only workspace licensing and the dependency ledger remain unchanged.
+No new game archive, extracted data, implementation source or runtime was used.
+
+M6 host persistence and one-chunk editor/checkpoint policy were independently
+authored using this branch's original snapshot and record contracts. Rust std
+filesystem API and primary platform synchronization/rename documentation informed
+behavioral limits; see M6_PERSISTENCE_REVIEW.md for exact citations. No third-party
+implementation, game data, Minecraft schema or new dependency was imported.
+Coordinate filenames and ILCF v1 generation envelope are original internal formats,
+with GPL-3.0-only unchanged. Source-only filesystem fixtures were never executed.
+This is not legal clean-room status or vanilla storage compatibility evidence.
+
+M7 independently authors a one-resident host lifecycle using only this branch's
+original host/editor contracts. No external implementation, game schema/data or
+new dependency is imported. Explicit discard changes original resident RAM only;
+no vanilla world migration is claimed. GPL-3.0-only and prior exposure unchanged.
+Fixtures remain source-only; lifecycle invariants are not runtime acceptance proof.
+
+M8 ironleaf-host grammar/runner/types and fixture source were independently authored
+from original lifecycle contracts and owner requirements. This new GPL-3.0-only
+library depends only on authored integration/model/sim/storage crates and Rust std;
+no third-party implementation or new registry dependency. State IDs and commands
+remain original opaque policies, not Minecraft registries/commands. No new external
+source, game data/archive or runtime program was used. Prior exposure remains
+accurately recorded; no legal clean-room or compatibility claim is introduced.
+
+## M9 evidence and authorship
+
+Session ownership and frame routing are independently authored from frozen requirements, not translated implementations. Packet evidence ledger records exact primary/historical public URL retrievals and exposed historical pseudocode; none copied/translated. WORLDGEN_REQUIREMENTS records retrieved Java SE25 Random/Math/JLS specification exposure and inaccessible ACM noise-paper candidate, with no game algorithms/data imported. These documents distinguish original policies and historical examples from unverified Java26.3 requirements; no legal clean-room claim. No new dependencies/licences/data imports.
+
+## M10 evidence and authorship
+
+Point motion and resident wrapper are independently authored original contracts without game implementation/data imports; no new dependencies. Parent separately permitted small factual reference lookup from pinned mj41/mc26-data bb8bb65f2eb6b959ee5661c8925eef11a67e2104 and PrismarineJS PR1301. Worker retrieved public derived protocol prose and PR conversation, not full JSON/implementation; incidental method summaries/extraction descriptions acknowledged. MIT presence does not clear underlying game content; source is bytecode/data-derived, unverified, with stale counts and gaps. No legal clean-room claim. Exact exposure, source/access and next field-level gates are in PACKET_EVIDENCE_LEDGER.md. This candidate does not enable Java26.3 support or permit game data vendoring.
+
+## M11 bounded schema facts and original candidate
+
+Parent explicitly approved bounded factual reference excerpts from pinned mj41/mc26-data bb8bb65f2eb6b959ee5661c8925eef11a67e2104 packet_schema.json/packets.json and docs/protocol.md, crosschecked against DallasCarraher/minecraft-data924e26d6b3bb8f97a5d1e73d6190b09879c2e1e2 data/pc/26.3/protocol.json. This worker did not fetch fullJSON/decompiledsource/bytecode/assets/data. Layoutfacts received from parent; outer/stringlimits come from primaryderivedprose only, secondarygeneric schema omitscaps/enum and includeslegacy. Candidate code independently composes existing originalboundedparser/statusbuilder from factualrequirements, not mechanicaltranslation. MITpresence doesnotgrantunderlyingMojangrights; bytecode/data derivation and earlierincidentalsummaries exposure remainrecorded. No legalclean-roomclaim, no game data/code vendoring or newdependency. Echo/timeunits/order/erroracceptance remainseparateunverifiedpolicies. Full evidence/precisefields/crosschecklimits are documented in PACKET_EVIDENCE_LEDGER and M11_HANDSHAKE_STATUS.
+
+## M12 original stream and connection requirements
+
+Stream buffering/acknowledgement/error ownership is independently authored original policy around M11's candidate. No further source/dataset/code lookup, no new dependency/license import. Java connection requirements use existing bounded evidence custody and explicitly unfilled modern packet/security/registry contracts; no invented IDs/crypto parameters/data rights. Prior reference exposure remains unchanged; no legal clean-room or runtime compatibility claim.
+
+## M13 original callback driver
+
+Independently authored socket-free driver composes M12ownership with caller-supplied transport trait under explicit bounded requirements. No externalimplementation/schema/game data/code lookup, newdependency or license import. Scripted callback fixtures are authored source, not capturedtraffic or runtime evidence. Existing generated-reference custody remainsunchanged; no legalclean-roomclaim. Sourcecompile agreement doesnotprove nonblocking OS/socket/client/server acceptance.
+
+## M14 original connection management
+
+Connection admission, reservations, generation handles, scheduling and retirement are independently authored original resource policies. No new external source, implementation, game data, dependency or licence is imported. Cancellation is explicit discard of owned queues, with no external-byte rollback or OS shutdown claim. Authored scripted fixtures are compile/source evidence only. Prior reference exposure remains recorded; no legal clean-room or observed fairness/liveness claim.
+
+## M15 bounded login facts and original codecs
+
+Parent supplied finite ordered field facts for eleven LOGIN roles from the same
+pinned derived-data sources documented in M15_LOGIN_EVIDENCE.md. This desktop team
+retrieved no full schema, game code/JAR/data or new public source. Secondary agrees
+layouts but omits primary caps; shared derivation is not independent official
+validation or underlying-content rights clearance. Prose-only compression/AES
+facts and unresolved RSA/service/identity/order/configuration details are recorded,
+not implemented. Codecs and fail-closed gate are independently authored from field
+requirements, with no mechanical translation, new dependencies or legal clean-room
+claim. Fixtures are authored source, not network captures or observed acceptance.
+
+Parent additionally relayed metadata-only first-party endpoint discovery and
+historical/general crypto mechanics. Exact custody and modern gaps are recorded
+in M15_LOGIN_EVIDENCE and JAVA_CONNECTION_ROADMAP. This worker made no discovery,
+HTTP authentication or crypto/source lookup. Endpoint facts are not authentication
+authorization; historical mechanics are not modern verified protocol choices.
+The gate remains fail-closed and no new dependency, secret or session is created.
+
+## M16 public algorithm exposure and original terrain
+
+World team retrieved public JavaSE25 Random/Math/JLS API specifications, including
+illustrative Random algorithm snippets, as recorded in M16_GENERATION.md. No linked
+implementation, game source/archive/registry/assets or external fixture dataset was
+read/copied/imported. Numeric code independently expresses documented mathematics,
+including positive-cutoff rejection rather than mechanically translating pseudocode.
+Draw-budget rollback and all global-column seed mixing/heights/staging are original
+policies. No new dependency/licence import. Hand-derived fixture arithmetic is source
+only; no helper, Java oracle, test or game runtime executed. Prior exposure remains
+accurate; no legal clean-room, vanilla terrain or observed numeric parity claim.
+
+## M17 original integration and interface
+
+Session-generation custody and authentication planning/correlation were independently authored from internal requirements. No new public source, game implementation/data, dependency or licence import was needed. Existing parent historical/auth evidence retains its weaker scope and custody. Four-team source review and ten new authored fixture bodies provide source evidence only; no provider, filesystem fixture or test execution occurred. Flags named Verified are caller assertions, not legal, cryptographic or compatibility proof.
+
+## M18 original custody and intent
+
+Scheduler and resident command queue are independently authored internal policies using existing original generation/session contracts and Rust std. No new protocol facts, external source, game implementation/data or dependency was imported. Private job IDs and conservative work-credit policy make no game behavior claim. Fixtures are authored statements, never captured runtime output. No tests, callbacks, filesystem scenarios, threads, service/network/authentication or helper execution. Prior public-spec exposure remains documented and no legal clean-room claim is made.
+
+## M19 authoritative custody
+
+Actor ownership, handle generations and revision policy are independently authored internal contracts using existing original resident movement and inventory primitives and Rust std. No new external implementation, game data, dependency, identity or permission schema was imported. Six fixtures are authored source, never runtime captures. Existing original physics/collision/terrain and public-spec exposure limits remain accurate. No legal clean-room or vanilla/parity claim.
+
+## M20 internal intent and frame provenance
+
+The fixed operation payload, original internal ID2 envelope and conservative dispatcher reservations are original internal policies using existing authored bounded framing/actor contracts. They are not guessed game packet numbers or extracted layouts. No new external implementation, game data, dependency, identity or permission material was imported. Eleven source fixtures are authored examples rather than observed runtime/vanilla output. No tests, callback, helper, filesystem scenario, network/auth/crypto or game runtime executed; existing exposure and GPL-3.0-only attribution remain accurate.
+
+## M21 original actor persistence
+
+Actor record/envelope layouts, restore revision custody and coordinated per-record save policy are independently authored internal formats. Storage adds a path dependency on the existing original ironleaf-wire crate, under the same GPL-3.0-only attribution; there are no new external dependencies or copied implementation/data. Four codec/host, six actor-owner and four coordinator fixture bodies are authored source, not executed observations. Prior exposure and public-spec limitations remain accurate; no legal clean-room or Minecraft save/durability compatibility claim.
+
+## M22 original host authority boundary
+
+Private binding registry generations, unique host-key/actor associations and dispatch-time token resolution are original policies over existing authored actor/intent interfaces. Host keys are opaque and establish no UUID/auth-service identity. Bindings and tokens are not serialized or restored; no public implementation, game data, dependency or credentials were imported. The original ID2 payload remains operation-only. Source scenarios are authored prospective assertions and not runtime observations or legal clean-room evidence.
+
+## M23 original status host
+
+The configuration, std nonblocking adapter and timed loop were independently authored over existing original Java candidate/stream/driver/connection code. This adds only path dependencies on existing GPL-3.0-only ironleaf-java and (fixture source) ironleaf-wire; no external packages, implementation, game archives/assets/data or credentials were imported. Protocol facts retain M11's pinned provenance and uncertainty rather than claiming additional release evidence. Eight fixture bodies are prospective authored scripts and were never executed. Existing prior exposure remains accurately documented; no legal clean-room claim.
+
+## M24 design-only recovery provenance
+
+The manifest/mark custody, exact byte identity, retention quotas and inspection classifications are independently authored proposed internal policies over M21 receipts. No external recovery implementation, game source/data, dependency, hash algorithm or credentials were imported. No Rust or fixture API was added and no runtime/FS scenario or compiler was executed for this document-only milestone. Prior exposure remains accurate; there is no legal clean-room or durability/compatibility claim.
+
+## M25 original pure recovery implementation
+
+ILJP/ILJM layouts, bounded raw observation classifications and M21 receipt integration are independently authored internal policies from the reviewed M24 contract. No game data, implementation, decompiled source, external dependency, hash algorithm or credentials were imported. Thirteen fixture bodies are prospective source assertions compiled but never executed. Prior exposure remains accurately documented; no legal clean-room, Minecraft save compatibility or crash-durability claim follows.
+
+## M26 observation provenance
+
+The locked raw observation boundary, process-only capture identity, generated namespaces and finite read-work policy were authored from existing original HostStore and reviewed M24/M25 requirements. No external implementation, game data, source, dependencies or credentials were read/imported. Five filesystem fixture bodies and their helpers are prospective authored source compiled but never executed. The next gameplay proposal reads existing original session/CAS contracts only. Prior exposure and attribution remain unchanged; no legal clean-room or durability/parity claim.
+
+## M27 original gameplay policy
+
+The seven-target notification order, support policy and FIFO/credit/cancellation rules are independently authored over existing original resident CAS and generation contracts. Opaque states are host choices, not game registry/material identities. Eight source fixtures connect existing original terrain, dirty ownership and point movement; they were compiled but not executed. No game implementation/data, external dependency or new protocol/authentication evidence was imported. M28 requirements are an original future host-policy design; prior exposure and attribution remain unchanged.
+
+## M28 original bound-block policy
+
+The pending block queue, immutable grant/actor admission, original caller-selected Chebyshev reach and filtered original-index reporting were independently authored over original Actors/Bindings/M27 interfaces. Initial code and fixture drafts stayed outside Git/Cargo until M27 was separately published and verified, then were promoted for compile-only checks. Eight independent source bodies were never executed. No game implementation/data, external package, credentials, new protocol facts or actual authentication were imported. This retains existing attribution/prior-exposure limits and makes no legal clean-room/parity claim.
+
+## M29 original geometry policy
+
+The catalog, local tick unit, conservative region enumeration, rational slab intersection and deterministic tie/credit rules were independently authored from mathematical requirements and existing original resident contracts. No external geometry/game implementation, Minecraft shape/registry data, archive, assets, new package or protocol value was read/imported. Eight independent pure in-memory bodies were compiled, never executed. Prior exposure/retained attribution remain unchanged; no legal clean-room or vanilla compatibility claim. M30 production/test drafts stayed outside Cargo/Git until M29 publication.
+
+## M30 original selected placement policy
+
+The readonly proposal, private catalog/policy/world-owner evidence, repeated live actor/grant checks, full exact reselection and captured target CAS were independently authored over existing original M22/M27/M29 contracts. Production and eight fixture drafts remained outside Cargo/Git until exact M29 publication was verified, then were promoted for compile-only evidence. No Minecraft shape/registry/assets/implementation, external package, credential or new protocol/version fact was imported. Prior exposure and retained attribution are unchanged; no legal clean-room, authenticated gameplay, runtime acceptance or vanilla parity claim.
+
+## M31 original joint transaction
+
+Actor inventory staging, fallible bounded snapshot capture, private target-editor reconstruction, direct-ref world/notice commit and joint item-policy wrapper were independently authored over original M22/M27/M29/M30 contracts. No game implementation/data/registry, archive/assets, external dependency, credential or new protocol fact was imported. Twelve source bodies were compiled, never executed. Existing attribution/prior-exposure limitations remain; no legal clean-room, vanilla parity, observed atomicity or cross-record durability claim. M32 serial queue drafts remain outside Cargo/Git during separate M31 publication.
+
+## M32 original serial joint queue
+
+The bounded queue, inline outcome custody and eight connected fixture bodies were independently authored over original M31 contracts. Production/fixtures stayed outside Cargo/Git until exact M31 publication. No game source/data/registry, assets, new dependency, credential or protocol value was imported. Prior exposure and retained attribution remain unchanged; no legal clean-room, vanilla parity or runtime acceptance claim.
+
+## M33 original body occupancy and size audit
+
+Host-owned bounded body boxes, exact contact policy and revision-bound joint wrapper were independently authored over original contracts. Nine fixture bodies compile only. Compiler LLVM text supplied static value widths/allocation evidence without executing a probe. No game source/data/registry/assets, external dependency, credential or protocol fact was imported. Prior exposure and attribution unchanged; no legal clean-room or vanilla parity claim.
+
+## M34 original serial occupied queue
+
+Original M32 serial custody was independently extended through M33 occupied placement, with separately reviewed result-width/count budgets. Six fixtures were authored outside Cargo/Git, promoted after exact M33 publication and compiled without execution. Compiler LLVM text supplied static row/allocation values without a runtime probe. No game source/data/assets, dependency, credential or protocol fact imported; prior exposure/attribution and unverified parity remain unchanged.
+
+## M35-M37 original swept movement and serial custody
+
+Bounded continuous axis-aligned translation, guarded actor-position installation,
+stationary actor-body collision and the serial shared-budget queue were authored
+over original Actors/Bindings/catalog/world contracts. Reused source is this
+original tree's independently authored infrastructure and original fixture helper
+patterns, never Pumpkin/game implementation or extracted data. Explicit integer
+motion/contact/tie/credit policies make no vanilla physics claim. No new external
+dependency/protocol value/credential or game archive was imported. Retained
+attribution, prior reference exposure and no legal clean-room claim remain intact.
+All fixture bodies were compiled without execution; exact evidence is separate.
+
+## M38 original mixed actor intent and frame admission
+
+Mixed movement/inventory FIFO and bounded first-frame admission reuse original
+ActorIntent grammar, private bindings/revision owners, exact sweeps and checked
+inventory transfer. Reused fixture helpers come from this original tree. No
+Pumpkin/game implementation, extracted data/assets, external dependency, new
+protocol value or credential imported. Eight independently authored fixture bodies
+compiled without execution. Prior exposure, retained attribution/licences and
+no legal clean-room/parity claim remain unchanged.
+
+## M39-M41 configuration facts and original nested codecs
+
+Bounded parent-provided facts and exact pinned derived reference custody are
+recorded in M39_CONFIGURATION_EVIDENCE.md and M41_CONFIG_FACTS_RELAY.md. No whole
+schema, game implementation, generated registry data or assets were fetched or
+imported. Independently authored borrowed codecs and a pure first-frame adapter
+reuse only this original tree's wire and NBT infrastructure. M40 actor/body
+admission uses original geometry and custody contracts. Prior project reference
+exposure and retained attribution remain unchanged; no legal clean-room claim.
+
+M41 adds an internal path dependency from ironleaf-java0.1.0 to this workspace's
+ironleaf-nbt0.1.0, GPL-3.0-only, original reviewed source. This reuses the existing
+standard-library-only implementation; there is no Cargo registry/Git dependency,
+external download, vendoring or software install. The boundary permits structural
+borrowed NBT validation with explicit limits, never authenticated identity,
+semantic components, actual registry membership or enabled configuration finish.
+
+## M42 resident projection
+
+Independently authored logical section projection and six fixtures use only existing original world/session APIs and fictional explicit mappings. Four teams source-reviewed them. No game implementation, registry data, assets, packet value, external dependency or license changed. Prior reference exposure is unchanged; this is not a legal clean-room claim or verified game behavior.
+
+## M43 original palette contract
+
+Original first-occurrence opaque-ID palettes and low-first non-crossing numeric words derive solely from the declared independent contract and original projection APIs. Seven fixtures and production received four-team source review. No wire format, registry membership, actual data, external implementation/dependency or license change is imported. Manual protocol section claims arriving concurrently remain separate finite evidence for future work, without a compatibility or clean-room claim.
+
+## M44 finite play facts and original codecs
+
+Parent finite relay cites pinned mj41/Dallas schemas and authored BungeeCord/NeoForged prose in M44_PLAY_FACTS_RELAY.md. This executor did not fetch/import schemas, game implementation, linked decompiled diffs, archives, assets or registry contents. Independently authored codecs retain opaque sections, raw float bits and structural compound NBT with explicit bounds. Four-team complete source review covers thirteen unexecuted fixture bodies. No dependencies/licenses changed; shared derived provenance and prior reference exposure remain documented, without legal clean-room or compatibility claims.
+
+## M45 typed outer construction
+
+Typed construction reuses the finite M44 factual relay and original crate-private bounded NBT budget/validator. Ten authored fixture bodies and complete source received four-team review; a fixture borrowing error was compiler-diagnosed and repaired with immutable inputs. No implementation/schema/registry/asset data was fetched/imported, dependencies/licenses changed or runtime executed. Prior exposure and compatibility/clean-room limitations remain unchanged.
+
+## M46 independently specified light computation
+
+The finite monotone solver follows an explicitly independent original contract over original resident world APIs and fictional host-provided state properties/boundaries. Seven prospective fixtures and production received four-team source review; the compiler identified fixture integer annotations subsequently repaired. No external implementation, protocol data, registry contents, assets or archive was read/imported for this algorithm. No dependencies/licenses changed or runtime executed; no Minecraft lighting or legal clean-room claim follows.
+
+## M47 original delivery ownership
+
+The bounded allocation owner follows an independently specified local custody contract and reuses only the original bounded frame parser. Eight independent fixture bodies and two typed-frame connected bodies remain prospective source, without transport or helper execution. No new protocol facts, game implementation, schemas, registry contents, assets or archives were fetched/imported. No dependency/license change occurred. Local tokens and receipts establish no actual peer delivery, authentication, compatible game behavior or legal clean-room claim.
+
+## M48 original output scheduling
+
+The output-only scheduler follows independently approved finite write/fairness policies over the original delivery owner and CandidateTransport interface. Eight prospective scripted fixture bodies and whole helpers received four-team source review, including correction of final-slot exhaustion fairness. No callback, helper, scenario, test or runtime was executed by the workers. No external facts, game implementations, schemas, registry contents, assets or archives were fetched/imported; no dependencies or licenses changed. Local transport reports establish neither peer receipt nor authentication, phase activation, compatible gameplay or legal clean-room claims.
+
+## M49 original generation and receipt handoff
+
+This independently specified local contract extends original delivery APIs without new protocol facts or external schema, implementation, archive, asset or registry access. Eight complete new prospective fixtures/helpers and eighteen affected existing bodies were source-reviewed. No dependency or license changed. No worker executed helpers, callbacks, tests, compiler or runtime. Opaque owner identity and caller-constructible receipts establish no authentication, peer processing, restart continuity or legal clean-room claim.
+
+## M50 original correlation and conditional library assessment
+
+Correlation follows an independent two-record, caller-clock, strict signed-ID
+contract over original delivery and existing finite candidate packet facts.
+All four teams read complete production, twelve new bodies/helpers and eighteen
+affected existing bodies. No additional game schemas, implementations, JARs,
+archives, registry contents or assets were accessed. Prior reference exposure
+and derived-fact limitations remain documented; no legal clean-room claim follows.
+
+Parent supplied a crypto/HTTPS library shortlist. Root read public library build,
+API and advisory documents and bounded local native/cache metadata, including
+one cached dependency manifest. No library source was copied, dependency graph
+resolved, package installed, cryptographic operation or HTTP endpoint executed.
+No manifest, lockfile or license changed. Assessment records prospective input,
+provider, provenance and release-fact gates; it grants no security clearance.
+
+## 2026-10-17 original Play extension integration
+
+The owner explicitly permitted Pumpkin reference inspection at05:56:24UTC. This
+work inspected the separate imported-reference checkout at6b553ead0b476cd25d76955b0638b362c6035997;
+it is not a clean-room implementation claim. Inspected reference files include
+`assets/packets.json` (protocol777, SHA256
+`e7b64e92e0c37829e12f5b66f9b7a4afe5599ebdc6f53a767f00be28dcc481f5`),
+`crates/pumpkin-protocol/src/java/server/play/custom_payload.rs` (SHA256
+`0d41e013be3b68a38600eea38d619df2233776fde3952cab61fecbf7564eb6e8`),
+and its sibling `client_information.rs` (SHA256
+`3d169d56e103d9f547887c16fd4245065719c92b03f179c60a125f7a86c97926`).
+A broad reference search also exposed existing imported asset text; no asset or
+registry dataset was imported into this original implementation or build graph.
+
+Only the scalar Play CustomPayload ID0x16 and identifier-plus-remainder layout
+were used for this change. Original code reuses Ironleaf's preexisting bounded
+Configuration CustomPayload decoder, with original channel policy and routing;
+no Pumpkin source, templates, dependency, dataset or license text was copied or
+relabelled. Prior reference exposure and existing third-party notices remain.
+The reference Play settings reader lacks the particles field in Ironleaf's
+existing Configuration layout: shared settings layout is not assumed, and Play
+settings support remains pending an exact26.3 fact contract.
+
+## 2026-10-17 Play settings follow-up
+
+The explicit owner-approved reference scope was used to inspect the existing
+pinned Dallas26.3 protocol schema through the web reader. Its common-settings
+body and Play/Configuration mappings resolve the particles omission in the
+previously inspected generic Pumpkin reader. The same finite schema supplies
+Play End Tick0d/empty. No source or schema was copied into the active build graph;
+original code factors the existing bounded Ironleaf settings reader and adds
+connection routing. Prior exposure remains documented; no clean-room claim is
+made. See JAVA_26_3_PLAY_SETTINGS_20261017.md for exact fact locators, bounds,
+production-assembly test and still-unrun actual client/runtime gates. The prior
+checkpoint's pending-settings statement is superseded by this follow-up.

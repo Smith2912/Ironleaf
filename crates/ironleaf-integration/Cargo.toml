@@ -1,0 +1,19 @@
+[package]
+name = "ironleaf-integration"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+ironleaf-model = { path = "../ironleaf-model" }
+ironleaf-wire = { path = "../ironleaf-wire" }
+ironleaf-world = { path = "../ironleaf-world" }
+ironleaf-sim = { path = "../ironleaf-sim" }
+ironleaf-nbt = { path = "../ironleaf-nbt" }
+
+ironleaf-storage = { path = "../ironleaf-storage" }
+
+[lints]
+workspace = true

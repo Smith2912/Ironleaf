@@ -1,18 +1,73 @@
-# A whitelist of files that should be included into Docker.
-# Put an exclaimation mark before everything to include.
-
-# Ignore everything
-*
-
-# Allow the source code folders
-!/crates/
-!/tools/
-!/assets/
-!/pumpkin.toml
-
-# Allow build.rs to read git commit sha
-!/.git
-
-# Dependencies
-!Cargo.lock
+# Explicit original-image context; never send Git, legacy worlds, credentials,
+# reference artifacts, archived governance, fixtures or compiler targets.
+**
 !Cargo.toml
+!Cargo.lock
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!crates/
+!crates/*/
+!crates/*/Cargo.toml
+!crates/*/src/
+!crates/*/src/**
+!scratch/
+!scratch/auth-admission-candidate/
+!scratch/auth-json-candidate/
+!scratch/attempt-budget-candidate/
+!scratch/cipher-cutover-candidate/
+!scratch/http-candidate/
+!scratch/native-offline-candidate/
+!scratch/session-service-candidate/
+!scratch/auth-admission-candidate/Cargo.toml
+!scratch/auth-admission-candidate/Cargo.lock
+!scratch/auth-admission-candidate/build.rs
+!scratch/auth-admission-candidate/src/
+!scratch/auth-admission-candidate/src/**
+!scratch/auth-json-candidate/Cargo.toml
+!scratch/auth-json-candidate/Cargo.lock
+!scratch/auth-json-candidate/build.rs
+!scratch/auth-json-candidate/src/
+!scratch/auth-json-candidate/src/**
+!scratch/attempt-budget-candidate/Cargo.toml
+!scratch/attempt-budget-candidate/Cargo.lock
+!scratch/attempt-budget-candidate/build.rs
+!scratch/attempt-budget-candidate/src/
+!scratch/attempt-budget-candidate/src/**
+!scratch/cipher-cutover-candidate/Cargo.toml
+!scratch/cipher-cutover-candidate/Cargo.lock
+!scratch/cipher-cutover-candidate/build.rs
+!scratch/cipher-cutover-candidate/src/
+!scratch/cipher-cutover-candidate/src/**
+!scratch/http-candidate/Cargo.toml
+!scratch/http-candidate/Cargo.lock
+!scratch/http-candidate/build.rs
+!scratch/http-candidate/src/
+!scratch/http-candidate/src/**
+!scratch/native-offline-candidate/Cargo.toml
+!scratch/native-offline-candidate/Cargo.lock
+!scratch/native-offline-candidate/build.rs
+!scratch/native-offline-candidate/src/
+!scratch/native-offline-candidate/src/**
+!scratch/session-service-candidate/Cargo.toml
+!scratch/session-service-candidate/Cargo.lock
+!scratch/session-service-candidate/build.rs
+!scratch/session-service-candidate/src/
+!scratch/session-service-candidate/src/**
+!deploy/
+!deploy/original/
+!deploy/original/Dockerfile
+!deploy/original/entrypoint.sh
+!deploy/original/native-input/
+!deploy/original/native-input/**
+**/target/**
+**/.git/**
+**/tests/**
+**/src/*tests.rs
+**/src/handoff.rs
+
+# Exact dependency inventory and offline required notice bundle only.
+!docs/
+!docs/M81_LOCKED_DEPENDENCY_LICENSES.md
+!docs/PROVENANCE.md
+!deploy/original/notice-input/
+!deploy/original/notice-input/**

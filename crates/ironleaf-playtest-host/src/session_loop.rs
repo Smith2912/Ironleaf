@@ -1,0 +1,437 @@
+//! Shared original accepted-socket session loop. Front ends own launch policy;
+//! no listener, authentication receipt factory, runtime or persistent store here.
+use crate::{
+    handshake_pump::{HandshakePump, Progress as HandshakeProgress},
+    launch::LaunchError,
+    session_pipeline,
+};
+use ironleaf_attempt_budget_candidate::Cancellation;
+use ironleaf_auth_admission_candidate::{HelloStep, ListenerSessionOwner, PendingSocketLogin};
+use ironleaf_host::{
+    candidate_bootstrap::{BootstrapError, CandidateBootstrap},
+    diagnostic_connection::{DiagnosticError, DiagnosticProgress},
+    tick_scheduler::{TickDecision, TickScheduler},
+    uuid_allowlist::UuidAllowlist,
+};
+use ironleaf_java::configuration_exchange::ConfigurationExchange;
+use ironleaf_native_offline_candidate::NativeLogin;
+use std::{
+    net::TcpStream,
+    time::{Duration, Instant},
+};
+const MAXIMUM_POLLS: usize = 4096;
+const PAUSE: Duration = Duration::from_millis(10);
+fn fresh(deadline: Instant) -> Result<(), LaunchError> {
+    if Instant::now() >= deadline {
+        Err(LaunchError::Runtime("original deadline expired"))
+    } else {
+        Ok(())
+    }
+}
+fn check_stop(stop: Option<&Cancellation>) -> Result<(), LaunchError> {
+    if stop.is_some_and(Cancellation::is_cancelled) {
+        Err(LaunchError::Runtime("development stop requested"))
+    } else {
+        Ok(())
+    }
+}
+pub(crate) struct SessionInput<'a> {
+    pub stream: TcpStream,
+    pub login: NativeLogin,
+    pub plan: ironleaf_cipher_cutover_candidate::SessionPlan,
+    pub configuration: ConfigurationExchange,
+    pub bootstrap: CandidateBootstrap,
+    pub membership: &'a UuidAllowlist,
+    pub started: Instant,
+    pub auth_deadline: Instant,
+    pub whole_deadline: Instant,
+}
+pub(crate) async fn run(
+    input: SessionInput<'_>,
+    stop: Option<&Cancellation>,
+) -> Result<
+    (
+        ironleaf_integration::edit_owner::ChunkEditor,
+        Result<(), LaunchError>,
+    ),
+    LaunchError,
+> {
+    let SessionInput {
+        stream,
+        login,
+        plan,
+        configuration,
+        bootstrap,
+        membership,
+        started,
+        auth_deadline,
+        whole_deadline,
+    } = input;
+    check_stop(stop)?;
+    let play_deadline = whole_deadline - crate::config::TERMINAL_SAVE_RESERVE;
+    let body = ironleaf_java::play_disconnect::encode_literal("Private playtest finished")
+        .map_err(|_| LaunchError::Runtime("fixed disconnect literal rejected"))?;
+    let shutdown_frame = ironleaf_wire::frame::encode_uncompressed(
+        ironleaf_java::play_disconnect::PACKET_ID,
+        &body,
+        ironleaf_wire::frame::FrameLimits {
+            maximum_body_bytes: 511,
+            maximum_length_prefix_bytes: 5,
+        },
+    )
+    .map_err(|_| LaunchError::Runtime("fixed disconnect framing rejected"))?;
+    let listener_session = ListenerSessionOwner::new();
+    let cancellation = Cancellation::new();
+    let mut pending = PendingSocketLogin::new_with_plan(
+        stream,
+        login,
+        plan,
+        cancellation.clone(),
+        &listener_session,
+    )
+    .map_err(|_| LaunchError::Runtime("same-socket login custody rejected"))?;
+    let mut parsed = false;
+    for _ in 0..MAXIMUM_POLLS {
+        check_stop(stop)?;
+        fresh(auth_deadline)?;
+        match pending
+            .poll_hello()
+            .map_err(|_| LaunchError::Runtime("login introduction rejected"))?
+        {
+            HelloStep::Parsed => {
+                parsed = true;
+                break;
+            }
+            HelloStep::Pending => tokio::time::sleep(PAUSE).await,
+        }
+    }
+    if !parsed {
+        return Err(LaunchError::Runtime(
+            "login introduction poll budget exhausted",
+        ));
+    }
+    let mut owner = pending
+        .into_auth()
+        .map_err(|_| LaunchError::Runtime("same-socket auth transfer rejected"))?;
+    // Write the actual retained challenge and process its response on this
+    // socket before service/hash/session transfer can require the cipher pair.
+    let mut pump = HandshakePump::new(auth_deadline);
+    loop {
+        check_stop(stop)?;
+        let step = pump.poll(Instant::now(), cancellation.is_cancelled(), || {
+            let step = owner
+                .poll_io()
+                .map_err(|_| LaunchError::Runtime("retained handshake rejected"))?;
+            Ok(if step.closed {
+                HandshakeProgress::Closed
+            } else if step.cipher_ready {
+                HandshakeProgress::Ready
+            } else {
+                HandshakeProgress::Pending
+            })
+        });
+        match step {
+            Ok(HandshakeProgress::Ready) => {
+                if cancellation.is_cancelled() || fresh(auth_deadline).is_err() {
+                    owner.transport_fault();
+                    cancellation.cancel();
+                    return Err(LaunchError::Runtime(
+                        "original auth deadline or cancellation refused readiness",
+                    ));
+                }
+                break;
+            }
+            Ok(HandshakeProgress::Pending) => {
+                tokio::time::sleep(
+                    PAUSE.min(auth_deadline.saturating_duration_since(Instant::now())),
+                )
+                .await;
+            }
+            Err(error) => {
+                owner.transport_fault();
+                cancellation.cancel();
+                return Err(error);
+            }
+            Ok(HandshakeProgress::Closed) => {
+                owner.transport_fault();
+                cancellation.cancel();
+                return Err(LaunchError::Runtime(
+                    "handshake did not reach cipher readiness",
+                ));
+            }
+        }
+    }
+    let transfer = session_pipeline::run_bounded(&mut owner, configuration, bootstrap, membership);
+    let transferred = if let Some(stop) = stop {
+        let budget =
+            ironleaf_attempt_budget_candidate::AttemptBudget::new(auth_deadline, stop.clone())
+                .map_err(|_| LaunchError::Runtime("development stop requested"))?;
+        budget
+            .supervise(transfer)
+            .await
+            .map_err(|_| LaunchError::Runtime("development authentication stopped or expired"))?
+    } else {
+        transfer.await
+    };
+    let mut connection = transferred
+        .map_err(|_| LaunchError::Runtime("sealed bounded session transfer rejected"))?;
+    let deadline_ns = u64::try_from(crate::config::FinitePolicy::FIXED.whole_limit.as_nanos())
+        .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;
+    let mut scheduler = TickScheduler::new(0, deadline_ns, 50_000_000, 1)
+        .map_err(|_| LaunchError::Runtime("finite scheduler rejected"))?;
+    let result = async {
+        for _ in 0..MAXIMUM_POLLS {
+            if stop.is_some_and(Cancellation::is_cancelled) {
+                return Ok(());
+            }
+            if Instant::now() >= play_deadline {
+                return Ok(());
+            }
+            fresh(whole_deadline)?;
+            match connection
+                .poll()
+                .map_err(|_| LaunchError::Runtime("bounded connection closed or exhausted"))?
+            {
+                DiagnosticProgress::Closed | DiagnosticProgress::Quiesced => return Ok(()),
+                DiagnosticProgress::Pending
+                | DiagnosticProgress::Input
+                | DiagnosticProgress::Output => {}
+            }
+            let elapsed_ns = u64::try_from(started.elapsed().as_nanos())
+                .map_err(|_| LaunchError::Runtime("scheduler timestamp overflow"))?;
+            let decision = scheduler
+                .poll(elapsed_ns)
+                .map_err(|_| LaunchError::Runtime("scheduler timestamp regressed"))?;
+            if decision == TickDecision::Expired {
+                return Err(LaunchError::Runtime("original deadline expired"));
+            }
+            if matches!(decision, TickDecision::Ready(_))
+                && connection.bootstrap().ready_for_actions()
+                && connection.bootstrap().queued_bootstrap() == 0
+                && connection.bootstrap().gameplay().queued_outputs() == 0
+            {
+                fresh(whole_deadline)?;
+                match connection.tick() {
+                    Ok(_) => {}
+                    Err(DiagnosticError::Bootstrap(BootstrapError::OutputPending)) => {}
+                    Err(_) => return Err(LaunchError::Runtime("bounded model tick rejected")),
+                }
+            }
+            let wake_at_ns = match decision {
+                TickDecision::Wait { wake_at_ns } => wake_at_ns,
+                TickDecision::Ready(batch) => batch.wake_at_ns,
+                TickDecision::Expired => {
+                    return Err(LaunchError::Runtime("original deadline expired"));
+                }
+            };
+            let pause = Duration::from_nanos(wake_at_ns)
+                .saturating_sub(started.elapsed())
+                .min(whole_deadline.saturating_duration_since(Instant::now()))
+                .min(PAUSE);
+            tokio::time::sleep(pause).await;
+        }
+        Err(LaunchError::Runtime("whole-session poll budget exhausted"))
+    }
+    .await;
+    let finished = finish_connection(
+        connection,
+        whole_deadline,
+        &shutdown_frame,
+        result,
+        stop,
+        &cancellation,
+    )
+    .await;
+    drop(owner);
+    finished
+}
+
+async fn finish_connection<T: ironleaf_java::driver::BoundedTransport>(
+    mut connection: ironleaf_host::diagnostic_connection::BoundedConnection<T>,
+    whole_deadline: Instant,
+    shutdown_frame: &[u8],
+    mut result: Result<(), LaunchError>,
+    stop: Option<&Cancellation>,
+    cancellation: &Cancellation,
+) -> Result<
+    (
+        ironleaf_integration::edit_owner::ChunkEditor,
+        Result<(), LaunchError>,
+    ),
+    LaunchError,
+> {
+    if stop.is_some_and(Cancellation::is_cancelled) && !connection.observation().play_started {
+        connection.close();
+        cancellation.cancel();
+        let editor = connection
+            .into_world_editor()
+            .map_err(|_| LaunchError::Runtime("closed world handback rejected"))?;
+        return Ok((editor, result));
+    }
+    // At most one second inside the existing three-second terminal window;
+    // no reads/ticks/new control requests, and no fabricated final packet.
+    let drain_deadline = (Instant::now() + std::time::Duration::from_secs(1))
+        .min(whole_deadline - std::time::Duration::from_secs(2));
+    let mut output_drained = false;
+    if !connection.is_closed() {
+        for _ in 0..MAXIMUM_POLLS {
+            if Instant::now() >= drain_deadline {
+                break;
+            }
+            match connection.poll_quiesce() {
+                Ok(DiagnosticProgress::Quiesced) => {
+                    output_drained = true;
+                    break;
+                }
+                Ok(DiagnosticProgress::Closed) => break,
+                Ok(_) => {
+                    tokio::time::sleep(
+                        PAUSE.min(drain_deadline.saturating_duration_since(Instant::now())),
+                    )
+                    .await
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    if result.is_ok() && !output_drained {
+        result = Err(LaunchError::Runtime(
+            "terminal retained output drain unconfirmed",
+        ));
+    }
+    let mut final_frame_drained = false;
+    if output_drained && !connection.is_closed() {
+        for _ in 0..MAXIMUM_POLLS {
+            if Instant::now() >= drain_deadline {
+                break;
+            }
+            match connection.poll_shutdown_frame(shutdown_frame) {
+                Ok(true) => {
+                    final_frame_drained = true;
+                    break;
+                }
+                Ok(false) => {
+                    tokio::time::sleep(
+                        PAUSE.min(drain_deadline.saturating_duration_since(Instant::now())),
+                    )
+                    .await
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    if result.is_ok() && !final_frame_drained {
+        result = Err(LaunchError::Runtime(
+            "final disconnect frame drain unconfirmed",
+        ));
+    }
+    // Actual output count is not peer receipt, world save or worker cleanup.
+    connection.close();
+    cancellation.cancel();
+    let editor = connection
+        .into_world_editor()
+        .map_err(|_| LaunchError::Runtime("closed world handback rejected"))?;
+    Ok((editor, result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironleaf_host::diagnostic_connection::BoundedConnection;
+    use ironleaf_java::driver::{
+        BoundedTransport, CandidateTransport, ReadResult, TransportFault, WriteResult,
+    };
+    use std::{
+        cell::Cell,
+        future::Future,
+        pin::pin,
+        rc::Rc,
+        task::{Context, Poll, Waker},
+    };
+    struct Mock(Rc<Cell<usize>>);
+    impl Drop for Mock {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    impl CandidateTransport for Mock {
+        fn read(&mut self, _: &mut [u8]) -> Result<ReadResult, TransportFault> {
+            Err(TransportFault)
+        }
+        fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> {
+            Err(TransportFault)
+        }
+    }
+    impl BoundedTransport for Mock {
+        fn stage_shutdown(&mut self, _: &[u8]) -> Result<(), TransportFault> {
+            Err(TransportFault)
+        }
+        fn write_shutdown(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> {
+            Err(TransportFault)
+        }
+        fn begin_play(&mut self) -> Result<(), TransportFault> {
+            Err(TransportFault)
+        }
+        fn before_action(&mut self) -> Result<(), TransportFault> {
+            Err(TransportFault)
+        }
+    }
+    #[test]
+    fn development_stop_in_configuration_closes_without_io_and_preserves_prior_refusal()
+    -> Result<(), String> {
+        for prior in [Ok(()), Err(LaunchError::Runtime("prior protocol refusal"))] {
+            let (configuration, bootstrap) = crate::assembly::assemble()?;
+            let snapshot = bootstrap
+                .gameplay()
+                .host()
+                .editor()
+                .prepare_checkpoint()
+                .map_err(|e| format!("{e:?}"))?;
+            let drops = Rc::new(Cell::new(0));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let connection = BoundedConnection::new_bounded(
+                Mock(drops.clone()),
+                configuration,
+                bootstrap,
+                deadline,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            let stop = Cancellation::new();
+            stop.cancel();
+            let native_cancel = Cancellation::new();
+            let expected = if prior.is_ok() {
+                None
+            } else {
+                Some("prior protocol refusal")
+            };
+            // The immediate stop path can be polled directly without a Tokio
+            // runtime, timer, socket, thread or native implementation.
+            let mut future = pin!(finish_connection(
+                connection,
+                deadline,
+                &[],
+                prior,
+                Some(&stop),
+                &native_cancel
+            ));
+            let Poll::Ready(result) = future
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                return Err("configuration stop waited instead of closing".into());
+            };
+            let (editor, result) = result.map_err(|e| format!("{e:?}"))?;
+            assert_eq!(
+                result,
+                expected.map_or(Ok(()), |message| Err(LaunchError::Runtime(message)))
+            );
+            assert_eq!(
+                editor.prepare_checkpoint().map_err(|e| format!("{e:?}"))?,
+                snapshot
+            );
+            assert!(native_cancel.is_cancelled());
+            assert_eq!(drops.get(), 1);
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,17 @@
+# M33 compile-time retained value budgets
+
+`integration/src/retained_sizes.rs` records 21 named value widths in matching public `RETAINED_SIZE_NAMES` and immutable `RETAINED_SIZES` arrays. The compiler evaluates each `size_of` without executing a helper or test. It checks every named owner-returning large-error type in integration, M30–M33 immutable proposals and inline failures, queue error/result, actor and world staging guards and commit reports against a 1024-byte individual ceiling. Crate-private guard types are exposed only as names and numbers, never as public constructors or mutable state.
+
+The checked sum of all 21 widths is at most 16 KiB. This intentionally counts mutually exclusive values and nested payloads more than once; it is a conservative authored fixed-object payload budget, not an actual compiler stack-frame, stack-depth or peak-memory bound. Guards and returned owners contain references, Vec/BTree handles and other descriptors whose owned allocations are outside `size_of`. No maximum heap usage follows from the assertion.
+
+The checked product of M32's hard 256 result rows and the actual compiled `QueuedItemPlacementResult` width is at most 256 KiB. Result capacity is still reserved before the first request effect. This ceiling covers initialized result-element payload for one maximal batch only. It excludes the Vec header, capacity/allocator overhead, separate pending requests, catalogs, live owners, staged candidates and any previously retained batches. Both count and type growth must satisfy the compiler assertion. Occupancy failure proposals currently use a separate synchronous API and are not silently substituted into M32 result rows.
+
+The separate checked 256-pending-request product using ItemPlacementIntent's compiled width is capped at 32 KiB. Its bound covers logical pending-element payload, with the same allocator/capacity exclusions. It does not merge pending and returned storage into a physical-memory promise.
+
+`java/src/retained_sizes.rs` separately checks Property, the fixed sixteen-property container, serverbound/clientbound login descriptors, claimed hello and fail-closed gate at most 1024 bytes each. This guards the existing deliberate inline `large_enum_variant` exception without adding a Java dependency to integration. Borrowed payload bytes and encoder output allocations are excluded. Generic transport-admission failures have caller-chosen transport types and cannot receive an honest universal width bound here.
+
+Parent-owned compiler output may inspect these normal statics for installed-target exact values without executing code. Such target values are separate evidence and are not inferred here from source field sums. Repeat compile-time validation on every supported target; Rust field layout and pointer widths must not be presumed portable.
+
+Scoped large-error and large-enum allowances preserve explicit custody and avoid a fallible box allocation after earlier commits. The static ceilings make those allowances subject to growth limits rather than replacing their rationale. New wrappers, additional result rows or changed owner fields require renewed review; assertions alone do not establish runtime correctness, allocator recovery or timing.
+
+This worker authored and source-reviewed the assertions only. No compiler, runtime size probe, test, callback, fixture or scenario was executed by this worker.
