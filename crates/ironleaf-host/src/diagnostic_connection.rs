@@ -7,6 +7,7 @@ use ironleaf_java::{
     configuration_exchange::{ConfigurationExchange, ExchangeError, ExchangePhase},
     driver::{BoundedTransport, CandidateTransport, ReadResult, TransportFault, WriteResult},
 };
+use ironleaf_session_policy::{FrameRate, SessionPolicy};
 use ironleaf_wire::{
     WireError,
     frame::{FrameLimits, decode_uncompressed},
@@ -16,9 +17,7 @@ use std::time::{Duration, Instant};
 
 const INPUT: usize = 4101;
 const OUTPUT: usize = MAXIMUM_BOOTSTRAP_BYTES + 10;
-const POLLS: usize = 4096;
-const FRAMES: usize = 320;
-const BYTES: usize = 2_097_152;
+
 #[derive(Debug)]
 pub enum DiagnosticError {
     ShutdownInProgress,
@@ -28,6 +27,7 @@ pub enum DiagnosticError {
     InvalidDeadline,
     InvalidInitialState,
     EarlyInput,
+    EarlyControl,
     AllocationCapacity,
     Closed,
     Expired,
@@ -53,6 +53,7 @@ pub enum DiagnosticBudget {
     InputBuffer,
     OutputBuffer,
     PlayEnvelopes,
+    FrameRate,
     SessionEnvelopeRefused,
 }
 impl DiagnosticBudget {
@@ -64,6 +65,7 @@ impl DiagnosticBudget {
             Self::InputBuffer => "input-buffer",
             Self::OutputBuffer => "output-buffer",
             Self::PlayEnvelopes => "play-envelopes",
+            Self::FrameRate => "frame-rate",
             Self::SessionEnvelopeRefused => "session-envelope-refused",
         }
     }
@@ -107,6 +109,7 @@ impl DiagnosticError {
             Self::Control(_) => "keepalive-delivery",
             Self::InvalidDeadline => "invalid-deadline",
             Self::InvalidInitialState => "invalid-initial-state",
+            Self::EarlyControl => "early-control-receipt",
             Self::EarlyInput => "early-coalesced-input",
             Self::AllocationCapacity => "allocation-capacity",
             Self::Closed => "closed",
@@ -166,10 +169,16 @@ pub struct BoundedObservation {
 /// Owning a caller transport establishes only diagnostic association. No socket,
 /// HTTP receipt, identity, cipher, same-peer or network-admission proof is produced.
 pub struct DiagnosticConnection<T: CandidateTransport> {
+    policy: SessionPolicy,
+    rate: Option<FrameRate>,
+    play_work_deadline: Instant,
+    pre_probe_input_bytes: usize,
     quiescing: bool,
     quiesce_drained: bool,
     control: crate::keepalive::KeepAlive,
     clock_origin: Instant,
+    #[cfg(test)]
+    clock_override: Option<u64>,
     transport: Option<T>,
     configuration: ConfigurationExchange,
     bootstrap: CandidateBootstrap,
@@ -242,6 +251,9 @@ impl<T: BoundedTransport> BoundedConnection<T> {
     }
     /// Readonly access for exact transport-owned nonce and cumulative native
     /// usage assertions. No socket/cipher operation is exposed here.
+    pub fn work_deadline(&self) -> Instant {
+        self.inner.active_deadline()
+    }
     pub fn transport(&self) -> Option<&T> {
         self.inner.transport.as_ref()
     }
@@ -271,8 +283,10 @@ impl<T: BoundedTransport> BoundedConnection<T> {
             {
                 return Err(DiagnosticError::ShutdownFrame);
             }
-            if self.inner.polls >= POLLS || self.inner.bytes >= BYTES {
-                self.inner.budget = Some(if self.inner.polls >= POLLS {
+            if self.inner.polls >= self.inner.policy.polls()
+                || self.inner.bytes >= self.inner.policy.io_bytes()
+            {
+                self.inner.budget = Some(if self.inner.polls >= self.inner.policy.polls() {
                     DiagnosticBudget::Polls
                 } else {
                     DiagnosticBudget::Bytes
@@ -281,6 +295,16 @@ impl<T: BoundedTransport> BoundedConnection<T> {
             }
             self.inner.polls += 1;
             if self.shutdown.is_empty() {
+                if frame.len()
+                    > self
+                        .inner
+                        .policy
+                        .io_bytes()
+                        .saturating_sub(self.inner.bytes)
+                {
+                    self.inner.budget = Some(DiagnosticBudget::Bytes);
+                    return Err(DiagnosticError::Budget);
+                }
                 if frame.is_empty() || frame.len() > 512 {
                     return Err(DiagnosticError::ShutdownFrame);
                 }
@@ -320,7 +344,14 @@ impl<T: BoundedTransport> BoundedConnection<T> {
             {
                 WriteResult::Pending => Ok(false),
                 WriteResult::Bytes(n) => {
-                    if n == 0 || n > source.len() || n > BYTES - self.inner.bytes {
+                    if n == 0
+                        || n > source.len()
+                        || n > self
+                            .inner
+                            .policy
+                            .io_bytes()
+                            .saturating_sub(self.inner.bytes)
+                    {
                         return Err(DiagnosticError::InvalidCount);
                     }
                     self.inner.bytes += n;
@@ -380,15 +411,16 @@ impl<T: BoundedTransport> BoundedConnection<T> {
         deadline: Instant,
         retained_input: &[u8],
     ) -> Result<Self, DiagnosticError> {
-        if retained_input.len() > INPUT || retained_input.len() > BYTES {
+        if retained_input.len() > INPUT || retained_input.len() > bootstrap.policy().io_bytes() {
             return Err(DiagnosticError::Budget);
         }
+        let maximum_duration = Duration::from_secs(bootstrap.policy().whole_seconds());
         let mut inner = DiagnosticConnection::new_inner(
             transport,
             configuration,
             bootstrap,
             deadline,
-            Duration::from_secs(30),
+            maximum_duration,
             Some(SessionHooks {
                 begin_play: T::begin_play,
                 before_action: T::before_action,
@@ -454,6 +486,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         hooks: Option<SessionHooks<T>>,
     ) -> Result<Self, DiagnosticError> {
         let now = Instant::now();
+        let policy = bootstrap.policy();
         if deadline <= now || deadline.duration_since(now) > maximum_duration {
             return Err(DiagnosticError::InvalidDeadline);
         }
@@ -473,11 +506,22 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             .try_reserve_exact(OUTPUT)
             .map_err(|_| DiagnosticError::AllocationCapacity)?;
         Ok(Self {
+            policy,
+            rate: None,
+            pre_probe_input_bytes: 0,
+            play_work_deadline: if policy == SessionPolicy::Railway60 {
+                deadline - Duration::from_secs(3)
+            } else {
+                deadline
+            },
             transport: Some(transport),
             quiescing: false,
             quiesce_drained: false,
-            control: crate::keepalive::KeepAlive::new().map_err(DiagnosticError::Control)?,
+            control: crate::keepalive::KeepAlive::with_policy(policy)
+                .map_err(DiagnosticError::Control)?,
             clock_origin: now,
+            #[cfg(test)]
+            clock_override: None,
             configuration,
             bootstrap,
             input,
@@ -518,6 +562,10 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         self.offset = 0;
     }
     fn control_now(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(now) = self.clock_override {
+            return now;
+        }
         u64::try_from(self.clock_origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
     fn stage_output(&mut self) -> Result<(), DiagnosticError> {
@@ -556,17 +604,30 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         }
         result
     }
+    fn active_deadline(&self) -> Instant {
+        if self.quiescing {
+            self.deadline
+        } else if self.policy == SessionPolicy::Railway60 && !self.play_started {
+            (self.deadline - Duration::from_secs(self.policy.whole_seconds() - 15))
+                .min(self.play_work_deadline)
+        } else {
+            self.play_work_deadline
+        }
+    }
     fn poll_inner(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
         if self.is_closed() {
             return Err(DiagnosticError::Closed);
         }
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= self.active_deadline() {
             return Err(DiagnosticError::Expired);
         }
-        if self.polls >= POLLS || self.frames >= FRAMES || self.bytes >= BYTES {
-            self.budget = Some(if self.polls >= POLLS {
+        if self.polls >= self.policy.polls()
+            || self.frames >= self.policy.frames()
+            || self.bytes >= self.policy.io_bytes()
+        {
+            self.budget = Some(if self.polls >= self.policy.polls() {
                 DiagnosticBudget::Polls
-            } else if self.frames >= FRAMES {
+            } else if self.frames >= self.policy.frames() {
                 DiagnosticBudget::Frames
             } else {
                 DiagnosticBudget::Bytes
@@ -575,6 +636,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         }
         self.polls += 1;
         if !self.quiescing {
+            let issued_before = self.control.issued();
             self.control
                 .poll(
                     self.control_now(),
@@ -589,9 +651,12 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                         && self.bootstrap.queued_bootstrap() == 0
                         && self.bootstrap.gameplay().queued_outputs() == 0
                         && self.output.is_empty()
-                        && self.input.is_empty(),
+                        && (self.input.is_empty() || self.policy == SessionPolicy::Railway60),
                 )
                 .map_err(DiagnosticError::Control)?;
+            if self.control.issued() != issued_before {
+                self.pre_probe_input_bytes = self.input.len();
+            }
         }
         let retained_configuration = !self.quiescing
             && self.configuration.phase() != ExchangePhase::CandidateComplete
@@ -616,7 +681,10 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         };
         if let Some(source) = source {
             self.quiesce_drained = false;
-            let source = &source[..source.len().min(4096).min(BYTES - self.bytes)];
+            let source = &source[..source
+                .len()
+                .min(4096)
+                .min(self.policy.io_bytes() - self.bytes)];
             let length = source.len();
             let written = self
                 .transport
@@ -624,13 +692,13 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                 .ok_or(DiagnosticError::Closed)?
                 .write(source)
                 .map_err(|_| DiagnosticError::Transport)?;
-            if Instant::now() >= self.deadline {
+            if Instant::now() >= self.active_deadline() {
                 return Err(DiagnosticError::Expired);
             }
             match written {
                 WriteResult::Pending => return Ok(DiagnosticProgress::Pending),
                 WriteResult::Bytes(n) => {
-                    if Instant::now() >= self.deadline {
+                    if Instant::now() >= self.active_deadline() {
                         return Err(DiagnosticError::Expired);
                     }
                     if n == 0 || n > length {
@@ -666,9 +734,9 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         let mut read = [0_u8; 4096];
         let room = (INPUT - self.input.len())
             .min(read.len())
-            .min(BYTES - self.bytes);
+            .min(self.policy.io_bytes() - self.bytes);
         if room == 0 {
-            self.budget = Some(if self.bytes >= BYTES {
+            self.budget = Some(if self.bytes >= self.policy.io_bytes() {
                 DiagnosticBudget::Bytes
             } else {
                 DiagnosticBudget::InputBuffer
@@ -681,14 +749,14 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             .ok_or(DiagnosticError::Closed)?
             .read(&mut read[..room])
             .map_err(|_| DiagnosticError::Transport)?;
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= self.active_deadline() {
             return Err(DiagnosticError::Expired);
         }
         match received {
             ReadResult::Pending => Ok(DiagnosticProgress::Pending),
             ReadResult::Eof => Err(DiagnosticError::Eof),
             ReadResult::Bytes(n) => {
-                if Instant::now() >= self.deadline {
+                if Instant::now() >= self.active_deadline() {
                     return Err(DiagnosticError::Expired);
                 }
                 if n == 0 || n > room {
@@ -748,8 +816,19 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             });
             if self.play_started {
                 if let Some(hooks) = &self.hooks {
-                    if self.actions >= 16 {
+                    if self.actions >= self.policy.envelopes() {
                         self.budget = Some(DiagnosticBudget::PlayEnvelopes);
+                        return Err(DiagnosticError::Budget);
+                    }
+                    if self.policy == SessionPolicy::Railway60
+                        && self.policy.io_bytes() - self.bytes < 4096
+                    {
+                        self.budget = Some(DiagnosticBudget::Bytes);
+                        return Err(DiagnosticError::Budget);
+                    }
+                    let now = self.control_now();
+                    if self.rate.as_mut().is_some_and(|rate| !rate.admit(now)) {
+                        self.budget = Some(DiagnosticBudget::FrameRate);
                         return Err(DiagnosticError::Budget);
                     }
                     self.actions += 1;
@@ -758,7 +837,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                             self.budget = Some(DiagnosticBudget::SessionEnvelopeRefused);
                             DiagnosticError::Budget
                         })?;
-                    if Instant::now() >= self.deadline {
+                    if Instant::now() >= self.active_deadline() {
                         return Err(DiagnosticError::Expired);
                     }
                 }
@@ -809,6 +888,9 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                     return Err(DiagnosticError::CustomChannel);
                 }
             } else if packet.id == 0x1c {
+                if self.pre_probe_input_bytes != 0 {
+                    return Err(DiagnosticError::EarlyControl);
+                }
                 self.control
                     .accept(packet.payload, self.control_now())
                     .map_err(DiagnosticError::Control)?;
@@ -829,6 +911,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             {
                 return Err(DiagnosticError::EarlyInput);
             }
+            self.pre_probe_input_bytes = self.pre_probe_input_bytes.saturating_sub(n);
             self.input.drain(..n);
             self.frames += 1;
             Ok(true)
@@ -841,9 +924,18 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             if let Some(hooks) = &self.hooks {
                 (hooks.begin_play)(self.transport.as_mut().ok_or(DiagnosticError::Closed)?)
                     .map_err(|_| DiagnosticError::Transport)?;
-                if Instant::now() >= self.deadline {
+                if Instant::now() >= self.active_deadline() {
                     return Err(DiagnosticError::Expired);
                 }
+            }
+            if self.policy == SessionPolicy::Railway60 {
+                if Instant::now() >= self.active_deadline() {
+                    return Err(DiagnosticError::Expired);
+                }
+                self.play_work_deadline = self
+                    .play_work_deadline
+                    .min(Instant::now() + Duration::from_secs(60));
+                self.rate = Some(FrameRate::new(self.control_now()));
             }
             self.play_started = true;
             self.control.begin(self.control_now());
@@ -858,7 +950,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         if self.is_closed() {
             return Err(DiagnosticError::Closed);
         }
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= self.active_deadline() {
             self.close();
             return Err(DiagnosticError::Expired);
         }
@@ -868,7 +960,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         {
             return Err(DiagnosticError::Bootstrap(BootstrapError::OutputPending));
         }
-        if self.polls >= POLLS {
+        if self.polls >= self.policy.polls() {
             self.budget = Some(DiagnosticBudget::Polls);
             self.close();
             return Err(DiagnosticError::Budget);
@@ -903,3 +995,7 @@ fn custom_channel(identifier: &str) -> bool {
         && namespace.bytes().all(common)
         && path.bytes().all(|byte| common(byte) || byte == b'/')
 }
+
+#[cfg(test)]
+#[path = "railway60_tests.rs"]
+mod railway60_tests;

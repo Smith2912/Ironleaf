@@ -145,15 +145,26 @@ pub(crate) struct SessionBound<'a> {
     whole_deadline: Instant,
 }
 impl<'a> Bound<'a> {
+    #[cfg(test)]
     pub(crate) fn into_session(
         self,
         whole_deadline: Instant,
+    ) -> Result<SessionBound<'a>, StateError> {
+        self.into_session_with_policy(
+            whole_deadline,
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+        )
+    }
+    pub(crate) fn into_session_with_policy(
+        self,
+        whole_deadline: Instant,
+        policy: ironleaf_session_policy::SessionPolicy,
     ) -> Result<SessionBound<'a>, StateError> {
         self.check()?;
         let now = Instant::now();
         if whole_deadline < self.deadline
             || whole_deadline <= now
-            || whole_deadline.duration_since(now) > Duration::from_secs(30)
+            || whole_deadline.duration_since(now) > Duration::from_secs(policy.whole_seconds())
         {
             return Err(StateError::InvalidDeadline);
         }

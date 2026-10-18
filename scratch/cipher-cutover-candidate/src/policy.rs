@@ -2,6 +2,7 @@
 //! Actual continuation requires consuming sealed completed service work.
 //! The ledger owns no identity/admission authority; pure tests use mock tokens.
 use crate::owned::CutoverError;
+use ironleaf_session_policy::SessionPolicy;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,7 @@ pub struct SessionPlan {
     auth_deadline: Instant,
     whole_deadline: Instant,
     reservations: [[Usage; 2]; 4],
+    profile: SessionPolicy,
 }
 impl SessionPlan {
     pub fn new(
@@ -70,7 +72,36 @@ impl SessionPlan {
             auth_deadline,
             whole_deadline,
             reservations,
+            profile: SessionPolicy::Diagnostic,
         })
+    }
+    pub fn railway60(
+        auth_deadline: Instant,
+        whole_deadline: Instant,
+    ) -> Result<Self, CutoverError> {
+        let now = Instant::now();
+        if auth_deadline <= now
+            || whole_deadline < auth_deadline
+            || auth_deadline.duration_since(now) > Duration::from_secs(10)
+            || whole_deadline.duration_since(now) > Duration::from_secs(78)
+        {
+            return Err(CutoverError::InvalidDeadline);
+        }
+        let u = |updates, bytes| Usage { updates, bytes };
+        Ok(Self {
+            auth_deadline,
+            whole_deadline,
+            profile: SessionPolicy::Railway60,
+            reservations: [
+                [u(2, 8192), u(0, 0)],
+                [u(1536, 256 * 1024), u(64, 256 * 1024)],
+                [u(6400, 4 * 1024 * 1024), u(6400, 4 * 1024 * 1024)],
+                [u(0, 0), u(1, 512)],
+            ],
+        })
+    }
+    pub fn profile(&self) -> SessionPolicy {
+        self.profile
     }
     pub fn auth_deadline(&self) -> Instant {
         self.auth_deadline
@@ -106,7 +137,7 @@ pub(crate) struct Ledger {
     used: [[Usage; 2]; 4],
     total: [Usage; 2],
     phase: Phase,
-    actions: u8,
+    actions: usize,
 }
 impl Ledger {
     pub(crate) fn new(plan: SessionPlan) -> Self {
@@ -117,6 +148,9 @@ impl Ledger {
             phase: Phase::Auth,
             actions: 0,
         }
+    }
+    pub(crate) fn profile(&self) -> SessionPolicy {
+        self.plan.profile
     }
     pub(crate) fn verify(&self, actual: [Usage; 2]) -> Result<(), CutoverError> {
         if self.total != actual {
@@ -148,8 +182,17 @@ impl Ledger {
     )]
     pub(crate) fn action(&mut self) -> Result<(), CutoverError> {
         self.check()?;
-        if self.phase != Phase::Play || self.actions >= 16 {
+        if self.phase != Phase::Play || self.actions >= self.plan.profile.envelopes() {
             return Err(CutoverError::Policy);
+        }
+        if self.plan.profile == SessionPolicy::Railway60 {
+            let remaining = self.plan.reservations[2][1];
+            let used = self.used[2][1];
+            // Conservative headroom for four outbox packets, deferred ACK,
+            // health and control. No phase borrowing, credit reset or refund.
+            if remaining.updates - used.updates < 8 || remaining.bytes - used.bytes < 4096 {
+                return Err(CutoverError::Policy);
+            }
         }
         self.actions += 1;
         Ok(())
@@ -258,8 +301,65 @@ mod tests {
             CompressionPolicy::NoCompression,
         )?))
     }
-    fn snapshot(ledger: &Ledger) -> ([[Usage; 2]; 4], [Usage; 2], Phase, u8) {
+    fn snapshot(ledger: &Ledger) -> ([[Usage; 2]; 4], [Usage; 2], Phase, usize) {
         (ledger.used, ledger.total, ledger.phase, ledger.actions)
+    }
+    #[test]
+    fn railway_stage_caps_output_headroom_and_action_limit_preserve_custody()
+    -> Result<(), CutoverError> {
+        let now = Instant::now();
+        let plan =
+            SessionPlan::railway60(now + Duration::from_secs(5), now + Duration::from_secs(78))?;
+        assert_eq!(
+            plan.reservations
+                .iter()
+                .map(|s| s[0].updates)
+                .sum::<usize>(),
+            7938
+        );
+        assert_eq!(
+            plan.reservations
+                .iter()
+                .map(|s| s[1].updates)
+                .sum::<usize>(),
+            6465
+        );
+        let mut ledger = Ledger::new(plan);
+        enter_bootstrap(&mut ledger, MockCleanup)?;
+        let mut actual = ledger.total;
+        for _ in 0..1536 {
+            ledger.charge(0, 1, false, actual)?;
+            actual[0].updates += 1;
+            actual[0].bytes += 1;
+        }
+        let before = snapshot(&ledger);
+        assert_eq!(
+            ledger.charge(0, 1, false, actual),
+            Err(CutoverError::Policy)
+        );
+        assert_eq!(snapshot(&ledger), before);
+        enter_play(&mut ledger)?;
+        for _ in 0..8192 {
+            ledger.action()?;
+        }
+        assert_eq!(ledger.action(), Err(CutoverError::Policy));
+        let mut ledger = Ledger::new(SessionPlan::railway60(
+            now + Duration::from_secs(5),
+            now + Duration::from_secs(78),
+        )?);
+        enter_bootstrap(&mut ledger, MockCleanup)?;
+        enter_play(&mut ledger)?;
+        // One less than worst-response headroom is rejected BEFORE a caller can mutate.
+        ledger.used[2][1].updates = 6393;
+        assert_eq!(ledger.action(), Err(CutoverError::Policy));
+        assert_eq!(ledger.actions, 0);
+        ledger.used[2][1].updates = 6392;
+        ledger.used[2][1].bytes = 4 * 1024 * 1024 - 4095;
+        assert_eq!(ledger.action(), Err(CutoverError::Policy));
+        assert_eq!(ledger.actions, 0);
+        ledger.used[2][1].bytes -= 1;
+        ledger.action()?;
+        Ok(())
     }
     #[test]
     fn loading_small_reads_exhaust_bootstrap_updates_before_bytes_or_actions()

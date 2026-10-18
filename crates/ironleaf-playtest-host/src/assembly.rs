@@ -26,6 +26,14 @@ pub fn assemble() -> Result<(ConfigurationExchange, CandidateBootstrap), String>
     Ok((exchange()?, bootstrap()?))
 }
 
+/// Fixed Railway profile is selected before authentication; no runtime policy input.
+pub fn assemble_railway60() -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    Ok((
+        exchange()?,
+        bootstrap_with_policy(ironleaf_session_policy::SessionPolicy::Railway60)?,
+    ))
+}
+
 fn show(e: impl core::fmt::Debug) -> String {
     format!("{e:?}")
 }
@@ -108,8 +116,13 @@ fn host() -> Result<SliceHost, String> {
     SliceHost::new(pair, context, BlockState(9), ItemId(23)).map_err(show)
 }
 fn bootstrap() -> Result<CandidateBootstrap, String> {
+    bootstrap_with_policy(ironleaf_session_policy::SessionPolicy::Diagnostic)
+}
+fn bootstrap_with_policy(
+    policy: ironleaf_session_policy::SessionPolicy,
+) -> Result<CandidateBootstrap, String> {
     CandidateBootstrap::new(
-        host()?,
+        host()?.with_policy(policy).map_err(show)?,
         mapping(),
         BootstrapSpec {
             player_id: 1,
@@ -169,6 +182,15 @@ pub fn session_plan(
     bootstrap: &CandidateBootstrap,
 ) -> Result<ironleaf_cipher_cutover_candidate::SessionPlan, String> {
     use ironleaf_cipher_cutover_candidate::{CompressionPolicy, SessionPlan, StageSegments};
+    if bootstrap.policy() == ironleaf_session_policy::SessionPolicy::Railway60 {
+        // Independently bounded updates and bytes, never arrays of fictitious full segments.
+        let output = configuration.output_plan();
+        if output.total_bytes + bootstrap.staged_bytes() + 10 * (BOOTSTRAP_PACKETS + 1) > 256 * 1024
+        {
+            return Err("Railway bootstrap bytes exceed fixed reservation".into());
+        }
+        return SessionPlan::railway60(auth_deadline, whole_deadline).map_err(show);
+    }
     let output = configuration.output_plan();
     let framed = bootstrap
         .staged_bytes()
@@ -322,6 +344,30 @@ mod tests {
         self, ClientboundConfiguration, KnownPacks, ServerboundConfiguration,
     };
     use ironleaf_wire::frame::{decode_uncompressed, encode_uncompressed};
+
+    #[cfg(feature = "native-http")]
+    #[test]
+    fn railway60_assembly_and_plan_share_fixed_profile_before_auth() -> Result<(), String> {
+        let (configuration, bootstrap) = assemble_railway60()?;
+        assert_eq!(
+            bootstrap.policy(),
+            ironleaf_session_policy::SessionPolicy::Railway60
+        );
+        let now = std::time::Instant::now();
+        let plan = session_plan(
+            now + std::time::Duration::from_secs(10),
+            now + std::time::Duration::from_secs(78),
+            &configuration,
+            &bootstrap,
+        )?;
+        assert_eq!(plan.profile(), bootstrap.policy());
+        assert_eq!(
+            plan.whole_deadline(),
+            now + std::time::Duration::from_secs(78)
+        );
+        assert_eq!(bootstrap.queued_bootstrap(), 24);
+        Ok(())
+    }
 
     #[cfg(feature = "native-http")]
     #[test]

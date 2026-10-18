@@ -732,7 +732,7 @@ impl GameplaySlice {
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
-        if self.inputs == MAXIMUM_INPUTS {
+        if self.inputs >= self.host.policy().model_inputs() {
             return Err(GameplaySliceError::InputLimit);
         }
         let value = gameplay::decode_serverbound(id, payload, self.limits.gameplay)
@@ -755,7 +755,7 @@ impl GameplaySlice {
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
-        if self.inputs == MAXIMUM_INPUTS {
+        if self.inputs >= self.host.policy().model_inputs() {
             return Err(GameplaySliceError::InputLimit);
         }
         let report = if id == teleport::ACCEPT_ID {

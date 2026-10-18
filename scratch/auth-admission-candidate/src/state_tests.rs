@@ -195,3 +195,18 @@ fn expired_or_invalid_session_transfer_never_revives_auth() -> Result<(), StateE
     }
     Ok(())
 }
+
+#[test]
+fn railway_lifecycle_conversion_retains_immutable_lineage_and_no_auth_renewal()
+-> Result<(), StateError> {
+    let mut owner = Lifecycle::new();
+    let now = Instant::now();
+    let auth = now + Duration::from_secs(5);
+    let whole = now + Duration::from_secs(78);
+    let bound = owner.begin(true, auth)?.finish()?;
+    let session =
+        bound.into_session_with_policy(whole, ironleaf_session_policy::SessionPolicy::Railway60)?;
+    assert_eq!((session.generation()?, session.attempt()?), (1, 1));
+    assert_eq!((session.auth_deadline(), session.deadline()), (auth, whole));
+    Ok(())
+}

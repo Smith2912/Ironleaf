@@ -1,0 +1,142 @@
+{
+  "base": "9e892c6a0e4d00d0c00c65035a72671e85940f2c",
+  "branch": "feat/railway-playtest-60s-20261018",
+  "checks": {
+    "workspace": {
+      "passed": 903,
+      "ignored": 1,
+      "log": "/workspace/ironleaf60-workspace.log",
+      "sha256": "45dcc4b313658b210d3b0ba55693871609161c0522f3116f9648a02d3772e784"
+    },
+    "railway": {
+      "passed": 39,
+      "ignored": 0,
+      "log": "/workspace/ironleaf60-railway.log",
+      "sha256": "54b468bcd8ac3db104028ab4a6abf7a60b2aaf56db4a2d6644034d5578a79538"
+    },
+    "attempt-budget-candidate": {
+      "passed": 13,
+      "ignored": 0,
+      "log": "/workspace/ironleaf60-attempt-budget-candidate.log",
+      "sha256": "f7b3defa4bb98e035a1911a44b9e9ad1eaa66801848c1c3bb406e048aba75305"
+    },
+    "auth-json-candidate": {
+      "passed": 27,
+      "ignored": 0,
+      "log": "/workspace/ironleaf60-auth-json-candidate.log",
+      "sha256": "ce33387bc5dac60f9948cc5ea618eba463a1b0d6028468a3bc3f551173805444"
+    },
+    "auth-admission-candidate-feature": {
+      "passed": 45,
+      "ignored": 2,
+      "log": "/workspace/ironleaf60-auth-admission-candidate-feature.log",
+      "sha256": "1ef2423dccc7ced42a1aa3309cc9706534cea88ce6d6f60d82548f94e4e22354"
+    },
+    "cipher-cutover-candidate-feature": {
+      "passed": 23,
+      "ignored": 0,
+      "log": "/workspace/ironleaf60-cipher-cutover-candidate-feature.log",
+      "sha256": "0f3fd07e72c29c9f5e5297e5fd0a14b6b61fadcc3dd572e74e2e6d132082378d"
+    },
+    "session-service-candidate": {
+      "passed": 18,
+      "ignored": 0,
+      "log": "/workspace/ironleaf60-session-service-candidate.log",
+      "sha256": "bbf771e5603a12a6a6865e1af1ae09ac3b89d3870f95e301a3b1231cd6f15227"
+    },
+    "http-candidate": {
+      "passed": 10,
+      "ignored": 0,
+      "log": "/workspace/ironleaf60-http-candidate.log",
+      "sha256": "39d0c9b6ddadd7d45dc3842afdcca6234092d5065b80470317865ff0d4e43167"
+    },
+    "native-offline-candidate-native": {
+      "passed": 19,
+      "ignored": 1,
+      "log": "/workspace/ironleaf60-native-offline-candidate-native.log",
+      "sha256": "778e91cc68bc1a18be76b6a98bde8889276cdc2199c39eb2a86019de97535c95"
+    },
+    "wall-qualification": {
+      "passed": 1,
+      "ignored": 0,
+      "log": "/workspace/ironleaf60-wall-qualification.log",
+      "sha256": "bf328e38bce9ff312e31a07f06acb6d04e9863a9e98662ba5c5b99d8166ca4c4"
+    },
+    "native-resource-qualified": {
+      "passed": 1,
+      "ignored": 0,
+      "log": "/workspace/ironleaf60-native-resource-qualified.log",
+      "sha256": "465d10875b40f2324ecfa140fdbb1869e29cab8778e0eac8b20404bbd706a9c7"
+    },
+    "clippy": {
+      "passed": 0,
+      "ignored": 0,
+      "log": "/workspace/ironleaf60-clippy.log",
+      "sha256": "fd991c83fdb649295fef9a99467bf6faffa75613b3a29608ab0e14c67790ffa3",
+      "outcome": "passed with warnings denied"
+    }
+  },
+  "resource_qualification": {
+    "wall": {
+      "exit_code": 0,
+      "wall_seconds": 60.05692581999756,
+      "user_cpu_seconds": 0.22864099999999998,
+      "system_cpu_seconds": 0.011380999999999999,
+      "max_rss_kib": 6236,
+      "enforced": {
+        "cpu_seconds": 30,
+        "address_space_bytes": 1073741824,
+        "open_fds": 128,
+        "core_bytes": 0,
+        "external_wall_timeout_seconds": 72
+      },
+      "scope": "actual60s monotonic driver lifetime,20Hzmovement+tickend,place/break and6keepalive exchanges,gracefulterminaldrain; originalmocktransport; no game/account/nativeprovider execution; excludes compilation"
+    },
+    "native": {
+      "exit_code": 0,
+      "wall_seconds": 0.032892585993977264,
+      "user_cpu_seconds": 0.016221,
+      "system_cpu_seconds": 0.0,
+      "max_rss_kib": 6128,
+      "enforced": {
+        "cpu_seconds": 30,
+        "address_space_bytes": 1073741824,
+        "open_fds": 128,
+        "core_bytes": 0,
+        "external_wall_timeout_seconds": 20
+      },
+      "scope": "original fixed-secret offline fixture using qualified Linux OpenSSL3.5.9 retained AES/CFB8;2406 incomingupdates/36 outgoing; no account/socket/game/Windows; fresh process preserves one-init guard; excludes compilation"
+    }
+  },
+  "external_locked_versions_and_checksums": "unchanged from base; added only local original session-policy dependency",
+  "shell_and_whitespace_checks": "passed",
+  "diagnostic_profile_preserved": true,
+  "whole_deadline": "accept+78s before authentication; never renewed",
+  "work_deadline": "min(ready+60s,accept+75s); actual readiness required by accept+15s",
+  "immutable_native_context_guard": "one initialization per process unchanged; new explicit native fixture requires fresh process",
+  "profile_limits": {
+    "envelopes": 8192,
+    "frames": 8192,
+    "model_inputs_and_operations": 8192,
+    "incoming_rate_per_second": 100,
+    "burst": 200,
+    "native_updates_per_direction": 8192,
+    "native_bytes_per_direction": 8388608,
+    "native_maximum_segment": 4096,
+    "driver_combined_bytes": 16777216,
+    "driver_polls": 16384,
+    "keepalive_probes": 8,
+    "worker_seconds": 210,
+    "watchdog_seconds": 215,
+    "cpu_seconds": 30,
+    "address_space_bytes": 1073741824,
+    "fds": 128
+  },
+  "no_merge_or_deployment": true,
+  "remaining_limits": [
+    "Fresh parent-approved Railway deployment and actual client validation required",
+    "Combined live auth/TLS/network/client performance not established by isolated qualification",
+    "Budget/fragmentation/backpressure/unknown trust or packet failures still stop before60s",
+    "Single owned chunk; ground-only movement; eight starter items; no drops or full survival; disposable world"
+  ]
+}

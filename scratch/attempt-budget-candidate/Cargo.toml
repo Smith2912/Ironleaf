@@ -8,6 +8,8 @@ publish = false
 [workspace]
 
 [dependencies]
+ironleaf-session-policy = { path = "../../crates/ironleaf-session-policy" }
+
 tokio = { version = "=1.53.2", default-features = false, features = ["time", "sync"] }
 
 [dev-dependencies]

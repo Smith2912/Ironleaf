@@ -83,14 +83,17 @@ async fn serve_status(mut stream: TcpStream, deadline: Instant) -> Result<(), Ra
 }
 pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
     let process_started = Instant::now();
-    let (configuration, bootstrap) =
-        assembly::assemble().map_err(|_| RailwayError::Setup("fixed in-memory assembly failed"))?;
+    let (configuration, bootstrap) = assembly::assemble_railway60()
+        .map_err(|_| RailwayError::Setup("fixed in-memory assembly failed"))?;
     if Instant::now() >= process_started + railway_config::STARTUP_LIMIT {
         return Err(RailwayError::Setup("startup deadline expired"));
     }
     // First native demand in this fresh worker, before any HTTP client/runtime.
-    let login = NativeLogin::new(KeyMode::LegacyLogin1024)
-        .map_err(|_| RailwayError::Setup("native initialization refused"))?;
+    let login = NativeLogin::new_with_policy(
+        KeyMode::LegacyLogin1024,
+        ironleaf_session_policy::SessionPolicy::Railway60,
+    )
+    .map_err(|_| RailwayError::Setup("native initialization refused"))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -108,7 +111,7 @@ pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
                     let started=Instant::now();
                     if started>=idle_deadline { return Ok(None); }
                     let auth_deadline=started+FinitePolicy::FIXED.auth_limit;
-                    let whole_deadline=started+FinitePolicy::FIXED.whole_limit;
+                    let whole_deadline=started+Duration::from_secs(78);
                     match initial_kind(&stream,auth_deadline).await? {
                         InitialKind::Status=>{
                             println!("Original Railway connection classified: status (not login).");

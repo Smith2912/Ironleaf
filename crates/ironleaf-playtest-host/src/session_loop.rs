@@ -67,6 +67,17 @@ pub(crate) async fn run(
         auth_deadline,
         whole_deadline,
     } = input;
+    let policy = bootstrap.policy();
+    eprintln!(
+        "Original session policy profile={} whole_seconds={} envelopes={} frames={} polls={} cipher_updates={} cipher_bytes_per_direction={}",
+        policy.label(),
+        policy.whole_seconds(),
+        policy.envelopes(),
+        policy.frames(),
+        policy.polls(),
+        policy.cipher_updates(),
+        policy.cipher_bytes()
+    );
     check_stop(stop)?;
     let play_deadline = whole_deadline - crate::config::TERMINAL_SAVE_RESERVE;
     let body = ironleaf_java::play_disconnect::encode_literal("Private playtest finished")
@@ -186,7 +197,7 @@ pub(crate) async fn run(
         .ok_or(LaunchError::Runtime("transport missing"))?;
     let usage_witness = transport.usage_witness();
     let failure_witness = transport.failure_witness();
-    let deadline_ns = u64::try_from(crate::config::FinitePolicy::FIXED.whole_limit.as_nanos())
+    let deadline_ns = u64::try_from(whole_deadline.duration_since(started).as_nanos())
         .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;
     let mut scheduler = TickScheduler::new(0, deadline_ns, 50_000_000, 1)
         .map_err(|_| LaunchError::Runtime("finite scheduler rejected"))?;
@@ -200,7 +211,7 @@ pub(crate) async fn run(
         )
     );
     let result = async {
-        for _ in 0..MAXIMUM_POLLS {
+        for _ in 0..policy.polls() {
             if stop.is_some_and(Cancellation::is_cancelled) {
                 eprintln!(
                     "{}",
@@ -213,7 +224,7 @@ pub(crate) async fn run(
                 );
                 return Ok(());
             }
-            if Instant::now() >= play_deadline {
+            if Instant::now() >= play_deadline.min(connection.work_deadline()) {
                 eprintln!(
                     "{}",
                     crate::session_diagnostics::line(

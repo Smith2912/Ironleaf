@@ -12,6 +12,8 @@ default = []
 http = ["dep:ironleaf-http-candidate"]
 
 [dependencies]
+ironleaf-session-policy = { path = "../../crates/ironleaf-session-policy" }
+
 ironleaf-auth-json-candidate = { path = "../auth-json-candidate" }
 ironleaf-http-candidate = { package = "ironleaf-auth-dependency-review", path = "../http-candidate", optional = true }
 

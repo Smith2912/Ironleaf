@@ -995,10 +995,13 @@ impl<'a> Evidence<'a> {
             .into_bounded_session(profile)
             .map_err(|_| AdmissionError::Cutover)?;
         let whole_deadline = native.whole_deadline();
+        let policy = native.profile();
         let lifecycle = lifecycle
-            .into_session(whole_deadline)
+            .into_session_with_policy(whole_deadline, policy)
             .map_err(state_error)?;
-        let budget = budget.into_session(whole_deadline).map_err(budget_error)?;
+        let budget = budget
+            .into_session_with_policy(whole_deadline, policy)
+            .map_err(budget_error)?;
         native
             .poll_deadline()
             .map_err(|_| AdmissionError::Cutover)?;
@@ -1086,6 +1089,10 @@ impl BoundedSessionOwner<'_> {
         self.socket.close();
         self.cutover.transport_fault();
         self.session.take();
+    }
+    pub fn profile(&self) -> Result<ironleaf_session_policy::SessionPolicy, AdmissionError> {
+        self.check()?;
+        Ok(self.cutover.profile())
     }
     pub fn check(&self) -> Result<(), AdmissionError> {
         self.budget.check().map_err(budget_error)?;

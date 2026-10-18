@@ -15,3 +15,6 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 todo = "deny"
+
+[dependencies]
+ironleaf-session-policy = { path = "../../crates/ironleaf-session-policy" }

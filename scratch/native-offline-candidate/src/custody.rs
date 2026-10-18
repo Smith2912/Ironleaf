@@ -1,22 +1,24 @@
 //! Isolated original offline custody candidate. No authentication or service call.
 #[cfg(feature = "native")]
 use crate::ffi;
+use ironleaf_session_policy::SessionPolicy;
 #[cfg(feature = "native")]
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
 const BUFFER: usize = 4096;
-const MAXIMUM_UPDATES: u8 = 64;
+#[cfg(test)]
+const MAXIMUM_UPDATES: u32 = 64;
 /// Cumulative attempted work on one cipher direction, not execution/provider,
 /// socket delivery, authenticated identity or permission evidence. No reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeDirectionUsage {
-    updates: u8,
+    updates: u32,
     bytes: u32,
 }
 impl NativeDirectionUsage {
-    pub fn updates(self) -> u8 {
+    pub fn updates(self) -> u32 {
         self.updates
     }
     pub fn bytes(self) -> u32 {
@@ -119,6 +121,7 @@ struct Login<B: Backend> {
     mode: KeyMode,
     token: [u8; 4],
     used: bool,
+    policy: SessionPolicy,
 }
 impl<B: Backend> Login<B> {
     fn respond(
@@ -153,8 +156,8 @@ impl<B: Backend> Login<B> {
         secret.copy_from_slice(&first[..16]);
         let prepared = self.backend.ciphers(&secret).map_err(|_| Error::Rejected)?;
         Ok(Duplex {
-            incoming: Direction::new(prepared.incoming),
-            outgoing: Direction::new(prepared.outgoing),
+            incoming: Direction::with_policy(prepared.incoming, self.policy),
+            outgoing: Direction::with_policy(prepared.outgoing, self.policy),
             proof: prepared.proof,
         })
     }
@@ -164,11 +167,12 @@ struct Direction<C: Cipher> {
     bytes: [u8; BUFFER],
     length: usize,
     written: usize,
-    updates: u8,
+    updates: u32,
     attempted_bytes: u32,
+    policy: SessionPolicy,
 }
 impl<C: Cipher> Direction<C> {
-    fn new(cipher: C) -> Self {
+    fn with_policy(cipher: C, policy: SessionPolicy) -> Self {
         Self {
             cipher: Some(cipher),
             bytes: [0; BUFFER],
@@ -176,6 +180,7 @@ impl<C: Cipher> Direction<C> {
             written: 0,
             updates: 0,
             attempted_bytes: 0,
+            policy,
         }
     }
     fn refuse(&mut self, error: Error) -> Error {
@@ -198,14 +203,16 @@ impl<C: Cipher> Direction<C> {
         if input.is_empty() {
             return Ok(());
         }
-        if self.updates == MAXIMUM_UPDATES {
+        if self.updates >= self.policy.cipher_updates()
+            || input.len() > (self.policy.cipher_bytes() - self.attempted_bytes) as usize
+        {
             return Err(self.refuse(Error::Capacity));
         }
         let Some(cipher) = self.cipher.as_mut() else {
             return Err(Error::Refused);
         };
-        // Structural checks bound input<=4096 and update starts<=64, hence
-        // cumulative attempted bytes<=262144. Count a failed admitted call too;
+        // Enforce the selected fixed profile's independent update and byte caps.
+        // Count a failed admitted call too;
         // retaining/draining output never refunds work or resets either count.
         self.updates += 1;
         self.attempted_bytes += input.len() as u32;
@@ -282,6 +289,12 @@ pub struct NativeLogin {
 #[cfg(feature = "native")]
 impl NativeLogin {
     pub fn new(mode: KeyMode) -> Result<Self, Error> {
+        Self::new_with_policy(mode, SessionPolicy::Diagnostic)
+    }
+    pub fn policy(&self) -> SessionPolicy {
+        self.inner.policy
+    }
+    pub fn new_with_policy(mode: KeyMode, policy: SessionPolicy) -> Result<Self, Error> {
         let (backend, token) = ffi::Native::new(mode)?;
         Ok(Self {
             inner: Login {
@@ -289,6 +302,7 @@ impl NativeLogin {
                 mode,
                 token,
                 used: false,
+                policy,
             },
             _thread: PhantomData,
         })
@@ -374,6 +388,7 @@ pub(crate) fn native_roundtrip_fixture(
         mode,
         token,
         used: false,
+        policy: SessionPolicy::Diagnostic,
     };
     let mut pair = login.respond(first, second)?;
     let rendered = pair.proof.as_str().map_err(|_| Error::Rejected)?;
@@ -407,6 +422,7 @@ pub(crate) fn native_rejection_fixture(
         mode,
         token,
         used: false,
+        policy: SessionPolicy::Diagnostic,
     };
     matches!(login.respond(first, second), Err(Error::Rejected))
 }
@@ -607,6 +623,7 @@ mod tests {
             mode: KeyMode::LegacyLogin1024,
             token: [1, 2, 3, 4],
             used: false,
+            policy: SessionPolicy::Diagnostic,
         }
     }
     #[test]
@@ -689,6 +706,66 @@ mod tests {
         assert_eq!(pair.incoming.stage(&[]), Err(Error::Refused));
         Ok(())
     }
+    #[cfg(feature = "native")]
+    #[test]
+    #[ignore = "run explicitly in a fresh process: the native owner allows one initialization"]
+    fn railway_retained_native_cipher_original_workload() -> Result<(), Error> {
+        // Offline original fixed-secret fixture. No client, account or admission.
+        let (mut backend, _) = crate::ffi::Native::new(KeyMode::LegacyLogin1024)?;
+        let prepared = backend.ciphers(&[0x4d; 16])?;
+        let mut incoming = Direction::with_policy(prepared.incoming, SessionPolicy::Railway60);
+        let mut outgoing = Direction::with_policy(prepared.outgoing, SessionPolicy::Railway60);
+        for _ in 0..18 {
+            outgoing.stage(&[0x2a; 4096])?;
+            outgoing.consume(4096)?;
+        }
+        for tick in 0..1200 {
+            incoming.stage(&[0x3a; 27])?;
+            incoming.consume(27)?;
+            incoming.stage(&[0x3a; 2])?;
+            incoming.consume(2)?;
+            if tick % 200 == 0 {
+                incoming.stage(&[0x5a; 10])?;
+                incoming.consume(10)?;
+                outgoing.stage(&[0x7a; 10])?;
+                outgoing.consume(10)?;
+            }
+            if [200, 400, 401].contains(&tick) {
+                for _ in 0..4 {
+                    outgoing.stage(&[0x6a; 512])?;
+                    outgoing.consume(512)?;
+                }
+            }
+        }
+        assert_eq!(incoming.usage().updates(), 2406);
+        assert_eq!(outgoing.usage().updates(), 36);
+        assert!(incoming.pending().is_empty() && outgoing.pending().is_empty());
+        Ok(())
+    }
+    #[test]
+    fn railway_native_update_and_byte_caps_are_independent_and_terminal() -> Result<(), Error> {
+        for (length, calls) in [(1, 8192), (4096, 2048)] {
+            let counter = Rc::new(Cell::new(0));
+            let mut direction = Direction::with_policy(
+                MockCipher {
+                    calls: counter.clone(),
+                    offset: 0,
+                    fail: false,
+                },
+                SessionPolicy::Railway60,
+            );
+            for _ in 0..calls {
+                direction.stage(&vec![7; length])?;
+                direction.consume(length)?;
+            }
+            let before = direction.usage();
+            assert_eq!(direction.stage(&[1]), Err(Error::Capacity));
+            assert_eq!(counter.get(), calls);
+            assert_eq!(direction.usage(), before);
+            assert_eq!(direction.stage(&[1]), Err(Error::Refused));
+        }
+        Ok(())
+    }
     #[test]
     fn lifetime_update_limit_preserves_last_pending_bytes_then_refuses_without_call()
     -> Result<(), Error> {
@@ -706,24 +783,18 @@ mod tests {
         pair.outgoing.consume(0)?;
         assert_eq!(pair.outgoing.stage(&[8]), Err(Error::Capacity));
         assert_eq!(pair.outgoing.pending(), last);
-        assert_eq!(
-            owner.backend.cipher_calls.get(),
-            usize::from(MAXIMUM_UPDATES)
-        );
+        assert_eq!(owner.backend.cipher_calls.get(), MAXIMUM_UPDATES as usize);
         pair.outgoing.consume(BUFFER)?;
         pair.outgoing.stage(&[])?;
         assert_eq!(pair.outgoing.stage(&[8]), Err(Error::Capacity));
         assert!(pair.outgoing.pending().is_empty());
         assert_eq!(pair.outgoing.stage(&[]), Err(Error::Refused));
         assert_eq!(pair.usage(), usage);
-        assert_eq!(
-            owner.backend.cipher_calls.get(),
-            usize::from(MAXIMUM_UPDATES)
-        );
+        assert_eq!(owner.backend.cipher_calls.get(), MAXIMUM_UPDATES as usize);
         pair.incoming.stage(&[9])?;
         assert_eq!(
             owner.backend.cipher_calls.get(),
-            usize::from(MAXIMUM_UPDATES) + 1
+            MAXIMUM_UPDATES as usize + 1
         );
         Ok(())
     }

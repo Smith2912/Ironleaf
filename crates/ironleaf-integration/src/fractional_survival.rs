@@ -59,6 +59,7 @@ pub struct FractionalSurvival {
     position: [f64; 3],
     ground_y: i32,
     actions: u16,
+    policy: ironleaf_session_policy::SessionPolicy,
 }
 impl FractionalSurvival {
     /// Terminal consuming handback. Session actors/inventory/fractional position
@@ -109,9 +110,23 @@ impl FractionalSurvival {
             position,
             ground_y,
             actions: 0,
+            policy: ironleaf_session_policy::SessionPolicy::Diagnostic,
         };
         owner.inspect_cell(owner.cell(position)?)?;
         Ok(owner)
+    }
+    pub fn with_policy(
+        mut self,
+        policy: ironleaf_session_policy::SessionPolicy,
+    ) -> Result<Self, FractionalError> {
+        if self.actions != 0 {
+            return Err(FractionalError::ActionLimit);
+        }
+        self.policy = policy;
+        Ok(self)
+    }
+    pub fn policy(&self) -> ironleaf_session_policy::SessionPolicy {
+        self.policy
     }
     pub fn editor(&self) -> &ChunkEditor {
         &self.editor
@@ -196,7 +211,7 @@ impl FractionalSurvival {
         Ok(())
     }
     fn revision(&self, expected: u64) -> Result<(), FractionalError> {
-        if self.actions == MAXIMUM_ACTIONS {
+        if self.actions >= self.policy.model_inputs() {
             return Err(FractionalError::ActionLimit);
         }
         let actual = self.actor().map_err(FractionalError::Actor)?.revision;

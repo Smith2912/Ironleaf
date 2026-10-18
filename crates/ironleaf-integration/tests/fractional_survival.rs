@@ -326,3 +326,25 @@ fn finite_allowance_and_exact_eight_item_exhaustion() -> Result<(), Box<dyn std:
     assert_eq!(owner.accepted_actions(), 256);
     Ok(())
 }
+
+#[test]
+fn railway_model_allowance_keeps_exact_fixed_limit_and_no_late_policy_reset()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut owner = fixture()?
+        .with_policy(ironleaf_session_policy::SessionPolicy::Railway60)
+        .map_err(|e| format!("{e:?}"))?;
+    for _ in 0..8192 {
+        owner
+            .move_to(revision(&owner)?, [8.0, 1.0, 8.0])
+            .map_err(action_error)?;
+    }
+    assert_eq!(owner.accepted_actions(), 8192);
+    assert!(owner.move_to(revision(&owner)?, [8.0, 1.0, 8.0]).is_err());
+    assert_eq!(owner.accepted_actions(), 8192);
+    assert!(
+        owner
+            .with_policy(ironleaf_session_policy::SessionPolicy::Railway60)
+            .is_err()
+    );
+    Ok(())
+}

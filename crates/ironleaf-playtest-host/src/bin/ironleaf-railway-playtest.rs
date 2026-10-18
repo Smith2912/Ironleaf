@@ -26,7 +26,7 @@ fn main() -> ExitCode {
     };
     if checking {
         println!(
-            "Original Railway worker config valid: TCP25565; in-memory world; no runtime/native/network started."
+            "Original Railway worker config valid: TCP25565; fixed 60-second Play profile; in-memory world; no runtime/native/network started."
         );
         return ExitCode::SUCCESS;
     }

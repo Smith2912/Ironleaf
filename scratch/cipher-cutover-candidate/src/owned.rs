@@ -460,7 +460,7 @@ impl Duplex for ironleaf_native_offline_candidate::NativeDuplex {
     fn usage(&self) -> [Usage; 2] {
         let actual = self.usage();
         [actual.incoming(), actual.outgoing()].map(|direction| Usage {
-            updates: usize::from(direction.updates()),
+            updates: direction.updates() as usize,
             bytes: direction.bytes() as usize,
         })
     }
@@ -516,6 +516,9 @@ impl NativeCutover {
         login: ironleaf_native_offline_candidate::NativeLogin,
         plan: SessionPlan,
     ) -> Result<Self, CutoverError> {
+        if login.policy() != plan.profile() {
+            return Err(CutoverError::Policy);
+        }
         Ok(Self {
             inner: Owner::new_with_plan(login, plan)?,
         })
@@ -573,7 +576,7 @@ impl NativeCutover {
         if !matches!(completion.signed_hash(), Ok(bound) if bound == hash) {
             return self.inner.fail(CutoverError::Policy);
         }
-        let profile = match completion.into_session(whole_deadline) {
+        let profile = match completion.into_session_with_policy(whole_deadline, policy.profile()) {
             Ok(profile) => profile,
             Err(error) => return self.inner.fail(service_error(error)),
         };
@@ -687,6 +690,12 @@ impl Drop for NativeSessionCutover {
 }
 #[cfg(feature = "bounded-session")]
 impl NativeSessionCutover {
+    pub fn profile(&self) -> ironleaf_session_policy::SessionPolicy {
+        self.inner.policy.as_ref().map_or(
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+            Ledger::profile,
+        )
+    }
     pub fn whole_deadline(&self) -> Instant {
         self.inner.deadline
     }

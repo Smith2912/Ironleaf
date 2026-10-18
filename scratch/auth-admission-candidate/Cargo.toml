@@ -12,6 +12,8 @@ default = []
 native-http = ["dep:ironleaf-native-offline-candidate", "dep:ironleaf-cipher-cutover-candidate", "dep:ironleaf-session-service-candidate", "ironleaf-native-offline-candidate/native", "ironleaf-cipher-cutover-candidate/bounded-session", "ironleaf-session-service-candidate/http"]
 
 [dependencies]
+ironleaf-session-policy = { path = "../../crates/ironleaf-session-policy" }
+
 ironleaf-auth-json-candidate = { path = "../auth-json-candidate" }
 ironleaf-attempt-budget-candidate = { path = "../attempt-budget-candidate" }
 ironleaf-java = { path = "../../crates/ironleaf-java" }

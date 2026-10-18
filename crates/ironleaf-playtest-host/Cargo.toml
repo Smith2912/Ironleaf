@@ -30,6 +30,8 @@ path = "src/bin/ironleaf-playtest-controller.rs"
 required-features = ["outer-controller"]
 
 [dependencies]
+ironleaf-session-policy = { path = "../ironleaf-session-policy" }
+
 ironleaf-host = { path = "../ironleaf-host" }
 ironleaf-integration = { path = "../ironleaf-integration" }
 ironleaf-java = { path = "../ironleaf-java" }

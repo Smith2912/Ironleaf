@@ -526,3 +526,16 @@ asset or generated dataset import occurred. Initial metadata queries also expose
 additional named renderer/UI references. See CLIENT_LOADING_NEIGHBORS.md for exact
 acquisition/evidence hashes, narrow source scope, original display policy and
 remaining live-client gate. Earlier exposure and third-party notices still apply.
+
+
+## Fixed Railway60 resource profile
+
+The approved finite profile, resource accounting and regression fixtures are
+original source work. This task used local original code/tests and installed
+qualified Linux OpenSSL3.5.9; it added no game/reference inspection or source,
+asset, registry dataset or implementation import. A fixed-secret offline native
+cipher fixture is test-only and creates no identity or admission authority. Its
+fresh-process invocation preserves the existing native one-initialization guard.
+The distinct real-time driver fixture uses a mock transport. Scope, resource
+measurements, counter boundaries and remaining live gates are documented in
+RAILWAY_60S_PROFILE.md. Prior exposure and notices remain unchanged.

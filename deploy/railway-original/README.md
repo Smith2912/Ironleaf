@@ -1,4 +1,24 @@
-# Original Ironleaf Railway playtest candidate
+# Fixed 60-second Railway playtest candidate
+
+The current candidate selects the explicit Railway60 profile before authentication.
+It permits up to60s after actual readiness within a predeclared78s whole lifetime,
+with coordinated fixed frame/model/cipher/rate budgets. Authentication remains10s;
+CPU30s, address space1GiB,128FD, fixed buffers, online UUID restriction and provider
+checks remain unchanged. Workers have210s internal /215s external lifetime limits.
+No merge/deployment is included. Parent retains the existing service and route;
+the old/pumpkin volume remains untouched.
+
+See [the current profile and qualification](../../docs/RAILWAY_60S_PROFILE.md),
+[results](../../docs/RAILWAY_60S_RESULTS.json) and
+[independent review](../../docs/RAILWAY_60S_REVIEW.md). Diagnostic defaults remain
+separate. The previously deployed9e892c6 already reached real loaded/ready/Play;
+the new60s candidate still needs its own approved deployment and client attempt.
+
+## Historical integration and qualification record
+
+The following preparation history describes earlier source/build attempts and
+superseded Railway diagnostic limits. Current candidate behavior is specified above.
+
 
 Prepared for the existing target only: project1b356c1f-9ae3-4808-a6c1-1ae35a36d812,
 staging32097378-36b9-45c6-8ecc-ef9d3244a4dd, service ironleaf-test-configured

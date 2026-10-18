@@ -43,10 +43,17 @@ pub(crate) struct KeepAlive {
     correlation: CorrelationOwner,
     next: Option<u64>,
     issued: u8,
+    maximum: u8,
     accepted: u8,
 }
 impl KeepAlive {
+    #[cfg(test)]
     pub(crate) fn new() -> Result<Self, ControlError> {
+        Self::with_policy(ironleaf_session_policy::SessionPolicy::Diagnostic)
+    }
+    pub(crate) fn with_policy(
+        policy: ironleaf_session_policy::SessionPolicy,
+    ) -> Result<Self, ControlError> {
         let mut delivery = DeliveryOwner::new(DeliveryLimits {
             maximum_frames: 1,
             maximum_retained_bytes: 64,
@@ -63,6 +70,7 @@ impl KeepAlive {
             correlation,
             next: None,
             issued: 0,
+            maximum: policy.keepalives(),
             accepted: 0,
         })
     }
@@ -101,7 +109,7 @@ impl KeepAlive {
             });
         if output_ready
             && !occupied
-            && self.issued < 3
+            && self.issued < self.maximum
             && self.next.is_some_and(|due| now >= due)
             && remaining_ns > 0
         {
@@ -164,6 +172,25 @@ impl KeepAlive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn railway_keepalive_remains_finite_at_eight_with_one_pending_reply() -> Result<(), ControlError>
+    {
+        let mut control =
+            KeepAlive::with_policy(ironleaf_session_policy::SessionPolicy::Railway60)?;
+        control.begin(0);
+        for id in 1..=8_i64 {
+            let now = FIRST_NS + (id as u64 - 1) * CADENCE_NS;
+            control.poll(now, 3_000_000_000, true)?;
+            let length = control.output().ok_or(ControlError::Expired)?.len();
+            control.written(length, now)?;
+            control.accept(&id.to_be_bytes(), now)?;
+        }
+        control.poll(85_000_000_000, 3_000_000_000, true)?;
+        assert!(control.output().is_none());
+        assert_eq!(control.issued(), 8);
+        assert_eq!(control.accepted(), 8);
+        Ok(())
+    }
     #[test]
     fn actual_front_counts_require_whole_frame_before_acceptance() -> Result<(), ControlError> {
         let mut control = KeepAlive::new()?;

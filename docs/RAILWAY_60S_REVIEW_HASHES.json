@@ -1,0 +1,340 @@
+{
+  "base": "9e892c6a0e4d00d0c00c65035a72671e85940f2c",
+  "branch": "feat/railway-playtest-60s-20261018",
+  "review_scope": "all changed source/test/manifests/lockfiles/operator docs and mechanical results; review report and this manifest excluded to avoid self-reference",
+  "registry_identity_comparison": "all eight changed lockfiles have unchanged registry name/version/source/checksum identities against base",
+  "unchanged_native_guard_source": {
+    "path": "scratch/native-offline-candidate/src/ffi.rs",
+    "sha256": "76dae7fdf9ede7945d7f3e9e711c3f7a7614ad8edfffd701947abcbaa432bea9",
+    "git_diff_from_base_empty": true
+  },
+  "files": [
+    {
+      "path": "Cargo.lock",
+      "bytes": 42248,
+      "sha256": "0ca57ca7411d152f91746b5b10df0336a0c0329fc4e7041d027b36b4205cf532"
+    },
+    {
+      "path": "Cargo.toml",
+      "bytes": 856,
+      "sha256": "168fb350bc36c38e5f15b6d56025ef02a9fb779ef2959455f3a2a836544caba4"
+    },
+    {
+      "path": "crates/ironleaf-host/Cargo.toml",
+      "bytes": 659,
+      "sha256": "1cc982ee987934914f5d823e69408ec310a79f62e680e3f077559ac834f9d628"
+    },
+    {
+      "path": "crates/ironleaf-host/src/candidate_bootstrap.rs",
+      "bytes": 19885,
+      "sha256": "8033c3baa56b93a72ca9f98882047a7f6199a7856419984a4ff9ddcee80271c0"
+    },
+    {
+      "path": "crates/ironleaf-host/src/diagnostic_connection.rs",
+      "bytes": 40439,
+      "sha256": "4111be7d6975e2531b3c1267718788c1e749aac888dc63f01aae65a069152b1a"
+    },
+    {
+      "path": "crates/ironleaf-host/src/gameplay_slice.rs",
+      "bytes": 28284,
+      "sha256": "b10513c6cc9cbd61300d3600694bb989fc3f291c7005669901427120b784ac59"
+    },
+    {
+      "path": "crates/ironleaf-host/src/keepalive.rs",
+      "bytes": 8955,
+      "sha256": "09fa8bf0e7e48419d865e8335143f2d74453fcf1405ef97b9331b85597cdf290"
+    },
+    {
+      "path": "crates/ironleaf-host/src/railway60_tests.rs",
+      "bytes": 27411,
+      "sha256": "e819c2ec8d0e4aa94cd031b6cd1b8119d9b562ca8f0bfe8340b489bef9825a50"
+    },
+    {
+      "path": "crates/ironleaf-host/src/slice.rs",
+      "bytes": 7468,
+      "sha256": "6812830d691692e45e62171c0cf631653ab982235b10cb574c299a052ecfd3e9"
+    },
+    {
+      "path": "crates/ironleaf-integration/Cargo.toml",
+      "bytes": 560,
+      "sha256": "16abc2996b8c69f14174d50c3acebac2ba61214efc7de74d20a3cdb1632f0d40"
+    },
+    {
+      "path": "crates/ironleaf-integration/src/fractional_survival.rs",
+      "bytes": 13212,
+      "sha256": "ff5168023a68d709ed90b80888ce3f75b5ab76be82aa99acbfdde1510fb159f8"
+    },
+    {
+      "path": "crates/ironleaf-integration/tests/fractional_survival.rs",
+      "bytes": 11404,
+      "sha256": "5c81d43863cd58668a710c2a0a7efea39ae9bd7882abb6e1fea046d7e0e12413"
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/Cargo.toml",
+      "bytes": 2174,
+      "sha256": "1d62d1de945ac181b3daaa68c7bd0ce1f4e08567b6c4eb25d5c3b8cc314cb64c"
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/assembly.rs",
+      "bytes": 14566,
+      "sha256": "54d2c75c3f7c889238f5fdc7e3c62aa867d2a62d0d7e0bce6b3ed6990d4e221a"
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/bin/ironleaf-railway-playtest.rs",
+      "bytes": 2206,
+      "sha256": "913ea1426a6e405f0b12efbba7770ed4398c9677a2f858e7aba4156108451be9"
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/railway_config.rs",
+      "bytes": 2905,
+      "sha256": "2bd3428d6394cc715db4c3bbdae8d62dcaf42790706174bc6a2e614e50d9b468"
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/railway_playtest.rs",
+      "bytes": 10434,
+      "sha256": "eccc2060df7ef33088cfd08547ca68dbf1217aa05c4c924c61e51e9d53457a56"
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/session_loop.rs",
+      "bytes": 19808,
+      "sha256": "4c8c02c527512bd2c413ec018adf6c188cb0938fe78da61ed2687696982aad62"
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+      "bytes": 19612,
+      "sha256": "1656ded3a7a30d6fa77ce11d2cee843e6df1682010e0378098ecb2e919db3cab"
+    },
+    {
+      "path": "crates/ironleaf-session-policy/Cargo.toml",
+      "bytes": 196,
+      "sha256": "fd7fd3e7e97295056ea1bf473f667bcf5510cde8c30141b2e010f8d08a2c4cf5"
+    },
+    {
+      "path": "crates/ironleaf-session-policy/src/lib.rs",
+      "bytes": 3023,
+      "sha256": "e9a6188849894d5e291674d55f98644f3a3eed29c736860639e17d3d4be67933"
+    },
+    {
+      "path": "deploy/railway-original/README.md",
+      "bytes": 11667,
+      "sha256": "4827778dfd97f0450b3173fc466954826555e1d1f79edaa47da04dea7616439c"
+    },
+    {
+      "path": "deploy/railway-original/entrypoint.sh",
+      "bytes": 1421,
+      "sha256": "f399ed627f4fca0a2c1df9821f798249dbd84d9efe0e41a6f53fb4b42b79d214"
+    },
+    {
+      "path": "docs/PROVENANCE.md",
+      "bytes": 46961,
+      "sha256": "3e6bcd1925e11126a546966e46e3e20e063f797dafc6140c40d477c76c923c07"
+    },
+    {
+      "path": "docs/RAILWAY_60S_PR.md",
+      "bytes": 871,
+      "sha256": "d10fde00a23b22edd90c359929bad3a38462e0dc546f2f5aa2895d693ab3cdc5"
+    },
+    {
+      "path": "docs/RAILWAY_60S_PROFILE.md",
+      "bytes": 9363,
+      "sha256": "5052bf0279d96b08fc6ace5f9d713ac82ad2be4242f6e4be7d3da3b4f332bb04"
+    },
+    {
+      "path": "docs/RAILWAY_60S_RESULTS.json",
+      "bytes": 5582,
+      "sha256": "9784fb40e0b416fea7dd35338ac3ec12d8a1bf11ed93167d1b123c3c54a41852"
+    },
+    {
+      "path": "scratch/attempt-budget-candidate/Cargo.lock",
+      "bytes": 728,
+      "sha256": "f2a5820024f74f8a283aca1667c794a05df87155f6aa92f0c55a3d6330c90d29"
+    },
+    {
+      "path": "scratch/attempt-budget-candidate/Cargo.toml",
+      "bytes": 569,
+      "sha256": "e33a9dabf3ce794cf077c10eb4b707b0885f70b1b097eb083242617a8f735086"
+    },
+    {
+      "path": "scratch/attempt-budget-candidate/src/lib.rs",
+      "bytes": 10127,
+      "sha256": "b59f0c2a2a707819dda4f1c7e2bd7bdff96526daf99b87b74806bd88a7191c27"
+    },
+    {
+      "path": "scratch/auth-admission-candidate/Cargo.lock",
+      "bytes": 41792,
+      "sha256": "4c6c323ef3c4dfe5fa887c16a35e53cc046774db5e10851c900ee95aaa0da63e"
+    },
+    {
+      "path": "scratch/auth-admission-candidate/Cargo.toml",
+      "bytes": 1655,
+      "sha256": "e6d81e762e61e5b0f2db68d3f847bdd1a1567e65433622cdedf7e93aa5121392"
+    },
+    {
+      "path": "scratch/auth-admission-candidate/src/actual.rs",
+      "bytes": 49021,
+      "sha256": "5df63722efb3e728ac95375f44523922e76993445ce3db61de746e618f06f0da"
+    },
+    {
+      "path": "scratch/auth-admission-candidate/src/state.rs",
+      "bytes": 6447,
+      "sha256": "ce173f93253fc93ecbd7b0524772d54fbfc612cbe4581e15f813986a30a9cebf"
+    },
+    {
+      "path": "scratch/auth-admission-candidate/src/state_tests.rs",
+      "bytes": 7733,
+      "sha256": "4c559e554e5373df03cb0e0774545d83dc2740f49b4a1b66b712dc0e72e63071"
+    },
+    {
+      "path": "scratch/auth-json-candidate/Cargo.lock",
+      "bytes": 283,
+      "sha256": "f211e9b577dad1eacbc6500b21d3ca4d05952c8b1f1b7e7d5199b9831d37a73a"
+    },
+    {
+      "path": "scratch/auth-json-candidate/Cargo.toml",
+      "bytes": 350,
+      "sha256": "2f67e872ffb0fb6ff745015bb264f3d78690a8d626ee84cf02d05ccd67d64eb3"
+    },
+    {
+      "path": "scratch/auth-json-candidate/src/binding.rs",
+      "bytes": 18579,
+      "sha256": "67731b78cc5bfe3dd9adfc19a25274bc71c3a2fb193ecbd7fa5d7af6043710bd"
+    },
+    {
+      "path": "scratch/cipher-cutover-candidate/Cargo.lock",
+      "bytes": 40462,
+      "sha256": "80ce005a24c37984025be2e47db1b2d393b36bd7845534cc8a32d109ff6c02c0"
+    },
+    {
+      "path": "scratch/cipher-cutover-candidate/Cargo.toml",
+      "bytes": 893,
+      "sha256": "2a64ae81405fade107d797e45c3e2d6c3f9d4d950e9863642574b5c079fedd02"
+    },
+    {
+      "path": "scratch/cipher-cutover-candidate/src/owned.rs",
+      "bytes": 64145,
+      "sha256": "5183c9c55a4caef7c93eeb8c4adefdf7f6f91085111cc0252280d70ce94b3e42"
+    },
+    {
+      "path": "scratch/cipher-cutover-candidate/src/policy.rs",
+      "bytes": 19301,
+      "sha256": "ec41fe83586f77f4d9c09019be77bedf3247edded213ef3a5a298445f8d3311d"
+    },
+    {
+      "path": "scratch/http-candidate/Cargo.lock",
+      "bytes": 39558,
+      "sha256": "6de0206c4bd1d3d53d2f352fe82764dbc2d9bdbae454be21f615b579b7ec1e9d"
+    },
+    {
+      "path": "scratch/http-candidate/Cargo.toml",
+      "bytes": 816,
+      "sha256": "5f9f2715b27939e29d68322f2695b1e6795d500a058b00556145bff4fc0700e6"
+    },
+    {
+      "path": "scratch/http-candidate/src/transport.rs",
+      "bytes": 31946,
+      "sha256": "b9d745c212772277a7501241146b00b60da33f413cdd2c02cfa21322fcb619b1"
+    },
+    {
+      "path": "scratch/native-offline-candidate/Cargo.lock",
+      "bytes": 288,
+      "sha256": "e2bc279d9e3e06a9a8822b5f078ec8c77f516cb4645b7600c4761d4880102e4b"
+    },
+    {
+      "path": "scratch/native-offline-candidate/Cargo.toml",
+      "bytes": 409,
+      "sha256": "da98427e491e4fbdf409beb34c99163d9c3141ee7361369f1b7cc8a67abcc8ba"
+    },
+    {
+      "path": "scratch/native-offline-candidate/src/custody.rs",
+      "bytes": 29947,
+      "sha256": "246ed74740855d2ae4bb223db2bf71d74067534bc3d3da4c25310496357dfd6c"
+    },
+    {
+      "path": "scratch/session-service-candidate/Cargo.lock",
+      "bytes": 39855,
+      "sha256": "82fcbc4ff479c816f1723c84d9572faa2cf2e1de0e6d9f6068ce5968f4d057a2"
+    },
+    {
+      "path": "scratch/session-service-candidate/Cargo.toml",
+      "bytes": 607,
+      "sha256": "2f161b8f0656458678165a87fb7f7bae10920be014dce87afcd1a327a9d51aa5"
+    },
+    {
+      "path": "scratch/session-service-candidate/src/lib.rs",
+      "bytes": 26655,
+      "sha256": "8807057b97595f6bed1ccb6ac9f7a33cbd9fa3dac3672440fece4154ec72a06d"
+    }
+  ],
+  "parent_evidence_logs_and_resource_records": [
+    {
+      "path": "/workspace/ironleaf60-attempt-budget-candidate.log",
+      "bytes": 1820,
+      "sha256": "f7b3defa4bb98e035a1911a44b9e9ad1eaa66801848c1c3bb406e048aba75305"
+    },
+    {
+      "path": "/workspace/ironleaf60-auth-admission-candidate-feature.log",
+      "bytes": 5098,
+      "sha256": "1ef2423dccc7ced42a1aa3309cc9706534cea88ce6d6f60d82548f94e4e22354"
+    },
+    {
+      "path": "/workspace/ironleaf60-auth-json-candidate.log",
+      "bytes": 3151,
+      "sha256": "ce33387bc5dac60f9948cc5ea618eba463a1b0d6028468a3bc3f551173805444"
+    },
+    {
+      "path": "/workspace/ironleaf60-cipher-cutover-candidate-feature.log",
+      "bytes": 2557,
+      "sha256": "0f3fd07e72c29c9f5e5297e5fd0a14b6b61fadcc3dd572e74e2e6d132082378d"
+    },
+    {
+      "path": "/workspace/ironleaf60-clippy.log",
+      "bytes": 616,
+      "sha256": "fd991c83fdb649295fef9a99467bf6faffa75613b3a29608ab0e14c67790ffa3"
+    },
+    {
+      "path": "/workspace/ironleaf60-http-candidate.log",
+      "bytes": 1506,
+      "sha256": "39d0c9b6ddadd7d45dc3842afdcca6234092d5065b80470317865ff0d4e43167"
+    },
+    {
+      "path": "/workspace/ironleaf60-native-offline-candidate-native.log",
+      "bytes": 2534,
+      "sha256": "778e91cc68bc1a18be76b6a98bde8889276cdc2199c39eb2a86019de97535c95"
+    },
+    {
+      "path": "/workspace/ironleaf60-native-resource-qualified.log",
+      "bytes": 190,
+      "sha256": "465d10875b40f2324ecfa140fdbb1869e29cab8778e0eac8b20404bbd706a9c7"
+    },
+    {
+      "path": "/workspace/ironleaf60-native-resource-results.json",
+      "bytes": 542,
+      "sha256": "9f0513f94bbba9f4725821ff3a180885745382b0e0f953e3590507e40dd82d71"
+    },
+    {
+      "path": "/workspace/ironleaf60-railway.log",
+      "bytes": 5564,
+      "sha256": "54b468bcd8ac3db104028ab4a6abf7a60b2aaf56db4a2d6644034d5578a79538"
+    },
+    {
+      "path": "/workspace/ironleaf60-session-service-candidate.log",
+      "bytes": 2075,
+      "sha256": "bbf771e5603a12a6a6865e1af1ae09ac3b89d3870f95e301a3b1231cd6f15227"
+    },
+    {
+      "path": "/workspace/ironleaf60-wall-qualification.log",
+      "bytes": 233,
+      "sha256": "bf328e38bce9ff312e31a07f06acb6d04e9863a9e98662ba5c5b99d8166ca4c4"
+    },
+    {
+      "path": "/workspace/ironleaf60-wall-resource-results.json",
+      "bytes": 551,
+      "sha256": "bb4e477c149f46f968ae2c858ca402cd66cba1afdec328913167737c97c3c2ca"
+    },
+    {
+      "path": "/workspace/ironleaf60-workspace.log",
+      "bytes": 104469,
+      "sha256": "45dcc4b313658b210d3b0ba55693871609161c0522f3116f9648a02d3772e784"
+    }
+  ]
+}

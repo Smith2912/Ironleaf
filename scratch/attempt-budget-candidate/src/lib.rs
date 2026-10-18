@@ -65,9 +65,21 @@ impl AttemptBudget {
     /// The sealed actual caller supplies its whole deadline declared before
     /// authentication. No post-authentication now-plus-duration extension.
     pub fn into_session(self, whole_deadline: Instant) -> Result<SessionBudget, BudgetError> {
+        self.into_session_with_policy(
+            whole_deadline,
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+        )
+    }
+    pub fn into_session_with_policy(
+        self,
+        whole_deadline: Instant,
+        policy: ironleaf_session_policy::SessionPolicy,
+    ) -> Result<SessionBudget, BudgetError> {
         self.check()?;
         let now = Instant::now();
-        if whole_deadline <= now || whole_deadline.duration_since(now) > Duration::from_secs(30) {
+        if whole_deadline <= now
+            || whole_deadline.duration_since(now) > Duration::from_secs(policy.whole_seconds())
+        {
             return Err(BudgetError::InvalidDeadline);
         }
         self.check()?;
@@ -236,3 +248,35 @@ impl BudgetClock for SessionBudget {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod railway_policy_tests {
+    use super::*;
+    #[test]
+    fn extended_budget_is_explicit_finite_and_keeps_cancellation() -> Result<(), BudgetError> {
+        let now = Instant::now();
+        let cancel = Cancellation::new();
+        assert!(
+            AttemptBudget::new(now + Duration::from_secs(5), cancel.clone())?
+                .into_session(now + Duration::from_secs(78))
+                .is_err()
+        );
+        let bound = AttemptBudget::new(now + Duration::from_secs(5), cancel.clone())?
+            .into_session_with_policy(
+                now + Duration::from_secs(78),
+                ironleaf_session_policy::SessionPolicy::Railway60,
+            )?;
+        assert_eq!(bound.deadline(), now + Duration::from_secs(78));
+        cancel.cancel();
+        assert_eq!(bound.check(), Err(BudgetError::Cancelled));
+        assert!(
+            AttemptBudget::new(now + Duration::from_secs(5), Cancellation::new())?
+                .into_session_with_policy(
+                    now + Duration::from_secs(79),
+                    ironleaf_session_policy::SessionPolicy::Railway60
+                )
+                .is_err()
+        );
+        Ok(())
+    }
+}

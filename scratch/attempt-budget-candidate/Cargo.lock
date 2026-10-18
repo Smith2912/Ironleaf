@@ -6,6 +6,7 @@ version = 4
 name = "ironleaf-attempt-budget-candidate"
 version = "0.0.0"
 dependencies = [
+ "ironleaf-session-policy",
  "tokio",
 ]
 
@@ -23,3 +24,6 @@ checksum = "e95f91fcc7a621e8b030f6aa23c71fe9838ae2fb4d8118b75602a328f5144044"
 dependencies = [
  "pin-project-lite",
 ]
+[[package]]
+name = "ironleaf-session-policy"
+version = "0.1.0"

@@ -338,6 +338,17 @@ impl<'a> AuthWorkComplete<'a> {
     /// No resolver/dispatcher/domain cleanup or public admission is asserted.
     #[cfg(feature = "http")]
     pub fn into_session(self, whole_deadline: Instant) -> Result<SessionProfile<'a>, ServiceError> {
+        self.into_session_with_policy(
+            whole_deadline,
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+        )
+    }
+    #[cfg(feature = "http")]
+    pub fn into_session_with_policy(
+        self,
+        whole_deadline: Instant,
+        policy: ironleaf_session_policy::SessionPolicy,
+    ) -> Result<SessionProfile<'a>, ServiceError> {
         self.check()?;
         let Self {
             profile,
@@ -360,10 +371,10 @@ impl<'a> AuthWorkComplete<'a> {
             return Err(ServiceError::Mismatch);
         }
         let work = completed
-            .into_session(whole_deadline)
+            .into_session_with_policy(whole_deadline, policy)
             .map_err(|_| ServiceError::Transport)?;
         let profile = profile
-            .into_session(whole_deadline)
+            .into_session_with_policy(whole_deadline, policy)
             .map_err(ServiceError::Binding)?;
         let session = SessionProfile {
             profile,

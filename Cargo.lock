@@ -456,6 +456,7 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 name = "ironleaf-attempt-budget-candidate"
 version = "0.0.0"
 dependencies = [
+ "ironleaf-session-policy",
  "tokio",
 ]
 
@@ -468,6 +469,7 @@ dependencies = [
  "ironleaf-cipher-cutover-candidate",
  "ironleaf-java",
  "ironleaf-native-offline-candidate",
+ "ironleaf-session-policy",
  "ironleaf-session-service-candidate",
  "ironleaf-wire",
 ]
@@ -477,6 +479,7 @@ name = "ironleaf-auth-dependency-review"
 version = "0.0.0"
 dependencies = [
  "ironleaf-attempt-budget-candidate",
+ "ironleaf-session-policy",
  "openssl",
  "reqwest",
  "rustls",
@@ -485,6 +488,9 @@ dependencies = [
 [[package]]
 name = "ironleaf-auth-json-candidate"
 version = "0.0.0"
+dependencies = [
+ "ironleaf-session-policy",
+]
 
 [[package]]
 name = "ironleaf-cipher-cutover-candidate"
@@ -492,6 +498,7 @@ version = "0.0.0"
 dependencies = [
  "ironleaf-java",
  "ironleaf-native-offline-candidate",
+ "ironleaf-session-policy",
  "ironleaf-session-service-candidate",
  "ironleaf-wire",
 ]
@@ -504,6 +511,7 @@ dependencies = [
  "ironleaf-java",
  "ironleaf-model",
  "ironleaf-nbt",
+ "ironleaf-session-policy",
  "ironleaf-sim",
  "ironleaf-storage",
  "ironleaf-wire",
@@ -516,6 +524,7 @@ version = "0.1.0"
 dependencies = [
  "ironleaf-model",
  "ironleaf-nbt",
+ "ironleaf-session-policy",
  "ironleaf-sim",
  "ironleaf-storage",
  "ironleaf-wire",
@@ -537,6 +546,9 @@ version = "0.1.0"
 [[package]]
 name = "ironleaf-native-offline-candidate"
 version = "0.0.0"
+dependencies = [
+ "ironleaf-session-policy",
+]
 
 [[package]]
 name = "ironleaf-nbt"
@@ -559,6 +571,7 @@ dependencies = [
  "ironleaf-model",
  "ironleaf-native-offline-candidate",
  "ironleaf-nbt",
+ "ironleaf-session-policy",
  "ironleaf-sim",
  "ironleaf-storage",
  "ironleaf-wire",
@@ -567,11 +580,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironleaf-session-policy"
+version = "0.1.0"
+
+[[package]]
 name = "ironleaf-session-service-candidate"
 version = "0.0.0"
 dependencies = [
  "ironleaf-auth-dependency-review",
  "ironleaf-auth-json-candidate",
+ "ironleaf-session-policy",
 ]
 
 [[package]]

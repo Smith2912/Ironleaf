@@ -256,9 +256,21 @@ impl<'a> BoundProfile<'a> {
         self,
         whole_deadline: Instant,
     ) -> Result<SessionBoundProfile<'a>, BindingError> {
+        self.into_session_with_policy(
+            whole_deadline,
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+        )
+    }
+    pub fn into_session_with_policy(
+        self,
+        whole_deadline: Instant,
+        policy: ironleaf_session_policy::SessionPolicy,
+    ) -> Result<SessionBoundProfile<'a>, BindingError> {
         self.current()?;
         let now = Instant::now();
-        if whole_deadline <= now || whole_deadline.duration_since(now) > Duration::from_secs(30) {
+        if whole_deadline <= now
+            || whole_deadline.duration_since(now) > Duration::from_secs(policy.whole_seconds())
+        {
             return Err(BindingError::Deadline);
         }
         // Recheck original freshness immediately before committing the move.
@@ -352,6 +364,37 @@ mod tests {
             assert_eq!(result.returned_name(), Err(BindingError::Deadline));
         }
         assert_eq!(owner.attempts(), 2);
+        Ok(())
+    }
+    #[test]
+    fn railway_profile_keeps_original_lineage_and_finite_absolute_deadline()
+    -> Result<(), BindingError> {
+        let mut owner = ConnectionOwner::new();
+        let now = Instant::now();
+        let auth = now + Duration::from_secs(5);
+        let whole = now + Duration::from_secs(78);
+        let input=br#"{"id":"00000000-0000-0000-0000-000000000000","name":"First","properties":null,"profileActions":[]}"#;
+        let bound = owner
+            .start("First", auth)?
+            .finish(input, JsonLimits::default())?;
+        let session = bound
+            .into_session_with_policy(whole, ironleaf_session_policy::SessionPolicy::Railway60)?;
+        assert_eq!(session.auth_deadline(), auth);
+        assert_eq!(session.whole_deadline(), whole);
+        assert_eq!((session.generation(), session.attempt()), (1, 1));
+        assert_eq!(session.requested_name()?, "First");
+        drop(session);
+        let bound = owner
+            .start("First", auth)?
+            .finish(input, JsonLimits::default())?;
+        assert!(
+            bound
+                .into_session_with_policy(
+                    now + Duration::from_secs(79),
+                    ironleaf_session_policy::SessionPolicy::Railway60
+                )
+                .is_err()
+        );
         Ok(())
     }
     #[test]

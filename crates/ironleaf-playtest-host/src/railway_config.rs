@@ -6,7 +6,7 @@ use std::{
 };
 pub const STARTUP_LIMIT: Duration = Duration::from_secs(10);
 pub const IDLE_LIMIT: Duration = Duration::from_secs(120);
-pub const WORKER_LIMIT: Duration = Duration::from_secs(160);
+pub const WORKER_LIMIT: Duration = Duration::from_secs(210);
 #[derive(Debug)]
 pub struct RailwayConfig {
     membership: UuidAllowlist,
@@ -30,10 +30,7 @@ pub fn accept_deadline(started: Instant, ready: Instant) -> Option<Instant> {
     if ready < started || ready >= started + STARTUP_LIMIT {
         return None;
     }
-    Some(
-        (ready + IDLE_LIMIT)
-            .min(started + WORKER_LIMIT - crate::config::FinitePolicy::FIXED.whole_limit),
-    )
+    Some((ready + IDLE_LIMIT).min(started + WORKER_LIMIT - Duration::from_secs(78)))
 }
 #[cfg(test)]
 mod tests {
@@ -58,9 +55,7 @@ mod tests {
             let ready = started + Duration::from_secs(offset);
             let accept = accept_deadline(started, ready).ok_or("ready refused")?;
             assert_eq!(accept, ready + IDLE_LIMIT);
-            assert!(
-                accept + crate::config::FinitePolicy::FIXED.whole_limit <= started + WORKER_LIMIT
-            );
+            assert!(accept + Duration::from_secs(78) <= started + WORKER_LIMIT);
         }
         assert!(accept_deadline(started, started + STARTUP_LIMIT).is_none());
         assert!(accept_deadline(started + Duration::from_secs(1), started).is_none());

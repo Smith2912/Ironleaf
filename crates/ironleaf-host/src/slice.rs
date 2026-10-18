@@ -82,6 +82,17 @@ impl SliceHost {
         })
     }
 
+    pub fn with_policy(
+        self,
+        policy: ironleaf_session_policy::SessionPolicy,
+    ) -> Result<Self, FractionalError> {
+        Ok(Self {
+            owner: self.owner.with_policy(policy)?,
+        })
+    }
+    pub fn policy(&self) -> ironleaf_session_policy::SessionPolicy {
+        self.owner.policy()
+    }
     pub fn editor(&self) -> &ChunkEditor {
         self.owner.editor()
     }

@@ -401,6 +401,9 @@ impl CandidateBootstrap {
             loaded: false,
         })
     }
+    pub fn policy(&self) -> ironleaf_session_policy::SessionPolicy {
+        self.gameplay.host().policy()
+    }
     pub fn gameplay(&self) -> &GameplaySlice {
         &self.gameplay
     }

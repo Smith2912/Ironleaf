@@ -22,7 +22,7 @@ while :; do
     # Platform remains 1 CPU/2GB; per-worker limits are lower, not expanded.
     /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
         IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
-        /usr/bin/timeout --signal=TERM --kill-after=2s 165s \
+        /usr/bin/timeout --signal=TERM --kill-after=2s 215s \
         /usr/bin/prlimit --as=1073741824:1073741824 --cpu=30:30 \
         --nofile=128:128 --core=0:0 \
         /usr/local/bin/ironleaf-railway-playtest --serve &

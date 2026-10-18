@@ -408,6 +408,9 @@ pub async fn run_bounded<'a>(
         login::encode_clientbound(&packet, login_limits()).map_err(|_| AdmissionError::Input)?;
     let frame =
         encode_uncompressed(packet.id(), &payload, framing()).map_err(|_| AdmissionError::Input)?;
+    if evidence.profile()? != bootstrap.policy() {
+        return Err(AdmissionError::Mismatch);
+    }
     let deadline = evidence.deadline()?;
     let usage = evidence.cipher_usage()?;
     let mut transport = BoundedEncryptedTransport {

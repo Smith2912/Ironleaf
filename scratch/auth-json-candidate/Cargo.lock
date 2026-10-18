@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "ironleaf-auth-json-candidate"
 version = "0.0.0"
+dependencies = [
+ "ironleaf-session-policy",
+]
+
+[[package]]
+name = "ironleaf-session-policy"
+version = "0.1.0"

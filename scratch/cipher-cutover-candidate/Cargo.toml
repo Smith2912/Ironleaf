@@ -13,6 +13,8 @@ bounded-session = ["native", "dep:ironleaf-session-service-candidate", "ironleaf
 native = ["dep:ironleaf-native-offline-candidate", "ironleaf-native-offline-candidate/native"]
 
 [dependencies]
+ironleaf-session-policy = { path = "../../crates/ironleaf-session-policy" }
+
 ironleaf-java = { path = "../../crates/ironleaf-java" }
 ironleaf-wire = { path = "../../crates/ironleaf-wire" }
 ironleaf-native-offline-candidate = { path = "../native-offline-candidate", optional = true }

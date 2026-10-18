@@ -1,0 +1,868 @@
+use super::*;
+// Original scripted diagnostics: no socket, authentication or native execution.
+use crate::{candidate_bootstrap::*, gameplay_slice::*, slice::SliceHost};
+use ironleaf_integration::{
+    flat_initialization::FlatContext,
+    section_projection::{MapLimits, ProjectionCredits, StateMapping, StateRegistryMap},
+    survival_slice::initialize_survival_slice,
+};
+use ironleaf_java::{
+    configuration::ConfigurationLimits,
+    configuration_exchange::{ConfigurationExchange, ExchangeLimits},
+    configuration_frame::CandidateConfigurationPayload,
+    configuration_nested::{self, NestedLimits},
+    driver::{BoundedTransport, CandidateTransport, ReadResult, TransportFault, WriteResult},
+    gameplay::GameplayLimits,
+    gameplay_inventory::InventoryLimits,
+};
+use ironleaf_model::{BlockState, ChunkPos};
+use ironleaf_nbt::NbtLimits;
+use ironleaf_sim::inventory::ItemId;
+use ironleaf_wire::frame::{FrameLimits, encode_uncompressed};
+use ironleaf_world::flat::{FlatCredits, FlatLimits, FlatSpec};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+fn show(e: impl core::fmt::Debug) -> String {
+    format!("{e:?}")
+}
+fn mapping() -> GameplayMapping {
+    GameplayMapping {
+        default_state: BlockState(2),
+        fill_state: BlockState(9),
+        default_id: 0,
+        fill_id: 1,
+        item: ItemId(23),
+        item_id: 1,
+    }
+}
+fn limits() -> BootstrapLimits {
+    BootstrapLimits {
+        maximum_bytes: MAXIMUM_BOOTSTRAP_BYTES,
+        chunk: crate::candidate_chunk::CandidateChunkLimits {
+            maximum_output_bytes: 131072,
+            maximum_cells: 98304,
+            maximum_comparisons: 196608,
+        },
+        gameplay: GameplaySliceLimits {
+            gameplay: GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+            inventory: InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+        },
+    }
+}
+fn budget() -> ProjectionCredits {
+    ProjectionCredits {
+        cells: 98304,
+        comparisons: 196608,
+    }
+}
+fn host() -> Result<SliceHost, String> {
+    let context = FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    };
+    let map = StateRegistryMap::new(
+        &[
+            StateMapping {
+                state: BlockState(2),
+                external_id: 0,
+            },
+            StateMapping {
+                state: BlockState(9),
+                external_id: 1,
+            },
+        ],
+        MapLimits { maximum_entries: 2 },
+    )
+    .map_err(show)?;
+    let pair = initialize_survival_slice(
+        FlatSpec {
+            position: ChunkPos { x: 0, z: 0 },
+            base_y: 0,
+            height: 1,
+            default_state: BlockState(2),
+            fill_state: BlockState(9),
+        },
+        context,
+        &map,
+        ItemId(23),
+        FlatLimits {
+            maximum_cells: 256,
+            maximum_entries: 264,
+        },
+        &mut FlatCredits {
+            cells: 256,
+            entries: 256,
+        },
+    )
+    .map_err(show)?;
+    SliceHost::new(pair, context, BlockState(9), ItemId(23)).map_err(show)
+}
+fn fixture() -> Result<CandidateBootstrap, String> {
+    CandidateBootstrap::new(
+        host()?
+            .with_policy(SessionPolicy::Railway60)
+            .map_err(show)?,
+        mapping(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)
+}
+fn exchange_limits() -> ExchangeLimits {
+    ExchangeLimits {
+        frame: FrameLimits {
+            maximum_body_bytes: 1024,
+            maximum_length_prefix_bytes: 3,
+        },
+        simple: ConfigurationLimits {
+            maximum_payload_bytes: 1024,
+            maximum_rest_bytes: 1024,
+            maximum_cookie_bytes: 512,
+            maximum_list_entries: 64,
+        },
+        nested: NestedLimits {
+            maximum_payload_bytes: 1024,
+            maximum_entries: 64,
+            maximum_text_bytes: 512,
+            maximum_nbt_bytes: 512,
+            maximum_nbt_nodes: 64,
+            maximum_work_units: 100000,
+            nbt: NbtLimits {
+                maximum_bytes: 512,
+                maximum_depth: 8,
+                maximum_tags: 64,
+                maximum_collection_length: 64,
+                maximum_string_bytes: 256,
+            },
+        },
+        maximum_plan_frames: 32,
+        maximum_queued_bytes: 1024,
+        maximum_inbound_frames: 64,
+        maximum_validation_work: 1_048_576,
+    }
+}
+
+fn exchange() -> Result<ConfigurationExchange, String> {
+    let packet = configuration_nested::decode_clientbound(
+        7,
+        &[1, b'r', 1, 1, b'a', 1, 10, 0],
+        exchange_limits().nested,
+    )
+    .map_err(show)?;
+    ConfigurationExchange::new(
+        &[CandidateConfigurationPayload::Nested(packet)],
+        exchange_limits(),
+    )
+    .map_err(show)
+}
+#[derive(Default)]
+struct Trace {
+    shutdown_stages: usize,
+    shutdown_suffix: Vec<u8>,
+    injected: VecDeque<Vec<u8>>,
+    write_override: Option<usize>,
+    reads: usize,
+    writes: Vec<u8>,
+    drops: usize,
+    play: usize,
+    actions: usize,
+    refuse_play: bool,
+    refuse_action: bool,
+    eof_when_idle: bool,
+}
+struct Script {
+    trace: Rc<RefCell<Trace>>,
+    input: VecDeque<Vec<u8>>,
+    write_cap: usize,
+    bad_write: bool,
+}
+impl Drop for Script {
+    fn drop(&mut self) {
+        self.trace.borrow_mut().drops += 1;
+    }
+}
+impl CandidateTransport for Script {
+    fn read(&mut self, d: &mut [u8]) -> Result<ReadResult, TransportFault> {
+        self.trace.borrow_mut().reads += 1;
+        let Some(mut bytes) = self
+            .input
+            .pop_front()
+            .or_else(|| self.trace.borrow_mut().injected.pop_front())
+        else {
+            return Ok(if self.trace.borrow().eof_when_idle {
+                ReadResult::Eof
+            } else {
+                ReadResult::Pending
+            });
+        };
+        let n = d.len().min(bytes.len());
+        d[..n].copy_from_slice(&bytes[..n]);
+        bytes.drain(..n);
+        if !bytes.is_empty() {
+            self.input.push_front(bytes);
+        }
+        Ok(ReadResult::Bytes(n))
+    }
+    fn write(&mut self, s: &[u8]) -> Result<WriteResult, TransportFault> {
+        if self.bad_write {
+            return Ok(WriteResult::Bytes(s.len() + 1));
+        }
+        if self.write_cap == 0 {
+            return Ok(WriteResult::Pending);
+        }
+        let n = s
+            .len()
+            .min(self.trace.borrow().write_override.unwrap_or(self.write_cap));
+        if n == 0 {
+            return Ok(WriteResult::Pending);
+        }
+        self.trace.borrow_mut().writes.extend_from_slice(&s[..n]);
+        Ok(WriteResult::Bytes(n))
+    }
+}
+impl BoundedTransport for Script {
+    fn stage_shutdown(&mut self, frame: &[u8]) -> Result<(), TransportFault> {
+        let mut trace = self.trace.borrow_mut();
+        trace.shutdown_stages += 1;
+        trace.shutdown_suffix = frame.to_vec();
+        Ok(())
+    }
+    fn write_shutdown(&mut self, source: &[u8]) -> Result<WriteResult, TransportFault> {
+        if self.trace.borrow().shutdown_suffix != source {
+            return Err(TransportFault);
+        }
+        let result = CandidateTransport::write(self, source)?;
+        if let WriteResult::Bytes(n) = result {
+            self.trace.borrow_mut().shutdown_suffix.drain(..n);
+        }
+        Ok(result)
+    }
+    fn begin_play(&mut self) -> Result<(), TransportFault> {
+        let mut trace = self.trace.borrow_mut();
+        trace.play += 1;
+        if trace.refuse_play {
+            return Err(TransportFault);
+        }
+        Ok(())
+    }
+    fn before_action(&mut self) -> Result<(), TransportFault> {
+        let mut trace = self.trace.borrow_mut();
+        trace.actions += 1;
+        if trace.refuse_action {
+            return Err(TransportFault);
+        }
+        Ok(())
+    }
+}
+fn bounded_owner(
+    incoming: Vec<u8>,
+    deadline: Instant,
+) -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let transport = Script {
+        trace: trace.clone(),
+        input: vec![vec![2, 7, 0], vec![1, 3], incoming].into(),
+        write_cap: 4096,
+        bad_write: false,
+    };
+    Ok((
+        BoundedConnection::new_bounded(transport, exchange()?, fixture()?, deadline)
+            .map_err(show)?,
+        trace,
+    ))
+}
+fn controls_and_actions(actions: usize) -> Result<Vec<u8>, String> {
+    let frame = FrameLimits {
+        maximum_body_bytes: 4096,
+        maximum_length_prefix_bytes: 5,
+    };
+    let mut incoming = encode_uncompressed(0x0b, &1_f32.to_be_bytes(), frame).map_err(show)?;
+    incoming.extend(encode_uncompressed(0x2c, &[], frame).map_err(show)?);
+    let ack = ironleaf_java::teleport::encode_accept(
+        ironleaf_java::teleport::TeleportAccept {
+            id: 1,
+            position: [8.0, 1.0, 8.0],
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        ironleaf_java::teleport::TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    incoming.extend(encode_uncompressed(0, ack.as_bytes(), frame).map_err(show)?);
+    for action in 1..=actions {
+        let movement =
+            ironleaf_java::gameplay::ServerboundGameplay::Move(ironleaf_java::gameplay::Movement {
+                position: Some([8.0 + action as f64 / 100.0, 1.0, 8.0]),
+                rotation: None,
+                flags: 0,
+            });
+        let payload = ironleaf_java::gameplay::encode_serverbound(
+            &movement,
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
+        incoming
+            .extend(encode_uncompressed(movement.id(), payload.as_bytes(), frame).map_err(show)?);
+    }
+    Ok(incoming)
+}
+
+fn ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    let (mut c, t) = bounded_owner(
+        controls_and_actions(0)?,
+        Instant::now() + Duration::from_secs(78),
+    )?;
+    for _ in 0..512 {
+        c.poll().map_err(show)?;
+        if c.observation().play_started {
+            break;
+        }
+    }
+    assert!(c.observation().play_started);
+    assert!(c.observation().ready_for_actions);
+    Ok((c, t))
+}
+fn set_time(c: &mut BoundedConnection<Script>, ns: u64) {
+    c.inner.clock_override = Some(ns);
+}
+
+fn tick_frame() -> Vec<u8> {
+    vec![1, 0x0d]
+}
+#[test]
+fn railway_virtual_sixty_seconds_movement_ticks_and_keepalive() -> Result<(), String> {
+    let (mut c, t) = ready()?;
+    let mut replies = 0_u8;
+    for tick in 1..=1200_u64 {
+        let now = tick * 50_000_000;
+        set_time(&mut c, now);
+        let mut incoming = tick_frame();
+        let movement =
+            ironleaf_java::gameplay::ServerboundGameplay::Move(ironleaf_java::gameplay::Movement {
+                position: Some([8.0 + (tick % 2) as f64 * 0.01, 1.0, 8.0]),
+                rotation: None,
+                flags: 0,
+            });
+        let body = ironleaf_java::gameplay::encode_serverbound(
+            &movement,
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
+        incoming.extend(
+            encode_uncompressed(
+                movement.id(),
+                body.as_bytes(),
+                FrameLimits {
+                    maximum_body_bytes: 4096,
+                    maximum_length_prefix_bytes: 5,
+                },
+            )
+            .map_err(show)?,
+        );
+        t.borrow_mut().injected.push_back(incoming);
+        for _ in 0..8 {
+            c.poll().map_err(show)?;
+            let issued = c.inner.control.issued();
+            if issued > replies && c.inner.control.output().is_none() {
+                t.borrow_mut().injected.push_back(
+                    encode_uncompressed(
+                        0x1c,
+                        &i64::from(issued).to_be_bytes(),
+                        FrameLimits {
+                            maximum_body_bytes: 4096,
+                            maximum_length_prefix_bytes: 5,
+                        },
+                    )
+                    .map_err(show)?,
+                );
+                replies = issued;
+            }
+        }
+    }
+    assert_eq!(replies, 6);
+    assert_eq!(c.inner.control.accepted(), 6);
+    assert!(c.observation().actions >= 2400);
+    assert!(c.bootstrap().gameplay().accepted_inputs() >= 1200);
+    assert!(c.bootstrap().gameplay().host().accepted_actions() >= 1200);
+    assert!(!c.is_closed());
+    assert!(c.inner.polls < 16384);
+    c.close();
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}
+#[test]
+fn railway_rate_burst_cap_preserves_model_on_refused_frame() -> Result<(), String> {
+    let (mut c, t) = ready()?;
+    set_time(&mut c, 0);
+    c.inner.rate = Some(FrameRate::new(0));
+    for _ in 0..200 {
+        c.inner.input.extend(tick_frame());
+        c.inner.dispatch().map_err(show)?;
+    }
+    let before = (
+        c.bootstrap().gameplay().host().position(),
+        c.bootstrap().gameplay().host().editor().revision(),
+        c.bootstrap().gameplay().accepted_inputs(),
+    );
+    c.inner.input.extend(tick_frame());
+    assert!(matches!(c.inner.dispatch(), Err(DiagnosticError::Budget)));
+    assert_eq!(c.inner.budget, Some(DiagnosticBudget::FrameRate));
+    assert_eq!(
+        before,
+        (
+            c.bootstrap().gameplay().host().position(),
+            c.bootstrap().gameplay().host().editor().revision(),
+            c.bootstrap().gameplay().accepted_inputs()
+        )
+    );
+    c.close();
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}
+#[test]
+fn railway_probe_fairness_rejects_preexisting_reply_and_preserves_partial_output()
+-> Result<(), String> {
+    let (mut c, t) = ready()?;
+    set_time(&mut c, 6_000_000_000);
+    c.inner.input.extend(tick_frame());
+    c.inner.input.extend(
+        encode_uncompressed(
+            0x1c,
+            &1_i64.to_be_bytes(),
+            FrameLimits {
+                maximum_body_bytes: 4096,
+                maximum_length_prefix_bytes: 5,
+            },
+        )
+        .map_err(show)?,
+    );
+    t.borrow_mut().write_override = Some(1);
+    c.poll().map_err(show)?;
+    assert_eq!(c.inner.control.issued(), 1);
+    assert!(c.inner.control.output().is_some());
+    let mut early = false;
+    for _ in 0..64 {
+        match c.poll() {
+            Err(DiagnosticError::EarlyControl) => {
+                early = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => return Err(show(e)),
+        }
+    }
+    assert!(early);
+    assert!(c.is_closed());
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}
+#[test]
+fn railway_precommit_io_reserve_and_absolute_loading_deadline() -> Result<(), String> {
+    let (mut c, _) = ready()?;
+    c.inner.bytes = SessionPolicy::Railway60.io_bytes() - 4095;
+    let before = (
+        c.bootstrap().gameplay().host().position(),
+        c.bootstrap().gameplay().host().editor().revision(),
+        c.bootstrap().gameplay().accepted_inputs(),
+    );
+    c.inner.input.extend(tick_frame());
+    assert!(matches!(c.inner.dispatch(), Err(DiagnosticError::Budget)));
+    assert_eq!(
+        before,
+        (
+            c.bootstrap().gameplay().host().position(),
+            c.bootstrap().gameplay().host().editor().revision(),
+            c.bootstrap().gameplay().accepted_inputs()
+        )
+    );
+    let (mut late, _) = bounded_owner(Vec::new(), Instant::now() + Duration::from_secs(62))?;
+    assert!(matches!(late.poll(), Err(DiagnosticError::Expired)));
+    assert!(late.is_closed());
+    Ok(())
+}
+
+#[test]
+fn railway_driver_exact_caps_and_output_preflight_before_placement() -> Result<(), String> {
+    for which in 0..4 {
+        let (mut c, t) = ready()?;
+        match which {
+            0 => c.inner.frames = 8192,
+            1 => c.inner.polls = 16384,
+            2 => c.inner.bytes = 16 * 1024 * 1024,
+            _ => c.inner.actions = 8192,
+        }
+        if which == 3 {
+            c.inner.input.extend(tick_frame());
+        }
+        assert!(matches!(c.poll(), Err(DiagnosticError::Budget)));
+        assert!(c.is_closed());
+        assert_eq!(t.borrow().drops, 1);
+    }
+    let value = ironleaf_java::gameplay::ServerboundGameplay::UseItemOn(
+        ironleaf_java::gameplay::UseItemOn {
+            hand: 0,
+            packed_position: ironleaf_java::packed_position::pack(9, 0, 8).map_err(show)?,
+            face: 1,
+            relative_hit: [0.5; 3],
+            inside: false,
+            world_border_hit: false,
+            sequence: 1,
+        },
+    );
+    let body = ironleaf_java::gameplay::encode_serverbound(
+        &value,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    for native_refusal in [false, true] {
+        let (mut c, t) = ready()?;
+        let before = c
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .capture_projection_source(4096)
+            .map_err(show)?;
+        let inventory = c
+            .bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()
+            .to_vec();
+        let revision = c
+            .bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .revision;
+        if native_refusal {
+            t.borrow_mut().refuse_action = true;
+        } else {
+            c.inner.bytes = 16 * 1024 * 1024 - 4095;
+        }
+        c.inner.input.extend(
+            encode_uncompressed(
+                value.id(),
+                body.as_bytes(),
+                FrameLimits {
+                    maximum_body_bytes: 4096,
+                    maximum_length_prefix_bytes: 5,
+                },
+            )
+            .map_err(show)?,
+        );
+        assert!(matches!(c.inner.dispatch(), Err(DiagnosticError::Budget)));
+        assert_eq!(
+            c.bootstrap()
+                .gameplay()
+                .host()
+                .editor()
+                .capture_projection_source(4096)
+                .map_err(show)?,
+            before
+        );
+        assert_eq!(
+            c.bootstrap()
+                .gameplay()
+                .host()
+                .actor()
+                .map_err(show)?
+                .inventory
+                .slots(),
+            inventory
+        );
+        assert_eq!(
+            c.bootstrap()
+                .gameplay()
+                .host()
+                .actor()
+                .map_err(show)?
+                .revision,
+            revision
+        );
+        assert_eq!(c.bootstrap().gameplay().pending_ack(), None);
+    }
+    Ok(())
+}
+#[test]
+fn railway_gameplay_input_allowance_extends_without_counter_reset() -> Result<(), String> {
+    let (mut c, _) = ready()?;
+    let value =
+        ironleaf_java::gameplay::ServerboundGameplay::Move(ironleaf_java::gameplay::Movement {
+            position: Some([8.0, 1.0, 8.0]),
+            rotation: None,
+            flags: 0,
+        });
+    let body = ironleaf_java::gameplay::encode_serverbound(
+        &value,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    let initial = c.bootstrap().gameplay().accepted_inputs();
+    for _ in initial..8192 {
+        c.inner
+            .bootstrap
+            .trusted_payload(value.id(), body.as_bytes())
+            .map_err(show)?;
+    }
+    assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 8192);
+    let before = c.bootstrap().gameplay().host().position();
+    assert!(
+        c.inner
+            .bootstrap
+            .trusted_payload(value.id(), body.as_bytes())
+            .is_err()
+    );
+    assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 8192);
+    assert_eq!(c.bootstrap().gameplay().host().position(), before);
+    Ok(())
+}
+
+#[test]
+fn railway_shutdown_above_old_byte_limit_and_exact_new_boundary() -> Result<(), String> {
+    let body = ironleaf_java::play_disconnect::encode_literal("Test finished").map_err(show)?;
+    let frame = encode_uncompressed(
+        ironleaf_java::play_disconnect::PACKET_ID,
+        &body,
+        FrameLimits {
+            maximum_body_bytes: 511,
+            maximum_length_prefix_bytes: 5,
+        },
+    )
+    .map_err(show)?;
+    for bytes in [
+        2 * 1024 * 1024 + 1,
+        16 * 1024 * 1024 - frame.len(),
+        16 * 1024 * 1024 - frame.len() + 1,
+    ] {
+        let (mut c, t) = ready()?;
+        for _ in 0..128 {
+            if matches!(
+                c.poll_quiesce().map_err(show)?,
+                DiagnosticProgress::Quiesced
+            ) {
+                break;
+            }
+        }
+        c.inner.bytes = bytes;
+        t.borrow_mut().write_override = Some(1);
+        if bytes + frame.len() > 16 * 1024 * 1024 {
+            assert!(matches!(
+                c.poll_shutdown_frame(&frame),
+                Err(DiagnosticError::Budget)
+            ));
+            assert_eq!(t.borrow().shutdown_stages, 0);
+        } else {
+            let mut done = false;
+            for _ in 0..512 {
+                if c.poll_shutdown_frame(&frame).map_err(show)? {
+                    done = true;
+                    break;
+                }
+            }
+            assert!(done);
+            assert_eq!(t.borrow().shutdown_stages, 1);
+            assert_eq!(c.inner.bytes, bytes + frame.len());
+        }
+        assert!(c.is_closed());
+        assert_eq!(t.borrow().drops, 1);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "explicit bounded 60-second wall-clock qualification under worker resource limits"]
+fn railway_real_sixty_seconds_supported_actions_and_graceful_deadline() -> Result<(), String> {
+    use ironleaf_java::gameplay::{Movement, PlayerAction, ServerboundGameplay, UseItemOn};
+    let (mut c, t) = ready()?;
+    let started = Instant::now();
+    let work_end = c.work_deadline();
+    let mut replies = 0_u8;
+    let frame_limits = FrameLimits {
+        maximum_body_bytes: 4096,
+        maximum_length_prefix_bytes: 5,
+    };
+    for tick in 1..=1200_u64 {
+        let due = started + Duration::from_millis(tick * 50);
+        if due + Duration::from_millis(50) >= work_end {
+            break;
+        }
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        let mut incoming = tick_frame();
+        let movement = ServerboundGameplay::Move(Movement {
+            position: Some([8.0 + (tick % 2) as f64 * 0.01, 1.0, 8.0]),
+            rotation: None,
+            flags: 0,
+        });
+        let body = ironleaf_java::gameplay::encode_serverbound(
+            &movement,
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
+        incoming.extend(
+            encode_uncompressed(movement.id(), body.as_bytes(), frame_limits).map_err(show)?,
+        );
+        let action = match tick {
+            200 => Some(ServerboundGameplay::UseItemOn(UseItemOn {
+                hand: 0,
+                packed_position: ironleaf_java::packed_position::pack(9, 0, 8).map_err(show)?,
+                face: 1,
+                relative_hit: [0.5; 3],
+                inside: false,
+                world_border_hit: false,
+                sequence: 1,
+            })),
+            400 | 401 => Some(ServerboundGameplay::Action(PlayerAction {
+                action: if tick == 400 { 0 } else { 3 },
+                packed_position: ironleaf_java::packed_position::pack(9, 1, 8).map_err(show)?,
+                face: 1,
+                sequence: if tick == 400 { 2 } else { 3 },
+            })),
+            _ => None,
+        };
+        if let Some(action) = action {
+            let body = ironleaf_java::gameplay::encode_serverbound(
+                &action,
+                GameplayLimits {
+                    maximum_payload_bytes: 64,
+                },
+            )
+            .map_err(show)?;
+            incoming.extend(
+                encode_uncompressed(action.id(), body.as_bytes(), frame_limits).map_err(show)?,
+            );
+        }
+        t.borrow_mut().injected.push_back(incoming);
+        for _ in 0..8 {
+            c.poll().map_err(show)?;
+            let issued = c.inner.control.issued();
+            if issued > replies && c.inner.control.output().is_none() {
+                t.borrow_mut().injected.push_back(
+                    encode_uncompressed(0x1c, &i64::from(issued).to_be_bytes(), frame_limits)
+                        .map_err(show)?,
+                );
+                replies = issued;
+            }
+        }
+        if c.bootstrap().queued_bootstrap() == 0
+            && c.bootstrap().gameplay().queued_outputs() == 0
+            && c.inner.output.is_empty()
+        {
+            c.tick().map_err(show)?;
+        }
+        if tick == 200 || tick == 401 {
+            let expected = if tick == 200 {
+                BlockState(9)
+            } else {
+                BlockState(2)
+            };
+            assert_eq!(
+                c.bootstrap()
+                    .gameplay()
+                    .host()
+                    .editor()
+                    .block(ironleaf_model::BlockPos { x: 9, y: 1, z: 8 })
+                    .map_err(show)?,
+                expected
+            );
+        }
+    }
+    assert!(c.observation().actions > 2300);
+    assert_eq!(replies, 6);
+    assert_eq!(c.inner.control.accepted(), 6);
+    assert_eq!(
+        c.bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()[0]
+            .ok_or("stack")?
+            .count(),
+        7
+    );
+    std::thread::sleep(work_end.saturating_duration_since(Instant::now()));
+    assert!(Instant::now() >= work_end);
+    for _ in 0..128 {
+        if matches!(
+            c.poll_quiesce().map_err(show)?,
+            DiagnosticProgress::Quiesced
+        ) {
+            break;
+        }
+    }
+    let body = ironleaf_java::play_disconnect::encode_literal("Private playtest finished")
+        .map_err(show)?;
+    let frame = encode_uncompressed(
+        ironleaf_java::play_disconnect::PACKET_ID,
+        &body,
+        frame_limits,
+    )
+    .map_err(show)?;
+    assert!(c.poll_shutdown_frame(&frame).map_err(show)?);
+    assert!(c.is_closed());
+    assert_eq!(t.borrow().drops, 1);
+    assert!(started.elapsed() >= Duration::from_secs(59));
+    Ok(())
+}
+
+#[test]
+fn railway_work_expiry_refuses_input_but_terminal_drain_uses_original_whole_deadline()
+-> Result<(), String> {
+    let (mut c, t) = ready()?;
+    c.inner.play_work_deadline = Instant::now();
+    assert!(matches!(c.poll(), Err(DiagnosticError::Expired)));
+    assert_eq!(t.borrow().drops, 1);
+    let (mut c, t) = ready()?;
+    c.inner.play_work_deadline = Instant::now();
+    for _ in 0..128 {
+        if matches!(
+            c.poll_quiesce().map_err(show)?,
+            DiagnosticProgress::Quiesced
+        ) {
+            break;
+        }
+    }
+    let before = t.borrow().writes.len();
+    c.inner.deadline = Instant::now();
+    assert!(matches!(
+        c.poll_shutdown_frame(&[1, 0x20]),
+        Err(DiagnosticError::Expired)
+    ));
+    assert_eq!(t.borrow().writes.len(), before);
+    assert!(c.is_closed());
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}

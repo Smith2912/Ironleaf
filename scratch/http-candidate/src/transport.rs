@@ -327,11 +327,21 @@ impl CompletedAuthRequests {
         self,
         whole_deadline: std::time::Instant,
     ) -> Result<CompletedSessionRequests, TransportError> {
+        self.into_session_with_policy(
+            whole_deadline,
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+        )
+    }
+    pub fn into_session_with_policy(
+        self,
+        whole_deadline: std::time::Instant,
+        policy: ironleaf_session_policy::SessionPolicy,
+    ) -> Result<CompletedSessionRequests, TransportError> {
         self.check()?;
         let auth_deadline = self.budget.deadline();
         let budget = self
             .budget
-            .into_session(whole_deadline)
+            .into_session_with_policy(whole_deadline, policy)
             .map_err(budget_error)?;
         budget.check().map_err(budget_error)?;
         if std::time::Instant::now() >= auth_deadline {
