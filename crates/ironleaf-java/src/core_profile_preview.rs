@@ -7,6 +7,7 @@ use crate::{
     },
     configuration_nested::{self, NestedError, NestedLimits},
     core_profile::CandidateCoreProfile,
+    initialization_tags::GROUPS,
 };
 use ironleaf_wire::{
     WireError,
@@ -198,6 +199,21 @@ impl CoreProfilePreview {
         for member in static_tag.members {
             tag_size += encode_varint(member.raw_block_id()).1;
         }
+        for group in GROUPS {
+            // The static block header was already counted for infiniburn.
+            if group.registry != static_tag.registry {
+                tag_size += text_size(group.registry)? + 1;
+            }
+            for tag in group.tags {
+                let members = tag
+                    .resolve(group.registry, &self.profile)
+                    .map_err(|_| CorePreviewError::ProfileInvalid)?;
+                tag_size += text_size(tag.name)? + encode_varint(members.as_slice().len() as i32).1;
+                for member in members.as_slice() {
+                    tag_size += encode_varint(*member).1;
+                }
+            }
+        }
         lengths[32] = tag_size;
         let mut total_bytes = 0_usize;
         for length in lengths {
@@ -226,7 +242,7 @@ impl CoreProfilePreview {
             frames.push(nested_frame(7, &payload, limits)?);
         }
         let mut payload = reserve(tag_size)?;
-        append_int(&mut payload, 2);
+        append_int(&mut payload, 1 + GROUPS.len() as i32);
         append_text(&mut payload, dynamic[0].registry);
         append_int(&mut payload, 2);
         for (index, tag) in dynamic.iter().enumerate() {
@@ -236,12 +252,33 @@ impl CoreProfilePreview {
                 append_int(&mut payload, *id);
             }
         }
-        append_text(&mut payload, static_tag.registry);
-        append_int(&mut payload, 1);
-        append_text(&mut payload, static_tag.name);
-        append_int(&mut payload, static_tag.members.len() as i32);
-        for member in static_tag.members {
-            append_int(&mut payload, member.raw_block_id());
+        for group in GROUPS {
+            append_text(&mut payload, group.registry);
+            let has_static = group.registry == static_tag.registry;
+            append_int(
+                &mut payload,
+                (group.tags.len() + usize::from(has_static)) as i32,
+            );
+            for tag in group.tags {
+                let members = tag
+                    .resolve(group.registry, &self.profile)
+                    .map_err(|_| CorePreviewError::ProfileInvalid)?;
+                append_text(&mut payload, tag.name);
+                append_int(&mut payload, members.as_slice().len() as i32);
+                for member in members.as_slice() {
+                    append_int(&mut payload, *member);
+                }
+            }
+            if has_static {
+                append_text(&mut payload, static_tag.name);
+                append_int(&mut payload, static_tag.members.len() as i32);
+                for member in static_tag.members {
+                    append_int(&mut payload, member.raw_block_id());
+                }
+            }
+        }
+        if payload.len() != tag_size {
+            return Err(CorePreviewError::ProfileInvalid);
         }
         frames.push(nested_frame(0x0e, &payload, limits)?);
         Ok(RenderedCorePreview {

@@ -11,6 +11,7 @@ use crate::{
     core_profile_preview::{
         CorePreviewError, CorePreviewLimits, CoreProfilePreview, PREVIEW_FRAMES,
     },
+    initialization_tags::GROUPS,
 };
 use ironleaf_wire::{
     WireError,
@@ -204,6 +205,18 @@ impl ConfigurationExchange {
             debit_name(tag.name, &mut work)?;
             for member in tag.members {
                 debit_name(member.name(), &mut work)?;
+            }
+        }
+        for group in GROUPS {
+            debit_name(group.registry, &mut work)?;
+            for tag in group.tags {
+                debit_name(tag.name, &mut work)?;
+                for name in tag
+                    .member_names(&profile)
+                    .map_err(|_| ExchangeError::Core(CorePreviewError::ProfileInvalid))?
+                {
+                    debit_name(name, &mut work)?;
+                }
             }
         }
         let preview = CoreProfilePreview::new().map_err(ExchangeError::Core)?;

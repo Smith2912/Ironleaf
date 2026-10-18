@@ -448,3 +448,22 @@ connection routing. Prior exposure remains documented; no clean-room claim is
 made. See JAVA_26_3_PLAY_SETTINGS_20261017.md for exact fact locators, bounds,
 production-assembly test and still-unrun actual client/runtime gates. The prior
 checkpoint's pending-settings statement is superseded by this follow-up.
+
+
+## Configuration initialization tag repair (2026-10-18)
+
+The real26.3 client report identified missing damage_type/is_fire during Finish.
+The authorized finite audit of the existing official26.3 server archive inspected
+constant-pool tag-field metadata and bounded named-resource membership questions
+for eight shared component/item/tool/armor/equipment/block classes. Archive hashes,
+inspection scope, incomplete original membership policy and client-specific
+closure limitations are recorded in CONFIGURATION_TAG_SYNC.md. No method
+implementation, reference archive, resource JSON or complete generated tag/registry
+dataset was imported into the product/build/runtime graph, and no reference code
+executed. The original packet plan now emits47 observed initialization keys in
+addition to the existing three tags, using scoped transmitted damage IDs and
+previously qualified typed static block IDs. Unsupported memberships are explicit;
+stone state/item IDs were not reused as an unqualified raw block-registry ID.
+This supersedes the old M63 three-tag preview boundary for the current playtest,
+without changing its32-registry/45-entry omitted-data plan. Prior exposure remains
+accurately disclosed; no legal clean-room or full client-compatibility claim.

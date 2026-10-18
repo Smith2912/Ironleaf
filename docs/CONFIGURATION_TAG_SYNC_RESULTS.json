@@ -1,0 +1,42 @@
+{
+  "base_commit": "2a5245a56676df6e31a35006f8ed5ac67406bc9f",
+  "branch": "fix/configuration-tag-sync-20261018",
+  "client_report": "disconnect-2026-10-17_22.23.24-client.txt",
+  "fixed_key": "minecraft:damage_type/minecraft:is_fire",
+  "tags": 50,
+  "tag_groups": 6,
+  "registries": 32,
+  "registry_entries": 45,
+  "focused_tests": 22,
+  "independent_focused_tests": 22,
+  "before_regressions_failed_as_expected": 2,
+  "tests_offline_locked": true,
+  "maximum_compiler_jobs_per_run": 1,
+  "limits_increased": false,
+  "no_native_game_reference_execution": true,
+  "merged": false,
+  "deployed": false,
+  "logs": {
+    "workspace": {
+      "log": "/workspace/ironleaf-tag-sync-workspace-tests.log",
+      "sha256": "cc911e45374cf7006dc7713c82ab6fb7aef6029d10e028ab97a551f249261963",
+      "passed": 877
+    },
+    "railway_feature": {
+      "log": "/workspace/ironleaf-tag-sync-railway-tests.log",
+      "sha256": "9b59b99aec545a75754cc9aa61ecd6d4f61cfeb3b5e84928efea801d8adb1e61",
+      "passed": 34
+    },
+    "clippy": {
+      "log": "/workspace/ironleaf-tag-sync-clippy.log",
+      "sha256": "d2ce8557c139c64c1b7a2d4ca4e3a38ef86c603ca3e3e078bc9f7a42531e9817"
+    },
+    "regression_before": {
+      "log": "/workspace/ironleaf-tag-sync-before-tests.log",
+      "sha256": "8e56c2d24231d5b3e2e1746322064af7c97b7f9afa3fd2601aeb748bb7bb367f"
+    }
+  },
+  "branding": "Three Library logo candidates found; approved selection pending. Favicon unchanged.",
+  "remaining": "Actual client configuration/spawn/gameplay unverified; finite initializer audit does not prove full client closure. Explicit incomplete static item/entity/block semantics.",
+  "clippy_passed_warnings_denied": true
+}

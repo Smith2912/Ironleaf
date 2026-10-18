@@ -785,13 +785,31 @@ fn fixed_core_echo_releases_32_omitted_registries_and_tags_before_separate_finis
             ClientboundNested::Tags(groups) => {
                 assert_eq!(registries, 32);
                 tag_groups = groups.len();
+                let mut fire = None;
+                for group in groups.iter() {
+                    let group = group.map_err(show)?;
+                    if group.registry == "minecraft:damage_type" {
+                        for tag in group.tags.iter() {
+                            let tag = tag.map_err(show)?;
+                            if tag.name == "minecraft:is_fire" {
+                                fire = Some(
+                                    tag.entries
+                                        .iter()
+                                        .collect::<Result<Vec<_>, _>>()
+                                        .map_err(show)?,
+                                );
+                            }
+                        }
+                    }
+                }
+                assert_eq!(fire, Some(vec![0, 1, 3, 4, 5]));
                 assert!(rest[..frame.consumed].ends_with(&[2, 0xce, 2, 0xd9, 5]));
             }
             _ => return Err("unexpected role in fixed core profile output".to_owned()),
         }
         rest = &rest[frame.consumed..];
     }
-    assert_eq!((registries, entries, empty, tag_groups), (32, 45, 14, 2));
+    assert_eq!((registries, entries, empty, tag_groups), (32, 45, 14, 6));
     assert_eq!(
         owner.receive(&[1, 3]).err(),
         Some(ExchangeError::UnexpectedPacket)
@@ -1034,5 +1052,45 @@ fn malformed_custom_payload_is_atomic_and_optional_traffic_exhausts_original_cap
     assert_eq!(owner.accepted_frames(), 2);
     assert_eq!(owner.phase(), ExchangePhase::SendingOffer);
     assert_eq!(owner.peek_output(), Some(output.as_slice()));
+    Ok(())
+}
+
+#[test]
+fn initializer_tags_must_be_paid_before_core_output_allocation() -> Result<(), String> {
+    use ironleaf_java::core_profile::CandidateCoreProfile;
+    let profile = CandidateCoreProfile::new().map_err(show)?;
+    // Exactly the former three-tag policy's work allowance. Before the repair
+    // this constructor succeeded; it must now refuse the unpaid initializer set.
+    let mut old_work = 0;
+    let mut name = |s: &str| {
+        old_work += s.len() + 1;
+    };
+    for r in profile.registries() {
+        name(r.registry);
+        for entry in r.entries {
+            name(entry);
+        }
+    }
+    for tag in profile.timeline_tags() {
+        name(tag.registry);
+        name(tag.name);
+        for entry in tag.entries {
+            name(entry);
+        }
+    }
+    for tag in profile.static_tag_bindings() {
+        name(tag.registry);
+        name(tag.name);
+        for member in tag.members {
+            name(member.name());
+        }
+    }
+    let mut policy = core_limits();
+    policy.maximum_validation_work = old_work;
+    assert_eq!(
+        ConfigurationExchange::new_core_profile(policy).err(),
+        Some(ExchangeError::WorkLimit)
+    );
+    assert!(ConfigurationExchange::new_core_profile(core_limits()).is_ok());
     Ok(())
 }

@@ -51,7 +51,7 @@ fn echo(bytes: &[u8]) -> Result<KnownPacks<'_>, String> {
 }
 
 #[test]
-fn exact_offer_and_all_registry_omissions_plus_three_scoped_tag_bindings() -> Result<(), String> {
+fn exact_offer_and_all_registry_omissions_plus_initialization_tag_bindings() -> Result<(), String> {
     let preview = CoreProfilePreview::new().map_err(show)?;
     let offer = preview.offer(limits()).map_err(show)?;
     let mut literal = vec![22, 0x0f];
@@ -94,7 +94,7 @@ fn exact_offer_and_all_registry_omissions_plus_three_scoped_tag_bindings() -> Re
             }
             CandidateConfigurationPayload::Nested(ClientboundNested::Tags(groups)) => {
                 assert_eq!(index, 32);
-                assert_eq!(groups.len(), 2);
+                assert_eq!(groups.len(), 6);
                 assert!(frame.ends_with(&[2, 0xce, 2, 0xd9, 5])); // Parent member-list literal 02ce02d905.
                 let mut seen = Vec::new();
                 for group in groups.iter() {
@@ -111,21 +111,134 @@ fn exact_offer_and_all_registry_omissions_plus_three_scoped_tag_bindings() -> Re
                         ));
                     }
                 }
+                assert_eq!(seen.len(), 50);
+                let find = |registry: &str, name: &str| -> Result<&Vec<i32>, String> {
+                    let matches: Vec<_> = seen
+                        .iter()
+                        .filter(|(r, n, _)| *r == registry && *n == name)
+                        .collect();
+                    if matches.len() != 1 {
+                        return Err(format!("missing/duplicate {registry}/{name}"));
+                    }
+                    Ok(&matches[0].2)
+                };
                 assert_eq!(
-                    seen,
-                    vec![
-                        (
-                            "minecraft:timeline",
-                            "minecraft:in_overworld",
-                            vec![0, 1, 2, 3]
-                        ),
-                        ("minecraft:timeline", "minecraft:universal", vec![3]),
-                        (
-                            "minecraft:block",
-                            "minecraft:infiniburn_overworld",
-                            vec![334, 729]
-                        ),
+                    find("minecraft:timeline", "minecraft:in_overworld")?,
+                    &[0, 1, 2, 3]
+                );
+                assert_eq!(find("minecraft:timeline", "minecraft:universal")?, &[3]);
+                assert_eq!(
+                    find("minecraft:block", "minecraft:infiniburn_overworld")?,
+                    &[334, 729]
+                );
+                // Regression for the actual finish_configuration failure. These
+                // IDs are scoped to the previously transmitted damage registry.
+                let fire = find("minecraft:damage_type", "minecraft:is_fire")?;
+                assert_eq!(fire, &[0, 1, 3, 4, 5]);
+                let damage = manifest
+                    .registries()
+                    .iter()
+                    .find(|r| r.registry == "minecraft:damage_type")
+                    .ok_or("damage registry")?;
+                let names: Vec<_> = fire.iter().map(|id| damage.entries[*id as usize]).collect();
+                assert_eq!(
+                    names,
+                    [
+                        "minecraft:in_fire",
+                        "minecraft:campfire",
+                        "minecraft:on_fire",
+                        "minecraft:lava",
+                        "minecraft:hot_floor"
                     ]
+                );
+                assert_eq!(
+                    find("minecraft:damage_type", "minecraft:bypasses_shield")?,
+                    &(0..25).collect::<Vec<_>>()
+                );
+                assert!(find("minecraft:damage_type", "minecraft:is_explosion")?.is_empty());
+                for tag in ["minecraft:causes_suffocation", "minecraft:mineable/pickaxe"] {
+                    assert_eq!(find("minecraft:block", tag)?, &[334, 729]);
+                }
+                // Finite observed eager-reference key set, independently stated
+                // here rather than consuming the production plan constants.
+                for (registry, names) in [
+                    (
+                        "minecraft:banner_pattern",
+                        &[
+                            "pattern_item/bordure_indented",
+                            "pattern_item/creeper",
+                            "pattern_item/field_masoned",
+                            "pattern_item/flow",
+                            "pattern_item/flower",
+                            "pattern_item/globe",
+                            "pattern_item/guster",
+                            "pattern_item/mojang",
+                            "pattern_item/piglin",
+                            "pattern_item/skull",
+                        ][..],
+                    ),
+                    (
+                        "minecraft:block",
+                        &[
+                            "incorrect_for_copper_tool",
+                            "incorrect_for_diamond_tool",
+                            "incorrect_for_gold_tool",
+                            "incorrect_for_iron_tool",
+                            "incorrect_for_netherite_tool",
+                            "incorrect_for_stone_tool",
+                            "incorrect_for_wooden_tool",
+                            "mineable/axe",
+                            "mineable/hoe",
+                            "mineable/shovel",
+                            "sword_efficient",
+                            "sword_instantly_mines",
+                        ][..],
+                    ),
+                    (
+                        "minecraft:entity_type",
+                        &[
+                            "can_equip_harness",
+                            "can_equip_saddle",
+                            "can_wear_horse_armor",
+                            "can_wear_nautilus_armor",
+                        ][..],
+                    ),
+                    (
+                        "minecraft:item",
+                        &[
+                            "copper_tool_materials",
+                            "diamond_tool_materials",
+                            "gold_tool_materials",
+                            "iron_tool_materials",
+                            "netherite_tool_materials",
+                            "repairs_chain_armor",
+                            "repairs_copper_armor",
+                            "repairs_diamond_armor",
+                            "repairs_gold_armor",
+                            "repairs_iron_armor",
+                            "repairs_leather_armor",
+                            "repairs_netherite_armor",
+                            "repairs_turtle_helmet",
+                            "repairs_wolf_armor",
+                            "stone_tool_materials",
+                            "wooden_tool_materials",
+                        ][..],
+                    ),
+                ] {
+                    for name in names {
+                        assert!(find(registry, &format!("minecraft:{name}"))?.is_empty());
+                    }
+                }
+                // Empty banner definitions have no IDs outside their actual
+                // empty transmitted registry. No invented untransmitted holder.
+                assert!(
+                    manifest
+                        .registries()
+                        .iter()
+                        .find(|r| r.registry == "minecraft:banner_pattern")
+                        .ok_or("banner registry")?
+                        .entries
+                        .is_empty()
                 );
             }
             other => return Err(format!("unapproved packet {other:?}")),
