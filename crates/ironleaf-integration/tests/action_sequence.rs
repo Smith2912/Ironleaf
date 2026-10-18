@@ -92,7 +92,7 @@ fn invalid_sequences_actions_and_stop_mismatches_preserve_full_tracker() -> Resu
             before
         );
     }
-    for status in [1, 4, 5, 6, 7, 8, 9, u8::MAX] {
+    for status in [4, 5, 6, 7, 8, 9, u8::MAX] {
         assert_eq!(
             owner.stage_action(5, status, TARGET, 7, 9).err(),
             Some(SequenceError::UnsupportedAction)
@@ -162,7 +162,7 @@ fn parsed_policy_refusal_can_commit_receipt_without_changing_break_attempt() -> 
         .commit();
     let attempt = owner.attempt();
     assert_eq!(
-        owner.stage_action(1, 1, TARGET, 1, 2).err(),
+        owner.stage_action(1, 4, TARGET, 1, 2).err(),
         Some(SequenceError::UnsupportedAction)
     );
     let receipt = owner.stage_receipt(1).map_err(show)?;
@@ -186,5 +186,59 @@ fn parsed_policy_refusal_can_commit_receipt_without_changing_break_attempt() -> 
         Some(SequenceError::NegativeSequence)
     );
     assert_eq!(owner.last_sequence(), Some(2));
+    Ok(())
+}
+
+#[test]
+fn direction_change_retains_only_the_same_live_break_custody() -> Result<(), String> {
+    let mut owner = ActionSequence::new();
+    assert_eq!(
+        owner.stage_action(0, 1, TARGET, 7, 9).err(),
+        Some(SequenceError::MissingAttempt)
+    );
+    owner
+        .stage_action(0, 0, TARGET, 7, 9)
+        .map_err(show)?
+        .commit();
+    let before = (owner.last_sequence(), owner.pending_ack(), owner.attempt());
+    for (target, actor, world, error) in [
+        (
+            BlockPos { x: 9, ..TARGET },
+            7,
+            9,
+            SequenceError::TargetMismatch,
+        ),
+        (TARGET, 8, 9, SequenceError::RevisionMismatch),
+        (TARGET, 7, 10, SequenceError::RevisionMismatch),
+    ] {
+        assert_eq!(
+            owner.stage_action(1, 1, target, actor, world).err(),
+            Some(error)
+        );
+        assert_eq!(
+            (owner.last_sequence(), owner.pending_ack(), owner.attempt()),
+            before
+        );
+    }
+    let direction = owner.stage_action(1, 1, TARGET, 7, 9).map_err(show)?;
+    assert_eq!(direction.decision(), ActionDecision::DirectionChanged);
+    drop(direction);
+    assert_eq!(
+        (owner.last_sequence(), owner.pending_ack(), owner.attempt()),
+        before
+    );
+    owner
+        .stage_action(1, 1, TARGET, 7, 9)
+        .map_err(show)?
+        .commit();
+    assert_eq!(owner.attempt(), before.2);
+    assert_eq!(owner.pending_ack(), Some(1));
+    assert!(matches!(
+        owner
+            .stage_action(2, 3, TARGET, 7, 9)
+            .map_err(show)?
+            .decision(),
+        ActionDecision::Break(_)
+    ));
     Ok(())
 }

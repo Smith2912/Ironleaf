@@ -12,7 +12,7 @@ use ironleaf_java::{
         self, ContainerContent, ContainerSlot, InventoryLimits, InventoryPayload, InventoryStack,
         MENU_SLOTS,
     },
-    packed_position,
+    packed_position, play_inventory_request,
     teleport::{self, TeleportAccept, TeleportCorrection, TeleportLimits, TeleportState},
 };
 use ironleaf_model::{BlockPos, BlockState};
@@ -49,6 +49,7 @@ pub enum GameplaySliceError {
     Gameplay(gameplay::GameplayError),
     Inventory(gameplay_inventory::InventoryCodecError),
     Sequence(SequenceError),
+    InventoryRequest(play_inventory_request::InventoryRequestError),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MovementDeferral {
@@ -69,6 +70,11 @@ pub enum GameplayReport {
         flags: u8,
     },
     Selected(u8),
+    /// A parsed inventory prediction was refused; the queued full snapshot owns
+    /// all slot and empty-cursor correction bytes. No client claim is authority.
+    InventoryRefused {
+        state_id: i32,
+    },
     Teleport {
         result: Result<SliceOutcome, FractionalFailure>,
         pending_id: Option<i32>,
@@ -83,6 +89,7 @@ pub enum GameplayReport {
 pub enum ActionRefusal {
     Sequence(SequenceError),
     UnsupportedHand,
+    UnsupportedItemUse,
     SelectedEmptySlot,
     WorldBorder,
     TargetUnavailable,
@@ -529,13 +536,32 @@ impl GameplaySlice {
             .transpose()?;
         let success = self.update(value.packed_position, self.mapping.default_id)?;
         if let Err(error) = decision {
+            let inventory = if value.action >= 4 {
+                let state = self
+                    .inventory_state
+                    .checked_add(1)
+                    .ok_or(GameplaySliceError::CounterOverflow)?;
+                Some((state, self.snapshot(state, self.count()?)?))
+            } else {
+                None
+            };
             self.sequence
                 .stage_receipt(value.sequence)
                 .map_err(GameplaySliceError::Sequence)?
                 .commit();
-            if let Some(packet) = current {
-                self.install(&[packet]);
+            let mut packets = [OutputPacket::EMPTY; 2];
+            let mut length = 0;
+            if let Some((state, _)) = inventory {
+                self.inventory_state = state;
             }
+            for packet in [current, inventory.map(|(_, packet)| packet)]
+                .into_iter()
+                .flatten()
+            {
+                packets[length] = packet;
+                length += 1;
+            }
+            self.install(&packets[..length]);
             return Ok(GameplayReport::Action {
                 sequence: value.sequence,
                 result: Err(ActionRefusal::Sequence(error)),
@@ -591,7 +617,9 @@ impl GameplaySlice {
                 })
                 .map(Some)
                 .map_err(ActionRefusal::Model),
-            ActionDecision::Started | ActionDecision::Aborted => Ok(None),
+            ActionDecision::Started
+            | ActionDecision::Aborted
+            | ActionDecision::DirectionChanged => Ok(None),
             _ => return Err(GameplaySliceError::Unsupported),
         };
         let changed = matches!(&result, Ok(Some(SliceOutcome::Broken(_))));
@@ -723,6 +751,41 @@ impl GameplaySlice {
             result,
         })
     }
+    /// Explicit inventory correction only. The fixed snapshot includes all46
+    /// menu slots and an empty carried stack; it never imports predictions.
+    /// Only the parsed trusted entry may request this plan under its quota.
+    fn resync_inventory(&mut self) -> Result<(), GameplaySliceError> {
+        if self.queued != 0 {
+            return Err(GameplaySliceError::OutputPending);
+        }
+        let state = self
+            .inventory_state
+            .checked_add(1)
+            .ok_or(GameplaySliceError::CounterOverflow)?;
+        let packet = self.snapshot(state, self.count()?)?;
+        self.inventory_state = state;
+        self.install(&[packet]);
+        Ok(())
+    }
+    fn use_item(&mut self, value: gameplay::UseItem) -> Result<GameplayReport, GameplaySliceError> {
+        // No usable item behavior exists in this milestone. Preencode complete
+        // correction before receipt state: finite rotation is not movement.
+        let state = self
+            .inventory_state
+            .checked_add(1)
+            .ok_or(GameplaySliceError::CounterOverflow)?;
+        let packet = self.snapshot(state, self.count()?)?;
+        self.sequence
+            .stage_receipt(value.sequence)
+            .map_err(GameplaySliceError::Sequence)?
+            .commit();
+        self.inventory_state = state;
+        self.install(&[packet]);
+        Ok(GameplayReport::Action {
+            sequence: value.sequence,
+            result: Err(ActionRefusal::UnsupportedItemUse),
+        })
+    }
     pub(crate) fn defer_movement(
         &mut self,
         id: i32,
@@ -758,7 +821,19 @@ impl GameplaySlice {
         if self.inputs >= self.host.policy().model_inputs() {
             return Err(GameplaySliceError::InputLimit);
         }
-        let report = if id == teleport::ACCEPT_ID {
+        let report = if id == play_inventory_request::PACKET_ID {
+            let _request = play_inventory_request::decode(payload)
+                .map_err(GameplaySliceError::InventoryRequest)?;
+            if self.teleport.pending().is_some() {
+                return Err(GameplaySliceError::PendingPosition);
+            }
+            // State IDs and prediction hashes grant no authority. Even a matching
+            // client state is corrected until real cursor/menu transactions exist.
+            self.resync_inventory()?;
+            GameplayReport::InventoryRefused {
+                state_id: self.inventory_state,
+            }
+        } else if id == teleport::ACCEPT_ID {
             let value = teleport::decode_accept(
                 payload,
                 TeleportLimits {
@@ -793,6 +868,7 @@ impl GameplaySlice {
                 }
                 ServerboundGameplay::Action(value) => self.action(value)?,
                 ServerboundGameplay::UseItemOn(value) => self.placement(value)?,
+                ServerboundGameplay::UseItem(value) => self.use_item(value)?,
             }
         };
         self.inputs += 1;

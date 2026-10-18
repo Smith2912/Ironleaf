@@ -552,3 +552,18 @@ decompilation, implementation translation, game data, archive or asset import
 occurred. Fixtures contain original synthetic flags; the live byte is unknown.
 Existing movement, authentication, readiness and resource authority is unchanged.
 Earlier exposure and third-party notices remain; no clean-room claim is made.
+
+## Integrated controlled-chunk packet flow
+
+This source integration reuses original ground/model, action-sequence, inventory,
+configuration/bootstrap and bounded driver modules. Finite pinnedofficial26.3
+registration, selected client send references and named codec/scalar metadata were
+inspected outside the product graph to inventory69 Play/10Configuration IDs and
+close version-specific control/prediction formats. Metadata includes HashedStack,
+HashedPatchMap, registry/container scalar codecs and selected command/item/UI
+codecs. Only format facts inform the new original parsers/fixtures; no class or
+reference game ran, no decompiled implementation was translated, and no source,
+archive, asset or generated registry dataset entered the product. The realtrace
+contains no disclosed payload bytes. Prior exposure and notices remain; no
+clean-room or vanilla generation parity claim is made. CONTROLLED_CHUNK_FLOW.md,
+PLAYTEST_PACKET_COVERAGE.md and WORLDGEN_PARITY_INVENTORY.md record boundaries.

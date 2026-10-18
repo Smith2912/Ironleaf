@@ -12,6 +12,7 @@ pub struct BreakAttempt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionDecision {
     Started,
+    DirectionChanged,
     Aborted,
     Break(BreakAttempt),
     Placement,
@@ -104,6 +105,18 @@ impl ActionSequence {
                 }),
                 ActionDecision::Started,
             ),
+            1 => {
+                let attempt = self.attempt.ok_or(SequenceError::MissingAttempt)?;
+                if attempt.target != target {
+                    return Err(SequenceError::TargetMismatch);
+                }
+                if attempt.actor_revision != actor_revision
+                    || attempt.world_revision != world_revision
+                {
+                    return Err(SequenceError::RevisionMismatch);
+                }
+                (Some(attempt), ActionDecision::DirectionChanged)
+            }
             2 => (None, ActionDecision::Aborted),
             3 => {
                 let attempt = self.attempt.ok_or(SequenceError::MissingAttempt)?;

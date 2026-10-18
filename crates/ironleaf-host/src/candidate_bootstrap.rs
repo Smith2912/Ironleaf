@@ -105,6 +105,7 @@ pub enum BootstrapReport {
 }
 #[derive(Debug)]
 pub struct CandidateBootstrap {
+    player_entity_id: i32,
     gameplay: GameplaySlice,
     packets: Vec<BootstrapPacket>,
     initial_bytes: usize,
@@ -391,6 +392,7 @@ impl CandidateBootstrap {
         packets.push(BootstrapPacket::copy(0x0b, &finish)?);
         *credits = staged_credits;
         Ok(Self {
+            player_entity_id: spec.player_id,
             gameplay,
             packets,
             initial_bytes: bytes,
@@ -403,6 +405,10 @@ impl CandidateBootstrap {
     }
     pub fn policy(&self) -> ironleaf_session_policy::SessionPolicy {
         self.gameplay.host().policy()
+    }
+    /// Immutable server-issued wire identity from the same Join bootstrap.
+    pub fn player_entity_id(&self) -> i32 {
+        self.player_entity_id
     }
     pub fn gameplay(&self) -> &GameplaySlice {
         &self.gameplay

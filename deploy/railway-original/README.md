@@ -11,8 +11,23 @@ the old/pumpkin volume remains untouched.
 See [the current profile and qualification](../../docs/RAILWAY_60S_PROFILE.md),
 [results](../../docs/RAILWAY_60S_RESULTS.json) and
 [independent review](../../docs/RAILWAY_60S_REVIEW.md). Diagnostic defaults remain
-separate. The previously deployed9e892c6 already reached real loaded/ready/Play;
-the new60s candidate still needs its own approved deployment and client attempt.
+separate. The deployed17db1db base reached real loaded/ready/Play with Railway60;
+the integrated flow candidate below still needs its own approval, deployment and
+client attempt.
+
+## Integrated controlled-chunk flow candidate
+
+The current source repair is documented in
+[CONTROLLED_CHUNK_FLOW.md](../../docs/CONTROLLED_CHUNK_FLOW.md), with a complete
+[packet coverage matrix](../../docs/PLAYTEST_PACKET_COVERAGE.md). It preserves
+this profile and authority while wiring normal controls and inventory prediction
+correction around the existing ground editing model. Inventory clicks, air-use,
+drop and swap are corrected refusals; rearrangement, crafting, item effects and
+jump/flight physics are not implemented. This exact candidate still needs its
+own approval, deployment and real-client observation.
+
+[World-generation parity](../../docs/WORLDGEN_PARITY_INVENTORY.md) is separate:
+the synthetic slab and loading halo provide no vanilla26.3 same-seed1:1 evidence.
 
 ## Historical integration and qualification record
 

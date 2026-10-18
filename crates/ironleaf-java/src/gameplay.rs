@@ -70,10 +70,17 @@ pub struct UseItemOn {
     pub sequence: i32,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UseItem {
+    pub hand: u8,
+    pub sequence: i32,
+    pub rotation: [f32; 2],
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ServerboundGameplay {
     Move(Movement),
     Action(PlayerAction),
     UseItemOn(UseItemOn),
+    UseItem(UseItem),
     SelectedSlot(i16),
 }
 impl ServerboundGameplay {
@@ -87,6 +94,7 @@ impl ServerboundGameplay {
             },
             Self::Action(_) => 0x29,
             Self::UseItemOn(_) => 0x42,
+            Self::UseItem(_) => 0x43,
             Self::SelectedSlot(_) => 0x36,
         }
     }
@@ -206,6 +214,15 @@ fn validate_serverbound(value: &ServerboundGameplay) -> Result<(), GameplayError
             }
             sequence(v.sequence)?;
         }
+        ServerboundGameplay::UseItem(v) => {
+            if v.hand > 1 {
+                return Err(GameplayError::InvalidHand(i32::from(v.hand)));
+            }
+            sequence(v.sequence)?;
+            if v.rotation.iter().any(|v| !v.is_finite()) {
+                return Err(GameplayError::NonFiniteRotation);
+            }
+        }
         ServerboundGameplay::SelectedSlot(v) => {
             if !(0..=8).contains(v) {
                 return Err(GameplayError::InvalidSlot(*v));
@@ -291,6 +308,20 @@ pub fn decode_serverbound(
                 inside: boolean(&mut reader)?,
                 world_border_hit: boolean(&mut reader)?,
                 sequence: varint(&mut reader)?,
+            })
+        }
+        0x43 => {
+            let hand = varint(&mut reader)?;
+            if !(0..=1).contains(&hand) {
+                return Err(GameplayError::InvalidHand(hand));
+            }
+            ServerboundGameplay::UseItem(UseItem {
+                hand: hand as u8,
+                sequence: varint(&mut reader)?,
+                rotation: [
+                    f32::from_bits(u32::from_be_bytes(fixed(&mut reader)?)),
+                    f32::from_bits(u32::from_be_bytes(fixed(&mut reader)?)),
+                ],
             })
         }
         0x36 => ServerboundGameplay::SelectedSlot(i16::from_be_bytes(fixed(&mut reader)?)),
@@ -382,6 +413,13 @@ pub fn encode_serverbound(
             }
             writer.bytes(&[u8::from(v.inside), u8::from(v.world_border_hit)])?;
             writer.varint(v.sequence)?;
+        }
+        ServerboundGameplay::UseItem(v) => {
+            writer.varint(i32::from(v.hand))?;
+            writer.varint(v.sequence)?;
+            for scalar in v.rotation {
+                writer.bytes(&scalar.to_bits().to_be_bytes())?;
+            }
         }
         ServerboundGameplay::SelectedSlot(v) => writer.bytes(&v.to_be_bytes())?,
     }

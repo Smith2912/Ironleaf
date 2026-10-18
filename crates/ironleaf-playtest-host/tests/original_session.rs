@@ -100,7 +100,21 @@ fn packet(id: i32, body: &[u8]) -> Result<Vec<u8>, String> {
 #[test]
 fn original_assembly_configures_spawns_accepts_settings_and_moves_then_hands_back_world()
 -> Result<(), String> {
-    let (configuration, bootstrap) = ironleaf_playtest_host::assembly::assemble()?;
+    assembled_flow(false)
+}
+
+#[test]
+fn railway_assembly_covers_scoped_controls_and_inventory_reconciliation() -> Result<(), String> {
+    assembled_flow(true)
+}
+
+fn assembled_flow(railway: bool) -> Result<(), String> {
+    let (configuration, bootstrap) = if railway {
+        ironleaf_playtest_host::assembly::assemble_railway60()?
+    } else {
+        ironleaf_playtest_host::assembly::assemble()?
+    };
+    let entity_id = bootstrap.player_entity_id();
     let start = bootstrap.gameplay().host().position();
     let pending = bootstrap
         .gameplay()
@@ -130,7 +144,7 @@ fn original_assembly_configures_spawns_accepts_settings_and_moves_then_hands_bac
         Transport(state.clone()),
         configuration,
         bootstrap,
-        Instant::now() + Duration::from_secs(30),
+        Instant::now() + Duration::from_secs(if railway { 78 } else { 30 }),
     )
     .map_err(show)?;
     drain_until(&mut connection, |c| {
@@ -222,6 +236,72 @@ fn original_assembly_configures_spawns_accepts_settings_and_moves_then_hands_bac
     assert!(connection.tick().map_err(show)?); // original loaded health output
     drain_until(&mut connection, |c| {
         c.observation().pending_output_bytes == 0 && c.bootstrap().queued_bootstrap() == 0
+    })?;
+    // Exercise the same new plumbing through the actual production core offer
+    // and24-packet bootstrap, rather than only the smaller driver fixture.
+    let mut scoped = Vec::new();
+    for action in [1, 2] {
+        let mut command = Vec::new();
+        for value in [entity_id, action, 0] {
+            let (bytes, length) = ironleaf_wire::primitive::encode_varint(value);
+            command.extend_from_slice(&bytes[..length]);
+        }
+        scoped.extend(packet(0x2a, &command)?);
+    }
+    for (id, body) in [
+        (0x2b, &[0x60][..]),
+        (0x2e, &[][..]),
+        (0x28, &[0][..]),
+        (0x2f, &[0, 1, 0][..]),
+        (0x13, &[0][..]),
+        (0x12, &[0, 0, 0, 36, 0, 0, 0, 0][..]),
+    ] {
+        scoped.extend(packet(id, body)?);
+    }
+    let body = gameplay::encode_serverbound(
+        &ServerboundGameplay::UseItem(gameplay::UseItem {
+            hand: 0,
+            sequence: 1,
+            rotation: [0.0; 2],
+        }),
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    scoped.extend(packet(0x43, body.as_bytes())?);
+    state.borrow_mut().input.push_back(scoped);
+    drain_until(&mut connection, |c| {
+        c.observation().actions == 12
+            && c.observation().pending_output_bytes == 0
+            && c.bootstrap().gameplay().queued_outputs() == 0
+    })?;
+    assert_eq!(connection.bootstrap().gameplay().inventory_state(), 2);
+    assert_eq!(
+        connection.bootstrap().gameplay().host().position(),
+        destination
+    );
+    assert_eq!(
+        connection.bootstrap().gameplay().host().editor().revision(),
+        0
+    );
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()[0]
+            .ok_or("stack")?
+            .count(),
+        8
+    );
+    assert_eq!(state.borrow().actions, 12);
+    assert!(connection.tick().map_err(show)?); // Receipt proves refusal, not use.
+    drain_until(&mut connection, |c| {
+        c.observation().pending_output_bytes == 0 && c.bootstrap().gameplay().queued_outputs() == 0
     })?;
     connection.close();
     let editor = connection

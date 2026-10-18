@@ -1,0 +1,82 @@
+{
+  "base_commit": "17db1db409203ecc49968a55bad183eeacaa0d11",
+  "branch": "feat/controlled-chunk-flow-20261018",
+  "scope": "Integrated bounded ground-editing packet flow; no merge/deployment/reference execution",
+  "rust_tests": {
+    "workspace": {
+      "passed": 932,
+      "failed": 0,
+      "ignored": 1
+    },
+    "railway_feature_host": {
+      "passed": 40,
+      "failed": 0
+    },
+    "independent_selected": {
+      "passed": 28,
+      "failed": 0
+    },
+    "final_interactions": {
+      "passed": 5,
+      "failed": 0
+    }
+  },
+  "checks": {
+    "all_target_workspace_railway_clippy_deny_warnings": "passed",
+    "docker_lock_notice_inputs": {
+      "passed": 3,
+      "failed": 0
+    },
+    "worldgen_fixture_comparator_synthetic": {
+      "passed": 6,
+      "failed": 0
+    },
+    "diff_check": "passed"
+  },
+  "cargo_lock_sha256": "0ca57ca7411d152f91746b5b10df0336a0c0329fc4e7041d027b36b4205cf532",
+  "baseline": "Original test fails UnknownPacketId42 after484 controls with synthetic34-byte coalescedinput; actualpayloadunknown",
+  "review": "CONTROLLED_CHUNK_FLOW_REVIEW.md",
+  "evidence_logs": [
+    {
+      "path": "/workspace/playtest-command-baseline.log",
+      "bytes": 804,
+      "sha256": "ed7b48bc7668b818accfb9fc198bbcf516ec8dc04048f09c701d64d63e183f30"
+    },
+    {
+      "path": "/workspace/playtest-flow-tests.log",
+      "bytes": 3697,
+      "sha256": "e6a26b7f3aba717c5736a70d7c6c56cb4a0814c92daa1fd0dd1d6149ffaa8721"
+    },
+    {
+      "path": "/workspace/controlled-chunk-workspace.log",
+      "bytes": 108172,
+      "sha256": "cb44c4aff59ad4460b52b9d613bc83c7325128da6f32f2b657f075254bec64e2"
+    },
+    {
+      "path": "/workspace/controlled-chunk-railway.log",
+      "bytes": 5714,
+      "sha256": "210a35a6f62b0b4cc1f8ef856d805337fbe75c0b699f88c2542f0a0f47f43aed"
+    },
+    {
+      "path": "/workspace/controlled-chunk-clippy.log",
+      "bytes": 444,
+      "sha256": "6a762307938ae82257f8e86289ba66107d42467f3ba562bec91bec3201ff65d9"
+    },
+    {
+      "path": "/workspace/controlled-chunk-interactions-final.log",
+      "bytes": 783,
+      "sha256": "43abb07e55d1504d580547a12ea4e87b0eecae1fd57f601b82eedf3e66aef771"
+    },
+    {
+      "path": "/workspace/worldgen-parity-comparator-tests.log",
+      "bytes": 940,
+      "sha256": "5041cf5a42feb96d32a6294da8f918f521b3568b2ad7eff39f2d4d70f243ed67"
+    }
+  ],
+  "remaining_gates": [
+    "Exact candidate approval and parent-owned build/deployment",
+    "Actual client compatibility and visible behavior",
+    "New cursor/menu/item/physics/entity/lifecycle stateful contracts outside finite profile",
+    "Vanilla26.3 generator implementation and qualified same-seed reference goldens/exporter; 1:1 parity unimplemented/unverified"
+  ]
+}

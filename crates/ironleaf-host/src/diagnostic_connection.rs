@@ -43,6 +43,7 @@ pub enum DiagnosticError {
     ClientTickEnd,
     ChatSession(ironleaf_java::play_chat_session::ChatSessionError),
     PlayerInput(ironleaf_java::play_player_input::PlayerInputError),
+    PlayControl(ironleaf_java::play_controls::ControlError),
     Bootstrap(BootstrapError),
 }
 /// Finite refusal location, not a claim about an erased transport fault's cause.
@@ -134,6 +135,10 @@ impl DiagnosticError {
             Self::ClientTickEnd => "tick-end-nonempty",
             Self::ChatSession(_) => "chat-session-malformed",
             Self::PlayerInput(_) => "player-input-malformed",
+            Self::PlayControl(ironleaf_java::play_controls::ControlError::OutsideScope) => {
+                "play-control-outside-scope"
+            }
+            Self::PlayControl(_) => "play-control-malformed",
             Self::Bootstrap(BootstrapError::LoadingPending) => "bootstrap-loading-pending",
             Self::Bootstrap(BootstrapError::OutputPending) => "bootstrap-output-pending",
             Self::Bootstrap(BootstrapError::ControlPayload) => "bootstrap-control-malformed",
@@ -856,6 +861,16 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                 // authority. Preserve the normal frame/envelope charges above.
                 ironleaf_java::play_player_input::discard_notification(packet.payload)
                     .map_err(DiagnosticError::PlayerInput)?;
+            } else if matches!(packet.id, 0x13 | 0x28 | 0x2a | 0x2e | 0x2f) {
+                // Finite, version-pinned notifications only. The server's Join
+                // identity binds commands; validation grants no state/physics.
+                // Stateful use/inventory requests stay in the gameplay bridge.
+                ironleaf_java::play_controls::decode(
+                    packet.id,
+                    packet.payload,
+                    self.bootstrap.player_entity_id(),
+                )
+                .map_err(DiagnosticError::PlayControl)?;
             } else if packet.id == 0x0d {
                 // End of the client's tick is an empty notification, never an
                 // instruction to tick our model, grant credit or finish loading.
