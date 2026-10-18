@@ -32,6 +32,7 @@ pub use status::{StatusError, StatusInfo};
 pub mod retained_sizes;
 
 pub mod play;
+pub mod play_chat_session;
 pub mod play_disconnect;
 pub mod play_frame;
 pub mod play_settings;

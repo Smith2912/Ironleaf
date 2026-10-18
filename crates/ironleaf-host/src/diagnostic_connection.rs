@@ -41,6 +41,7 @@ pub enum DiagnosticError {
     CustomChannel,
     ClientInformation(ironleaf_java::configuration::ConfigurationError),
     ClientTickEnd,
+    ChatSession(ironleaf_java::play_chat_session::ChatSessionError),
     Bootstrap(BootstrapError),
 }
 /// Finite refusal location, not a claim about an erased transport fault's cause.
@@ -127,6 +128,7 @@ impl DiagnosticError {
             Self::CustomChannel => "custom-channel-refused",
             Self::ClientInformation(_) => "client-information-malformed",
             Self::ClientTickEnd => "tick-end-nonempty",
+            Self::ChatSession(_) => "chat-session-malformed",
             Self::Bootstrap(BootstrapError::LoadingPending) => "bootstrap-loading-pending",
             Self::Bootstrap(BootstrapError::OutputPending) => "bootstrap-output-pending",
             Self::Bootstrap(BootstrapError::ControlPayload) => "bootstrap-control-malformed",
@@ -761,7 +763,14 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                     }
                 }
             }
-            if packet.id == 0x0d {
+            if packet.id == ironleaf_java::play_chat_session::PACKET_ID {
+                // A client may send this before loading controls. Validate its
+                // exact bounded wire layout, then discard untrusted fields;
+                // secure chat is unsupported. No identity/key/loading grant.
+                // Existing frames/IO and post-ready envelope charges still apply.
+                ironleaf_java::play_chat_session::discard_notification(packet.payload)
+                    .map_err(DiagnosticError::ChatSession)?;
+            } else if packet.id == 0x0d {
                 // End of the client's tick is an empty notification, never an
                 // instruction to tick our model, grant credit or finish loading.
                 if !packet.payload.is_empty() {

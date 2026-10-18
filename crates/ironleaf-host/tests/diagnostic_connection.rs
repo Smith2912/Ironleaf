@@ -1732,3 +1732,149 @@ fn local_poll_limit_keeps_original_cap_and_records_refusal_kind() -> Result<(), 
     assert_eq!(trace.borrow().drops, 1);
     Ok(())
 }
+
+fn chat_session_body() -> Vec<u8> {
+    use ironleaf_wire::primitive::encode_varint;
+    let mut body = vec![0x31; 16];
+    body.extend_from_slice(&0_i64.to_be_bytes());
+    for (size, fill) in [(294, 0x41), (512, 0x52)] {
+        let (prefix, n) = encode_varint(size);
+        body.extend_from_slice(&prefix[..n]);
+        body.extend(std::iter::repeat_n(fill, size as usize));
+    }
+    body
+}
+fn chat_session_frame(body: &[u8]) -> Result<Vec<u8>, String> {
+    encode_uncompressed(
+        10,
+        body,
+        FrameLimits {
+            maximum_body_bytes: 4096,
+            maximum_length_prefix_bytes: 5,
+        },
+    )
+    .map_err(show)
+}
+#[test]
+fn early_834_byte_chat_session_notification_preserves_loading_at_critical_splits()
+-> Result<(), String> {
+    let body = chat_session_body();
+    assert_eq!(body.len(), 834);
+    let frame = chat_session_frame(&body)?;
+    assert_eq!(frame.len(), 837);
+    for split in [
+        1, 2, 3, 18, 19, 26, 27, 28, 29, 322, 323, 324, 325, 836, 837,
+    ] {
+        let (mut owner, trace) = bounded_owner(
+            frame[..split].to_vec(),
+            Instant::now() + Duration::from_secs(30),
+        )?;
+        for _ in 0..100 {
+            owner.poll().map_err(show)?;
+        }
+        if split != frame.len() {
+            trace
+                .borrow_mut()
+                .injected
+                .push_back(frame[split..].to_vec());
+        }
+        for _ in 0..10 {
+            owner.poll().map_err(show)?;
+        }
+        let observed = owner.observation();
+        assert_eq!(
+            observed.configuration_phase,
+            ExchangePhase::CandidateComplete
+        );
+        assert!(!observed.play_started);
+        assert!(!observed.ready_for_actions);
+        assert!(!owner.bootstrap().loaded());
+        assert!(!owner.bootstrap().batch_received());
+        assert!(owner.bootstrap().gameplay().pending_teleport().is_some());
+        assert_eq!(owner.bootstrap().gameplay().accepted_inputs(), 0);
+        assert_eq!(observed.actions, 0);
+        assert_eq!(trace.borrow().actions, 0);
+        assert_eq!(
+            owner.diagnostics().last_frame,
+            Some(InboundFrameMetadata {
+                configuration: false,
+                id: 10,
+                payload_bytes: 834
+            })
+        );
+        assert_eq!(owner.diagnostics().frames, 3); // known packs, Finish ACK, notification.
+        trace
+            .borrow_mut()
+            .injected
+            .push_back(controls_and_actions(1)?);
+        for _ in 0..30 {
+            owner.poll().map_err(show)?;
+        }
+        assert!(owner.bootstrap().ready_for_actions());
+        assert_eq!(
+            owner.bootstrap().gameplay().host().position(),
+            [8.01, 1.0, 8.0]
+        );
+        assert_eq!(owner.observation().actions, 1); // Only the subsequent movement.
+    }
+    Ok(())
+}
+#[test]
+fn malformed_chat_session_closes_without_loading_or_identity_progress() -> Result<(), String> {
+    let mut trailing = chat_session_body();
+    trailing.push(0);
+    let mut noncanonical = vec![0; 24];
+    noncanonical.extend([0x81, 0, 1, 1, 1]);
+    for body in [vec![], vec![0; 24], vec![0; 834], trailing, noncanonical] {
+        let (mut owner, trace) = bounded_owner(
+            chat_session_frame(&body)?,
+            Instant::now() + Duration::from_secs(30),
+        )?;
+        let mut failed = false;
+        for _ in 0..100 {
+            if let Err(error) = owner.poll() {
+                assert_eq!(error.category(), "chat-session-malformed");
+                failed = true;
+                break;
+            }
+        }
+        assert!(failed);
+        assert!(owner.is_closed());
+        assert_eq!(trace.borrow().drops, 1);
+        assert!(!owner.bootstrap().loaded());
+        assert!(!owner.bootstrap().batch_received());
+        assert_eq!(owner.bootstrap().gameplay().accepted_inputs(), 0);
+        assert_eq!(owner.observation().actions, 0);
+    }
+    Ok(())
+}
+#[test]
+fn post_ready_chat_notification_spends_same_sixteen_envelope_limit() -> Result<(), String> {
+    let frame = chat_session_frame(&chat_session_body())?;
+    let mut incoming = controls_and_actions(0)?;
+    for _ in 0..17 {
+        incoming.extend_from_slice(&frame);
+    }
+    let (mut owner, trace) = bounded_owner(incoming, Instant::now() + Duration::from_secs(30))?;
+    let mut refused = false;
+    for _ in 0..160 {
+        match owner.poll() {
+            Ok(_) => {}
+            Err(DiagnosticError::Budget) => {
+                refused = true;
+                break;
+            }
+            Err(error) => return Err(show(error)),
+        }
+    }
+    assert!(refused);
+    assert_eq!(
+        owner.diagnostics().budget,
+        Some(DiagnosticBudget::PlayEnvelopes)
+    );
+    assert_eq!(trace.borrow().actions, 16);
+    assert_eq!(trace.borrow().drops, 1);
+    assert_eq!(owner.bootstrap().gameplay().accepted_inputs(), 1); // Original teleport ACK only.
+    assert_eq!(owner.diagnostics().last_frame.map(|p| p.id), Some(10));
+    Ok(())
+}

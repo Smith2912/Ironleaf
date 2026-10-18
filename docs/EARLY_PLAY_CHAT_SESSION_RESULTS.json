@@ -1,0 +1,72 @@
+{
+  "base_commit": "6204e1f47f64265c69729c0d851ec5d6e593697f",
+  "branch": "fix/early-play-notification-20261018",
+  "confirmed_live_refusal": {
+    "phase": "configuration-acknowledged",
+    "reason": "bootstrap-loading-pending",
+    "packet_id": 10,
+    "payload_bytes": 834,
+    "play_started": false,
+    "loaded": false,
+    "batch_received": false,
+    "actions": 0
+  },
+  "packet": "Java26.3 protocol777 Chat Session Update0x0a",
+  "new_policy": "Exact bounded untrusted wire-layout validation and discard of0x0a before/afterloading; no key/session return, retention or authority",
+  "maximum_payload_bytes": 4095,
+  "maximum_key_field_bytes": 512,
+  "maximum_signature_field_bytes": 4096,
+  "signature_cap_subordinate_to_existing_total": true,
+  "wire_canonical_nonempty_minimums": "Authored stricter local policy",
+  "crypto_der_signature_expiry_verified": false,
+  "secure_chat_supported": false,
+  "authentication_changed": false,
+  "limits_increased": false,
+  "unknown_other_packet_policy_changed": false,
+  "loading_teleport_authority_changed": false,
+  "independent_focused_tests_passed": 37,
+  "old_source_regression_error": "Bootstrap(LoadingPending)",
+  "clippy_warnings_denied_passed": true,
+  "offline_locked": true,
+  "maximum_compiler_jobs_per_run": 1,
+  "merged": false,
+  "deployed": false,
+  "logs": {
+    "codec": {
+      "log": "/workspace/ironleaf-early-chat-codec.log",
+      "bytes": 680,
+      "sha256": "25e3715c803d656feb22dbd9bada69e8e47bab5255959c8f732c1f1753bc2544",
+      "passed": 4
+    },
+    "driver": {
+      "log": "/workspace/ironleaf-early-chat-driver.log",
+      "bytes": 3004,
+      "sha256": "94fd6ad63187af0794f7a968527b050e0a113f283da92e0d48459ab3461f3072",
+      "passed": 33
+    },
+    "workspace": {
+      "log": "/workspace/ironleaf-early-chat-workspace.log",
+      "bytes": 102687,
+      "sha256": "58b4be343c4da06797cf9fc1002984edd12d7f3def0f48707321bb4d0f96eb2e",
+      "passed": 890
+    },
+    "railway": {
+      "log": "/workspace/ironleaf-early-chat-railway.log",
+      "bytes": 5263,
+      "sha256": "9c7506d3ec0b93547f597598d2196ffc64d4957fb9de3e126504a3565f3bfb0b",
+      "passed": 36
+    },
+    "clippy": {
+      "log": "/workspace/ironleaf-early-chat-clippy.log",
+      "bytes": 684,
+      "sha256": "e2f6e0a7f68b23680062d4ccbab2a6d1023ca572fc7a5196e82fdf440acc591f"
+    },
+    "before": {
+      "log": "/workspace/ironleaf-early-chat-before.log",
+      "bytes": 1697,
+      "sha256": "6d80829ed48f646f9e052ff1d3ffde1090f00ad3fe71cbd0297172ff9e567871"
+    }
+  },
+  "remaining": "Fresh actual client validation needed; existing16postreadyenvelope cap remains, other unsupported requirements may still stop later phases. No spawn/gameplay claim.",
+  "unrelated": "Logo separate; compiler helper paused."
+}

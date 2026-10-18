@@ -498,3 +498,17 @@ implementation was inspected for this diagnostic change. The requested full
 public-log retrieval produced no bytes (web reader inaccessible; raw API HTTP403);
 no alternative route was attempted. SESSION_TERMINATION_DIAGNOSTICS.md separates
 those observed facts from unproven live causes and records privacy/bounds limits.
+
+
+## Early Play Chat Session Update (2026-10-18)
+
+The actual6204e1f4 diagnostic identified bootstrap-loading-pending after a valid
+configuration ACK for Play ID10/payload834. Finite static registration and
+serialization metadata in the existing pinned official26.3 archive establishes
+Chat Session Update0x0a, UUID16/expiry8/key<=512/signature<=4096 byte-array framing.
+EARLY_PLAY_CHAT_SESSION.md records exact audit scope, limits and original opaque
+notification-discard policy. No game/reference execution, decompiled source,
+implementation translation, actual user key/signature, data/asset import or new
+dependency occurred. Unit success validates framing only; no cryptographic,
+expiry, chat-session or identity trust is inferred. Loading/authentication and
+all existing budgets remain separate. Subsequent real-client gates are unverified.
