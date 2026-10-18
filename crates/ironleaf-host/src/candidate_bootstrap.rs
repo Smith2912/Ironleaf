@@ -3,6 +3,7 @@
 use crate::{
     candidate_chunk::{
         CandidateChunkContext, CandidateChunkError, CandidateChunkLimits, render_candidate_chunk,
+        render_loading_neighbors,
     },
     gameplay_slice::{
         GameplayMapping, GameplayReport, GameplaySlice, GameplaySliceError, GameplaySliceLimits,
@@ -22,7 +23,7 @@ use ironleaf_java::{
 };
 
 pub const MAXIMUM_BOOTSTRAP_BYTES: usize = 262_144;
-pub const BOOTSTRAP_PACKETS: usize = 16;
+pub const BOOTSTRAP_PACKETS: usize = 24;
 #[derive(Debug, Clone, Copy)]
 pub struct BootstrapSpec {
     pub player_id: i32,
@@ -244,6 +245,8 @@ impl CandidateBootstrap {
             &mut staged_credits,
         )
         .map_err(BootstrapError::Chunk)?;
+        let neighbors =
+            render_loading_neighbors(center, limits.chunk).map_err(BootstrapError::Chunk)?;
         let join = encode_join(
             JoinInput {
                 dimensions: &["minecraft:overworld"],
@@ -328,7 +331,7 @@ impl CandidateBootstrap {
         )
         .map_err(BootstrapError::State)?;
         let loading = [13, 0, 0, 0, 0];
-        let finish = [1];
+        let finish = [9];
         let bytes = payload_bytes(
             &[
                 join.len(),
@@ -350,6 +353,10 @@ impl CandidateBootstrap {
             ],
             limits.maximum_bytes,
         )?;
+        let bytes = payload_bytes(
+            &[bytes, neighbors.iter().map(Vec::len).sum()],
+            limits.maximum_bytes,
+        )?;
         let staged_bytes = payload_bytes(&[bytes, health.as_bytes().len()], limits.maximum_bytes)?;
         let health = BootstrapPacket::copy(0x6a, health.as_bytes())?;
         let mut packets = Vec::new();
@@ -367,7 +374,7 @@ impl CandidateBootstrap {
         packets.push(BootstrapPacket::copy(0x2c, border.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x73, clocks.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x63, default_spawn.as_bytes())?);
-        // Relayed GameEvent loading13/f32zero, one explicit chunk batch.
+        // Loading event and one batch containing the authoritative center plus eight display neighbors.
         packets.push(BootstrapPacket::copy(0x27, &loading)?);
         packets.push(BootstrapPacket::copy(0x82, tick_rate.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x83, tick_steps.as_bytes())?);
@@ -378,6 +385,9 @@ impl CandidateBootstrap {
             id: 0x2e,
             bytes: chunk.into_payload(),
         });
+        for bytes in neighbors {
+            packets.push(BootstrapPacket { id: 0x2e, bytes });
+        }
         packets.push(BootstrapPacket::copy(0x0b, &finish)?);
         *credits = staged_credits;
         Ok(Self {

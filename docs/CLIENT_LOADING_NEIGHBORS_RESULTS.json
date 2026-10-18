@@ -1,0 +1,63 @@
+{
+  "base": "f9e4a179a0d01fb8b7b8dec31f1ac08cba34df3f",
+  "branch": "fix/loading-transport-refusal-20261018",
+  "checks": {
+    "workspace": {
+      "log": "/workspace/ironleaf-loading-halo-workspace.log",
+      "sha256": "404615374f3c3d668eed2f8997933d28bc432ffe7d2e5b3869cf5445e0f7def9",
+      "passed": 892,
+      "outcome": "passed"
+    },
+    "railway": {
+      "log": "/workspace/ironleaf-loading-halo-railway.log",
+      "sha256": "ef4c80bb48993869c53f1a0ab4eeb1b1549b13129ec848f2c9144f03318baf3d",
+      "passed": 38,
+      "outcome": "passed"
+    },
+    "focused": {
+      "log": "/workspace/ironleaf-loading-halo-focused.log",
+      "sha256": "a35027a3bcf7df40ba91b9432ffc3cfe5b2fe6d2c630319bbfc4d9a99674dbc7",
+      "passed": 40,
+      "outcome": "passed"
+    },
+    "clippy": {
+      "log": "/workspace/ironleaf-loading-halo-clippy.log",
+      "sha256": "2424290a3a139f2656b3585bc615e6cfc698e1e0c08dd63b40f2671683cbab94",
+      "passed": 0,
+      "outcome": "passed"
+    },
+    "before": {
+      "log": "/workspace/ironleaf-loading-halo-before.log",
+      "sha256": "17ec886630824b01eb575e1f9591c49b609dfca40ae4eab6a3f95a2826e14645",
+      "passed": 0,
+      "outcome": "expected regression failure: one chunk != nine"
+    },
+    "policy": {
+      "log": "/workspace/ironleaf-loading-transport-policy.log",
+      "sha256": "bf75af97f7de81463011169c8e92a621d18de7d8b853e9dff520fe5b8a951c09",
+      "passed": 22,
+      "outcome": "passed; default features, mock custody"
+    }
+  },
+  "independent_selected_tests_passed": 3,
+  "independent_review_sha256": "caa4d9dd48894136c67fd8103a04023f69cc3174dc6684f1b2d04247bd09133b",
+  "client_metadata_evidence_sha256": "1f6371686df4b64981db0e2e18bbdc672ed4a01c3390d550ab83d60ed5d5da9a",
+  "bootstrap_packets": 24,
+  "batch_chunks": 9,
+  "display_neighbors": "eight all-air/dark columns; no authoritative world or gameplay expansion",
+  "preserved_caps": {
+    "native_updates_per_direction": 64,
+    "native_bytes_per_direction": 262144,
+    "native_segment_bytes": 4096,
+    "bootstrap_incoming_updates": 32,
+    "play_envelopes": 16,
+    "bootstrap_outgoing_plan_ceiling": 47
+  },
+  "outgoing_reservation": "recomputed for actual packet plan within existing caps",
+  "remaining_gates": [
+    "Parent-owned approval/deployment and fresh real client attempt",
+    "Confirm actual PlayerLoaded, teleport receipt, ready and Play",
+    "Earlier transport refusal cause not established; capture new first-error/last-observed-usage diagnostic if repeated"
+  ],
+  "merge_or_deploy_performed": false
+}

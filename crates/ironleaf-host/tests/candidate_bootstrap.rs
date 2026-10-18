@@ -168,12 +168,12 @@ fn coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_mod
         Err(BootstrapError::OutputPending)
     ));
     let packets = drain(&mut owner);
-    assert_eq!(packets.len(), 16);
+    assert_eq!(packets.len(), 24);
     assert_eq!(
         packets.iter().map(|p| p.id()).collect::<Vec<_>>(),
         [
             0x32, 0x0a, 0x41, 0x6b, 0x49, 0x2c, 0x73, 0x63, 0x27, 0x82, 0x83, 0x60, 0x12, 0x0c,
-            0x2e, 0x0b
+            0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x0b
         ]
     );
     assert_eq!(
@@ -196,7 +196,7 @@ fn coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_mod
     assert!(join.fields().online_mode);
     assert_eq!(packets[8].as_bytes(), [13, 0, 0, 0, 0]);
     assert!(packets[13].as_bytes().is_empty());
-    assert_eq!(packets[15].as_bytes(), [1]);
+    assert_eq!(packets[23].as_bytes(), [9]);
     assert_eq!(
         decode_state(
             0x41,
@@ -651,5 +651,100 @@ fn loading_and_correction_deferrals_preserve_model_and_charge_existing_input_cap
         )?,
         BootstrapReport::Gameplay(GameplayReport::Movement { result: Ok(_), .. })
     ));
+    Ok(())
+}
+
+#[test]
+fn initial_mesh_has_eight_unique_full_empty_light_enabled_neighbors_without_loading_grant()
+-> Result<(), String> {
+    use ironleaf_java::{
+        chunk_semantics::{ChunkGeometry, SemanticLimits, decode_heightmaps, decode_light},
+        section_wire::{SectionLimits, decode_section},
+    };
+    let mut owner = fixture()?;
+    let before = (
+        owner.gameplay().host().position(),
+        owner.gameplay().host().editor().revision(),
+    );
+    let packets = drain(&mut owner);
+    let chunks: Vec<_> = packets.iter().filter(|p| p.id() == 0x2e).collect();
+    assert_eq!(chunks.len(), 9);
+    let mut positions = std::collections::BTreeSet::new();
+    let geometry = ChunkGeometry::new(-64, 384).map_err(show)?;
+    for (index, packet) in chunks.iter().enumerate() {
+        let bytes = packet.as_bytes();
+        let x = i32::from_be_bytes(bytes[..4].try_into().map_err(show)?);
+        let z = i32::from_be_bytes(bytes[4..8].try_into().map_err(show)?);
+        assert!(positions.insert((x, z)));
+        assert!((-1..=1).contains(&x) && (-1..=1).contains(&z));
+        if index == 0 {
+            assert_eq!((x, z), (0, 0));
+            continue;
+        }
+        // All-air heightmaps have the existing fixed three-map encoding.
+        let maps = decode_heightmaps(
+            &bytes[8..903],
+            geometry,
+            SemanticLimits { maximum_bytes: 895 },
+        )
+        .map_err(show)?;
+        for map in maps.maps() {
+            assert!(map.values(geometry).map_err(show)?.iter().all(|v| *v == 0));
+        }
+        let mut offset = 903;
+        let mut length = 0usize;
+        for shift in (0..35).step_by(7) {
+            let byte = *bytes.get(offset).ok_or("missing section length")?;
+            offset += 1;
+            length |= usize::from(byte & 127) << shift;
+            if byte & 128 == 0 {
+                break;
+            }
+        }
+        assert_eq!(length % 24, 0);
+        let end = offset + length;
+        let sections = bytes.get(offset..end).ok_or("missing sections")?;
+        assert_eq!(sections.chunks_exact(length / 24).len(), 24);
+        for section in sections.chunks_exact(length / 24) {
+            let decoded = decode_section(
+                section,
+                SectionLimits {
+                    maximum_bytes: 2058,
+                    maximum_cells: 4160,
+                    maximum_comparisons: 1_049_088,
+                },
+            )
+            .map_err(show)?;
+            assert_eq!(decoded.nonair_count, 0);
+            assert_eq!(decoded.fluid_count, 0);
+            assert!(decoded.blocks.iter().all(|id| *id == 0));
+            assert!(decoded.biomes.iter().all(|id| *id == 0));
+        }
+        assert_eq!(bytes.get(end), Some(&0));
+        let light = decode_light(
+            &bytes[end + 1..],
+            geometry,
+            SemanticLimits { maximum_bytes: 128 },
+        )
+        .map_err(show)?;
+        assert_eq!(light.masks(), [0, 0, 0x03ff_ffff, 0x03ff_ffff]);
+        assert_eq!(light.sky_count(), 0);
+        assert_eq!(light.block_count(), 0);
+        assert!(bytes.len() < 1200);
+    }
+    assert_eq!(positions.len(), 9);
+    assert_eq!(packets.last().ok_or("batch finish")?.as_bytes(), [9]);
+    owner
+        .trusted_payload(0x0b, &1.0_f32.to_be_bytes())
+        .map_err(show)?;
+    assert!(!owner.loaded());
+    assert!(!owner.ready_for_actions());
+    assert_eq!(
+        before,
+        (
+            owner.gameplay().host().position(),
+            owner.gameplay().host().editor().revision()
+        )
+    );
     Ok(())
 }

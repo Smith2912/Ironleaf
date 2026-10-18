@@ -279,7 +279,7 @@ fn partial_writes_guard_configuration_ack_and_bootstrap_on_same_input() -> Resul
         owner.poll().map_err(show)?;
     }
     assert_eq!(owner.configuration_phase(), ExchangePhase::AwaitFinishAck);
-    assert_eq!(owner.bootstrap().queued_bootstrap(), 16);
+    assert_eq!(owner.bootstrap().queued_bootstrap(), 24);
     owner.poll().map_err(show)?;
     assert_eq!(
         owner.configuration_phase(),
@@ -363,9 +363,9 @@ fn full_drain_loading_and_teleport_gates_route_actual_model() -> Result<(), Stri
         ids.push(p.id);
         rest = &rest[p.consumed..];
     }
-    assert_eq!(ids.len(), 16);
+    assert_eq!(ids.len(), 24);
     assert_eq!(ids[0], 0x32);
-    assert_eq!(ids[15], 0x0b);
+    assert_eq!(ids[23], 0x0b);
     assert!(owner.tick().map_err(show)?);
     Ok(())
 }
@@ -392,7 +392,7 @@ fn invalid_count_drops_transport_and_pending_output_never_reads() -> Result<(), 
         ))
     ));
     assert!(early.is_closed());
-    assert_eq!(early.bootstrap().queued_bootstrap(), 16);
+    assert_eq!(early.bootstrap().queued_bootstrap(), 24);
     Ok(())
 }
 
@@ -490,11 +490,11 @@ fn same_diagnostic_transport_drains_fixed_core_profile_then_finish_and_bootstrap
         ids.push(packet.id);
         input = &input[packet.consumed..];
     }
-    assert_eq!(ids.len(), 51);
+    assert_eq!(ids.len(), 59);
     assert_eq!(ids[0], 15);
     assert!(ids[1..33].iter().all(|id| *id == 7));
     assert_eq!(&ids[33..36], &[14, 3, 0x32]);
-    assert_eq!(ids[50], 0x0b);
+    assert_eq!(ids[58], 0x0b);
     assert_eq!(config_bytes, plan.total_bytes);
     Ok(())
 }
@@ -890,7 +890,7 @@ fn configuration_optional_tail_acceptance_is_independent_of_read_segmentation() 
                 ExchangePhase::AwaitFinishAck
             );
             assert!(!connection.is_closed());
-            assert_eq!(connection.bootstrap().queued_bootstrap(), 16);
+            assert_eq!(connection.bootstrap().queued_bootstrap(), 24);
             assert_eq!(trace.borrow().drops, 0);
         }
     }
@@ -927,7 +927,7 @@ fn fragmented_early_finish_receipt_never_becomes_valid_by_output_drain() -> Resu
         assert!(connection.is_closed());
         assert_eq!(trace.borrow().writes, offer);
         assert_eq!(trace.borrow().drops, 1);
-        assert_eq!(connection.bootstrap().queued_bootstrap(), 16);
+        assert_eq!(connection.bootstrap().queued_bootstrap(), 24);
     }
     Ok(())
 }
@@ -948,7 +948,7 @@ fn post_finish_coalesced_play_tail_retains_strict_bootstrap_boundary() -> Result
     }
     assert!(refused);
     assert!(connection.is_closed());
-    assert_eq!(connection.bootstrap().queued_bootstrap(), 16);
+    assert_eq!(connection.bootstrap().queued_bootstrap(), 24);
     assert_eq!(connection.bootstrap().gameplay().accepted_inputs(), 0);
     assert_eq!(trace.borrow().drops, 1);
     Ok(())

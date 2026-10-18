@@ -512,3 +512,17 @@ implementation translation, actual user key/signature, data/asset import or new
 dependency occurred. Unit success validates framing only; no cryptographic,
 expiry, chat-session or identity trust is inferred. Loading/authentication and
 all existing budgets remain separate. Subsequent real-client gates are unverified.
+
+## Initial client-section loading prerequisites
+
+The loading investigation used bounded static field/method-reference, branch and
+scalar inspection of the pinned official26.3 client archive outside the active
+graph. It established the compiled-visible player-section readiness path, eight
+FULL/light-enabled horizontal neighbor prerequisite, and explicit-empty light-data
+column enabling. The original compatibility policy emits eight empty/dark display
+neighbors around the existing owned chunk; it copies no client implementation or
+terrain data. No game/reference class execution, source decompilation, archive,
+asset or generated dataset import occurred. Initial metadata queries also exposed
+additional named renderer/UI references. See CLIENT_LOADING_NEIGHBORS.md for exact
+acquisition/evidence hashes, narrow source scope, original display policy and
+remaining live-client gate. Earlier exposure and third-party notices still apply.

@@ -262,6 +262,66 @@ mod tests {
         (ledger.used, ledger.total, ledger.phase, ledger.actions)
     }
     #[test]
+    fn loading_small_reads_exhaust_bootstrap_updates_before_bytes_or_actions()
+    -> Result<(), CutoverError> {
+        let now = Instant::now();
+        let mut ledger = Ledger::new(SessionPlan::new(
+            now + Duration::from_secs(5),
+            now + Duration::from_secs(20),
+            [
+                StageSegments {
+                    incoming: &[4096; 2],
+                    outgoing: &[],
+                },
+                StageSegments {
+                    incoming: &[4096; 32],
+                    outgoing: &[],
+                },
+                StageSegments {
+                    incoming: &[4096; 16],
+                    outgoing: &[],
+                },
+                StageSegments {
+                    incoming: &[],
+                    outgoing: &[512],
+                },
+            ],
+            CompressionPolicy::NoCompression,
+        )?);
+        let mut actual = [Usage::default(); 2];
+        ledger.charge(0, 2, false, actual)?;
+        actual[0] = Usage {
+            updates: 1,
+            bytes: 2,
+        };
+        enter_bootstrap(&mut ledger, MockCleanup)?;
+        // Model separate tiny encrypted reads, not a claim about live TCP grouping.
+        for _ in 0..32 {
+            ledger.charge(0, 2, false, actual)?;
+            actual[0].updates += 1;
+            actual[0].bytes += 2;
+        }
+        let before = snapshot(&ledger);
+        assert_eq!(ledger.actions, 0);
+        assert_eq!(
+            actual[0],
+            Usage {
+                updates: 33,
+                bytes: 66
+            }
+        );
+        assert_eq!(
+            ledger.charge(0, 2, false, actual),
+            Err(CutoverError::Policy)
+        );
+        assert_eq!(snapshot(&ledger), before);
+        // Reserved Play credit is unavailable while loading remains Bootstrap.
+        assert_eq!(ledger.phase, Phase::Bootstrap);
+        assert_eq!(ledger.used[2][0], Usage::default());
+        Ok(())
+    }
+
+    #[test]
     fn mock_continuation_spends_each_reserved_stage_without_reset() -> Result<(), CutoverError> {
         let mut ledger = ledger()?;
         let mut actual = [Usage::default(); 2];

@@ -180,6 +180,12 @@ pub(crate) async fn run(
         );
         LaunchError::Runtime("sealed bounded session transfer rejected")
     })?;
+    // Clone readonly witnesses before poll can fail closed and drop the transport.
+    let transport = connection
+        .transport()
+        .ok_or(LaunchError::Runtime("transport missing"))?;
+    let usage_witness = transport.usage_witness();
+    let failure_witness = transport.failure_witness();
     let deadline_ns = u64::try_from(crate::config::FinitePolicy::FIXED.whole_limit.as_nanos())
         .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;
     let mut scheduler = TickScheduler::new(0, deadline_ns, 50_000_000, 1)
@@ -230,6 +236,14 @@ pub(crate) async fn run(
                         connection.observation(),
                         connection.diagnostics()
                     )
+                );
+                let usage = usage_witness.get();
+                let (operation, category) = failure_witness.labels();
+                eprintln!(
+                    "Original transport diagnostic operation={} category={} usage=last-observed incoming_updates={} incoming_bytes={} outgoing_updates={} outgoing_bytes={}",
+                    operation, category,
+                    usage.incoming().updates(), usage.incoming().bytes(),
+                    usage.outgoing().updates(), usage.outgoing().bytes(),
                 );
                 LaunchError::Runtime("bounded connection refused; see session diagnostic")
             })?;

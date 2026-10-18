@@ -120,9 +120,10 @@ fn assert_coherent(
     assert_eq!((position[0].floor() as i32).div_euclid(16), chunk.x);
     assert_eq!((position[2].floor() as i32).div_euclid(16), chunk.z);
     let mut total = 0;
+    let mut columns = std::collections::BTreeSet::new();
     for id in [
         0x32, 0x0a, 0x41, 0x6b, 0x49, 0x2c, 0x73, 0x63, 0x27, 0x82, 0x83, 0x60, 0x12, 0x0c, 0x2e,
-        0x0b,
+        0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x0b,
     ] {
         let packet = owner.pop_output().ok_or("missing bootstrap role")?;
         assert_eq!(packet.id(), id);
@@ -241,12 +242,19 @@ fn assert_coherent(
             }
             0x2e => {
                 let coordinates = packet.as_bytes().get(..8).ok_or("chunk coordinates")?;
-                assert_eq!(&coordinates[..4], &chunk.x.to_be_bytes());
-                assert_eq!(&coordinates[4..], &chunk.z.to_be_bytes());
+                let x = i32::from_be_bytes(coordinates[..4].try_into().map_err(show)?);
+                let z = i32::from_be_bytes(coordinates[4..].try_into().map_err(show)?);
+                if columns.is_empty() {
+                    assert_eq!((x, z), (chunk.x, chunk.z));
+                }
+                assert!((chunk.x - 1..=chunk.x + 1).contains(&x));
+                assert!((chunk.z - 1..=chunk.z + 1).contains(&z));
+                assert!(columns.insert((x, z)));
             }
             _ => {}
         }
     }
+    assert_eq!(columns.len(), 9);
     assert_eq!(total, owner.initial_bytes());
     assert_eq!(owner.staged_bytes(), total + 9);
     // Join already carries radius; there is neither an initial change-event61

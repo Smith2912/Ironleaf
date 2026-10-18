@@ -86,12 +86,59 @@ pub struct BoundedEncryptedTransport<'a> {
     pending: PendingWrite,
     pending_writes: usize,
     usage_witness: CipherUsageWitness,
+    failure_witness: TransportFailureWitness,
 }
 #[derive(Clone)]
 pub struct CipherUsageWitness(Rc<Cell<ironleaf_native_offline_candidate::NativeDuplexUsage>>);
 impl CipherUsageWitness {
     pub fn get(&self) -> ironleaf_native_offline_candidate::NativeDuplexUsage {
         self.0.get()
+    }
+}
+/// First failure survives driver close/drop; fixed labels carry no payload or identity.
+#[derive(Clone, Default)]
+pub struct TransportFailureWitness(Rc<Cell<Option<TransportFailure>>>);
+#[derive(Clone, Copy)]
+struct TransportFailure {
+    operation: TransportOperation,
+    error: AdmissionError,
+}
+#[derive(Clone, Copy)]
+enum TransportOperation {
+    ReadCheck,
+    ReadPlaintext,
+    ReadUsage,
+    Write,
+    StageShutdown,
+    WriteShutdown,
+    BeginPlay,
+    BeforeAction,
+}
+impl TransportOperation {
+    fn label(self) -> &'static str {
+        match self {
+            Self::ReadCheck => "read-check",
+            Self::ReadPlaintext => "read-plaintext",
+            Self::ReadUsage => "read-usage",
+            Self::Write => "write",
+            Self::StageShutdown => "stage-shutdown",
+            Self::WriteShutdown => "write-shutdown",
+            Self::BeginPlay => "begin-play",
+            Self::BeforeAction => "before-action",
+        }
+    }
+}
+impl TransportFailureWitness {
+    fn record(&self, operation: TransportOperation, error: AdmissionError) -> TransportFault {
+        if self.0.get().is_none() {
+            self.0.set(Some(TransportFailure { operation, error }));
+        }
+        TransportFault
+    }
+    pub fn labels(&self) -> (&'static str, &'static str) {
+        self.0.get().map_or(("none", "none"), |failure| {
+            (failure.operation.label(), admission_category(failure.error))
+        })
     }
 }
 impl BoundedEncryptedTransport<'_> {
@@ -106,6 +153,9 @@ impl BoundedEncryptedTransport<'_> {
     pub fn pending_writes(&self) -> usize {
         self.pending_writes
     }
+    pub fn failure_witness(&self) -> TransportFailureWitness {
+        self.failure_witness.clone()
+    }
     pub fn usage_witness(&self) -> CipherUsageWitness {
         self.usage_witness.clone()
     }
@@ -116,105 +166,166 @@ impl BoundedEncryptedTransport<'_> {
 }
 impl CandidateTransport for BoundedEncryptedTransport<'_> {
     fn write(&mut self, source: &[u8]) -> Result<WriteResult, TransportFault> {
-        self.session.check().map_err(|_| TransportFault)?;
+        self.session.check().map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::Write, error)
+        })?;
         if self.pending.remaining() == 0 {
             let source = &source[..source.len().min(SEGMENT)];
-            self.pending.stage(source).map_err(|_| TransportFault)?;
-            self.session
-                .stage_output(source)
-                .map_err(|_| TransportFault)?;
-            self.refresh_usage_witness().map_err(|_| TransportFault)?;
+            self.pending.stage(source).map_err(|error| {
+                self.failure_witness
+                    .record(TransportOperation::Write, error)
+            })?;
+            self.session.stage_output(source).map_err(|error| {
+                self.failure_witness
+                    .record(TransportOperation::Write, error)
+            })?;
+            self.refresh_usage_witness().map_err(|error| {
+                self.failure_witness
+                    .record(TransportOperation::Write, error)
+            })?;
             if self
                 .session
                 .cipher_output()
-                .map_err(|_| TransportFault)?
+                .map_err(|error| {
+                    self.failure_witness
+                        .record(TransportOperation::Write, error)
+                })?
                 .len()
                 != source.len()
             {
-                return Err(TransportFault);
+                return Err(self
+                    .failure_witness
+                    .record(TransportOperation::Write, AdmissionError::Input));
             }
         }
-        let offered = self.pending.matches(source).map_err(|_| TransportFault)?;
-        let Some(actual) = self
-            .session
-            .write_cipher(offered)
-            .map_err(|_| TransportFault)?
+        let offered = self.pending.matches(source).map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::Write, error)
+        })?;
+        let Some(actual) = self.session.write_cipher(offered).map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::Write, error)
+        })?
         else {
             self.pending_writes = self.pending_writes.saturating_add(1);
             return Ok(WriteResult::Pending);
         };
         // Same CFB8 segment: logical plaintext receipt equals actual OS count.
         if actual == 0 || actual > offered {
-            return Err(TransportFault);
+            return Err(self
+                .failure_witness
+                .record(TransportOperation::Write, AdmissionError::Input));
         }
-        self.pending
-            .advance(actual, offered)
-            .map_err(|_| TransportFault)?;
-        self.session.check().map_err(|_| TransportFault)?;
+        self.pending.advance(actual, offered).map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::Write, error)
+        })?;
+        self.session.check().map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::Write, error)
+        })?;
         Ok(WriteResult::Bytes(actual))
     }
     fn read(&mut self, destination: &mut [u8]) -> Result<ReadResult, TransportFault> {
-        self.session.check().map_err(|_| TransportFault)?;
+        self.session.check().map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::ReadCheck, error)
+        })?;
         if self.pending.remaining() != 0 {
             return Ok(ReadResult::Pending);
         }
         let cap = destination.len().min(SEGMENT);
         if cap == 0 {
-            return Err(TransportFault);
+            return Err(self
+                .failure_witness
+                .record(TransportOperation::ReadPlaintext, AdmissionError::Input));
         }
         match self.session.read_plaintext(&mut destination[..cap]) {
             Ok(Some(n)) if n > 0 && n <= cap => {
-                self.refresh_usage_witness().map_err(|_| TransportFault)?;
+                self.refresh_usage_witness().map_err(|error| {
+                    self.failure_witness
+                        .record(TransportOperation::ReadUsage, error)
+                })?;
                 Ok(ReadResult::Bytes(n))
             }
             Ok(None) => Ok(ReadResult::Pending),
             Err(AdmissionError::SocketEof) => Ok(ReadResult::Eof),
-            _ => Err(TransportFault),
+            Err(error) => Err(self
+                .failure_witness
+                .record(TransportOperation::ReadPlaintext, error)),
+            Ok(Some(_)) => Err(self
+                .failure_witness
+                .record(TransportOperation::ReadPlaintext, AdmissionError::Input)),
         }
     }
 }
 impl ironleaf_java::driver::BoundedTransport for BoundedEncryptedTransport<'_> {
     fn stage_shutdown(&mut self, frame: &[u8]) -> Result<(), TransportFault> {
         if self.pending.remaining() != 0 || frame.is_empty() || frame.len() > 512 {
-            return Err(TransportFault);
+            return Err(self
+                .failure_witness
+                .record(TransportOperation::StageShutdown, AdmissionError::Input));
         }
-        self.pending.stage(frame).map_err(|_| TransportFault)?;
-        self.session
-            .stage_shutdown_output(frame)
-            .map_err(|_| TransportFault)?;
-        self.refresh_usage_witness().map_err(|_| TransportFault)?;
+        self.pending.stage(frame).map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::StageShutdown, error)
+        })?;
+        self.session.stage_shutdown_output(frame).map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::StageShutdown, error)
+        })?;
+        self.refresh_usage_witness().map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::StageShutdown, error)
+        })?;
         if self
             .session
             .cipher_output()
-            .map_err(|_| TransportFault)?
+            .map_err(|error| {
+                self.failure_witness
+                    .record(TransportOperation::StageShutdown, error)
+            })?
             .len()
             != frame.len()
         {
-            return Err(TransportFault);
+            return Err(self
+                .failure_witness
+                .record(TransportOperation::StageShutdown, AdmissionError::Input));
         }
         Ok(())
     }
     fn write_shutdown(&mut self, source: &[u8]) -> Result<WriteResult, TransportFault> {
-        let offered = self.pending.matches(source).map_err(|_| TransportFault)?;
-        let Some(actual) = self
-            .session
-            .write_cipher(offered)
-            .map_err(|_| TransportFault)?
+        let offered = self.pending.matches(source).map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::WriteShutdown, error)
+        })?;
+        let Some(actual) = self.session.write_cipher(offered).map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::WriteShutdown, error)
+        })?
         else {
             return Ok(WriteResult::Pending);
         };
-        self.pending
-            .advance(actual, offered)
-            .map_err(|_| TransportFault)?;
+        self.pending.advance(actual, offered).map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::WriteShutdown, error)
+        })?;
         // Native write_cipher already checks clock and returns its final actual
         // count after intentional close. Never convert that success via recheck.
         Ok(WriteResult::Bytes(actual))
     }
     fn begin_play(&mut self) -> Result<(), TransportFault> {
-        self.session.enter_play().map_err(|_| TransportFault)
+        self.session.enter_play().map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::BeginPlay, error)
+        })
     }
     fn before_action(&mut self) -> Result<(), TransportFault> {
-        self.session.action().map_err(|_| TransportFault)
+        self.session.action().map_err(|error| {
+            self.failure_witness
+                .record(TransportOperation::BeforeAction, error)
+        })
     }
 }
 fn framing() -> FrameLimits {
@@ -304,6 +415,7 @@ pub async fn run_bounded<'a>(
         pending: PendingWrite::new(),
         pending_writes: 0,
         usage_witness: CipherUsageWitness(Rc::new(Cell::new(usage))),
+        failure_witness: TransportFailureWitness::default(),
     };
     let mut written = 0usize;
     // One native segment holds the exact ACK plus an optional bounded first
@@ -369,6 +481,23 @@ pub(crate) fn admission_category(error: AdmissionError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_failure_survives_owner_drop_and_preserves_closed_categories() {
+        let witness = TransportFailureWitness::default();
+        let retained = witness.clone();
+        assert_eq!(retained.labels(), ("none", "none"));
+        witness.record(TransportOperation::ReadCheck, AdmissionError::Expired);
+        witness.record(TransportOperation::StageShutdown, AdmissionError::Cutover);
+        drop(witness);
+        assert_eq!(retained.labels(), ("read-check", "expired"));
+        let witness = TransportFailureWitness::default();
+        witness.record(TransportOperation::ReadPlaintext, AdmissionError::Cutover);
+        assert_eq!(witness.labels(), ("read-plaintext", "crypto-cutover"));
+        let witness = TransportFailureWitness::default();
+        witness.record(TransportOperation::Write, AdmissionError::Socket);
+        assert_eq!(witness.labels(), ("write", "socket"));
+    }
 
     #[test]
     fn acknowledged_prefix_retains_only_bounded_coalesced_tail() -> Result<(), AdmissionError> {

@@ -140,7 +140,7 @@ fn original_assembly_configures_spawns_accepts_settings_and_moves_then_hands_bac
     drain_until(&mut connection, |c| {
         c.configuration_phase() == ExchangePhase::AwaitFinishAck
     })?;
-    assert_eq!(connection.bootstrap().queued_bootstrap(), 16);
+    assert_eq!(connection.bootstrap().queued_bootstrap(), 24);
     assert_eq!(state.borrow().play, 0);
     state.borrow_mut().input.push_back(packet(3, &[])?);
     drain_until(&mut connection, |c| {
@@ -169,7 +169,7 @@ fn original_assembly_configures_spawns_accepts_settings_and_moves_then_hands_bac
         play_ids,
         [
             0x32, 0x0a, 0x41, 0x6b, 0x49, 0x2c, 0x73, 0x63, 0x27, 0x82, 0x83, 0x60, 0x12, 0x0c,
-            0x2e, 0x0b
+            0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x0b
         ]
     );
     assert!(!connection.bootstrap().ready_for_actions());

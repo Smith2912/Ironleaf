@@ -19,7 +19,7 @@ use ironleaf_sim::inventory::ItemId;
 use ironleaf_wire::frame::FrameLimits;
 use ironleaf_world::flat::{FlatCredits, FlatLimits, FlatSpec};
 
-/// Build the fixed minecraft/core/26.3 exchange and sixteen original bootstrap
+/// Build the fixed minecraft/core/26.3 exchange and twenty-four original bootstrap
 /// roles. Incoming KnownPacks must match its exact tuple before omitted registry
 /// data is released; Finish ACK follows actual output drain. No network is used.
 pub fn assemble() -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
@@ -172,11 +172,11 @@ pub fn session_plan(
     let output = configuration.output_plan();
     let framed = bootstrap
         .staged_bytes()
-        .checked_add(10 * 17)
+        .checked_add(10 * (BOOTSTRAP_PACKETS + 1))
         .ok_or("bootstrap bound overflow")?;
     let chunks = framed.checked_add(4095).ok_or("bootstrap chunk overflow")? / 4096;
     let outgoing_updates = chunks
-        .checked_add(16 + 1 + 1)
+        .checked_add(BOOTSTRAP_PACKETS + 1 + 1)
         .and_then(|n| {
             output
                 .maximum_cipher_updates(4096)
@@ -322,6 +322,22 @@ mod tests {
         self, ClientboundConfiguration, KnownPacks, ServerboundConfiguration,
     };
     use ironleaf_wire::frame::{decode_uncompressed, encode_uncompressed};
+
+    #[cfg(feature = "native-http")]
+    #[test]
+    fn nine_column_bootstrap_fits_existing_cipher_caps() -> Result<(), String> {
+        let (configuration, bootstrap) = assemble()?;
+        let now = std::time::Instant::now();
+        session_plan(
+            now + std::time::Duration::from_secs(5),
+            now + std::time::Duration::from_secs(20),
+            &configuration,
+            &bootstrap,
+        )?;
+        assert_eq!(bootstrap.queued_bootstrap(), 24);
+        assert!(bootstrap.staged_bytes() < 80_000);
+        Ok(())
+    }
 
     #[test]
     fn assembled_core_offer_rejects_empty_selection_before_releasing_data() -> Result<(), String> {

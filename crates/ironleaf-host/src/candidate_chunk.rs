@@ -12,8 +12,8 @@ use ironleaf_integration::{
 };
 use ironleaf_java::{
     chunk_semantics::{
-        ChunkGeometry, SemanticError, SemanticLimits, encode_heightmaps, encode_uniform_light,
-        pack_heightmap,
+        ChunkGeometry, LightInput, SemanticError, SemanticLimits, encode_heightmaps, encode_light,
+        encode_uniform_light, pack_heightmap,
     },
     core_profile::{CandidateCoreProfile, CoreProfileError, ScopedId},
     section_wire::{SectionError, SectionInput, SectionLimits, encode_section},
@@ -283,4 +283,132 @@ pub fn render_candidate_chunk(
         revision: editor.revision(),
         persisted_generation: editor.persisted_generation(),
     })
+}
+
+/// Eight display-only empty/dark columns permit the center's initial mesh.
+/// No editor, persisted terrain, projection debit or gameplay authority is created.
+/// One original singleton-air section is encoded once and repeated 24 times.
+pub(crate) fn render_loading_neighbors(
+    center: ChunkPos,
+    limits: CandidateChunkLimits,
+) -> Result<Vec<Vec<u8>>, CandidateChunkError> {
+    let geometry = ChunkGeometry::new(-64, 384).map_err(CandidateChunkError::Semantic)?;
+    let semantic = SemanticLimits {
+        maximum_bytes: MAXIMUM_CHUNK_BYTES,
+    };
+    let maps = [1, 4, 5].map(|kind| pack_heightmap(kind, &[0; 256], geometry));
+    let [a, b, c] = maps;
+    let heightmaps = encode_heightmaps(
+        &[
+            a.map_err(CandidateChunkError::Semantic)?,
+            b.map_err(CandidateChunkError::Semantic)?,
+            c.map_err(CandidateChunkError::Semantic)?,
+        ],
+        geometry,
+        semantic,
+    )
+    .map_err(CandidateChunkError::Semantic)?;
+    let section = encode_section(
+        SectionInput {
+            blocks: &[0; 4096],
+            biomes: &[0; 64],
+        },
+        SectionLimits {
+            maximum_bytes: MAXIMUM_SECTION_BYTES,
+            maximum_cells: 4160,
+            maximum_comparisons: 1_049_088,
+        },
+    )
+    .map_err(CandidateChunkError::Section)?;
+    let layers = (1_u32 << geometry.light_layers()) - 1;
+    let light = encode_light(
+        LightInput {
+            masks: [0, 0, layers, layers],
+            sky: &[],
+            block: &[],
+        },
+        geometry,
+        semantic,
+    )
+    .map_err(CandidateChunkError::Semantic)?;
+    let section_bytes = section.len() * geometry.sections();
+    let bytes =
+        8 + heightmaps.len() + varint_length(section_bytes) + section_bytes + 1 + light.len();
+    if bytes > limits.maximum_output_bytes {
+        return Err(CandidateChunkError::OutputLimit);
+    }
+    let mut neighbors = Vec::new();
+    neighbors
+        .try_reserve_exact(8)
+        .map_err(|_| CandidateChunkError::AllocationCapacity)?;
+    for dz in -1_i32..=1 {
+        for dx in -1_i32..=1 {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            let x = center
+                .x
+                .checked_add(dx)
+                .ok_or(CandidateChunkError::CoordinateOverflow)?;
+            let z = center
+                .z
+                .checked_add(dz)
+                .ok_or(CandidateChunkError::CoordinateOverflow)?;
+            for axis in [x, z] {
+                axis.checked_mul(16)
+                    .and_then(|n| n.checked_add(15))
+                    .ok_or(CandidateChunkError::CoordinateOverflow)?;
+            }
+            let mut payload = Vec::new();
+            payload
+                .try_reserve_exact(bytes)
+                .map_err(|_| CandidateChunkError::AllocationCapacity)?;
+            payload.extend_from_slice(&x.to_be_bytes());
+            payload.extend_from_slice(&z.to_be_bytes());
+            payload.extend_from_slice(&heightmaps);
+            append_length(&mut payload, section_bytes);
+            for _ in 0..geometry.sections() {
+                payload.extend_from_slice(&section);
+            }
+            payload.push(0); // no block entities
+            payload.extend_from_slice(&light);
+            neighbors.push(payload);
+        }
+    }
+    Ok(neighbors)
+}
+
+#[cfg(test)]
+mod loading_neighbor_tests {
+    use super::*;
+
+    #[test]
+    fn neighbor_block_coordinate_overflow_and_small_output_limit_are_refused() {
+        let limits = CandidateChunkLimits {
+            maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
+            maximum_cells: CHUNK_CELLS,
+            maximum_comparisons: CHUNK_COMPARISONS,
+        };
+        // Center's final block still fits i32; the east neighbor cannot fit.
+        let last = (i32::MAX - 15) / 16;
+        assert_eq!(
+            last.checked_mul(16).and_then(|v| v.checked_add(15)),
+            Some(i32::MAX)
+        );
+        assert_eq!(
+            render_loading_neighbors(ChunkPos { x: last, z: 0 }, limits).err(),
+            Some(CandidateChunkError::CoordinateOverflow)
+        );
+        assert_eq!(
+            render_loading_neighbors(
+                ChunkPos { x: 0, z: 0 },
+                CandidateChunkLimits {
+                    maximum_output_bytes: 1,
+                    ..limits
+                }
+            )
+            .err(),
+            Some(CandidateChunkError::OutputLimit)
+        );
+    }
 }
