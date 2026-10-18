@@ -173,8 +173,13 @@ pub(crate) async fn run(
     } else {
         transfer.await
     };
-    let mut connection = transferred
-        .map_err(|_| LaunchError::Runtime("sealed bounded session transfer rejected"))?;
+    let mut connection = transferred.map_err(|error| {
+        eprintln!(
+            "Original login diagnostic stage=bounded-session-transfer category={}",
+            session_pipeline::admission_category(error)
+        );
+        LaunchError::Runtime("sealed bounded session transfer rejected")
+    })?;
     let deadline_ns = u64::try_from(crate::config::FinitePolicy::FIXED.whole_limit.as_nanos())
         .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;
     let mut scheduler = TickScheduler::new(0, deadline_ns, 50_000_000, 1)

@@ -59,7 +59,23 @@ Parent should explicitly select deploy/railway-original/railway.toml (Dockerfile
 path deploy/railway-original/Dockerfile), verify any old start-command override
 cannot select the legacy executable, preserve the existing TCP25565 route and
 volume, and configure the actual eligible UUID. No HTTP/TCP health probe is added:
-a connecting probe or status query can consume the worker's one connection.
+a connecting probe or status query consumes the worker's one physical connection.
+The worker now peeks at the bounded initial handshake to separate server-list
+status from login without consuming login bytes. Status uses the existing
+Java26.3 status candidate (Original Ironleaf text, protocol777, no favicon), with
+request/pong bounded by a1027-byte input buffer,500 polls and5 seconds from accept.
+It ends normally, without attempting authentication; the next worker starts under
+the existing sequential process policy. Login retains its original socket, Hello/
+tail bytes, authentication deadline and sealed UUID membership checks. Neither a
+status response nor a displayed icon establishes authenticated login success.
+
+Diagnostics now separate pre-login/status, login introduction, retained crypto
+handshake, service-admission/transfer categories and ineligible service UUID.
+Logs contain only code-owned static reasons/categories: no peer addresses/names,
+UUIDs, HTTP bodies or cryptographic payloads. These diagnostics are needed before
+drawing a conclusion about a reported Direct Connect failure. The previous generic
+unsuccessful-session log could equally mean a status request rejected by the old
+login-only route. A cached icon is not proof of the server implementation.
 For the user: Java26.3 Direct Connect to the existing TCP address. Connection,
 ordinary-client packet timing and visible gameplay remain unobserved; unsupported
 ChatSessionUpdate/PlayerInput and the16-envelope limit can still end an attempt.

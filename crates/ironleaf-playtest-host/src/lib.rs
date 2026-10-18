@@ -25,3 +25,5 @@ mod session_loop;
 pub mod railway_config;
 #[cfg(feature = "railway-playtest")]
 pub mod railway_playtest;
+#[cfg(any(feature = "railway-playtest", test))]
+mod railway_status;

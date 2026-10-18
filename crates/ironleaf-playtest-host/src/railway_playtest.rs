@@ -5,19 +5,81 @@ use crate::{
     assembly,
     config::FinitePolicy,
     railway_config::{self, RailwayConfig},
+    railway_status::{self, InitialKind, StatusExchange},
     session_loop::{self, SessionInput},
 };
 use ironleaf_attempt_budget_candidate::Cancellation;
 use ironleaf_native_offline_candidate::{KeyMode, NativeLogin};
 use std::{
     io::ErrorKind,
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     time::{Duration, Instant},
 };
 #[derive(Debug)]
 pub enum RailwayError {
     Setup(&'static str),
+    Connection(&'static str),
     Session(crate::launch::LaunchError),
+}
+
+async fn initial_kind(stream: &TcpStream, deadline: Instant) -> Result<InitialKind, RailwayError> {
+    stream
+        .set_nonblocking(true)
+        .map_err(|_| RailwayError::Connection("initial socket setup failed"))?;
+    let mut bytes = [0; railway_status::INPUT_BYTES];
+    for _ in 0..railway_status::MAX_POLLS {
+        if Instant::now() >= deadline {
+            return Err(RailwayError::Connection(
+                "initial handshake deadline expired",
+            ));
+        }
+        match stream.peek(&mut bytes) {
+            Ok(0) => {
+                return Err(RailwayError::Connection(
+                    "initial peer closed before handshake",
+                ));
+            }
+            Ok(n) => {
+                if let Some(kind) =
+                    railway_status::classify(&bytes[..n]).map_err(RailwayError::Connection)?
+                {
+                    return Ok(kind);
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+            Err(_) => return Err(RailwayError::Connection("initial socket peek failed")),
+        }
+        tokio::time::sleep(
+            railway_status::PAUSE.min(deadline.saturating_duration_since(Instant::now())),
+        )
+        .await;
+    }
+    Err(RailwayError::Connection(
+        "initial handshake poll budget exhausted",
+    ))
+}
+
+async fn serve_status(mut stream: TcpStream, deadline: Instant) -> Result<(), RailwayError> {
+    let mut exchange = StatusExchange::new().map_err(RailwayError::Connection)?;
+    for _ in 0..railway_status::MAX_POLLS {
+        if Instant::now() >= deadline {
+            return Err(RailwayError::Connection("status deadline expired"));
+        }
+        if exchange
+            .poll(&mut stream)
+            .map_err(RailwayError::Connection)?
+        {
+            println!(
+                "Original Railway status request completed; no login/authentication attempted."
+            );
+            return Ok(());
+        }
+        tokio::time::sleep(
+            railway_status::PAUSE.min(deadline.saturating_duration_since(Instant::now())),
+        )
+        .await;
+    }
+    Err(RailwayError::Connection("status poll budget exhausted"))
 }
 pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
     let process_started = Instant::now();
@@ -47,6 +109,14 @@ pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
                     if started>=idle_deadline { return Ok(None); }
                     let auth_deadline=started+FinitePolicy::FIXED.auth_limit;
                     let whole_deadline=started+FinitePolicy::FIXED.whole_limit;
+                    match initial_kind(&stream,auth_deadline).await? {
+                        InitialKind::Status=>{
+                            println!("Original Railway connection classified: status (not login).");
+                            serve_status(stream,started+railway_status::STATUS_LIMIT).await?;
+                            return Ok(None);
+                        },
+                        InitialKind::Login=>println!("Original Railway connection classified: login; original authentication deadline retained."),
+                    }
                     let plan=assembly::session_plan(auth_deadline,whole_deadline,&configuration,&bootstrap).map_err(|_|RailwayError::Setup("finite reservations refused"))?;
                     let stop=Cancellation::new(); // no stdin/EOF cancellation in headless mode
                     return session_loop::run(SessionInput {stream,login,plan,configuration,bootstrap,membership:config.membership(),started,auth_deadline,whole_deadline},Some(&stop)).await.map(Some).map_err(RailwayError::Session);
@@ -64,4 +134,114 @@ pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
         session_result.map_err(RailwayError::Session)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironleaf_wire::{
+        frame::{self, FrameLimits},
+        primitive::encode_varint,
+    };
+    use std::io::{Read, Write};
+
+    fn pair() -> Result<(TcpStream, TcpStream), String> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+        let client = TcpStream::connect(listener.local_addr().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let (server, _) = listener.accept().map_err(|e| e.to_string())?;
+        server.set_nonblocking(true).map_err(|e| e.to_string())?;
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .map_err(|e| e.to_string())?;
+        Ok((server, client))
+    }
+    fn frame(id: i32, payload: &[u8]) -> Result<Vec<u8>, String> {
+        frame::encode_uncompressed(
+            id,
+            payload,
+            FrameLimits {
+                maximum_body_bytes: 1024,
+                maximum_length_prefix_bytes: 3,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))
+    }
+    fn handshake(next: u8) -> Result<Vec<u8>, String> {
+        let (number, n) = encode_varint(777);
+        let mut body = number[..n].to_vec();
+        body.extend_from_slice(&[1, b'x', 0x63, 0xdd, next]);
+        frame(0, &body)
+    }
+    fn runtime() -> Result<tokio::runtime::Runtime, String> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+    }
+    #[test]
+    fn login_peek_preserves_entire_same_socket_handshake_hello_and_tail() -> Result<(), String> {
+        let (mut server, mut client) = pair()?;
+        let mut input = handshake(2)?;
+        input.extend(frame(
+            0,
+            &[1, b'x', 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        )?);
+        input.extend_from_slice(&[0xaa, 0xbb, 0xcc]);
+        client.write_all(&input).map_err(|e| e.to_string())?;
+        let kind = runtime()?
+            .block_on(initial_kind(
+                &server,
+                Instant::now() + Duration::from_secs(1),
+            ))
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(kind, InitialKind::Login);
+        let mut retained = vec![0; input.len()];
+        server
+            .read_exact(&mut retained)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(retained, input);
+        Ok(())
+    }
+    #[test]
+    fn status_round_trip_and_expired_initial_deadline_without_native_or_http() -> Result<(), String>
+    {
+        let (server, mut client) = pair()?;
+        let mut input = handshake(1)?;
+        input.extend(frame(0, &[])?);
+        let token = 12345_i64.to_be_bytes();
+        input.extend(frame(1, &token)?);
+        client.write_all(&input).map_err(|e| e.to_string())?;
+        let runtime = runtime()?;
+        assert!(matches!(
+            runtime.block_on(initial_kind(&server, Instant::now())),
+            Err(RailwayError::Connection(
+                "initial handshake deadline expired"
+            ))
+        ));
+        assert_eq!(
+            runtime
+                .block_on(initial_kind(
+                    &server,
+                    Instant::now() + Duration::from_secs(1)
+                ))
+                .map_err(|e| format!("{e:?}"))?,
+            InitialKind::Status
+        );
+        runtime
+            .block_on(serve_status(
+                server,
+                Instant::now() + Duration::from_secs(1),
+            ))
+            .map_err(|e| format!("{e:?}"))?;
+        let mut output = Vec::new();
+        client.read_to_end(&mut output).map_err(|e| e.to_string())?;
+        assert!(
+            output
+                .windows(b"Original Ironleaf".len())
+                .any(|s| s == b"Original Ironleaf")
+        );
+        assert!(output.ends_with(&frame(1, &token)?));
+        Ok(())
+    }
 }

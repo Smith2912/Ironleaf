@@ -36,10 +36,20 @@ fn main() -> ExitCode {
             eprintln!("Original Railway worker setup refused: {reason}");
             ExitCode::from(78)
         }
-        Err(RailwayError::Session(_)) => {
+        Err(RailwayError::Connection(reason)) => {
             eprintln!(
-                "Original Railway attempt ended without a successful session; world discarded"
+                "Original Railway pre-login/status connection ended: {reason}; authentication not started"
             );
+            ExitCode::from(1)
+        }
+        Err(RailwayError::Session(error)) => {
+            // Runtime reasons are code-owned static literals, never error stacks,
+            // peer names/addresses, service responses or cryptographic payloads.
+            let reason = match error {
+                ironleaf_playtest_host::launch::LaunchError::Runtime(reason) => reason,
+                _ => "non-runtime session refusal",
+            };
+            eprintln!("Original Railway login/session ended: {reason}; world discarded");
             ExitCode::from(1)
         }
     }

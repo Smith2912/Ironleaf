@@ -252,12 +252,18 @@ pub async fn run_bounded<'a>(
     {
         return Err(AdmissionError::Input);
     }
-    let evidence = owner.obtain_bounded_session().await?;
+    let evidence = owner.obtain_bounded_session().await.inspect_err(|&error| {
+        eprintln!(
+            "Original login diagnostic stage=service-admission category={}",
+            admission_category(error)
+        );
+    })?;
     evidence.check()?;
     let uuid = evidence.uuid()?;
     // Only this retained sealed service UUID is eligible for membership. The
     // claimed Hello UUID/name and arbitrary policy bytes are not authentication.
     if !membership.contains(&uuid) {
+        eprintln!("Original login diagnostic stage=membership category=ineligible-service-uuid");
         // BoundedSessionOwner::drop cancels and closes its retained socket and
         // cutover directly; no second borrow or replacement owner is needed.
         drop(evidence);
@@ -342,6 +348,22 @@ pub async fn run_bounded<'a>(
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     Err(AdmissionError::Exhausted)
+}
+
+/// Only fixed category labels; never format an owner, identity, HTTP error or body.
+pub(crate) fn admission_category(error: AdmissionError) -> &'static str {
+    match error {
+        AdmissionError::Input => "input",
+        AdmissionError::Expired => "expired",
+        AdmissionError::Cancelled => "cancelled",
+        AdmissionError::Exhausted => "budget-exhausted",
+        AdmissionError::Refused => "refused",
+        AdmissionError::Cutover => "crypto-cutover",
+        AdmissionError::Service => "service",
+        AdmissionError::Mismatch => "profile-mismatch",
+        AdmissionError::Socket => "socket",
+        AdmissionError::SocketEof => "socket-eof",
+    }
 }
 
 #[cfg(test)]
