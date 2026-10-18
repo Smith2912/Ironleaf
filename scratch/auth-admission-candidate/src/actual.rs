@@ -484,7 +484,13 @@ impl ConnectionAdmissionOwner {
                 self.cancellation.clone(),
             )
             .await
-            .map_err(|_| AdmissionError::Service)?;
+            .map_err(|error| {
+                eprintln!(
+                    "Original service diagnostic stage=service-candidate category={}",
+                    error.diagnostic_code()
+                );
+                AdmissionError::Service
+            })?;
         let evidence = guard.finish(
             profile,
             hash,
@@ -590,7 +596,13 @@ impl<'a> AttemptGuard<'a> {
         // Consume the sealed service result, synchronously release its Rust
         // bodies/permits, and retain the SAME auth deadline and cancellation.
         // This is not resolver/helper-domain reap or post-auth play authority.
-        let profile = profile.release().map_err(|_| AdmissionError::Service)?;
+        let profile = profile.release().map_err(|error| {
+            eprintln!(
+                "Original service diagnostic stage=service-release category={}",
+                error.diagnostic_code()
+            );
+            AdmissionError::Service
+        })?;
         budget.check().map_err(budget_error)?;
         // Transfer socket/cipher/cancellation/session custodians together. Incomplete private state is
         // restored to this guard so even that refusal closes every owned part.

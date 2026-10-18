@@ -19,23 +19,34 @@ fn endpoints(document: &Document, map: usize) -> Result<(), CandidateError> {
     }
     let mut endpoint = document.node(map).first;
     while let Some(index) = endpoint {
-        document.fields(index, &["uri", "validUris"])?;
-        document.string(document.field(index, "uri")?)?;
-        let valid = document.field(index, "validUris")?;
-        if !matches!(document.node(valid).kind, Kind::Array) {
+        document.fields_with_optional(index, &[], &["uri", "validUris"])?;
+        let uri = document.optional_field(index, "uri")?;
+        let valid = document.optional_field(index, "validUris")?;
+        if uri.is_none() && valid.is_none() {
             return Err(CandidateError::Schema);
         }
-        let mut uri = document.node(valid).first;
-        while let Some(index) = uri {
+        if let Some(index) = uri {
             document.string(index)?;
-            uri = document.node(index).next;
+        }
+        if let Some(valid) = valid {
+            if !matches!(document.node(valid).kind, Kind::Array) {
+                return Err(CandidateError::Schema);
+            }
+            let mut uri = document.node(valid).first;
+            while let Some(index) = uri {
+                document.string(index)?;
+                uri = document.node(index).next;
+            }
         }
         endpoint = document.node(index).next;
     }
     Ok(())
 }
-/// All documented members are mandatory and unknown members refuse. This is
-/// original strict policy, not Gson missing/null/default/unknown-key behavior.
+/// Outer prod/minecraft identity and all five endpoint families are mandatory.
+/// Nested product is optional legacy metadata, checked if present. Endpoint
+/// descriptors have uri, validUris, or both, matching first-party discovery.
+/// Unknown/duplicate keys and malformed types refuse. Only verify.uri selects
+/// the exact pinned HTTPS endpoint; validUris is never a fallback or authority.
 pub fn parse_discovery(input: &[u8], limits: JsonLimits) -> Result<SelectedVerify, CandidateError> {
     let document = json::parse(input, limits)?;
     document.fields(0, &["environment", "product", "discovery"])?;
@@ -45,19 +56,21 @@ pub fn parse_discovery(input: &[u8], limits: JsonLimits) -> Result<SelectedVerif
         return Err(CandidateError::Selection);
     }
     let discovery = document.field(0, "discovery")?;
-    document.fields(
+    document.fields_with_optional(
         discovery,
         &[
-            "product",
             "authentication",
             "session",
             "player",
             "profiles",
             "telemetry",
         ],
+        &["product"],
     )?;
-    if document.string(document.field(discovery, "product")?)? != "minecraft" {
-        return Err(CandidateError::Selection);
+    if let Some(product) = document.optional_field(discovery, "product")? {
+        if document.string(product)? != "minecraft" {
+            return Err(CandidateError::Selection);
+        }
     }
     for family in [
         "authentication",

@@ -81,6 +81,23 @@ ordinary-client packet timing and visible gameplay remain unobserved; unsupporte
 ChatSessionUpdate/PlayerInput and the16-envelope limit can still end an attempt.
 World changes are disposable and reset for each worker; no persistence promise.
 
+The Oct18 service-admission repair corrects discovery schema assumptions: current
+first-party metadata has no nested discovery.product, and descriptors use uri or
+validUris. The former parser required all three, rejecting the complete real
+2264-byte response as Schema. The candidate accepts the observed structure while
+still requiring outer prod/minecraft, every endpoint family, exact verify.uri,
+strict JSON types/duplicate-key/unknown-field checks and original limits.
+HTTP200, exact destination, TLS/hostname verification, head/body limits, no proxy/
+redirect/retry, sealed service custody, membership and deadlines remain intact.
+New fixed diagnostics distinguish discovery-http, verification-http, service-
+candidate schema/selection/profile binding and service-release. Only numeric HTTP
+status and static category/stage labels are logged, never queries/URLs, account
+identity, HTTP bodies or reqwest error stacks. No hasJoined request or actual
+login ran during the source regression checks; deployment/client validation is
+still required. The prior generic Service category could represent an earlier
+transport failure too, so the captured schema failure establishes a definite
+blocker without asserting every deployed attempt reached that exact substage.
+
 This source is integrated into main; it is not a verified deployment. Docker is
 available locally. The first image build verified the archive hash and compiled
 OpenSSL, then the optional AFALG engine test failed (`30-test_afalg.t`); that run

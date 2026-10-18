@@ -73,6 +73,38 @@ fn complete_candidate_retains_both_bodies_and_always_blocks_admission() -> Resul
     assert_eq!(owner.attempts(), 0);
     Ok(())
 }
+
+#[test]
+fn current_public_discovery_flows_through_sealed_attempt_without_granting_mock_session()
+-> Result<(), ServiceError> {
+    let current =
+        include_bytes!("../../auth-json-candidate/tests/fixtures/discovery-prod-20261018.json");
+    let (held, cancel) = controls();
+    let mut owner = ServiceOwner::new();
+    let mut attempt = owner.begin("First", "-1", deadline())?;
+    attempt.accept_discovery(body(
+        attempt.stamp,
+        Role::Discovery,
+        current,
+        &held,
+        &cancel,
+    ))?;
+    assert_eq!(held.get(), 1);
+    attempt.accept_verify(body(attempt.stamp, Role::Verify, PROFILE, &held, &cancel))?;
+    let candidate = attempt.finish()?;
+    assert_eq!(
+        candidate.admission(),
+        AdmissionBlock::QualificationIncomplete
+    );
+    assert_eq!(candidate.candidate_uuid()?, [255; 16]);
+    let released = candidate.release()?;
+    assert_eq!(held.get(), 0);
+    assert!(matches!(
+        released.into_session(deadline()),
+        Err(ServiceError::Refused)
+    ));
+    Ok(())
+}
 #[test]
 fn discovery_or_profile_syntax_failure_never_produces_a_candidate() -> Result<(), ServiceError> {
     for invalid in [b"{}".as_slice(), b"null", b"[", b"{\"id\":0,\"id\":1}"] {

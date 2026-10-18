@@ -90,35 +90,54 @@ impl Document {
         index: usize,
         allowed: &[&str],
     ) -> Result<(), crate::CandidateError> {
+        self.fields_with_optional(index, allowed, &[])
+    }
+    /// Duplicate decoded keys are already rejected by the bounded JSON parser.
+    pub(crate) fn fields_with_optional(
+        &self,
+        index: usize,
+        required: &[&str],
+        optional: &[&str],
+    ) -> Result<(), crate::CandidateError> {
         if !matches!(self.node(index).kind, Kind::Object) {
             return Err(crate::CandidateError::Schema);
         }
         let mut child = self.node(index).first;
         let mut count = 0;
         while let Some(index) = child {
-            if !allowed.contains(&self.key(index)?) {
+            let key = self.key(index)?;
+            if required.contains(&key) {
+                count += 1;
+            } else if !optional.contains(&key) {
                 return Err(crate::CandidateError::Schema);
             }
-            count += 1;
             child = self.node(index).next;
         }
-        if count != allowed.len() {
+        if count != required.len() {
             return Err(crate::CandidateError::Schema);
         }
         Ok(())
     }
     pub(crate) fn field(&self, parent: usize, key: &str) -> Result<usize, crate::CandidateError> {
+        self.optional_field(parent, key)?
+            .ok_or(crate::CandidateError::Schema)
+    }
+    pub(crate) fn optional_field(
+        &self,
+        parent: usize,
+        key: &str,
+    ) -> Result<Option<usize>, crate::CandidateError> {
         if !matches!(self.node(parent).kind, Kind::Object) {
             return Err(crate::CandidateError::Schema);
         }
         let mut child = self.node(parent).first;
         while let Some(index) = child {
             if self.key(index)? == key {
-                return Ok(index);
+                return Ok(Some(index));
             }
             child = self.node(index).next;
         }
-        Err(crate::CandidateError::Schema)
+        Ok(None)
     }
     pub(crate) fn string(&self, index: usize) -> Result<&str, crate::CandidateError> {
         match self.node(index).kind {

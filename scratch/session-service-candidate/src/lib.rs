@@ -14,7 +14,7 @@ use ironleaf_auth_json_candidate::{
 #[cfg(feature = "http")]
 use ironleaf_http_candidate::transport::{
     AttemptBudget, AuthAttemptTransport, Cancellation, CompletedAuthRequests,
-    CompletedSessionRequests, UntrustedBody,
+    CompletedSessionRequests, TransportError, UntrustedBody,
 };
 use std::time::Instant;
 
@@ -29,6 +29,37 @@ pub enum ServiceError {
     Mismatch,
     Refused,
     State,
+}
+impl ServiceError {
+    /// Code-owned categories; no profile identity or response contents.
+    pub fn diagnostic_code(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Binding(_) => "verification-profile-binding",
+            Self::Candidate(CandidateError::Json(_)) => "discovery-json",
+            Self::Candidate(CandidateError::Schema) => "discovery-schema",
+            Self::Candidate(CandidateError::Selection) => "discovery-selection",
+            Self::Candidate(CandidateError::Uuid) => "discovery-invalid-value",
+            Self::Transport => "transport",
+            Self::Expired => "expired",
+            Self::Cancelled => "cancelled",
+            Self::Mismatch => "custody-mismatch",
+            Self::Refused => "refused",
+            Self::State => "state",
+        }
+    }
+}
+#[cfg(feature = "http")]
+fn transport_failure(stage: &'static str, error: TransportError) -> ServiceError {
+    if let TransportError::HttpStatus(status) = error {
+        eprintln!("Original service diagnostic stage={stage} category=http-status status={status}");
+    } else {
+        eprintln!(
+            "Original service diagnostic stage={stage} category={}",
+            error.diagnostic_code()
+        );
+    }
+    ServiceError::Transport
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionBlock {
@@ -116,13 +147,13 @@ impl ServiceOwner {
         let mut attempt = self.begin(name, signed_hash, deadline)?;
         attempt.check()?;
         budget.check().map_err(|_| ServiceError::Transport)?;
-        let mut transport =
-            AuthAttemptTransport::new(&budget).map_err(|_| ServiceError::Transport)?;
+        let mut transport = AuthAttemptTransport::new(&budget)
+            .map_err(|error| transport_failure("http-client", error))?;
         attempt.check()?;
         let discovery = transport
             .discovery()
             .await
-            .map_err(|_| ServiceError::Transport);
+            .map_err(|error| transport_failure("discovery-http", error));
         attempt.check()?;
         let discovery = discovery?;
         attempt.accept_discovery(Body {
@@ -145,7 +176,7 @@ impl ServiceOwner {
                 attempt.stamp.values.hash()?,
             )
             .await
-            .map_err(|_| ServiceError::Transport);
+            .map_err(|error| transport_failure("verification-http", error));
         attempt.check()?;
         let verify = verify?;
         attempt.accept_verify(Body {
@@ -154,7 +185,9 @@ impl ServiceOwner {
             role: Role::Verify,
         })?;
         let mut candidate = attempt.finish()?;
-        let completed = transport.complete().map_err(|_| ServiceError::Transport)?;
+        let completed = transport
+            .complete()
+            .map_err(|error| transport_failure("http-complete", error))?;
         candidate.receipt.lifetime = Some(ReleaseLifetime::Http(completed));
         candidate.receipt.check()?;
         Ok(candidate)

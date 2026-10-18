@@ -6,9 +6,15 @@ Production LoginGate remains closed. No reference implementation was copied.
 Parent facts and their bounded scope are preserved in
 [M70/Authlib relay](../../docs/M72_PINNED_M70_QUALIFICATION_RELAY.md).
 
-Discovery remains unchanged: require all documented environment/product/family/
-endpoint members, reject unknowns, select only prod/minecraft and the exact fixed
-HTTPS session.verify.uri, never use validUris as fallback authority.
+Discovery matches the Oct18 first-party metadata shape: outer environment/product
+and all five endpoint families remain mandatory; nested discovery.product is
+optional legacy metadata and must match if present. Endpoint descriptors require
+uri, validUris, or both, with strict types and no unknown keys. Select only
+prod/minecraft and the exact fixed HTTPS session.verify.uri; validUris never
+substitutes for verify.uri or grants fallback authority. Duplicate decoded keys,
+wrong product/environment/destination, malformed/unknown/missing family data and
+all existing JSON bounds remain fail-closed. The captured public metadata fixture
+and negative regressions are in tests/discovery_current.rs and tests/fixtures/.
 
 M73 profiles require id/properties/profileActions and permit optional name metadata.
 UUID accepts exact lowercase compact32 hex or canonical36 with conventional hyphens;

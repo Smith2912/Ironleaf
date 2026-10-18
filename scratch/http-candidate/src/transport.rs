@@ -33,9 +33,42 @@ pub enum TransportError {
     Cancelled,
     Deadline,
     Request,
+    Timeout,
+    Connect,
+    HttpStatus(u16),
+    UnexpectedDestination,
     Head,
     Body,
     Query,
+}
+impl TransportError {
+    /// Fixed labels only. Never expose reqwest errors, URLs, queries or bodies.
+    pub fn diagnostic_code(self) -> &'static str {
+        match self {
+            Self::Client => "client-setup",
+            Self::Capacity => "capacity",
+            Self::Cancelled => "cancelled",
+            Self::Deadline => "deadline",
+            Self::Request => "request",
+            Self::Timeout => "request-timeout",
+            Self::Connect => "connect-dns-or-tls",
+            Self::HttpStatus(_) => "http-status",
+            Self::UnexpectedDestination => "unexpected-destination",
+            Self::Head => "response-head",
+            Self::Body => "response-body",
+            Self::Query => "query",
+        }
+    }
+}
+
+fn response_policy(status: reqwest::StatusCode, same_url: bool) -> Result<(), TransportError> {
+    if status != reqwest::StatusCode::OK {
+        return Err(TransportError::HttpStatus(status.as_u16()));
+    }
+    if !same_url {
+        return Err(TransportError::UnexpectedDestination);
+    }
+    Ok(())
 }
 struct Permit;
 impl Permit {
@@ -166,11 +199,17 @@ async fn fetch(
         .supervise(send)
         .await
         .map_err(budget_error)?
-        .map_err(|_| TransportError::Request)?;
+        .map_err(|error| {
+            if error.is_timeout() {
+                TransportError::Timeout
+            } else if error.is_connect() {
+                TransportError::Connect
+            } else {
+                TransportError::Request
+            }
+        })?;
     budget.check().map_err(budget_error)?;
-    if response.status() != reqwest::StatusCode::OK || response.url() != &expected {
-        return Err(TransportError::Head);
-    }
+    response_policy(response.status(), response.url() == &expected)?;
     let declared = validate_head(response.headers())?;
     let bytes = collect(&mut response, declared, budget).await?;
     budget.check().map_err(budget_error)?;
@@ -417,6 +456,28 @@ mod tests {
     use super::*;
     use reqwest::header::{HeaderName, HeaderValue};
     use std::time::Instant;
+
+    #[test]
+    fn response_diagnostics_preserve_exact_success_status_and_destination_guards()
+    -> Result<(), String> {
+        assert_eq!(response_policy(reqwest::StatusCode::OK, true), Ok(()));
+        assert_eq!(
+            response_policy(reqwest::StatusCode::OK, false),
+            Err(TransportError::UnexpectedDestination)
+        );
+        for code in [204, 301, 302, 400, 401, 403, 404, 429, 500, 503] {
+            let status = reqwest::StatusCode::from_u16(code).map_err(|_| "fixture status")?;
+            assert_eq!(
+                response_policy(status, true),
+                Err(TransportError::HttpStatus(code))
+            );
+            assert_eq!(
+                response_policy(status, false),
+                Err(TransportError::HttpStatus(code))
+            );
+        }
+        Ok(())
+    }
 
     // Source fixtures only. The receiver must run these serially because one
     // fixture deliberately exercises the process-wide request/body permit pool.
