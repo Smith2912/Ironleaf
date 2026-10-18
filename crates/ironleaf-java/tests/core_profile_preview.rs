@@ -94,7 +94,7 @@ fn exact_offer_and_all_registry_omissions_plus_initialization_tag_bindings() -> 
             }
             CandidateConfigurationPayload::Nested(ClientboundNested::Tags(groups)) => {
                 assert_eq!(index, 32);
-                assert_eq!(groups.len(), 6);
+                assert_eq!(groups.len(), 7);
                 assert!(frame.ends_with(&[2, 0xce, 2, 0xd9, 5])); // Parent member-list literal 02ce02d905.
                 let mut seen = Vec::new();
                 for group in groups.iter() {
@@ -111,7 +111,7 @@ fn exact_offer_and_all_registry_omissions_plus_initialization_tag_bindings() -> 
                         ));
                     }
                 }
-                assert_eq!(seen.len(), 50);
+                assert_eq!(seen.len(), 55);
                 let find = |registry: &str, name: &str| -> Result<&Vec<i32>, String> {
                     let matches: Vec<_> = seen
                         .iter()
@@ -156,6 +156,13 @@ fn exact_offer_and_all_registry_omissions_plus_initialization_tag_bindings() -> 
                     &(0..25).collect::<Vec<_>>()
                 );
                 assert!(find("minecraft:damage_type", "minecraft:is_explosion")?.is_empty());
+                let spear = manifest
+                    .id("minecraft:damage_type", "minecraft:spear")
+                    .map_err(show)?
+                    .wire_id();
+                assert!(
+                    !find("minecraft:damage_type", "minecraft:bypasses_shield")?.contains(&spear)
+                );
                 for tag in ["minecraft:causes_suffocation", "minecraft:mineable/pickaxe"] {
                     assert_eq!(find("minecraft:block", tag)?, &[334, 729]);
                 }
@@ -192,6 +199,9 @@ fn exact_offer_and_all_registry_omissions_plus_initialization_tag_bindings() -> 
                             "mineable/shovel",
                             "sword_efficient",
                             "sword_instantly_mines",
+                            "air",
+                            "turns_into_dirt_path",
+                            "turns_into_farmland",
                         ][..],
                     ),
                     (
@@ -229,6 +239,12 @@ fn exact_offer_and_all_registry_omissions_plus_initialization_tag_bindings() -> 
                         assert!(find(registry, &format!("minecraft:{name}"))?.is_empty());
                     }
                 }
+                for name in [
+                    "minecraft:spawns_cold_variant_farm_animals",
+                    "minecraft:spawns_warm_variant_farm_animals",
+                ] {
+                    assert!(find("minecraft:worldgen/biome", name)?.is_empty());
+                }
                 // Empty banner definitions have no IDs outside their actual
                 // empty transmitted registry. No invented untransmitted holder.
                 assert!(
@@ -248,8 +264,8 @@ fn exact_offer_and_all_registry_omissions_plus_initialization_tag_bindings() -> 
             .ok_or("raw frame")?;
         assert!(matches!(raw.id, 7 | 0x0e)); // Never Finish, feature, custom packet or activation.
     }
-    assert_eq!(entries, 45);
-    assert_eq!(empty, 14);
+    assert_eq!(entries, 108);
+    assert_eq!(empty, 9);
     Ok(())
 }
 
@@ -431,5 +447,182 @@ fn borrowed_echo_cannot_bypass_current_simple_limits_or_hard_preview_policy() ->
             .len(),
         23
     );
+    Ok(())
+}
+
+// Independently stated finite requirements from component field references and
+// their named data resources; not read from the production profile manifest.
+const COMPONENT_HOLDERS: &[(&str, &[&str])] = &[
+    (
+        "trim_material",
+        &[
+            "amethyst",
+            "copper",
+            "diamond",
+            "emerald",
+            "gold",
+            "iron",
+            "lapis",
+            "netherite",
+            "quartz",
+            "redstone",
+            "resin",
+        ],
+    ),
+    (
+        "jukebox_song",
+        &[
+            "11",
+            "13",
+            "5",
+            "blocks",
+            "bounce",
+            "cat",
+            "chirp",
+            "creator",
+            "creator_music_box",
+            "far",
+            "lava_chicken",
+            "mall",
+            "mellohi",
+            "otherside",
+            "pigstep",
+            "precipice",
+            "relic",
+            "stal",
+            "strad",
+            "tears",
+            "wait",
+            "ward",
+        ],
+    ),
+    (
+        "decorated_pot_pattern",
+        &[
+            "angler",
+            "archer",
+            "arms_up",
+            "blade",
+            "brewer",
+            "burn",
+            "danger",
+            "explorer",
+            "flow",
+            "friend",
+            "guster",
+            "heart",
+            "heartbreak",
+            "howl",
+            "miner",
+            "mourner",
+            "plenty",
+            "prize",
+            "scrape",
+            "sheaf",
+            "shelter",
+            "skull",
+            "snort",
+        ],
+    ),
+    ("instrument", &["ponder_goat_horn"]),
+    ("block_transformer", &["axe", "hoe", "shovel"]),
+    ("chicken_variant", &["temperate", "cold", "warm"]),
+    ("damage_type", &["spear"]),
+];
+
+#[test]
+fn eager_item_holders_including_redstone_are_in_actual_omitted_registry_frames()
+-> Result<(), String> {
+    use std::collections::BTreeMap;
+    let preview = CoreProfilePreview::new().map_err(show)?;
+    let output = preview.render(echo(ECHO)?, limits()).map_err(show)?;
+    let mut registries = BTreeMap::new();
+    for frame in &output.frames()[..32] {
+        let frame = decode_uncompressed(frame, limits().frame)
+            .map_err(show)?
+            .ok_or("frame")?;
+        let decoded = ironleaf_java::configuration_nested::decode_clientbound(
+            frame.id,
+            frame.payload,
+            limits().nested,
+        )
+        .map_err(show)?;
+        let ClientboundNested::RegistryData { registry, entries } = decoded else {
+            return Err("registry frame expected".into());
+        };
+        let mut names = Vec::new();
+        for entry in entries.iter() {
+            let entry = entry.map_err(show)?;
+            assert!(entry.value.is_none()); // Exact known-pack cache, no invented NBT.
+            names.push(entry.name.to_owned());
+        }
+        assert!(registries.insert(registry.to_owned(), names).is_none());
+    }
+    assert!(
+        registries
+            .get("minecraft:trim_material")
+            .ok_or("trim material")?
+            .iter()
+            .any(|n| n == "minecraft:redstone"),
+        "real client missing-element regression"
+    );
+    let mut requirements = 0;
+    for (family, names) in COMPONENT_HOLDERS {
+        let registry = format!("minecraft:{family}");
+        let emitted = registries
+            .get(&registry)
+            .ok_or_else(|| format!("missing {registry}"))?;
+        for name in *names {
+            let key = format!("minecraft:{name}");
+            assert_eq!(
+                emitted.iter().filter(|n| **n == key).count(),
+                1,
+                "required holder {registry}/{key}"
+            );
+            requirements += 1;
+        }
+        if *family != "damage_type" {
+            assert_eq!(emitted.len(), names.len());
+        }
+    }
+    assert_eq!(requirements, 64); // Temperate was present; 63 additional holders.
+    assert_eq!(
+        registries
+            .get("minecraft:trim_pattern")
+            .ok_or("trim pattern")?
+            .len(),
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn removal_of_any_observed_component_holder_refuses_the_fixed_manifest() -> Result<(), String> {
+    use ironleaf_java::core_profile::{CoreProfileError, validate_manifest};
+    let p = CandidateCoreProfile::new().map_err(show)?;
+    for (family, names) in COMPONENT_HOLDERS {
+        let registry = format!("minecraft:{family}");
+        let index = p
+            .registries()
+            .iter()
+            .position(|r| r.registry == registry)
+            .ok_or("registry")?;
+        for name in *names {
+            let key = format!("minecraft:{name}");
+            let mut members = p.registries()[index].entries.to_vec();
+            let entry = members
+                .iter()
+                .position(|m| *m == key)
+                .ok_or("required member")?;
+            members.remove(entry);
+            let mut candidate = p.registries().to_vec();
+            candidate[index].entries = &members;
+            assert_eq!(
+                validate_manifest(&candidate, p.timeline_tags(), p.dependencies()),
+                Err(CoreProfileError::MissingEntry),
+                "unbound holder {registry}/{key}"
+            );
+        }
+    }
     Ok(())
 }

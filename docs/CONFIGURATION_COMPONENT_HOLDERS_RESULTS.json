@@ -1,0 +1,58 @@
+{
+  "base_commit": "b86ddb2bc82fdc18d460ba0ac53cc23b7b68eac7",
+  "branch": "fix/configuration-component-holders-20261018",
+  "client_report_library_id": "libfile_c0669bcae32c81919615e268e5122e37",
+  "client_report": "disconnect-2026-10-17_23.19.01-client.txt",
+  "fixed_key": "minecraft:trim_material/minecraft:redstone",
+  "observed_dynamic_holder_requirements": 64,
+  "additional_entries": 63,
+  "registries": 32,
+  "entries": 108,
+  "empty_registries": 9,
+  "tags": 55,
+  "tag_groups": 7,
+  "preview_frames": 33,
+  "fixed_manifest_per_family_ceiling": 26,
+  "prior_manifest_per_family_ceiling": 25,
+  "existing_protocol_bounds_increased": false,
+  "independent_focused_tests_passed": 32,
+  "review": "CONFIGURATION_COMPONENT_HOLDERS_REVIEW.md",
+  "old_source_actual_holder_regression_failed_as_expected": true,
+  "clippy_warnings_denied_passed": true,
+  "offline_locked": true,
+  "maximum_compiler_jobs_per_run": 1,
+  "merged": false,
+  "deployed": false,
+  "logs": {
+    "focused": {
+      "log": "/workspace/ironleaf-component-holders-focused.log",
+      "bytes": 3496,
+      "sha256": "78bf1feeb3820e314bbc03b1e6274de70bbcc4d978b7046691f24edfb7648bd2",
+      "passed": 32
+    },
+    "workspace": {
+      "log": "/workspace/ironleaf-component-holders-workspace.log",
+      "bytes": 101543,
+      "sha256": "17ff1ec52f096491408904af2b663c59add047637a8e5733821138ca50d0e6aa",
+      "passed": 879
+    },
+    "railway": {
+      "log": "/workspace/ironleaf-component-holders-railway.log",
+      "bytes": 5058,
+      "sha256": "7dc32235471b5395ca305eb65894dd4bd334c9aed098ecbe0bd4914957dfa332",
+      "passed": 34
+    },
+    "clippy": {
+      "log": "/workspace/ironleaf-component-holders-clippy.log",
+      "bytes": 684,
+      "sha256": "541193aef513d0e30adc206c37faf08e7d063f8befc8ca40b677988bde114cf3"
+    },
+    "before": {
+      "log": "/workspace/ironleaf-component-holders-before.log",
+      "bytes": 1309,
+      "sha256": "6c0768e9eec35af26708350e2e75a2a17cac96bac6a31333837bbbfeb1a69fc5"
+    }
+  },
+  "remaining": "Actual client configuration/spawn/gameplay unverified; finite shared-reference audit is not exhaustive client initializer closure. Unsupported empty static block/item/entity semantics remain explicit.",
+  "unrelated": "Compiler helper paused; logo separate."
+}

@@ -1,10 +1,11 @@
-//! Original fixed candidate selection from the finite M63 parent facts.
-//! This is a 45-key manifest, not entry-value data, client-safe registry closure,
+//! Original fixed selection from finite M63 and component-holder audit facts.
+//! This is a 108-key manifest, not entry-value data, client-safe registry closure,
 //! authentication, a negotiation receipt or permission to finish configuration.
-//! Fourteen empty families are a bounded candidate policy, not exhaustive client
+//! Nine empty families are a bounded candidate policy, not exhaustive client
 //! safety proof. Reviewed static block IDs remain distinct from profile ordinals.
 pub const REGISTRY_COUNT: usize = 32;
-pub const ENTRY_COUNT: usize = 45;
+pub const ENTRY_COUNT: usize = 108;
+const MAXIMUM_REGISTRY_ENTRIES: usize = 26;
 pub const TIMELINE_REGISTRY: &str = "minecraft:timeline";
 const IDENTIFIER_BYTES: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +122,19 @@ const REGISTRIES: [RegistrySpec<'static>; REGISTRY_COUNT] = [
     },
     RegistrySpec {
         registry: "minecraft:trim_material",
-        entries: &[],
+        entries: &[
+            "minecraft:amethyst",
+            "minecraft:copper",
+            "minecraft:diamond",
+            "minecraft:emerald",
+            "minecraft:gold",
+            "minecraft:iron",
+            "minecraft:lapis",
+            "minecraft:netherite",
+            "minecraft:quartz",
+            "minecraft:redstone",
+            "minecraft:resin",
+        ],
     },
     RegistrySpec {
         registry: "minecraft:wolf_variant",
@@ -165,7 +178,7 @@ const REGISTRIES: [RegistrySpec<'static>; REGISTRY_COUNT] = [
     },
     RegistrySpec {
         registry: "minecraft:chicken_variant",
-        entries: &["minecraft:temperate"],
+        entries: &["minecraft:temperate", "minecraft:cold", "minecraft:warm"],
     },
     RegistrySpec {
         registry: "minecraft:zombie_nautilus_variant",
@@ -211,6 +224,7 @@ const REGISTRIES: [RegistrySpec<'static>; REGISTRY_COUNT] = [
             "minecraft:stalagmite",
             "minecraft:outside_border",
             "minecraft:generic_kill",
+            "minecraft:spear",
         ],
     },
     RegistrySpec {
@@ -223,11 +237,34 @@ const REGISTRIES: [RegistrySpec<'static>; REGISTRY_COUNT] = [
     },
     RegistrySpec {
         registry: "minecraft:jukebox_song",
-        entries: &[],
+        entries: &[
+            "minecraft:11",
+            "minecraft:13",
+            "minecraft:5",
+            "minecraft:blocks",
+            "minecraft:bounce",
+            "minecraft:cat",
+            "minecraft:chirp",
+            "minecraft:creator",
+            "minecraft:creator_music_box",
+            "minecraft:far",
+            "minecraft:lava_chicken",
+            "minecraft:mall",
+            "minecraft:mellohi",
+            "minecraft:otherside",
+            "minecraft:pigstep",
+            "minecraft:precipice",
+            "minecraft:relic",
+            "minecraft:stal",
+            "minecraft:strad",
+            "minecraft:tears",
+            "minecraft:wait",
+            "minecraft:ward",
+        ],
     },
     RegistrySpec {
         registry: "minecraft:instrument",
-        entries: &[],
+        entries: &["minecraft:ponder_goat_horn"],
     },
     RegistrySpec {
         registry: "minecraft:test_environment",
@@ -256,11 +293,35 @@ const REGISTRIES: [RegistrySpec<'static>; REGISTRY_COUNT] = [
     },
     RegistrySpec {
         registry: "minecraft:decorated_pot_pattern",
-        entries: &[],
+        entries: &[
+            "minecraft:angler",
+            "minecraft:archer",
+            "minecraft:arms_up",
+            "minecraft:blade",
+            "minecraft:brewer",
+            "minecraft:burn",
+            "minecraft:danger",
+            "minecraft:explorer",
+            "minecraft:flow",
+            "minecraft:friend",
+            "minecraft:guster",
+            "minecraft:heart",
+            "minecraft:heartbreak",
+            "minecraft:howl",
+            "minecraft:miner",
+            "minecraft:mourner",
+            "minecraft:plenty",
+            "minecraft:prize",
+            "minecraft:scrape",
+            "minecraft:sheaf",
+            "minecraft:shelter",
+            "minecraft:skull",
+            "minecraft:snort",
+        ],
     },
     RegistrySpec {
         registry: "minecraft:block_transformer",
-        entries: &[],
+        entries: &["minecraft:axe", "minecraft:hoe", "minecraft:shovel"],
     },
     RegistrySpec {
         registry: "minecraft:worldgen/block_state_provider",
@@ -389,7 +450,7 @@ pub fn validate_manifest(
     // Bound every caller slice and identifier before pairwise comparisons.
     let mut entries = 0;
     for registry in registries {
-        if registry.entries.len() > 25 {
+        if registry.entries.len() > MAXIMUM_REGISTRY_ENTRIES {
             return Err(CoreProfileError::Bounds);
         }
         entries += registry.entries.len();

@@ -739,7 +739,7 @@ fn fixed_core_echo_releases_32_omitted_registries_and_tags_before_separate_finis
     assert_eq!(plan.offer_bytes, offer.len());
     assert_eq!(plan.finish_bytes, 2);
     assert_eq!(plan.total_bytes, plan.offer_bytes + plan.data_bytes + 2);
-    assert_eq!(plan.maximum_cipher_updates(4096).map_err(show)?, 3);
+    assert_eq!(plan.maximum_cipher_updates(4096).map_err(show)?, 4);
     let reply = core_reply(CORE_ECHO)?;
     assert_eq!(
         owner.receive(&reply).err(),
@@ -809,7 +809,7 @@ fn fixed_core_echo_releases_32_omitted_registries_and_tags_before_separate_finis
         }
         rest = &rest[frame.consumed..];
     }
-    assert_eq!((registries, entries, empty, tag_groups), (32, 45, 14, 6));
+    assert_eq!((registries, entries, empty, tag_groups), (32, 108, 9, 7));
     assert_eq!(
         owner.receive(&[1, 3]).err(),
         Some(ExchangeError::UnexpectedPacket)

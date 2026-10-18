@@ -467,3 +467,21 @@ stone state/item IDs were not reused as an unqualified raw block-registry ID.
 This supersedes the old M63 three-tag preview boundary for the current playtest,
 without changing its32-registry/45-entry omitted-data plan. Prior exposure remains
 accurately disclosed; no legal clean-room or full client-compatibility claim.
+
+
+## Configuration required component holder repair (2026-10-18)
+
+The next actual26.3 client report identified missing trim_material/redstone at
+item delayed-holder component construction. The authorized finite static audit
+was extended from tag fields to ResourceKey fields, named-holder constant strings
+and bounded selected resource dependency/membership questions. The resulting
+original fixed selection adds63 named dynamic entries across seven families,
+plus five related transformer/biome tag keys. Numeric jukebox keys were checked
+against resource identifiers; static assets/builtin keys/server context providers
+were kept separate from synchronized holder requirements. No complete vanilla
+registry/tag dataset, implementation or resource values entered product code.
+CONFIGURATION_COMPONENT_HOLDERS.md records the exact requirements, archive pins,
+bounded reference-data excerpt exposure, transitive checks, unsupported semantics
+and remaining client gates. The32-family/108-entry profile and55-tag plan explicitly
+supersede the previous45-entry/50-tag boundary; historical milestone/review records
+retain their original evidence scope. No game/reference/native execution occurred.

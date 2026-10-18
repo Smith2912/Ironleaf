@@ -8,7 +8,7 @@ fn profile() -> Result<CandidateCoreProfile, String> {
 }
 
 #[test]
-fn exact_family_order_and_forty_five_selected_keys_have_fixed_core_provenance() -> Result<(), String>
+fn exact_family_order_and_selected_component_keys_have_fixed_core_provenance() -> Result<(), String>
 {
     let p = profile()?;
     let families = [
@@ -54,14 +54,14 @@ fn exact_family_order_and_forty_five_selected_keys_have_fixed_core_provenance() 
             .iter()
             .map(|r| r.entries.len())
             .sum::<usize>(),
-        45
+        108
     );
     assert_eq!(
         p.registries()
             .iter()
             .filter(|r| r.entries.is_empty())
             .count(),
-        14
+        9
     );
     for (family, key) in [
         ("worldgen/biome", "plains"),
@@ -76,7 +76,6 @@ fn exact_family_order_and_forty_five_selected_keys_have_fixed_core_provenance() 
         ("cat_sound_variant", "classic"),
         ("cow_variant", "temperate"),
         ("cow_sound_variant", "classic"),
-        ("chicken_variant", "temperate"),
         ("chicken_sound_variant", "classic"),
         ("zombie_nautilus_variant", "temperate"),
         ("painting_variant", "kebab"),
@@ -126,6 +125,7 @@ fn exact_family_order_and_forty_five_selected_keys_have_fixed_core_provenance() 
             "stalagmite",
             "outside_border",
             "generic_kill",
+            "spear",
         ]
         .map(Some)
     );
@@ -259,7 +259,7 @@ fn caller_counts_and_identifier_bounds_refuse_before_pairwise_comparison() -> Re
         validate_manifest(&registries, p.timeline_tags(), p.dependencies()),
         Err(CoreProfileError::Bounds)
     );
-    let entries = ["minecraft:plains"; 26];
+    let entries = ["minecraft:plains"; 27];
     let mut registries = p.registries().to_vec();
     registries[0].entries = &entries;
     assert_eq!(

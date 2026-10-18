@@ -5,7 +5,7 @@ use crate::core_profile::CandidateCoreProfile;
 pub(crate) enum Members {
     Empty,
     Damage(&'static [&'static str]),
-    AllDamage,
+    EnvironmentDamage,
     Blocks,
 }
 pub(crate) struct Tag {
@@ -50,7 +50,7 @@ pub(crate) const GROUPS: &[Group] = &[
         tags: &[
             Tag {
                 name: "minecraft:bypasses_shield",
-                members: Members::AllDamage,
+                members: Members::EnvironmentDamage,
             },
             empty!("is_explosion"),
             Tag {
@@ -95,6 +95,15 @@ pub(crate) const GROUPS: &[Group] = &[
             empty!("wooden_tool_materials"),
         ],
     },
+    // Selected cold/warm chicken definitions name these dynamic biome tags.
+    // The sole transmitted biome (plains) belongs to neither observed set.
+    Group {
+        registry: "minecraft:worldgen/biome",
+        tags: &[
+            empty!("spawns_cold_variant_farm_animals"),
+            empty!("spawns_warm_variant_farm_animals"),
+        ],
+    },
     // Existing infiniburn_overworld is appended to this group by the preview.
     Group {
         registry: "minecraft:block",
@@ -119,6 +128,11 @@ pub(crate) const GROUPS: &[Group] = &[
             empty!("mineable/shovel"),
             empty!("sword_efficient"),
             empty!("sword_instantly_mines"),
+            // Nested tag keys named by the selected transformer definitions.
+            // Their unsupported original block memberships remain explicit.
+            empty!("air"),
+            empty!("turns_into_dirt_path"),
+            empty!("turns_into_farmland"),
         ],
     },
 ];
@@ -141,12 +155,21 @@ impl Tag {
             Members::Empty => Ok(&[]),
             Members::Blocks => Ok(&["minecraft:netherrack", "minecraft:magma_block"]),
             Members::Damage(names) => Ok(names),
-            Members::AllDamage => Ok(profile
-                .registries()
-                .iter()
-                .find(|r| r.registry == "minecraft:damage_type")
-                .ok_or(())?
-                .entries),
+            Members::EnvironmentDamage => {
+                let names = profile
+                    .registries()
+                    .iter()
+                    .find(|r| r.registry == "minecraft:damage_type")
+                    .ok_or(())?
+                    .entries;
+                // Preserve the qualified environmental set; the appended spear
+                // holder is required by item components but does not bypass shields.
+                let (last, environment) = names.split_last().ok_or(())?;
+                if *last != "minecraft:spear" || environment.len() != 25 {
+                    return Err(());
+                }
+                Ok(environment)
+            }
         }
     }
 
@@ -177,18 +200,10 @@ impl Tag {
                 if registry != "minecraft:damage_type" {
                     return Err(());
                 }
-                let names = match members {
-                    Members::Damage(names) => *names,
-                    Members::AllDamage => {
-                        profile
-                            .registries()
-                            .iter()
-                            .find(|r| r.registry == registry)
-                            .ok_or(())?
-                            .entries
-                    }
-                    _ => return Err(()),
-                };
+                if !matches!(members, Members::Damage(_) | Members::EnvironmentDamage) {
+                    return Err(());
+                }
+                let names = self.member_names(profile)?;
                 if names.len() > result.ids.len() {
                     return Err(());
                 }
