@@ -485,3 +485,16 @@ bounded reference-data excerpt exposure, transitive checks, unsupported semantic
 and remaining client gates. The32-family/108-entry profile and55-tag plan explicitly
 supersede the previous45-entry/50-tag boundary; historical milestone/review records
 retain their original evidence scope. No game/reference/native execution occurred.
+
+
+## Bounded session termination diagnostics (2026-10-18)
+
+After deployed97b88ac4, the parent-read actual client log excerpt reported plain
+one-second disconnections without a current exception. Original source inspection
+and inert regression fixtures identify distinct existing refusal paths; the new
+readonly metadata/static vocabulary makes them observable without changing packet
+acceptance, authentication, quotas, deadlines or cleanup. No reference archive or
+implementation was inspected for this diagnostic change. The requested full
+public-log retrieval produced no bytes (web reader inaccessible; raw API HTTP403);
+no alternative route was attempted. SESSION_TERMINATION_DIAGNOSTICS.md separates
+those observed facts from unproven live causes and records privacy/bounds limits.

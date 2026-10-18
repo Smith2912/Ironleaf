@@ -184,19 +184,63 @@ pub(crate) async fn run(
         .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;
     let mut scheduler = TickScheduler::new(0, deadline_ns, 50_000_000, 1)
         .map_err(|_| LaunchError::Runtime("finite scheduler rejected"))?;
+    eprintln!(
+        "{}",
+        crate::session_diagnostics::line(
+            "session-entered",
+            None,
+            connection.observation(),
+            connection.diagnostics()
+        )
+    );
     let result = async {
         for _ in 0..MAXIMUM_POLLS {
             if stop.is_some_and(Cancellation::is_cancelled) {
+                eprintln!(
+                    "{}",
+                    crate::session_diagnostics::line(
+                        "development-stop",
+                        None,
+                        connection.observation(),
+                        connection.diagnostics()
+                    )
+                );
                 return Ok(());
             }
             if Instant::now() >= play_deadline {
+                eprintln!(
+                    "{}",
+                    crate::session_diagnostics::line(
+                        "play-deadline",
+                        None,
+                        connection.observation(),
+                        connection.diagnostics()
+                    )
+                );
                 return Ok(());
             }
             fresh(whole_deadline)?;
-            match connection
-                .poll()
-                .map_err(|_| LaunchError::Runtime("bounded connection closed or exhausted"))?
-            {
+            let before = (connection.observation(), connection.diagnostics());
+            let progress = connection.poll().map_err(|error| {
+                eprintln!(
+                    "{}",
+                    crate::session_diagnostics::line(
+                        "poll-refused",
+                        Some(&error),
+                        connection.observation(),
+                        connection.diagnostics()
+                    )
+                );
+                LaunchError::Runtime("bounded connection refused; see session diagnostic")
+            })?;
+            let after = (connection.observation(), connection.diagnostics());
+            if crate::session_diagnostics::changed(before, after) {
+                eprintln!(
+                    "{}",
+                    crate::session_diagnostics::line("progress", None, after.0, after.1)
+                );
+            }
+            match progress {
                 DiagnosticProgress::Closed | DiagnosticProgress::Quiesced => return Ok(()),
                 DiagnosticProgress::Pending
                 | DiagnosticProgress::Input
@@ -219,7 +263,18 @@ pub(crate) async fn run(
                 match connection.tick() {
                     Ok(_) => {}
                     Err(DiagnosticError::Bootstrap(BootstrapError::OutputPending)) => {}
-                    Err(_) => return Err(LaunchError::Runtime("bounded model tick rejected")),
+                    Err(error) => {
+                        eprintln!(
+                            "{}",
+                            crate::session_diagnostics::line(
+                                "tick-refused",
+                                Some(&error),
+                                connection.observation(),
+                                connection.diagnostics()
+                            )
+                        );
+                        return Err(LaunchError::Runtime("bounded model tick rejected"));
+                    }
                 }
             }
             let wake_at_ns = match decision {
@@ -235,6 +290,15 @@ pub(crate) async fn run(
                 .min(PAUSE);
             tokio::time::sleep(pause).await;
         }
+        eprintln!(
+            "{}",
+            crate::session_diagnostics::line(
+                "session-poll-limit",
+                None,
+                connection.observation(),
+                connection.diagnostics()
+            )
+        );
         Err(LaunchError::Runtime("whole-session poll budget exhausted"))
     }
     .await;

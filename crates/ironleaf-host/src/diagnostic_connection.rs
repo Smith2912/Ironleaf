@@ -43,6 +43,102 @@ pub enum DiagnosticError {
     ClientTickEnd,
     Bootstrap(BootstrapError),
 }
+/// Finite refusal location, not a claim about an erased transport fault's cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticBudget {
+    Polls,
+    Frames,
+    Bytes,
+    InputBuffer,
+    OutputBuffer,
+    PlayEnvelopes,
+    SessionEnvelopeRefused,
+}
+impl DiagnosticBudget {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Polls => "polls",
+            Self::Frames => "frames",
+            Self::Bytes => "bytes",
+            Self::InputBuffer => "input-buffer",
+            Self::OutputBuffer => "output-buffer",
+            Self::PlayEnvelopes => "play-envelopes",
+            Self::SessionEnvelopeRefused => "session-envelope-refused",
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InboundFrameMetadata {
+    pub configuration: bool,
+    pub id: i32,
+    pub payload_bytes: usize,
+}
+/// Readonly local counters and numeric framing metadata; no payload or identity.
+/// Last frame can precede a later IO/budget failure and is not necessarily its cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundedDiagnostics {
+    pub polls: usize,
+    pub frames: usize,
+    pub bytes: usize,
+    pub buffered_input_bytes: usize,
+    pub input_bytes_at_close: Option<usize>,
+    pub bootstrap_queued: usize,
+    pub gameplay_queued: usize,
+    pub loaded: bool,
+    pub batch_received: bool,
+    pub last_frame: Option<InboundFrameMetadata>,
+    pub budget: Option<DiagnosticBudget>,
+}
+impl DiagnosticError {
+    /// Closed static vocabulary; never Debug-format nested errors or input data.
+    pub fn category(&self) -> &'static str {
+        use crate::gameplay_slice::GameplaySliceError;
+        use ironleaf_java::gameplay::GameplayError;
+        match self {
+            Self::ShutdownInProgress => "shutdown-in-progress",
+            Self::ShutdownFrame => "shutdown-frame",
+            Self::Quiescing => "quiescing",
+            Self::Control(crate::keepalive::ControlError::Expired) => "keepalive-expired",
+            Self::Control(crate::keepalive::ControlError::Correlation(_)) => {
+                "keepalive-correlation"
+            }
+            Self::Control(crate::keepalive::ControlError::Payload(_)) => "keepalive-payload",
+            Self::Control(_) => "keepalive-delivery",
+            Self::InvalidDeadline => "invalid-deadline",
+            Self::InvalidInitialState => "invalid-initial-state",
+            Self::EarlyInput => "early-coalesced-input",
+            Self::AllocationCapacity => "allocation-capacity",
+            Self::Closed => "closed",
+            Self::Expired => "deadline-expired",
+            Self::Budget => "budget",
+            Self::Transport => "transport-refused",
+            Self::InvalidCount => "invalid-io-count",
+            Self::Eof => "peer-eof",
+            Self::Frame(_) => "frame-rejected",
+            Self::Configuration(ExchangeError::UnexpectedPacket) => {
+                "configuration-unexpected-packet"
+            }
+            Self::Configuration(ExchangeError::SelectedPacks) => "configuration-pack-mismatch",
+            Self::Configuration(ExchangeError::InboundLimit) => "configuration-inbound-limit",
+            Self::Configuration(ExchangeError::Wire(_)) => "configuration-frame",
+            Self::Configuration(ExchangeError::Simple(_)) => "configuration-payload",
+            Self::Configuration(_) => "configuration-refused",
+            Self::CustomPayload(_) => "custom-payload-malformed",
+            Self::CustomChannel => "custom-channel-refused",
+            Self::ClientInformation(_) => "client-information-malformed",
+            Self::ClientTickEnd => "tick-end-nonempty",
+            Self::Bootstrap(BootstrapError::LoadingPending) => "bootstrap-loading-pending",
+            Self::Bootstrap(BootstrapError::OutputPending) => "bootstrap-output-pending",
+            Self::Bootstrap(BootstrapError::ControlPayload) => "bootstrap-control-malformed",
+            Self::Bootstrap(BootstrapError::DuplicateControl) => "bootstrap-control-duplicate",
+            Self::Bootstrap(BootstrapError::Gameplay(GameplaySliceError::Gameplay(
+                GameplayError::UnknownPacketId(_),
+            ))) => "play-unsupported-packet",
+            Self::Bootstrap(BootstrapError::Gameplay(_)) => "play-input-refused",
+            Self::Bootstrap(_) => "bootstrap-refused",
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticProgress {
     Quiesced,
@@ -85,6 +181,9 @@ pub struct DiagnosticConnection<T: CandidateTransport> {
     hooks: Option<SessionHooks<T>>,
     play_started: bool,
     actions: usize,
+    last_frame: Option<InboundFrameMetadata>,
+    budget: Option<DiagnosticBudget>,
+    input_bytes_at_close: Option<usize>,
 }
 struct SessionHooks<T> {
     begin_play: fn(&mut T) -> Result<(), TransportFault>,
@@ -100,6 +199,21 @@ pub struct BoundedConnection<T: BoundedTransport> {
     shutdown_done: bool,
 }
 impl<T: BoundedTransport> BoundedConnection<T> {
+    pub fn diagnostics(&self) -> BoundedDiagnostics {
+        BoundedDiagnostics {
+            polls: self.inner.polls,
+            frames: self.inner.frames,
+            bytes: self.inner.bytes,
+            buffered_input_bytes: self.inner.input.len(),
+            input_bytes_at_close: self.inner.input_bytes_at_close,
+            bootstrap_queued: self.inner.bootstrap.queued_bootstrap(),
+            gameplay_queued: self.inner.bootstrap.gameplay().queued_outputs(),
+            loaded: self.inner.bootstrap.loaded(),
+            batch_received: self.inner.bootstrap.batch_received(),
+            last_frame: self.inner.last_frame,
+            budget: self.inner.budget,
+        }
+    }
     /// Readonly production-driver evidence. It exposes no transport mutation,
     /// peer receipt, checkpoint claim, or deadline renewal.
     pub fn observation(&self) -> BoundedObservation {
@@ -156,6 +270,11 @@ impl<T: BoundedTransport> BoundedConnection<T> {
                 return Err(DiagnosticError::ShutdownFrame);
             }
             if self.inner.polls >= POLLS || self.inner.bytes >= BYTES {
+                self.inner.budget = Some(if self.inner.polls >= POLLS {
+                    DiagnosticBudget::Polls
+                } else {
+                    DiagnosticBudget::Bytes
+                });
                 return Err(DiagnosticError::Budget);
             }
             self.inner.polls += 1;
@@ -369,6 +488,9 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             hooks,
             play_started: false,
             actions: 0,
+            last_frame: None,
+            budget: None,
+            input_bytes_at_close: None,
         })
     }
     pub fn network_input(&self, _bytes: &[u8]) -> Result<(), NetworkRefusal> {
@@ -384,6 +506,9 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         self.transport.is_none()
     }
     pub fn close(&mut self) {
+        if self.transport.is_some() {
+            self.input_bytes_at_close = Some(self.input.len());
+        }
         self.control.close(self.control_now());
         self.transport.take();
         self.input.clear();
@@ -410,6 +535,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             let signed = i32::try_from(body).map_err(|_| DiagnosticError::Budget)?;
             let (prefix, prefix_len) = encode_varint(signed);
             if body + prefix_len > OUTPUT {
+                self.budget = Some(DiagnosticBudget::OutputBuffer);
                 return Err(DiagnosticError::Budget);
             }
             self.output.extend_from_slice(&prefix[..prefix_len]);
@@ -436,6 +562,13 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             return Err(DiagnosticError::Expired);
         }
         if self.polls >= POLLS || self.frames >= FRAMES || self.bytes >= BYTES {
+            self.budget = Some(if self.polls >= POLLS {
+                DiagnosticBudget::Polls
+            } else if self.frames >= FRAMES {
+                DiagnosticBudget::Frames
+            } else {
+                DiagnosticBudget::Bytes
+            });
             return Err(DiagnosticError::Budget);
         }
         self.polls += 1;
@@ -533,6 +666,11 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             .min(read.len())
             .min(BYTES - self.bytes);
         if room == 0 {
+            self.budget = Some(if self.bytes >= BYTES {
+                DiagnosticBudget::Bytes
+            } else {
+                DiagnosticBudget::InputBuffer
+            });
             return Err(DiagnosticError::Budget);
         }
         let received = self
@@ -566,6 +704,19 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
     }
     fn dispatch(&mut self) -> Result<bool, DiagnosticError> {
         let consumed = if self.configuration.phase() != ExchangePhase::CandidateComplete {
+            if let Ok(Some(frame)) = decode_uncompressed(
+                &self.input,
+                FrameLimits {
+                    maximum_body_bytes: 4096,
+                    maximum_length_prefix_bytes: 5,
+                },
+            ) {
+                self.last_frame = Some(InboundFrameMetadata {
+                    configuration: true,
+                    id: frame.id,
+                    payload_bytes: frame.payload.len(),
+                });
+            }
             self.configuration
                 .receive(&self.input)
                 .map_err(DiagnosticError::Configuration)?
@@ -588,14 +739,23 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             else {
                 return Ok(false);
             };
+            self.last_frame = Some(InboundFrameMetadata {
+                configuration: false,
+                id: packet.id,
+                payload_bytes: packet.payload.len(),
+            });
             if self.play_started {
                 if let Some(hooks) = &self.hooks {
                     if self.actions >= 16 {
+                        self.budget = Some(DiagnosticBudget::PlayEnvelopes);
                         return Err(DiagnosticError::Budget);
                     }
                     self.actions += 1;
                     (hooks.before_action)(self.transport.as_mut().ok_or(DiagnosticError::Closed)?)
-                        .map_err(|_| DiagnosticError::Budget)?;
+                        .map_err(|_| {
+                            self.budget = Some(DiagnosticBudget::SessionEnvelopeRefused);
+                            DiagnosticError::Budget
+                        })?;
                     if Instant::now() >= self.deadline {
                         return Err(DiagnosticError::Expired);
                     }
@@ -700,6 +860,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             return Err(DiagnosticError::Bootstrap(BootstrapError::OutputPending));
         }
         if self.polls >= POLLS {
+            self.budget = Some(DiagnosticBudget::Polls);
             self.close();
             return Err(DiagnosticError::Budget);
         }

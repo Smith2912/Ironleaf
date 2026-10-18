@@ -185,6 +185,7 @@ struct Trace {
     actions: usize,
     refuse_play: bool,
     refuse_action: bool,
+    eof_when_idle: bool,
 }
 struct Script {
     trace: Rc<RefCell<Trace>>,
@@ -205,7 +206,11 @@ impl CandidateTransport for Script {
             .pop_front()
             .or_else(|| self.trace.borrow_mut().injected.pop_front())
         else {
-            return Ok(ReadResult::Pending);
+            return Ok(if self.trace.borrow().eof_when_idle {
+                ReadResult::Eof
+            } else {
+                ReadResult::Pending
+            });
         };
         let n = d.len().min(bytes.len());
         d[..n].copy_from_slice(&bytes[..n]);
@@ -827,6 +832,14 @@ fn bounded_transport_policy_refusal_precedes_model_mutation() -> Result<(), Stri
         assert!(owner.is_closed());
         assert_eq!(trace.borrow().play, 1);
         assert_eq!(trace.borrow().actions, usize::from(!refuse_play));
+        assert_eq!(
+            owner.diagnostics().budget,
+            if refuse_play {
+                None
+            } else {
+                Some(DiagnosticBudget::SessionEnvelopeRefused)
+            }
+        );
         assert_eq!(
             owner.bootstrap().gameplay().host().position(),
             [8.0, 1.0, 8.0]
@@ -1561,6 +1574,10 @@ fn play_settings_and_tick_end_keep_same_envelope_limit() -> Result<(), String> {
         assert!(refused);
         assert!(owner.is_closed());
         assert_eq!(trace.borrow().actions, 16);
+        assert_eq!(
+            owner.diagnostics().budget,
+            Some(DiagnosticBudget::PlayEnvelopes)
+        );
         assert_eq!(trace.borrow().drops, 1);
         assert_eq!(owner.bootstrap().gameplay().accepted_inputs(), 1);
         assert_eq!(
@@ -1616,5 +1633,102 @@ fn invalid_play_settings_and_nonempty_tick_end_are_charged_then_close() -> Resul
             [8.0, 1.0, 8.0]
         );
     }
+    Ok(())
+}
+
+#[test]
+fn failure_metadata_distinguishes_unknown_packet_loading_and_eof_without_retaining_payload()
+-> Result<(), String> {
+    let private_body = b"private-fixture-not-for-logs";
+    let frame = encode_uncompressed(
+        0x7f,
+        private_body,
+        FrameLimits {
+            maximum_body_bytes: 4096,
+            maximum_length_prefix_bytes: 5,
+        },
+    )
+    .map_err(show)?;
+    for loaded in [false, true] {
+        let mut incoming = if loaded {
+            controls_and_actions(0)?
+        } else {
+            Vec::new()
+        };
+        incoming.extend_from_slice(&frame);
+        let (mut owner, trace) = bounded_owner(incoming, Instant::now() + Duration::from_secs(30))?;
+        let mut reason = None;
+        for _ in 0..100 {
+            if let Err(error) = owner.poll() {
+                reason = Some(error.category());
+                break;
+            }
+        }
+        assert_eq!(
+            reason,
+            Some(if loaded {
+                "play-unsupported-packet"
+            } else {
+                "bootstrap-loading-pending"
+            })
+        );
+        let metadata = owner.diagnostics();
+        assert_eq!(
+            metadata.last_frame,
+            Some(InboundFrameMetadata {
+                configuration: false,
+                id: 0x7f,
+                payload_bytes: private_body.len()
+            })
+        );
+        assert_eq!(metadata.buffered_input_bytes, 0);
+        assert_eq!(metadata.input_bytes_at_close, Some(frame.len()));
+        assert_eq!(metadata.budget, None);
+        assert_eq!(owner.observation().play_started, loaded);
+        assert_eq!(
+            owner.observation().configuration_phase,
+            ExchangePhase::CandidateComplete
+        );
+        assert_eq!(trace.borrow().drops, 1);
+        assert!(!format!("{metadata:?}").contains("private-fixture"));
+        owner.close();
+        assert_eq!(owner.diagnostics().input_bytes_at_close, Some(frame.len()));
+    }
+    let (mut owner, trace) = bounded_owner(
+        controls_and_actions(0)?,
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    trace.borrow_mut().eof_when_idle = true;
+    let mut eof = false;
+    for _ in 0..100 {
+        if let Err(error) = owner.poll() {
+            assert_eq!(error.category(), "peer-eof");
+            eof = true;
+            break;
+        }
+    }
+    assert!(eof);
+    // The last successfully framed packet was a teleport ACK, not an EOF packet.
+    assert_eq!(owner.diagnostics().last_frame.map(|p| p.id), Some(0));
+    assert_eq!(owner.diagnostics().input_bytes_at_close, Some(0));
+    assert_eq!(trace.borrow().drops, 1);
+    Ok(())
+}
+
+#[test]
+fn local_poll_limit_keeps_original_cap_and_records_refusal_kind() -> Result<(), String> {
+    let (mut owner, trace) = bounded_owner(
+        controls_and_actions(0)?,
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    trace.borrow_mut().write_override = Some(0);
+    for _ in 0..4096 {
+        owner.poll().map_err(show)?;
+    }
+    assert!(matches!(owner.poll(), Err(DiagnosticError::Budget)));
+    assert_eq!(owner.diagnostics().polls, 4096);
+    assert_eq!(owner.diagnostics().budget, Some(DiagnosticBudget::Polls));
+    assert_eq!(owner.diagnostics().last_frame, None);
+    assert_eq!(trace.borrow().drops, 1);
     Ok(())
 }

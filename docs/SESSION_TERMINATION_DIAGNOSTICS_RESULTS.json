@@ -1,0 +1,59 @@
+{
+  "base_commit": "97b88ac46935270a46beafe5aaf1a8c1001df41b",
+  "branch": "fix/session-termination-diagnostics-20261018",
+  "purpose": "Identify actual bounded-session refusal without changing packet acceptance or limits",
+  "independent_focused_tests": 32,
+  "clippy_warnings_denied_passed": true,
+  "packet_acceptance_changed": false,
+  "authentication_changed": false,
+  "resource_limits_changed": false,
+  "cleanup_policy_changed": false,
+  "live_failure_cause_proven": false,
+  "log_privacy": "Closed static categories, booleans, bounded numeric counters and last framed packet id/payload length only; no payload or identity dumps",
+  "limits": {
+    "auth_seconds": 10,
+    "whole_seconds": 30,
+    "play_envelopes": 16,
+    "native_updates_per_direction": 64,
+    "native_bytes_per_direction": 262144,
+    "native_update_bytes": 4096,
+    "driver_polls": 4096,
+    "driver_frames": 320,
+    "driver_combined_bytes": 2097152
+  },
+  "client_log": "Parent-read excerpt contains latest one-second plain disconnects; earlier trim stack is stale. Requested full-log web unavailable; raw API HTTP403, no bytes, stopped. No additional client upload needed for source preparation.",
+  "next_gate": "New server diagnostic from a fresh authorized join; no configuration/spawn/gameplay claim",
+  "merged": false,
+  "deployed": false,
+  "logs": {
+    "focused": {
+      "log": "/workspace/ironleaf-session-diagnostics-focused.log",
+      "bytes": 2759,
+      "sha256": "b1192a5e04cdea2277be5193c07a79843d989385d5fad0b053a31b64d6f12639",
+      "passed": 30
+    },
+    "format": {
+      "log": "/workspace/ironleaf-session-diagnostics-format.log",
+      "bytes": 590,
+      "sha256": "2d5506f6c64d414632d47b2acdb506a9d72587530c49059cdcb72f4a0de1f833",
+      "passed": 2
+    },
+    "workspace": {
+      "log": "/workspace/ironleaf-session-diagnostics-workspace.log",
+      "bytes": 101734,
+      "sha256": "0a07a96e8811794fa7b797713b94f5cb3a356d60f21915f5426a5ac07928803e",
+      "passed": 883
+    },
+    "railway": {
+      "log": "/workspace/ironleaf-session-diagnostics-railway.log",
+      "bytes": 4941,
+      "sha256": "e80165a8fa9fdf6f0764283dd639c1093028ab62dc21ffdc3ceeb5113a108650",
+      "passed": 36
+    },
+    "clippy": {
+      "log": "/workspace/ironleaf-session-diagnostics-clippy.log",
+      "bytes": 262,
+      "sha256": "8dc64ae489ad60682de71ffe6bf4d2bd3dfd8b5ed5d1196df34ee98f46da6f02"
+    }
+  }
+}

@@ -1,0 +1,154 @@
+//! Closed diagnostic vocabulary and numeric counters, never payload/peer dumps.
+use ironleaf_host::diagnostic_connection::{
+    BoundedDiagnostics, BoundedObservation, DiagnosticError,
+};
+use ironleaf_java::configuration_exchange::ExchangePhase;
+
+fn phase(phase: ExchangePhase) -> &'static str {
+    match phase {
+        ExchangePhase::SendingOffer => "sending-offer",
+        ExchangePhase::AwaitKnownPacks => "await-known-packs",
+        ExchangePhase::SendingDataAndFinish => "sending-data-and-finish",
+        ExchangePhase::AwaitFinishAck => "await-finish-ack",
+        ExchangePhase::CandidateComplete => "configuration-acknowledged",
+    }
+}
+
+pub(crate) fn line(
+    event: &'static str,
+    error: Option<&DiagnosticError>,
+    state: BoundedObservation,
+    counters: BoundedDiagnostics,
+) -> String {
+    let last = counters.last_frame;
+    format!(
+        "Original session diagnostic event={} reason={} budget={} phase={} play_started={} ready={} loaded={} batch_received={} actions={} polls={} frames={} bytes={} buffered_input={} input_at_close={:?} bootstrap_queued={} gameplay_queued={} pending_output={} last_frame_phase={} last_packet_id={:?} last_payload_bytes={:?} closed={}",
+        event,
+        error.map_or("none", DiagnosticError::category),
+        counters.budget.map_or("none", |b| b.label()),
+        phase(state.configuration_phase),
+        state.play_started,
+        state.ready_for_actions,
+        counters.loaded,
+        counters.batch_received,
+        state.actions,
+        counters.polls,
+        counters.frames,
+        counters.bytes,
+        counters.buffered_input_bytes,
+        counters.input_bytes_at_close,
+        counters.bootstrap_queued,
+        counters.gameplay_queued,
+        state.pending_output_bytes,
+        last.map_or("none", |p| if p.configuration {
+            "configuration"
+        } else {
+            "play"
+        }),
+        last.map(|p| p.id),
+        last.map(|p| p.payload_bytes),
+        state.closed,
+    )
+}
+
+pub(crate) fn changed(
+    before: (BoundedObservation, BoundedDiagnostics),
+    after: (BoundedObservation, BoundedDiagnostics),
+) -> bool {
+    before.0.configuration_phase != after.0.configuration_phase
+        || before.0.play_started != after.0.play_started
+        || before.0.ready_for_actions != after.0.ready_for_actions
+        || before.1.loaded != after.1.loaded
+        || before.1.batch_received != after.1.batch_received
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironleaf_host::diagnostic_connection::{DiagnosticBudget, InboundFrameMetadata};
+    fn state() -> BoundedObservation {
+        BoundedObservation {
+            configuration_phase: ExchangePhase::AwaitFinishAck,
+            play_started: false,
+            ready_for_actions: false,
+            actions: 0,
+            keepalives_issued: 0,
+            keepalives_accepted: 0,
+            pending_output_bytes: 0,
+            quiescing: false,
+            quiesce_drained: false,
+            closed: false,
+        }
+    }
+    fn counters() -> BoundedDiagnostics {
+        BoundedDiagnostics {
+            polls: 30,
+            frames: 2,
+            bytes: 128,
+            buffered_input_bytes: 0,
+            input_bytes_at_close: None,
+            bootstrap_queued: 16,
+            gameplay_queued: 0,
+            loaded: false,
+            batch_received: false,
+            last_frame: None,
+            budget: None,
+        }
+    }
+    #[test]
+    fn safe_failure_distinguishes_phase_budget_and_numeric_frame_without_error_dump() {
+        let mut state = state();
+        state.configuration_phase = ExchangePhase::CandidateComplete;
+        state.play_started = true;
+        state.ready_for_actions = true;
+        state.actions = 16;
+        state.closed = true;
+        let mut counts = counters();
+        counts.budget = Some(DiagnosticBudget::PlayEnvelopes);
+        counts.last_frame = Some(InboundFrameMetadata {
+            configuration: false,
+            id: 13,
+            payload_bytes: 0,
+        });
+        let text = line(
+            "poll-refused",
+            Some(&DiagnosticError::Budget),
+            state,
+            counts,
+        );
+        assert!(
+            text.contains("reason=budget budget=play-envelopes phase=configuration-acknowledged")
+        );
+        assert!(text.contains("actions=16"));
+        assert!(text.contains("last_packet_id=Some(13) last_payload_bytes=Some(0)"));
+        assert!(text.len() < 1024);
+        assert!(!text.contains('\n'));
+        let text = line(
+            "poll-refused",
+            Some(&DiagnosticError::Eof),
+            self::state(),
+            counters(),
+        );
+        assert!(
+            text.contains("reason=peer-eof budget=none phase=await-finish-ack play_started=false")
+        );
+        assert!(!text.contains("configuration-acknowledged"));
+    }
+    #[test]
+    fn only_protocol_progress_changes_emit_stage_lines() {
+        let before = (state(), counters());
+        let mut after = before;
+        after.1.polls += 1;
+        after.1.frames += 1;
+        after.1.bytes += 20;
+        assert!(!changed(before, after));
+        after.1.loaded = true;
+        assert!(changed(before, after));
+        after = before;
+        after.0.configuration_phase = ExchangePhase::CandidateComplete;
+        assert!(changed(before, after));
+        after = before;
+        after.0.play_started = true;
+        assert!(changed(before, after));
+    }
+}

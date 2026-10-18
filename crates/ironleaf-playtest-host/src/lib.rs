@@ -19,6 +19,8 @@ pub const GUARDED_LAUNCH_COMPILED: bool = cfg!(feature = "guarded-launch");
 pub mod dev_config;
 #[cfg(feature = "dev-host")]
 pub mod development;
+#[cfg(any(feature = "native-http", test))]
+mod session_diagnostics;
 #[cfg(feature = "native-http")]
 mod session_loop;
 
