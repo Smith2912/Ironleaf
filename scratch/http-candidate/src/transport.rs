@@ -38,6 +38,9 @@ pub enum TransportError {
     HttpStatus(u16),
     UnexpectedDestination,
     Head,
+    ContentEncoding,
+    TransferEncoding,
+    FramingConflict,
     Body,
     Query,
 }
@@ -55,6 +58,9 @@ impl TransportError {
             Self::HttpStatus(_) => "http-status",
             Self::UnexpectedDestination => "unexpected-destination",
             Self::Head => "response-head",
+            Self::ContentEncoding => "response-content-encoding",
+            Self::TransferEncoding => "response-transfer-encoding",
+            Self::FramingConflict => "response-framing-conflict",
             Self::Body => "response-body",
             Self::Query => "query",
         }
@@ -392,8 +398,27 @@ fn validate_head(headers: &HeaderMap) -> Result<Option<u64>, TransportError> {
             return Err(TransportError::Head);
         }
     }
-    if headers.contains_key(CONTENT_ENCODING) || headers.contains_key(TRANSFER_ENCODING) {
-        return Err(TransportError::Head);
+    if headers.contains_key(CONTENT_ENCODING) {
+        return Err(TransportError::ContentEncoding);
+    }
+    let mut transfer = headers.get_all(TRANSFER_ENCODING).iter();
+    if let Some(value) = transfer.next() {
+        if headers.contains_key(CONTENT_LENGTH) {
+            return Err(TransportError::FramingConflict);
+        }
+        let mut coding = value.as_bytes();
+        while matches!(coding.first(), Some(b' ' | b'\t')) {
+            coding = &coding[1..];
+        }
+        while matches!(coding.last(), Some(b' ' | b'\t')) {
+            coding = &coding[..coding.len() - 1];
+        }
+        if transfer.next().is_some() || !coding.eq_ignore_ascii_case(b"chunked") {
+            return Err(TransportError::TransferEncoding);
+        }
+        // Only HTTP/1 chunk framing, decoded by Hyper before Response::chunk.
+        // No compression, Content-Length override, unbounded body or partial EOF.
+        return Ok(None);
     }
     let mut values = headers.get_all(CONTENT_LENGTH).iter();
     let Some(value) = values.next() else {
@@ -456,6 +481,177 @@ mod tests {
     use super::*;
     use reqwest::header::{HeaderName, HeaderValue};
     use std::time::Instant;
+
+    #[test]
+    fn normalized_single_chunked_framing_is_accepted_without_claimed_length() {
+        let mut headers = HeaderMap::new();
+        headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        assert_eq!(validate_head(&headers), Ok(None));
+    }
+
+    #[test]
+    fn normalized_chunked_framing_keeps_encoding_and_ambiguity_refusals() -> Result<(), String> {
+        for value in ["chunked", "Chunked", " \tCHUNKED\t "] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                TRANSFER_ENCODING,
+                HeaderValue::from_str(value).map_err(|_| "fixture header")?,
+            );
+            assert_eq!(validate_head(&headers), Ok(None));
+            headers.insert(CONTENT_LENGTH, HeaderValue::from_static("0"));
+            assert_eq!(
+                validate_head(&headers),
+                Err(TransportError::FramingConflict)
+            );
+        }
+        for value in [
+            "",
+            "identity",
+            "gzip",
+            "gzip, chunked",
+            "chunked, gzip",
+            "chunked, chunked",
+            "chunked;foo=bar",
+            "chunked,",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                TRANSFER_ENCODING,
+                HeaderValue::from_str(value).map_err(|_| "fixture header")?,
+            );
+            assert_eq!(
+                validate_head(&headers),
+                Err(TransportError::TransferEncoding)
+            );
+        }
+        let mut headers = HeaderMap::new();
+        headers.append(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        headers.append(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        assert_eq!(
+            validate_head(&headers),
+            Err(TransportError::TransferEncoding)
+        );
+        headers.remove(TRANSFER_ENCODING);
+        headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        for value in ["identity", "gzip", "br"] {
+            headers.insert(CONTENT_ENCODING, HeaderValue::from_static(value));
+            assert_eq!(
+                validate_head(&headers),
+                Err(TransportError::ContentEncoding)
+            );
+        }
+        Ok(())
+    }
+
+    /// Private HTTP-only fixture exercises real Reqwest/Hyper framing. Production
+    /// clients remain fixed HTTPS-only; no override/public constructor is added.
+    fn loopback_fetch(wire: Vec<u8>) -> Result<Result<Vec<u8>, TransportError>, String> {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            thread,
+        };
+        let client = Client::builder()
+            .http1_only()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(1))
+            .read_timeout(Duration::from_secs(1))
+            .pool_max_idle_per_host(0)
+            .build()
+            .map_err(|_| "fixture client")?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "fixture runtime")?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "fixture bind")?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| "fixture listener")?;
+        let address = listener.local_addr().map_err(|_| "fixture address")?;
+        let worker = thread::Builder::new()
+            .name("framing-fixture".into())
+            .spawn(move || -> Result<(), String> {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let mut stream = loop {
+                    if Instant::now() >= deadline {
+                        return Err("fixture accept deadline".into());
+                    }
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(_) => return Err("fixture accept".into()),
+                    }
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .map_err(|_| "fixture read limit")?;
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(1)))
+                    .map_err(|_| "fixture write limit")?;
+                let mut request = [0; 4096];
+                let mut used = 0;
+                while !request[..used].windows(4).any(|s| s == b"\r\n\r\n") {
+                    if used == request.len() || Instant::now() >= deadline {
+                        return Err("fixture request bound".into());
+                    }
+                    let n = stream
+                        .read(&mut request[used..])
+                        .map_err(|_| "fixture request read")?;
+                    if n == 0 {
+                        return Err("fixture request closed".into());
+                    }
+                    used += n;
+                }
+                stream
+                    .write_all(&wire)
+                    .map_err(|_| "fixture response write")?;
+                Ok(())
+            })
+            .map_err(|_| "fixture thread")?;
+        let result = (|| {
+            let budget = AttemptBudget::new(
+                Instant::now() + Duration::from_secs(2),
+                Cancellation::default(),
+            )
+            .map_err(|_| "fixture budget")?;
+            let fetched =
+                runtime.block_on(fetch(&client, &format!("http://{address}/"), None, &budget));
+            Ok(fetched.and_then(|body| body.as_bytes().map(|bytes| bytes.to_vec())))
+        })();
+        worker.join().map_err(|_| "fixture thread failed")??;
+        result
+    }
+
+    #[test]
+    fn actual_hyper_chunked_body_requires_complete_framing_and_preserves_body_limit()
+    -> Result<(), String> {
+        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        assert_eq!(
+            loopback_fetch([head.as_slice(), b"2\r\n{}\r\n0\r\n\r\n"].concat())?,
+            Ok(b"{}".to_vec())
+        );
+        for body in [
+            b"2\r\n{".as_slice(),
+            b"Z\r\n{}\r\n0\r\n\r\n",
+            b"2\r\n{}\r\n",
+        ] {
+            assert_eq!(
+                loopback_fetch([head.as_slice(), body].concat())?,
+                Err(TransportError::Body)
+            );
+        }
+        let mut too_large = head.to_vec();
+        too_large.extend_from_slice(b"10001\r\n");
+        too_large.extend_from_slice(&vec![b'x'; 65537]);
+        too_large.extend_from_slice(b"\r\n0\r\n\r\n");
+        assert_eq!(loopback_fetch(too_large)?, Err(TransportError::Body));
+        assert_eq!(loopback_fetch(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\nConnection: close\r\n\r\n2\r\n{}\r\n0\r\n\r\n".to_vec())?,Err(TransportError::FramingConflict));
+        Ok(())
+    }
 
     #[test]
     fn response_diagnostics_preserve_exact_success_status_and_destination_guards()
@@ -529,10 +725,13 @@ mod tests {
         assert_eq!(validate_head(&headers), Ok(Some(0)));
         headers.append(CONTENT_LENGTH, HeaderValue::from_static("0"));
         assert_eq!(validate_head(&headers), Err(TransportError::Head));
-        for name in [CONTENT_ENCODING, TRANSFER_ENCODING] {
+        for (name, error) in [
+            (CONTENT_ENCODING, TransportError::ContentEncoding),
+            (TRANSFER_ENCODING, TransportError::TransferEncoding),
+        ] {
             let mut one = HeaderMap::new();
             one.insert(name, HeaderValue::from_static("identity"));
-            assert_eq!(validate_head(&one), Err(TransportError::Head));
+            assert_eq!(validate_head(&one), Err(error));
         }
         Ok(())
     }

@@ -131,3 +131,15 @@ remain unchanged. Image completion, startup/cleanup and runtime/client checks
 remain pending because of the local Docker build DNS failure.
 Logs: /workspace/original-railway-{workspace-tests,clippy,worker-build}.log and
 /workspace/original-integration-{workspace-tests,dev-build,stop-tests}.log.
+
+
+The follow-up verification response-head repair accepts standard HTTP/1.1 chunked
+framing already decoded by Reqwest/Hyper. Only one exact chunked coding is allowed,
+case-insensitively with optional SP/HTAB padding, and any Content-Length alongside
+it refuses. Content-Encoding, duplicate/listed/unknown transfer codings, malformed
+lengths, original header/body/append limits and auth deadlines remain fail-closed.
+Collection still requires successful complete HTTP body framing before parsing or
+sealed transfer; truncated/oversized/malformed chunked bodies cannot yield custody.
+Diagnostics distinguish encoding and framing conflicts using static labels only.
+Loopback fixtures test real HTTP framing, not TLS/authenticated service behavior;
+no live offending header was captured and actual deployed join remains unverified.

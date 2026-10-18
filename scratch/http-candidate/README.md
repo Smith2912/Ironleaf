@@ -39,8 +39,13 @@ timeouts narrow that policy. Eight process-wide permits cover futures/held bodie
 not total resolver/process/RSS resources. Query staging is bounded before permits.
 
 Status200/expected URL are required. Normalized headers are checked after library
-allocation:32 values/8192 combined bytes, no content/transfer encoding, canonical
-single content-length<=65536. Collector caps65536 bytes/1024 append calls (including
+allocation:32 values/8192 combined bytes, no Content-Encoding, canonical single
+Content-Length<=65536. The Oct18 framing repair additionally accepts exactly one
+Transfer-Encoding: chunked token (case-insensitive, optional SP/HTAB padding), only
+without any Content-Length. Duplicate/listed/additional/unknown transfer codings
+and conflicting lengths still refuse. Reqwest/Hyper decodes HTTP/1.1 chunk framing
+before Response::chunk; this is not compression support or identity evidence.
+Collector caps65536 bytes/1024 append calls (including
 empty), checks declared completion, exports no partial body. TLS/native/header/chunk
 allocations remain separate gates. Errors/Debug redact query/body content; discarded
 memory is not guaranteed erased.
@@ -85,3 +90,22 @@ started GAI abort ineffective; cancellation/drop/timeout yields no completion an
 requires final qualified worker cleanup. Residual dispatchers stay charged to the
 same worker until final cleanup; no cleanup boolean or new resolver/backend exists.
 These are local pinned-source facts, not new runtime/host qualification receipts.
+
+
+The deployed verification-http/response-head error exposed an overly broad policy:
+all Transfer-Encoding, including standard chunked framing, had been rejected.
+The pre-fix positive regression failed Head. New fixtures exercise actual locked
+Reqwest0.13.5/Hyper1.12.0 on bounded private loopback HTTP, through the same fetch/
+collector: valid chunked data succeeds; malformed chunks, missing terminators,
+truncation, oversized decoded bodies and TE+Content-Length refuse. The test client
+is cfg(test)-private and adds no production HTTPS/URL override; it verifies framing,
+not TLS or authenticated profile custody. Tokio1.53.2 is an existing pinned runtime
+added only as a direct dev dependency; registry package/version inventory is unchanged.
+
+HTTP/1.1 framing facts: https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1
+and ambiguity refusal: https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3 .
+No specification or dependency implementation code was copied into the host.
+New fixed error labels distinguish response-content-encoding, response-transfer-
+encoding and response-framing-conflict; they expose no values/URLs/queries/bodies.
+The live log did not preserve its offending header, so this fixes a reproduced
+compatibility defect while actual hosted join remains a separate runtime check.

@@ -467,6 +467,7 @@ dependencies = [
  "openssl",
  "reqwest",
  "rustls",
+ "tokio",
 ]
 
 [[package]]

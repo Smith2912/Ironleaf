@@ -11,6 +11,10 @@ openssl = { version = "=0.10.81" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "query"] }
 rustls = { version = ">=0.23.45, <0.24", default-features = false }
 
+[dev-dependencies]
+# Existing pinned transitive runtime; only the bounded HTTP framing fixture uses it.
+tokio = { version = "=1.53.2", default-features = false, features = ["rt", "time"] }
+
 [workspace]
 
 [lints.rust]
