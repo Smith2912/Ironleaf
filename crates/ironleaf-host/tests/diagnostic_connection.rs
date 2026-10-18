@@ -1878,3 +1878,119 @@ fn post_ready_chat_notification_spends_same_sixteen_envelope_limit() -> Result<(
     assert_eq!(owner.diagnostics().last_frame.map(|p| p.id), Some(10));
     Ok(())
 }
+
+#[test]
+fn player_input_is_nonprogressing_during_loading_and_fragmented_play() -> Result<(), String> {
+    let packet = [2, 0x2b, 0x7f];
+    for split in 0..=packet.len() {
+        let (mut c, t) = bounded_owner(packet.to_vec(), Instant::now() + Duration::from_secs(30))?;
+        for _ in 0..100 {
+            c.poll().map_err(show)?;
+        }
+        assert!(!c.bootstrap().loaded());
+        assert!(!c.bootstrap().batch_received());
+        assert!(!c.observation().ready_for_actions);
+        assert!(c.bootstrap().gameplay().pending_teleport().is_some());
+        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 0);
+        assert_eq!(c.observation().actions, 0);
+        t.borrow_mut().injected.push_back(controls_and_actions(0)?);
+        for _ in 0..20 {
+            c.poll().map_err(show)?;
+        }
+        assert!(c.observation().ready_for_actions);
+        let before = t.borrow().writes.len();
+        if split != 0 {
+            t.borrow_mut().injected.push_back(packet[..split].to_vec());
+        }
+        if split != packet.len() {
+            t.borrow_mut().injected.push_back(packet[split..].to_vec());
+        }
+        for _ in 0..20 {
+            c.poll().map_err(show)?;
+        }
+        assert_eq!(c.observation().actions, 1);
+        assert_eq!(t.borrow().actions, 1);
+        assert_eq!(t.borrow().writes.len(), before);
+        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 1);
+        assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
+        c.close();
+        assert_eq!(t.borrow().drops, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_player_input_closes_once_and_preserves_world() -> Result<(), String> {
+    for loaded in [false, true] {
+        for body in [vec![], vec![0, 0], vec![0x80], vec![0xff]] {
+            let mut incoming = if loaded {
+                controls_and_actions(0)?
+            } else {
+                Vec::new()
+            };
+            incoming.extend(
+                encode_uncompressed(
+                    0x2b,
+                    &body,
+                    FrameLimits {
+                        maximum_body_bytes: 4096,
+                        maximum_length_prefix_bytes: 5,
+                    },
+                )
+                .map_err(show)?,
+            );
+            let (mut c, t) = bounded_owner(incoming, Instant::now() + Duration::from_secs(30))?;
+            let revision = c.bootstrap().gameplay().host().editor().revision();
+            let mut refused = false;
+            for _ in 0..100 {
+                if let Err(error) = c.poll() {
+                    assert_eq!(error.category(), "player-input-malformed");
+                    refused = true;
+                    break;
+                }
+            }
+            assert!(refused);
+            assert!(c.is_closed());
+            assert_eq!(c.observation().actions, usize::from(loaded));
+            assert_eq!(t.borrow().actions, usize::from(loaded));
+            assert_eq!(c.bootstrap().loaded(), loaded);
+            assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
+            assert_eq!(
+                c.bootstrap().gameplay().host().editor().revision(),
+                revision
+            );
+            assert_eq!(
+                c.bootstrap().gameplay().accepted_inputs(),
+                u16::from(loaded)
+            );
+            c.close();
+            assert_eq!(t.borrow().drops, 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn player_input_preserves_existing_envelope_limit() -> Result<(), String> {
+    let mut incoming = controls_and_actions(0)?;
+    incoming.extend([2, 0x2b, 1].repeat(17));
+    let (mut c, t) = bounded_owner(incoming, Instant::now() + Duration::from_secs(30))?;
+    let mut refused = false;
+    for _ in 0..160 {
+        if let Err(error) = c.poll() {
+            assert_eq!(error.category(), "budget");
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused);
+    assert_eq!(
+        c.diagnostics().budget,
+        Some(DiagnosticBudget::PlayEnvelopes)
+    );
+    assert_eq!(c.observation().actions, 16);
+    assert_eq!(t.borrow().actions, 16);
+    assert_eq!(t.borrow().drops, 1);
+    assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 1);
+    Ok(())
+}

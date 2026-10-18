@@ -539,3 +539,16 @@ fresh-process invocation preserves the existing native one-initialization guard.
 The distinct real-time driver fixture uses a mock transport. Scope, resource
 measurements, counter boundaries and remaining live gates are documented in
 RAILWAY_60S_PROFILE.md. Prior exposure and notices remain unchanged.
+
+## Advisory Player Input packet
+
+The actual railway60 unsupported-packet trace prompted finite static inspection
+of the existing pinned official26.3 server archive's registration and named
+PlayerInput/Input codecs. Registration wiring identifies0x2b; codec references
+and scalar masks establish one byte and seven key flags. PLAY_PLAYER_INPUT.md
+records exact pins, outside-graph metadata hashes, original validate/discard
+policy and stricter reserved-bit rejection. No class/game/reference execution,
+decompilation, implementation translation, game data, archive or asset import
+occurred. Fixtures contain original synthetic flags; the live byte is unknown.
+Existing movement, authentication, readiness and resource authority is unchanged.
+Earlier exposure and third-party notices remain; no clean-room claim is made.

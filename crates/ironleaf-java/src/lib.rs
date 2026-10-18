@@ -35,6 +35,7 @@ pub mod play;
 pub mod play_chat_session;
 pub mod play_disconnect;
 pub mod play_frame;
+pub mod play_player_input;
 pub mod play_settings;
 
 pub mod bootstrap_state;

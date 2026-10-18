@@ -42,6 +42,7 @@ pub enum DiagnosticError {
     ClientInformation(ironleaf_java::configuration::ConfigurationError),
     ClientTickEnd,
     ChatSession(ironleaf_java::play_chat_session::ChatSessionError),
+    PlayerInput(ironleaf_java::play_player_input::PlayerInputError),
     Bootstrap(BootstrapError),
 }
 /// Finite refusal location, not a claim about an erased transport fault's cause.
@@ -132,6 +133,7 @@ impl DiagnosticError {
             Self::ClientInformation(_) => "client-information-malformed",
             Self::ClientTickEnd => "tick-end-nonempty",
             Self::ChatSession(_) => "chat-session-malformed",
+            Self::PlayerInput(_) => "player-input-malformed",
             Self::Bootstrap(BootstrapError::LoadingPending) => "bootstrap-loading-pending",
             Self::Bootstrap(BootstrapError::OutputPending) => "bootstrap-output-pending",
             Self::Bootstrap(BootstrapError::ControlPayload) => "bootstrap-control-malformed",
@@ -849,6 +851,11 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                 // Existing frames/IO and post-ready envelope charges still apply.
                 ironleaf_java::play_chat_session::discard_notification(packet.payload)
                     .map_err(DiagnosticError::ChatSession)?;
+            } else if packet.id == ironleaf_java::play_player_input::PACKET_ID {
+                // Advisory key flags grant no movement, jump, sprint or loading
+                // authority. Preserve the normal frame/envelope charges above.
+                ironleaf_java::play_player_input::discard_notification(packet.payload)
+                    .map_err(DiagnosticError::PlayerInput)?;
             } else if packet.id == 0x0d {
                 // End of the client's tick is an empty notification, never an
                 // instruction to tick our model, grant credit or finish loading.

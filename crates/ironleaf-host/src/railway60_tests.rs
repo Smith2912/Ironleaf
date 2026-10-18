@@ -866,3 +866,75 @@ fn railway_work_expiry_refuses_input_but_terminal_drain_uses_original_whole_dead
     assert_eq!(t.borrow().drops, 1);
     Ok(())
 }
+
+#[test]
+fn railway_player_input_after_fifty_four_controls_allows_following_movement() -> Result<(), String>
+{
+    let (mut c, t) = ready()?;
+    let work_deadline = c.inner.play_work_deadline;
+    let whole_deadline = c.inner.deadline;
+    let mut incoming = tick_frame().repeat(54);
+    incoming.extend([2, 0x2b, 0x7f]); // Original fixture: all seven advisory flags.
+    t.borrow_mut().injected.push_back(incoming);
+    for _ in 0..160 {
+        c.poll().map_err(show)?;
+        if c.observation().actions == 55 {
+            break;
+        }
+    }
+    assert!(c.observation().ready_for_actions);
+    assert!(c.bootstrap().loaded());
+    assert_eq!(c.observation().actions, 55);
+    assert_eq!(t.borrow().actions, 55);
+    assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 1); // Teleport only.
+    assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
+    assert_eq!(c.inner.play_work_deadline, work_deadline);
+    assert_eq!(c.inner.deadline, whole_deadline);
+    let controls = controls_and_actions(0)?.len();
+    t.borrow_mut()
+        .injected
+        .push_back(controls_and_actions(1)?[controls..].to_vec());
+    for _ in 0..32 {
+        c.poll().map_err(show)?;
+    }
+    assert_eq!(c.observation().actions, 56);
+    assert_eq!(c.bootstrap().gameplay().host().position(), [8.01, 1.0, 8.0]);
+    assert!(!c.is_closed());
+    c.close();
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}
+
+#[test]
+fn railway_player_input_preserves_rate_and_envelope_refusal() -> Result<(), String> {
+    for envelope in [false, true] {
+        let (mut c, t) = ready()?;
+        set_time(&mut c, 0);
+        c.inner.rate = Some(FrameRate::new(0));
+        if envelope {
+            c.inner.actions = 8191;
+        }
+        let count = if envelope { 1 } else { 200 };
+        for _ in 0..count {
+            c.inner.input.extend([2, 0x2b, 1]);
+            c.inner.dispatch().map_err(show)?;
+        }
+        c.inner.input.extend([2, 0x2b, 1]);
+        assert!(matches!(c.inner.dispatch(), Err(DiagnosticError::Budget)));
+        assert_eq!(
+            c.diagnostics().budget,
+            Some(if envelope {
+                DiagnosticBudget::PlayEnvelopes
+            } else {
+                DiagnosticBudget::FrameRate
+            })
+        );
+        assert_eq!(c.observation().actions, if envelope { 8192 } else { 200 });
+        assert_eq!(t.borrow().actions, count);
+        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 1);
+        assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
+        c.close();
+        assert_eq!(t.borrow().drops, 1);
+    }
+    Ok(())
+}
