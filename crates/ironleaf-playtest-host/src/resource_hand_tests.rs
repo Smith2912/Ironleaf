@@ -364,8 +364,8 @@ fn missing_pair_wrong_profile_tools_and_ground_refuse_without_changing_borrowed_
     assert!(crate::assembly::bootstrap_from_session(&saved, POLICY).is_err());
     assert!(crate::assembly::bootstrap_from_motion_session(&saved, POLICY, physics()?, 0).is_err());
     assert_eq!(record(&saved)?, original);
-    // Trusted staging can be incomplete even though a v3 file cannot encode
-    // this shape. Refusal must retain its resource snapshot rather than strip it.
+    // Valid raw custody can omit motion, but this native mode requires it.
+    // Refusal must retain its resource snapshot rather than strip it.
     let mut parts = decoded(&original)?.into_parts();
     let resources = parts.resources.clone();
     parts.motion = None;
