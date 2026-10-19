@@ -600,3 +600,18 @@ The earlier logo-blocked wording describes its historical milestone. The supplie
 logo is now included by the existing deployment artifact; the actual `ad6d0467`
 server-list response decoded to 64x64 with SHA256
 `dfc67bc0701a742554e7201cc4331bb28108b7b829206eaa882671073696109e`.
+
+## Original controlled shift-click followup
+
+The human real-client report for `b1c49935` identified missing shift-click after
+the requested cursor/drag actions worked. The same pinned Pumpkin protocol
+declaration was refreshed through the built-in web reader for the mode-1 scalar
+and shift-click description. The pinned Minestom Click API was refreshed for its
+left/right shift declarations; incidental window-conversion bodies were also
+visible. The previously disclosed scalar parser/serializer exposure remains.
+No inventory move handler or foreign fixtures were adopted or translated.
+Original two-pass storage routing extends the existing prepare/commit owner,
+with mandatory server-derived predictions and unchanged replay/cursor custody.
+No new dependency, registry dataset, game archive, asset or foreign source enters
+the product graph. INVENTORY_QUICK_MOVE_MILESTONE.md records scope and limits.
+No clean-room, universal vanilla inventory or complete mining claim is made.

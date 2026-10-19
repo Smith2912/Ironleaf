@@ -554,6 +554,287 @@ fn distribution(slots: &[usize], policy: DistributionPolicy) -> Result<Inventory
 }
 
 #[test]
+fn quick_move_merges_before_earlier_empty_slots_in_both_directions() -> TestResult {
+    for (source, merge, empty) in [(3, 1, 0), (0, 3, 2)] {
+        let (mut inventory, mut session, layout) = fixture(4, 8)?;
+        set(&mut inventory, source, 1, 5)?;
+        set(&mut inventory, merge, 1, 7)?;
+        let total = totals(&inventory, &session);
+        apply(
+            &mut inventory,
+            &mut session,
+            layout,
+            InventoryAction::QuickMove { slot: source },
+        )?;
+        assert_eq!(inventory.slots()[merge], Some(stack(1, 8)?));
+        assert_eq!(inventory.slots()[empty], Some(stack(1, 4)?));
+        assert_eq!(inventory.slots()[source], None);
+        assert_eq!(session.cursor(), None);
+        assert_eq!(session.revision(), 1);
+        assert_eq!(totals(&inventory, &session), total);
+    }
+    Ok(())
+}
+
+#[test]
+fn quick_move_partial_capacity_keeps_source_remainder_and_other_items() -> TestResult {
+    let (mut inventory, mut session, layout) = fixture(4, 8)?;
+    set(&mut inventory, 0, 2, 6)?;
+    set(&mut inventory, 1, 1, 7)?;
+    set(&mut inventory, 3, 1, 5)?;
+    let total = totals(&inventory, &session);
+    apply(
+        &mut inventory,
+        &mut session,
+        layout,
+        InventoryAction::QuickMove { slot: 3 },
+    )?;
+    assert_eq!(
+        inventory.slots(),
+        &[
+            Some(stack(2, 6)?),
+            Some(stack(1, 8)?),
+            None,
+            Some(stack(1, 4)?)
+        ]
+    );
+    assert_eq!(totals(&inventory, &session), total);
+    Ok(())
+}
+
+#[test]
+fn quick_move_preserves_cursor_and_its_original_close_destination() -> TestResult {
+    let (mut inventory, mut session, layout) = fixture(5, 8)?;
+    set(&mut inventory, 3, 1, 5)?;
+    set(&mut inventory, 4, 2, 3)?;
+    let total = totals(&inventory, &session);
+    apply(
+        &mut inventory,
+        &mut session,
+        layout,
+        click(4, ClickButton::Left),
+    )?;
+    apply(
+        &mut inventory,
+        &mut session,
+        layout,
+        InventoryAction::QuickMove { slot: 3 },
+    )?;
+    assert_eq!(inventory.slots()[0], Some(stack(1, 5)?));
+    assert_eq!(session.cursor(), Some(stack(2, 3)?));
+    apply(&mut inventory, &mut session, layout, InventoryAction::Close)?;
+    assert_eq!(inventory.slots()[4], Some(stack(2, 3)?));
+    assert_eq!(inventory.slots()[3], None);
+    assert_eq!(totals(&inventory, &session), total);
+    Ok(())
+}
+
+#[test]
+fn quick_move_empty_full_and_absent_other_region_are_revisioned_noops() -> TestResult {
+    for source_empty in [false, true] {
+        let (mut inventory, _, layout) = fixture(4, 8)?;
+        set(&mut inventory, 0, 1, 8)?;
+        set(&mut inventory, 1, 2, 8)?;
+        if !source_empty {
+            set(&mut inventory, 3, 1, 5)?;
+        }
+        let mut session = InventorySession::with_cursor(Some(stack(2, 3)?));
+        let before = inventory.clone();
+        apply(
+            &mut inventory,
+            &mut session,
+            layout,
+            InventoryAction::QuickMove { slot: 3 },
+        )?;
+        assert_eq!(inventory, before);
+        assert_eq!(session.cursor(), Some(stack(2, 3)?));
+        assert_eq!(session.revision(), 1);
+    }
+    let (mut inventory, mut session, layout) = fixture(2, 8)?;
+    set(&mut inventory, 0, 1, 5)?;
+    let before = inventory.clone();
+    apply(
+        &mut inventory,
+        &mut session,
+        layout,
+        InventoryAction::QuickMove { slot: 0 },
+    )?;
+    assert_eq!(inventory, before);
+    assert_eq!(session.revision(), 1);
+    Ok(())
+}
+
+#[test]
+fn quick_move_nonzero_layout_bounds_exclude_reserved_source_and_destinations() -> TestResult {
+    let mut inventory = Inventory::new(6, 6, 8).map_err(|error| format!("{error:?}"))?;
+    let layout = InventoryLayout::new(6, 1..5, 2..4).map_err(|error| format!("{error:?}"))?;
+    let mut session = InventorySession::new();
+    set(&mut inventory, 0, 1, 7)?;
+    set(&mut inventory, 1, 1, 5)?;
+    set(&mut inventory, 5, 2, 8)?;
+    let total = totals(&inventory, &session);
+    apply(
+        &mut inventory,
+        &mut session,
+        layout,
+        InventoryAction::QuickMove { slot: 1 },
+    )?;
+    assert_eq!(inventory.slots()[2], Some(stack(1, 5)?));
+    assert_eq!(inventory.slots()[3], None);
+    apply(
+        &mut inventory,
+        &mut session,
+        layout,
+        InventoryAction::QuickMove { slot: 2 },
+    )?;
+    assert_eq!(inventory.slots()[1], Some(stack(1, 5)?));
+    assert_eq!(inventory.slots()[0], Some(stack(1, 7)?));
+    assert_eq!(inventory.slots()[5], Some(stack(2, 8)?));
+    let before_inventory = inventory.clone();
+    let before_session = session.clone();
+    for slot in [0, 5, 6, 255, usize::MAX] {
+        assert_eq!(
+            session
+                .prepare(
+                    &mut inventory,
+                    layout,
+                    2,
+                    InventoryAction::QuickMove { slot },
+                    6
+                )
+                .err(),
+            Some(InventoryTransactionError::UnsupportedSlot)
+        );
+        assert_eq!(inventory, before_inventory);
+        assert_eq!(session, before_session);
+    }
+    assert_eq!(totals(&inventory, &session), total);
+    Ok(())
+}
+
+#[test]
+fn quick_move_preview_drop_budget_and_stale_replay_preserve_owners() -> TestResult {
+    let (mut inventory, _, layout) = fixture(4, 8)?;
+    set(&mut inventory, 1, 1, 7)?;
+    set(&mut inventory, 3, 1, 5)?;
+    let mut session = InventorySession::with_cursor(Some(stack(2, 3)?));
+    let before_inventory = inventory.clone();
+    let before_session = session.clone();
+    let action = InventoryAction::QuickMove { slot: 3 };
+    for _failure in ["encode", "output-admission"] {
+        let prepared = session
+            .prepare(&mut inventory, layout, 0, action, 4)
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(
+            prepared.inventory().slots(),
+            &[Some(stack(1, 4)?), Some(stack(1, 8)?), None, None]
+        );
+        assert_eq!(prepared.cursor(), Some(stack(2, 3)?));
+        drop(prepared);
+        assert_eq!(inventory, before_inventory);
+        assert_eq!(session, before_session);
+    }
+    for budget in [3, 257] {
+        assert_eq!(
+            session
+                .prepare(&mut inventory, layout, 0, action, budget)
+                .err(),
+            Some(InventoryTransactionError::StagingLimit)
+        );
+        assert_eq!(inventory, before_inventory);
+        assert_eq!(session, before_session);
+    }
+    apply(&mut inventory, &mut session, layout, action)?;
+    let before_inventory = inventory.clone();
+    let before_session = session.clone();
+    for revision in [0, 2, u64::MAX] {
+        assert_eq!(
+            session
+                .prepare(&mut inventory, layout, revision, action, 4)
+                .err(),
+            Some(InventoryTransactionError::StaleRevision {
+                expected: revision,
+                actual: 1
+            })
+        );
+        assert_eq!(inventory, before_inventory);
+        assert_eq!(session, before_session);
+    }
+    Ok(())
+}
+
+#[test]
+fn finite_quick_moves_conserve_each_item_with_mixed_destinations_and_cursor() -> TestResult {
+    for source in [0, 3] {
+        for source_item in [1, 2] {
+            for count in [1, 5, 8] {
+                for first in [None, Some(stack(1, 7)?), Some(stack(2, 8)?)] {
+                    for second in [None, Some(stack(1, 8)?), Some(stack(2, 3)?)] {
+                        for cursor in [None, Some(stack(2, 3)?)] {
+                            let (mut inventory, _, layout) = fixture(4, 8)?;
+                            let destinations = if source == 0 { [2, 3] } else { [0, 1] };
+                            for (slot, value) in destinations.into_iter().zip([first, second]) {
+                                inventory
+                                    .set_slot(slot, value)
+                                    .map_err(|error| format!("{error:?}"))?;
+                            }
+                            set(&mut inventory, source, source_item, count)?;
+                            let mut session = InventorySession::with_cursor(cursor);
+                            let total = totals(&inventory, &session);
+                            apply(
+                                &mut inventory,
+                                &mut session,
+                                layout,
+                                InventoryAction::QuickMove { slot: source },
+                            )?;
+                            assert_eq!(totals(&inventory, &session), total);
+                            assert_eq!(session.cursor(), cursor);
+                            assert!(
+                                inventory
+                                    .slots()
+                                    .iter()
+                                    .flatten()
+                                    .all(|value| (1..=8).contains(&value.count()))
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn quick_move_uses_the_full_256_slot_bound_without_count_overflow() -> TestResult {
+    let mut inventory = Inventory::new(256, 256, u32::MAX).map_err(|error| format!("{error:?}"))?;
+    let layout =
+        InventoryLayout::new(256, 0..256, 252..256).map_err(|error| format!("{error:?}"))?;
+    set(&mut inventory, 0, 1, u32::MAX)?;
+    set(&mut inventory, 253, 1, u32::MAX - 1)?;
+    let mut session = InventorySession::with_cursor(Some(stack(2, 3)?));
+    let total = totals(&inventory, &session);
+    session
+        .prepare(
+            &mut inventory,
+            layout,
+            0,
+            InventoryAction::QuickMove { slot: 0 },
+            256,
+        )
+        .map_err(|error| format!("{error:?}"))?
+        .commit();
+    assert_eq!(inventory.slots()[0], None);
+    assert_eq!(inventory.slots()[252], Some(stack(1, u32::MAX - 1)?));
+    assert_eq!(inventory.slots()[253], Some(stack(1, u32::MAX)?));
+    assert_eq!(inventory.slots()[254], None);
+    assert_eq!(inventory.slots()[255], None);
+    assert_eq!(session.cursor(), Some(stack(2, 3)?));
+    assert_eq!(totals(&inventory, &session), total);
+    Ok(())
+}
+
+#[test]
 fn distribution_mask_is_unique_bounded_and_covers_all_four_words() -> TestResult {
     let mut targets = DistributionTargets::EMPTY;
     assert!(targets.is_empty());

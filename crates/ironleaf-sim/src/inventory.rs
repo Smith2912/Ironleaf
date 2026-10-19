@@ -306,6 +306,11 @@ pub enum InventoryAction {
         slot: usize,
         button: ClickButton,
     },
+    /// Move into the other storage group, merging before filling empty slots.
+    /// Cursor custody is unchanged; equipment and crafting are excluded.
+    QuickMove {
+        slot: usize,
+    },
     SwapHotbar {
         slot: usize,
         hotbar: usize,
@@ -450,6 +455,9 @@ impl InventorySession {
                 }
                 click(&mut candidate, &mut cursor, &mut origin, slot, button);
             }
+            InventoryAction::QuickMove { slot } => {
+                quick_move(&mut candidate, layout, slot)?;
+            }
             InventoryAction::SwapHotbar { slot, hotbar } => {
                 if !layout.admits(slot) {
                     return Err(InventoryTransactionError::UnsupportedSlot);
@@ -530,6 +538,51 @@ fn remaining(stack: Stack, count: u32) -> Option<Stack> {
     } else {
         Some(Stack { count, ..stack })
     }
+}
+
+fn quick_move(
+    inventory: &mut Inventory,
+    layout: InventoryLayout,
+    source: usize,
+) -> Result<(), InventoryTransactionError> {
+    if !layout.admits(source) {
+        return Err(InventoryTransactionError::UnsupportedSlot);
+    }
+    let Some(mut moving) = inventory.slots[source] else {
+        return Ok(());
+    };
+    let source_is_hotbar = (layout.hotbar_start..layout.hotbar_end).contains(&source);
+    // Original controlled storage policy: ascending destinations, compatible
+    // stacks before empty slots. Each pass is bounded by the admitted layout.
+    for merge in [true, false] {
+        for destination in layout.storage_start..layout.storage_end {
+            if moving.count == 0 {
+                break;
+            }
+            let destination_is_hotbar =
+                (layout.hotbar_start..layout.hotbar_end).contains(&destination);
+            if source_is_hotbar == destination_is_hotbar {
+                continue;
+            }
+            let existing = inventory.slots[destination];
+            let count = match existing {
+                Some(stack) if merge && stack.item == moving.item => stack.count,
+                None if !merge => 0,
+                _ => continue,
+            };
+            let transferred = moving.count.min(inventory.max_count - count);
+            if transferred == 0 {
+                continue;
+            }
+            inventory.slots[destination] = Some(Stack {
+                item: moving.item,
+                count: count + transferred,
+            });
+            moving.count -= transferred;
+        }
+    }
+    inventory.slots[source] = remaining(moving, moving.count);
+    Ok(())
 }
 
 fn distribute(

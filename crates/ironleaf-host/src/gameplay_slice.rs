@@ -655,6 +655,7 @@ impl GameplaySlice {
                 slot,
                 button: ClickButton::Right,
             }),
+            (1, 0..=1, Some(slot)) => Some(InventoryAction::QuickMove { slot }),
             (2, button @ 0..=8, Some(slot)) => Some(InventoryAction::SwapHotbar {
                 slot,
                 hotbar: button as usize,
@@ -681,7 +682,7 @@ impl GameplaySlice {
             action,
             &request,
             request.state_id == self.inventory_state,
-            false,
+            request.mode == 1,
         )
     }
     fn inventory_base_refusal(&self, state: i32) -> Option<InventoryRefusal> {

@@ -672,6 +672,170 @@ fn drag_frame(
     wire(0x12, &body)
 }
 
+fn quick_move_frame(
+    state: i32,
+    slot: i16,
+    button: u8,
+    destination: i16,
+) -> Result<Vec<u8>, String> {
+    let mut body = vec![0];
+    let (encoded, length) = ironleaf_wire::primitive::encode_varint(state);
+    body.extend_from_slice(&encoded[..length]);
+    body.extend_from_slice(&slot.to_be_bytes());
+    body.extend([button, 1, 2]); // Mode1, exact source and destination changes.
+    body.extend_from_slice(&slot.to_be_bytes());
+    body.push(0);
+    body.extend_from_slice(&destination.to_be_bytes());
+    body.extend([1, 1, 8, 0, 0, 0]); // Fixture item1/count8, no components/cursor.
+    wire(0x12, &body)
+}
+
+#[test]
+fn quick_move_roundtrip_close_and_replay_survive_every_coalesced_frame_split() -> Result<(), String>
+{
+    let first = quick_move_frame(0, 36, 0, 9)?;
+    let mut frames = first.clone();
+    frames.extend(quick_move_frame(0, 9, 1, 36)?);
+    frames.extend(first); // Full-cycle stale semantic replay must be refused.
+    frames.extend(wire(0x13, &[0])?);
+    for split in 0..=frames.len() {
+        let (mut c, t) = ready()?;
+        if split != 0 {
+            send(&mut c, &t, frames[..split].to_vec())?;
+        }
+        if split != frames.len() {
+            send(&mut c, &t, frames[split..].to_vec())?;
+        }
+        for _ in 0..128 {
+            c.poll().map_err(show)?;
+        }
+        let g = c.bootstrap().gameplay();
+        assert_eq!(g.inventory_state(), 4, "split{split}");
+        assert_eq!(g.inventory_refusals(), 1);
+        assert_eq!(
+            g.last_inventory_refusal(),
+            Some(crate::gameplay_slice::InventoryRefusal::Replay)
+        );
+        assert_eq!(g.host().cursor(), None);
+        assert_eq!(count(&c)?, 8);
+        assert_eq!(total_items(&c)?, 8);
+        assert!(!c.is_closed());
+        let (editor, actor, cursor) = c.close_into_session_parts().map_err(show)?;
+        let custody =
+            crate::session_custody::SessionCustody::from_parts(editor, actor, cursor, [7; 16]);
+        assert_eq!(custody.item_count(), 8);
+        assert_eq!(t.borrow().drops, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn quick_move_then_selected_hotbar_placement_and_disconnect_record_preserve_counts()
+-> Result<(), String> {
+    let (mut c, t) = ready()?;
+    send(&mut c, &t, quick_move_frame(0, 36, 0, 9)?)?;
+    send(&mut c, &t, quick_move_frame(1, 9, 1, 36)?)?;
+    let selected = ServerboundGameplay::SelectedSlot(0);
+    let payload = ironleaf_java::gameplay::encode_serverbound(
+        &selected,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    send(&mut c, &t, wire(selected.id(), payload.as_bytes())?)?;
+    let place = ServerboundGameplay::UseItemOn(ironleaf_java::gameplay::UseItemOn {
+        hand: 0,
+        packed_position: ironleaf_java::packed_position::pack(9, 0, 8).map_err(show)?,
+        face: 1,
+        relative_hit: [0.5; 3],
+        inside: false,
+        world_border_hit: false,
+        sequence: 1,
+    });
+    let payload = ironleaf_java::gameplay::encode_serverbound(
+        &place,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    send(&mut c, &t, wire(place.id(), payload.as_bytes())?)?;
+    assert_eq!(revision(&c), 1);
+    assert_eq!(count(&c)?, 7);
+    assert_eq!(total_items(&c)?, 7);
+    // Disconnect with the post-placement stack carried, not silently returned.
+    let state = c.bootstrap().gameplay().inventory_state();
+    send(&mut c, &t, click_frame(state, 36, 0, 0)?)?;
+    assert_eq!(
+        c.bootstrap()
+            .gameplay()
+            .host()
+            .cursor()
+            .map(|value| value.count()),
+        Some(7)
+    );
+    let (editor, actor, cursor) = c.close_into_session_parts().map_err(show)?;
+    let custody =
+        crate::session_custody::SessionCustody::from_parts(editor, actor, cursor, [7; 16]);
+    let record = custody.record([4; 16]).map_err(show)?;
+    let bytes =
+        ironleaf_storage::playable::encode_playable_record(&record, crate::session_custody::LIMITS)
+            .map_err(show)?;
+    let record =
+        ironleaf_storage::playable::decode_playable_record(&bytes, crate::session_custody::LIMITS)
+            .map_err(show)?;
+    let restored = crate::session_custody::SessionCustody::from_record(&record, 1).map_err(show)?;
+    assert_eq!(restored.item_count(), 7);
+    assert_eq!(
+        restored.cursor().cursor().map(|value| value.count()),
+        Some(7)
+    );
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}
+
+#[test]
+fn quick_move_failed_transport_output_keeps_committed_destination_for_retained_handback()
+-> Result<(), String> {
+    let (mut c, t) = ready()?;
+    t.borrow_mut().write_override = Some(0);
+    send(&mut c, &t, quick_move_frame(0, 36, 0, 9)?)?;
+    assert_eq!(c.bootstrap().gameplay().inventory_state(), 1);
+    assert_eq!(total_items(&c)?, 8);
+    assert_eq!(
+        c.bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()[9]
+            .map(|value| value.count()),
+        Some(8)
+    );
+    c.inner.transport.as_mut().ok_or("transport")?.bad_write = true;
+    let mut failed = false;
+    for _ in 0..24 {
+        if c.poll().is_err() {
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed && c.is_closed());
+    let (editor, actor, cursor) = c.into_session_parts().map_err(show)?;
+    let custody =
+        crate::session_custody::SessionCustody::from_parts(editor, actor, cursor, [7; 16]);
+    assert_eq!(custody.item_count(), 8);
+    assert_eq!(
+        custody.actor().inventory.slots()[9].map(|value| value.count()),
+        Some(8)
+    );
+    assert_eq!(custody.cursor().cursor(), None);
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}
+
 #[test]
 fn drag_start_add_end_and_close_survive_coalescing_and_every_byte_split() -> Result<(), String> {
     let mut frames = predicted_transfer_frame(0, 36, true)?;

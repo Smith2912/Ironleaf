@@ -1,5 +1,11 @@
 # Controlled cursor distribution followup
 
+This records the distribution implementation published as `b1c49935`. The later
+human retest reported the requested inventory actions working except shift-click;
+the separate [quick-move followup](INVENTORY_QUICK_MOVE_MILESTONE.md) supersedes
+the shift-click exclusion below. Other observations and limitations retain their
+original milestone scope.
+
 The deployed parent `ad6d0467` reached authenticated Play and saved a client
 session, but recorded 31 inventory refusals (`unsupported-slot`/`unsupported-mode`).
 The three/four-request groups fit mode5 drag gestures; the old diagnostics do not

@@ -380,6 +380,230 @@ fn drag_bytes(
     bytes[4 + state_length] = 5;
     bytes
 }
+fn quick_move_bytes(
+    state: i32,
+    slot: i16,
+    button: u8,
+    changes: &[(i16, Option<(i32, u32)>)],
+    carried: Option<(i32, u32)>,
+    opaque: bool,
+) -> Vec<u8> {
+    let mut bytes = predicted_click(state, slot, button, changes, carried, opaque);
+    let (_, state_length) = ironleaf_wire::primitive::encode_varint(state);
+    bytes[4 + state_length] = 1;
+    bytes
+}
+
+#[test]
+fn quick_move_both_buttons_pipeline_and_full_cycle_replay_are_authoritative() -> Result<(), String>
+{
+    let mut owner = fixture(limits())?;
+    drain(&mut owner);
+    let first = quick_move_bytes(0, 36, 0, &[(36, None), (9, Some((41, 8)))], None, false);
+    predicted_apply(&mut owner, &first)?;
+    assert_eq!(
+        owner.host().actor().map_err(show)?.inventory.slots()[9].map(|value| value.count()),
+        Some(8)
+    );
+    predicted_apply(
+        &mut owner,
+        &quick_move_bytes(0, 9, 1, &[(9, None), (36, Some((41, 8)))], None, false),
+    )?;
+    assert_eq!(owner.inventory_state(), 2);
+    assert_eq!(owner.inventory_refusals(), 0);
+    refuse_drag(&mut owner, &first, InventoryRefusal::Replay)?;
+    assert_eq!(
+        owner.host().actor().map_err(show)?.inventory.slots()[0].map(|value| value.count()),
+        Some(8)
+    );
+    let state = owner.inventory_state();
+    let noop = quick_move_bytes(state, 9, 0, &[], None, false);
+    predicted_apply(&mut owner, &noop)?;
+    // The alternate shift button cannot evade the same semantic no-op identity.
+    refuse_drag(
+        &mut owner,
+        &quick_move_bytes(state, 9, 1, &[], None, false),
+        InventoryRefusal::Replay,
+    )
+}
+
+#[test]
+fn quick_move_current_predictions_components_modes_and_unknown_states_fail_closed()
+-> Result<(), String> {
+    for (changes, carried, opaque, reason) in [
+        (vec![], None, false, InventoryRefusal::PredictionMismatch),
+        (
+            vec![(9, Some((41, 8)))],
+            None,
+            false,
+            InventoryRefusal::PredictionMismatch,
+        ),
+        (
+            vec![(36, None), (9, Some((41, 7)))],
+            None,
+            false,
+            InventoryRefusal::PredictionMismatch,
+        ),
+        (
+            vec![(36, None), (10, Some((41, 8)))],
+            None,
+            false,
+            InventoryRefusal::PredictionMismatch,
+        ),
+        (
+            vec![(36, None), (9, Some((99, 8)))],
+            None,
+            false,
+            InventoryRefusal::PredictionMismatch,
+        ),
+        (
+            vec![(36, None), (9, Some((41, 8))), (45, None)],
+            None,
+            false,
+            InventoryRefusal::PredictionMismatch,
+        ),
+        (
+            vec![(36, None), (9, Some((41, 8)))],
+            Some((41, 1)),
+            false,
+            InventoryRefusal::PredictionMismatch,
+        ),
+        (
+            vec![(36, None), (9, Some((41, 8)))],
+            None,
+            true,
+            InventoryRefusal::UnsupportedComponents,
+        ),
+    ] {
+        let mut owner = fixture(limits())?;
+        drain(&mut owner);
+        refuse_drag(
+            &mut owner,
+            &quick_move_bytes(0, 36, 0, &changes, carried, opaque),
+            reason,
+        )?;
+    }
+    for (slot, button, reason) in [
+        (-999, 0, InventoryRefusal::UnsupportedSlot),
+        (0, 0, InventoryRefusal::UnsupportedSlot),
+        (45, 1, InventoryRefusal::UnsupportedSlot),
+        (36, 2, InventoryRefusal::UnsupportedMode),
+    ] {
+        let mut owner = fixture(limits())?;
+        drain(&mut owner);
+        refuse_drag(
+            &mut owner,
+            &quick_move_bytes(0, slot, button, &[], None, false),
+            reason,
+        )?;
+    }
+    let mut owner = fixture(limits())?;
+    drain(&mut owner);
+    refuse_drag(
+        &mut owner,
+        &quick_move_bytes(999, 36, 0, &[], None, false),
+        InventoryRefusal::FutureState,
+    )?;
+    refuse_drag(
+        &mut owner,
+        &quick_move_bytes(0, 36, 0, &[], None, false),
+        InventoryRefusal::UnknownOrExpiredState,
+    )
+}
+
+#[test]
+fn quick_move_preserves_live_cursor_merges_before_empty_and_interrupts_drag() -> Result<(), String>
+{
+    let mut owner = fixture(limits())?;
+    drain(&mut owner);
+    click(&mut owner, 36, 0, 0)?; // Cursor8.
+    click(&mut owner, 37, 1, 0)?; // Hotbar1=1, cursor7; hotbar0 remains empty.
+    click(&mut owner, 9, 1, 0)?; // Storage9=1, cursor6.
+    let state = owner.inventory_state();
+    predicted_apply(
+        &mut owner,
+        &quick_move_bytes(
+            state,
+            9,
+            0,
+            &[(9, None), (37, Some((41, 2)))],
+            Some((41, 6)),
+            false,
+        ),
+    )?;
+    assert_eq!(
+        owner.host().actor().map_err(show)?.inventory.slots()[0],
+        None
+    );
+    assert_eq!(owner.host().cursor().map(|value| value.count()), Some(6));
+    let state = owner.inventory_state();
+    collect_drag(&mut owner, state, -999, 0, 0)?;
+    collect_drag(&mut owner, state, 10, 1, 1)?;
+    predicted_apply(
+        &mut owner,
+        &quick_move_bytes(
+            state,
+            37,
+            1,
+            &[(37, None), (9, Some((41, 2)))],
+            Some((41, 6)),
+            false,
+        ),
+    )?;
+    let state = owner.inventory_state();
+    refuse_drag(
+        &mut owner,
+        &drag_bytes(state, -999, 2, &[(10, Some((41, 6)))], None, false),
+        InventoryRefusal::DragPhase,
+    )?;
+    owner.trusted_payload(0x13, &[0]).map_err(show)?;
+    drain(&mut owner);
+    assert_eq!(owner.host().cursor(), None);
+    assert_eq!(
+        owner.host().actor().map_err(show)?.inventory.slots()[0].map(|value| value.count()),
+        Some(6)
+    );
+    conserved(&owner, 8)
+}
+
+#[test]
+fn quick_move_preencoded_output_failure_never_publishes_model_or_history() -> Result<(), String> {
+    let mut reference = fixture(limits())?;
+    let mut tight = limits();
+    tight.inventory.maximum_payload_bytes = drain(&mut reference)[0].as_bytes().len();
+    let mut owner = fixture(tight)?;
+    drain(&mut owner);
+    for _ in 0..127 {
+        click(&mut owner, 11, 0, 0)?;
+    }
+    let actor_revision = owner.host().actor().map_err(show)?.revision;
+    let session_revision = owner.host().inventory_session_revision();
+    let bytes = quick_move_bytes(127, 36, 0, &[(36, None), (9, Some((41, 8)))], None, false);
+    for _attempt in 0..2 {
+        assert!(matches!(
+            owner.trusted_payload(0x12, &bytes),
+            Err(GameplaySliceError::Inventory(_))
+        ));
+        assert_eq!(owner.inventory_state(), 127);
+        assert_eq!(owner.accepted_inputs(), 127);
+        assert_eq!(owner.host().actor().map_err(show)?.revision, actor_revision);
+        assert_eq!(owner.host().inventory_session_revision(), session_revision);
+        assert_eq!(
+            owner.host().actor().map_err(show)?.inventory.slots()[0].map(|value| value.count()),
+            Some(8)
+        );
+        assert_eq!(
+            owner.host().actor().map_err(show)?.inventory.slots()[9],
+            None
+        );
+        assert_eq!(owner.host().cursor(), None);
+        assert_eq!(owner.inventory_refusals(), 0);
+        assert_eq!(owner.queued_outputs(), 0);
+        conserved(&owner, 8)?;
+    }
+    Ok(())
+}
+
 fn collect_drag(
     owner: &mut GameplaySlice,
     state: i32,
