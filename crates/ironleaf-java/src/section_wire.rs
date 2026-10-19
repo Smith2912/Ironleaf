@@ -1,7 +1,8 @@
 //! Finite candidate palette layouts from the parent relay; no direct-width,
 //! registry-membership, dimension, lighting, authentication or send authority.
 //! Structural palettes use opaque nonnegative IDs. The section adapter alone
-//! restricts blocks to qualified air0/stone1 and derives zero-fluid counts.
+//! restricts blocks to air0/stone1, or explicit air0/cobblestone14, and derives
+//! zero-fluid counts without admitting arbitrary palette IDs as block states.
 use ironleaf_wire::{
     WireError,
     primitive::{decode_varint, encode_varint},
@@ -273,12 +274,12 @@ pub fn decode_biome_palette(
 ) -> Result<[i32; BIOME_CELLS], SectionError> {
     decode_palette(payload, 8, 1, 3, policy)
 }
-fn nonair(blocks: &[i32; BLOCK_CELLS]) -> Result<u16, SectionError> {
+fn nonair(blocks: &[i32; BLOCK_CELLS], fill_id: i32) -> Result<u16, SectionError> {
     let mut count = 0_u16;
     for block in blocks {
         match block {
             0 => {}
-            1 => count += 1,
+            value if *value == fill_id => count += 1,
             _ => return Err(SectionError::UnsupportedBlock),
         }
     }
@@ -290,8 +291,21 @@ pub fn encode_section(
     input: SectionInput<'_>,
     policy: SectionLimits,
 ) -> Result<Vec<u8>, SectionError> {
+    encode_section_with_fill_id(input, 1, policy)
+}
+/// Explicit two-state section for the finite nonfluid stone1 or cobblestone14
+/// profile. This admits neither mixed materials nor arbitrary registry IDs.
+/// The legacy encoder continues to admit only air0/stone1.
+pub fn encode_section_with_fill_id(
+    input: SectionInput<'_>,
+    fill_id: i32,
+    policy: SectionLimits,
+) -> Result<Vec<u8>, SectionError> {
     limits(policy, MAXIMUM_CELLS, MAXIMUM_COMPARISONS)?;
-    let nonair = nonair(input.blocks)?;
+    if !matches!(fill_id, 1 | 14) {
+        return Err(SectionError::UnsupportedBlock);
+    }
+    let nonair = nonair(input.blocks, fill_id)?;
     let blocks = stage(input.blocks, 256, 4)?;
     let biomes = stage(input.biomes, 8, 1)?;
     let mut output = reserve(4 + blocks.bytes + biomes.bytes, policy)?;
@@ -304,7 +318,19 @@ pub fn encode_section(
 /// Decode without heap allocation, then verify narrow state/count semantics.
 /// Zero padding, distinct palette IDs and canonical VarInts are original policy.
 pub fn decode_section(payload: &[u8], policy: SectionLimits) -> Result<SectionData, SectionError> {
+    decode_section_with_fill_id(payload, 1, policy)
+}
+/// Decode the caller's explicit finite two-state profile and validate its
+/// nonair/zero-fluid counts. The legacy decoder remains air0/stone1 only.
+pub fn decode_section_with_fill_id(
+    payload: &[u8],
+    fill_id: i32,
+    policy: SectionLimits,
+) -> Result<SectionData, SectionError> {
     limits(policy, MAXIMUM_CELLS, MAXIMUM_COMPARISONS)?;
+    if !matches!(fill_id, 1 | 14) {
+        return Err(SectionError::UnsupportedBlock);
+    }
     if payload.len() > policy.maximum_bytes {
         return Err(SectionError::ByteLimit);
     }
@@ -320,7 +346,7 @@ pub fn decode_section(payload: &[u8], policy: SectionLimits) -> Result<SectionDa
     if !input.is_empty() {
         return Err(SectionError::TrailingPayload);
     }
-    if nonair(&blocks)? != nonair_count as u16 {
+    if nonair(&blocks, fill_id)? != nonair_count as u16 {
         return Err(SectionError::Count);
     }
     Ok(SectionData {

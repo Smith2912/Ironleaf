@@ -94,6 +94,69 @@ fn unchanged(
 }
 
 #[test]
+fn explicit_material_wire_identity_preserves_heightmaps_and_legacy_default() -> Result<(), String> {
+    // Negative and positive section boundaries exercise normalized heights.
+    let owner = editor(vec![
+        (LocalBlockPos { x: 1, y: -17, z: 2 }, BlockState(9)),
+        (LocalBlockPos { x: 3, y: 16, z: 4 }, BlockState(9)),
+    ])?;
+    let before = owner.capture_projection_source(4096).map_err(show)?;
+    let stone =
+        render_candidate_chunk(&owner, context()?, limits(), &mut credits()).map_err(show)?;
+    let cobble =
+        render_candidate_chunk_with_fill_id(&owner, context()?, 14, limits(), &mut credits())
+            .map_err(show)?;
+    let (stone_maps, _, _) = parts(stone.payload())?;
+    let (cobble_maps, sections, _) = parts(cobble.payload())?;
+    assert_eq!(stone_maps, cobble_maps);
+    let geometry = ChunkGeometry::new(-64, 384).map_err(show)?;
+    for map in decode_heightmaps(cobble_maps, geometry, SemanticLimits { maximum_bytes: 895 })
+        .map_err(show)?
+        .maps()
+    {
+        let mut expected = [0; 256];
+        expected[2 * 16 + 1] = 48;
+        expected[4 * 16 + 3] = 81;
+        assert_eq!(map.values(geometry).map_err(show)?, expected);
+    }
+    let mut offset = 0;
+    for section in 0..24 {
+        let length = if matches!(section, 2 | 5) { 2058 } else { 8 };
+        let decoded = ironleaf_java::section_wire::decode_section_with_fill_id(
+            sections.get(offset..offset + length).ok_or("section")?,
+            14,
+            SectionLimits {
+                maximum_bytes: 2058,
+                maximum_cells: 4160,
+                maximum_comparisons: 1_049_088,
+            },
+        )
+        .map_err(show)?;
+        assert_eq!(decoded.nonair_count, u16::from(matches!(section, 2 | 5)));
+        if section == 2 {
+            assert_eq!(decoded.blocks[15 * 256 + 2 * 16 + 1], 14);
+        }
+        if section == 5 {
+            assert_eq!(decoded.blocks[4 * 16 + 3], 14);
+        }
+        offset += length;
+    }
+    assert_eq!(offset, sections.len());
+    assert_eq!(owner.capture_projection_source(4096).map_err(show)?, before);
+    for fill in [-1, 0, 2, 15, i32::MAX] {
+        let mut budget = credits();
+        let original = budget;
+        assert_eq!(
+            render_candidate_chunk_with_fill_id(&owner, context()?, fill, limits(), &mut budget)
+                .err(),
+            Some(CandidateChunkError::Mapping)
+        );
+        unchanged(&owner, &before, original, budget)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn all_twenty_four_sections_heightmaps_and_boundary_lights_retain_coherent_editor()
 -> Result<(), String> {
     let mut entries = Vec::new();

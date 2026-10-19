@@ -2,8 +2,8 @@
 //! Ordered payload custody is not a verified client bootstrap or write receipt.
 use crate::{
     candidate_chunk::{
-        CandidateChunkContext, CandidateChunkError, CandidateChunkLimits, render_candidate_chunk,
-        render_loading_neighbors,
+        CandidateChunkContext, CandidateChunkError, CandidateChunkLimits,
+        render_candidate_chunk_with_fill_id, render_loading_neighbors,
     },
     gameplay_slice::{
         GameplayMapping, GameplayReport, GameplaySlice, GameplaySliceError, GameplaySliceLimits,
@@ -323,7 +323,7 @@ impl CandidateBootstrap {
         let tick_steps =
             encode_level(&LevelSetup::TickSteps(0), level_limits).map_err(BootstrapError::Level)?;
         let mut staged_credits = *credits;
-        let chunk = render_candidate_chunk(
+        let chunk = render_candidate_chunk_with_fill_id(
             host.editor(),
             CandidateChunkContext {
                 minimum_y: -64,
@@ -332,6 +332,7 @@ impl CandidateBootstrap {
                 biome,
                 fill_state: mapping.fill_state,
             },
+            mapping.fill_id,
             limits.chunk,
             &mut staged_credits,
         )

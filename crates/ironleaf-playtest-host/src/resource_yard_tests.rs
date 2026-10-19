@@ -3,6 +3,8 @@
 use super::*;
 #[path = "hand_swap_resource_yard_tests.rs"]
 mod hand_swap_resource_yard_tests;
+#[path = "placement_wire_yard_tests.rs"]
+mod placement_wire_yard_tests;
 #[path = "resource_delayed_yard_tests.rs"]
 mod resource_delayed_yard_tests;
 #[path = "resource_stack_capacity_yard_tests.rs"]

@@ -1,6 +1,7 @@
 //! Original immutable one-chunk candidate payload, never a send/authentication grant.
 //! Fixed omitted-core Overworld geometry (-64,384), plains biome0, and an explicit
-//! caller mapping of editor default/fill to air0/stone1. Sky15/block0 everywhere
+//! caller mapping of editor default/fill to air0 and stone1 or cobblestone14.
+//! The legacy renderer retains stone1. Sky15/block0 everywhere
 //! is an original light model, not physical lighting or client acceptance proof.
 use ironleaf_integration::{
     edit_owner::{ChunkEditor, MAXIMUM_STAGED_WORLD_ENTRIES},
@@ -16,7 +17,9 @@ use ironleaf_java::{
         encode_uniform_light, pack_heightmap,
     },
     core_profile::{CandidateCoreProfile, CoreProfileError, ScopedId},
-    section_wire::{SectionError, SectionInput, SectionLimits, encode_section},
+    section_wire::{
+        SectionError, SectionInput, SectionLimits, encode_section, encode_section_with_fill_id,
+    },
 };
 use ironleaf_model::{BlockState, ChunkPos};
 use ironleaf_world::SnapshotCaptureError;
@@ -24,7 +27,7 @@ use ironleaf_world::SnapshotCaptureError;
 pub const MAXIMUM_CHUNK_BYTES: usize = 131_072;
 pub const CHUNK_CELLS: usize = 98_304;
 pub const CHUNK_COMPARISONS: usize = 196_608;
-// Air/stone indirect4 plus singleton biome0; all 24 sections remain present.
+// Air/one finite solid indirect4 plus singleton biome0; all24 sections present.
 const MAXIMUM_SECTION_BYTES: usize = 2058;
 const HEIGHTMAP_BYTES: usize = 895;
 const LIGHT_BYTES: usize = 53_314;
@@ -127,6 +130,18 @@ pub fn render_candidate_chunk(
     limits: CandidateChunkLimits,
     credits: &mut ProjectionCredits,
 ) -> Result<CandidateChunk, CandidateChunkError> {
+    render_candidate_chunk_with_fill_id(editor, context, 1, limits, credits)
+}
+/// Project the same immutable one-material model using its trusted wire profile.
+/// Only nonfluid stone1 and cobblestone14 are admitted; no registry is imported.
+/// Invalid mapping and every other failure leave caller credits unchanged.
+pub fn render_candidate_chunk_with_fill_id(
+    editor: &ChunkEditor,
+    context: CandidateChunkContext,
+    fill_id: i32,
+    limits: CandidateChunkLimits,
+    credits: &mut ProjectionCredits,
+) -> Result<CandidateChunk, CandidateChunkError> {
     if limits.maximum_output_bytes > MAXIMUM_CHUNK_BYTES
         || limits.maximum_cells > CHUNK_CELLS
         || limits.maximum_comparisons > CHUNK_COMPARISONS
@@ -159,7 +174,7 @@ pub fn render_candidate_chunk(
     {
         return Err(CandidateChunkError::Context);
     }
-    if context.fill_state == editor.default_state() {
+    if context.fill_state == editor.default_state() || !matches!(fill_id, 1 | 14) {
         return Err(CandidateChunkError::Mapping);
     }
     let chunk = editor.position();
@@ -193,7 +208,7 @@ pub fn render_candidate_chunk(
             },
             StateMapping {
                 state: context.fill_state,
-                external_id: 1,
+                external_id: fill_id,
             },
         ],
         MapLimits { maximum_entries: 2 },
@@ -227,15 +242,16 @@ pub fn render_candidate_chunk(
         let mut blocks = [0_i32; 4096];
         for (index, state) in projected.cells().iter().enumerate() {
             blocks[index] = state.value();
-            if state.value() == 1 {
+            if state.value() != 0 {
                 heights[index % 256] = (section * 16 + index / 256 + 1) as u16;
             }
         }
-        let encoded = encode_section(
+        let encoded = encode_section_with_fill_id(
             SectionInput {
                 blocks: &blocks,
                 biomes: &biomes,
             },
+            fill_id,
             SectionLimits {
                 maximum_bytes: MAXIMUM_SECTION_BYTES,
                 maximum_cells: 4160,
@@ -245,7 +261,7 @@ pub fn render_candidate_chunk(
         .map_err(CandidateChunkError::Section)?;
         sections.extend_from_slice(&encoded);
     }
-    // For this air/stone-only original model all three no-fluid/no-leaves maps
+    // For this air/solid-only original model all three no-fluid/no-leaves maps
     // share the same first-available solid height, normalized against minY.
     let maps = [1, 4, 5].map(|kind| pack_heightmap(kind, &heights, geometry));
     let [a, b, c] = maps;

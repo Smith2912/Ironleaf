@@ -17,6 +17,105 @@ fn varint(value: i32) -> Vec<u8> {
 }
 
 #[test]
+fn explicit_cobblestone_profile_has_literal_counts_and_keeps_legacy_stone_strict()
+-> Result<(), String> {
+    let blocks = [14; BLOCK_CELLS];
+    let biomes = [0; BIOME_CELLS];
+    let literal = [0x10, 0, 0, 0, 0, 14, 0, 0];
+    assert_eq!(
+        encode_section_with_fill_id(
+            SectionInput {
+                blocks: &blocks,
+                biomes: &biomes
+            },
+            14,
+            limits()
+        )
+        .map_err(show)?,
+        literal
+    );
+    let decoded = decode_section_with_fill_id(&literal, 14, limits()).map_err(show)?;
+    assert_eq!(decoded.blocks, blocks);
+    assert_eq!((decoded.nonair_count, decoded.fluid_count), (4096, 0));
+    assert_eq!(
+        decode_section(&literal, limits()).err(),
+        Some(SectionError::UnsupportedBlock)
+    );
+    assert_eq!(
+        encode_section(
+            SectionInput {
+                blocks: &blocks,
+                biomes: &biomes
+            },
+            limits()
+        )
+        .err(),
+        Some(SectionError::UnsupportedBlock)
+    );
+    for fill in [-1, 0, 2, 13, 15, i32::MAX] {
+        assert_eq!(
+            decode_section_with_fill_id(&literal, fill, limits()).err(),
+            Some(SectionError::UnsupportedBlock)
+        );
+        assert_eq!(
+            encode_section_with_fill_id(
+                SectionInput {
+                    blocks: &blocks,
+                    biomes: &biomes
+                },
+                fill,
+                limits()
+            )
+            .err(),
+            Some(SectionError::UnsupportedBlock)
+        );
+    }
+    for end in 0..literal.len() {
+        assert!(decode_section_with_fill_id(&literal[..end], 14, limits()).is_err());
+    }
+    let mut wrong_count = literal;
+    wrong_count[0] = 0;
+    assert_eq!(
+        decode_section_with_fill_id(&wrong_count, 14, limits()).err(),
+        Some(SectionError::Count)
+    );
+    let mut mixed = blocks;
+    mixed[0] = 1;
+    assert_eq!(
+        encode_section_with_fill_id(
+            SectionInput {
+                blocks: &mixed,
+                biomes: &biomes
+            },
+            14,
+            limits()
+        )
+        .err(),
+        Some(SectionError::UnsupportedBlock)
+    );
+    let mut air_and_cobble = [0; BLOCK_CELLS];
+    air_and_cobble[0] = 14;
+    air_and_cobble[4095] = 14;
+    let bytes = encode_section_with_fill_id(
+        SectionInput {
+            blocks: &air_and_cobble,
+            biomes: &biomes,
+        },
+        14,
+        limits(),
+    )
+    .map_err(show)?;
+    assert_eq!(&bytes[..8], &[0, 2, 0, 0, 4, 2, 14, 0]);
+    assert_eq!(
+        decode_section_with_fill_id(&bytes, 14, limits())
+            .map_err(show)?
+            .blocks,
+        air_and_cobble
+    );
+    Ok(())
+}
+
+#[test]
 fn exact_air_stone_sections_and_mixed_counts_have_no_word_count_field() -> Result<(), String> {
     let biomes = [0; BIOME_CELLS]; // Fictional caller-supplied biome, no stock ID claim.
     for (blocks, literal, count) in [
