@@ -3,7 +3,7 @@
 //! environment values and saved qualification receipts cannot construct it.
 use crate::config::{Config, ConfigError, MAXIMUM_ARGUMENT_BYTES};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Launch {
     Disabled,
     Help,

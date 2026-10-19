@@ -39,6 +39,25 @@ pub fn assemble_railway60() -> Result<(ConfigurationExchange, CandidateBootstrap
     ))
 }
 
+/// Pure model construction for the caller's fixed session policy. The gameplay
+/// choice cannot supply authentication, membership, deadlines or process limits.
+pub fn assemble_gameplay(
+    policy: ironleaf_session_policy::SessionPolicy,
+    gameplay: crate::gameplay_mode::GameplayMode,
+) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    use crate::gameplay_mode::GameplayMode;
+    match gameplay {
+        GameplayMode::GroundOnly => match policy {
+            ironleaf_session_policy::SessionPolicy::Diagnostic => assemble(),
+            ironleaf_session_policy::SessionPolicy::Railway60 => assemble_railway60(),
+        },
+        GameplayMode::Motion { profile } => assemble_motion(policy, profile),
+        GameplayMode::ResourceHand { profile, resources } => {
+            assemble_resource_hand_motion(policy, profile, resources)
+        }
+    }
+}
+
 /// Trusted explicit configuration, with no production default. The profile
 /// stays inside the bootstrap's motion owner through reservation and admission.
 pub fn assemble_motion(
@@ -62,8 +81,8 @@ pub fn assemble_motion(
     Ok((exchange()?, bootstrap))
 }
 
-/// Explicit original hand-only resource policy. No launcher or default selects
-/// this mode. Budget creation is confined to the complete fresh owned yard.
+/// Explicit original hand-only resource policy. No binary argument, environment
+/// value or default selects it. Budgets start only from the complete fresh yard.
 pub fn assemble_resource_hand_motion(
     policy: ironleaf_session_policy::SessionPolicy,
     profile: ironleaf_sim::player_motion::MotionProfile,

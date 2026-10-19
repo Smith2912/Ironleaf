@@ -792,3 +792,12 @@ filesystem tests use existing original fixtures and finite policies. No foreign
 implementation, archive, generated registry data, new packet facts or game assets
 were read or imported for this work. NATIVE_RESOURCE_HAND_MILESTONE.md separates
 source/tests from unfinished runtime, client and vanilla-generation evidence.
+
+## Original native gameplay configuration composition
+
+One original programmatic mode value now connects the existing ground, motion
+and hand-resource constructors to the three ordinary native callers. It reuses
+their fixed session policies, admission and coherent terminal owners. No foreign
+implementation, new wire facts, generated registry data, archive or game asset
+was read or imported. Finite test profiles remain synthetic; no version-specific
+physics or world-generation parity is inferred from this composition.

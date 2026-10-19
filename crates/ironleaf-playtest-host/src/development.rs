@@ -62,8 +62,11 @@ fn run_inner(config: DevConfig, stop: &Cancellation) -> Result<(), LaunchError> 
     let auth_deadline = started + FinitePolicy::FIXED.auth_limit;
     let whole_deadline = started + FinitePolicy::FIXED.whole_limit;
     check(stop, auth_deadline)?;
-    let (configuration, bootstrap) = assembly::assemble()
-        .map_err(|_| LaunchError::Runtime("fixed in-memory assembly failed"))?;
+    let (configuration, bootstrap) = assembly::assemble_gameplay(
+        ironleaf_session_policy::SessionPolicy::Diagnostic,
+        config.gameplay(),
+    )
+    .map_err(|_| LaunchError::Runtime("configured in-memory assembly failed"))?;
     let store = crate::session_custody::optional_from_environment()
         .map_err(|error| LaunchError::SessionStore(Box::new(error)))?;
     let (store, reservation) =

@@ -100,8 +100,11 @@ pub fn run(
         .require_writable_epoch()
         .map_err(|_| RailwayError::Setup("persistent epoch exhausted; writable session refused"))?;
     let process_started = Instant::now();
-    let (configuration, bootstrap) = assembly::assemble_railway60()
-        .map_err(|_| RailwayError::Setup("fixed in-memory assembly failed"))?;
+    let (configuration, bootstrap) = assembly::assemble_gameplay(
+        ironleaf_session_policy::SessionPolicy::Railway60,
+        config.gameplay(),
+    )
+    .map_err(|_| RailwayError::Setup("configured in-memory assembly failed"))?;
     let store =
         crate::session_custody::optional_from_configuration(persistence).map_err(|error| {
             RailwayError::Session(crate::launch::LaunchError::SessionStore(Box::new(error)))

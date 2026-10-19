@@ -5,8 +5,18 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 pub struct DevConfig {
     port: u16,
     membership: UuidAllowlist,
+    gameplay: crate::gameplay_mode::GameplayMode,
 }
 impl DevConfig {
+    pub fn gameplay(&self) -> crate::gameplay_mode::GameplayMode {
+        self.gameplay
+    }
+    /// Changes model policy only; loopback, membership and finite limits remain
+    /// owned by this development configuration and its runtime caller.
+    pub fn with_gameplay(mut self, gameplay: crate::gameplay_mode::GameplayMode) -> Self {
+        self.gameplay = gameplay;
+        self
+    }
     pub fn bind(&self) -> SocketAddr {
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port))
     }
@@ -72,6 +82,7 @@ pub fn parse(arguments: &[&str]) -> Result<DevCommand, DevConfigError> {
     let config = DevConfig {
         port: port.unwrap_or(25565),
         membership: membership.ok_or(DevConfigError::Membership)?,
+        gameplay: Default::default(),
     };
     Ok(if checking {
         DevCommand::Check(config)

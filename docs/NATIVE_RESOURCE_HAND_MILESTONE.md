@@ -1,7 +1,7 @@
 # Explicit native hand-resource reservation and persistence
 
 The original hand-only resource host can now be assembled explicitly through
-`assemble_resource_hand_motion`. No existing launcher, environment variable or
+`assemble_resource_hand_motion`. No binary argument, environment variable or
 default selects this mode. The caller supplies the original motion/timing and
 resource policies; they are not claimed Minecraft26.3 constants.
 

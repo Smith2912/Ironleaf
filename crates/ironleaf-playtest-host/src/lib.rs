@@ -2,6 +2,9 @@
 //! Gameplay admission remains closed pending runtime/cleanup qualification.
 pub mod assembly;
 pub mod config;
+pub mod gameplay_mode;
+#[cfg(test)]
+mod gameplay_selection_tests;
 #[cfg(feature = "guarded-launch")]
 mod guarded_startup;
 #[cfg(any(feature = "native-http", test))]

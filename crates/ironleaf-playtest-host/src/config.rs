@@ -47,14 +47,24 @@ impl FinitePolicy {
         stages: [Stage::Auth, Stage::Bootstrap, Stage::Play, Stage::Shutdown],
     };
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     world_mode: WorldMode,
     bind: SocketAddr,
     fresh_world: PathBuf,
     membership: ironleaf_host::uuid_allowlist::UuidAllowlist,
+    gameplay: crate::gameplay_mode::GameplayMode,
 }
 impl Config {
+    pub fn gameplay(&self) -> crate::gameplay_mode::GameplayMode {
+        self.gameplay
+    }
+    /// Programmatic policy only; launch qualification and admission remain
+    /// mandatory, and the caller supplies every nondefault timing parameter.
+    pub fn with_gameplay(mut self, gameplay: crate::gameplay_mode::GameplayMode) -> Self {
+        self.gameplay = gameplay;
+        self
+    }
     pub fn world_mode(&self) -> WorldMode {
         self.world_mode
     }
@@ -116,6 +126,7 @@ impl Config {
             bind,
             fresh_world: PathBuf::from(fresh_world),
             membership: Default::default(),
+            gameplay: Default::default(),
         })
     }
     pub(crate) fn check_default() -> Result<Self, ConfigError> {

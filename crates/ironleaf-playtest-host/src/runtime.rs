@@ -86,8 +86,11 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
     let auth_deadline = started + config.policy().auth_limit;
     let whole_deadline = started + config.policy().whole_limit;
     fresh(auth_deadline)?;
-    let (configuration, bootstrap) =
-        assembly::assemble().map_err(|_| LaunchError::Runtime("fixed core assembly failed"))?;
+    let (configuration, bootstrap) = assembly::assemble_gameplay(
+        ironleaf_session_policy::SessionPolicy::Diagnostic,
+        config.gameplay(),
+    )
+    .map_err(|_| LaunchError::Runtime("configured core assembly failed"))?;
     let world_store = match config.world_mode() {
         crate::config::WorldMode::Fresh => {
             ensure_fresh_root(&config)?;

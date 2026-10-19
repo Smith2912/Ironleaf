@@ -10,12 +10,23 @@ pub const WORKER_LIMIT: Duration = Duration::from_secs(210);
 #[derive(Debug)]
 pub struct RailwayConfig {
     membership: UuidAllowlist,
+    gameplay: crate::gameplay_mode::GameplayMode,
 }
 impl RailwayConfig {
     pub fn new(uuid: &str) -> Result<Self, MembershipError> {
         Ok(Self {
             membership: UuidAllowlist::single(uuid)?,
+            gameplay: Default::default(),
         })
+    }
+    pub fn gameplay(&self) -> crate::gameplay_mode::GameplayMode {
+        self.gameplay
+    }
+    /// Pure source configuration; this does not change the fixed Railway
+    /// session policy, membership, process resources or deployment permission.
+    pub fn with_gameplay(mut self, gameplay: crate::gameplay_mode::GameplayMode) -> Self {
+        self.gameplay = gameplay;
+        self
     }
     pub fn bind(&self) -> SocketAddr {
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 25565))
