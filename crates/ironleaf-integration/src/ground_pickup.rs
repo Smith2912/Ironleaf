@@ -91,6 +91,9 @@ impl PreparedGroundPickup<'_> {
     pub fn preview_inventory(&self) -> &Inventory {
         self.inventory.preview_inventory()
     }
+    pub fn preview_ground(&self) -> &[GroundItem] {
+        self.ground.preview()
+    }
     pub fn report(&self) -> PickupReport {
         self.report
     }

@@ -144,6 +144,20 @@ impl ChunkEditor {
         self.world.block(position)
     }
 
+    /// Bounded nonallocating count of matching explicit world entries. Implicit
+    /// default cells are not counted; callers must not treat this as their volume.
+    pub fn count_state_entries(
+        &self,
+        state: BlockState,
+        maximum_entries: usize,
+    ) -> Result<usize, SnapshotCaptureError> {
+        if maximum_entries > MAXIMUM_STAGED_WORLD_ENTRIES {
+            return Err(SnapshotCaptureError::Capacity);
+        }
+        self.world
+            .count_state_entries(self.position, state, maximum_entries)
+    }
+
     /// Bounded immutable source capture for projection preflight. This does not
     /// acknowledge a checkpoint or certify a persisted generation as durable.
     pub fn capture_projection_source(

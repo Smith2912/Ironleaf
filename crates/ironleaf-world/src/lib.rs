@@ -132,6 +132,24 @@ impl ChunkStore {
         })
     }
 
+    /// Count matching explicit entries without copying or enumerating implicit
+    /// default cells. The complete loaded-entry shape is bounded before scanning.
+    pub fn count_state_entries(
+        &self,
+        position: ChunkPos,
+        state: BlockState,
+        maximum_entries: usize,
+    ) -> Result<usize, SnapshotCaptureError> {
+        let entries = self
+            .chunks
+            .get(&position)
+            .ok_or(SnapshotCaptureError::Unavailable)?;
+        if entries.len() > maximum_entries {
+            return Err(SnapshotCaptureError::Capacity);
+        }
+        Ok(entries.values().filter(|&&value| value == state).count())
+    }
+
     /// Count before fallible Vec reservation, then copy exact sorted entries.
     /// No mutation or I/O; BTree allocations are not involved in this capture.
     pub fn try_snapshot_chunk(

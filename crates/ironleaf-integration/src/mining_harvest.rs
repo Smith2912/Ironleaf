@@ -1,0 +1,377 @@
+//! Original integer-anchor harvest composition, not a native/fractional session.
+//! The host must bind these owners and explicit synthetic profiles to one session.
+use crate::ground_pickup::{
+    PickupError, PickupIntent, PickupPolicy, PickupReport, PreparedGroundPickup,
+    prepare_ground_pickup,
+};
+use crate::{
+    action_sequence::SequenceError,
+    actors::{
+        ActorError, ActorToolWearError, ActorToolWearReport, ActorView, Actors,
+        PreparedActorToolWear,
+    },
+    edit_owner::{ChunkEditor, StagedEditError},
+    mining_progress::{MiningProgress, MiningProof, MiningRefusal, PreparedMiningChange},
+    mining_resources::{
+        MiningResourceError, MiningResourceSnapshot, MiningResources, PreparedResourceTransition,
+        ResourceEffect, ResourceView,
+    },
+};
+use ironleaf_model::BlockPos;
+use ironleaf_sim::{
+    BlockCommand, BlockEvent,
+    ground_items::{GroundChange, GroundItem, GroundItemError, GroundItems, PreparedGroundChange},
+    inventory::{
+        Inventory, InventorySession, InventoryTransactionError, PreparedInventoryRevision, Stack,
+    },
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HarvestPolicy {
+    pub wear_cost: u32,
+    pub pickup_delay: u64,
+    pub maximum_staged_slots: usize,
+    pub maximum_staged_entries: usize,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HarvestIntent {
+    pub sequence: i32,
+    pub target: BlockPos,
+    pub menu_revision: u64,
+    pub ground_revision: u64,
+    pub resource_revision: u64,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HarvestError {
+    Policy,
+    Profile,
+    Invariant,
+    Sequence(SequenceError),
+    Mining(MiningRefusal),
+    Actor(ActorError),
+    Tool(ActorToolWearError),
+    World(StagedEditError),
+    Ground(GroundItemError),
+    Menu(InventoryTransactionError),
+    Resource(MiningResourceError),
+    StaleGround,
+    Pickup(PickupError),
+}
+
+/// The same ledger is retained across collection; no block-derived unit is
+/// created, lost or credited separately from its actual ground/storage guards.
+#[must_use = "admit all pickup output before commit, or discard unchanged"]
+pub struct PreparedAccountedPickup<'a> {
+    pickup: PreparedGroundPickup<'a>,
+    resources: PreparedResourceTransition<'a>,
+    _editor: &'a ChunkEditor,
+}
+impl PreparedAccountedPickup<'_> {
+    pub fn report(&self) -> PickupReport {
+        self.pickup.report()
+    }
+    pub fn preview_inventory(&self) -> &Inventory {
+        self.pickup.preview_inventory()
+    }
+    pub fn preview_ground(&self) -> &[GroundItem] {
+        self.pickup.preview_ground()
+    }
+    pub fn commit(self) -> PickupReport {
+        self.resources.commit();
+        self.pickup.commit()
+    }
+}
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_accounted_pickup<'a>(
+    actors: &'a mut Actors,
+    menu: &'a mut InventorySession,
+    ground: &'a mut GroundItems,
+    editor: &'a ChunkEditor,
+    resources: &'a mut MiningResources,
+    intent: PickupIntent,
+    policy: PickupPolicy,
+    expected_resource_revision: u64,
+) -> Result<PreparedAccountedPickup<'a>, HarvestError> {
+    let actor = actors.view(intent.actor).map_err(HarvestError::Actor)?;
+    resources
+        .validate(ResourceView {
+            editor,
+            inventory: actor.inventory,
+            cursor: menu.cursor(),
+            ground: ground.items(),
+        })
+        .map_err(HarvestError::Resource)?;
+    let pickup = prepare_ground_pickup(actors, menu, ground, intent, policy)
+        .map_err(HarvestError::Pickup)?;
+    let resources = resources
+        .prepare_transition(
+            expected_resource_revision,
+            ResourceEffect::Conserve,
+            ResourceView {
+                editor,
+                inventory: pickup.preview_inventory(),
+                cursor: pickup.report().inventory.cursor,
+                ground: pickup.preview_ground(),
+            },
+        )
+        .map_err(HarvestError::Resource)?;
+    Ok(PreparedAccountedPickup {
+        pickup,
+        resources,
+        _editor: editor,
+    })
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HarvestReport {
+    pub proof: MiningProof,
+    pub block: BlockEvent,
+    pub tool: Option<ActorToolWearReport>,
+    pub drop: Option<GroundItem>,
+    pub menu_revision: u64,
+    pub resources: MiningResourceSnapshot,
+}
+enum ActorStage<'a> {
+    Hand(ActorView<'a>),
+    Tool(PreparedActorToolWear<'a>),
+}
+impl ActorStage<'_> {
+    fn inventory(&self) -> &Inventory {
+        match self {
+            Self::Hand(actor) => actor.inventory,
+            Self::Tool(tool) => tool.preview_inventory(),
+        }
+    }
+    fn tool(&self) -> Option<ActorToolWearReport> {
+        match self {
+            Self::Hand(_) => None,
+            Self::Tool(tool) => Some(tool.report()),
+        }
+    }
+    fn commit(self) {
+        if let Self::Tool(tool) = self {
+            tool.commit();
+        }
+    }
+}
+enum GroundStage<'a> {
+    Hand(&'a GroundItems),
+    Drop(PreparedGroundChange<'a>),
+}
+impl GroundStage<'_> {
+    fn preview(&self) -> &[GroundItem] {
+        match self {
+            Self::Hand(ground) => ground.items(),
+            Self::Drop(ground) => ground.preview(),
+        }
+    }
+    fn commit(self) {
+        if let Self::Drop(ground) = self {
+            ground.commit();
+        }
+    }
+}
+enum MenuStage<'a> {
+    Hand(&'a InventorySession),
+    Tool(PreparedInventoryRevision<'a>),
+}
+impl MenuStage<'_> {
+    fn revision(&self) -> u64 {
+        match self {
+            Self::Hand(menu) => menu.revision(),
+            Self::Tool(menu) => menu.revision(),
+        }
+    }
+    fn commit(self) {
+        if let Self::Tool(menu) = self {
+            menu.commit();
+        }
+    }
+}
+/// All owner guards remain borrowed until complete preview output is admitted.
+/// No fallible operation, allocation or callback occurs during publication.
+#[must_use = "reserve the complete harvest output before commit, or discard unchanged"]
+pub struct PreparedHarvest<'a> {
+    progress: PreparedMiningChange<'a>,
+    actor: ActorStage<'a>,
+    ground: GroundStage<'a>,
+    menu: MenuStage<'a>,
+    resources: PreparedResourceTransition<'a>,
+    editor: &'a mut ChunkEditor,
+    candidate: ChunkEditor,
+    report: HarvestReport,
+}
+impl PreparedHarvest<'_> {
+    pub fn report(&self) -> HarvestReport {
+        self.report
+    }
+    pub fn preview_inventory(&self) -> &Inventory {
+        self.actor.inventory()
+    }
+    pub fn preview_editor(&self) -> &ChunkEditor {
+        &self.candidate
+    }
+    pub fn preview_ground(&self) -> &[GroundItem] {
+        self.ground.preview()
+    }
+    pub fn commit(self) -> HarvestReport {
+        *self.editor = self.candidate;
+        self.actor.commit();
+        self.ground.commit();
+        self.menu.commit();
+        self.resources.commit();
+        // Successful preparation fixed the result; this cannot now refuse.
+        let _ = self.progress.commit();
+        self.report
+    }
+}
+const _: () = assert!(core::mem::size_of::<PreparedHarvest<'static>>() <= 4096);
+
+/// One material block is replaced by the editor's explicit default. The matching
+/// tool spends its configured cost and creates exactly one resource; hand mining
+/// destroys exactly one material unit and creates none. This is an original
+/// finite policy, not qualified Minecraft hardness/loot/reach behavior.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_harvest<'a>(
+    progress: &'a mut MiningProgress,
+    actors: &'a mut Actors,
+    editor: &'a mut ChunkEditor,
+    ground: &'a mut GroundItems,
+    menu: &'a mut InventorySession,
+    resources: &'a mut MiningResources,
+    intent: HarvestIntent,
+    policy: HarvestPolicy,
+) -> Result<PreparedHarvest<'a>, HarvestError> {
+    if policy.wear_cost == 0
+        || policy.maximum_staged_slots > ironleaf_sim::inventory::MAXIMUM_TRANSACTION_SLOTS
+        || policy.maximum_staged_entries > crate::edit_owner::MAXIMUM_STAGED_WORLD_ENTRIES
+    {
+        return Err(HarvestError::Policy);
+    }
+    if intent.ground_revision != ground.revision() {
+        return Err(HarvestError::StaleGround);
+    }
+    if intent.menu_revision != menu.revision() {
+        return Err(HarvestError::Menu(
+            InventoryTransactionError::StaleRevision {
+                expected: intent.menu_revision,
+                actual: menu.revision(),
+            },
+        ));
+    }
+    let cursor = menu.cursor();
+    let prepared_progress = progress
+        .prepare_finish(intent.sequence, intent.target, actors, editor, ground)
+        .map_err(HarvestError::Sequence)?;
+    let proof = prepared_progress
+        .outcome()
+        .map_err(HarvestError::Mining)?
+        .ok_or(HarvestError::Invariant)?;
+    if proof.profile() != resources.snapshot().profile {
+        return Err(HarvestError::Profile);
+    }
+    let attempt = proof.attempt();
+    let actor = actors.view(attempt.actor()).map_err(HarvestError::Actor)?;
+    resources
+        .validate(ResourceView {
+            editor,
+            inventory: actor.inventory,
+            cursor,
+            ground: ground.items(),
+        })
+        .map_err(HarvestError::Resource)?;
+    let (candidate, event, _, _) = editor
+        .stage_changed(
+            BlockCommand {
+                position: intent.target,
+                expected: proof.profile().material(),
+                replacement: editor.default_state(),
+            },
+            policy.maximum_staged_entries,
+        )
+        .map_err(HarvestError::World)?
+        .into_parts();
+    let actor = if attempt.suitable_tool() {
+        ActorStage::Tool(
+            actors
+                .prepare_tool_wear(
+                    attempt.actor(),
+                    attempt.custody().actor_revision,
+                    attempt.selected_slot(),
+                    attempt.held().ok_or(HarvestError::Invariant)?,
+                    policy.wear_cost,
+                    policy.maximum_staged_slots,
+                )
+                .map_err(HarvestError::Tool)?,
+        )
+    } else {
+        ActorStage::Hand(actors.view(attempt.actor()).map_err(HarvestError::Actor)?)
+    };
+    let tool = actor.tool();
+    let ground = if tool.is_some() {
+        GroundStage::Drop(
+            ground
+                .prepare_spawn(
+                    intent.ground_revision,
+                    intent.target,
+                    Stack::new(proof.profile().resource(), 1)
+                        .map_err(|_| HarvestError::Invariant)?,
+                    policy.pickup_delay,
+                )
+                .map_err(HarvestError::Ground)?,
+        )
+    } else {
+        GroundStage::Hand(ground)
+    };
+    let dropped = match &ground {
+        GroundStage::Drop(guard) => match guard.change() {
+            GroundChange::Spawned(item) => Some(item),
+            _ => return Err(HarvestError::Invariant),
+        },
+        GroundStage::Hand(_) => None,
+    };
+    let effect = match tool {
+        Some(tool) => ResourceEffect::ToolBreak {
+            spent: tool.spent,
+            broke: tool.after.is_none(),
+        },
+        None => ResourceEffect::HandBreak,
+    };
+    let resources = resources
+        .prepare_transition(
+            intent.resource_revision,
+            effect,
+            ResourceView {
+                editor: &candidate,
+                inventory: actor.inventory(),
+                cursor,
+                ground: ground.preview(),
+            },
+        )
+        .map_err(HarvestError::Resource)?;
+    let menu = if tool.is_some() {
+        MenuStage::Tool(
+            menu.prepare_external_revision(intent.menu_revision)
+                .map_err(HarvestError::Menu)?,
+        )
+    } else {
+        MenuStage::Hand(menu)
+    };
+    let report = HarvestReport {
+        proof,
+        block: event,
+        tool,
+        drop: dropped,
+        menu_revision: menu.revision(),
+        resources: resources.preview(),
+    };
+    Ok(PreparedHarvest {
+        progress: prepared_progress,
+        actor,
+        ground,
+        menu,
+        resources,
+        editor,
+        candidate,
+        report,
+    })
+}

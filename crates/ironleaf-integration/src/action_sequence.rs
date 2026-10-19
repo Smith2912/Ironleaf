@@ -94,6 +94,11 @@ impl ActionSequence {
     pub fn attempt(&self) -> Option<BreakAttempt> {
         self.attempt
     }
+    /// Trusted selection/correction cancellation preserves receipt and replay
+    /// high-water custody. Clearing an attempt can never grant a block effect.
+    pub fn cancel_attempt(&mut self) {
+        self.attempt = None;
+    }
     /// Only direction and abort controls; never start, finish or retarget.
     /// Cancellation can clear matching stale custody but cannot grant an effect.
     pub fn stage_control(

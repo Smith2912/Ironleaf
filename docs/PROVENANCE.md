@@ -746,3 +746,15 @@ dependencies were read or imported. No live entities, drops, mining grant,
 filesystem reconnect or Minecraft pickup compatibility is established. See
 GROUND_ITEM_CUSTODY_MILESTONE.md for exact contracts and unconnected persistence,
 resource-source, protocol and native/client gates. Earlier exposure is preserved.
+
+## Original timed harvest and resource-budget composition
+
+Existing original action sequencing, actor/world revisions, typed tool wear,
+inventory cursor and bounded ground-item owners were composed with a finite
+resource ledger. Explicit synthetic durations and opaque profile IDs exercise
+timing, block/drop/storage conservation, final use and output discard without
+selecting a target-version profile. No foreign code, archive, registry dataset,
+item/entity mapping, timing constant, asset or dependency was read or imported.
+MINING_RESOURCE_ACCOUNTING_MILESTONE.md records exact ownership contracts and
+unfinished native/fractional geometry, persistence, placement and protocol gates.
+Earlier exposure and notices are preserved.
