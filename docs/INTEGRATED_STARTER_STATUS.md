@@ -1,6 +1,8 @@
 # Ironleaf controlled-chunk integration status
 
-Integration branch: `codex/playable-chunk-integration-20261019`.
+Sealed integration branch: `codex/playable-chunk-integration-20261019`, checked
+commit `977464e412e27786ad6a498932fb293ad0d5d37a`.
+Current reversible followup: `codex/persistent-session-followup-20261019`.
 Starting main: `b620bec221b62d2373c144732026fa3bc603aa6c`.
 Reviewed action checkpoint: `6ba0823ae8faa76fc61285244e391488ad52807a`.
 The prior owner was contacted before implementation; their clean checkpoint was
@@ -36,14 +38,14 @@ shared terminal forwarding regions were explicitly coordinated with the lead.
 | Dig start/cancel/finish and placement | Tested in simulated combined flows | Selected inventory debit, actor/world custody, body/support protections; breaking creates no drops. |
 | Inventory pickup/split/merge/move/hotbar swap | Implemented; model and combined-driver tests | Authoritative36-slot storage/cursor, output preflight, replay/stale correction, selected-slot projection. Real client menu acceptance remains unproved. |
 | Close/output failure/disconnect custody | Implemented; simulated tests | Deferred close across correction ACK, precommit output refusal and postcommit transport failure preserve items; native terminal returns complete custody. |
-| Durable authenticated reconnect | Library path tested; deployed-entrypoint wiring UNFINISHED | Existing coherent PlayableRecord, exact epoch and sealed UUID binding preserve zero-item exhaustion. Linux sync/count/epoch tests pass; actual authenticated reconnect is unproved. The unchanged Railway entrypoint uses `env -i`, stripping `IRONLEAF_SESSION_ROOT` and `IRONLEAF_SESSION_EPOCH`; workers remain disposable. Owned storage/lifecycle wiring needs separate approval, with no existing `/pumpkin` access. |
+| Durable authenticated reconnect | Opt-in library and parent sequencing implemented; native/client followup gate open | Coherent PlayableRecord, exact epoch and sealed UUID binding preserve exhaustion. Followup clean-env forwarding and save-confirmed epoch advancement enable repeated independent workers; default remains disposable. Uncertain storage/handback halts with a reconciliation marker. Actual approved writable storage, native followup checks, authenticated reconnect and deployment remain unproved. No existing `/pumpkin` access. |
 | Crafting/armor/offhand/item effects/containers | Unfinished | Explicit unsupported semantics; no item creation from untrusted claims. Shift-click/drag/drop and creative insertion remain unsupported. |
 | Supplied Ironleaf logo | Tested returned PNG in actual status module | Original source preserved; exact64x64 PNG returned byte-for-byte and embedded in binary build graph; .dockerignore admits required assets. Container execution and deployment remain unproved. |
 | RNG integer/float/double helpers | Tested finite Java numeric facts | Exact draw/bit vectors only; no claim that complete target release worldgen uses these streams. |
 | Terrain/biomes/surfaces/caves/aquifers | Unfinished | Current test chunk is synthetic. No vanilla generation equality result. |
 | Structures/features/neighbor generation | Unfinished | Empty display neighbors are not generated terrain. New fixture admission requires complete primary neighbor exports. |
-| Reference fixtures | Tooling tested with synthetic fixtures; real oracle blocked | Exact version/server metadata identified; missing reviewed exporter, settings/mappings, isolation verification and frozen tick boundary. No fabricated vanilla outputs. |
-| Final Linux test/lint/build checks | Exact final task receipt is authoritative | The Linux validation task supplies `INTEGRATED_LINUX_VALIDATION_RECEIPT.json` at `/workspace/integrated-validation-final/INTEGRATED_LINUX_VALIDATION_RECEIPT.json`, with exact final source/binary identities, commands, counts and log hashes. The receipt is produced after the final commit and kept outside the source/build graph to avoid a self-referencing commit identity. Windows checks alone do not establish Linux sync or the pinned native OpenSSL build. |
+| Reference fixtures | Admission and lossless NBT tooling tested synthetically; real oracle blocked | Exact official26.3 artifact acquired outside product graph; zero real fixtures. New bounded offline raw/gzip/zlib capture preserves all typed NBT; it is not a complete region/section extractor. Missing release-pinned framing/palettes, exporter, settings/mappings, isolation and frozen tick boundary. |
+| Final Linux test/lint/build checks | Sealed candidate passed; followup exact-commit receipt pending | The existing `/workspace/integrated-validation-final/INTEGRATED_LINUX_VALIDATION_RECEIPT.json` proves only sealed977464e4:998 workspace passes/1ignore,50Railway passes,15Python passes, lint/fmt/release pass. The followup requires its own final Linux/native and shell receipt; historical green results cannot qualify changed source. Receipts stay outside the source/build graph. |
 | Real Minecraft-client controlled-chunk playtest | Unproved | Requires approved candidate runtime/deployment and actual authenticated client; simulated driver tests are not this gate. |
 
 ## Independent review closure
