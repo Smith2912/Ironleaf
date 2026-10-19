@@ -780,3 +780,15 @@ were imported for this composition. Fixtures use opaque original profiles and
 synthetic timing/physics. RESOURCE_HAND_HOST_MILESTONE.md records supported
 in-process behavior and the remaining native/tool/entity/client gates. Earlier
 exposure, notices and source-derived candidate evidence remain unchanged.
+
+## Original native hand-resource custody composition
+
+The explicit original hand-only host now composes with the existing native
+reservation/reprojection and coherent SessionStore. Fresh budgets derive only
+from the completed owned synthetic fixture; saved projections retain paired
+ledger/ground state and the saved clock. Independent save authority prevents
+budget replacement or mode erasure. Scripted fragmented transport and Unix
+filesystem tests use existing original fixtures and finite policies. No foreign
+implementation, archive, generated registry data, new packet facts or game assets
+were read or imported for this work. NATIVE_RESOURCE_HAND_MILESTONE.md separates
+source/tests from unfinished runtime, client and vanilla-generation evidence.

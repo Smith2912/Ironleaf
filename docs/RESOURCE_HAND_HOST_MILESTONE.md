@@ -11,8 +11,10 @@ Admission requires saved resource custody, an explicit resource/timing policy an
 motion profile. The hand-only projector accepts the existing mapped plain item
 at count<=8 and an empty ground-item list. Tools, worn stacks, unknown items and
 ground entities refuse before publishing initial inventory output. The previous
-constructors reject resource owners; native assembly still rejects resource
-snapshots before copying. No launcher or production mode is enabled here.
+constructors reject resource owners; ordinary native projections still reject
+resource snapshots before copying. NATIVE_RESOURCE_HAND_MILESTONE.md subsequently
+adds a separate explicit hand-only reservation/save path. No launcher or
+production mode is enabled here.
 
 One action-custody enum contains either the legacy ActionSequence or the existing
 MiningProgress with its own ActionSequence. Resource mining, placement, refusal

@@ -62,6 +62,143 @@ pub fn assemble_motion(
     Ok((exchange()?, bootstrap))
 }
 
+/// Explicit original hand-only resource policy. No launcher or default selects
+/// this mode. Budget creation is confined to the complete fresh owned yard.
+pub fn assemble_resource_hand_motion(
+    policy: ironleaf_session_policy::SessionPolicy,
+    profile: ironleaf_sim::player_motion::MotionProfile,
+    config: ironleaf_integration::fractional_survival::ResourceModeConfig,
+) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    validate_hand_config(config)?;
+    let mut parts = host()?.into_motion_session_parts().map_err(show)?;
+    let ground = ironleaf_sim::ground_items::GroundItems::new(0, 0).map_err(show)?;
+    let ledger = ironleaf_integration::mining_resources::MiningResources::fresh(
+        config.profile(),
+        ironleaf_integration::mining_resources::ResourceView {
+            editor: &parts.editor,
+            inventory: &parts.actor.inventory,
+            cursor: parts.cursor.cursor(),
+            ground: ground.items(),
+        },
+    )
+    .map_err(show)?;
+    parts.resources = Some(
+        ironleaf_integration::resource_custody::ResourceSessionSnapshot::capture(&ground, &ledger)
+            .map_err(show)?,
+    );
+    let host = SliceHost::restore_resource_mode(parts, hand_context(), config, Some((profile, 0)))
+        .map_err(show)?
+        .with_policy(policy)
+        .map_err(show)?;
+    let bootstrap = CandidateBootstrap::new_resource_hand_motion(
+        host,
+        mapping(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)?;
+    Ok((exchange()?, bootstrap))
+}
+
+fn validate_hand_config(
+    config: ironleaf_integration::fractional_survival::ResourceModeConfig,
+) -> Result<(), String> {
+    if config.profile().material() != BlockState(9)
+        || config.profile().resource() != ItemId(23)
+        || config.profile().resource_stack_limit() != 8
+    {
+        return Err("unsupported hand resource profile".into());
+    }
+    Ok(())
+}
+fn hand_context() -> FlatContext {
+    FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    }
+}
+
+/// Borrow-preserving private projection. It never derives a fresh budget and
+/// uses the saved resource clock for both resource and motion restoration.
+pub fn bootstrap_from_resource_hand_session(
+    saved: &ironleaf_host::session_custody::SessionCustody,
+    policy: ironleaf_session_policy::SessionPolicy,
+    profile: ironleaf_sim::player_motion::MotionProfile,
+    config: ironleaf_integration::fractional_survival::ResourceModeConfig,
+) -> Result<CandidateBootstrap, String> {
+    validate_hand_config(config)?;
+    let resources = saved
+        .resource_snapshot()
+        .ok_or("resource custody missing")?;
+    if resources.ledger.profile != config.profile()
+        || resources.ledger.tool_budget != 0
+        || !resources.ground.entries.is_empty()
+        || saved.motion_snapshot().is_none()
+    {
+        return Err("unsupported hand resource custody".into());
+    }
+    let mut inventory =
+        ironleaf_sim::inventory::Inventory::new(PLAYER_CUSTODY_SLOTS, PLAYER_CUSTODY_SLOTS, 8)
+            .map_err(show)?;
+    if !matches!(
+        saved.actor().inventory.slots().len(),
+        36 | PLAYER_CUSTODY_SLOTS
+    ) {
+        return Err("saved storage shape".into());
+    }
+    for (index, stack) in saved.actor().inventory.slots().iter().copied().enumerate() {
+        inventory.set_slot(index, stack).map_err(show)?;
+    }
+    let checkpoint = saved.editor().prepare_checkpoint().map_err(show)?;
+    let editor = ironleaf_integration::edit_owner::ChunkEditor::from_stored(
+        checkpoint.snapshot().clone(),
+        saved
+            .editor()
+            .persisted_generation()
+            .ok_or("unconfirmed saved epoch")?,
+        MAXIMUM_WORLD_ENTRIES,
+    )
+    .map_err(show)?;
+    let parts = ironleaf_integration::fractional_survival::FractionalSessionParts {
+        editor,
+        actor: ironleaf_integration::actors::ActorState {
+            position: saved.actor().position,
+            inventory,
+        },
+        cursor: saved.cursor().clone(),
+        motion: saved.motion_snapshot(),
+        resources: Some(resources.clone()),
+    };
+    let host = SliceHost::restore_resource_mode(
+        parts,
+        hand_context(),
+        config,
+        Some((profile, resources.ground.tick)),
+    )
+    .map_err(show)?
+    .with_policy(policy)
+    .map_err(show)?;
+    CandidateBootstrap::new_resource_hand_motion(
+        host,
+        mapping(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)
+}
+
 /// Preauthentication reservation and postauthentication projection derive their
 /// mode from the same untouched template owner. This grants no identity evidence.
 pub(crate) fn bootstrap_from_template(
@@ -73,6 +210,14 @@ pub(crate) fn bootstrap_from_template(
         || template.batch_received()
     {
         return Err("movement template is not initial".into());
+    }
+    if let Some(config) = template.gameplay().host().resource_config() {
+        let profile = template
+            .gameplay()
+            .host()
+            .motion_profile()
+            .ok_or("resource motion missing")?;
+        return bootstrap_from_resource_hand_session(saved, template.policy(), profile, config);
     }
     match template.gameplay().host().motion_profile() {
         Some(profile) => bootstrap_from_motion_session(

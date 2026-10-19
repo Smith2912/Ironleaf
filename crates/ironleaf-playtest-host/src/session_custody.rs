@@ -7,6 +7,10 @@ use ironleaf_storage::{
 };
 use std::{path::Path, time::Instant};
 
+#[cfg(test)]
+#[path = "resource_hand_tests.rs"]
+mod resource_hand_tests;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CustodyStoreError {
     Configuration,
@@ -20,6 +24,83 @@ pub enum CustodyStoreError {
     Frozen,
     Projection,
 }
+/// Independent save authority, captured from the owned fresh template or exact
+/// loaded record. Validation of a newly constructed ledger cannot replace it.
+#[derive(Debug, Clone, Copy)]
+struct HandResourceBoundary {
+    ledger: ironleaf_integration::mining_resources::MiningResourceSnapshot,
+    ground_revision: u64,
+    tick: u64,
+    next_id: u64,
+}
+impl HandResourceBoundary {
+    fn capture(
+        snapshot: &ironleaf_integration::resource_custody::ResourceSessionSnapshot,
+    ) -> Result<Self, CustodyStoreError> {
+        let ledger = snapshot.ledger;
+        if ledger.profile.material() != ironleaf_model::BlockState(9)
+            || ledger.profile.resource() != ironleaf_sim::inventory::ItemId(23)
+            || ledger.profile.resource_stack_limit() != 8
+            || ledger.tool_budget != 0
+            || ledger.spent_wear != 0
+            || ledger.broken_tools != 0
+            || !snapshot.ground.entries.is_empty()
+        {
+            return Err(CustodyStoreError::Record);
+        }
+        Ok(Self {
+            ledger,
+            ground_revision: snapshot.ground.revision,
+            tick: snapshot.ground.tick,
+            next_id: snapshot.ground.next_id,
+        })
+    }
+    fn accepts(
+        self,
+        snapshot: &ironleaf_integration::resource_custody::ResourceSessionSnapshot,
+    ) -> bool {
+        let Ok(next) = Self::capture(snapshot) else {
+            return false;
+        };
+        next.ledger.profile == self.ledger.profile
+            && next.ledger.material_budget == self.ledger.material_budget
+            && next.ledger.tool_budget == self.ledger.tool_budget
+            && next.ledger.revision >= self.ledger.revision
+            && next.ledger.destroyed_material >= self.ledger.destroyed_material
+            && next.ground_revision == self.ground_revision
+            && next.next_id == self.next_id
+            && next.tick >= self.tick
+    }
+}
+#[derive(Debug, Clone, Copy)]
+enum ResourceAuthority {
+    Legacy,
+    Hand(HandResourceBoundary),
+    Unsupported,
+}
+impl ResourceAuthority {
+    fn from_snapshot(
+        snapshot: Option<&ironleaf_integration::resource_custody::ResourceSessionSnapshot>,
+    ) -> Self {
+        match snapshot {
+            None => Self::Legacy,
+            Some(snapshot) => match HandResourceBoundary::capture(snapshot) {
+                Ok(boundary) => Self::Hand(boundary),
+                Err(_) => Self::Unsupported,
+            },
+        }
+    }
+    fn allows(
+        self,
+        snapshot: Option<&ironleaf_integration::resource_custody::ResourceSessionSnapshot>,
+    ) -> bool {
+        match (self, snapshot) {
+            (Self::Legacy, None) => true,
+            (Self::Hand(expected), Some(snapshot)) => expected.accepts(snapshot),
+            _ => false,
+        }
+    }
+}
 pub struct SessionStore {
     store: HostStore,
     epoch: Option<u64>,
@@ -27,6 +108,7 @@ pub struct SessionStore {
     frozen: bool,
     expected_identity: Option<[u8; 16]>,
     maximum_items: Option<u64>,
+    expected_resources: ResourceAuthority,
 }
 impl std::fmt::Debug for SessionStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -100,6 +182,7 @@ impl SessionStore {
             frozen: false,
             expected_identity: None,
             maximum_items: None,
+            expected_resources: ResourceAuthority::Legacy,
         };
         if let Some(epoch) = epoch {
             let loaded =
@@ -120,6 +203,8 @@ impl SessionStore {
                 Ok(custody) => {
                     owner.expected_identity = Some(loaded.record().identities[0].key);
                     owner.maximum_items = Some(custody.item_count());
+                    owner.expected_resources =
+                        ResourceAuthority::from_snapshot(custody.resource_snapshot());
                     owner.resumed = Some(custody);
                 }
                 Err(_) => {
@@ -151,7 +236,7 @@ impl SessionStore {
     /// reserves output capacity; it grants no identity or login authority.
     #[allow(clippy::result_large_err)]
     pub fn prepare_reservation(
-        self,
+        mut self,
         policy: ironleaf_session_policy::SessionPolicy,
     ) -> Result<
         (
@@ -160,13 +245,22 @@ impl SessionStore {
         ),
         CustodyStoreFailure,
     > {
+        if !matches!(self.expected_resources, ResourceAuthority::Legacy) {
+            self.frozen = true;
+            self.store.retain_reconciliation_marker();
+            return Err(CustodyStoreFailure {
+                owner: Some(self),
+                custody: None,
+                error: CustodyStoreError::Projection,
+            });
+        }
         self.prepare_projection(|saved| crate::assembly::bootstrap_from_session(saved, policy))
     }
     /// The same unchanged bootstrap later enters sealed service admission. Mode,
     /// profile and clock are derived from its owner rather than selected twice.
     #[allow(clippy::result_large_err)]
     pub fn prepare_bootstrap_reservation(
-        self,
+        mut self,
         template: &ironleaf_host::candidate_bootstrap::CandidateBootstrap,
     ) -> Result<
         (
@@ -175,7 +269,88 @@ impl SessionStore {
         ),
         CustodyStoreFailure,
     > {
+        if let Err(error) = self.bind_resource_template(template) {
+            self.frozen = true;
+            self.store.retain_reconciliation_marker();
+            return Err(CustodyStoreFailure {
+                owner: Some(self),
+                custody: None,
+                error,
+            });
+        }
         self.prepare_projection(|saved| crate::assembly::bootstrap_from_template(saved, template))
+    }
+    fn bind_resource_template(
+        &mut self,
+        template: &ironleaf_host::candidate_bootstrap::CandidateBootstrap,
+    ) -> Result<(), CustodyStoreError> {
+        if self.frozen {
+            return Err(CustodyStoreError::Frozen);
+        }
+        let Some(config) = template.gameplay().host().resource_config() else {
+            return if matches!(self.expected_resources, ResourceAuthority::Legacy) {
+                Ok(())
+            } else {
+                Err(CustodyStoreError::Projection)
+            };
+        };
+        if matches!(self.expected_resources, ResourceAuthority::Legacy)
+            && (self.epoch.is_some() || self.resumed.is_some())
+        {
+            return Err(CustodyStoreError::Projection);
+        }
+        if template.queued_bootstrap() != ironleaf_host::candidate_bootstrap::BOOTSTRAP_PACKETS
+            || template.loaded()
+            || template.batch_received()
+        {
+            return Err(CustodyStoreError::Projection);
+        }
+        let fresh;
+        let (snapshot, count) = match self.resumed.as_ref() {
+            Some(saved) => (
+                saved
+                    .resource_snapshot()
+                    .ok_or(CustodyStoreError::Projection)?,
+                saved.item_count(),
+            ),
+            None => {
+                fresh = template
+                    .gameplay()
+                    .host()
+                    .resource_snapshot()
+                    .map_err(|_| CustodyStoreError::Projection)?
+                    .ok_or(CustodyStoreError::Projection)?;
+                let actor = template
+                    .gameplay()
+                    .host()
+                    .actor()
+                    .map_err(|_| CustodyStoreError::Projection)?;
+                let count = actor
+                    .inventory
+                    .slots()
+                    .iter()
+                    .copied()
+                    .chain([template.gameplay().host().cursor()])
+                    .flatten()
+                    .map(|stack| u64::from(stack.count()))
+                    .sum();
+                (&fresh, count)
+            }
+        };
+        if snapshot.ledger.profile != config.profile() {
+            return Err(CustodyStoreError::Projection);
+        }
+        let boundary =
+            HandResourceBoundary::capture(snapshot).map_err(|_| CustodyStoreError::Projection)?;
+        if !matches!(self.expected_resources, ResourceAuthority::Legacy)
+            && !self.expected_resources.allows(Some(snapshot))
+            || self.maximum_items.is_some_and(|maximum| count > maximum)
+        {
+            return Err(CustodyStoreError::Projection);
+        }
+        self.expected_resources = ResourceAuthority::Hand(boundary);
+        self.maximum_items = Some(count);
+        Ok(())
     }
     #[allow(clippy::result_large_err)]
     fn prepare_projection(
@@ -235,6 +410,9 @@ impl SessionStore {
             {
                 return Err(CustodyStoreError::Record);
             }
+            if !self.expected_resources.allows(custody.resource_snapshot()) {
+                return Err(CustodyStoreError::Record);
+            }
             let record = custody
                 .record(crate::config::WORLD_NAMESPACE)
                 .map_err(|_| CustodyStoreError::Record)?;
@@ -245,6 +423,7 @@ impl SessionStore {
             self.epoch = Some(receipt.generation());
             self.expected_identity = Some(record.identities[0].key);
             self.maximum_items = Some(custody.item_count());
+            self.expected_resources = ResourceAuthority::from_snapshot(custody.resource_snapshot());
             self.resumed = None;
             if receipt.durability() != Durability::FileAndDirectorySynced {
                 return Err(CustodyStoreError::Unconfirmed);

@@ -178,6 +178,7 @@ struct Trace {
     shutdown_suffix: Vec<u8>,
     injected: VecDeque<Vec<u8>>,
     write_override: Option<usize>,
+    late_bad_write: bool,
     reads: usize,
     writes: Vec<u8>,
     drops: usize,
@@ -221,7 +222,7 @@ impl CandidateTransport for Script {
         Ok(ReadResult::Bytes(n))
     }
     fn write(&mut self, s: &[u8]) -> Result<WriteResult, TransportFault> {
-        if self.bad_write {
+        if self.bad_write || self.trace.borrow().late_bad_write {
             return Ok(WriteResult::Bytes(s.len() + 1));
         }
         if self.write_cap == 0 {
@@ -537,15 +538,33 @@ fn bounded_owner(
     incoming: Vec<u8>,
     deadline: Instant,
 ) -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    bounded_owner_with_bootstrap(incoming, deadline, fixture()?)
+}
+fn bounded_owner_with_bootstrap(
+    incoming: Vec<u8>,
+    deadline: Instant,
+    bootstrap: CandidateBootstrap,
+) -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    bounded_owner_with_chunks(
+        vec![vec![2, 7, 0], vec![1, 3], incoming],
+        deadline,
+        bootstrap,
+    )
+}
+fn bounded_owner_with_chunks(
+    input: Vec<Vec<u8>>,
+    deadline: Instant,
+    bootstrap: CandidateBootstrap,
+) -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
     let trace = Rc::new(RefCell::new(Trace::default()));
     let transport = Script {
         trace: trace.clone(),
-        input: vec![vec![2, 7, 0], vec![1, 3], incoming].into(),
+        input: input.into(),
         write_cap: 4096,
         bad_write: false,
     };
     Ok((
-        BoundedConnection::new_bounded(transport, exchange()?, fixture()?, deadline)
+        BoundedConnection::new_bounded(transport, exchange()?, bootstrap, deadline)
             .map_err(show)?,
         trace,
     ))
@@ -1994,4 +2013,562 @@ fn player_input_preserves_existing_envelope_limit() -> Result<(), String> {
     assert_eq!(t.borrow().drops, 1);
     assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 17);
     Ok(())
+}
+
+mod resource_framed {
+    use super::*;
+    use ironleaf_integration::{
+        actors::ActorState,
+        edit_owner::ChunkEditor,
+        fractional_survival::{FractionalSessionParts, ResourceModeConfig},
+        mining_harvest::HarvestPolicy,
+        mining_progress::MiningTiming,
+        mining_resources::{MiningResourceProfile, MiningResources, ResourceView},
+        resource_custody::ResourceSessionSnapshot,
+    };
+    use ironleaf_java::{
+        gameplay::{self, PlayerAction, ServerboundGameplay, UseItemOn},
+        teleport::{self, TeleportAccept, TeleportLimits},
+    };
+    use ironleaf_model::BlockPos;
+    use ironleaf_sim::{
+        ground_items::GroundItems,
+        inventory::{Inventory, InventorySession, Stack},
+        player_motion::{MotionProfile, MotionSnapshot},
+    };
+    use ironleaf_world::{ChunkSnapshot, LocalBlockPos};
+    const TARGET: BlockPos = BlockPos { x: 10, y: 1, z: 8 };
+    fn resource_fixture() -> Result<CandidateBootstrap, String> {
+        let mut entries = Vec::new();
+        for x in 0..16 {
+            for z in 0..16 {
+                entries.push((LocalBlockPos { x, y: 0, z }, BlockState(9)));
+            }
+        }
+        entries.push((LocalBlockPos { x: 10, y: 1, z: 8 }, BlockState(9)));
+        entries.sort_by_key(|e| e.0);
+        let editor = ChunkEditor::new(
+            ChunkSnapshot {
+                position: ChunkPos { x: 0, z: 0 },
+                default_state: BlockState(2),
+                entries,
+            },
+            512,
+        )
+        .map_err(show)?;
+        let mut inventory = Inventory::new(41, 41, 8).map_err(show)?;
+        for (slot, count) in [(0, 4), (1, 2), (36, 1), (40, 1)] {
+            inventory
+                .set_slot(slot, Some(Stack::new(ItemId(23), count).map_err(show)?))
+                .map_err(show)?;
+        }
+        let cursor = InventorySession::new();
+        let ground = GroundItems::new(8, 64).map_err(show)?;
+        let profile = MiningResourceProfile::new(BlockState(9), ItemId(23), 8, ItemId(24), 10)
+            .map_err(show)?;
+        let ledger = MiningResources::fresh(
+            profile,
+            ResourceView {
+                editor: &editor,
+                inventory: &inventory,
+                cursor: None,
+                ground: ground.items(),
+            },
+        )
+        .map_err(show)?;
+        let resources = ResourceSessionSnapshot::capture(&ground, &ledger).map_err(show)?;
+        let config = ResourceModeConfig::new(
+            profile,
+            MiningTiming::new(4, 2).map_err(show)?,
+            HarvestPolicy {
+                wear_cost: 1,
+                pickup_delay: 2,
+                maximum_staged_slots: 41,
+                maximum_staged_entries: 512,
+            },
+            8,
+            64,
+            2.0,
+        )
+        .map_err(show)?;
+        let host = SliceHost::restore_resource_mode(
+            FractionalSessionParts {
+                editor,
+                actor: ActorState {
+                    position: BlockPos { x: 8, y: 1, z: 8 },
+                    inventory,
+                },
+                cursor,
+                motion: None,
+                resources: Some(resources),
+            },
+            FlatContext {
+                dimension_id: 0,
+                biome_id: 0,
+                minimum_y: -4,
+                maximum_y: 8,
+            },
+            config,
+            Some((MotionProfile::new(0.5, 0.125, 1.0, 4.0).map_err(show)?, 0)),
+        )
+        .map_err(show)?;
+        CandidateBootstrap::new_resource_hand_motion(
+            host,
+            mapping(),
+            BootstrapSpec {
+                player_id: 1,
+                seed: 0,
+                sea_level: 0,
+            },
+            limits(),
+            &mut budget(),
+        )
+        .map_err(show)
+    }
+    fn frame(id: i32, body: &[u8]) -> Result<Vec<u8>, String> {
+        encode_uncompressed(
+            id,
+            body,
+            FrameLimits {
+                maximum_body_bytes: 4096,
+                maximum_length_prefix_bytes: 5,
+            },
+        )
+        .map_err(show)
+    }
+    fn game(value: ServerboundGameplay) -> Result<Vec<u8>, String> {
+        let body =
+            gameplay::encode_serverbound(&value, limits().gameplay.gameplay).map_err(show)?;
+        frame(value.id(), body.as_bytes())
+    }
+    fn action(status: u8, sequence: i32) -> Result<Vec<u8>, String> {
+        game(ServerboundGameplay::Action(PlayerAction {
+            action: status,
+            packed_position: ironleaf_java::packed_position::pack(TARGET.x, TARGET.y, TARGET.z)
+                .map_err(show)?,
+            face: 1,
+            sequence,
+        }))
+    }
+    fn ack() -> Result<Vec<u8>, String> {
+        let body = teleport::encode_accept(
+            TeleportAccept {
+                id: 1,
+                position: [8.5, 1.0, 8.5],
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            TeleportLimits {
+                maximum_payload_bytes: 80,
+            },
+        )
+        .map_err(show)?;
+        frame(teleport::ACCEPT_ID, body.as_bytes())
+    }
+    fn loading() -> Result<Vec<u8>, String> {
+        let mut bytes = frame(0x0b, &1.0_f32.to_be_bytes())?;
+        bytes.extend(frame(0x2c, &[])?);
+        bytes.extend(ack()?);
+        Ok(bytes)
+    }
+    fn clock(c: &BoundedConnection<Script>) -> Result<u64, String> {
+        Ok(c.bootstrap()
+            .gameplay()
+            .host()
+            .resource_snapshot()
+            .map_err(show)?
+            .ok_or("resources")?
+            .ground
+            .tick)
+    }
+    fn pump(c: &mut BoundedConnection<Script>, steps: usize) -> Result<(), String> {
+        for _ in 0..steps {
+            c.poll().map_err(show)?;
+        }
+        Ok(())
+    }
+    fn inject(
+        c: &mut BoundedConnection<Script>,
+        t: &Rc<RefCell<Trace>>,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        if !bytes.is_empty() {
+            t.borrow_mut().injected.push_back(bytes);
+        }
+        pump(c, 24)
+    }
+    fn fragments(
+        c: &mut BoundedConnection<Script>,
+        t: &Rc<RefCell<Trace>>,
+        bytes: &[u8],
+        split: usize,
+    ) -> Result<(), String> {
+        if split != 0 {
+            t.borrow_mut().injected.push_back(bytes[..split].to_vec());
+        }
+        if split != bytes.len() {
+            t.borrow_mut().injected.push_back(bytes[split..].to_vec());
+        }
+        pump(c, 64)
+    }
+    fn configured() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+        let (mut c, t) = bounded_owner_with_chunks(
+            vec![vec![2], vec![7, 0], vec![1], vec![3]],
+            Instant::now() + Duration::from_secs(30),
+            resource_fixture()?,
+        )?;
+        pump(&mut c, 128)?;
+        assert_eq!(c.configuration_phase(), ExchangePhase::CandidateComplete);
+        assert_eq!(c.bootstrap().queued_bootstrap(), 0);
+        assert_eq!(c.observation().pending_output_bytes, 0);
+        assert_eq!(clock(&c)?, 0);
+        Ok((c, t))
+    }
+    fn ready(split: usize) -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+        let (mut c, t) = configured()?;
+        let bytes = loading()?;
+        fragments(&mut c, &t, &bytes, split.min(bytes.len()))?;
+        assert!(c.bootstrap().ready_for_actions());
+        assert_eq!(clock(&c)?, 0);
+        assert_eq!(t.borrow().actions, 0);
+        Ok((c, t))
+    }
+    fn tick(c: &mut BoundedConnection<Script>) -> Result<(), String> {
+        c.tick().map_err(show)?;
+        pump(c, 24)
+    }
+    fn click(c: &BoundedConnection<Script>) -> Result<Vec<u8>, String> {
+        fn vi(out: &mut Vec<u8>, n: i32) {
+            let (raw, len) = ironleaf_wire::primitive::encode_varint(n);
+            out.extend_from_slice(&raw[..len]);
+        }
+        let mut body = vec![0];
+        vi(&mut body, c.bootstrap().gameplay().inventory_state());
+        body.extend(36i16.to_be_bytes());
+        body.extend([1, 0]);
+        vi(&mut body, 1);
+        body.extend(36i16.to_be_bytes());
+        body.extend([1, 1, 2, 0, 0]);
+        body.extend([1, 1, 2, 0, 0]);
+        frame(0x12, &body)
+    }
+    #[derive(Debug, PartialEq)]
+    struct State {
+        world: ChunkSnapshot,
+        world_revision: u64,
+        inventory: Inventory,
+        actor_revision: u64,
+        cursor: Option<Stack>,
+        menu: u64,
+        resources: Option<ResourceSessionSnapshot>,
+        motion: Option<MotionSnapshot>,
+        tick: u64,
+        inputs: u16,
+        actions: u16,
+        selected: u8,
+        wire_state: i32,
+        pending_ack: Option<i32>,
+    }
+    fn state(c: &BoundedConnection<Script>) -> Result<State, String> {
+        let g = c.bootstrap().gameplay();
+        let h = g.host();
+        let actor = h.actor().map_err(show)?;
+        Ok(State {
+            world: h
+                .editor()
+                .prepare_checkpoint()
+                .map_err(show)?
+                .snapshot()
+                .clone(),
+            world_revision: h.editor().revision(),
+            inventory: actor.inventory.clone(),
+            actor_revision: actor.revision,
+            cursor: h.cursor(),
+            menu: h.inventory_session_revision(),
+            resources: h.resource_snapshot().map_err(show)?,
+            motion: h.motion_snapshot(),
+            tick: g.ground_tick(),
+            inputs: g.accepted_inputs(),
+            actions: h.accepted_actions(),
+            selected: g.selected(),
+            wire_state: g.inventory_state(),
+            pending_ack: g.pending_ack(),
+        })
+    }
+
+    #[test]
+    fn resource_configuration_loading_and_fragmented_ack_gate_both_clocks() -> Result<(), String> {
+        for first in [0x0b, 0x2c] {
+            let (mut c, t) = configured()?;
+            let before = state(&c)?;
+            assert!(matches!(
+                c.tick(),
+                Err(DiagnosticError::Bootstrap(BootstrapError::LoadingPending))
+            ));
+            assert_eq!(state(&c)?, before);
+            let first_body = if first == 0x0b {
+                1.0_f32.to_be_bytes().to_vec()
+            } else {
+                Vec::new()
+            };
+            let one = frame(first, &first_body)?;
+            fragments(&mut c, &t, &one, 1)?;
+            assert!(!c.bootstrap().ready_for_actions());
+            assert_eq!(clock(&c)?, 0);
+            assert!(matches!(
+                c.tick(),
+                Err(DiagnosticError::Bootstrap(BootstrapError::LoadingPending))
+            ));
+            let second = if first == 0x0b {
+                frame(0x2c, &[])?
+            } else {
+                frame(0x0b, &1.0_f32.to_be_bytes())?
+            };
+            inject(&mut c, &t, second)?;
+            assert!(!c.bootstrap().ready_for_actions());
+            assert_eq!(clock(&c)?, 0);
+            assert!(matches!(
+                c.tick(),
+                Err(DiagnosticError::Bootstrap(BootstrapError::LoadingPending))
+            ));
+            let bytes = ack()?;
+            inject(&mut c, &t, bytes[..2].to_vec())?;
+            assert!(!c.bootstrap().ready_for_actions());
+            assert_eq!(clock(&c)?, 0);
+            inject(&mut c, &t, bytes[2..].to_vec())?;
+            assert!(c.bootstrap().ready_for_actions());
+            assert_eq!(clock(&c)?, 0);
+            assert_eq!(c.bootstrap().gameplay().ground_tick(), 0);
+            inject(&mut c, &t, action(0, 1)?)?;
+            assert_eq!(clock(&c)?, 0);
+            tick(&mut c)?;
+            assert_eq!(clock(&c)?, 1);
+            assert_eq!(c.bootstrap().gameplay().ground_tick(), 1);
+            assert_eq!(
+                c.bootstrap()
+                    .gameplay()
+                    .host()
+                    .editor()
+                    .block(TARGET)
+                    .map_err(show)?,
+                BlockState(9)
+            );
+            let parts = c.close_into_session_parts().map_err(show)?;
+            assert_eq!(parts.resources.ok_or("terminal resources")?.ground.tick, 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resource_hand_cursor_placement_and_terminal_record_survive_sampled_frame_splits()
+    -> Result<(), String> {
+        let mut sequence = Vec::new();
+        for (status, seq) in [(0, 1), (1, 0), (2, 0), (0, 2), (3, 3)] {
+            sequence.extend(action(status, seq)?);
+        }
+        for split in [0, 1, sequence.len() / 2, sequence.len() - 1, sequence.len()] {
+            let (mut c, t) = ready(split)?;
+            fragments(&mut c, &t, &sequence, split)?;
+            assert_eq!(t.borrow().actions, 5);
+            assert_eq!(clock(&c)?, 0);
+            assert_eq!(c.bootstrap().gameplay().pending_ack(), Some(3));
+            for next in 1..=4 {
+                tick(&mut c)?;
+                assert_eq!(clock(&c)?, next);
+                assert_eq!(c.bootstrap().gameplay().ground_tick(), next);
+            }
+            inject(&mut c, &t, action(3, 4)?)?;
+            assert_eq!(
+                c.bootstrap()
+                    .gameplay()
+                    .host()
+                    .editor()
+                    .block(TARGET)
+                    .map_err(show)?,
+                BlockState(2)
+            );
+            let mut placement = game(ServerboundGameplay::SelectedSlot(1))?;
+            placement.extend(game(ServerboundGameplay::UseItemOn(UseItemOn {
+                hand: 0,
+                packed_position: ironleaf_java::packed_position::pack(TARGET.x, 0, TARGET.z)
+                    .map_err(show)?,
+                face: 1,
+                relative_hit: [0.5; 3],
+                inside: false,
+                world_border_hit: false,
+                sequence: 5,
+            }))?);
+            fragments(&mut c, &t, &placement, 1)?;
+            let mut inventory = click(&c)?;
+            inventory.extend(frame(0x13, &[0])?);
+            fragments(&mut c, &t, &inventory, inventory.len() - 1)?;
+            let before = state(&c)?;
+            assert_eq!(t.borrow().actions, 10);
+            assert!(before.cursor.is_none());
+            assert_eq!(before.inventory.slots()[1].map(Stack::count), Some(1));
+            assert!(before.inventory.slots()[36].is_none());
+            assert_eq!(before.inventory.slots()[40].map(Stack::count), Some(1));
+            assert_eq!(
+                before
+                    .inventory
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .map(|s| s.count())
+                    .sum::<u32>(),
+                7
+            );
+            let resources = before.resources.clone().ok_or("resources")?;
+            assert_eq!(resources.ledger.material_budget, 265);
+            assert_eq!(resources.ledger.destroyed_material, 1);
+            assert_eq!(resources.ledger.spent_wear, 0);
+            assert!(resources.ground.entries.is_empty());
+            assert_eq!(resources.ground.tick, 4);
+            let parts = c.close_into_session_parts().map_err(show)?;
+            assert_eq!(parts.resources, Some(resources.clone()));
+            assert_eq!(parts.motion, before.motion);
+            let custody =
+                ironleaf_host::session_custody::SessionCustody::from_motion_parts(parts, [7; 16]);
+            let record = custody.record([4; 16]).map_err(show)?;
+            let restored = ironleaf_host::session_custody::SessionCustody::from_record(&record, 1)
+                .map_err(show)?;
+            assert_eq!(restored.resource_snapshot(), Some(&resources));
+            assert_eq!(restored.actor().inventory, before.inventory);
+            assert!(restored.cursor().cursor().is_none());
+            assert!(restored.matches_identity(&[7; 16])); // Synthetic assertion, not authentication.
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resource_malformed_negative_stale_and_preready_actions_close_without_model_effects()
+    -> Result<(), String> {
+        for case in 0..5 {
+            let (mut c, t) = if case >= 3 { configured()? } else { ready(1)? };
+            if case == 4 {
+                let mut controls = frame(0x0b, &1.0_f32.to_be_bytes())?;
+                controls.extend(frame(0x2c, &[])?);
+                inject(&mut c, &t, controls)?;
+            }
+            if case < 3 {
+                let body = click(&c)?;
+                inject(&mut c, &t, body)?;
+                assert_eq!(
+                    c.bootstrap().gameplay().host().cursor().map(Stack::count),
+                    Some(2)
+                );
+            }
+            let bad = if case == 2 {
+                let mut actions = action(0, 1)?;
+                actions.extend(action(3, 2)?);
+                inject(&mut c, &t, actions)?;
+                for _ in 0..4 {
+                    tick(&mut c)?;
+                }
+                action(3, 2)?
+            } else if case >= 3 {
+                action(0, 1)?
+            } else {
+                let value = ServerboundGameplay::Action(PlayerAction {
+                    action: 0,
+                    packed_position: ironleaf_java::packed_position::pack(
+                        TARGET.x, TARGET.y, TARGET.z,
+                    )
+                    .map_err(show)?,
+                    face: 1,
+                    sequence: 1,
+                });
+                let encoded = gameplay::encode_serverbound(&value, limits().gameplay.gameplay)
+                    .map_err(show)?;
+                let mut body = encoded.as_bytes()[..encoded.as_bytes().len() - 1].to_vec();
+                if case == 1 {
+                    let (raw, n) = ironleaf_wire::primitive::encode_varint(-1);
+                    body.extend_from_slice(&raw[..n]);
+                }
+                frame(value.id(), &body)?
+            };
+            let before = state(&c)?;
+            let actions = t.borrow().actions;
+            t.borrow_mut().injected.push_back(bad[..1].to_vec());
+            t.borrow_mut().injected.push_back(bad[1..].to_vec());
+            let mut failure = None;
+            for _ in 0..128 {
+                match c.poll() {
+                    Ok(_) => {}
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            assert!(
+                matches!(failure, Some(DiagnosticError::Bootstrap(_))),
+                "case {case}: {failure:?}"
+            );
+            assert!(c.is_closed());
+            assert_eq!(t.borrow().actions, actions + usize::from(case < 3));
+            assert_eq!(state(&c)?, before);
+            assert_eq!(t.borrow().drops, 1);
+            let parts = c.into_session_parts().map_err(show)?;
+            assert_eq!(parts.resources, before.resources);
+            assert_eq!(parts.motion, before.motion);
+            assert_eq!(parts.cursor.cursor(), before.cursor);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resource_partial_output_then_write_failure_retains_committed_cursor_motion_and_budget()
+    -> Result<(), String> {
+        let (mut c, t) = ready(1)?;
+        let bytes = click(&c)?;
+        inject(&mut c, &t, bytes)?;
+        inject(&mut c, &t, action(0, 1)?)?;
+        for _ in 0..4 {
+            tick(&mut c)?;
+        }
+        t.borrow_mut().write_override = Some(1);
+        let start = t.borrow().writes.len();
+        t.borrow_mut().injected.push_back(action(3, 2)?);
+        for _ in 0..64 {
+            c.poll().map_err(show)?;
+            if t.borrow().writes.len() > start {
+                break;
+            }
+        }
+        assert_eq!(t.borrow().writes.len(), start + 1);
+        assert!(c.observation().pending_output_bytes > 0);
+        let committed = state(&c)?;
+        assert_eq!(committed.world_revision, 1);
+        assert_eq!(committed.cursor.map(Stack::count), Some(2));
+        assert_eq!(
+            committed
+                .resources
+                .as_ref()
+                .ok_or("resources")?
+                .ledger
+                .destroyed_material,
+            1
+        );
+        assert_eq!(committed.tick, 4);
+        let reads = t.borrow().reads;
+        let actions = t.borrow().actions;
+        t.borrow_mut().injected.push_back(action(0, 3)?);
+        t.borrow_mut().write_override = Some(0);
+        pump(&mut c, 6)?;
+        assert_eq!(t.borrow().reads, reads);
+        assert_eq!(t.borrow().actions, actions);
+        assert_eq!(state(&c)?, committed);
+        t.borrow_mut().late_bad_write = true;
+        assert!(matches!(c.poll(), Err(DiagnosticError::InvalidCount)));
+        assert!(c.is_closed());
+        assert_eq!(state(&c)?, committed);
+        assert_eq!(t.borrow().drops, 1);
+        let parts = c.into_session_parts().map_err(show)?;
+        assert_eq!(parts.resources, committed.resources);
+        assert_eq!(parts.motion, committed.motion);
+        assert_eq!(parts.cursor.cursor(), committed.cursor);
+        assert_eq!(parts.actor.inventory, committed.inventory);
+        Ok(())
+    }
 }
