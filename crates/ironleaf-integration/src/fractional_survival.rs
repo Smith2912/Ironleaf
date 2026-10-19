@@ -32,6 +32,14 @@ pub use resources::{
 #[path = "resource_drop.rs"]
 mod drops;
 pub use drops::{PreparedResourceDrop, ResourceDropIntent, ResourceDropReport};
+#[path = "survival_transactions.rs"]
+mod controlled;
+pub(crate) use controlled::ControlledPickupCapability;
+pub use controlled::{
+    ControlledAction, ControlledError, ControlledMenuContext, ControlledMiningRules,
+    ControlledRequest, ControlledSessionParts, ControlledSurvivalConfig,
+    PreparedControlledInventory,
+};
 
 pub const MAXIMUM_ACTIONS: u16 = 256;
 #[derive(Debug)]
@@ -357,6 +365,7 @@ pub enum FractionalRetirementError {
     Actor(ActorError),
     MotionCustodyRequired,
     ResourceCustodyRequired,
+    ControlledCustodyRequired,
     ResourceSnapshot(crate::resource_custody::ResourceCustodyError),
 }
 
@@ -440,6 +449,7 @@ pub struct FractionalSurvival {
     inventory_layout: InventoryLayout,
     motion: Option<PlayerMotionState>,
     resources: Option<resources::OwnedResources>,
+    controlled: Option<controlled::OwnedSurvival>,
 }
 impl FractionalSurvival {
     /// Terminal handback preserves all item custody, including a cursor that
@@ -448,6 +458,12 @@ impl FractionalSurvival {
     pub fn into_session_parts(
         mut self,
     ) -> Result<(ChunkEditor, ActorState, InventorySession), FractionalRetirementFailure> {
+        if self.controlled.is_some() {
+            return Err(FractionalRetirementFailure {
+                owner: self,
+                error: FractionalRetirementError::ControlledCustodyRequired,
+            });
+        }
         if self.resources.is_some() {
             return Err(FractionalRetirementFailure {
                 owner: self,
@@ -475,6 +491,12 @@ impl FractionalSurvival {
     pub fn into_motion_session_parts(
         mut self,
     ) -> Result<FractionalSessionParts, FractionalRetirementFailure> {
+        if self.controlled.is_some() {
+            return Err(FractionalRetirementFailure {
+                owner: self,
+                error: FractionalRetirementError::ControlledCustodyRequired,
+            });
+        }
         let resources = match self.resource_snapshot() {
             Ok(value) => value,
             Err(error) => {
@@ -505,7 +527,7 @@ impl FractionalSurvival {
     /// Resource owners must use the complete session handback instead.
     #[allow(clippy::result_large_err)]
     pub fn into_world_editor(self) -> Result<ChunkEditor, Self> {
-        if self.resources.is_some() {
+        if self.resources.is_some() || self.controlled.is_some() {
             return Err(self);
         }
         Ok(self.editor)
@@ -761,6 +783,7 @@ impl FractionalSurvival {
             inventory_layout,
             motion,
             resources,
+            controlled: None,
         };
         if owner.motion.is_none() {
             owner.inspect_cell(owner.cell(position)?)?;
@@ -776,10 +799,19 @@ impl FractionalSurvival {
         let motion = PlayerMotionState::new(
             profile,
             self.position,
-            self.resources
-                .as_ref()
-                .map_or(0, |value| value.ground.tick()),
-            |cell| motion_occupancy(&self.editor, self.context, self.fill, cell),
+            self.resources.as_ref().map_or_else(
+                || self.controlled.as_ref().map_or(0, |value| value.tick()),
+                |value| value.ground.tick(),
+            ),
+            |cell| {
+                motion_occupancy_policy(
+                    &self.editor,
+                    self.context,
+                    self.fill,
+                    self.controlled.as_ref().map(|value| value.profile()),
+                    cell,
+                )
+            },
         )
         .map_err(FractionalError::Motion)?;
         self.motion = Some(motion);
@@ -804,7 +836,13 @@ impl FractionalSurvival {
             .as_mut()
             .ok_or(FractionalError::Unsupported)?
             .prepare_controls(controls, |cell| {
-                motion_occupancy(&self.editor, self.context, self.fill, cell)
+                motion_occupancy_policy(
+                    &self.editor,
+                    self.context,
+                    self.fill,
+                    self.controlled.as_ref().map(|value| value.profile()),
+                    cell,
+                )
             })
             .map_err(FractionalError::Motion)
     }
@@ -830,7 +868,13 @@ impl FractionalSurvival {
         }
         let prepared = motion
             .prepare_step(next_tick, horizontal, maximum_queries, |cell| {
-                motion_occupancy(&self.editor, self.context, self.fill, cell)
+                motion_occupancy_policy(
+                    &self.editor,
+                    self.context,
+                    self.fill,
+                    self.controlled.as_ref().map(|value| value.profile()),
+                    cell,
+                )
             })
             .map_err(FractionalError::Motion)?;
         let motion_report = prepared.preview();
@@ -857,12 +901,15 @@ impl FractionalSurvival {
                 actor_revision,
                 world_revision: expected_world,
             },
-            resource_tick: self
-                .resources
-                .as_mut()
-                .map(|value| value.ground.prepare_tick(next_tick))
-                .transpose()
-                .map_err(FractionalError::Ground)?,
+            resource_tick: match self.resources.as_mut() {
+                Some(value) => Some(value.ground.prepare_tick(next_tick)),
+                None => self
+                    .controlled
+                    .as_mut()
+                    .map(|value| value.prepare_tick(next_tick)),
+            }
+            .transpose()
+            .map_err(FractionalError::Ground)?,
         })
     }
     pub fn with_policy(
@@ -900,6 +947,9 @@ impl FractionalSurvival {
         &mut self,
         action: InventoryAction,
     ) -> Result<PreparedSurvivalInventory<'_>, FractionalError> {
+        if self.controlled.is_some() {
+            return Err(FractionalError::ResourceModeRequired);
+        }
         let revision = self.actor().map_err(FractionalError::Actor)?.revision;
         self.revision(revision)?;
         let next_actions = self
@@ -1019,11 +1069,14 @@ impl FractionalSurvival {
                 return Err(FractionalError::Collision);
             }
         }
-        if self
+        let support = self
             .editor
             .block(below)
-            .map_err(|_| FractionalError::Boundary)?
-            != self.fill
+            .map_err(|_| FractionalError::Boundary)?;
+        if !self
+            .controlled
+            .as_ref()
+            .map_or(support == self.fill, |value| value.profile().solid(support))
         {
             return Err(FractionalError::Unsupported);
         }
@@ -1161,6 +1214,9 @@ impl FractionalSurvival {
         expected: BlockState,
         slot: usize,
     ) -> Result<FractionalAction, FractionalFailure> {
+        if self.controlled.is_some() {
+            return Err(self.failure(FractionalError::ResourceModeRequired));
+        }
         if self.resources.is_some() {
             let correction = self.position;
             return self
@@ -1227,6 +1283,9 @@ impl FractionalSurvival {
         p: BlockPos,
         expected: BlockState,
     ) -> Result<FractionalAction, FractionalFailure> {
+        if self.controlled.is_some() {
+            return Err(self.failure(FractionalError::ResourceModeRequired));
+        }
         if self.resources.is_some() {
             return Err(self.failure(FractionalError::ResourceModeRequired));
         }
@@ -1319,5 +1378,18 @@ fn motion_occupancy(
         state if state == editor.default_state() => Some(false),
         state if state == fill => Some(true),
         _ => None,
+    }
+}
+
+fn motion_occupancy_policy(
+    editor: &ChunkEditor,
+    context: FlatContext,
+    fill: BlockState,
+    controlled: Option<crate::survival_resources::SurvivalResourceProfile>,
+    cell: BlockPos,
+) -> Option<bool> {
+    match controlled {
+        Some(profile) => controlled::controlled_occupancy(editor, context, profile, cell),
+        None => motion_occupancy(editor, context, fill, cell),
     }
 }

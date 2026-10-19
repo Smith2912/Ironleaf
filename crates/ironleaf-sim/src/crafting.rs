@@ -61,6 +61,12 @@ pub struct RecipeRules {
     stone_durability: u32,
 }
 impl RecipeRules {
+    pub fn wooden_durability(self) -> u32 {
+        self.wooden_durability
+    }
+    pub fn stone_durability(self) -> u32 {
+        self.stone_durability
+    }
     pub fn new(
         wooden_durability: u32,
         stone_durability: u32,

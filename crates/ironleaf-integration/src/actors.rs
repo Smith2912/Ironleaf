@@ -22,6 +22,154 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_OWNER_ID: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(test)]
+mod controlled_replacement_contract {
+    use super::*;
+    #[test]
+    fn prepared_replacement_checks_actor_menu_counters_and_discards_dirty_state()
+    -> Result<(), String> {
+        let show = |error| format!("{error:?}");
+        let mut actors = Actors::new(ActorLimits {
+            maximum_actors: 1,
+            maximum_inventory_slots: 2,
+            maximum_stack_count: 8,
+        })
+        .map_err(show)?;
+        let mut inventory = Inventory::new(2, 2, 8).map_err(|error| format!("{error:?}"))?;
+        inventory
+            .set_slot(
+                0,
+                Some(Stack::new(ItemId(9), 2).map_err(|error| format!("{error:?}"))?),
+            )
+            .map_err(|error| format!("{error:?}"))?;
+        let handle = actors
+            .admit(ActorState {
+                position: BlockPos { x: 0, y: 1, z: 0 },
+                inventory,
+            })
+            .map_err(|error| format!("{:?}", error.error))?;
+        actors.dirty = false;
+        let mut session = InventorySession::new();
+        let original = actors.view(handle).map_err(show)?.inventory.clone();
+        let change = actors.change_revision;
+        let mut candidate = original.clone();
+        let mut candidate_session = session.clone();
+        candidate_session
+            .prepare(
+                &mut candidate,
+                InventoryLayout::new(2, 0..2, 0..2).map_err(|error| format!("{error:?}"))?,
+                0,
+                InventoryAction::Click {
+                    slot: 0,
+                    button: ironleaf_sim::inventory::ClickButton::Right,
+                },
+                2,
+            )
+            .map_err(|error| format!("{error:?}"))?
+            .commit();
+        let staged = actors
+            .prepare_replacement(
+                handle,
+                0,
+                &mut session,
+                0,
+                candidate.clone(),
+                candidate_session.clone(),
+                2,
+            )
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(staged.report().revision, 1);
+        assert_eq!(staged.cursor().map(Stack::count), Some(1));
+        drop(staged);
+        assert_eq!(actors.view(handle).map_err(show)?.inventory, &original);
+        assert_eq!(actors.view(handle).map_err(show)?.revision, 0);
+        assert_eq!(actors.change_revision, change);
+        assert!(!actors.dirty);
+        assert_eq!(session.revision(), 0);
+        assert_eq!(session.cursor(), None);
+        assert!(
+            actors
+                .prepare_replacement(
+                    handle,
+                    1,
+                    &mut session,
+                    0,
+                    candidate.clone(),
+                    candidate_session.clone(),
+                    2
+                )
+                .is_err()
+        );
+        assert!(
+            actors
+                .prepare_replacement(
+                    handle,
+                    0,
+                    &mut session,
+                    1,
+                    candidate.clone(),
+                    candidate_session.clone(),
+                    2
+                )
+                .is_err()
+        );
+        assert!(
+            actors
+                .prepare_replacement(
+                    handle,
+                    0,
+                    &mut session,
+                    0,
+                    candidate.clone(),
+                    InventorySession::new(),
+                    2
+                )
+                .is_err()
+        );
+        assert!(
+            actors
+                .prepare_replacement(
+                    handle,
+                    0,
+                    &mut session,
+                    0,
+                    candidate.clone(),
+                    candidate_session.clone(),
+                    1
+                )
+                .is_err()
+        );
+        actors.change_revision = u64::MAX;
+        assert!(
+            actors
+                .prepare_replacement(
+                    handle,
+                    0,
+                    &mut session,
+                    0,
+                    candidate.clone(),
+                    candidate_session.clone(),
+                    2
+                )
+                .is_err()
+        );
+        assert_eq!(actors.view(handle).map_err(show)?.inventory, &original);
+        assert_eq!(actors.view(handle).map_err(show)?.revision, 0);
+        assert_eq!(session.revision(), 0);
+        assert!(!actors.dirty);
+        actors.change_revision = change;
+        actors
+            .prepare_replacement(handle, 0, &mut session, 0, candidate, candidate_session, 2)
+            .map_err(|error| format!("{error:?}"))?
+            .commit();
+        assert_eq!(actors.view(handle).map_err(show)?.revision, 1);
+        assert_eq!(session.revision(), 1);
+        assert_eq!(session.cursor().map(Stack::count), Some(1));
+        assert!(actors.dirty);
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActorLimits {
     pub maximum_actors: usize,
@@ -289,6 +437,38 @@ pub struct PreparedActorInventory<'a> {
     handle: ActorHandle,
     next_actor_revision: u64,
     next_change_revision: u64,
+}
+
+/// Only a crate compositor may supply a privately derived complete candidate.
+/// This is not public credit authority: its paired recipe/resource guards must
+/// remain borrowed until all response encoding/admission has succeeded.
+pub(crate) struct PreparedActorReplacement<'a> {
+    actor: &'a mut ResidentActor,
+    session: &'a mut InventorySession,
+    change_revision: &'a mut u64,
+    dirty: &'a mut bool,
+    inventory: Inventory,
+    candidate_session: InventorySession,
+    report: ActorInventoryReport,
+}
+impl PreparedActorReplacement<'_> {
+    pub(crate) fn inventory(&self) -> &Inventory {
+        &self.inventory
+    }
+    pub(crate) fn cursor(&self) -> Option<Stack> {
+        self.candidate_session.cursor()
+    }
+    pub(crate) fn report(&self) -> ActorInventoryReport {
+        self.report
+    }
+    pub(crate) fn commit(self) -> ActorInventoryReport {
+        self.actor.state.inventory = self.inventory;
+        self.actor.revision = self.report.revision;
+        *self.session = self.candidate_session;
+        *self.change_revision = self.report.change_revision;
+        *self.dirty = true;
+        self.report
+    }
 }
 
 impl PreparedActorInventory<'_> {
@@ -1271,6 +1451,89 @@ impl Actors {
             handle,
             next_actor_revision,
             next_change_revision,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_replacement<'a>(
+        &'a mut self,
+        handle: ActorHandle,
+        expected_actor: u64,
+        session: &'a mut InventorySession,
+        expected_menu: u64,
+        inventory: Inventory,
+        candidate_session: InventorySession,
+        maximum_staged_slots: usize,
+    ) -> Result<PreparedActorReplacement<'a>, ActorInventoryError> {
+        let index = self.index(handle).map_err(ActorInventoryError::Actor)?;
+        let revision = self
+            .next_revision(index, expected_actor)
+            .map_err(ActorInventoryError::Actor)?;
+        let change_revision = self
+            .next_change_revision()
+            .map_err(ActorInventoryError::Actor)?;
+        if expected_menu != session.revision() {
+            return Err(ActorInventoryError::Transaction(
+                InventoryTransactionError::StaleRevision {
+                    expected: expected_menu,
+                    actual: session.revision(),
+                },
+            ));
+        }
+        let next_menu = expected_menu
+            .checked_add(1)
+            .ok_or(ActorInventoryError::Transaction(
+                InventoryTransactionError::RevisionOverflow,
+            ))?;
+        if candidate_session.revision() != next_menu {
+            return Err(ActorInventoryError::Transaction(
+                InventoryTransactionError::StaleRevision {
+                    expected: next_menu,
+                    actual: candidate_session.revision(),
+                },
+            ));
+        }
+        let actor = self.slots[index]
+            .actor
+            .as_mut()
+            .ok_or(ActorInventoryError::Actor(ActorError::InvalidHandle))?;
+        if inventory.slots().len() != actor.state.inventory.slots().len()
+            || inventory.max_count() != actor.state.inventory.max_count()
+        {
+            return Err(ActorInventoryError::Transaction(
+                InventoryTransactionError::InventoryShape,
+            ));
+        }
+        if maximum_staged_slots > ironleaf_sim::inventory::MAXIMUM_TRANSACTION_SLOTS
+            || inventory.slots().len() > maximum_staged_slots
+        {
+            return Err(ActorInventoryError::Transaction(
+                InventoryTransactionError::StagingLimit,
+            ));
+        }
+        if candidate_session
+            .cursor()
+            .is_some_and(|stack| stack.count() > stack.effective_max_count(inventory.max_count()))
+        {
+            return Err(ActorInventoryError::Transaction(
+                InventoryTransactionError::CursorCountCapacity,
+            ));
+        }
+        let report = ActorInventoryReport {
+            handle,
+            revision,
+            change_revision,
+            menu_revision: next_menu,
+            cursor: candidate_session.cursor(),
+        };
+        Ok(PreparedActorReplacement {
+            actor,
+            session,
+            change_revision: &mut self.change_revision,
+            dirty: &mut self.dirty,
+            inventory,
+            candidate_session,
+            report,
         })
     }
 
