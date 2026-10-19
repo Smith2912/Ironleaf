@@ -6,11 +6,16 @@ use ironleaf_integration::{
     flat_initialization::FlatContext,
     fractional_survival::{
         FractionalAction, FractionalError, FractionalFailure, FractionalMove,
-        FractionalRetirementFailure, FractionalSurvival, PreparedSurvivalInventory,
+        FractionalRetirementFailure, FractionalSessionParts, FractionalSurvival,
+        PreparedSurvivalInventory, PreparedSurvivalMotion,
     },
 };
 use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::inventory::{InventoryAction, InventoryLayout, InventorySession, ItemId, Stack};
+use ironleaf_sim::{
+    ground_locomotion::GroundControls,
+    player_motion::{MotionProfile, MotionSnapshot, PreparedMotionChange},
+};
 
 pub const MAXIMUM_OPERATOR_BYTES: usize = 256;
 
@@ -66,6 +71,62 @@ pub struct SliceHost {
 }
 
 impl SliceHost {
+    pub fn restore_with_motion(
+        parts: FractionalSessionParts,
+        context: FlatContext,
+        fill: BlockState,
+        item: ItemId,
+        profile: MotionProfile,
+        trusted_tick: u64,
+    ) -> Result<Self, FractionalError> {
+        Ok(Self {
+            owner: FractionalSurvival::restore_with_motion(
+                parts,
+                context,
+                fill,
+                item,
+                profile,
+                trusted_tick,
+            )?,
+        })
+    }
+    pub fn enable_motion(&mut self, profile: MotionProfile) -> Result<(), FractionalError> {
+        self.owner.enable_motion(profile)
+    }
+    pub fn motion_snapshot(&self) -> Option<MotionSnapshot> {
+        self.owner.motion_snapshot()
+    }
+    pub fn motion_tick(&self) -> Option<u64> {
+        self.owner.motion_tick()
+    }
+    pub fn prepare_motion_controls(
+        &mut self,
+        controls: GroundControls,
+    ) -> Result<PreparedMotionChange<'_>, FractionalError> {
+        self.owner.prepare_motion_controls(controls)
+    }
+    pub fn prepare_motion_step(
+        &mut self,
+        expected_actor: u64,
+        expected_world: u64,
+        next_tick: u64,
+        horizontal: [f64; 2],
+        maximum_queries: usize,
+    ) -> Result<PreparedSurvivalMotion<'_>, FractionalError> {
+        self.owner.prepare_motion_step(
+            expected_actor,
+            expected_world,
+            next_tick,
+            horizontal,
+            maximum_queries,
+        )
+    }
+    #[allow(clippy::result_large_err)]
+    pub fn into_motion_session_parts(
+        self,
+    ) -> Result<FractionalSessionParts, FractionalRetirementFailure> {
+        self.owner.into_motion_session_parts()
+    }
     pub fn restore(
         parts: (ChunkEditor, ActorState, InventorySession),
         context: FlatContext,

@@ -148,6 +148,44 @@ impl PlayerMotionState {
         self.tick
     }
 
+    /// Reconcile a staged world edit at the same physical position and trusted
+    /// tick. Contact may change phase/settle velocity, but no gravity, movement,
+    /// jump impulse or input-edge consumption occurs. Commit with that exact
+    /// candidate world, or drop both previews unchanged.
+    pub fn prepare_world_reconciliation(
+        &mut self,
+        occupied: impl FnMut(BlockPos) -> Option<bool>,
+    ) -> Result<PreparedMotionChange<'_>, MotionError> {
+        let geometry = resolve_full_block_motion(
+            self.snapshot.position,
+            [0.0; 3],
+            self.snapshot.controls,
+            MAXIMUM_FULL_BLOCK_QUERIES,
+            occupied,
+        )?;
+        let grounded = geometry.grounded && self.snapshot.vertical_velocity <= 0.0;
+        let snapshot = MotionSnapshot {
+            grounded,
+            vertical_velocity: if grounded {
+                0.0
+            } else {
+                self.snapshot.vertical_velocity
+            },
+            ..self.snapshot
+        };
+        let report = MotionChangeReport {
+            snapshot,
+            tick: self.tick,
+            jumped: false,
+            blocked_axes: [false; 3],
+            queries: geometry.queries,
+        };
+        Ok(PreparedMotionChange {
+            owner: self,
+            report,
+        })
+    }
+
     /// Retain input and validate stance without advancing time, applying an
     /// impulse or consuming the last trusted tick's jump edge. A changed support
     /// phase must first be reconciled by a trusted step; input cannot refresh it.

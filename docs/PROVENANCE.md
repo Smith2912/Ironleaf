@@ -657,3 +657,15 @@ gravity or drag profile. No movement handler, reference trajectory, foreign
 implementation, dataset, archive, generated registry, asset or dependency was
 imported or translated. No default vanilla parameter set or physics parity is
 claimed. Prior exposure and notices remain unchanged.
+
+## Original actor/motion/correction transaction integration
+
+The checked original fixed-step model, actor position staging, bounded world
+edits, inventory owner and correction codec were connected directly. No further
+foreign implementation, profile constants, dataset, game archive, assets or
+dependencies were read or imported for this package. New mathematical and
+owner/codec sequence fixtures are original. Motion remains explicitly disabled
+in the active packet/native path pending complete custody and compatibility
+qualification; no production numeric profile, live jumping or generation parity
+is claimed. MOTION_ACTOR_TRANSACTION_MILESTONE.md records the exact contracts,
+simulated evidence and remaining integration gates. Prior exposure is preserved.

@@ -285,17 +285,28 @@ impl OutputPacket {
         packet.length = encoded.len();
         Ok(packet)
     }
-    fn correction(
+    /// Encode exactly the retained correction, including its owned velocity.
+    /// The caller must still admit output before committing the pending owner.
+    pub fn correction(pending: PendingTeleport) -> Result<Self, GameplaySliceError> {
+        Self::correction_state(
+            pending.id(),
+            pending.position(),
+            pending.rotation(),
+            pending.velocity(),
+        )
+    }
+    fn correction_state(
         id: i32,
         position: [f64; 3],
         rotation: [f32; 2],
+        velocity: [f64; 3],
     ) -> Result<Self, GameplaySliceError> {
         let encoded = teleport::encode_correction(
             TeleportCorrection {
                 id,
                 state: TeleportState {
                     position,
-                    delta: [0.0; 3],
+                    delta: velocity,
                     yaw: rotation[0],
                     pitch: rotation[1],
                 },
@@ -378,6 +389,12 @@ impl GameplaySlice {
         mapping: GameplayMapping,
         limits: GameplaySliceLimits,
     ) -> Result<Self, GameplaySliceError> {
+        // This packet controller still owns the legacy ground-only path. Refuse
+        // an explicitly motion-enabled host until its scheduler, correction and
+        // terminal consumers retain that mode; do not silently downgrade it.
+        if host.motion_snapshot().is_some() {
+            return Err(GameplaySliceError::Unsupported);
+        }
         if mapping.default_state != host.editor().default_state()
             || mapping.fill_state != host.fill_state()
             || mapping.item != host.starter_item()
@@ -1017,8 +1034,7 @@ impl GameplaySlice {
             )
             .map_err(GameplaySliceError::Pending)?;
         let pending = candidate.pending();
-        let packet =
-            OutputPacket::correction(pending.id(), pending.position(), pending.rotation())?;
+        let packet = OutputPacket::correction(pending)?;
         candidate.commit();
         self.install(&[packet]);
         Ok(pending.id())
@@ -1099,8 +1115,7 @@ impl GameplaySlice {
             )
             .map_err(GameplaySliceError::Pending)?;
         let pending = candidate.pending();
-        let correction =
-            OutputPacket::correction(pending.id(), pending.position(), pending.rotation())?;
+        let correction = OutputPacket::correction(pending)?;
         let result = match value.position {
             Some(position) => {
                 let tick = self.ground.tick();
@@ -1187,7 +1202,10 @@ impl GameplaySlice {
                 ))?;
         let position = self.host.position();
         let rotation = self.rotation;
-        let correction = OutputPacket::correction(replacement_id, position, rotation)?;
+        // This controller still refuses motion mode at construction; the legacy
+        // replacement carries zero velocity. Motion ACK routing is unfinished.
+        let correction =
+            OutputPacket::correction_state(replacement_id, position, rotation, [0.0; 3])?;
         let candidate = self
             .teleport
             .stage_ack(value.id, actor_revision, world_revision)

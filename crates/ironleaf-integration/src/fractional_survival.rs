@@ -5,6 +5,7 @@ use crate::{
     actors::{
         ActorDebitError, ActorError, ActorHandle, ActorInventoryError, ActorInventoryReport,
         ActorLimits, ActorPositionError, ActorState, ActorView, Actors, PreparedActorInventory,
+        PreparedActorPosition,
     },
     edit_owner::{ChunkEditor, StagedEditError},
     flat_initialization::FlatContext,
@@ -13,9 +14,14 @@ use crate::{
 use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::{
     BlockCommand, BlockEvent,
+    ground_locomotion::GroundControls,
     inventory::{
         Inventory, InventoryAction, InventoryLayout, InventorySession, InventoryTransactionError,
         ItemId, Stack,
+    },
+    player_motion::{
+        MotionChangeReport, MotionError, MotionProfile, MotionSnapshot, PlayerMotionState,
+        PreparedMotionChange,
     },
 };
 
@@ -38,6 +44,7 @@ pub enum FractionalError {
     Debit(ActorDebitError),
     Edit(StagedEditError),
     InventoryTransaction(InventoryTransactionError),
+    Motion(MotionError),
 }
 
 #[cfg(test)]
@@ -208,7 +215,10 @@ mod inventory_cursor_contract {
             .err()
             .ok_or("expected retirement rejection")?;
         let mut owner = failed.owner;
-        assert_eq!(failed.error, ActorError::InvalidHandle);
+        assert_eq!(
+            failed.error,
+            FractionalRetirementError::Actor(ActorError::InvalidHandle)
+        );
         assert_eq!(owner.cursor().map(Stack::count), Some(8));
         owner.actors = real;
         owner.handle = valid;
@@ -217,6 +227,60 @@ mod inventory_cursor_contract {
             .map_err(|failure| format!("{:?}", failure.error))?;
         assert!(actor.inventory.slots().iter().all(Option::is_none));
         assert_eq!(session.cursor().map(Stack::count), Some(8));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_actor_retirement_retains_motion_cursor_and_clock_for_recovery() -> Result<(), String>
+    {
+        let mut owner = fixture()?;
+        owner
+            .enable_motion(MotionProfile::new(0.5, 0.125, 1.0, 4.0).map_err(|e| format!("{e:?}"))?)
+            .map_err(|e| format!("{e:?}"))?;
+        owner
+            .prepare_inventory(InventoryAction::Click {
+                slot: 0,
+                button: ClickButton::Left,
+            })
+            .map_err(|e| format!("{e:?}"))?
+            .commit();
+        owner
+            .prepare_motion_controls(GroundControls {
+                jump_requested: true,
+                ..GroundControls::default()
+            })
+            .map_err(|e| format!("{e:?}"))?
+            .commit();
+        owner
+            .prepare_motion_step(1, 0, 1, [0.1, 0.0], 256)
+            .map_err(|e| format!("{e:?}"))?
+            .commit();
+        let before = owner.motion_snapshot();
+        let foreign = Actors::new(ActorLimits {
+            maximum_actors: 0,
+            maximum_inventory_slots: 36,
+            maximum_stack_count: 8,
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let real = std::mem::replace(&mut owner.actors, foreign);
+        let failed = owner
+            .into_motion_session_parts()
+            .err()
+            .ok_or("expected actor retirement refusal")?;
+        assert_eq!(
+            failed.error,
+            FractionalRetirementError::Actor(ActorError::InvalidHandle)
+        );
+        let mut owner = failed.owner;
+        assert_eq!(owner.motion_snapshot(), before);
+        assert_eq!(owner.motion_tick(), Some(1));
+        assert_eq!(owner.cursor().map(Stack::count), Some(8));
+        owner.actors = real;
+        let parts = owner
+            .into_motion_session_parts()
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(parts.motion, before);
+        assert_eq!(parts.cursor.cursor().map(Stack::count), Some(8));
         Ok(())
     }
 }
@@ -267,7 +331,64 @@ impl PreparedSurvivalInventory<'_> {
 #[must_use = "recover the complete live survival owner after retirement rejection"]
 pub struct FractionalRetirementFailure {
     pub owner: FractionalSurvival,
-    pub error: ActorError,
+    pub error: FractionalRetirementError,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FractionalRetirementError {
+    Actor(ActorError),
+    MotionCustodyRequired,
+}
+
+/// Complete terminal handback. Identity remains an external authenticated host
+/// assertion; this value supplies no save receipt or profile selection.
+#[must_use = "retain or coherently checkpoint world, items, cursor and motion together"]
+pub struct FractionalSessionParts {
+    pub editor: ChunkEditor,
+    pub actor: ActorState,
+    pub cursor: InventorySession,
+    pub motion: Option<MotionSnapshot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurvivalMotionReport {
+    pub motion: MotionChangeReport,
+    pub actor_revision: u64,
+    pub world_revision: u64,
+}
+
+/// Geometry, physics and the existing actor owner are staged together. Keeping
+/// the world borrowed prevents edits before publication. No fallible work or
+/// callback remains after an output owner explicitly admits this preview.
+#[must_use = "admit output before commit, or discard all staged movement unchanged"]
+#[derive(Debug)]
+pub struct PreparedSurvivalMotion<'a> {
+    motion: PreparedMotionChange<'a>,
+    actor: Option<PreparedActorPosition<'a>>,
+    position: &'a mut [f64; 3],
+    world: &'a ChunkEditor,
+    report: SurvivalMotionReport,
+}
+impl PreparedSurvivalMotion<'_> {
+    pub fn preview(&self) -> SurvivalMotionReport {
+        self.report
+    }
+    pub fn commit(self) -> SurvivalMotionReport {
+        self.motion.commit();
+        if let Some(actor) = self.actor {
+            actor.commit();
+        }
+        *self.position = self.report.motion.snapshot.position;
+        self.report
+    }
+    pub fn world_revision(&self) -> u64 {
+        self.world.revision()
+    }
+}
+
+struct MotionRestore {
+    profile: MotionProfile,
+    snapshot: Option<MotionSnapshot>,
+    tick: u64,
 }
 impl std::fmt::Debug for FractionalRetirementFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -291,6 +412,7 @@ pub struct FractionalSurvival {
     policy: ironleaf_session_policy::SessionPolicy,
     inventory_session: InventorySession,
     inventory_layout: InventoryLayout,
+    motion: Option<PlayerMotionState>,
 }
 impl FractionalSurvival {
     /// Terminal handback preserves all item custody, including a cursor that
@@ -299,11 +421,42 @@ impl FractionalSurvival {
     pub fn into_session_parts(
         mut self,
     ) -> Result<(ChunkEditor, ActorState, InventorySession), FractionalRetirementFailure> {
+        if self.motion.is_some() {
+            return Err(FractionalRetirementFailure {
+                owner: self,
+                error: FractionalRetirementError::MotionCustodyRequired,
+            });
+        }
         let actor = match self.actors.retire(self.handle) {
             Ok(actor) => actor,
-            Err(error) => return Err(FractionalRetirementFailure { owner: self, error }),
+            Err(error) => {
+                return Err(FractionalRetirementFailure {
+                    owner: self,
+                    error: FractionalRetirementError::Actor(error),
+                });
+            }
         };
         Ok((self.editor, actor, self.inventory_session))
+    }
+    #[allow(clippy::result_large_err)]
+    pub fn into_motion_session_parts(
+        mut self,
+    ) -> Result<FractionalSessionParts, FractionalRetirementFailure> {
+        let actor = match self.actors.retire(self.handle) {
+            Ok(actor) => actor,
+            Err(error) => {
+                return Err(FractionalRetirementFailure {
+                    owner: self,
+                    error: FractionalRetirementError::Actor(error),
+                });
+            }
+        };
+        Ok(FractionalSessionParts {
+            editor: self.editor,
+            actor,
+            cursor: self.inventory_session,
+            motion: self.motion.map(|motion| motion.snapshot()),
+        })
     }
     /// Terminal consuming handback. Session actors/inventory/fractional position
     /// are deliberately discarded; only the actual owned world editor survives.
@@ -380,6 +533,7 @@ impl FractionalSurvival {
             fill,
             item,
             false,
+            None,
         )
     }
     /// Restores already owned player items, including complete exhaustion.
@@ -392,7 +546,42 @@ impl FractionalSurvival {
         fill: BlockState,
         item: ItemId,
     ) -> Result<Self, FractionalError> {
-        Self::restore_inner(editor, actor, inventory_session, context, fill, item, true)
+        Self::restore_inner(
+            editor,
+            actor,
+            inventory_session,
+            context,
+            fill,
+            item,
+            true,
+            None,
+        )
+    }
+    /// Explicit profile-bearing restore of exact optional motion, using the same
+    /// bounded item/layout checks as the legacy path. Missing motion initializes
+    /// contact at the legacy centered position; no items or input edge refill.
+    pub fn restore_with_motion(
+        parts: FractionalSessionParts,
+        context: FlatContext,
+        fill: BlockState,
+        item: ItemId,
+        profile: MotionProfile,
+        trusted_tick: u64,
+    ) -> Result<Self, FractionalError> {
+        Self::restore_inner(
+            parts.editor,
+            parts.actor,
+            parts.cursor,
+            context,
+            fill,
+            item,
+            true,
+            Some(MotionRestore {
+                profile,
+                snapshot: parts.motion,
+                tick: trusted_tick,
+            }),
+        )
     }
     #[allow(clippy::too_many_arguments)]
     fn restore_inner(
@@ -403,6 +592,7 @@ impl FractionalSurvival {
         fill: BlockState,
         item: ItemId,
         centered: bool,
+        motion_restore: Option<MotionRestore>,
     ) -> Result<Self, FractionalError> {
         if editor.default_state() == fill
             || !matches!(actor.inventory.slots().len(), 36 | 41)
@@ -437,11 +627,39 @@ impl FractionalSurvival {
         check_survival_boundary(editor.position(), context, actor.position)
             .map_err(|_| FractionalError::Boundary)?;
         let offset = if centered { 0.5 } else { 0.0 };
-        let position = [
+        let legacy_position = [
             f64::from(actor.position.x) + offset,
             f64::from(actor.position.y),
             f64::from(actor.position.z) + offset,
         ];
+        let motion = match motion_restore {
+            None => None,
+            Some(restore) => Some(
+                match restore.snapshot {
+                    Some(snapshot) => {
+                        if motion_cell(&editor, context, snapshot.position)? != actor.position {
+                            return Err(FractionalError::Motion(MotionError::InvalidSnapshot));
+                        }
+                        PlayerMotionState::restore(
+                            restore.profile,
+                            snapshot,
+                            restore.tick,
+                            |cell| motion_occupancy(&editor, context, fill, cell),
+                        )
+                    }
+                    None => PlayerMotionState::new(
+                        restore.profile,
+                        legacy_position,
+                        restore.tick,
+                        |cell| motion_occupancy(&editor, context, fill, cell),
+                    ),
+                }
+                .map_err(FractionalError::Motion)?,
+            ),
+        };
+        let position = motion
+            .as_ref()
+            .map_or(legacy_position, |state| state.snapshot().position);
         let ground_y = actor.position.y;
         let mut actors = Actors::new(ActorLimits {
             maximum_actors: 1,
@@ -465,9 +683,96 @@ impl FractionalSurvival {
             policy: ironleaf_session_policy::SessionPolicy::Diagnostic,
             inventory_session,
             inventory_layout,
+            motion,
         };
-        owner.inspect_cell(owner.cell(position)?)?;
+        if owner.motion.is_none() {
+            owner.inspect_cell(owner.cell(position)?)?;
+        }
         Ok(owner)
+    }
+    /// Only a fresh, unchanged operator owner may opt into explicit physics.
+    /// There is no default profile and no packet route that selects this mode.
+    pub fn enable_motion(&mut self, profile: MotionProfile) -> Result<(), FractionalError> {
+        if self.actions != 0 || self.motion.is_some() {
+            return Err(FractionalError::Unsupported);
+        }
+        let motion = PlayerMotionState::new(profile, self.position, 0, |cell| {
+            motion_occupancy(&self.editor, self.context, self.fill, cell)
+        })
+        .map_err(FractionalError::Motion)?;
+        self.motion = Some(motion);
+        Ok(())
+    }
+    pub fn motion_snapshot(&self) -> Option<MotionSnapshot> {
+        self.motion.as_ref().map(PlayerMotionState::snapshot)
+    }
+    pub fn motion_tick(&self) -> Option<u64> {
+        self.motion.as_ref().map(PlayerMotionState::tick)
+    }
+    pub fn prepare_motion_controls(
+        &mut self,
+        controls: GroundControls,
+    ) -> Result<PreparedMotionChange<'_>, FractionalError> {
+        let revision = self.actor().map_err(FractionalError::Actor)?.revision;
+        self.revision(revision)?;
+        self.motion
+            .as_mut()
+            .ok_or(FractionalError::Unsupported)?
+            .prepare_controls(controls, |cell| {
+                motion_occupancy(&self.editor, self.context, self.fill, cell)
+            })
+            .map_err(FractionalError::Motion)
+    }
+    /// One trusted step, with current actor/world revisions checked before any
+    /// geometry. Trusted physics does not consume a client/operator input slot.
+    /// The enclosing host must bound its scheduler and admit output before commit.
+    pub fn prepare_motion_step(
+        &mut self,
+        expected_actor: u64,
+        expected_world: u64,
+        next_tick: u64,
+        horizontal: [f64; 2],
+        maximum_queries: usize,
+    ) -> Result<PreparedSurvivalMotion<'_>, FractionalError> {
+        self.revision(expected_actor)?;
+        if self.editor.revision() != expected_world {
+            return Err(FractionalError::StaleWorld);
+        }
+        let start = self.actor().map_err(FractionalError::Actor)?.position;
+        let motion = self.motion.as_mut().ok_or(FractionalError::Unsupported)?;
+        if motion.snapshot().position != self.position {
+            return Err(FractionalError::Motion(MotionError::InvalidSnapshot));
+        }
+        let prepared = motion
+            .prepare_step(next_tick, horizontal, maximum_queries, |cell| {
+                motion_occupancy(&self.editor, self.context, self.fill, cell)
+            })
+            .map_err(FractionalError::Motion)?;
+        let motion_report = prepared.preview();
+        let target = motion_cell(&self.editor, self.context, motion_report.snapshot.position)?;
+        let actor = if start == target {
+            None
+        } else {
+            Some(
+                self.actors
+                    .prepare_position(self.handle, expected_actor, start, target)
+                    .map_err(FractionalError::Position)?,
+            )
+        };
+        let actor_revision = actor
+            .as_ref()
+            .map_or(expected_actor, |prepared| prepared.report().revision);
+        Ok(PreparedSurvivalMotion {
+            motion: prepared,
+            actor,
+            position: &mut self.position,
+            world: &self.editor,
+            report: SurvivalMotionReport {
+                motion: motion_report,
+                actor_revision,
+                world_revision: expected_world,
+            },
+        })
     }
     pub fn with_policy(
         mut self,
@@ -554,6 +859,9 @@ impl FractionalSurvival {
         }
     }
     fn cell(&self, p: [f64; 3]) -> Result<BlockPos, FractionalError> {
+        if self.motion.is_some() {
+            return motion_cell(&self.editor, self.context, p);
+        }
         if p.iter().any(|v| !v.is_finite()) {
             return Err(FractionalError::NonFinite);
         }
@@ -633,6 +941,9 @@ impl FractionalSurvival {
         target: [f64; 3],
     ) -> Result<FractionalMove, FractionalFailure> {
         let result = (|| {
+            if self.motion.is_some() {
+                return Err(FractionalError::Unsupported);
+            }
             self.revision(expected_revision)?;
             let end = self.cell(target)?;
             let start = self.cell(self.position)?;
@@ -712,10 +1023,20 @@ impl FractionalSurvival {
         let result = (|| {
             self.target(actor_revision, world_revision, p)?;
             let feet = self.cell(self.position)?;
-            if p.x == feet.x
-                && p.z == feet.z
-                && (p.y == feet.y || Some(p.y) == feet.y.checked_add(1))
-            {
+            let overlaps = if let Some(motion) = &self.motion {
+                let position = self.position;
+                f64::from(p.x) < position[0] + 0.3
+                    && f64::from(p.x) + 1.0 > position[0] - 0.3
+                    && f64::from(p.z) < position[2] + 0.3
+                    && f64::from(p.z) + 1.0 > position[2] - 0.3
+                    && f64::from(p.y) < position[1] + motion.snapshot().controls.body_height()
+                    && f64::from(p.y) + 1.0 > position[1]
+            } else {
+                p.x == feet.x
+                    && p.z == feet.z
+                    && (p.y == feet.y || Some(p.y) == feet.y.checked_add(1))
+            };
+            if overlaps {
                 return Err(FractionalError::Occupied);
             }
             if expected != self.editor.default_state() {
@@ -741,12 +1062,25 @@ impl FractionalSurvival {
                     4096,
                 )
                 .map_err(FractionalError::Edit)?;
+            let (candidate, event, _, _) = staged.into_parts();
+            let motion = match self.motion.as_mut() {
+                Some(motion) => Some(
+                    motion
+                        .prepare_world_reconciliation(|cell| {
+                            motion_occupancy(&candidate, self.context, self.fill, cell)
+                        })
+                        .map_err(FractionalError::Motion)?,
+                ),
+                None => None,
+            };
             let debit = self
                 .actors
                 .prepare_debit(self.handle, actor_revision, slot, stack, self.item, 1, 41)
                 .map_err(FractionalError::Debit)?;
-            let (candidate, event, _, _) = staged.into_parts();
             let report = debit.commit();
+            if let Some(motion) = motion {
+                motion.commit();
+            }
             self.editor = candidate;
             self.actions += 1;
             Ok(FractionalAction {
@@ -768,7 +1102,11 @@ impl FractionalSurvival {
         let result = (|| {
             self.target(actor_revision, world_revision, p)?;
             let feet = self.cell(self.position)?;
-            if p.x == feet.x && p.z == feet.z && Some(p.y) == feet.y.checked_sub(1) {
+            if self.motion.is_none()
+                && p.x == feet.x
+                && p.z == feet.z
+                && Some(p.y) == feet.y.checked_sub(1)
+            {
                 return Err(FractionalError::Unsupported);
             }
             if expected != self.fill {
@@ -789,6 +1127,19 @@ impl FractionalSurvival {
             let revision = actor.revision;
             let remaining = actor.inventory.slots()[0].map_or(0, |s| s.count());
             let (candidate, event, _, _) = staged.into_parts();
+            let motion = match self.motion.as_mut() {
+                Some(motion) => Some(
+                    motion
+                        .prepare_world_reconciliation(|cell| {
+                            motion_occupancy(&candidate, self.context, self.fill, cell)
+                        })
+                        .map_err(FractionalError::Motion)?,
+                ),
+                None => None,
+            };
+            if let Some(motion) = motion {
+                motion.commit();
+            }
             self.editor = candidate;
             self.actions += 1;
             Ok(FractionalAction {
@@ -798,5 +1149,44 @@ impl FractionalSurvival {
             })
         })();
         result.map_err(|e| self.failure(e))
+    }
+}
+
+fn motion_cell(
+    editor: &ChunkEditor,
+    context: FlatContext,
+    position: [f64; 3],
+) -> Result<BlockPos, FractionalError> {
+    if position.iter().any(|coordinate| !coordinate.is_finite()) {
+        return Err(FractionalError::NonFinite);
+    }
+    if position.iter().any(|coordinate| {
+        coordinate.floor() < f64::from(i32::MIN) || coordinate.floor() > f64::from(i32::MAX)
+    }) {
+        return Err(FractionalError::Boundary);
+    }
+    let cell = BlockPos {
+        x: position[0].floor() as i32,
+        y: position[1].floor() as i32,
+        z: position[2].floor() as i32,
+    };
+    check_survival_boundary(editor.position(), context, cell)
+        .map_err(|_| FractionalError::Boundary)?;
+    Ok(cell)
+}
+
+fn motion_occupancy(
+    editor: &ChunkEditor,
+    context: FlatContext,
+    fill: BlockState,
+    cell: BlockPos,
+) -> Option<bool> {
+    if cell.y < context.minimum_y || cell.y > context.maximum_y {
+        return None;
+    }
+    match editor.block(cell).ok()? {
+        state if state == editor.default_state() => Some(false),
+        state if state == fill => Some(true),
+        _ => None,
     }
 }

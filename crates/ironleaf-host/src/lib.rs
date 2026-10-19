@@ -5,6 +5,7 @@ pub mod candidate_chunk;
 pub mod diagnostic_connection;
 pub mod gameplay_slice;
 pub mod motion_checkpoint;
+pub mod motion_transaction;
 pub mod parser;
 pub mod runner;
 pub mod session_custody;

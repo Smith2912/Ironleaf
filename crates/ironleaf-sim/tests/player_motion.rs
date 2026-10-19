@@ -320,6 +320,60 @@ fn input_cannot_checkpoint_a_stale_support_phase() -> Result<(), MotionError> {
 }
 
 #[test]
+fn world_edit_preview_reconciles_phase_without_clock_impulse_or_edge_credit()
+-> Result<(), MotionError> {
+    let mut owner = new()?;
+    input(&mut owner, true)?;
+    let original = owner.snapshot();
+    let staged = owner.prepare_world_reconciliation(|_| Some(false))?;
+    assert!(!staged.preview().snapshot.grounded);
+    assert!(!staged.preview().jumped);
+    assert_eq!(staged.preview().tick, 0);
+    drop(staged);
+    assert_eq!(owner.snapshot(), original);
+    owner
+        .prepare_world_reconciliation(|_| Some(false))?
+        .commit();
+    assert_eq!(owner.snapshot().position, original.position);
+    assert_eq!(owner.snapshot().vertical_velocity, 0.0);
+    assert_eq!(owner.snapshot().jump_held, original.jump_held);
+    assert_eq!(owner.tick(), 0);
+    for _ in 0..20 {
+        owner.prepare_world_reconciliation(floor)?.commit();
+    }
+    assert_eq!(owner.snapshot(), original);
+    assert!(owner.prepare_world_reconciliation(|_| None).is_err());
+    assert_eq!(owner.snapshot(), original);
+    assert!(owner.prepare_step(1, [0.0; 2], 256, floor)?.commit().jumped);
+    Ok(())
+}
+
+#[test]
+fn new_support_settles_descent_but_does_not_cancel_positive_ascent() -> Result<(), MotionError> {
+    for (velocity, grounded, expected_velocity) in
+        [(-0.125, true, 0.0), (0.0, true, 0.0), (0.375, false, 0.375)]
+    {
+        let snapshot = MotionSnapshot {
+            position: [0.5, 2.0, 0.5],
+            vertical_velocity: velocity,
+            grounded: false,
+            jump_held: true,
+            controls: GroundControls::default(),
+        };
+        let mut owner = PlayerMotionState::restore(profile()?, snapshot, 7, floor)?;
+        let raised_floor = |p: BlockPos| Some(p.y == 0 || p.y == 1);
+        owner.prepare_world_reconciliation(raised_floor)?.commit();
+        assert_eq!(owner.snapshot().grounded, grounded);
+        assert_eq!(owner.snapshot().vertical_velocity, expected_velocity);
+        assert_eq!(owner.snapshot().position, snapshot.position);
+        assert_eq!(owner.snapshot().jump_held, snapshot.jump_held);
+        assert_eq!(owner.tick(), 7);
+        PlayerMotionState::restore(profile()?, owner.snapshot(), 0, raised_floor)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn malformed_profiles_snapshots_and_exhausted_ticks_refuse_before_callbacks()
 -> Result<(), MotionError> {
     for values in [
