@@ -59,6 +59,18 @@ pub struct PreparedControl<'a> {
     attempt: Option<BreakAttempt>,
     decision: ActionDecision,
 }
+
+/// Crate-private half of an actual accounted-pickup composition. It changes no
+/// sequence/ACK and cannot be minted from a caller-supplied revision refresh.
+pub(crate) struct PreparedPickupAttempt<'a> {
+    owner: &'a mut ActionSequence,
+    next: BreakAttempt,
+}
+impl PreparedPickupAttempt<'_> {
+    pub(crate) fn commit(self) {
+        self.owner.attempt = Some(self.next);
+    }
+}
 impl PreparedControl<'_> {
     pub fn decision(&self) -> ActionDecision {
         self.decision
@@ -98,6 +110,26 @@ impl ActionSequence {
     /// high-water custody. Clearing an attempt can never grant a block effect.
     pub fn cancel_attempt(&mut self) {
         self.attempt = None;
+    }
+    pub(crate) fn stage_pickup_rebase<'a>(
+        &'a mut self,
+        expected: BreakAttempt,
+        pickup: &crate::mining_harvest::PreparedAccountedPickup<'_>,
+    ) -> Result<PreparedPickupAttempt<'a>, SequenceError> {
+        if self.attempt != Some(expected) {
+            return Err(SequenceError::RevisionMismatch);
+        }
+        let report = pickup.report().inventory;
+        if expected.actor_revision.checked_add(1) != Some(report.revision) || report.accepted == 0 {
+            return Err(SequenceError::RevisionMismatch);
+        }
+        Ok(PreparedPickupAttempt {
+            owner: self,
+            next: BreakAttempt {
+                actor_revision: report.revision,
+                ..expected
+            },
+        })
     }
     /// Trusted completion of an already-received finish. This cannot advance a
     /// client sequence or mint another receipt; the original attempt must match.

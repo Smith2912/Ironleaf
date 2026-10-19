@@ -321,6 +321,68 @@ fn complete_output_preflight_failure_rolls_back_tool_finish_and_automatic_pickup
 }
 
 #[test]
+fn active_attempt_pickup_output_refusal_keeps_both_proofs_then_same_retry_finishes_once()
+-> Result<(), String> {
+    let mut owner = client_owner(custom_host(3, None, 1, 2)?)?;
+    tick(&mut owner)?; // Pair the earlier item; complete its trusted interval1.
+    assert_eq!(owner.ground_tick(), 1);
+    success(act(&mut owner, 0, 1)?)?;
+    drain(&mut owner);
+    tick(&mut owner)?; // Interval2 makes pickup eligible; no pickup yet.
+    let original = progress(&owner)?.attempt().ok_or("attempt")?;
+    assert_eq!((original.started_at(), original.ready_at()), (1, 3));
+    let before = state(&owner)?;
+    let carried = total(&owner)?;
+    owner.limits.inventory.maximum_payload_bytes = 1;
+    assert!(matches!(
+        owner.tick(),
+        Err(GameplaySliceError::Inventory(_))
+    ));
+    assert_eq!(state(&owner)?, before);
+    assert!(!owner.tick_pending());
+    owner.limits.inventory = limits().inventory;
+    let packets = tick(&mut owner)?; // Retry SAME pickup, no second START.
+    assert_eq!(packet_ids(&packets), [0, 0x12, 0x7f, 0x4e, 0]);
+    assert_eq!(owner.ground_tick(), 3);
+    assert_eq!(total(&owner)?, carried + 1);
+    assert!(owner.host().ground_items().is_empty());
+    let rebased = progress(&owner)?.attempt().ok_or("attempt")?;
+    assert_eq!(
+        rebased.custody().actor_revision,
+        original.custody().actor_revision + 1
+    );
+    assert_eq!(
+        (
+            rebased.started_at(),
+            rebased.ready_at(),
+            rebased.completion_at(),
+            rebased.held()
+        ),
+        (
+            original.started_at(),
+            original.ready_at(),
+            original.completion_at(),
+            original.held()
+        )
+    );
+    assert_eq!(progress(&owner)?.last_sequence(), Some(1));
+    assert_eq!(progress(&owner)?.pending_ack(), None);
+    success(act(&mut owner, 3, 2)?)?;
+    drain(&mut owner);
+    assert_eq!(selected_wear(&owner)?, Some(4));
+    assert_eq!(
+        owner.host().editor().block(TARGET).map_err(show)?,
+        BlockState(2)
+    );
+    assert_eq!(owner.host().ground_items().len(), 1);
+    assert_eq!(owner.host().ground_items()[0].id, 2);
+    let after = state(&owner)?;
+    assert!(send(&mut owner, action(3, 2)?).is_err());
+    assert_eq!(state(&owner)?, after);
+    Ok(())
+}
+
+#[test]
 fn early_finish_receipt_replay_and_selected_tool_placement_cannot_spend_or_rebind_attempt()
 -> Result<(), String> {
     let mut owner = client_owner(host(true, false)?)?;
@@ -401,6 +463,7 @@ fn v3_codec_restore_preserves_wear_pending_drop_and_clock_but_requires_fresh_tim
     drain(&mut owner);
     assert!(progress(&owner)?.attempt().is_some());
     let before = ledger(&owner)?;
+    let carried_before = total(&owner)?;
     let motion = owner.host().motion_snapshot();
     let parts = owner.into_session_parts().map_err(show)?;
     let custody = crate::session_custody::SessionCustody::from_motion_parts(parts, [0x31; 16]);
@@ -448,7 +511,16 @@ fn v3_codec_restore_preserves_wear_pending_drop_and_clock_but_requires_fresh_tim
         BlockState(2)
     );
     assert_eq!(selected_wear(&owner)?, Some(5));
-    assert_eq!(owner.host().ground_items().len(), 2);
+    // Drop A was collected during the unchanged-tool attempt on B. Preserve
+    // exact custody instead of assuming that both drops remain on the ground.
+    assert_eq!(owner.host().ground_items().len(), 1);
+    let remaining = owner.host().ground_items()[0];
+    assert_eq!(
+        (remaining.id, remaining.position, remaining.stack.count()),
+        (2, next_target, 1)
+    );
+    assert_eq!(remaining.stack.item(), ItemId(23));
+    assert_eq!(total(&owner)?, carried_before + 1);
     assert_eq!(
         ledger(&owner)?.ledger.material_budget,
         before.ledger.material_budget

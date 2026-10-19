@@ -174,6 +174,17 @@ impl SliceHost {
     > {
         self.owner.prepare_resource_pickup(intent)
     }
+    pub fn prepare_resource_pickup_with_mining<'a>(
+        &'a mut self,
+        progress: &'a mut ironleaf_integration::mining_progress::MiningProgress,
+        intent: ironleaf_integration::ground_pickup::PickupIntent,
+    ) -> Result<
+        ironleaf_integration::fractional_survival::PreparedResourcePickup<'a>,
+        FractionalError,
+    > {
+        self.owner
+            .prepare_resource_pickup_with_mining(progress, intent)
+    }
     pub fn drop_intent(
         &self,
         source: ironleaf_sim::inventory::InventorySource,

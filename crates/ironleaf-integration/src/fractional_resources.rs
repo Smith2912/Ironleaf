@@ -105,6 +105,7 @@ impl PreparedResourceHarvest<'_> {
 #[must_use = "admit the complete pickup output before committing any owner"]
 pub struct PreparedResourcePickup<'a> {
     pickup: PreparedAccountedPickup<'a>,
+    mining: Option<crate::mining_progress::PreparedMiningPickup<'a>>,
     actions: &'a mut u16,
     next_actions: u16,
 }
@@ -120,6 +121,9 @@ impl PreparedResourcePickup<'_> {
     }
     pub fn commit(self) -> PickupReport {
         let report = self.pickup.commit();
+        if let Some(mining) = self.mining {
+            mining.commit();
+        }
         *self.actions = self.next_actions;
         report
     }
@@ -519,9 +523,38 @@ impl FractionalSurvival {
         .map_err(FractionalError::Harvest)?;
         Ok(PreparedResourcePickup {
             pickup,
+            mining: None,
             actions: &mut self.actions,
             next_actions,
         })
+    }
+    /// Preserve an already-valid timed attempt only through this actual staged
+    /// accounted pickup. The unchanged pickup guard locks actor inventory,
+    /// position, world, menu, ground and ledger until the paired commit/drop.
+    /// No caller-supplied revision can refresh a stale proof.
+    pub fn prepare_resource_pickup_with_mining<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        intent: PickupIntent,
+    ) -> Result<PreparedResourcePickup<'a>, FractionalError> {
+        let resource = self
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        let witness = if progress.profile() == resource.config.profile
+            && progress.timing() == resource.config.timing
+        {
+            progress.pickup_witness(&self.actors, &self.editor, &resource.ground)
+        } else {
+            None
+        };
+        let mut prepared = self.prepare_resource_pickup(intent)?;
+        prepared.mining = progress
+            .prepare_pickup_rebase(witness, &prepared.pickup)
+            .map_err(|error| {
+                FractionalError::Harvest(crate::mining_harvest::HarvestError::Mining(error))
+            })?;
+        Ok(prepared)
     }
     pub fn prepare_resource_placement(
         &mut self,

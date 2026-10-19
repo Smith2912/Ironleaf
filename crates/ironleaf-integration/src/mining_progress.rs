@@ -127,6 +127,28 @@ pub struct MiningProgress {
     timing: MiningTiming,
     profile: MiningResourceProfile,
 }
+
+/// Private capability captured only from the existing complete proof checks
+/// before an actual pickup locks the same owners. No external constructor.
+pub(crate) struct PickupWitness {
+    attempt: TimedAttempt,
+    profile: MiningResourceProfile,
+    selected: u8,
+    sequence: Option<i32>,
+    acknowledgement: Option<i32>,
+    pending_finish: Option<i32>,
+}
+pub(crate) struct PreparedMiningPickup<'a> {
+    sequence: crate::action_sequence::PreparedPickupAttempt<'a>,
+    active: &'a mut Option<TimedAttempt>,
+    next: TimedAttempt,
+}
+impl PreparedMiningPickup<'_> {
+    pub(crate) fn commit(self) {
+        self.sequence.commit();
+        *self.active = Some(self.next);
+    }
+}
 enum SequenceGuard<'a> {
     Action(PreparedAction<'a>),
     Control(PreparedControl<'a>),
@@ -155,6 +177,72 @@ impl PreparedMiningChange<'_> {
     }
 }
 impl MiningProgress {
+    pub(crate) fn pickup_witness(
+        &self,
+        actors: &Actors,
+        editor: &ChunkEditor,
+        ground: &GroundItems,
+    ) -> Option<PickupWitness> {
+        let target = self.active?.custody.target;
+        let attempt = self.checked_attempt(target, actors, editor, ground).ok()?;
+        Some(PickupWitness {
+            attempt,
+            profile: self.profile,
+            selected: self.selected,
+            sequence: self.sequence.last_sequence(),
+            acknowledgement: self.sequence.pending_ack(),
+            pending_finish: self.pending_finish,
+        })
+    }
+    pub(crate) fn prepare_pickup_rebase<'a>(
+        &'a mut self,
+        witness: Option<PickupWitness>,
+        pickup: &crate::mining_harvest::PreparedAccountedPickup<'_>,
+    ) -> Result<Option<PreparedMiningPickup<'a>>, MiningRefusal> {
+        let Some(witness) = witness else {
+            return Ok(None);
+        };
+        let report = pickup.report();
+        // Rebase eligibility is not pickup permission. Existing legitimate tool
+        // pickup commits without refreshing the attempt, as the old API does.
+        if report.removed.item() != self.profile.resource() || report.removed.wear().is_some() {
+            return Ok(None);
+        }
+        // A pickup which merges into the held stack legitimately invalidates
+        // captured count custody. It must not gain a refreshed mining proof.
+        if pickup
+            .preview_inventory()
+            .slots()
+            .get(usize::from(self.selected))
+            .copied()
+            != Some(witness.attempt.held)
+        {
+            return Ok(None);
+        }
+        if self.active != Some(witness.attempt)
+            || self.profile != witness.profile
+            || self.selected != witness.selected
+            || self.sequence.last_sequence() != witness.sequence
+            || self.sequence.pending_ack() != witness.acknowledgement
+            || self.pending_finish != witness.pending_finish
+            || report.inventory.handle != witness.attempt.actor
+            || witness.attempt.custody.actor_revision.checked_add(1)
+                != Some(report.inventory.revision)
+        {
+            return Err(MiningRefusal::Sequence(SequenceError::RevisionMismatch));
+        }
+        let mut next = witness.attempt;
+        next.custody.actor_revision = report.inventory.revision;
+        let sequence = self
+            .sequence
+            .stage_pickup_rebase(witness.attempt.custody, pickup)
+            .map_err(MiningRefusal::Sequence)?;
+        Ok(Some(PreparedMiningPickup {
+            sequence,
+            active: &mut self.active,
+            next,
+        }))
+    }
     pub fn profile(&self) -> MiningResourceProfile {
         self.profile
     }

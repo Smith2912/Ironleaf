@@ -177,8 +177,8 @@ fn framed_split_merge_offhand_place_swap_drop_one_all_pickup_close_and_resume() 
         assert_eq!(c.bootstrap().gameplay().host().ground_items().len(), 2);
         step(&mut c)?;
         // Eligibility is measured by the owned clock, not tick-call count.
-        // The interval first reaches available_at; each following bounded
-        // output-only call collects one entry without advancing that clock.
+        // The interval first reaches available_at; each following distinct
+        // trusted interval collects one entry AND completes one motion step.
         let pickup_tick = c.bootstrap().gameplay().host().motion_tick();
         assert_eq!(c.bootstrap().gameplay().host().ground_items().len(), 2);
         assert!(
@@ -191,10 +191,23 @@ fn framed_split_merge_offhand_place_swap_drop_one_all_pickup_close_and_resume() 
         );
         step(&mut c)?;
         assert_eq!(c.bootstrap().gameplay().host().ground_items().len(), 1);
-        assert_eq!(c.bootstrap().gameplay().host().motion_tick(), pickup_tick);
+        let first_pickup_tick = pickup_tick
+            .ok_or("missing pickup clock")?
+            .checked_add(1)
+            .ok_or("pickup clock overflow")?;
+        assert_eq!(
+            c.bootstrap().gameplay().host().motion_tick(),
+            Some(first_pickup_tick)
+        );
         step(&mut c)?;
         assert!(c.bootstrap().gameplay().host().ground_items().is_empty());
-        assert_eq!(c.bootstrap().gameplay().host().motion_tick(), pickup_tick);
+        let second_pickup_tick = first_pickup_tick
+            .checked_add(1)
+            .ok_or("pickup clock overflow")?;
+        assert_eq!(
+            c.bootstrap().gameplay().host().motion_tick(),
+            Some(second_pickup_tick)
+        );
         assert_eq!(slot(&c, 0)?.map(Stack::count), Some(5));
         let saved =
             SessionCustody::from_motion_parts(c.close_into_session_parts().map_err(show)?, ID);

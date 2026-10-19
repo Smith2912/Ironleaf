@@ -210,7 +210,13 @@ impl GameplaySlice {
                 .checked_add(1)
                 .ok_or(GameplaySliceError::CounterOverflow)?;
             let cursor = self.host.cursor();
-            let candidate = match self.host.prepare_resource_pickup(intent) {
+            let prepared = match &mut self.sequence {
+                ActionTracking::Resource(progress) => self
+                    .host
+                    .prepare_resource_pickup_with_mining(progress, intent),
+                ActionTracking::Legacy(_) => self.host.prepare_resource_pickup(intent),
+            };
+            let candidate = match prepared {
                 Ok(value) => value,
                 Err(FractionalError::Reach) => continue,
                 Err(FractionalError::Harvest(
