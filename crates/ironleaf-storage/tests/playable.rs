@@ -3,8 +3,9 @@ use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_storage::{
     actors::{ActorRecord, ActorRecordLimits, StoredActor, StoredStack},
     playable::{
-        IdentityEntry, PlayableError, PlayableLimits, PlayableRecord, decode_playable_record,
-        encode_playable_record, validate_encoded_playable_record, validate_playable_record,
+        IdentityEntry, MotionEntry, PlayableError, PlayableLimits, PlayableRecord,
+        decode_playable_record, encode_playable_record, validate_encoded_playable_record,
+        validate_playable_record,
     },
 };
 use ironleaf_world::{ChunkSnapshot, LocalBlockPos, snapshot::SnapshotLimits};
@@ -57,6 +58,7 @@ fn record() -> PlayableRecord {
             slot: 7,
             revision: 12,
         }],
+        motions: Vec::new(),
     }
 }
 fn identity_offset(bytes: &[u8]) -> Result<usize, String> {
@@ -121,10 +123,10 @@ fn every_truncation_and_outer_header_length_corruption_rejects() -> Result<(), S
         Err(PlayableError::InvalidMagic)
     );
     invalid = bytes.clone();
-    invalid[4] = 2;
+    invalid[4] = 3;
     assert_eq!(
         decode_playable_record(&invalid, LIMITS),
-        Err(PlayableError::UnsupportedVersion(2))
+        Err(PlayableError::UnsupportedVersion(3))
     );
     invalid = bytes.clone();
     invalid.extend_from_slice(&[0]);
@@ -609,5 +611,364 @@ fn actor_slots_are_bounded_for_fresh_owner_restore_without_legacy_change() -> Re
             Err(PlayableError::InvalidActorSlot)
         );
     }
+    Ok(())
+}
+
+fn motion(input: &PlayableRecord) -> MotionEntry {
+    let actor = &input.actors.entries[0];
+    MotionEntry {
+        slot: actor.slot,
+        revision: actor.revision,
+        position_bits: [
+            f64::from(actor.position.x) + 0.5,
+            f64::from(actor.position.y) + 0.25,
+            f64::from(actor.position.z) + 0.5,
+        ]
+        .map(f64::to_bits),
+        vertical_velocity_bits: (-0.75f64).to_bits(),
+        flags: 0x1e,
+    }
+}
+fn raw_motion(entry: MotionEntry) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&entry.slot.to_be_bytes());
+    bytes.extend_from_slice(&entry.revision.to_be_bytes());
+    for bits in entry.position_bits {
+        bytes.extend_from_slice(&bits.to_be_bytes());
+    }
+    bytes.extend_from_slice(&entry.vertical_velocity_bits.to_be_bytes());
+    bytes.push(entry.flags);
+    bytes
+}
+fn version_two(input: &PlayableRecord, motions: &[MotionEntry]) -> Result<Vec<u8>, String> {
+    let mut legacy = input.clone();
+    legacy.motions.clear();
+    let mut bytes = encode_playable_record(&legacy, LIMITS).map_err(show)?;
+    bytes[4] = 2;
+    bytes.extend_from_slice(&(motions.len() as u32).to_be_bytes());
+    for entry in motions {
+        bytes.extend_from_slice(&raw_motion(*entry));
+    }
+    Ok(bytes)
+}
+fn rejects_motion(
+    input: &PlayableRecord,
+    entries: Vec<MotionEntry>,
+    expected: PlayableError,
+) -> Result<(), String> {
+    let bytes = version_two(input, &entries)?;
+    let mut invalid = input.clone();
+    invalid.motions = entries;
+    assert_eq!(validate_playable_record(&invalid, LIMITS), Err(expected));
+    assert_eq!(
+        validate_encoded_playable_record(&bytes, LIMITS),
+        Err(expected)
+    );
+    assert_eq!(decode_playable_record(&bytes, LIMITS), Err(expected));
+    Ok(())
+}
+
+#[test]
+fn motion_v2_roundtrip_has_exact_trailer_and_legacy_bytes_remain_identical() -> Result<(), String> {
+    let mut input = record();
+    let legacy = encode_playable_record(&input, LIMITS).map_err(show)?;
+    let legacy_decoded = decode_playable_record(&legacy, LIMITS).map_err(show)?;
+    assert!(legacy_decoded.motions.is_empty());
+    input.motions.push(motion(&input));
+    let bytes = encode_playable_record(&input, LIMITS).map_err(show)?;
+    assert_eq!(bytes, version_two(&input, &input.motions)?);
+    assert_eq!(bytes.len(), legacy.len() + 4 + 45);
+    assert_eq!(&bytes[5..legacy.len()], &legacy[5..]);
+    assert_eq!(&bytes[legacy.len()..legacy.len() + 4], &[0, 0, 0, 1]);
+    assert_eq!(&bytes[legacy.len() + 4..], raw_motion(input.motions[0]));
+    assert_eq!(decode_playable_record(&bytes, LIMITS).map_err(show)?, input);
+    assert_eq!(
+        validate_playable_record(&input, LIMITS).map_err(show)?,
+        bytes.len()
+    );
+    input.motions.clear();
+    assert_eq!(
+        encode_playable_record(&input, LIMITS).map_err(show)?,
+        legacy
+    );
+    assert_eq!(
+        encode_playable_record(&legacy_decoded, LIMITS).map_err(show)?,
+        legacy
+    );
+    Ok(())
+}
+
+#[test]
+fn motion_truncations_counts_versions_trailing_and_exact_byte_budget_refuse() -> Result<(), String>
+{
+    let mut input = record();
+    input.motions.push(motion(&input));
+    let bytes = encode_playable_record(&input, LIMITS).map_err(show)?;
+    for end in 0..bytes.len() {
+        assert!(
+            validate_encoded_playable_record(&bytes[..end], LIMITS).is_err(),
+            "prefix {end}"
+        );
+        assert!(
+            decode_playable_record(&bytes[..end], LIMITS).is_err(),
+            "decode prefix {end}"
+        );
+    }
+    let exact = PlayableLimits {
+        maximum_bytes: bytes.len(),
+        ..LIMITS
+    };
+    assert_eq!(
+        validate_playable_record(&input, exact).map_err(show)?,
+        bytes.len()
+    );
+    assert_eq!(decode_playable_record(&bytes, exact).map_err(show)?, input);
+    let short = PlayableLimits {
+        maximum_bytes: bytes.len() - 1,
+        ..LIMITS
+    };
+    assert_eq!(
+        validate_playable_record(&input, short),
+        Err(PlayableError::ByteLimit)
+    );
+    assert_eq!(
+        decode_playable_record(&bytes, short),
+        Err(PlayableError::ByteLimit)
+    );
+    let count_offset = bytes.len() - 49;
+    for count in [2, 257, u32::MAX] {
+        let mut invalid = bytes.clone();
+        invalid[count_offset..count_offset + 4].copy_from_slice(&count.to_be_bytes());
+        assert_eq!(
+            decode_playable_record(&invalid, LIMITS),
+            Err(PlayableError::MotionLimit)
+        );
+    }
+    let empty = version_two(&input, &[])?;
+    assert_eq!(
+        decode_playable_record(&empty, LIMITS),
+        Err(PlayableError::NonCanonicalMotionTrailer)
+    );
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert_eq!(
+        decode_playable_record(&trailing, LIMITS),
+        Err(PlayableError::TrailingData)
+    );
+    for version in [0, 3, 255] {
+        let mut invalid = bytes.clone();
+        invalid[4] = version;
+        assert_eq!(
+            decode_playable_record(&invalid, LIMITS),
+            Err(PlayableError::UnsupportedVersion(version))
+        );
+    }
+    let mut legacy_trailer = bytes.clone();
+    legacy_trailer[4] = 1;
+    assert_eq!(
+        decode_playable_record(&legacy_trailer, LIMITS),
+        Err(PlayableError::TrailingData)
+    );
+    Ok(())
+}
+
+#[test]
+fn motion_associations_and_canonical_slot_order_are_required_before_decode() -> Result<(), String> {
+    let mut input = record();
+    let first = motion(&input);
+    let mut actor = input.actors.entries[0].clone();
+    actor.slot = 9;
+    actor.revision = 99;
+    input.actors.entries.push(actor);
+    input.identities.push(IdentityEntry {
+        key: [5; 16],
+        slot: 9,
+        revision: 99,
+    });
+    let second = MotionEntry {
+        slot: 9,
+        revision: 99,
+        ..first
+    };
+    input.motions = vec![first, second];
+    let bytes = encode_playable_record(&input, LIMITS).map_err(show)?;
+    assert_eq!(decode_playable_record(&bytes, LIMITS).map_err(show)?, input);
+    // A subset is legal; motion ordering is by actor slot, not identity-key order.
+    input.motions = vec![second];
+    let bytes = encode_playable_record(&input, LIMITS).map_err(show)?;
+    assert_eq!(decode_playable_record(&bytes, LIMITS).map_err(show)?, input);
+    rejects_motion(&input, vec![first, first], PlayableError::DuplicateMotion)?;
+    rejects_motion(
+        &input,
+        vec![second, first],
+        PlayableError::NonCanonicalMotionOrder,
+    )?;
+    rejects_motion(
+        &input,
+        vec![MotionEntry { slot: 8, ..first }],
+        PlayableError::StaleMotionAssociation,
+    )?;
+    rejects_motion(
+        &input,
+        vec![MotionEntry {
+            revision: 13,
+            ..first
+        }],
+        PlayableError::StaleMotionAssociation,
+    )?;
+    rejects_motion(
+        &input,
+        vec![first, second, second],
+        PlayableError::MotionLimit,
+    )?;
+    // World-only records cannot carry motion independently of actor/identity custody.
+    let mut world_only = input.clone();
+    world_only.actors.entries.clear();
+    world_only.identities.clear();
+    world_only.motions.clear();
+    rejects_motion(&world_only, vec![first], PlayableError::MotionLimit)?;
+    // Motion does not substitute for the preexisting identity association fence.
+    let mut stale_identity = input.clone();
+    stale_identity.identities[1].revision += 1;
+    let mut raw = version_two(&input, &[second])?;
+    let offset = identity_offset(&raw)? + 28 + 20;
+    raw[offset..offset + 8].copy_from_slice(&stale_identity.identities[1].revision.to_be_bytes());
+    assert_eq!(
+        decode_playable_record(&raw, LIMITS),
+        Err(PlayableError::StaleAssociation)
+    );
+    stale_identity.motions = vec![second];
+    assert_eq!(
+        validate_playable_record(&stale_identity, LIMITS),
+        Err(PlayableError::StaleAssociation)
+    );
+    Ok(())
+}
+
+#[test]
+fn motion_nonfinite_anchors_flags_velocity_and_grounding_reject_in_owned_and_wire_forms()
+-> Result<(), String> {
+    let input = record();
+    let valid = motion(&input);
+    for bits in [
+        f64::NAN.to_bits(),
+        f64::INFINITY.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        f64::MAX.to_bits(),
+    ] {
+        for axis in 0..3 {
+            let mut entry = valid;
+            entry.position_bits[axis] = bits;
+            rejects_motion(&input, vec![entry], PlayableError::InvalidMotionPosition)?;
+        }
+    }
+    for axis in 0..3 {
+        let mut entry = valid;
+        entry.position_bits[axis] = (f64::from_bits(entry.position_bits[axis]) + 1.0).to_bits();
+        rejects_motion(&input, vec![entry], PlayableError::InvalidMotionPosition)?;
+    }
+    for velocity in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        -4.0000001,
+        4.0000001,
+    ] {
+        rejects_motion(
+            &input,
+            vec![MotionEntry {
+                vertical_velocity_bits: velocity.to_bits(),
+                ..valid
+            }],
+            PlayableError::InvalidMotionVelocity,
+        )?;
+    }
+    for flags in [0x20, 0x40, 0x80, 0xff] {
+        rejects_motion(
+            &input,
+            vec![MotionEntry { flags, ..valid }],
+            PlayableError::InvalidMotionFlags,
+        )?;
+    }
+    rejects_motion(
+        &input,
+        vec![MotionEntry {
+            flags: 1,
+            vertical_velocity_bits: 0.0f64.to_bits(),
+            ..valid
+        }],
+        PlayableError::InvalidGroundedMotion,
+    )?;
+    let mut grounded = valid;
+    grounded.flags = 1;
+    grounded.position_bits[1] = (-4.0f64).to_bits();
+    rejects_motion(&input, vec![grounded], PlayableError::InvalidGroundedMotion)?;
+    for velocity in [-4.0f64, 4.0, 0.0, -0.0] {
+        let mut good = input.clone();
+        good.motions = vec![MotionEntry {
+            vertical_velocity_bits: velocity.to_bits(),
+            ..valid
+        }];
+        let bytes = encode_playable_record(&good, LIMITS).map_err(show)?;
+        assert_eq!(decode_playable_record(&bytes, LIMITS).map_err(show)?, good);
+    }
+    for velocity in [0.0f64, -0.0] {
+        let mut good = input.clone();
+        grounded.vertical_velocity_bits = velocity.to_bits();
+        good.motions = vec![grounded];
+        let bytes = encode_playable_record(&good, LIMITS).map_err(show)?;
+        assert_eq!(decode_playable_record(&bytes, LIMITS).map_err(show)?, good);
+    }
+    Ok(())
+}
+
+#[test]
+fn maximum_motion_entries_and_extreme_valid_anchors_are_bounded() -> Result<(), String> {
+    let mut input = record();
+    input.actors.entries.clear();
+    input.identities.clear();
+    for slot in 0..256u32 {
+        let mut key = [0; 16];
+        key[12..].copy_from_slice(&slot.to_be_bytes());
+        input.actors.entries.push(StoredActor {
+            slot,
+            revision: u64::MAX,
+            position: BlockPos {
+                x: -1,
+                y: i32::MIN,
+                z: 16,
+            },
+            maximum_stack_count: 1,
+            inventory: vec![],
+        });
+        input.identities.push(IdentityEntry {
+            key,
+            slot,
+            revision: u64::MAX,
+        });
+        input.motions.push(MotionEntry {
+            slot,
+            revision: u64::MAX,
+            position_bits: [
+                (-0.5f64).to_bits(),
+                f64::from(i32::MIN).to_bits(),
+                16.5f64.to_bits(),
+            ],
+            vertical_velocity_bits: 0.0f64.to_bits(),
+            flags: 0x1f,
+        });
+    }
+    let bytes = encode_playable_record(&input, LIMITS).map_err(show)?;
+    assert_eq!(decode_playable_record(&bytes, LIMITS).map_err(show)?, input);
+    assert_eq!(
+        validate_playable_record(&input, LIMITS).map_err(show)?,
+        bytes.len()
+    );
+    // Finite but unrepresentable actor anchor values must not saturate into range.
+    let mut single = record();
+    single.actors.entries[0].position.y = i32::MAX;
+    let mut entry = motion(&single);
+    entry.position_bits[1] = (f64::from(i32::MAX) + 1.0).to_bits();
+    rejects_motion(&single, vec![entry], PlayableError::InvalidMotionPosition)?;
     Ok(())
 }

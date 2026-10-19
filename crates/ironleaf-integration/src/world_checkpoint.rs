@@ -117,6 +117,7 @@ fn capture(
             entries: Vec::new(),
         },
         identities: Vec::new(),
+        motions: Vec::new(),
     };
     validate_playable_record(&record, limits).map_err(WorldCheckpointError::Record)?;
     Ok(record)
@@ -708,6 +709,7 @@ mod tests {
                 slot: 0,
                 revision: 0,
             }],
+            motions: Vec::new(),
         };
         store
             .commit_playable(&record, None, permissive)

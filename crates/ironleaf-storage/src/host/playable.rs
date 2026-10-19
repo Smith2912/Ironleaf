@@ -451,6 +451,7 @@ mod tests {
             },
             actors: ActorRecord { entries: vec![] },
             identities: vec![],
+            motions: Vec::new(),
         }
     }
 

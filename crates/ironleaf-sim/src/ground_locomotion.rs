@@ -16,7 +16,8 @@ const HALF_WIDTH: f64 = 0.3;
 pub struct GroundControls {
     pub crouching: bool,
     pub sprinting: bool,
-    /// Retained intent only. Vertical travel remains unsupported.
+    /// The legacy ground owner retains this intent without vertical travel;
+    /// the separate staged player-motion owner can consume a trusted-tick edge.
     pub jump_requested: bool,
 }
 impl GroundControls {

@@ -1,4 +1,5 @@
-//! Original single-chunk world/actor/identity body, without auth or durability proof.
+//! Original coherent single-chunk world/actor/identity/motion record.
+//! Versioned motion custody supplies no authentication, physics or durability proof.
 use crate::actors::{
     ActorRecord, ActorRecordError, ActorRecordLimits, decode_actor_record, encode_actor_record,
     validate_actor_record, validate_encoded_actor_record,
@@ -14,7 +15,9 @@ use ironleaf_world::{
 };
 
 const MAGIC: &[u8; 4] = b"ILPR";
-const VERSION: u8 = 1;
+const LEGACY_VERSION: u8 = 1;
+const MOTION_VERSION: u8 = 2;
+const MOTION_BYTES: usize = 45;
 const HEADER_BYTES: usize = 33;
 const IDENTITY_BYTES: usize = 28;
 pub const MAXIMUM_PLAYABLE_BYTES: usize = 1_048_576;
@@ -26,12 +29,24 @@ pub struct IdentityEntry {
     pub slot: u32,
     pub revision: u64,
 }
+/// Exact original motion custody associated with one actor and its identity.
+/// Flags: grounded, previous-tick jump held, crouching, sprinting, jump requested.
+/// These persisted values grant neither protocol nor movement authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotionEntry {
+    pub slot: u32,
+    pub revision: u64,
+    pub position_bits: [u64; 3],
+    pub vertical_velocity_bits: u64,
+    pub flags: u8,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayableRecord {
     pub world_id: [u8; 16],
     pub world: ChunkSnapshot,
     pub actors: ActorRecord,
     pub identities: Vec<IdentityEntry>,
+    pub motions: Vec<MotionEntry>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayableLimits {
@@ -45,6 +60,15 @@ pub enum PlayableError {
     InvalidLimits,
     ByteLimit,
     IdentityLimit,
+    MotionLimit,
+    DuplicateMotion,
+    NonCanonicalMotionOrder,
+    NonCanonicalMotionTrailer,
+    StaleMotionAssociation,
+    InvalidMotionPosition,
+    InvalidMotionVelocity,
+    InvalidMotionFlags,
+    InvalidGroundedMotion,
     SizeOverflow,
     AllocationCapacity,
     InvalidMagic,
@@ -108,17 +132,64 @@ fn size(
     world: usize,
     actors: usize,
     ids: usize,
+    motions: usize,
     limits: PlayableLimits,
 ) -> Result<usize, PlayableError> {
     let size = HEADER_BYTES
         .checked_add(world)
         .and_then(|size| size.checked_add(actors))
         .and_then(|size| size.checked_add(ids))
+        .and_then(|size| size.checked_add(motions))
         .ok_or(PlayableError::SizeOverflow)?;
     if size > limits.maximum_bytes {
         return Err(PlayableError::ByteLimit);
     }
     Ok(size)
+}
+
+fn motion_bytes(
+    count: usize,
+    actor_count: usize,
+    limits: PlayableLimits,
+) -> Result<usize, PlayableError> {
+    if count > actor_count || count > limits.maximum_identities {
+        return Err(PlayableError::MotionLimit);
+    }
+    if count == 0 {
+        return Ok(0);
+    }
+    count
+        .checked_mul(MOTION_BYTES)
+        .and_then(|bytes| bytes.checked_add(4))
+        .ok_or(PlayableError::SizeOverflow)
+}
+fn motion_order(slot: u32, previous: Option<u32>) -> Result<(), PlayableError> {
+    match previous {
+        Some(previous) if previous == slot => Err(PlayableError::DuplicateMotion),
+        Some(previous) if previous > slot => Err(PlayableError::NonCanonicalMotionOrder),
+        _ => Ok(()),
+    }
+}
+fn motion_values(entry: MotionEntry, anchor: BlockPos) -> Result<(), PlayableError> {
+    if entry.flags & !0x1f != 0 {
+        return Err(PlayableError::InvalidMotionFlags);
+    }
+    let position = entry.position_bits.map(f64::from_bits);
+    for (coordinate, cell) in position.into_iter().zip([anchor.x, anchor.y, anchor.z]) {
+        // Compare in floating point before any conversion; saturating casts must
+        // never turn out-of-range finite coordinates into a matching anchor.
+        if !coordinate.is_finite() || coordinate.floor() != f64::from(cell) {
+            return Err(PlayableError::InvalidMotionPosition);
+        }
+    }
+    let velocity = f64::from_bits(entry.vertical_velocity_bits);
+    if !velocity.is_finite() || velocity.abs() > 4.0 {
+        return Err(PlayableError::InvalidMotionVelocity);
+    }
+    if entry.flags & 1 != 0 && (position[1] != position[1].floor() || velocity != 0.0) {
+        return Err(PlayableError::InvalidGroundedMotion);
+    }
+    Ok(())
 }
 
 /// Validate complete bounded shape and bijection without allocating or sorting.
@@ -132,7 +203,8 @@ pub fn validate_playable_record(
         validate_snapshot(&record.world, limits.world).map_err(PlayableError::World)?;
     let actor_bytes =
         validate_actor_record(&record.actors, limits.actors).map_err(PlayableError::Actors)?;
-    let size = size(world_bytes, actor_bytes, id_bytes, limits)?;
+    let motion_bytes = motion_bytes(record.motions.len(), record.actors.entries.len(), limits)?;
+    let size = size(world_bytes, actor_bytes, id_bytes, motion_bytes, limits)?;
     extent(record.world.position)?;
     if record.identities.len() != record.actors.entries.len() {
         return Err(PlayableError::IncompleteAssociations);
@@ -164,6 +236,18 @@ pub fn validate_playable_record(
             return Err(PlayableError::StaleAssociation);
         }
     }
+    let mut previous = None;
+    for entry in &record.motions {
+        motion_order(entry.slot, previous)?;
+        previous = Some(entry.slot);
+        let actor = record
+            .actors
+            .entries
+            .iter()
+            .find(|actor| actor.slot == entry.slot && actor.revision == entry.revision)
+            .ok_or(PlayableError::StaleMotionAssociation)?;
+        motion_values(*entry, actor.position)?;
+    }
     Ok(size)
 }
 
@@ -180,7 +264,11 @@ pub fn encode_playable_record(
         .try_reserve_exact(size)
         .map_err(|_| PlayableError::AllocationCapacity)?;
     output.extend_from_slice(MAGIC);
-    output.push(VERSION);
+    output.push(if record.motions.is_empty() {
+        LEGACY_VERSION
+    } else {
+        MOTION_VERSION
+    });
     output.extend_from_slice(&record.world_id);
     output.extend_from_slice(&(world.len() as u32).to_be_bytes());
     output.extend_from_slice(&world);
@@ -191,6 +279,18 @@ pub fn encode_playable_record(
         output.extend_from_slice(&entry.key);
         output.extend_from_slice(&entry.slot.to_be_bytes());
         output.extend_from_slice(&entry.revision.to_be_bytes());
+    }
+    if !record.motions.is_empty() {
+        output.extend_from_slice(&(record.motions.len() as u32).to_be_bytes());
+        for entry in &record.motions {
+            output.extend_from_slice(&entry.slot.to_be_bytes());
+            output.extend_from_slice(&entry.revision.to_be_bytes());
+            for coordinate in entry.position_bits {
+                output.extend_from_slice(&coordinate.to_be_bytes());
+            }
+            output.extend_from_slice(&entry.vertical_velocity_bits.to_be_bytes());
+            output.push(entry.flags);
+        }
     }
     Ok(output)
 }
@@ -212,11 +312,25 @@ fn raw_identity(input: &[u8]) -> Result<IdentityEntry, PlayableError> {
         revision: u64::from_be_bytes(field(input, 20)?),
     })
 }
+fn raw_motion(input: &[u8]) -> Result<MotionEntry, PlayableError> {
+    Ok(MotionEntry {
+        slot: u32::from_be_bytes(field(input, 0)?),
+        revision: u64::from_be_bytes(field(input, 4)?),
+        position_bits: [
+            u64::from_be_bytes(field(input, 12)?),
+            u64::from_be_bytes(field(input, 20)?),
+            u64::from_be_bytes(field(input, 28)?),
+        ],
+        vertical_velocity_bits: u64::from_be_bytes(field(input, 36)?),
+        flags: field::<1>(input, 44)?[0],
+    })
+}
 struct Parts<'a> {
     world_id: [u8; 16],
     world: &'a [u8],
     actors: &'a [u8],
     identities: &'a [u8],
+    motions: &'a [u8],
 }
 
 /// Scan every nested field and cross-record association before decode allocations.
@@ -230,7 +344,7 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
         return Err(PlayableError::InvalidMagic);
     }
     let version = reader.take(1, 1)?[0];
-    if version != VERSION {
+    if version != LEGACY_VERSION && version != MOTION_VERSION {
         return Err(PlayableError::UnsupportedVersion(version));
     }
     let world_id = field(reader.take(16, 16)?, 0)?;
@@ -243,6 +357,19 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
     let count =
         usize::try_from(u32_field(&mut reader)?).map_err(|_| PlayableError::SizeOverflow)?;
     let identities = reader.take(identities(count, limits)?, limits.maximum_bytes)?;
+    let motions = if version == MOTION_VERSION {
+        let motion_count =
+            usize::try_from(u32_field(&mut reader)?).map_err(|_| PlayableError::SizeOverflow)?;
+        if motion_count == 0 {
+            return Err(PlayableError::NonCanonicalMotionTrailer);
+        }
+        // Actor/identity counts must match below. Bounding by the already
+        // bounded identity count prevents an attacker-sized loop or allocation.
+        let bytes = motion_bytes(motion_count, count, limits)? - 4;
+        reader.take(bytes, limits.maximum_bytes)?
+    } else {
+        &[]
+    };
     if !reader.remaining().is_empty() {
         return Err(PlayableError::TrailingData);
     }
@@ -284,7 +411,7 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
                 actor_reader.take(8, 8)?;
             }
         }
-        *target = Some((slot, revision));
+        *target = Some((slot, revision, actor_position));
     }
     let mut previous = None;
     for (index, raw) in identities.chunks_exact(IDENTITY_BYTES).enumerate() {
@@ -296,15 +423,32 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
                 return Err(PlayableError::DuplicateActor);
             }
         }
-        if !actor_keys[..actor_count].contains(&Some((entry.slot, entry.revision))) {
+        if !actor_keys[..actor_count]
+            .iter()
+            .flatten()
+            .any(|&(slot, revision, _)| slot == entry.slot && revision == entry.revision)
+        {
             return Err(PlayableError::StaleAssociation);
         }
+    }
+    let mut previous = None;
+    for raw in motions.chunks_exact(MOTION_BYTES) {
+        let entry = raw_motion(raw)?;
+        motion_order(entry.slot, previous)?;
+        previous = Some(entry.slot);
+        let (_, _, anchor) = actor_keys[..actor_count]
+            .iter()
+            .flatten()
+            .find(|&&(slot, revision, _)| slot == entry.slot && revision == entry.revision)
+            .ok_or(PlayableError::StaleMotionAssociation)?;
+        motion_values(entry, *anchor)?;
     }
     Ok(Parts {
         world_id,
         world,
         actors,
         identities,
+        motions,
     })
 }
 
@@ -328,10 +472,18 @@ pub fn decode_playable_record(
     for raw in parts.identities.chunks_exact(IDENTITY_BYTES) {
         identities.push(raw_identity(raw)?);
     }
+    let mut motions = Vec::new();
+    motions
+        .try_reserve_exact(parts.motions.len() / MOTION_BYTES)
+        .map_err(|_| PlayableError::AllocationCapacity)?;
+    for raw in parts.motions.chunks_exact(MOTION_BYTES) {
+        motions.push(raw_motion(raw)?);
+    }
     Ok(PlayableRecord {
         world_id: parts.world_id,
         world,
         actors,
         identities,
+        motions,
     })
 }

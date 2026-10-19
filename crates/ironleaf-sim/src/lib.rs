@@ -3,6 +3,7 @@
 pub mod ground_locomotion;
 pub mod inventory;
 pub mod movement;
+pub mod player_motion;
 mod queue;
 
 pub use queue::{BlockCommandQueue, QueueError};

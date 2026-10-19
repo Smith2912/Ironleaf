@@ -33,6 +33,7 @@ pub enum PlayableOwnerError {
     GenerationOverflow,
     RevisionMismatch,
     UnknownIdentity,
+    UnsupportedMotion,
     WrongChunk,
     Edit(EditError),
     StagedEdit(StagedEditError),
@@ -102,6 +103,7 @@ impl PlayableOwner {
                     world: world.into_snapshot(),
                     actors: actors.record,
                     identities,
+                    motions: Vec::new(),
                 },
                 limits,
             )
@@ -129,7 +131,7 @@ impl PlayableOwner {
     /// A confirmed final epoch remains readable, but rejects every mutation and
     /// further checkpoint with GenerationOverflow before any live or host effect.
     pub fn load(
-        store: HostStore,
+        mut store: HostStore,
         world_id: [u8; 16],
         generation: u64,
         limits: PlayableLimits,
@@ -142,6 +144,12 @@ impl PlayableOwner {
             .load_playable(world_id, generation, limits)
             .map_err(PlayableOwnerError::Host)?;
         let (record, _receipt) = loaded.into_parts();
+        if let Err(error) = check_restored_motion(&record) {
+            // This owner has no motion custody. Do not silently strip a v2
+            // snapshot on the next checkpoint or permit an automatic retry.
+            store.retain_reconciliation_marker();
+            return Err(error);
+        }
         let actors = Actors::from_stored(
             &StoredActors {
                 generation,
@@ -272,6 +280,7 @@ impl PlayableOwner {
             world: world.into_snapshot(),
             actors: actors.record,
             identities,
+            motions: Vec::new(),
         };
         validate_playable_record(&record, self.limits).map_err(PlayableOwnerError::Record)?;
         match self
@@ -338,6 +347,14 @@ impl PlayableOwner {
             .map_err(PlayableOwnerError::Binding)
     }
 }
+fn check_restored_motion(record: &PlayableRecord) -> Result<(), PlayableOwnerError> {
+    if record.motions.is_empty() {
+        Ok(())
+    } else {
+        Err(PlayableOwnerError::UnsupportedMotion)
+    }
+}
+
 fn check_owner_limits(limits: PlayableLimits, actors: &Actors) -> Result<(), PlayableOwnerError> {
     if limits.maximum_bytes > 1_048_576
         || limits.maximum_identities > 256
@@ -399,6 +416,70 @@ mod uncertainty_contract {
     use ironleaf_sim::inventory::Inventory;
     use ironleaf_storage::{RecordLimits, actors::ActorRecordLimits};
     use ironleaf_world::{ChunkSnapshot, snapshot::SnapshotLimits};
+
+    #[test]
+    fn motion_custody_cannot_be_restored_into_an_owner_that_cannot_retain_it() -> Result<(), String>
+    {
+        use ironleaf_storage::{
+            actors::{ActorRecord, StoredActor},
+            playable::MotionEntry,
+        };
+        let mut record = PlayableRecord {
+            world_id: [2; 16],
+            world: ChunkSnapshot {
+                position: ChunkPos { x: 0, z: 0 },
+                default_state: BlockState(0),
+                entries: vec![],
+            },
+            actors: ActorRecord {
+                entries: vec![StoredActor {
+                    slot: 0,
+                    revision: 7,
+                    position: BlockPos { x: 0, y: 0, z: 0 },
+                    maximum_stack_count: 1,
+                    inventory: vec![],
+                }],
+            },
+            identities: vec![IdentityEntry {
+                key: [1; 16],
+                slot: 0,
+                revision: 7,
+            }],
+            motions: vec![MotionEntry {
+                slot: 0,
+                revision: 7,
+                position_bits: [0.5f64.to_bits(); 3],
+                vertical_velocity_bits: (-0.25f64).to_bits(),
+                flags: 0x1e,
+            }],
+        };
+        let limits = PlayableLimits {
+            maximum_bytes: 512,
+            maximum_identities: 1,
+            world: SnapshotLimits {
+                maximum_entries: 1,
+                maximum_bytes: 64,
+            },
+            actors: ActorRecordLimits {
+                maximum_bytes: 64,
+                maximum_actors: 1,
+                maximum_slots_per_actor: 0,
+                maximum_total_slots: 0,
+            },
+        };
+        let bytes = ironleaf_storage::playable::encode_playable_record(&record, limits)
+            .map_err(|e| format!("{e:?}"))?;
+        let decoded = ironleaf_storage::playable::decode_playable_record(&bytes, limits)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            check_restored_motion(&decoded),
+            Err(PlayableOwnerError::UnsupportedMotion)
+        ));
+        assert_eq!(decoded, record);
+        record.motions.clear();
+        assert!(check_restored_motion(&record).is_ok());
+        Ok(())
+    }
 
     #[test]
     fn simulated_directory_uncertainty_advances_both_epochs_dirty_and_blocks_grants()

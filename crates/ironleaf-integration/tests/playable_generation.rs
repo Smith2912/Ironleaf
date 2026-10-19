@@ -103,6 +103,7 @@ impl Root {
                 slot: 0,
                 revision: 4,
             }],
+            motions: Vec::new(),
         };
         let body = encode_playable_record(&record, LIMITS).map_err(show)?;
         assert!(body.len() <= 512);
@@ -329,5 +330,34 @@ fn penultimate_epoch_can_publish_final_save_then_reload_readonly_terminal_state(
     terminal_refusals(&mut owner, &root)?;
     assert_eq!(root.bytes()?, bytes);
     println!("Terminal epoch final publication and confirmed reload completed");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn unsupported_saved_motion_keeps_exact_record_and_reconciliation_fence() -> Result<(), String> {
+    use ironleaf_storage::playable::{MotionEntry, decode_playable_record};
+    let root = Root::new()?;
+    root.seed(1)?;
+    let legacy = root.bytes()?;
+    let mut record = decode_playable_record(&legacy[13..], LIMITS).map_err(show)?;
+    record.motions.push(MotionEntry {
+        slot: 0,
+        revision: 4,
+        position_bits: [0.5f64.to_bits(); 3],
+        vertical_velocity_bits: (-0.25f64).to_bits(),
+        flags: 0x1e,
+    });
+    let mut expected = legacy[..13].to_vec();
+    expected.extend_from_slice(&encode_playable_record(&record, LIMITS).map_err(show)?);
+    fs::write(root.path.join("playable.ilpf"), &expected).map_err(show)?;
+    assert!(matches!(
+        PlayableOwner::load(root.store()?, WORLD, 1, LIMITS, ACTORS),
+        Err(PlayableOwnerError::UnsupportedMotion)
+    ));
+    assert_eq!(root.bytes()?, expected);
+    assert!(root.path.join(".ironleaf-writer.lock").is_file());
+    assert!(root.store().is_err());
+    root.no_temp();
     Ok(())
 }

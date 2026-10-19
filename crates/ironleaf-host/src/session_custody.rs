@@ -165,6 +165,7 @@ impl SessionCustody {
             world,
             actors: ActorRecord { entries },
             identities,
+            motions: Vec::new(),
         };
         validate_playable_record(&record, LIMITS).map_err(|_| CustodyError::Record)?;
         Ok(record)
@@ -173,7 +174,13 @@ impl SessionCustody {
     /// UUID must match before a caller projects this actor to a connection.
     pub fn from_record(record: &PlayableRecord, generation: u64) -> Result<Self, CustodyError> {
         validate_playable_record(record, LIMITS).map_err(|_| CustodyError::Record)?;
-        if generation == 0 || record.actors.entries.len() != 1 || record.identities.len() != 1 {
+        // Until motion is retained by this owner, refuse its entire saved shape
+        // before reconstructing inventory/editor state instead of stripping it.
+        if !record.motions.is_empty()
+            || generation == 0
+            || record.actors.entries.len() != 1
+            || record.identities.len() != 1
+        {
             return Err(CustodyError::Shape);
         }
         let actor = &record.actors.entries[0];
@@ -280,6 +287,38 @@ mod tests {
             [7; 16],
         ))
     }
+    #[test]
+    fn saved_motion_refuses_without_discarding_borrowed_inventory_cursor_or_bits()
+    -> Result<(), String> {
+        let saved = fixture(true)?;
+        let mut record = saved.record([3; 16]).map_err(|e| format!("{e:?}"))?;
+        let actor = &record.actors.entries[0];
+        record
+            .motions
+            .push(ironleaf_storage::playable::MotionEntry {
+                slot: actor.slot,
+                revision: actor.revision,
+                position_bits: [
+                    f64::from(actor.position.x) + 0.5,
+                    f64::from(actor.position.y) + 0.25,
+                    f64::from(actor.position.z) + 0.5,
+                ]
+                .map(f64::to_bits),
+                vertical_velocity_bits: (-0.5f64).to_bits(),
+                flags: 0x1e,
+            });
+        let before = record.clone();
+        validate_playable_record(&record, LIMITS).map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            SessionCustody::from_record(&record, 1),
+            Err(CustodyError::Shape)
+        ));
+        assert_eq!(record, before);
+        assert_eq!(saved.item_count(), 8);
+        assert_eq!(saved.cursor().cursor().map(|stack| stack.count()), Some(4));
+        Ok(())
+    }
+
     #[test]
     fn existing_record_roundtrip_preserves_storage_cursor_identity_and_exhaustion()
     -> Result<(), String> {
