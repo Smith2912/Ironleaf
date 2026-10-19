@@ -58,6 +58,8 @@ codec composition, not a Minecraft-client or live-auth playtest.
 
 Remaining gates: finite target-version physics facts/profile qualification,
 one owned movement configuration through native reservation/authenticated session
-projection, full framed motion sequences, real-client compatibility and controlled
+projection (now implemented by MOTION_NATIVE_CONFIGURATION_MILESTONE.md), full
+framed motion sequences (three bounded simulations now cover the explicit mode),
+real-client compatibility and controlled
 chunk acceptance. Held auto-jump, slabs/stairs, fluids, entity collision, item
 effects, tools/harvest/drops/pickups and exact vanilla generation remain unfinished.

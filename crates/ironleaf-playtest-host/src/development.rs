@@ -67,7 +67,7 @@ fn run_inner(config: DevConfig, stop: &Cancellation) -> Result<(), LaunchError> 
     let store = crate::session_custody::optional_from_environment()
         .map_err(|error| LaunchError::SessionStore(Box::new(error)))?;
     let (store, reservation) =
-        crate::session_custody::prepare_optional_reservation(store, bootstrap.policy())
+        crate::session_custody::prepare_optional_bootstrap_reservation(store, &bootstrap)
             .map_err(|error| LaunchError::SessionStore(Box::new(error)))?;
     let reservation = reservation.as_ref().unwrap_or(&bootstrap);
     let maximum_bootstrap_bytes = reservation.staged_bytes();

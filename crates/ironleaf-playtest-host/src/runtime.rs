@@ -100,7 +100,7 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
         }
     };
     let (world_store, reservation) = world_store
-        .prepare_reservation(bootstrap.policy())
+        .prepare_bootstrap_reservation(&bootstrap)
         .map_err(|error| LaunchError::SessionStore(Box::new(error)))?;
     let reservation = reservation.as_ref().unwrap_or(&bootstrap);
     let maximum_bootstrap_bytes = reservation.staged_bytes();

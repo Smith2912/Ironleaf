@@ -39,6 +39,52 @@ pub fn assemble_railway60() -> Result<(ConfigurationExchange, CandidateBootstrap
     ))
 }
 
+/// Trusted explicit configuration, with no production default. The profile
+/// stays inside the bootstrap's motion owner through reservation and admission.
+pub fn assemble_motion(
+    policy: ironleaf_session_policy::SessionPolicy,
+    profile: ironleaf_sim::player_motion::MotionProfile,
+) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    let mut host = host()?;
+    host.enable_motion(profile).map_err(show)?;
+    let bootstrap = CandidateBootstrap::new_motion(
+        host.with_policy(policy).map_err(show)?,
+        mapping(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)?;
+    Ok((exchange()?, bootstrap))
+}
+
+/// Preauthentication reservation and postauthentication projection derive their
+/// mode from the same untouched template owner. This grants no identity evidence.
+pub(crate) fn bootstrap_from_template(
+    saved: &ironleaf_host::session_custody::SessionCustody,
+    template: &CandidateBootstrap,
+) -> Result<CandidateBootstrap, String> {
+    if template.queued_bootstrap() != BOOTSTRAP_PACKETS
+        || template.loaded()
+        || template.batch_received()
+    {
+        return Err("movement template is not initial".into());
+    }
+    match template.gameplay().host().motion_profile() {
+        Some(profile) => bootstrap_from_motion_session(
+            saved,
+            template.policy(),
+            profile,
+            template.gameplay().ground_tick(),
+        ),
+        None => bootstrap_from_session(saved, template.policy()),
+    }
+}
+
 /// Re-project a private saved actor only after the caller matches sealed service
 /// identity. All new bootstrap packets and byte/work bounds are rebuilt before
 /// any Play output; the borrowed original remains available on failure.

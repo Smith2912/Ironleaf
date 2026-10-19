@@ -391,7 +391,7 @@ pub async fn run_bounded<'a>(
         if !saved.matches_identity(&uuid) {
             return Err(AdmissionError::Refused);
         }
-        crate::assembly::bootstrap_from_session(saved, bootstrap.policy())
+        crate::assembly::bootstrap_from_template(saved, &bootstrap)
             .map_err(|_| AdmissionError::Input)?
     } else {
         bootstrap

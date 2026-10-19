@@ -634,6 +634,11 @@ fn total_items(c: &BoundedConnection<Script>) -> Result<u32, String> {
         + g.host().cursor().map_or(0, |s| s.count()))
 }
 fn ready_custody() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    ready_custody_mode(false)
+}
+fn ready_custody_mode(
+    motion_mode: bool,
+) -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
     let legacy = host()?;
     let context = legacy.context();
     let FractionalSessionParts {
@@ -649,11 +654,21 @@ fn ready_custody() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), St
         inventory.set_slot(slot, stack).map_err(show)?;
     }
     actor.inventory = inventory;
-    let host = SliceHost::new_player_custody((editor, actor), context, BlockState(9), ItemId(23))
-        .map_err(show)?
-        .with_policy(SessionPolicy::Railway60)
+    let mut host =
+        SliceHost::new_player_custody((editor, actor), context, BlockState(9), ItemId(23))
+            .map_err(show)?
+            .with_policy(SessionPolicy::Railway60)
+            .map_err(show)?;
+    let build = if motion_mode {
+        host.enable_motion(
+            ironleaf_sim::player_motion::MotionProfile::new(0.5, 0.125, 1.0, 4.0).map_err(show)?,
+        )
         .map_err(show)?;
-    let bootstrap = CandidateBootstrap::new(
+        CandidateBootstrap::new_motion
+    } else {
+        CandidateBootstrap::new
+    };
+    let bootstrap = build(
         host,
         mapping(),
         BootstrapSpec {
@@ -727,6 +742,251 @@ fn custody_frame(
     }
     stack(&mut body, carried);
     wire(0x12, &body)
+}
+
+fn motion_codec_frame(value: ServerboundGameplay) -> Result<Vec<u8>, String> {
+    let payload = ironleaf_java::gameplay::encode_serverbound(
+        &value,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    wire(value.id(), payload.as_bytes())
+}
+
+#[test]
+fn explicit_motion_framed_intent_drag_edit_and_terminal_custody() -> Result<(), String> {
+    // Three finite delivery shapes: coalesced, a split inside a movement frame,
+    // and byte fragments. This is the original simulated driver, not native auth.
+    for delivery in 0..3 {
+        let (mut c, t) = ready_custody_mode(true)?;
+        assert!(c.diagnostics().loaded && c.diagnostics().batch_received);
+        assert_eq!(t.borrow().play, 1);
+        assert!(c.bootstrap().gameplay().pending_teleport().is_none());
+        assert_eq!(c.bootstrap().gameplay().ground_tick(), 0);
+        let mut burst = wire(0x2b, &[16])?; // Actual encoded Input jump intent.
+        burst.extend(movement([8.1, 1.5, 8.0])?);
+        burst.extend(movement([8.2, 1.5, 8.0])?);
+        burst.extend(tick_frame()); // Client tick notification grants no time.
+        match delivery {
+            0 => send(&mut c, &t, burst)?,
+            1 => {
+                send(&mut c, &t, burst[..11].to_vec())?;
+                send(&mut c, &t, burst[11..].to_vec())?;
+            }
+            _ => {
+                for byte in burst {
+                    send(&mut c, &t, vec![byte])?;
+                }
+            }
+        }
+        assert_eq!(c.bootstrap().gameplay().ground_tick(), 0);
+        assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
+        c.tick().map_err(show)?;
+        for _ in 0..24 {
+            c.poll().map_err(show)?;
+        }
+        let jumped = c
+            .bootstrap()
+            .gameplay()
+            .host()
+            .motion_snapshot()
+            .ok_or("jump")?;
+        assert_eq!(jumped.position, [8.2, 1.5, 8.0]);
+        assert_eq!(jumped.vertical_velocity, 0.375);
+        assert!(jumped.jump_held);
+        assert_eq!(c.bootstrap().gameplay().ground_tick(), 1);
+
+        send(&mut c, &t, custody_frame(0, 36, 0, 0, &[(36, 0)], 8)?)?;
+        let state = c.bootstrap().gameplay().inventory_state();
+        let mut drag = drag_frame(state, -999, 4, &[], 8)?;
+        drag.extend(drag_frame(state, 38, 5, &[], 8)?);
+        send(&mut c, &t, drag)?;
+        assert!(!c.tick().map_err(show)?); // Silent physics must preserve gesture.
+        assert_eq!(c.bootstrap().gameplay().queued_outputs(), 0);
+        assert_eq!(c.bootstrap().gameplay().ground_tick(), 2);
+        send(&mut c, &t, drag_frame(state, -999, 6, &[(38, 1)], 7)?)?;
+        assert_eq!(c.bootstrap().gameplay().inventory_refusals(), 0);
+        assert_eq!(total_items(&c)?, 8);
+        assert_eq!(
+            c.bootstrap().gameplay().host().cursor().map(|s| s.count()),
+            Some(7)
+        );
+
+        let stamp = c
+            .bootstrap()
+            .gameplay()
+            .host()
+            .motion_snapshot()
+            .ok_or("midair")?;
+        send(&mut c, &t, movement([8.2, 7.0, 8.0])?)?;
+        let pending = c
+            .bootstrap()
+            .gameplay()
+            .pending_teleport()
+            .ok_or("correction")?;
+        assert_eq!(pending.motion_stamp().ok_or("stamp")?.snapshot, stamp);
+        assert_eq!(pending.motion_stamp().ok_or("stamp")?.tick, 2);
+        assert!(c.tick().is_err());
+        send(&mut c, &t, movement([8.3, 1.875, 8.0])?)?;
+        send(&mut c, &t, wire(0x2b, &[0])?)?; // Retained input while exact ACK waits.
+        let ack = ironleaf_java::teleport::encode_accept(
+            ironleaf_java::teleport::TeleportAccept {
+                id: pending.id(),
+                position: pending.position(),
+                yaw: 45.0,
+                pitch: 0.0,
+            },
+            ironleaf_java::teleport::TeleportLimits {
+                maximum_payload_bytes: 80,
+            },
+        )
+        .map_err(show)?;
+        send(&mut c, &t, wire(0, ack.as_bytes())?)?;
+        assert!(c.observation().ready_for_actions);
+        let acknowledged = c
+            .bootstrap()
+            .gameplay()
+            .host()
+            .motion_snapshot()
+            .ok_or("ACK")?;
+        assert_eq!(acknowledged.position, stamp.position);
+        assert_eq!(acknowledged.vertical_velocity, stamp.vertical_velocity);
+        assert!(acknowledged.jump_held && !acknowledged.controls.jump_requested);
+        assert_eq!(c.bootstrap().gameplay().ground_tick(), 2);
+
+        send(
+            &mut c,
+            &t,
+            motion_codec_frame(ServerboundGameplay::SelectedSlot(2))?,
+        )?;
+        send(
+            &mut c,
+            &t,
+            motion_codec_frame(ServerboundGameplay::UseItemOn(
+                ironleaf_java::gameplay::UseItemOn {
+                    hand: 0,
+                    packed_position: ironleaf_java::packed_position::pack(9, 0, 8).map_err(show)?,
+                    face: 1,
+                    relative_hit: [0.5; 3],
+                    inside: false,
+                    world_border_hit: false,
+                    sequence: 1,
+                },
+            ))?,
+        )?;
+        assert_eq!(total_items(&c)?, 7);
+        assert_eq!(revision(&c), 1);
+        for (status, seq) in [(0, 2), (2, 0)] {
+            send(&mut c, &t, action(status, seq)?)?;
+        }
+        assert_eq!(revision(&c), 1); // Cancel cannot publish a block edit.
+        send(&mut c, &t, action(3, 3)?)?;
+        assert_eq!(revision(&c), 1); // Finish alone cannot resurrect the attempt.
+        send(&mut c, &t, action(0, 4)?)?;
+        send(&mut c, &t, action(3, 5)?)?;
+        assert_eq!(revision(&c), 2);
+        send(&mut c, &t, wire(0x13, &[0])?)?;
+        assert_eq!(total_items(&c)?, 7);
+        let terminal = c.bootstrap().gameplay().host().motion_snapshot();
+        let parts = c.close_into_session_parts().map_err(show)?;
+        assert_eq!(parts.motion, terminal);
+        assert_eq!(parts.cursor.cursor(), None);
+        let custody = crate::session_custody::SessionCustody::from_motion_parts(parts, [7; 16]);
+        let record = custody.record([4; 16]).map_err(show)?;
+        let bytes = ironleaf_storage::playable::encode_playable_record(
+            &record,
+            crate::session_custody::LIMITS,
+        )
+        .map_err(show)?;
+        let decoded = ironleaf_storage::playable::decode_playable_record(
+            &bytes,
+            crate::session_custody::LIMITS,
+        )
+        .map_err(show)?;
+        assert_eq!(decoded, record);
+        let restored =
+            crate::session_custody::SessionCustody::from_record(&decoded, 1).map_err(show)?;
+        assert_eq!(restored.motion_snapshot(), terminal);
+        assert_eq!(restored.item_count(), 7);
+        assert_eq!(t.borrow().drops, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_motion_framed_output_failure_retains_midair_cursor_and_storage() -> Result<(), String> {
+    let (mut c, t) = ready_custody_mode(true)?;
+    let mut intent = wire(0x2b, &[16])?;
+    intent.extend(movement([8.1, 1.5, 8.0])?);
+    send(&mut c, &t, intent)?;
+    c.tick().map_err(show)?;
+    for _ in 0..24 {
+        c.poll().map_err(show)?;
+    }
+    send(&mut c, &t, custody_frame(0, 36, 0, 0, &[(36, 0)], 8)?)?;
+    let state = c.bootstrap().gameplay().inventory_state();
+    send(&mut c, &t, drag_frame(state, -999, 4, &[], 8)?)?;
+    send(&mut c, &t, drag_frame(state, 9, 5, &[], 8)?)?;
+    let before = c.bootstrap().gameplay().host().motion_snapshot();
+    t.borrow_mut().write_override = Some(0);
+    send(&mut c, &t, drag_frame(state, -999, 6, &[(9, 1)], 7)?)?;
+    assert_eq!(total_items(&c)?, 8);
+    c.inner.transport.as_mut().ok_or("transport")?.bad_write = true;
+    let mut failed = false;
+    for _ in 0..24 {
+        if c.poll().is_err() {
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed && c.is_closed());
+    assert_eq!(c.bootstrap().gameplay().ground_tick(), 1);
+    assert_eq!(c.bootstrap().gameplay().host().motion_snapshot(), before);
+    let parts = c.into_session_parts().map_err(show)?;
+    assert_eq!(parts.motion, before);
+    assert_eq!(parts.cursor.cursor().map(|s| s.count()), Some(7));
+    assert_eq!(parts.actor.inventory.slots()[9].map(|s| s.count()), Some(1));
+    let custody = crate::session_custody::SessionCustody::from_motion_parts(parts, [7; 16]);
+    assert_eq!(custody.item_count(), 8);
+    assert_eq!(custody.motion_snapshot(), before);
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}
+
+#[test]
+fn explicit_motion_framed_malformed_packet_retains_cursor_and_pending_correction()
+-> Result<(), String> {
+    let (mut c, t) = ready_custody_mode(true)?;
+    send(&mut c, &t, custody_frame(0, 36, 0, 0, &[(36, 0)], 8)?)?;
+    send(&mut c, &t, movement([8.0, 7.0, 8.0])?)?;
+    let pending = c.bootstrap().gameplay().pending_teleport();
+    assert!(pending.is_some());
+    let before = c.bootstrap().gameplay().host().motion_snapshot();
+    // Complete one-byte body with an unterminated packet-ID VarInt. Splitting
+    // the frame prefix from its body cannot publish any part of the packet.
+    send(&mut c, &t, vec![1])?;
+    assert!(!c.is_closed());
+    t.borrow_mut().injected.push_back(vec![0x80]);
+    let mut refused = false;
+    for _ in 0..24 {
+        if c.poll().is_err() {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused && c.is_closed());
+    assert_eq!(c.bootstrap().gameplay().pending_teleport(), pending);
+    assert_eq!(c.bootstrap().gameplay().host().motion_snapshot(), before);
+    assert_eq!(c.bootstrap().gameplay().ground_tick(), 0);
+    let parts = c.into_session_parts().map_err(show)?;
+    assert_eq!(parts.motion, before);
+    assert_eq!(parts.cursor.cursor().map(|s| s.count()), Some(8));
+    let custody = crate::session_custody::SessionCustody::from_motion_parts(parts, [7; 16]);
+    assert_eq!(custody.item_count(), 8);
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
 }
 
 #[test]

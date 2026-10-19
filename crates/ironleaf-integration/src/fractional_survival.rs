@@ -706,6 +706,9 @@ impl FractionalSurvival {
     pub fn motion_snapshot(&self) -> Option<MotionSnapshot> {
         self.motion.as_ref().map(PlayerMotionState::snapshot)
     }
+    pub fn motion_profile(&self) -> Option<MotionProfile> {
+        self.motion.as_ref().map(PlayerMotionState::profile)
+    }
     pub fn motion_tick(&self) -> Option<u64> {
         self.motion.as_ref().map(PlayerMotionState::tick)
     }

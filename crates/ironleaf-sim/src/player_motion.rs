@@ -144,6 +144,10 @@ impl PlayerMotionState {
     pub fn snapshot(&self) -> MotionSnapshot {
         self.snapshot
     }
+    /// Return the explicit profile retained by this owner without changing state.
+    pub fn profile(&self) -> MotionProfile {
+        self.profile
+    }
     pub fn tick(&self) -> u64 {
         self.tick
     }

@@ -106,12 +106,12 @@ pub fn run(
         crate::session_custody::optional_from_configuration(persistence).map_err(|error| {
             RailwayError::Session(crate::launch::LaunchError::SessionStore(Box::new(error)))
         })?;
-    let (store, reservation) =
-        crate::session_custody::prepare_optional_reservation(store, bootstrap.policy()).map_err(
-            |error| {
-                RailwayError::Session(crate::launch::LaunchError::SessionStore(Box::new(error)))
-            },
-        )?;
+    let (store, reservation) = crate::session_custody::prepare_optional_bootstrap_reservation(
+        store, &bootstrap,
+    )
+    .map_err(|error| {
+        RailwayError::Session(crate::launch::LaunchError::SessionStore(Box::new(error)))
+    })?;
     let maximum_bootstrap_bytes = reservation.as_ref().unwrap_or(&bootstrap).staged_bytes();
     if Instant::now() >= process_started + railway_config::STARTUP_LIMIT {
         return Err(RailwayError::Setup("startup deadline expired"));

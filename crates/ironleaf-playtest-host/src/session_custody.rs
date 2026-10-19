@@ -151,8 +151,39 @@ impl SessionStore {
     /// reserves output capacity; it grants no identity or login authority.
     #[allow(clippy::result_large_err)]
     pub fn prepare_reservation(
-        mut self,
+        self,
         policy: ironleaf_session_policy::SessionPolicy,
+    ) -> Result<
+        (
+            Self,
+            Option<ironleaf_host::candidate_bootstrap::CandidateBootstrap>,
+        ),
+        CustodyStoreFailure,
+    > {
+        self.prepare_projection(|saved| crate::assembly::bootstrap_from_session(saved, policy))
+    }
+    /// The same unchanged bootstrap later enters sealed service admission. Mode,
+    /// profile and clock are derived from its owner rather than selected twice.
+    #[allow(clippy::result_large_err)]
+    pub fn prepare_bootstrap_reservation(
+        self,
+        template: &ironleaf_host::candidate_bootstrap::CandidateBootstrap,
+    ) -> Result<
+        (
+            Self,
+            Option<ironleaf_host::candidate_bootstrap::CandidateBootstrap>,
+        ),
+        CustodyStoreFailure,
+    > {
+        self.prepare_projection(|saved| crate::assembly::bootstrap_from_template(saved, template))
+    }
+    #[allow(clippy::result_large_err)]
+    fn prepare_projection(
+        mut self,
+        project: impl FnOnce(
+            &SessionCustody,
+        )
+            -> Result<ironleaf_host::candidate_bootstrap::CandidateBootstrap, String>,
     ) -> Result<
         (
             Self,
@@ -165,7 +196,7 @@ impl SessionStore {
         } else {
             self.resumed
                 .as_ref()
-                .map(|saved| crate::assembly::bootstrap_from_session(saved, policy))
+                .map(project)
                 .transpose()
                 .map_err(|_| CustodyStoreError::Projection)
         };
@@ -261,6 +292,25 @@ pub fn prepare_optional_reservation(
     }
 }
 
+#[allow(clippy::result_large_err)]
+pub fn prepare_optional_bootstrap_reservation(
+    owner: Option<SessionStore>,
+    template: &ironleaf_host::candidate_bootstrap::CandidateBootstrap,
+) -> Result<
+    (
+        Option<SessionStore>,
+        Option<ironleaf_host::candidate_bootstrap::CandidateBootstrap>,
+    ),
+    CustodyStoreFailure,
+> {
+    match owner {
+        Some(owner) => owner
+            .prepare_bootstrap_reservation(template)
+            .map(|(owner, reservation)| (Some(owner), reservation)),
+        None => Ok((None, None)),
+    }
+}
+
 /// Explicit local opt-in. No default path, epoch probing, directory creation,
 /// missing-data regeneration, or live deployment configuration is supplied.
 #[allow(clippy::result_large_err)]
@@ -298,6 +348,159 @@ pub fn optional_from_configuration(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn drained_template_refuses_reservation_without_losing_saved_motion_or_fence()
+    -> Result<(), String> {
+        let root = Root::new()?;
+        let mut store = SessionStore::open(&root.0, None).map_err(|e| format!("{e:?}"))?;
+        let saved = motion_fixture()?;
+        let before = saved
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|e| format!("{e:?}"))?;
+        let (_, mut template) = crate::assembly::assemble_motion(
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+            ironleaf_sim::player_motion::MotionProfile::new(0.5, 0.125, 1.0, 4.0)
+                .map_err(|e| format!("{e:?}"))?,
+        )?;
+        assert!(template.pop_output().is_some());
+        store.resumed = Some(saved);
+        let failed = store
+            .prepare_bootstrap_reservation(&template)
+            .err()
+            .ok_or("template refusal")?;
+        assert_eq!(failed.error, CustodyStoreError::Projection);
+        let retained = failed
+            .owner
+            .as_ref()
+            .ok_or("store")?
+            .resumed()
+            .ok_or("saved")?;
+        assert_eq!(
+            retained
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|e| format!("{e:?}"))?,
+            before
+        );
+        assert_eq!(retained.item_count(), 8);
+        drop(failed);
+        assert!(root.0.join(".ironleaf-writer.lock").is_file());
+        assert!(!root.0.join("playable.ilpf").exists());
+        assert!(SessionStore::open(&root.0, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn same_owned_template_profile_drives_reservation_and_private_reprojection()
+    -> Result<(), String> {
+        use ironleaf_sim::player_motion::MotionProfile;
+        let root = Root::new()?;
+        let mut store = SessionStore::open(&root.0, None).map_err(|e| format!("{e:?}"))?;
+        let saved = motion_fixture()?;
+        let before = saved
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|e| format!("{e:?}"))?;
+        let profile = MotionProfile::new(0.5, 0.125, 1.0, 4.0).map_err(|e| format!("{e:?}"))?;
+        let (_, template) = crate::assembly::assemble_motion(
+            ironleaf_session_policy::SessionPolicy::Railway60,
+            profile,
+        )?;
+        assert_eq!(template.gameplay().host().motion_profile(), Some(profile));
+        store.resumed = Some(saved); // Private decoded fixture, never sealed identity.
+        let (store, reservation) = store
+            .prepare_bootstrap_reservation(&template)
+            .map_err(|e| format!("{e:?}"))?;
+        let mut reservation = reservation.ok_or("motion reservation")?;
+        let saved = store.resumed().ok_or("retained original")?;
+        let mut projected = crate::assembly::bootstrap_from_template(saved, &template)?;
+        assert_eq!(reservation.staged_bytes(), projected.staged_bytes());
+        for candidate in [&reservation, &projected] {
+            assert_eq!(candidate.policy(), template.policy());
+            assert_eq!(candidate.gameplay().host().motion_profile(), Some(profile));
+            assert_eq!(
+                candidate.gameplay().host().motion_snapshot(),
+                saved.motion_snapshot()
+            );
+            assert_eq!(
+                candidate.gameplay().ground_tick(),
+                template.gameplay().ground_tick()
+            );
+            assert_eq!(
+                candidate
+                    .gameplay()
+                    .host()
+                    .actor()
+                    .map_err(|e| format!("{e:?}"))?
+                    .inventory,
+                &saved.actor().inventory
+            );
+            assert_eq!(
+                candidate.gameplay().host().cursor(),
+                saved.cursor().cursor()
+            );
+        }
+        let mut packets = 0;
+        while let Some(left) = reservation.pop_output() {
+            let right = projected.pop_output().ok_or("missing projected packet")?;
+            assert_eq!(left.id(), right.id());
+            assert_eq!(left.as_bytes(), right.as_bytes());
+            packets += 1;
+        }
+        assert_eq!(
+            packets,
+            ironleaf_host::candidate_bootstrap::BOOTSTRAP_PACKETS
+        );
+        assert!(projected.pop_output().is_none());
+        assert_eq!(
+            saved
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|e| format!("{e:?}"))?,
+            before
+        );
+        assert_eq!(saved.item_count(), 8);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_motion_projection_keeps_decoded_custody_and_fence_in_template_path()
+    -> Result<(), String> {
+        let root = Root::new()?;
+        let mut store = SessionStore::open(&root.0, None).map_err(|e| format!("{e:?}"))?;
+        let mut record = motion_fixture()?
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|e| format!("{e:?}"))?;
+        record.actors.entries[0].position.y = 0;
+        record.motions[0].position_bits[1] = 0.5f64.to_bits(); // Inside the real floor.
+        let saved = SessionCustody::from_record(&record, 1).map_err(|e| format!("{e:?}"))?;
+        let (_, template) = crate::assembly::assemble_motion(
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+            ironleaf_sim::player_motion::MotionProfile::new(0.5, 0.125, 1.0, 4.0)
+                .map_err(|e| format!("{e:?}"))?,
+        )?;
+        store.resumed = Some(saved);
+        let failed = store
+            .prepare_bootstrap_reservation(&template)
+            .err()
+            .ok_or("expected geometry refusal")?;
+        assert_eq!(failed.error, CustodyStoreError::Projection);
+        let retained = failed
+            .owner
+            .as_ref()
+            .ok_or("store")?
+            .resumed()
+            .ok_or("saved")?;
+        assert_eq!(
+            retained
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|e| format!("{e:?}"))?,
+            record
+        );
+        assert_eq!(retained.item_count(), 8);
+        drop(failed);
+        assert!(root.0.join(".ironleaf-writer.lock").is_file());
+        assert!(!root.0.join("playable.ilpf").exists());
+        assert!(SessionStore::open(&root.0, None).is_err());
+        Ok(())
+    }
     use super::*;
     use ironleaf_sim::inventory::{ClickButton, InventoryAction, Stack};
     use std::{

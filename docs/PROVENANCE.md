@@ -712,3 +712,14 @@ player profile, numeric conversion, drag or trajectory. Those observed defaults
 were not selected or imported. No movement body, game archive, generated registry
 dataset, asset or dependency entered the product graph. The finite research
 record remains outside the product; prior exposure and notices are preserved.
+
+## Original owned movement configuration through native admission
+
+The existing original bootstrap now supplies its immutable movement configuration
+to private saved reservation and sealed-identity projection. Original fixtures
+cover exact custody, projection failure and retained writer fences. No further
+foreign implementation, constants, archives, datasets, assets or dependencies
+were read or imported. No target-version numeric profile is selected and native
+entrypoints retain their legacy ground-only selection. See
+MOTION_NATIVE_CONFIGURATION_MILESTONE.md for the implemented boundary and remaining
+activation/client gates. Earlier exposure and notices remain unchanged.

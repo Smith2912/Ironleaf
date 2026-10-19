@@ -96,6 +96,9 @@ impl SliceHost {
     pub fn motion_snapshot(&self) -> Option<MotionSnapshot> {
         self.owner.motion_snapshot()
     }
+    pub fn motion_profile(&self) -> Option<MotionProfile> {
+        self.owner.motion_profile()
+    }
     pub fn motion_tick(&self) -> Option<u64> {
         self.owner.motion_tick()
     }
