@@ -9,9 +9,7 @@ use ironleaf_integration::{
     actors::{ActorError, ActorPickupError, ActorState},
     edit_owner::ChunkEditor,
     flat_initialization::FlatContext,
-    fractional_survival::{
-        FractionalError, FractionalSessionParts, FractionalSurvival, ResourceModeConfig,
-    },
+    fractional_survival::{FractionalError, FractionalSessionParts, ResourceModeConfig},
     ground_pickup::PickupError,
     mining_harvest::{HarvestError, HarvestPolicy},
     mining_progress::{MiningProgress, MiningRefusal, MiningTiming},
@@ -166,7 +164,7 @@ struct State {
     resources: Option<ResourceSessionSnapshot>,
     actions: u16,
 }
-fn host_state(owner: &SliceHost) -> Result<State, String> {
+fn state(owner: &SliceHost) -> Result<State, String> {
     let actor = owner.actor().map_err(show)?;
     Ok(State {
         world: owner
@@ -186,37 +184,26 @@ fn host_state(owner: &SliceHost) -> Result<State, String> {
         actions: owner.accepted_actions(),
     })
 }
-fn state(owner: &FractionalSurvival) -> Result<State, String> {
-    let actor = owner.actor().map_err(show)?;
-    Ok(State {
-        world: owner
-            .editor()
-            .prepare_checkpoint()
-            .map_err(show)?
-            .snapshot()
-            .clone(),
-        world_revision: owner.editor().revision(),
-        inventory: actor.inventory.clone(),
-        actor_revision: actor.revision,
-        cursor: owner.cursor(),
-        menu_revision: owner.inventory_session_revision(),
-        motion: owner.motion_snapshot(),
-        tick: owner.motion_tick(),
-        resources: owner.resource_snapshot().map_err(show)?,
-        actions: owner.accepted_actions(),
-    })
-}
-fn step(owner: &mut FractionalSurvival, next: u64) -> Result<(), String> {
+fn step(owner: &mut SliceHost, next: u64) -> Result<(), String> {
     let ar = owner.actor().map_err(show)?.revision;
     let wr = owner.editor().revision();
     owner
         .prepare_motion_step(ar, wr, next, [0.0; 2], 256)
         .map_err(show)?
         .commit();
-    assert_eq!(owner.resource_tick(), Some(next));
+    assert_eq!(owner.motion_tick(), Some(next));
+    assert_eq!(
+        owner
+            .resource_snapshot()
+            .map_err(show)?
+            .ok_or("resource owner")?
+            .ground
+            .tick,
+        next
+    );
     Ok(())
 }
-fn click(owner: &mut FractionalSurvival, slot: usize, button: ClickButton) -> Result<(), String> {
+fn click(owner: &mut SliceHost, slot: usize, button: ClickButton) -> Result<(), String> {
     owner
         .prepare_inventory(InventoryAction::Click { slot, button })
         .map_err(show)?
@@ -239,12 +226,7 @@ fn roundtrip(parts: FractionalSessionParts) -> Result<SessionCustody, String> {
     assert_eq!(saved.record(WORLD).map_err(show)?, record);
     Ok(saved)
 }
-fn conserved(
-    owner: &FractionalSurvival,
-    material: u64,
-    spent: u64,
-    broken: u64,
-) -> Result<(), String> {
+fn conserved(owner: &SliceHost, material: u64, spent: u64, broken: u64) -> Result<(), String> {
     conserved_state(&state(owner)?, material, spent, broken)
 }
 fn conserved_state(view: &State, material: u64, spent: u64, broken: u64) -> Result<(), String> {
@@ -304,7 +286,7 @@ fn worn_tool_mining_drop_midair_save_pickup_inventory_and_placement_form_one_bud
         .ledger
         .material_budget;
     assert_eq!(budget, 265);
-    conserved_state(&host_state(&host)?, budget, 8, 0)?;
+    conserved_state(&state(&host)?, budget, 8, 0)?;
     let ar = host.actor().map_err(show)?.revision;
     host.prepare_motion_step(ar, host.editor().revision(), 1, [0.1, 0.0], 256)
         .map_err(show)?
@@ -323,14 +305,14 @@ fn worn_tool_mining_drop_midair_save_pickup_inventory_and_placement_form_one_bud
         .commit()
         .map_err(show)?;
     let early = host.harvest_intent(3, A).map_err(show)?;
-    let before = host_state(&host)?;
+    let before = state(&host)?;
     assert!(matches!(
         host.prepare_resource_harvest(&mut progress, early).err(),
         Some(FractionalError::Harvest(HarvestError::Mining(
             MiningRefusal::NotReady
         )))
     ));
-    assert_eq!(host_state(&host)?, before);
+    assert_eq!(state(&host)?, before);
     assert_eq!(progress.last_sequence(), Some(2));
     progress.select_slot(1).map_err(show)?;
     progress.select_slot(0).map_err(show)?;
@@ -350,14 +332,14 @@ fn worn_tool_mining_drop_midair_save_pickup_inventory_and_placement_form_one_bud
             .commit();
     }
     let stale = host.harvest_intent(4, A).map_err(show)?;
-    let before = host_state(&host)?;
+    let before = state(&host)?;
     assert!(matches!(
         host.prepare_resource_harvest(&mut progress, stale).err(),
         Some(FractionalError::Harvest(HarvestError::Mining(
             MiningRefusal::Sequence(SequenceError::RevisionMismatch)
         )))
     ));
-    assert_eq!(host_state(&host)?, before);
+    assert_eq!(state(&host)?, before);
     host.prepare_mining_cancel(&mut progress, 0, A)
         .map_err(show)?
         .commit()
@@ -373,7 +355,7 @@ fn worn_tool_mining_drop_midair_save_pickup_inventory_and_placement_form_one_bud
             .commit();
     }
     let finish = host.harvest_intent(5, A).map_err(show)?;
-    let before = host_state(&host)?;
+    let before = state(&host)?;
     let attempt = progress.attempt();
     let receipt = progress.pending_ack();
     let guard = host
@@ -382,11 +364,11 @@ fn worn_tool_mining_drop_midair_save_pickup_inventory_and_placement_form_one_bud
     assert_eq!(guard.ground().len(), 1);
     assert_eq!(guard.report().tool.map(|tool| tool.spent), Some(1));
     drop(guard); // Simulated encoding/output admission failure, before publication.
-    assert_eq!(host_state(&host)?, before);
+    assert_eq!(state(&host)?, before);
     assert_eq!(progress.attempt(), attempt);
     assert_eq!(progress.pending_ack(), receipt);
     assert_eq!(progress.last_sequence(), Some(4));
-    conserved_state(&host_state(&host)?, budget, 8, 0)?;
+    conserved_state(&state(&host)?, budget, 8, 0)?;
     let harvested = host
         .prepare_resource_harvest(&mut progress, finish)
         .map_err(show)?
@@ -395,7 +377,7 @@ fn worn_tool_mining_drop_midair_save_pickup_inventory_and_placement_form_one_bud
         .ok_or("tool harvest must produce resource")?;
     assert_eq!(harvested.available_at, 7);
     assert_eq!(harvested.stack, stack(1)?);
-    let after = host_state(&host)?;
+    let after = state(&host)?;
     assert!(matches!(
         host.prepare_resource_harvest(&mut progress, finish),
         Err(FractionalError::Harvest(HarvestError::StaleGround))
@@ -407,7 +389,7 @@ fn worn_tool_mining_drop_midair_save_pickup_inventory_and_placement_form_one_bud
             SequenceError::StaleSequence
         )))
     ));
-    assert_eq!(host_state(&host)?, after);
+    assert_eq!(state(&host)?, after);
     conserved_state(&after, budget, 9, 0)?;
     host.prepare_mining_start(&mut progress, 6, B)
         .map_err(show)?
@@ -440,7 +422,7 @@ fn worn_tool_mining_drop_midair_save_pickup_inventory_and_placement_form_one_bud
             .map(|wear| wear.damage()),
         Some(9)
     );
-    let mut owner = FractionalSurvival::restore_resource_mode(
+    let mut owner = SliceHost::restore_resource_mode(
         saved.into_parts(),
         CONTEXT,
         config()?,
@@ -567,7 +549,7 @@ fn worn_tool_mining_drop_midair_save_pickup_inventory_and_placement_form_one_bud
     let resources = owner.resource_snapshot().map_err(show)?;
     let motion = owner.motion_snapshot();
     let saved = roundtrip(owner.into_motion_session_parts().map_err(show)?)?;
-    let owner = FractionalSurvival::restore_resource_mode(
+    let owner = SliceHost::restore_resource_mode(
         saved.into_parts(),
         CONTEXT,
         config()?,
@@ -583,13 +565,9 @@ fn worn_tool_mining_drop_midair_save_pickup_inventory_and_placement_form_one_bud
 #[test]
 fn full_storage_partial_pickup_and_v3_resume_preserve_cursor_auxiliary_and_remainder()
 -> Result<(), String> {
-    let mut owner = FractionalSurvival::restore_resource_mode(
-        parts(true)?,
-        CONTEXT,
-        config()?,
-        Some((physics()?, 0)),
-    )
-    .map_err(show)?;
+    let mut owner =
+        SliceHost::restore_resource_mode(parts(true)?, CONTEXT, config()?, Some((physics()?, 0)))
+            .map_err(show)?;
     let budget = owner
         .resource_snapshot()
         .map_err(show)?
@@ -638,7 +616,7 @@ fn full_storage_partial_pickup_and_v3_resume_preserve_cursor_auxiliary_and_remai
     conserved(&owner, budget, 8, 0)?;
     let retained = owner.resource_snapshot().map_err(show)?;
     let saved = roundtrip(owner.into_motion_session_parts().map_err(show)?)?;
-    let mut owner = FractionalSurvival::restore_resource_mode(
+    let mut owner = SliceHost::restore_resource_mode(
         saved.into_parts(),
         CONTEXT,
         config()?,

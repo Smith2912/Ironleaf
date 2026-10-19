@@ -134,6 +134,25 @@ impl SliceHost {
     > {
         self.owner.prepare_resource_harvest(progress, intent)
     }
+    /// Capture this owner's actor/menu/ground revisions for a resource pickup.
+    /// Packet data cannot substitute an actor handle or supply clock credit.
+    pub fn pickup_intent(
+        &self,
+        id: u64,
+    ) -> Result<ironleaf_integration::ground_pickup::PickupIntent, FractionalError> {
+        self.owner.pickup_intent(id)
+    }
+    /// Stage the existing reach, delay, storage and ledger transaction together.
+    /// Admit every required output before commit; dropping it publishes nothing.
+    pub fn prepare_resource_pickup(
+        &mut self,
+        intent: ironleaf_integration::ground_pickup::PickupIntent,
+    ) -> Result<
+        ironleaf_integration::fractional_survival::PreparedResourcePickup<'_>,
+        FractionalError,
+    > {
+        self.owner.prepare_resource_pickup(intent)
+    }
     pub fn prepare_resource_placement(
         &mut self,
         actor_revision: u64,

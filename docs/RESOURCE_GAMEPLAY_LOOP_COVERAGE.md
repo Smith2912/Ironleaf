@@ -23,10 +23,15 @@ parameters are explicit finite test inputs, not vanilla constants.
 Mining attempts and action-sequence state belong to a connection and are not in
 the coherent record. The old connection attempt is not rebound; the reload
 fixture requires a new timed start and refuses finish-without-start. A record
-roundtrip does not claim attempt persistence or a persisted cancellation. The direct
-SliceHost pickup adapter is still missing: these scenarios explicitly transfer
-named session parts into the existing FractionalSurvival owner for pickup. This
-tests model composition without implying that native packets already reach it.
+roundtrip does not claim attempt persistence or a persisted cancellation.
+
+SliceHost now exposes the existing resource pickup intent and prepared
+transaction, preserving the same actor/menu/ground revision, delay, reach,
+storage and resource-accounting checks. Both complete scenarios remain on that
+host through reload, pickup and placement. No second item owner or new pickup
+algorithm is introduced. Native tool/entity packets and automatic pickup
+scheduling are still unfinished; these direct model calls do not imply that
+native packets already reach them.
 
 | Area | Evidence and current limit |
 | --- | --- |

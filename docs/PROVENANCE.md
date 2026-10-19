@@ -811,3 +811,9 @@ APIs and named custody transfers; no reference implementation, generated game
 dataset or new tool/entity packet fact enters the product. Prepared-effect
 discard is model output-admission evidence, not native transport execution.
 RESOURCE_GAMEPLAY_LOOP_COVERAGE.md records the remaining integration limits.
+
+The joint scenarios exposed an actual host API gap: resource pickup was available
+only on the nested survival owner. SliceHost now exposes its existing intent and
+prepared pickup transaction without replacing any checks or copying state. Both
+scenarios continue through the same host API after v3 reload. No new packet
+mapping, timing default, automatic pickup scheduler or native activation follows.
