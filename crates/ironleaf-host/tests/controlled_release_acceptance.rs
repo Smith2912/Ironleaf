@@ -322,12 +322,12 @@ fn index(position: BlockPos) -> usize {
         + position.x.rem_euclid(16) as usize
 }
 fn snapshot(owner: &CandidateBootstrap) -> Result<ChunkSnapshot, String> {
-    Ok(owner
+    owner
         .gameplay()
         .host()
         .editor()
         .capture_projection_source(512)
-        .map_err(show)?)
+        .map_err(show)
 }
 fn count(owner: &CandidateBootstrap, slot: usize) -> Result<u32, String> {
     Ok(owner
