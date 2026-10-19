@@ -3,6 +3,7 @@ use ironleaf_playtest_host::{
     railway_config::RailwayConfig,
     railway_playtest::{self, RailwayError, RailwayOutcome},
     session_lifecycle::{EPOCH_ENV, ROOT_ENV, SessionPersistence},
+    yard_policy::{YARD_POLICY_ENV, YardPolicy},
 };
 use std::process::ExitCode;
 fn main() -> ExitCode {
@@ -44,20 +45,26 @@ fn main() -> ExitCode {
         eprintln!("Eligible UUID configuration refused");
         return ExitCode::from(78);
     };
-    // This dedicated controlled-test artifact selects the complete authored
-    // resource yard. Generic config constructors remain ground-only; no peer or
-    // environment value can choose a policy, registry map or resource budget.
+    // Trusted operator choice is finite and precedes template construction.
+    // Missing configuration preserves legacy8; saved data never selects it.
+    // Neither choice changes authentication, limits, registry or source budgets.
+    let Ok(yard_policy) = YardPolicy::from_option(std::env::var_os(YARD_POLICY_ENV).as_deref())
+    else {
+        eprintln!("Controlled yard profile configuration refused");
+        return ExitCode::from(78);
+    };
+    // Generic config constructors remain ground-only. Peers cannot choose a
+    // mode, and the dedicated worker admits only these two authored profiles.
     let Ok(profile) = ironleaf_playtest_host::assembly::resource_yard_motion_profile() else {
         eprintln!("Controlled resource movement profile refused");
         return ExitCode::from(78);
     };
-    let config = config.with_gameplay(
-        ironleaf_playtest_host::gameplay_mode::GameplayMode::ResourceYard { profile },
-    );
+    let config = config.with_gameplay(yard_policy.gameplay(profile));
     if checking {
         println!(
             "Original Railway worker config valid: TCP25565; fixed 60-second Play profile; controlled cobblestone/resource yard; explicit session policy; no storage/runtime/native/network started."
         );
+        println!("Original controlled yard profile: {}", yard_policy.label());
         return ExitCode::SUCCESS;
     }
     match railway_playtest::run(config, &persistence) {

@@ -10,6 +10,13 @@ set -eu
 persistence=0
 session_root=${IRONLEAF_SESSION_ROOT-}
 session_epoch=${IRONLEAF_SESSION_EPOCH-}
+# The parent forwards only one exact authored profile. Missing configuration
+# preserves existing8 custody; records and peers never choose the profile.
+yard_profile=${IRONLEAF_YARD_PROFILE-legacy8}
+case "$yard_profile" in
+    legacy8|material64) ;;
+    *) echo 'Controlled yard profile configuration refused' >&2; exit 78 ;;
+esac
 if [ "${IRONLEAF_SESSION_ROOT+x}" = x ] || [ "${IRONLEAF_SESSION_EPOCH+x}" = x ]; then
     persistence=1
 fi
@@ -19,11 +26,13 @@ exec_clean() {
     if [ "$persistence" -eq 1 ]; then
         exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
             IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
+            IRONLEAF_YARD_PROFILE="$yard_profile" \
             IRONLEAF_SESSION_ROOT="$session_root" \
             IRONLEAF_SESSION_EPOCH="$session_epoch" "$@"
     else
         exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
-            IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" "$@"
+            IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
+            IRONLEAF_YARD_PROFILE="$yard_profile" "$@"
     fi
 }
 (exec_clean /usr/local/bin/ironleaf-railway-playtest --check-config) || exit 78

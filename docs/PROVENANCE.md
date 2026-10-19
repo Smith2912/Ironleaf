@@ -874,3 +874,18 @@ import, runtime default override qualification, client acceptance, universal
 parity or legal clearance guarantee follows. MATERIAL_STACK_CAPACITY.md records
 the unchanged source budgets, singular tool authority and explicit old-profile
 save refusal; existing notices and exposure remain preserved.
+
+## Original explicit yard compatibility
+
+The next isolated source change adds a finite trusted operator choice between
+the existing original Legacy8 yard profile and Material64. It reuses the original
+assembly and source-custody guards, retains exact template/profile equality and
+preserves the saved inventory and v3 source record. It supplies no conversion,
+refill, fresh-budget derivation during resume, state reset or deployment action.
+The dedicated worker's source uses Legacy8 when its new optional profile setting
+is omitted; generic GroundOnly defaults and existing Material64 library APIs
+remain unchanged. This is source configuration, with no running service or
+environment changed. CONTROLLED_YARD_COMPATIBILITY.md records the preserved
+eight-item limitation and separate future release/save decision. No new foreign
+source read, archive/dataset import or reference execution is involved; all
+prior exposure, notices, authorship and qualification limits remain preserved.

@@ -85,7 +85,7 @@ sys.exit(codes[index] if index < len(codes) else 78)
         self.entry = self.stage / 'entrypoint.sh'
         self.entry.write_text(source)
 
-    def run_entry(self, codes, root=None, epoch=None):
+    def run_entry(self, codes, root=None, epoch=None, yard_profile=None):
         self.plan.write_text(json.dumps({'codes': codes}))
         environment = {
             'PATH': '/usr/bin:/bin',
@@ -98,14 +98,19 @@ sys.exit(codes[index] if index < len(codes) else 78)
             environment['IRONLEAF_SESSION_ROOT'] = root
         if epoch is not None:
             environment['IRONLEAF_SESSION_EPOCH'] = epoch
+        if yard_profile is not None:
+            environment['IRONLEAF_YARD_PROFILE'] = yard_profile
         result = subprocess.run(['/bin/sh', str(self.entry)], env=environment,
                                 capture_output=True, text=True, timeout=10)
-        events = [json.loads(line) for line in self.events.read_text().splitlines()]
+        events = ([json.loads(line) for line in self.events.read_text().splitlines()]
+                  if self.events.exists() else [])
         for event in events:
             for key in ('IRONLEAF_TEST_SECRET', 'HTTPS_PROXY', 'OPENSSL_CONF'):
                 self.assertNotIn(key, event['environment'])
             self.assertEqual(event['environment']['PATH'], '/usr/bin:/bin')
             self.assertEqual(event['environment']['LANG'], 'C')
+            self.assertEqual(event['environment']['IRONLEAF_YARD_PROFILE'],
+                             'legacy8' if yard_profile is None else yard_profile)
         return result, events
 
     def test_default_is_disposable_and_status_or_refusal_never_advances(self):
@@ -156,6 +161,32 @@ sys.exit(codes[index] if index < len(codes) else 78)
         result, events = self.run_entry([2], str(self.stage / 'owned'))
         self.assertEqual(result.returncode, 78)
         self.assertEqual([e['command'][0] for e in events], ['--check-config'])
+
+    def test_explicit_material64_survives_clean_workers_and_epoch_advancement(self):
+        root = str(self.stage / 'owned explicit material profile')
+        result, events = self.run_entry([2, 78], root, 'fresh', 'material64')
+        self.assertEqual(result.returncode, 78)
+        self.assertEqual([e['command'][0] for e in events],
+                         ['--check-config', '--serve', '--advance-session-epoch', '--serve'])
+        self.assertEqual([e['environment']['IRONLEAF_SESSION_EPOCH']
+                          for e in events if e['command'] == ['--serve']], ['fresh', '1'])
+        self.assertFalse(Path(root).exists())
+
+    def test_explicit_legacy8_survives_disposable_clean_worker_forwarding(self):
+        result, events = self.run_entry([78], yard_profile='legacy8')
+        self.assertEqual(result.returncode, 78)
+        self.assertEqual([e['command'][0] for e in events], ['--check-config', '--serve'])
+        self.assertFalse(self.events.read_text().find('material64') >= 0)
+
+    def test_invalid_profile_stops_before_any_worker_or_epoch_action(self):
+        for value in ('', '64', 'Legacy8', 'material64 ', '../legacy8',
+                      '$(literal)', 'legacy8\nmaterial64'):
+            with self.subTest(value=value):
+                result, events = self.run_entry([2, 78], str(self.stage / 'owned'),
+                                                'fresh', value)
+                self.assertEqual(result.returncode, 78)
+                self.assertEqual(events, [])
+                self.assertFalse(self.counter.exists())
 
 
 if __name__ == '__main__':

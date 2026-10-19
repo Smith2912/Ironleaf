@@ -26,7 +26,8 @@ use ironleaf_world::flat::{FlatCredits, FlatLimits, FlatSpec};
 #[path = "resource_yard.rs"]
 mod resource_yard;
 pub use resource_yard::{
-    assemble_resource_yard, resource_yard_config, resource_yard_motion_profile,
+    assemble_resource_yard, assemble_resource_yard_with_policy, resource_yard_config,
+    resource_yard_config_for, resource_yard_motion_profile,
 };
 
 /// Build the fixed minecraft/core/26.3 exchange and twenty-four original bootstrap
@@ -61,6 +62,11 @@ pub fn assemble_gameplay(
             assemble_resource_hand_motion(policy, profile, resources)
         }
         GameplayMode::ResourceYard { profile } => assemble_resource_yard(policy, profile),
+        GameplayMode::ResourceYardLegacy8 { profile } => assemble_resource_yard_with_policy(
+            policy,
+            profile,
+            crate::yard_policy::YardPolicy::Legacy8,
+        ),
     }
 }
 

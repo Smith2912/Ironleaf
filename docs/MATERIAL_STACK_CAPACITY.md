@@ -7,6 +7,12 @@ eight-plus-one merge after harvesting; the authoritative model correctly refused
 the client's nine-unit prediction under that old policy. This change repairs the
 capacity policy rather than weakening prediction, replay or source checks.
 
+CONTROLLED_YARD_COMPATIBILITY.md documents a separate explicit Legacy8 mode for
+existing saves. The dedicated worker's source preserves that mode when its
+trusted operator profile setting is omitted; Material64 requires explicit
+selection. The original ResourceYard library API remains Material64. No current
+deployment or saved state changes through this source-only compatibility work.
+
 Fresh construction retains eight starter cobblestone units and one stone
 pickaxe. The authored783 material blocks, material budget791, tool budget1,
 durability131, output limits and admission/authentication rules are unchanged.
@@ -26,11 +32,13 @@ size and queue bounds. Actual client output remains an independent acceptance ga
 The v3 record already carries inventory capacity and resource profile. Resource
 resume now restores the validated saved capacity, rather than reconstructing an
 eight-capacity inventory. The configured profile must still match exactly.
-An old eight-capacity tool-yard record is incompatible and is refused with its
+An old eight-capacity tool-yard record is incompatible with a Material64
+template and is refused with its
 borrowed custody and record preserved. There is no automatic upgrade, refill,
 regeneration or new source budget. A future deployment must explicitly account
 for that incompatible temporary test save; this source change does not deploy
-or replace it. Legacy ground/motion and explicit hand-only profiles retain8.
+or replace it. The explicit Legacy8 template can resume its matching record
+unchanged. Legacy ground/motion and explicit hand-only profiles retain8.
 
 Finite default facts were relayed from private26.3 pin
 70d6596173e53d4191e0b815ccc6f1af45bda098: unmodified cobblestone64 and stone

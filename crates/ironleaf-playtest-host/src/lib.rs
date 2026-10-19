@@ -17,6 +17,7 @@ pub mod session_lifecycle;
 #[cfg(feature = "native-http")]
 pub mod session_pipeline;
 pub mod world_session;
+pub mod yard_policy;
 
 pub const NATIVE_HTTP_COMPILED: bool = cfg!(feature = "native-http");
 pub const GUARDED_LAUNCH_COMPILED: bool = cfg!(feature = "guarded-launch");

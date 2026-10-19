@@ -168,7 +168,7 @@ fn old_eight_capacity_resource_record_refuses_new_template_without_refill_or_bor
         ironleaf_storage::playable::encode_playable_record(&before, LIMITS).map_err(show)?;
     assert_eq!(before, old_record);
     let resources = old.resource_snapshot().ok_or("resources")?.clone();
-    assert!(ToolResourceBoundary::capture(&resources).is_err());
+    assert!(ToolResourceBoundary::capture(&resources).is_ok());
     assert!(crate::assembly::bootstrap_from_template(&old, &yard()?).is_err());
     assert_eq!(record(&old)?, before);
     assert_eq!(

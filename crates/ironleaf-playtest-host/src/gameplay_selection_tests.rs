@@ -52,7 +52,7 @@ fn resource_profile(profile: MiningResourceProfile) -> Result<ResourceModeConfig
     )
     .map_err(show)
 }
-fn modes() -> Result<[GameplayMode; 3], String> {
+fn modes() -> Result<[GameplayMode; 5], String> {
     Ok([
         GameplayMode::GroundOnly,
         GameplayMode::Motion {
@@ -61,6 +61,12 @@ fn modes() -> Result<[GameplayMode; 3], String> {
         GameplayMode::ResourceHand {
             profile: profile()?,
             resources: resources()?,
+        },
+        GameplayMode::ResourceYardLegacy8 {
+            profile: profile()?,
+        },
+        GameplayMode::ResourceYard {
+            profile: profile()?,
         },
     ])
 }
@@ -223,6 +229,25 @@ fn selector_builds_actual_owned_modes_with_callers_fixed_policy_and_eight_items(
                     .flatten()
                     .map(|stack| u64::from(stack.count()))
                     .sum::<u64>(),
+                if matches!(
+                    mode,
+                    GameplayMode::ResourceYard { .. } | GameplayMode::ResourceYardLegacy8 { .. }
+                ) {
+                    9
+                } else {
+                    8
+                }
+            );
+            assert_eq!(
+                host.actor()
+                    .map_err(show)?
+                    .inventory
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .filter(|stack| stack.item() == ItemId(23))
+                    .map(|stack| stack.count())
+                    .sum::<u32>(),
                 8
             );
             assert!(host.cursor().is_none());
@@ -257,6 +282,16 @@ fn selector_builds_actual_owned_modes_with_callers_fixed_policy_and_eight_items(
                         host.resource_config(),
                         Some(assembly::resource_yard_config()?)
                     );
+                }
+                GameplayMode::ResourceYardLegacy8 { profile } => {
+                    assert_eq!(host.motion_profile(), Some(profile));
+                    assert_eq!(
+                        host.resource_config(),
+                        Some(assembly::resource_yard_config_for(
+                            crate::yard_policy::YardPolicy::Legacy8
+                        )?)
+                    );
+                    assert_eq!(host.actor().map_err(show)?.inventory.max_count(), 8);
                 }
             }
         }

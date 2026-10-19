@@ -5,6 +5,8 @@ use super::*;
 mod resource_delayed_yard_tests;
 #[path = "resource_stack_capacity_yard_tests.rs"]
 mod resource_stack_capacity_yard_tests;
+#[path = "resource_yard_compatibility_tests.rs"]
+mod resource_yard_compatibility_tests;
 use ironleaf_host::diagnostic_connection::{BoundedConnection, DiagnosticProgress};
 use ironleaf_java::{
     configuration_exchange::ExchangePhase,

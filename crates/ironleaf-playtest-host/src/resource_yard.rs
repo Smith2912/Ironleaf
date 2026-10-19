@@ -1,6 +1,7 @@
 //! Original controlled resource-yard assembly from qualified finite26.3 facts.
 //! An authored yard is not vanilla terrain or a production activation.
 use super::*;
+use crate::yard_policy::YardPolicy;
 use ironleaf_integration::{
     fractional_survival::ResourceModeConfig,
     mining_harvest::HarvestPolicy,
@@ -38,8 +39,19 @@ pub fn resource_yard_motion_profile() -> Result<MotionProfile, String> {
 /// stationary drops and bounded pickup. Timing qualification is documented
 /// separately from vanilla server leniency and environmental modifiers.
 pub fn resource_yard_config() -> Result<ResourceModeConfig, String> {
+    resource_yard_config_for(YardPolicy::Material64)
+}
+/// Explicit finite compatibility choice, never selected by a saved record.
+pub fn resource_yard_config_for(policy: YardPolicy) -> Result<ResourceModeConfig, String> {
     ResourceModeConfig::new(
-        MiningResourceProfile::new(BlockState(9), ItemId(23), 64, ItemId(24), 131).map_err(show)?,
+        MiningResourceProfile::new(
+            BlockState(9),
+            ItemId(23),
+            policy.capacity(),
+            ItemId(24),
+            131,
+        )
+        .map_err(show)?,
         // Pinned grounded/no-effects early-stop readiness: inclusive source
         // samples140/11 translate to139/10 elapsed intervals. Below that stop
         // gate,199/14 full-progress intervals are explicit original policy;
@@ -63,7 +75,15 @@ pub fn assemble_resource_yard(
     policy: ironleaf_session_policy::SessionPolicy,
     profile: MotionProfile,
 ) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
-    let config = resource_yard_config()?;
+    assemble_resource_yard_with_policy(policy, profile, YardPolicy::Material64)
+}
+/// Both exact source profiles share fresh construction. Resume never enters it.
+pub fn assemble_resource_yard_with_policy(
+    policy: ironleaf_session_policy::SessionPolicy,
+    profile: MotionProfile,
+    yard_policy: YardPolicy,
+) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    let config = resource_yard_config_for(yard_policy)?;
     let mut parts = host()?.into_motion_session_parts().map_err(show)?;
     // Fresh construction only: retain the original eight starter units while
     // choosing the qualified material capacity before deriving source budgets.
@@ -126,7 +146,12 @@ pub(super) fn bootstrap_from_resource_yard_session(
     profile: MotionProfile,
     config: ResourceModeConfig,
 ) -> Result<CandidateBootstrap, String> {
-    if config != resource_yard_config()? {
+    // Recognizing either known profile does not choose one from saved data:
+    // the caller supplies the untouched trusted template's exact configuration.
+    if !YardPolicy::ALL
+        .into_iter()
+        .any(|policy| resource_yard_config_for(policy).is_ok_and(|expected| config == expected))
+    {
         return Err("resource yard policy mismatch".into());
     }
     let resources = saved

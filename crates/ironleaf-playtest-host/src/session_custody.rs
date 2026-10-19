@@ -94,10 +94,16 @@ impl ToolResourceBoundary {
         snapshot: &ironleaf_integration::resource_custody::ResourceSessionSnapshot,
     ) -> Result<Self, CustodyStoreError> {
         let ledger = snapshot.ledger;
-        let expected = crate::assembly::resource_yard_config()
-            .map_err(|_| CustodyStoreError::Record)?
-            .profile();
-        if ledger.profile != expected
+        // Recognition is a finite allowlist, not policy selection or migration.
+        // Template binding and every successor checkpoint still require the
+        // exact captured profile and original source budgets/counter lineage.
+        let known = crate::yard_policy::YardPolicy::ALL
+            .into_iter()
+            .any(|policy| {
+                crate::assembly::resource_yard_config_for(policy)
+                    .is_ok_and(|config| ledger.profile == config.profile())
+            });
+        if !known
             || ledger.tool_budget != 1
             || ledger.spent_wear > 131
             || ledger.broken_tools > 1
