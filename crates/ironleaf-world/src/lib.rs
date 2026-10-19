@@ -7,6 +7,7 @@ pub mod flat;
 pub mod generation;
 pub mod java_numeric;
 pub mod snapshot;
+pub mod xoroshiro;
 
 use std::collections::BTreeMap;
 

@@ -952,3 +952,20 @@ It does not activate gameplay visibility: current digging/placement occlusion,
 trusted eye/aim/precision facts and active-loop integration remain unfinished.
 Existing notices and prior exposure remain; no universal gameplay/physics/parity,
 client acceptance, legal clean-room or rights-clearance guarantee follows.
+
+## Original deterministic xoroshiro foundation
+
+After the explicit-selection-origin source was frozen at c9859c7a, a separate
+bounded fact phase verified private reference 1414713690 / pin 70d65961 and exactly
+three file identities before reading 9154 bytes. The outside-product structured
+relay xoroshiro-facts-70d65961.json records 25 finite prose facts and unknowns,
+SHA256 4e32893d1e4a19b85fe7189159d35169d156db25c76ea2e0a9ec37b04592f519.
+The reference snapshot is not a Git checkout; exact file identity is the evidence.
+ROOT authored original deterministic word/seed/primitive/rejection/fork arithmetic
+from that relay; a separate specialist authored original numeric fixtures. No
+foreign implementation, generated registry dataset, asset, archive or executable
+is imported into the active product/build/runtime. Existing JavaRandom48 and
+generation/defaults remain unchanged. No reference execution or worldgen stream,
+noise/terrain/biome/feature parity follows; omitted hashing/Gaussian routes remain
+unqualified. Earlier body exposure/notices remain, without legal clean-room,
+copyrightability or rights-clearance guarantees.
