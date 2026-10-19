@@ -1,7 +1,4 @@
-#[path = "../src/compensated_sum.rs"]
-mod compensated_sum;
-
-use compensated_sum::{CompensatedSum, CompensatedSumError, MAX_VALUES};
+use ironleaf_world::compensated_sum::{CompensatedSum, CompensatedSumError, MAX_VALUES};
 
 #[derive(Debug, Clone, Copy)]
 enum Expected {

@@ -1,5 +1,6 @@
 //! Public boundary between the supplied record plan and scalar deviation.
-use ironleaf_world::normal_factor::SuppliedTargetFactor;
+use ironleaf_world::compensated_sum::CompensatedSum;
+use ironleaf_world::normal_factor::{FactorError, SuppliedTargetFactor};
 use ironleaf_world::{amplitude_plan::AmplitudePlan, normal_deviation::DeviationEstimate};
 
 #[test]
@@ -52,5 +53,54 @@ fn supplied_plan_deviation_and_factor_keep_independent_literal_rounding() -> Res
     assert_eq!(factor.factor().to_bits(), 0x4021_71e5_2e94_544d);
     assert_eq!(factor.input_deviation().to_bits(), 0x3fd1_4b5c_e385_aa29);
     assert_eq!(factor.target_amplitude().to_bits(), 0x4024_0000_0000_0000);
+    Ok(())
+}
+
+#[test]
+fn caller_supplied_ordered_sum_reaches_the_existing_factor_boundary() -> Result<(), String> {
+    // Explicit synthetic caller values; this selects no vanilla target recipe.
+    let values = [
+        1.0,
+        f64::from_bits(0x3ca0_0000_0000_0000),
+        f64::from_bits(0x3ca0_0000_0000_0000),
+    ];
+    let total = CompensatedSum::from_values(&values).map_err(|error| format!("{error:?}"))?;
+    // Independent original receipt b3d70649, unit-two-half-ulps.
+    assert_eq!(total.count(), 3);
+    assert_eq!(total.value().to_bits(), 0x3ff0_0000_0000_0001);
+    assert_eq!(total.simple_sum().to_bits(), 0x3ff0_0000_0000_0000);
+    let estimate =
+        DeviationEstimate::from_amplitudes(&[1.0]).map_err(|error| format!("{error:?}"))?;
+    let factor = SuppliedTargetFactor::from_estimate(&estimate, total.value())
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(factor.target_amplitude().to_bits(), 0x3ff0_0000_0000_0001);
+    assert_eq!(factor.input_deviation().to_bits(), 0x3fd1_4b5c_e385_aa29);
+    assert!(factor.factor().is_finite());
+    Ok(())
+}
+
+#[test]
+fn sum_overflow_still_hits_factor_finiteness_before_zero_deviation() -> Result<(), String> {
+    let estimate = DeviationEstimate::from_amplitudes(&[]).map_err(|error| format!("{error:?}"))?;
+    // Sealed synthetic cases: signed infinity fallback and finite-plain NaN.
+    let cases: [&[f64]; 3] = [
+        &[f64::MAX, f64::MAX],
+        &[-f64::MAX, -f64::MAX],
+        &[
+            f64::MAX,
+            f64::from_bits(0x7c80_0000_0000_0000),
+            f64::from_bits(0x7c80_0000_0000_0000),
+        ],
+    ];
+    for values in cases {
+        let total = CompensatedSum::from_values(values).map_err(|error| format!("{error:?}"))?;
+        assert!(!total.value().is_finite());
+        assert_eq!(
+            SuppliedTargetFactor::from_estimate(&estimate, total.value()).err(),
+            Some(FactorError::NonFiniteTargetAmplitude),
+        );
+    }
+    assert_eq!(estimate.amplitude_count(), 0);
+    assert_eq!(estimate.deviation().to_bits(), 0);
     Ok(())
 }

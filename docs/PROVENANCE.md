@@ -1167,3 +1167,42 @@ separate square-root denominator and decimal numerator products, then division.
 Finite signed targets and final overflow refusal are explicit original policies.
 It receives a supplied target amplitude and does not implement the still missing
 actual target-stream reduction, optional power recipe or full constructor.
+
+## Original bounded ordered compensation integration
+
+This isolated milestone reuses the original scalar component frozen at
+d2aa6997486b0be60a0b86546a96f02e6bf63984. Its production module and component
+document retain their reviewed bytes. ROOT exports the module, switches its
+sixteen tests to the public crate interface and adds two boundary regressions:
+an explicitly caller-supplied synthetic ordered total reaches the existing
+factor metadata, while retained IEEE overflow results still encounter that
+factor's finite-target guard before its zero-deviation shortcut. No existing
+sampler, ordinary accumulation, gameplay, save or generator route is replaced.
+
+The finite descriptive caller/helper facts and versioned predicate API are
+identified in ORIGINAL_COMPENSATED_SUM.md. Earlier source readers' GPLv2 with
+Classpath exception exposure and failed admission/reporting history remain
+recorded; this adds no clean-room, legal clearance, compiled-source linkage or
+whole-stream equivalence assurance. No foreign body, source archive, registry
+dataset or executable enters the product/build/runtime graph.
+
+Selected numeric literals come from the independently authored original
+exact-rational synthetic fixture b3d7064904a736d316ec1d1f85422ab33f988b3ca682fc
+934a881e96638f0d9d. Its sixty-two arrays and sixteen controls were sealed before
+the component author consumed them. The first worksheet attempt stopped at a
+pretty-JSON size guard and emitted no fixture; the preserved second allocation
+changed only report naming and compact serialization. The fixture author's
+assignment-specific separation through its freeze does not imply whole-history
+clean-room independence. Finite/Infinity expectations use exact bits; NaN
+expectations assert classification without a payload or sign promise.
+
+The public API has an original thirty-two-finite-value bound and preserves the
+caller's order, including signed zeros. These scalar operations do not establish
+an enclosing stream's traversal or partition order, select an absolute-value or
+other target transform, or implement a vanilla parameter recipe. Optional power
+adjustment, complete normalization and default world generation remain separate
+unfinished work. Final integrated review, Cargo/lint/build and cross-platform
+checks must qualify the exact source; standalone component tests are narrower.
+Genuine vanilla fixtures and paired comparisons remain zero, and exact terrain,
+biomes, surfaces, caves, aquifers, structures, features and neighbors remain
+unverified. No merge, deployment, live-save change or reference run is included.
