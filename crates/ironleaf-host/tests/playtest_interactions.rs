@@ -1355,7 +1355,13 @@ fn completed_and_unfinished_drag_disconnect_roundtrip_keeps_exact_cursor_and_sto
             .slots()
             .to_vec();
         let expected_cursor = owner.host().cursor();
-        let (editor, actor, cursor) = owner.into_session_parts().map_err(show)?;
+        let ironleaf_integration::fractional_survival::FractionalSessionParts {
+            editor,
+            actor,
+            cursor,
+            motion,
+        } = owner.into_session_parts().map_err(show)?;
+        assert!(motion.is_none());
         // Fictional trusted handback identity is not authentication evidence.
         let custody = SessionCustody::from_parts(editor, actor, cursor, [7; 16]);
         let record = custody.record([4; 16]).map_err(show)?;

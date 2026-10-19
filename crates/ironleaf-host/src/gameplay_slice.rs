@@ -371,14 +371,10 @@ impl GameplaySlice {
     pub fn into_session_parts(
         self,
     ) -> Result<
-        (
-            ironleaf_integration::edit_owner::ChunkEditor,
-            ironleaf_integration::actors::ActorState,
-            ironleaf_sim::inventory::InventorySession,
-        ),
+        ironleaf_integration::fractional_survival::FractionalSessionParts,
         ironleaf_integration::fractional_survival::FractionalRetirementFailure,
     > {
-        self.host.into_session_parts()
+        self.host.into_motion_session_parts()
     }
     /// Consuming terminal transfer, never an acknowledgement or save.
     pub fn into_world_editor(self) -> ironleaf_integration::edit_owner::ChunkEditor {

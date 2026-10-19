@@ -442,10 +442,8 @@ fn terminal_custody<T: ironleaf_java::driver::BoundedTransport>(
     identity: [u8; 16],
 ) -> Result<ironleaf_host::session_custody::SessionCustody, LaunchError> {
     match connection.close_into_session_parts() {
-        Ok((editor, actor, cursor)) => {
-            Ok(ironleaf_host::session_custody::SessionCustody::from_parts(
-                editor, actor, cursor, identity,
-            ))
+        Ok(parts) => {
+            Ok(ironleaf_host::session_custody::SessionCustody::from_motion_parts(parts, identity))
         }
         Err(failure) => Err(LaunchError::SessionRetirement(Box::new(failure))),
     }

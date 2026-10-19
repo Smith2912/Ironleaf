@@ -1,7 +1,13 @@
 //! One controlled player handback. Identity bytes are a host assertion, never
 //! authentication; production binding must compare sealed service evidence.
-use ironleaf_integration::{actors::ActorState, edit_owner::ChunkEditor};
-use ironleaf_sim::inventory::{Inventory, InventorySession, ItemId, Stack};
+use crate::motion_checkpoint::{capture_snapshot, retained_motion};
+use ironleaf_integration::{
+    actors::ActorState, edit_owner::ChunkEditor, fractional_survival::FractionalSessionParts,
+};
+use ironleaf_sim::{
+    inventory::{Inventory, InventorySession, ItemId, Stack},
+    player_motion::MotionSnapshot,
+};
 use ironleaf_storage::{
     actors::{ActorRecord, ActorRecordLimits, StoredActor, StoredStack},
     playable::{IdentityEntry, PlayableLimits, PlayableRecord, validate_playable_record},
@@ -41,12 +47,13 @@ pub enum CustodyError {
     Record,
 }
 
-#[must_use = "retain or coherently checkpoint world, inventory and cursor together"]
+#[must_use = "retain or coherently checkpoint world, inventory, cursor and motion together"]
 pub struct SessionCustody {
     editor: ChunkEditor,
     actor: ActorState,
     cursor: InventorySession,
     identity: [u8; 16],
+    motion: Option<MotionSnapshot>,
 }
 
 impl std::fmt::Debug for SessionCustody {
@@ -67,7 +74,22 @@ impl SessionCustody {
             actor,
             cursor,
             identity,
+            motion: None,
         }
+    }
+    /// Complete trusted handback; retained motion is not a profile, collision or
+    /// authentication assertion. Failure to encode it preserves this owner.
+    pub fn from_motion_parts(parts: FractionalSessionParts, identity: [u8; 16]) -> Self {
+        Self {
+            editor: parts.editor,
+            actor: parts.actor,
+            cursor: parts.cursor,
+            identity,
+            motion: parts.motion,
+        }
+    }
+    pub fn motion_snapshot(&self) -> Option<MotionSnapshot> {
+        self.motion
     }
     pub fn editor(&self) -> &ChunkEditor {
         &self.editor
@@ -92,8 +114,13 @@ impl SessionCustody {
             .map(|stack| u64::from(stack.count()))
             .sum()
     }
-    pub fn into_parts(self) -> (ChunkEditor, ActorState, InventorySession) {
-        (self.editor, self.actor, self.cursor)
+    pub fn into_parts(self) -> FractionalSessionParts {
+        FractionalSessionParts {
+            editor: self.editor,
+            actor: self.actor,
+            cursor: self.cursor,
+            motion: self.motion,
+        }
     }
     /// Existing coherent record format, one identity and one actor. Cursor lives
     /// after the owned slots: legacy 37-entry or explicit 42-entry shape.
@@ -160,12 +187,19 @@ impl SessionCustody {
             slot: 0,
             revision: 0,
         });
+        let mut motions = Vec::new();
+        if let Some(snapshot) = self.motion {
+            motions
+                .try_reserve_exact(1)
+                .map_err(|_| CustodyError::Allocation)?;
+            motions.push(capture_snapshot(0, 0, snapshot));
+        }
         let record = PlayableRecord {
             world_id,
             world,
             actors: ActorRecord { entries },
             identities,
-            motions: Vec::new(),
+            motions,
         };
         validate_playable_record(&record, LIMITS).map_err(|_| CustodyError::Record)?;
         Ok(record)
@@ -173,14 +207,10 @@ impl SessionCustody {
     /// Decoded data is private staging, not a login grant. The actual service
     /// UUID must match before a caller projects this actor to a connection.
     pub fn from_record(record: &PlayableRecord, generation: u64) -> Result<Self, CustodyError> {
-        validate_playable_record(record, LIMITS).map_err(|_| CustodyError::Record)?;
-        // Until motion is retained by this owner, refuse its entire saved shape
-        // before reconstructing inventory/editor state instead of stripping it.
-        if !record.motions.is_empty()
-            || generation == 0
-            || record.actors.entries.len() != 1
-            || record.identities.len() != 1
-        {
+        // This validates the whole record (including every motion association)
+        // before inventory/editor allocation. Physics remains a projection gate.
+        let motion = retained_motion(record, LIMITS, 0).map_err(|_| CustodyError::Record)?;
+        if generation == 0 || record.actors.entries.len() != 1 || record.identities.len() != 1 {
             return Err(CustodyError::Shape);
         }
         let actor = &record.actors.entries[0];
@@ -228,13 +258,16 @@ impl SessionCustody {
         let editor =
             ChunkEditor::from_stored(record.world.clone(), generation, MAXIMUM_WORLD_ENTRIES)
                 .map_err(|_| CustodyError::World)?;
-        Ok(Self::from_parts(
-            editor,
-            ActorState {
-                position: actor.position,
-                inventory,
+        Ok(Self::from_motion_parts(
+            FractionalSessionParts {
+                editor,
+                actor: ActorState {
+                    position: actor.position,
+                    inventory,
+                },
+                cursor,
+                motion,
             },
-            cursor,
             record.identities[0].key,
         ))
     }
@@ -287,38 +320,6 @@ mod tests {
             [7; 16],
         ))
     }
-    #[test]
-    fn saved_motion_refuses_without_discarding_borrowed_inventory_cursor_or_bits()
-    -> Result<(), String> {
-        let saved = fixture(true)?;
-        let mut record = saved.record([3; 16]).map_err(|e| format!("{e:?}"))?;
-        let actor = &record.actors.entries[0];
-        record
-            .motions
-            .push(ironleaf_storage::playable::MotionEntry {
-                slot: actor.slot,
-                revision: actor.revision,
-                position_bits: [
-                    f64::from(actor.position.x) + 0.5,
-                    f64::from(actor.position.y) + 0.25,
-                    f64::from(actor.position.z) + 0.5,
-                ]
-                .map(f64::to_bits),
-                vertical_velocity_bits: (-0.5f64).to_bits(),
-                flags: 0x1e,
-            });
-        let before = record.clone();
-        validate_playable_record(&record, LIMITS).map_err(|e| format!("{e:?}"))?;
-        assert!(matches!(
-            SessionCustody::from_record(&record, 1),
-            Err(CustodyError::Shape)
-        ));
-        assert_eq!(record, before);
-        assert_eq!(saved.item_count(), 8);
-        assert_eq!(saved.cursor().cursor().map(|stack| stack.count()), Some(4));
-        Ok(())
-    }
-
     #[test]
     fn existing_record_roundtrip_preserves_storage_cursor_identity_and_exhaustion()
     -> Result<(), String> {
@@ -409,7 +410,13 @@ mod tests {
         assert_eq!(restored.actor.inventory.slots().len(), 36);
         assert_eq!(restored.cursor.cursor().map(Stack::count), Some(4));
 
-        let (editor, mut actor, _) = restored.into_parts();
+        let FractionalSessionParts {
+            editor,
+            mut actor,
+            cursor: _,
+            motion,
+        } = restored.into_parts();
+        assert!(motion.is_none());
         actor.inventory = Inventory::new(41, 41, 8).map_err(|error| format!("{error:?}"))?;
         for slot in 36..40 {
             actor
@@ -479,6 +486,221 @@ mod tests {
                 Err(CustodyError::ItemPolicy)
             ));
         }
+        Ok(())
+    }
+
+    fn motion_fixture(snapshot: MotionSnapshot) -> Result<SessionCustody, String> {
+        use ironleaf_world::LocalBlockPos;
+        let mut parts = fixture(true)?.into_parts();
+        parts.editor = ChunkEditor::new(
+            ChunkSnapshot {
+                position: ChunkPos { x: 0, z: 0 },
+                default_state: BlockState(2),
+                entries: vec![(LocalBlockPos { x: 9, y: 0, z: 9 }, BlockState(9))],
+            },
+            MAXIMUM_WORLD_ENTRIES,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        parts.actor.inventory = Inventory::new(41, 41, 8).map_err(|e| format!("{e:?}"))?;
+        for (slot, count) in [(0, 1), (36, 1), (37, 1), (38, 1), (39, 1), (40, 2)] {
+            parts
+                .actor
+                .inventory
+                .set_slot(
+                    slot,
+                    Some(Stack::new(ItemId(23), count).map_err(|e| format!("{e:?}"))?),
+                )
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        parts.cursor = InventorySession::with_cursor(Some(
+            Stack::new(ItemId(23), 1).map_err(|e| format!("{e:?}"))?,
+        ));
+        parts.actor.position = BlockPos {
+            x: snapshot.position[0].floor() as i32,
+            y: snapshot.position[1].floor() as i32,
+            z: snapshot.position[2].floor() as i32,
+        };
+        parts.motion = Some(snapshot);
+        Ok(SessionCustody::from_motion_parts(parts, [7; 16]))
+    }
+    fn midair_snapshot() -> MotionSnapshot {
+        MotionSnapshot {
+            position: [8.5, 1.875, 8.25],
+            vertical_velocity: -0.25,
+            grounded: false,
+            jump_held: true,
+            controls: ironleaf_sim::ground_locomotion::GroundControls {
+                crouching: true,
+                sprinting: true,
+                jump_requested: false,
+            },
+        }
+    }
+
+    #[test]
+    fn exact_motion_world_all_roles_and_cursor_roundtrip_without_profile_or_geometry_inference()
+    -> Result<(), String> {
+        let midair = midair_snapshot();
+        let mut signed_zero = midair;
+        signed_zero.position = [-0.0, -0.0, 8.25];
+        signed_zero.vertical_velocity = -0.0;
+        signed_zero.grounded = true;
+        signed_zero.jump_held = false;
+        signed_zero.controls.jump_requested = true;
+        for snapshot in [midair, signed_zero] {
+            let owner = motion_fixture(snapshot)?;
+            let record = owner.record([4; 16]).map_err(|e| format!("{e:?}"))?;
+            assert_eq!(record.actors.entries[0].inventory.len(), 42);
+            assert_eq!(record.motions, vec![capture_snapshot(0, 0, snapshot)]);
+            assert_eq!(record.identities[0].slot, 0);
+            assert_eq!(record.identities[0].revision, 0);
+            assert_eq!(record.actors.entries[0].revision, 0);
+            let bytes = ironleaf_storage::playable::encode_playable_record(&record, LIMITS)
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(bytes[4], 2);
+            let decoded = ironleaf_storage::playable::decode_playable_record(&bytes, LIMITS)
+                .map_err(|e| format!("{e:?}"))?;
+            let restored =
+                SessionCustody::from_record(&decoded, 1).map_err(|e| format!("{e:?}"))?;
+            assert_eq!(restored.item_count(), 8);
+            assert_eq!(restored.actor().inventory, owner.actor().inventory);
+            assert_eq!(restored.cursor().cursor(), owner.cursor().cursor());
+            assert!(restored.matches_identity(&[7; 16]));
+            let retained = restored
+                .motion_snapshot()
+                .ok_or("missing retained motion")?;
+            assert_eq!(
+                capture_snapshot(0, 0, retained),
+                capture_snapshot(0, 0, snapshot)
+            );
+            let repeated = restored.record([4; 16]).map_err(|e| format!("{e:?}"))?;
+            assert_eq!(repeated, record);
+            let parts = restored.into_parts();
+            assert_eq!(
+                capture_snapshot(0, 0, parts.motion.ok_or("typed handback lost motion")?),
+                record.motions[0]
+            );
+            assert_eq!(parts.actor.inventory, owner.actor().inventory);
+            assert_eq!(parts.cursor.cursor(), owner.cursor().cursor());
+            assert_eq!(
+                parts
+                    .editor
+                    .prepare_checkpoint()
+                    .map_err(|e| format!("{e:?}"))?
+                    .snapshot(),
+                &record.world
+            );
+            // Motion presence never restores synthetic items after exhaustion.
+            let mut exhausted = record;
+            exhausted.actors.entries[0].inventory.fill(None);
+            let empty = SessionCustody::from_record(&exhausted, 2).map_err(|e| format!("{e:?}"))?;
+            assert_eq!(empty.item_count(), 0);
+            assert!(empty.motion_snapshot().is_some());
+            assert_eq!(
+                empty.record([4; 16]).map_err(|e| format!("{e:?}"))?,
+                exhausted
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_motion_is_refused_without_changing_the_borrowed_record_or_live_owner()
+    -> Result<(), String> {
+        let owner = motion_fixture(midair_snapshot())?;
+        let record = owner.record([4; 16]).map_err(|e| format!("{e:?}"))?;
+        for bad in 0..8 {
+            let mut invalid = record.clone();
+            match bad {
+                0 => invalid.motions[0].slot = 1,
+                1 => invalid.motions[0].revision = 1,
+                2 => invalid.identities[0].revision = 1,
+                3 => invalid.motions[0].flags |= 0x80,
+                4 => invalid.motions[0].position_bits[0] = f64::NAN.to_bits(),
+                5 => invalid.motions[0].vertical_velocity_bits = f64::INFINITY.to_bits(),
+                6 => invalid.motions[0].position_bits[0] = 9.5f64.to_bits(),
+                _ => invalid.motions.push(invalid.motions[0]),
+            }
+            let before = invalid.clone();
+            assert!(matches!(
+                SessionCustody::from_record(&invalid, 1),
+                Err(CustodyError::Record)
+            ));
+            assert_eq!(invalid, before);
+            assert_eq!(owner.record([4; 16]).map_err(|e| format!("{e:?}"))?, record);
+            assert_eq!(owner.item_count(), 8);
+            assert_eq!(owner.cursor().cursor().map(Stack::count), Some(1));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_motion_encoding_retains_complete_typed_handback_and_legacy_stays_v1()
+    -> Result<(), String> {
+        let legacy = fixture(true)?;
+        assert!(legacy.motion_snapshot().is_none());
+        let record = legacy.record([4; 16]).map_err(|e| format!("{e:?}"))?;
+        let bytes = ironleaf_storage::playable::encode_playable_record(&record, LIMITS)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(bytes[4], 1);
+        let restored = SessionCustody::from_record(&record, 1).map_err(|e| format!("{e:?}"))?;
+        assert!(restored.motion_snapshot().is_none());
+        assert_eq!(
+            ironleaf_storage::playable::encode_playable_record(
+                &restored.record([4; 16]).map_err(|e| format!("{e:?}"))?,
+                LIMITS
+            )
+            .map_err(|e| format!("{e:?}"))?,
+            bytes
+        );
+        let mut parts = legacy.into_parts();
+        assert!(parts.motion.is_none());
+        parts.motion = Some(midair_snapshot());
+        let moving_legacy = SessionCustody::from_motion_parts(parts, [7; 16]);
+        let moving_record = moving_legacy
+            .record([4; 16])
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(moving_record.actors.entries[0].inventory.len(), 37);
+        assert_eq!(
+            moving_record.actors.entries[0].inventory[36].map(|stack| stack.count),
+            Some(4)
+        );
+        assert_eq!(
+            moving_record.motions,
+            vec![capture_snapshot(0, 0, midair_snapshot())]
+        );
+        let encoded = ironleaf_storage::playable::encode_playable_record(&moving_record, LIMITS)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(encoded[4], 2);
+        let decoded = ironleaf_storage::playable::decode_playable_record(&encoded, LIMITS)
+            .map_err(|e| format!("{e:?}"))?;
+        let retained_legacy =
+            SessionCustody::from_record(&decoded, 2).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(retained_legacy.actor().inventory.slots().len(), 36);
+        assert_eq!(retained_legacy.cursor().cursor().map(Stack::count), Some(4));
+        assert_eq!(
+            retained_legacy
+                .record([4; 16])
+                .map_err(|e| format!("{e:?}"))?,
+            moving_record
+        );
+        let mut parts = retained_legacy.into_parts();
+        let mut invalid = midair_snapshot();
+        invalid.position[0] = f64::INFINITY;
+        parts.motion = Some(invalid);
+        let owner = SessionCustody::from_motion_parts(parts, [7; 16]);
+        assert_eq!(owner.record([4; 16]), Err(CustodyError::Record));
+        assert_eq!(
+            capture_snapshot(0, 0, owner.motion_snapshot().ok_or("lost invalid staging")?),
+            capture_snapshot(0, 0, invalid)
+        );
+        assert_eq!(owner.item_count(), 8);
+        assert_eq!(owner.cursor().cursor().map(Stack::count), Some(4));
+        let parts = owner.into_parts();
+        assert_eq!(
+            capture_snapshot(0, 0, parts.motion.ok_or("lost failed motion")?),
+            capture_snapshot(0, 0, invalid)
+        );
         Ok(())
     }
 }

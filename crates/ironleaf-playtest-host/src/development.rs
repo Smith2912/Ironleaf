@@ -110,7 +110,15 @@ fn run_inner(config: DevConfig, stop: &Cancellation) -> Result<(), LaunchError> 
     });
     // Neither runtime drop nor process timeout is a native cleanup receipt.
     drop(runtime);
-    let (custody, session_result) = result?;
+    let (custody, session_result) = match result {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            if let Some(mut store) = store {
+                error.retain_failed_session_fence(&mut store);
+            }
+            return Err(error);
+        }
+    };
     let Some(store) = store else {
         eprintln!(
             "Private session retained at library boundary; no persistent session root configured. Reconnect persistence unsupported; process exit discards memory."

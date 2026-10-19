@@ -1,5 +1,6 @@
 //! Original bounded transport fixtures. Real trace discloses no action substatus.
 use super::*;
+use ironleaf_integration::fractional_survival::FractionalSessionParts;
 use ironleaf_java::gameplay::{PlayerAction, ServerboundGameplay};
 
 fn wire(id: i32, payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -635,7 +636,13 @@ fn total_items(c: &BoundedConnection<Script>) -> Result<u32, String> {
 fn ready_custody() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
     let legacy = host()?;
     let context = legacy.context();
-    let (editor, mut actor, cursor) = legacy.into_session_parts().map_err(show)?;
+    let FractionalSessionParts {
+        editor,
+        mut actor,
+        cursor,
+        motion,
+    } = legacy.into_motion_session_parts().map_err(show)?;
+    assert!(motion.is_none());
     assert_eq!(cursor.cursor(), None);
     let mut inventory = ironleaf_sim::inventory::Inventory::new(41, 41, 8).map_err(show)?;
     for (slot, stack) in actor.inventory.slots().iter().copied().enumerate() {
@@ -770,7 +777,13 @@ fn crafting_offhand_drag_swap_replay_close_and_terminal_custody_survive_every_sp
         );
         assert_eq!(total_items(&c)?, 8);
         assert!(!c.is_closed());
-        let (_editor, actor, cursor) = c.close_into_session_parts().map_err(show)?;
+        let FractionalSessionParts {
+            editor: _editor,
+            actor,
+            cursor,
+            motion,
+        } = c.close_into_session_parts().map_err(show)?;
+        assert!(motion.is_none());
         assert_eq!(actor.inventory.slots().len(), 41);
         assert_eq!(
             actor.inventory.slots()[40].map(|value| value.count()),
@@ -813,7 +826,13 @@ fn offhand_swap_failed_transport_output_retains_offhand_until_terminal_handback(
     }
     assert!(failed && c.is_closed());
     assert_eq!(total_items(&c)?, 8);
-    let (_editor, actor, cursor) = c.into_session_parts().map_err(show)?;
+    let FractionalSessionParts {
+        editor: _editor,
+        actor,
+        cursor,
+        motion,
+    } = c.into_session_parts().map_err(show)?;
+    assert!(motion.is_none());
     assert_eq!(actor.inventory.slots().len(), 41);
     assert_eq!(
         actor.inventory.slots()[40].map(|value| value.count()),
@@ -912,7 +931,13 @@ fn quick_move_roundtrip_close_and_replay_survive_every_coalesced_frame_split() -
         assert_eq!(count(&c)?, 8);
         assert_eq!(total_items(&c)?, 8);
         assert!(!c.is_closed());
-        let (editor, actor, cursor) = c.close_into_session_parts().map_err(show)?;
+        let FractionalSessionParts {
+            editor,
+            actor,
+            cursor,
+            motion,
+        } = c.close_into_session_parts().map_err(show)?;
+        assert!(motion.is_none());
         let custody =
             crate::session_custody::SessionCustody::from_parts(editor, actor, cursor, [7; 16]);
         assert_eq!(custody.item_count(), 8);
@@ -967,7 +992,13 @@ fn quick_move_then_selected_hotbar_placement_and_disconnect_record_preserve_coun
             .map(|value| value.count()),
         Some(7)
     );
-    let (editor, actor, cursor) = c.close_into_session_parts().map_err(show)?;
+    let FractionalSessionParts {
+        editor,
+        actor,
+        cursor,
+        motion,
+    } = c.close_into_session_parts().map_err(show)?;
+    assert!(motion.is_none());
     let custody =
         crate::session_custody::SessionCustody::from_parts(editor, actor, cursor, [7; 16]);
     let record = custody.record([4; 16]).map_err(show)?;
@@ -1015,7 +1046,13 @@ fn quick_move_failed_transport_output_keeps_committed_destination_for_retained_h
         }
     }
     assert!(failed && c.is_closed());
-    let (editor, actor, cursor) = c.into_session_parts().map_err(show)?;
+    let FractionalSessionParts {
+        editor,
+        actor,
+        cursor,
+        motion,
+    } = c.into_session_parts().map_err(show)?;
+    assert!(motion.is_none());
     let custody =
         crate::session_custody::SessionCustody::from_parts(editor, actor, cursor, [7; 16]);
     assert_eq!(custody.item_count(), 8);
@@ -1133,7 +1170,13 @@ fn right_drag_then_selected_hotbar_placement_uses_distributed_authoritative_coun
             .map(|value| value.count()),
         Some(6)
     );
-    let (editor, actor, cursor) = c.close_into_session_parts().map_err(show)?;
+    let FractionalSessionParts {
+        editor,
+        actor,
+        cursor,
+        motion,
+    } = c.close_into_session_parts().map_err(show)?;
+    assert!(motion.is_none());
     let custody =
         crate::session_custody::SessionCustody::from_parts(editor, actor, cursor, [7; 16]);
     let record = custody.record([4; 16]).map_err(show)?;
@@ -1181,7 +1224,13 @@ fn failed_drag_transport_output_retains_committed_cursor_and_storage_for_handbac
     }
     assert!(failed && c.is_closed());
     assert_eq!(total_items(&c)?, 8);
-    let (editor, actor, cursor) = c.into_session_parts().map_err(show)?;
+    let FractionalSessionParts {
+        editor,
+        actor,
+        cursor,
+        motion,
+    } = c.into_session_parts().map_err(show)?;
+    assert!(motion.is_none());
     let custody =
         crate::session_custody::SessionCustody::from_parts(editor, actor, cursor, [7; 16]);
     assert_eq!(custody.item_count(), 8);

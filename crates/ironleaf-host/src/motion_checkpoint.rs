@@ -20,7 +20,12 @@ pub enum MotionCheckpointError {
 /// This entry must be validated with its matching actor revision and complete
 /// record before publication; the slot/revision arguments grant no authority.
 pub fn capture_motion(slot: u32, revision: u64, owner: &PlayerMotionState) -> MotionEntry {
-    let snapshot = owner.snapshot();
+    capture_snapshot(slot, revision, owner.snapshot())
+}
+
+/// Capture retained physical/input bits without selecting a profile or checking
+/// geometry. Validate the complete actor/identity/motion record before publication.
+pub fn capture_snapshot(slot: u32, revision: u64, snapshot: MotionSnapshot) -> MotionEntry {
     MotionEntry {
         slot,
         revision,
@@ -32,6 +37,31 @@ pub fn capture_motion(slot: u32, revision: u64, owner: &PlayerMotionState) -> Mo
             | (u8::from(snapshot.controls.sprinting) << 3)
             | (u8::from(snapshot.controls.jump_requested) << 4),
     }
+}
+
+/// Validate all record associations before unpacking retained motion. No world
+/// query, profile selection, grounding inference or tick rebasing occurs here.
+/// Missing motion stays explicit, including legacy/subset records.
+pub fn retained_motion(
+    record: &PlayableRecord,
+    limits: PlayableLimits,
+    slot: u32,
+) -> Result<Option<MotionSnapshot>, MotionCheckpointError> {
+    validate_playable_record(record, limits).map_err(MotionCheckpointError::Record)?;
+    let Some(entry) = record.motions.iter().find(|entry| entry.slot == slot) else {
+        return Ok(None);
+    };
+    Ok(Some(MotionSnapshot {
+        position: entry.position_bits.map(f64::from_bits),
+        vertical_velocity: f64::from_bits(entry.vertical_velocity_bits),
+        grounded: entry.flags & 1 != 0,
+        jump_held: entry.flags & 2 != 0,
+        controls: GroundControls {
+            crouching: entry.flags & 4 != 0,
+            sprinting: entry.flags & 8 != 0,
+            jump_requested: entry.flags & 16 != 0,
+        },
+    }))
 }
 
 /// Validate the whole record and actor association before consulting the world.
@@ -46,20 +76,8 @@ pub fn restore_motion(
     trusted_tick: u64,
     occupied: impl FnMut(BlockPos) -> Option<bool>,
 ) -> Result<Option<PlayerMotionState>, MotionCheckpointError> {
-    validate_playable_record(record, limits).map_err(MotionCheckpointError::Record)?;
-    let Some(entry) = record.motions.iter().find(|entry| entry.slot == slot) else {
+    let Some(snapshot) = retained_motion(record, limits, slot)? else {
         return Ok(None);
-    };
-    let snapshot = MotionSnapshot {
-        position: entry.position_bits.map(f64::from_bits),
-        vertical_velocity: f64::from_bits(entry.vertical_velocity_bits),
-        grounded: entry.flags & 1 != 0,
-        jump_held: entry.flags & 2 != 0,
-        controls: GroundControls {
-            crouching: entry.flags & 4 != 0,
-            sprinting: entry.flags & 8 != 0,
-            jump_requested: entry.flags & 16 != 0,
-        },
     };
     PlayerMotionState::restore(profile, snapshot, trusted_tick, occupied)
         .map(Some)

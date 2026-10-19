@@ -437,11 +437,7 @@ impl<T: BoundedTransport> BoundedConnection<T> {
     pub fn close_into_session_parts(
         mut self,
     ) -> Result<
-        (
-            ironleaf_integration::edit_owner::ChunkEditor,
-            ironleaf_integration::actors::ActorState,
-            ironleaf_sim::inventory::InventorySession,
-        ),
+        ironleaf_integration::fractional_survival::FractionalSessionParts,
         ironleaf_integration::fractional_survival::FractionalRetirementFailure,
     > {
         self.close();
@@ -452,11 +448,7 @@ impl<T: BoundedTransport> BoundedConnection<T> {
     pub fn into_session_parts(
         self,
     ) -> Result<
-        (
-            ironleaf_integration::edit_owner::ChunkEditor,
-            ironleaf_integration::actors::ActorState,
-            ironleaf_sim::inventory::InventorySession,
-        ),
+        ironleaf_integration::fractional_survival::FractionalSessionParts,
         TerminalSessionFailure<T>,
     > {
         if !self.is_closed() {

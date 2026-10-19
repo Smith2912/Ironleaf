@@ -46,6 +46,12 @@ pub fn bootstrap_from_session(
     saved: &ironleaf_host::session_custody::SessionCustody,
     policy: ironleaf_session_policy::SessionPolicy,
 ) -> Result<CandidateBootstrap, String> {
+    // Exact motion is retained by custody, but the active bootstrap has not yet
+    // selected a qualified profile or motion controller. Preserve the borrowed
+    // saved owner and refuse projection rather than centering/grounding it.
+    if saved.motion_snapshot().is_some() {
+        return Err("motion bootstrap is not configured".into());
+    }
     use ironleaf_integration::{actors::ActorState, edit_owner::ChunkEditor};
     use ironleaf_sim::inventory::Inventory;
     let prepared = saved.editor().prepare_checkpoint().map_err(show)?;
@@ -563,8 +569,9 @@ mod tests {
             gameplay.host().actor().map_err(show)?.inventory.slots()[0].map(|s| s.count()),
             Some(7)
         );
-        let (editor, actor, cursor) = gameplay.into_session_parts().map_err(show)?;
-        let custody = SessionCustody::from_parts(editor, actor, cursor, [3; 16]);
+        let parts = gameplay.into_session_parts().map_err(show)?;
+        assert!(parts.motion.is_none());
+        let custody = SessionCustody::from_motion_parts(parts, [3; 16]);
         let record = custody.record([4; 16]).map_err(show)?;
         let restored = SessionCustody::from_record(&record, 1).map_err(show)?;
         assert_eq!(restored.item_count(), 7);

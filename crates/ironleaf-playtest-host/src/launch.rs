@@ -108,6 +108,21 @@ impl PartialEq for LaunchError {
     }
 }
 impl Eq for LaunchError {}
+impl LaunchError {
+    /// Before a terminal handback is available, ordinary setup/runtime errors
+    /// leave persisted custody unchanged. Errors retaining session owners may
+    /// follow accepted mutations, so an older save must remain fenced. This
+    /// borrows the error: its complete private recovery owner stays untouched.
+    #[cfg(any(feature = "native-http", test))]
+    pub(crate) fn retain_failed_session_fence(
+        &self,
+        store: &mut crate::session_custody::SessionStore,
+    ) {
+        if !matches!(self, Self::Runtime(_)) {
+            store.retain_uncertain_session();
+        }
+    }
+}
 #[cfg(not(feature = "guarded-launch"))]
 enum Unqualified {}
 pub(crate) struct LaunchPermit {
@@ -180,14 +195,102 @@ pub fn serve(config: Config) -> Result<(), LaunchError> {
 mod tests {
     use super::*;
     #[test]
+    fn terminal_failure_keeps_motion_owner_and_actual_writer_fence_without_native_work()
+    -> Result<(), String> {
+        use ironleaf_host::{motion_checkpoint::capture_snapshot, session_custody::SessionCustody};
+        use ironleaf_sim::{ground_locomotion::GroundControls, player_motion::MotionSnapshot};
+        use std::{
+            fs,
+            sync::atomic::{AtomicU64, Ordering},
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        struct Root(std::path::PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let base = fs::canonicalize(std::env::temp_dir()).map_err(|e| e.to_string())?;
+        let mut created = None;
+        for _ in 0..32 {
+            let path = base.join(format!(
+                "ironleaf-terminal-fence-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    created = Some(Root(path));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        let root = created.ok_or("owned temporary root capacity")?;
+        let mut store = crate::session_custody::SessionStore::open(&root.0, None)
+            .map_err(|e| format!("{e:?}"))?;
+        let (_, bootstrap) = crate::assembly::assemble()?;
+        let mut parts = bootstrap
+            .into_session_parts()
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(parts.motion.is_none());
+        let p = parts.actor.position;
+        let snapshot = MotionSnapshot {
+            position: [
+                f64::from(p.x) + 0.25,
+                f64::from(p.y) + 0.5,
+                f64::from(p.z) + 0.75,
+            ],
+            vertical_velocity: -0.25,
+            grounded: false,
+            jump_held: true,
+            controls: GroundControls {
+                crouching: true,
+                sprinting: false,
+                jump_requested: false,
+            },
+        };
+        parts.motion = Some(snapshot);
+        let custody = SessionCustody::from_motion_parts(parts, [7; 16]);
+        let before = custody
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|e| format!("{e:?}"))?;
+        let error = LaunchError::SessionRetained(Box::new(custody));
+        let LaunchError::SessionRetained(ref custody) = error else {
+            return Err("fixture".into());
+        };
+        let address = custody.as_ref() as *const SessionCustody;
+        error.retain_failed_session_fence(&mut store);
+        drop(store);
+        assert!(root.0.join(".ironleaf-writer.lock").exists());
+        assert!(!root.0.join("playable.ilpf").exists());
+        assert!(crate::session_custody::SessionStore::open(&root.0, None).is_err());
+        let LaunchError::SessionRetained(custody) = error else {
+            return Err("error replaced".into());
+        };
+        assert_eq!(custody.as_ref() as *const SessionCustody, address);
+        assert_eq!(
+            custody
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|e| format!("{e:?}"))?,
+            before
+        );
+        assert_eq!(
+            capture_snapshot(0, 0, custody.motion_snapshot().ok_or("lost motion")?),
+            capture_snapshot(0, 0, snapshot)
+        );
+        assert_eq!(custody.item_count(), 8);
+        Ok(())
+    }
+    #[test]
     fn supervisor_failure_cannot_replace_owned_private_session_state() -> Result<(), String> {
         let (_, bootstrap) = crate::assembly::assemble()?;
-        let (editor, actor, cursor) = bootstrap
+        let parts = bootstrap
             .into_session_parts()
             .map_err(|error| format!("{error:?}"))?;
-        let custody = ironleaf_host::session_custody::SessionCustody::from_parts(
-            editor, actor, cursor, [7; 16],
-        );
+        let custody =
+            ironleaf_host::session_custody::SessionCustody::from_motion_parts(parts, [7; 16]);
         let result = preserve_preparation_result(
             Err(LaunchError::SessionRetained(Box::new(custody))),
             Err(LaunchError::GuardedControl),

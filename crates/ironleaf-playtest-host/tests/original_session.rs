@@ -304,9 +304,15 @@ fn assembled_flow(railway: bool) -> Result<(), String> {
         c.observation().pending_output_bytes == 0 && c.bootstrap().gameplay().queued_outputs() == 0
     })?;
     connection.close();
-    let (editor, actor, cursor) = connection
+    let ironleaf_integration::fractional_survival::FractionalSessionParts {
+        editor,
+        actor,
+        cursor,
+        motion,
+    } = connection
         .close_into_session_parts()
         .map_err(|_| "closed handback")?;
+    assert!(motion.is_none());
     assert_eq!(
         actor
             .inventory

@@ -669,3 +669,16 @@ in the active packet/native path pending complete custody and compatibility
 qualification; no production numeric profile, live jumping or generation parity
 is claimed. MOTION_ACTOR_TRANSACTION_MILESTONE.md records the exact contracts,
 simulated evidence and remaining integration gates. Prior exposure is preserved.
+
+## Original motion session custody propagation
+
+The existing named terminal parts, coherent SessionCustody/PlayableRecord and
+native writer marker were connected directly to optional motion custody. Whole
+record validation precedes raw retention; physical/profile validation remains a
+separate projection gate. Original fixtures exercise exact bits, all inventory
+roles/cursor, failed saves and retained fences. No further foreign source,
+profile constants, archives, generated registry data, assets or dependencies
+were read or imported for this package. The active ground-only bootstrap still
+refuses saved motion explicitly. MOTION_SESSION_CUSTODY_MILESTONE.md records the
+implemented handback and unfinished controller/native/client gates; prior
+exposure and notices remain unchanged.

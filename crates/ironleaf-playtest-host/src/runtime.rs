@@ -147,7 +147,14 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
     // reference remains borrowed through teardown; outer domain cleanup and
     // host-global capacity release remain separately owned and unqualified.
     drop(runtime);
-    let (custody, session_result) = result?;
+    let (custody, session_result) = match result {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            let mut world_store = world_store;
+            error.retain_failed_session_fence(&mut world_store);
+            return Err(error);
+        }
+    };
     // Close/runtime drop establish no durability or worker cleanup. Original
     // whole deadline still gates actual publication; failure retains world owner.
     let saved = world_store

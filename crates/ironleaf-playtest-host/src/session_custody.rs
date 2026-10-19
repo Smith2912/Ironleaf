@@ -333,9 +333,15 @@ mod tests {
     }
     fn fixture() -> Result<SessionCustody, String> {
         let (_, bootstrap) = crate::assembly::assemble()?;
-        let (editor, mut actor, mut cursor) = bootstrap
+        let ironleaf_integration::fractional_survival::FractionalSessionParts {
+            editor,
+            mut actor,
+            mut cursor,
+            motion,
+        } = bootstrap
             .into_session_parts()
             .map_err(|error| format!("{error:?}"))?;
+        assert!(motion.is_none());
         let _ = cursor
             .prepare(
                 &mut actor.inventory,
@@ -705,6 +711,217 @@ mod tests {
             Some(4)
         );
         assert!(custody.matches_identity(&[7; 16]));
+        Ok(())
+    }
+
+    fn motion_fixture() -> Result<SessionCustody, String> {
+        use ironleaf_sim::{ground_locomotion::GroundControls, player_motion::MotionSnapshot};
+        let mut record = auxiliary_fixture()?
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|error| format!("{error:?}"))?;
+        let actor = &record.actors.entries[0];
+        let snapshot = MotionSnapshot {
+            position: [
+                f64::from(actor.position.x) + 0.5,
+                f64::from(actor.position.y) + 0.875,
+                f64::from(actor.position.z) + 0.25,
+            ],
+            vertical_velocity: -0.25,
+            grounded: false,
+            jump_held: true,
+            controls: GroundControls {
+                crouching: true,
+                sprinting: true,
+                jump_requested: false,
+            },
+        };
+        record
+            .motions
+            .push(ironleaf_host::motion_checkpoint::capture_snapshot(
+                0, 0, snapshot,
+            ));
+        SessionCustody::from_record(&record, 1).map_err(|error| format!("{error:?}"))
+    }
+
+    #[test]
+    fn borrowed_motion_projection_refuses_without_changing_world_roles_cursor_or_bits()
+    -> Result<(), String> {
+        let custody = motion_fixture()?;
+        let before = custody
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(before.motions.len(), 1);
+        assert!(
+            crate::assembly::bootstrap_from_session(
+                &custody,
+                ironleaf_session_policy::SessionPolicy::Diagnostic
+            )
+            .is_err()
+        );
+        assert_eq!(
+            custody
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|e| format!("{e:?}"))?,
+            before
+        );
+        assert_eq!(custody.item_count(), 8);
+        assert_eq!(custody.cursor().cursor().map(Stack::count), Some(2));
+        assert!(custody.matches_identity(&[7; 16]));
+        for (slot, count) in [(0, 2), (36, 1), (39, 1), (40, 2)] {
+            assert_eq!(
+                custody.actor().inventory.slots()[slot].map(Stack::count),
+                Some(count)
+            );
+        }
+        let snapshot = custody.motion_snapshot().ok_or("retained motion")?;
+        assert_eq!(
+            ironleaf_host::motion_checkpoint::capture_snapshot(0, 0, snapshot),
+            before.motions[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_motion_checkpoint_retains_exact_custody_sentinel_and_fence_after_drop()
+    -> Result<(), String> {
+        for sentinel in [false, true] {
+            let root = Root::new()?;
+            let owner = SessionStore::open(&root.0, None).map_err(|e| format!("{e:?}"))?;
+            if sentinel {
+                fs::write(root.0.join("playable.ilpf.tmp"), b"owned motion sentinel")
+                    .map_err(|e| e.to_string())?;
+            }
+            let custody = motion_fixture()?;
+            let before = custody
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|e| format!("{e:?}"))?;
+            let deadline = if sentinel {
+                Instant::now() + Duration::from_secs(2)
+            } else {
+                Instant::now()
+            };
+            let failed = owner
+                .checkpoint(custody, deadline)
+                .err()
+                .ok_or("expected motion save refusal")?;
+            assert_eq!(
+                failed.error,
+                if sentinel {
+                    CustodyStoreError::Save
+                } else {
+                    CustodyStoreError::Deadline
+                }
+            );
+            assert!(failed.owner.as_ref().ok_or("retained store")?.frozen);
+            let retained = failed.custody.as_ref().ok_or("retained motion custody")?;
+            assert_eq!(
+                retained
+                    .record(crate::config::WORLD_NAMESPACE)
+                    .map_err(|e| format!("{e:?}"))?,
+                before
+            );
+            assert_eq!(retained.item_count(), 8);
+            assert_eq!(retained.cursor().cursor().map(Stack::count), Some(2));
+            assert!(root.0.join(".ironleaf-writer.lock").is_file());
+            assert!(SessionStore::open(&root.0, None).is_err());
+            assert!(!root.0.join("playable.ilpf").exists());
+            if sentinel {
+                assert_eq!(
+                    fs::read(root.0.join("playable.ilpf.tmp")).map_err(|e| e.to_string())?,
+                    b"owned motion sentinel"
+                );
+            } else {
+                assert!(!root.0.join("playable.ilpf.tmp").exists());
+            }
+            // Explicitly recover private state before discarding the failure's
+            // store owner. Its already-owned reconciliation marker must remain.
+            let retained = failed.custody.ok_or("recoverable motion custody")?;
+            drop(failed.owner);
+            assert_eq!(
+                retained
+                    .record(crate::config::WORLD_NAMESPACE)
+                    .map_err(|e| format!("{e:?}"))?,
+                before
+            );
+            assert!(root.0.join(".ironleaf-writer.lock").is_file());
+            assert!(SessionStore::open(&root.0, None).is_err());
+            if sentinel {
+                assert_eq!(
+                    fs::read(root.0.join("playable.ilpf.tmp")).map_err(|e| e.to_string())?,
+                    b"owned motion sentinel"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn durable_v2_motion_reload_and_projection_failure_preserve_exact_record_and_fence()
+    -> Result<(), String> {
+        let root = Root::new()?;
+        let store = SessionStore::open(&root.0, None).map_err(|e| format!("{e:?}"))?;
+        let custody = motion_fixture()?;
+        let before = custody
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|e| format!("{e:?}"))?;
+        let saved = store
+            .checkpoint(custody, Instant::now() + Duration::from_secs(2))
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(saved.generation, 1);
+        assert_eq!(
+            saved
+                .custody
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|e| format!("{e:?}"))?,
+            before
+        );
+        drop(saved);
+        let bytes = fs::read(root.0.join("playable.ilpf")).map_err(|e| e.to_string())?;
+        assert_eq!(bytes.get(13..18), Some(b"ILPR\x02".as_slice()));
+        let restored = SessionStore::open(&root.0, Some(1)).map_err(|e| format!("{e:?}"))?;
+        let decoded = restored.resumed().ok_or("decoded saved motion")?;
+        assert_eq!(
+            decoded
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|e| format!("{e:?}"))?,
+            before
+        );
+        assert_eq!(decoded.item_count(), 8);
+        assert_eq!(decoded.cursor().cursor().map(Stack::count), Some(2));
+        assert!(decoded.matches_identity(&[7; 16]));
+        let mut failed = restored
+            .prepare_reservation(ironleaf_session_policy::SessionPolicy::Diagnostic)
+            .err()
+            .ok_or("expected unsupported motion projection")?;
+        assert_eq!(failed.error, CustodyStoreError::Projection);
+        let store = failed.owner.as_mut().ok_or("retained saved store")?;
+        assert!(store.frozen);
+        let retained = store.resumed.take().ok_or("recoverable decoded motion")?;
+        assert_eq!(
+            retained
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|e| format!("{e:?}"))?,
+            before
+        );
+        assert_eq!(
+            fs::read(root.0.join("playable.ilpf")).map_err(|e| e.to_string())?,
+            bytes
+        );
+        assert!(!root.0.join("playable.ilpf.tmp").exists());
+        drop(failed);
+        assert!(root.0.join(".ironleaf-writer.lock").is_file());
+        assert!(SessionStore::open(&root.0, Some(1)).is_err());
+        assert_eq!(
+            retained
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|e| format!("{e:?}"))?,
+            before
+        );
+        assert_eq!(
+            fs::read(root.0.join("playable.ilpf")).map_err(|e| e.to_string())?,
+            bytes
+        );
         Ok(())
     }
 }

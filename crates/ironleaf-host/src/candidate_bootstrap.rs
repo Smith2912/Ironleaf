@@ -120,11 +120,7 @@ impl CandidateBootstrap {
     pub fn into_session_parts(
         self,
     ) -> Result<
-        (
-            ironleaf_integration::edit_owner::ChunkEditor,
-            ironleaf_integration::actors::ActorState,
-            ironleaf_sim::inventory::InventorySession,
-        ),
+        ironleaf_integration::fractional_survival::FractionalSessionParts,
         ironleaf_integration::fractional_survival::FractionalRetirementFailure,
     > {
         self.gameplay.into_session_parts()

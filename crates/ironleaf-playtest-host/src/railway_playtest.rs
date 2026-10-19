@@ -166,10 +166,9 @@ pub fn run(
     let terminal = match result {
         Ok(terminal) => terminal,
         Err(error) => {
-            if matches!(error, RailwayError::Session(ref inner) if !matches!(inner, crate::launch::LaunchError::Runtime(_)))
-            {
+            if let RailwayError::Session(ref inner) = error {
                 if let Some(mut store) = store {
-                    store.retain_uncertain_session();
+                    inner.retain_failed_session_fence(&mut store);
                 }
             }
             return Err(error);

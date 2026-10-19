@@ -1,6 +1,8 @@
 //! Original simulated save/restore sequences, without network or native I/O.
 use ironleaf_host::{
-    motion_checkpoint::{MotionCheckpointError, capture_motion, restore_motion},
+    motion_checkpoint::{
+        MotionCheckpointError, capture_motion, capture_snapshot, restore_motion, retained_motion,
+    },
     session_custody::LIMITS,
 };
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
@@ -215,5 +217,48 @@ fn failed_geometry_and_discarded_step_keep_saved_bits_and_tick() -> Result<(), S
     drop(staged); // Host output reservation/revision revalidation failed.
     assert_eq!(owner.tick(), 0);
     assert_eq!(record(&owner), saved);
+    Ok(())
+}
+
+#[test]
+fn retained_snapshot_is_exact_custody_without_profile_or_geometry_assertion() -> Result<(), String>
+{
+    // No world callback or profile is needed to retain valid encoded custody.
+    // This grounded snapshot has no supporting block at its position in the saved
+    // world. Custody accepts its bits; geometry validation remains a separate gate.
+    let owner = PlayerMotionState::new(profile()?, [0.5, 1.0, 0.5], 0, floor).map_err(show)?;
+    let mut saved = record(&owner);
+    let snapshot = MotionSnapshot {
+        position: [-0.0, 3.0, 0.5],
+        vertical_velocity: -0.0,
+        grounded: true,
+        jump_held: false,
+        controls: GroundControls {
+            crouching: true,
+            sprinting: false,
+            jump_requested: true,
+        },
+    };
+    saved.actors.entries[0].position = BlockPos { x: 0, y: 3, z: 0 };
+    saved.motions[0] = capture_snapshot(0, 7, snapshot);
+    let before = saved.clone();
+    let retained = retained_motion(&saved, LIMITS, 0)
+        .map_err(show)?
+        .ok_or("missing retained snapshot")?;
+    assert_eq!(capture_snapshot(0, 7, retained), saved.motions[0]);
+    assert_eq!(saved, before);
+    assert!(retained_motion(&saved, LIMITS, 1).map_err(show)?.is_none());
+    assert!(matches!(
+        restore_motion(&saved, LIMITS, 0, profile()?, 0, floor),
+        Err(MotionCheckpointError::Motion(_))
+    ));
+    // Whole-record validation is required even when the requested slot is absent.
+    let mut invalid = saved.clone();
+    invalid.motions[0].flags |= 0x80;
+    assert!(matches!(
+        retained_motion(&invalid, LIMITS, 1),
+        Err(MotionCheckpointError::Record(_))
+    ));
+    assert_eq!(saved, before);
     Ok(())
 }
