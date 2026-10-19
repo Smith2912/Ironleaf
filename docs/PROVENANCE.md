@@ -1081,3 +1081,41 @@ do not automatically qualify integration. Normalization/parameter recipes,
 string hashing, default world streams and the generation graph remain separate
 unfinished work. No merge, deployment, live save change or reference execution
 is part of this source integration.
+
+### 2026-10-19 selected tool item identity correction
+
+Real ca7 client feedback identified brown concrete slab at the intended tool
+slot. The old finite Item-declaration count incorrectly omitted generic colour
+and copper collection initializers; its stone-pickaxe733 binding is withdrawn.
+The original relay069f218ef83543ff686a1ff7b7e28c4da6d1899787f6c39abd1c71efe2e04994
+remains unchanged as historical evidence of that error. Source and test agreement
+on733 was not independent client item-identity proof.
+
+The new outside-product selected-item-id-static-correction-70d65961.json relay
+is13290bytes, SHA256021e41fea549bb799ca1d648e560b0b571dd8b9f56d7845372b90da9af746c00.
+Fresh private repository1414713690, pin70d6596173e53d4191e0b815ccc6f1af45bda098,
+exact metadata/raw-blob admission preceded each newly scoped body pass.
+Items.java218832bytes/blob22276b16524c7a8d68a4acd0418271c39fc0608c/rawSHA256
+ee4e598a503a94e4336dc267ecb4e4e18a55a6807a4f04c5337e16b2bd5c3dc5
+was interpreted only through the admitted declaration/helper projections.
+ColorCollection.java7984bytes/blob595b3b710750ac39f5cd72f715c5162ad9d44266/rawSHA256
+fb2a86d07d94eb3ff261d02d14ff44f1dcf8f2f5d578f32d1affa0fb2f71647b
+and WeatheringCopperCollection.java8761bytes/blob67f3fe808dd6a840b06ddc38e6d2525e4c823d29/rawSHA256
+d7764fdae63f121bb26fb7fe92028ba3ec5d25c56118cc0c5f92db5cb996ef1b
+supplied only finite callback counts/order. Required anchors, field projections,
+the initial stop on24unsupported fields and precise spans remain in the relay.
+An overly broad selector additionally read unnecessary Weathering ByState.pick
+lines122..143. Those22lines are recorded as an exposure deviation, were not used
+to derive registration counts, and are not retroactively treated as necessary.
+
+Two static count representations give733+14*16+10*8=1037. The independently
+calculated old733 concrete-slab/brown member agrees with the human tooltip.
+These are selected static results with explicit unread-callback/initialization
+assumptions, not a generated registry or observed initialized registry. ROOT
+authored the scalar/three coordinated projection boundaries, existing-test
+updates and integration prose; the assigned peer authored the three new original
+regressions. No foreign implementation, body, dataset, asset or executable enters
+the product/build/runtime graph. Existing notices/exposure and their limits
+remain; no legal clean-room or rights-clearance guarantee follows. Real-client
+corrected tool/mining acceptance, merges/deployment and world-generation parity
+remain separate gates.

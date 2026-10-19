@@ -192,6 +192,11 @@ pub struct ToolProjection {
     pub item_id: i32,
     pub durability: u32,
 }
+impl ToolProjection {
+    /// Finite 26.3 item identity, including eager colour/copper collection
+    /// registrations. A declaration's ordinal is not its wire registry ID.
+    pub const STONE_PICKAXE_26_3_ITEM_ID: i32 = 1037;
+}
 #[derive(Debug, Clone, Copy)]
 pub struct GameplaySliceLimits {
     pub gameplay: GameplayLimits,

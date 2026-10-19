@@ -9,6 +9,8 @@ mod resource_delayed_yard_tests;
 mod resource_stack_capacity_yard_tests;
 #[path = "resource_yard_compatibility_tests.rs"]
 mod resource_yard_compatibility_tests;
+#[path = "tool_projection_identity_tests.rs"]
+mod tool_projection_identity_tests;
 use ironleaf_host::diagnostic_connection::{BoundedConnection, DiagnosticProgress};
 use ironleaf_java::{
     configuration_exchange::ExchangePhase,
@@ -98,7 +100,7 @@ fn resource_yard_is_explicit_qualified_and_owns_one_tool_without_granting_play()
         );
         assert_eq!(
             content.slots[37].map(|s| (s.item_id, s.count, s.damage)),
-            Some((733, 1, None))
+            Some((1037, 1, None))
         );
         assert_eq!(b.gameplay().host().motion_tick(), Some(0));
     }
@@ -353,7 +355,7 @@ fn tool_click(state: i32, slot: i16, changes: &[(i16, bool)], carried: bool) -> 
             return;
         }
         out.push(1);
-        vi(out, 733);
+        vi(out, 1037);
         vi(out, 1);
         vi(out, 1);
         vi(out, 3);

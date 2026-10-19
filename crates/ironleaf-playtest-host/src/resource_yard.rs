@@ -18,7 +18,7 @@ use ironleaf_sim::{
 fn tool() -> ToolProjection {
     ToolProjection {
         item: ItemId(24),
-        item_id: 733,
+        item_id: ToolProjection::STONE_PICKAXE_26_3_ITEM_ID,
         durability: 131,
     }
 }

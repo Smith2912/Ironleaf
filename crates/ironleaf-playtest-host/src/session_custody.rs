@@ -1,6 +1,9 @@
 //! Opt-in coherent native session persistence using the existing PlayableRecord.
 //! Opening/loading data does not authenticate its identity or enable a listener.
-use ironleaf_host::session_custody::{LIMITS, MAXIMUM_WORLD_ENTRIES, SessionCustody};
+use ironleaf_host::{
+    gameplay_slice::ToolProjection,
+    session_custody::{LIMITS, MAXIMUM_WORLD_ENTRIES, SessionCustody},
+};
 use ironleaf_storage::{
     RecordLimits,
     host::{Durability, HostStore},
@@ -431,7 +434,7 @@ impl SessionStore {
             (None, ResourceAuthority::Hand(_)) => true,
             (Some(tool), ResourceAuthority::Tool(_)) => {
                 tool.item == config.profile().tool()
-                    && tool.item_id == 733
+                    && tool.item_id == ToolProjection::STONE_PICKAXE_26_3_ITEM_ID
                     && tool.durability == 131
             }
             _ => false,

@@ -1,4 +1,6 @@
 //! Original complete-controller simulations using artificial item/block mappings.
+//! The fixture's 733 is deliberately artificial; it does not assert the native
+//! 26.3 pickaxe identity. Native projection tests use an independent literal.
 //! Payload custody and v3 codec round trips are not a client, socket, native
 //! authentication, filesystem durability, or vanilla physics observation.
 use super::*;

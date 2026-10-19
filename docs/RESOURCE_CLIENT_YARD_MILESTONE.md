@@ -64,7 +64,12 @@ The three frozen outside-product relays are:
 | tool-stack-policy-facts-70d65961.json | 069f218ef83543ff686a1ff7b7e28c4da6d1899787f6c39abd1c71efe2e04994 |
 | tool-mining-motion-facts-70d65961.json | 6390fdc5cd95babb7d27f9928ef77743604ff26f4ee7269688090dde2e6aee17 |
 
-Selected facts only: cobblestone state14/item62, stone pickaxe item733/default
+The old relay's pickaxe733 binding is superseded by the independently re-audited
+collection-aware count. See [tool projection correction](TOOL_ITEM_PROJECTION_CORRECTION.md)
+for its source identity, finite assumptions, real-client failure and test limits.
+The original relay is preserved rather than overwritten.
+
+Selected facts only: cobblestone state14/item62, stone pickaxe item1037/default
 damage0/durability131, item entity72; AddEntity01, metadata65, collect7f,
 remove4e, bundle00. The26.3 AddEntity movement field precedes three rotation
 bytes and uses LP encoding; only exact-zero00 is supported here. Metadata

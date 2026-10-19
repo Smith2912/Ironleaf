@@ -7,7 +7,7 @@ use crate::{
     },
     gameplay_slice::{
         GameplayMapping, GameplayReport, GameplaySlice, GameplaySliceError, GameplaySliceLimits,
-        MovementDeferral, OutputPacket,
+        MovementDeferral, OutputPacket, ToolProjection,
     },
     slice::{NetworkRefusal, SliceHost},
 };
@@ -217,7 +217,7 @@ impl CandidateBootstrap {
             BootstrapMode::ResourceMotion(tool) => {
                 mapping.fill_id == 14
                     && mapping.item_id == 62
-                    && tool.item_id == 733
+                    && tool.item_id == ToolProjection::STONE_PICKAXE_26_3_ITEM_ID
                     && tool.durability == 131
             }
             _ => mapping.fill_id == 1 && mapping.item_id == 1,
