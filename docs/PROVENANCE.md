@@ -801,3 +801,13 @@ their fixed session policies, admission and coherent terminal owners. No foreign
 implementation, new wire facts, generated registry data, archive or game asset
 was read or imported. Finite test profiles remain synthetic; no version-specific
 physics or world-generation parity is inferred from this composition.
+
+## Original joint resource-loop regression
+
+Two original bounded scenarios compose the existing motion, timed mining, worn
+tool, ground pickup, inventory, placement and v3 record owners across reload.
+Opaque fixture IDs and timing remain synthetic. The tests use original public
+APIs and named custody transfers; no reference implementation, generated game
+dataset or new tool/entity packet fact enters the product. Prepared-effect
+discard is model output-admission evidence, not native transport execution.
+RESOURCE_GAMEPLAY_LOOP_COVERAGE.md records the remaining integration limits.
