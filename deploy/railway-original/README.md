@@ -17,14 +17,31 @@ client attempt.
 
 ## Integrated controlled-chunk flow candidate
 
-The current source repair is documented in
-[CONTROLLED_CHUNK_FLOW.md](../../docs/CONTROLLED_CHUNK_FLOW.md), with a complete
-[packet coverage matrix](../../docs/PLAYTEST_PACKET_COVERAGE.md). It preserves
-this profile and authority while wiring normal controls and inventory prediction
-correction around the existing ground editing model. Inventory clicks, air-use,
-drop and swap are corrected refusals; rearrangement, crafting, item effects and
-jump/flight physics are not implemented. This exact candidate still needs its
-own approval, deployment and real-client observation.
+The current original integrated source is documented in
+[INTEGRATED_STARTER_STATUS.md](../../docs/INTEGRATED_STARTER_STATUS.md), with the
+existing [packet coverage matrix](../../docs/PLAYTEST_PACKET_COVERAGE.md).
+It preserves this profile and authority while adding authoritative 36-slot storage
+and a carried cursor, bounded pickup/split/merge/move/hotbar-swap transactions,
+selected-slot placement and terminal custody. Output preflight and stale/replay
+checks preserve item conservation. Unsupported air-use, drop, shift-click, drag,
+crafting, equipment/offhand and item effects remain refused; jump/flight physics
+remain unfinished. See [inventory and custody](../../docs/INTEGRATED_INVENTORY_CUSTODY.md).
+
+The actual Railway status module embeds the owner-supplied 64x64 PNG data URI in
+the binary and returns it in the favicon field. Its separate bounded output cap
+does not widen login admission or the existing status input/poll/deadline limits.
+See [exact branding inputs and tests](../../docs/INTEGRATED_BRANDING.md).
+The earlier all-click-refusal and icon-free descriptions are superseded history.
+Actual client menu acceptance and displayed branding remain unproved; this
+candidate still needs separate deployment approval and real-client observation.
+
+The current Railway path is disposable. Its unchanged entrypoint uses `env -i`
+and forwards only its fixed environment and allowed UUID, so it strips
+`IRONLEAF_SESSION_ROOT` and `IRONLEAF_SESSION_EPOCH`. The tested opt-in library
+save/load path does not enable durable reconnect through this entrypoint.
+Deployed durable reconnect is UNFINISHED and requires separately approved owned
+storage/lifecycle wiring. No storage change, existing `/pumpkin` access or
+deployment is included.
 
 [World-generation parity](../../docs/WORLDGEN_PARITY_INVENTORY.md) is separate:
 the synthetic slab and loading halo provide no vanilla26.3 same-seed1:1 evidence.
@@ -96,9 +113,10 @@ cannot select the legacy executable, preserve the existing TCP25565 route and
 volume, and configure the actual eligible UUID. No HTTP/TCP health probe is added:
 a connecting probe or status query consumes the worker's one physical connection.
 The worker now peeks at the bounded initial handshake to separate server-list
-status from login without consuming login bytes. Status uses the existing
-Java26.3 status candidate (Original Ironleaf text, protocol777, no favicon), with
-request/pong bounded by a1027-byte input buffer,500 polls and5 seconds from accept.
+status from login without consuming login bytes. At this superseded historical
+checkpoint, status used the Java26.3 candidate with Original Ironleaf text,
+protocol777 and no favicon, with request/pong bounded by a1027-byte input buffer,
+500 polls and5 seconds from accept. Current integrated branding is specified above.
 It ends normally, without attempting authentication; the next worker starts under
 the existing sequential process policy. Login retains its original socket, Hello/
 tail bytes, authentication deadline and sealed UUID membership checks. Neither a
