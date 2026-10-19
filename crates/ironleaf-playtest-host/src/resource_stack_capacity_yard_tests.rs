@@ -2,6 +2,8 @@
 use super::*;
 #[path = "collect_cursor_resource_yard_tests.rs"]
 mod collect_cursor_resource_yard_tests;
+#[path = "voluntary_drop_resource_yard_tests.rs"]
+mod voluntary_drop_resource_yard_tests;
 
 fn material_click(
     state: i32,

@@ -2,6 +2,8 @@
 use super::*;
 #[path = "collect_cursor_tests.rs"]
 mod collect_cursor_tests;
+#[path = "voluntary_drop_tests.rs"]
+mod voluntary_drop_tests;
 
 fn capacity_config() -> Result<ResourceModeConfig, String> {
     config_with_capacity(64)

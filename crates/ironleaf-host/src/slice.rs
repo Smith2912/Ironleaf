@@ -174,6 +174,22 @@ impl SliceHost {
     > {
         self.owner.prepare_resource_pickup(intent)
     }
+    pub fn drop_intent(
+        &self,
+        source: ironleaf_sim::inventory::InventorySource,
+        count: u32,
+    ) -> Result<ironleaf_integration::fractional_survival::ResourceDropIntent, FractionalError>
+    {
+        self.owner.drop_intent(source, count)
+    }
+    /// Item extraction, ground admission and ledger conservation share one guard.
+    pub fn prepare_resource_drop(
+        &mut self,
+        intent: ironleaf_integration::fractional_survival::ResourceDropIntent,
+    ) -> Result<ironleaf_integration::fractional_survival::PreparedResourceDrop<'_>, FractionalError>
+    {
+        self.owner.prepare_resource_drop(intent)
+    }
     pub fn prepare_resource_placement(
         &mut self,
         actor_revision: u64,

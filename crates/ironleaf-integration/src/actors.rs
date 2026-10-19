@@ -3,8 +3,9 @@ pub use crate::actor_checkpoint::{ActorCheckpointError, PreparedActorsCheckpoint
 use crate::{movement::move_session_point, session::WorldSession};
 use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::inventory::{
-    InventoryAction, InventoryLayout, InventorySession, InventoryTransactionError, ItemId,
-    PreparedInventoryRevision, PreparedInventoryTransaction, Stack, ToolWear,
+    InventoryAction, InventoryExtraction, InventoryLayout, InventorySession,
+    InventoryTransactionError, ItemId, PreparedInventoryExtraction, PreparedInventoryRevision,
+    PreparedInventoryTransaction, Stack, ToolWear,
 };
 use ironleaf_sim::{
     inventory::{Inventory, InventoryError, TransferEvent},
@@ -317,6 +318,64 @@ impl PreparedActorInventory<'_> {
         }
     }
 }
+
+/// Positive extracted custody must remain paired with its destination. This
+/// guard binds cursor-only removal to the same actor/change revision discipline.
+#[must_use = "admit the complete paired destination output before extraction commit"]
+#[derive(Debug)]
+pub struct PreparedActorExtraction<'a> {
+    prepared: PreparedInventoryExtraction<'a>,
+    actor_revision: &'a mut u64,
+    change_revision: &'a mut u64,
+    dirty: &'a mut bool,
+    handle: ActorHandle,
+    next_actor_revision: u64,
+    next_change_revision: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorExtractionReport {
+    pub inventory: ActorInventoryReport,
+    pub removed: Stack,
+}
+
+impl PreparedActorExtraction<'_> {
+    pub fn inventory(&self) -> &Inventory {
+        self.prepared.inventory()
+    }
+    pub fn cursor(&self) -> Option<Stack> {
+        self.prepared.cursor()
+    }
+    pub fn removed(&self) -> Stack {
+        self.prepared.removed()
+    }
+    pub fn menu_revision(&self) -> u64 {
+        self.prepared.revision()
+    }
+    pub fn actor_revision(&self) -> u64 {
+        self.next_actor_revision
+    }
+    pub fn commit(self) -> ActorExtractionReport {
+        let report = self.prepared.commit();
+        *self.actor_revision = self.next_actor_revision;
+        *self.change_revision = self.next_change_revision;
+        *self.dirty = true;
+        ActorExtractionReport {
+            inventory: ActorInventoryReport {
+                handle: self.handle,
+                revision: self.next_actor_revision,
+                change_revision: self.next_change_revision,
+                menu_revision: report.transaction.revision,
+                cursor: report.transaction.cursor,
+            },
+            removed: report.removed,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "actor_extraction_tests.rs"]
+mod extraction_contract;
 
 #[cfg(test)]
 mod inventory_transaction_contract {
@@ -1205,6 +1264,50 @@ impl Actors {
             )
             .map_err(ActorInventoryError::Transaction)?;
         Ok(PreparedActorInventory {
+            prepared,
+            actor_revision: &mut actor.revision,
+            change_revision: &mut self.change_revision,
+            dirty: &mut self.dirty,
+            handle,
+            next_actor_revision,
+            next_change_revision,
+        })
+    }
+
+    /// Stage positive extracted custody without publishing it. The caller must
+    /// retain this guard through preparation of the paired destination.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_extraction<'a>(
+        &'a mut self,
+        handle: ActorHandle,
+        expected_actor_revision: u64,
+        session: &'a mut InventorySession,
+        extraction: InventoryExtraction,
+        layout: InventoryLayout,
+        expected_menu_revision: u64,
+        maximum_staged_slots: usize,
+    ) -> Result<PreparedActorExtraction<'a>, ActorInventoryError> {
+        let index = self.index(handle).map_err(ActorInventoryError::Actor)?;
+        let next_actor_revision = self
+            .next_revision(index, expected_actor_revision)
+            .map_err(ActorInventoryError::Actor)?;
+        let next_change_revision = self
+            .next_change_revision()
+            .map_err(ActorInventoryError::Actor)?;
+        let actor = self.slots[index]
+            .actor
+            .as_mut()
+            .ok_or(ActorInventoryError::Actor(ActorError::InvalidHandle))?;
+        let prepared = session
+            .prepare_extraction(
+                &mut actor.state.inventory,
+                layout,
+                expected_menu_revision,
+                extraction,
+                maximum_staged_slots,
+            )
+            .map_err(ActorInventoryError::Transaction)?;
+        Ok(PreparedActorExtraction {
             prepared,
             actor_revision: &mut actor.revision,
             change_revision: &mut self.change_revision,

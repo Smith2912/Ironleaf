@@ -910,3 +910,18 @@ No foreign body, generated dataset, asset or archive enters the active product
 or build/runtime. No reference execution, client acceptance, universal parity,
 legal clean-room or clearance guarantee follows. Existing notices and prior
 exposure remain unchanged. COLLECT_TO_CURSOR_MILESTONE.md records the scope.
+
+## Original voluntary drop custody
+
+An isolated specialist verified fresh private reference identity/pin and local
+Git blobs for bounded drop-control, entity-forwarding and final owner-delay
+facts, in three separately limited reads. Their outside-product relays and
+SHA256 values are recorded in VOLUNTARY_DROP_CUSTODY_MILESTONE.md. The final
+applied player pickup delay40 is distinguished from earlier constructor/default
+setter observations0/10; moving eye-relative creation remains unimplemented.
+ROOT and two isolated specialists authored original extraction, paired ledger
+and host output transactions from those finite facts and existing original
+owners. No foreign implementation body, generated dataset, asset or archive
+was imported into the active product/build/runtime. No reference execution,
+client acceptance, general callback parity or legal clearance guarantee follows.
+Existing exposure and notices are preserved.

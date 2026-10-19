@@ -152,7 +152,7 @@ impl GameplaySlice {
         uuid[8..].copy_from_slice(&id.to_be_bytes());
         Ok((entity, uuid))
     }
-    fn drop_packets(
+    pub(super) fn drop_packets(
         mapping: GameplayMapping,
         tool: Option<ToolProjection>,
         item: ironleaf_sim::ground_items::GroundItem,

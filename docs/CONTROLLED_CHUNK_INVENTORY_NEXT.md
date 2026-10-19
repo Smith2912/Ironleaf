@@ -177,6 +177,9 @@ HAND_SWAP_CONTROLLED_MILESTONE.md and COLLECT_TO_CURSOR_MILESTONE.md. Those add
 owned crafting-input/offhand custody, F-key swapping and bounded collection;
 recipes, armor, creative modes, arbitrary menus and item-use effects remain
 unfinished. Their simulated evidence is separate from client acceptance.
+The later VOLUNTARY_DROP_CUSTODY_MILESTONE.md adds paired owned-slot/cursor
+extraction and stationary ground admission, replacing the earlier outside-click
+refusal only in the explicit tool/resource mode. Throw physics remains unfinished.
 
 The integration acceptance suite must pass the entire configuration/loading/Play
 flow, select/pickup/split/merge/swap/place/close sequence and server-output decode,

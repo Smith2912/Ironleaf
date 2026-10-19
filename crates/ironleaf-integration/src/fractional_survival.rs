@@ -29,6 +29,9 @@ mod resources;
 pub use resources::{
     PreparedResourceHarvest, PreparedResourcePickup, PreparedResourcePlacement, ResourceModeConfig,
 };
+#[path = "resource_drop.rs"]
+mod drops;
+pub use drops::{PreparedResourceDrop, ResourceDropIntent, ResourceDropReport};
 
 pub const MAXIMUM_ACTIONS: u16 = 256;
 #[derive(Debug)]

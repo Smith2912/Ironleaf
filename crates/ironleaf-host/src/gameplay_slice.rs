@@ -23,11 +23,13 @@ use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::ground_locomotion::{GroundControls, GroundMotionError, GroundMotionState};
 use ironleaf_sim::inventory::{
     ClickButton, CollectionDirection, DistributionPolicy, DistributionTargets, Inventory,
-    InventoryAction, InventoryLayout, ItemId, Stack,
+    InventoryAction, InventoryLayout, InventorySource, ItemId, Stack,
 };
 #[path = "resource_gameplay.rs"]
 mod resources;
 use resources::ActionTracking;
+#[path = "voluntary_drop.rs"]
+mod voluntary_drop;
 
 fn motion_transaction_error(error: MotionTransactionError) -> GameplaySliceError {
     match error {
@@ -62,6 +64,7 @@ pub enum InventoryRefusal {
     DragPhase,
     DragInterrupted,
     DragTarget,
+    DropUnavailable,
 }
 impl InventoryRefusal {
     pub fn label(self) -> &'static str {
@@ -78,6 +81,7 @@ impl InventoryRefusal {
             Self::DragPhase => "drag-phase",
             Self::DragInterrupted => "drag-interrupted",
             Self::DragTarget => "drag-target",
+            Self::DropUnavailable => "drop-unavailable",
         }
     }
 }
@@ -109,9 +113,14 @@ impl InventoryStateRelation {
 
 /// Full server-derived semantic identity, with no hash collision ambiguity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InventoryClickAction {
+    Transaction(InventoryAction),
+    Drop { source: InventorySource, count: u32 },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct InventoryClickKey {
     base_state: i32,
-    action: InventoryAction,
+    action: InventoryClickAction,
     owned_slots: u8,
     slots: [Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS],
     cursor: Option<Stack>,
@@ -290,6 +299,7 @@ pub enum ActionRefusal {
     UnsupportedItemUse,
     UnsupportedMiningConditions,
     SelectedEmptySlot,
+    DropUnavailable,
     PlayerBody,
     WorldBorder,
     TargetUnavailable,
@@ -913,6 +923,13 @@ impl GameplaySlice {
         if request.mode == 5 {
             return self.drag_request(&request);
         }
+        if (request.mode == 4 && matches!(request.button, 0 | 1))
+            || (matches!(request.mode, 0 | 1)
+                && request.slot == -999
+                && matches!(request.button, 0 | 1))
+        {
+            return self.drop_request(&request);
+        }
         let slot = self.inventory_slot(request.slot).ok();
         let action = match (request.mode, request.button, slot) {
             (0, 0, Some(slot)) => Some(InventoryAction::Click {
@@ -1137,7 +1154,7 @@ impl GameplaySlice {
         slots[..owned_slots].copy_from_slice(candidate.inventory().slots());
         let key = InventoryClickKey {
             base_state: request.state_id,
-            action,
+            action: InventoryClickAction::Transaction(action),
             owned_slots: owned_slots as u8,
             slots,
             cursor: candidate.cursor(),
@@ -1983,6 +2000,32 @@ impl GameplaySlice {
         &mut self,
         value: gameplay::PlayerAction,
     ) -> Result<GameplayReport, GameplaySliceError> {
+        if matches!(value.action, 4 | 5)
+            && self.tool.is_some()
+            && self.host.resource_config().is_some()
+            && self.teleport.pending().is_none()
+            && !self.close_pending
+        {
+            let slot = self
+                .host
+                .inventory_layout()
+                .hotbar_slot(usize::from(self.selected))
+                .map_err(|error| {
+                    GameplaySliceError::InventoryTransaction(FractionalError::InventoryTransaction(
+                        error,
+                    ))
+                })?;
+            let report =
+                self.transact_drop(InventorySource::Slot(slot), value.action == 5, None)?;
+            return Ok(GameplayReport::Action {
+                sequence: 0,
+                result: if matches!(report, GameplayReport::InventoryRefused { .. }) {
+                    Err(ActionRefusal::DropUnavailable)
+                } else {
+                    Ok(None)
+                },
+            });
+        }
         let layout = self.host.inventory_layout();
         if value.action == 7
             && layout.offhand_slot().is_some()

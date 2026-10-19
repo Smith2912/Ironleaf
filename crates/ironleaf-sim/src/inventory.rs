@@ -507,6 +507,20 @@ pub enum InventoryAction {
     Close,
 }
 
+/// Source of a trusted positive extraction, separate from ordinary menu actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventorySource {
+    Slot(usize),
+    Cursor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InventoryExtraction {
+    pub source: InventorySource,
+    pub expected_stack: Stack,
+    pub count: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryTransactionError {
     InvalidLayout,
@@ -514,7 +528,10 @@ pub enum InventoryTransactionError {
     StagingLimit,
     AllocationCapacity,
     UnsupportedSlot,
-    StaleRevision { expected: u64, actual: u64 },
+    StaleRevision {
+        expected: u64,
+        actual: u64,
+    },
     RevisionOverflow,
     CursorReturnCapacity,
     CursorCountCapacity,
@@ -522,6 +539,15 @@ pub enum InventoryTransactionError {
     DistributionTargetCount,
     IneligibleDistributionTarget,
     CraftingReturnCapacity,
+    EmptyExtractionSource,
+    ExtractionStackChanged {
+        expected: Stack,
+        actual: Option<Stack>,
+    },
+    InvalidExtractionCount {
+        requested: u32,
+        available: u32,
+    },
 }
 
 /// Cursor custody is separate from Inventory so existing placement/debit owners
@@ -611,19 +637,13 @@ impl InventorySession {
         })
     }
 
-    /// Stages all fallible work without changing either live owner. The guard
-    /// holds exclusive borrows until commit or discard. Encode and reserve the
-    /// complete preview output before commit; a rejected output simply drops it.
-    /// Every accepted command advances revision, including a valid no-op, so an
-    /// old command cannot later acquire a different meaning through replay.
-    pub fn prepare<'a>(
-        &'a mut self,
-        inventory: &'a mut Inventory,
+    fn stage_inventory(
+        &self,
+        inventory: &Inventory,
         layout: InventoryLayout,
         expected_revision: u64,
-        action: InventoryAction,
         maximum_staged_slots: usize,
-    ) -> Result<PreparedInventoryTransaction<'a>, InventoryTransactionError> {
+    ) -> Result<(Inventory, u64), InventoryTransactionError> {
         if expected_revision != self.revision {
             return Err(InventoryTransactionError::StaleRevision {
                 expected: expected_revision,
@@ -653,10 +673,98 @@ impl InventorySession {
             .try_reserve_exact(inventory.slots.len())
             .map_err(|_| InventoryTransactionError::AllocationCapacity)?;
         slots.extend_from_slice(&inventory.slots);
-        let mut candidate = Inventory {
-            slots,
-            max_count: inventory.max_count,
+        Ok((
+            Inventory {
+                slots,
+                max_count: inventory.max_count,
+            },
+            revision,
+        ))
+    }
+
+    /// Prepare an exact positive removal for a trusted composing owner. The
+    /// removed stack must be retained and published with its destination; this
+    /// primitive alone grants no drop, item destruction or network authority.
+    pub fn prepare_extraction<'a>(
+        &'a mut self,
+        inventory: &'a mut Inventory,
+        layout: InventoryLayout,
+        expected_menu_revision: u64,
+        extraction: InventoryExtraction,
+        maximum_staged_slots: usize,
+    ) -> Result<PreparedInventoryExtraction<'a>, InventoryTransactionError> {
+        let (mut candidate, revision) = self.stage_inventory(
+            inventory,
+            layout,
+            expected_menu_revision,
+            maximum_staged_slots,
+        )?;
+        let actual = match extraction.source {
+            InventorySource::Slot(slot) => {
+                if !layout.admits(slot) {
+                    return Err(InventoryTransactionError::UnsupportedSlot);
+                }
+                candidate.slots[slot]
+            }
+            InventorySource::Cursor => self.cursor,
         };
+        let source = actual.ok_or(InventoryTransactionError::EmptyExtractionSource)?;
+        if source != extraction.expected_stack {
+            return Err(InventoryTransactionError::ExtractionStackChanged {
+                expected: extraction.expected_stack,
+                actual,
+            });
+        }
+        if extraction.count == 0 || extraction.count > source.count {
+            return Err(InventoryTransactionError::InvalidExtractionCount {
+                requested: extraction.count,
+                available: source.count,
+            });
+        }
+        let removed = Stack {
+            count: extraction.count,
+            ..source
+        };
+        let after = remaining(source, source.count - extraction.count);
+        let mut cursor = self.cursor;
+        let mut origin = self.origin;
+        match extraction.source {
+            InventorySource::Slot(slot) => candidate.slots[slot] = after,
+            InventorySource::Cursor => {
+                cursor = after;
+                if cursor.is_none() {
+                    origin = None;
+                }
+            }
+        }
+        Ok(PreparedInventoryExtraction {
+            prepared: PreparedInventoryTransaction {
+                session: self,
+                inventory,
+                candidate,
+                cursor,
+                origin,
+                revision,
+            },
+            removed,
+        })
+    }
+
+    /// Stages all fallible work without changing either live owner. The guard
+    /// holds exclusive borrows until commit or discard. Encode and reserve the
+    /// complete preview output before commit; a rejected output simply drops it.
+    /// Every accepted command advances revision, including a valid no-op, so an
+    /// old command cannot later acquire a different meaning through replay.
+    pub fn prepare<'a>(
+        &'a mut self,
+        inventory: &'a mut Inventory,
+        layout: InventoryLayout,
+        expected_revision: u64,
+        action: InventoryAction,
+        maximum_staged_slots: usize,
+    ) -> Result<PreparedInventoryTransaction<'a>, InventoryTransactionError> {
+        let (mut candidate, revision) =
+            self.stage_inventory(inventory, layout, expected_revision, maximum_staged_slots)?;
         let mut cursor = self.cursor;
         let mut origin = self.origin;
         match action {
@@ -739,6 +847,40 @@ pub struct PreparedInventoryTransaction<'a> {
 pub struct InventoryTransactionReport {
     pub revision: u64,
     pub cursor: Option<Stack>,
+}
+
+#[must_use = "retain removed custody and admit its paired destination before commit"]
+#[derive(Debug)]
+pub struct PreparedInventoryExtraction<'a> {
+    prepared: PreparedInventoryTransaction<'a>,
+    removed: Stack,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InventoryExtractionReport {
+    pub transaction: InventoryTransactionReport,
+    pub removed: Stack,
+}
+
+impl PreparedInventoryExtraction<'_> {
+    pub fn inventory(&self) -> &Inventory {
+        self.prepared.inventory()
+    }
+    pub fn cursor(&self) -> Option<Stack> {
+        self.prepared.cursor()
+    }
+    pub fn removed(&self) -> Stack {
+        self.removed
+    }
+    pub fn revision(&self) -> u64 {
+        self.prepared.revision()
+    }
+    pub fn commit(self) -> InventoryExtractionReport {
+        InventoryExtractionReport {
+            transaction: self.prepared.commit(),
+            removed: self.removed,
+        }
+    }
 }
 
 impl PreparedInventoryTransaction<'_> {

@@ -34,5 +34,7 @@ deferred client test; source qualification alone does not approve a rollout or
 preserve those bytes through container replacement.
 
 The later `COLLECT_TO_CURSOR_MILESTONE.md` connects bounded double-click
-collection. Drop controls4/5, release-use6, stab8, armor, crafting recipes and
-offhand item use/placement effects remain unfinished.
+collection. VOLUNTARY_DROP_CUSTODY_MILESTONE.md subsequently connects controls4/5
+and owned-menu/cursor drops through paired stationary ground custody.
+Release-use6, stab8, armor, crafting recipes and offhand item use/placement effects
+remain unfinished.
