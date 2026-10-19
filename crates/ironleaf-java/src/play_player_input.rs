@@ -9,9 +9,13 @@ pub enum PlayerInputError {
     ReservedBit,
 }
 
-/// Validate exactly one byte carrying seven known flags, then discard it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerInput {
+    pub flags: u8,
+}
+/// Validate exactly one byte carrying seven known flags.
 /// Opposite directions are permitted. No key state is retained or acted upon.
-pub fn discard_notification(payload: &[u8]) -> Result<(), PlayerInputError> {
+pub fn decode(payload: &[u8]) -> Result<PlayerInput, PlayerInputError> {
     let [flags] = payload else {
         return Err(PlayerInputError::PayloadLength);
     };
@@ -19,5 +23,9 @@ pub fn discard_notification(payload: &[u8]) -> Result<(), PlayerInputError> {
     if flags & 0x80 != 0 {
         return Err(PlayerInputError::ReservedBit);
     }
-    Ok(())
+    Ok(PlayerInput { flags: *flags })
+}
+/// Compatibility route for callers that only validate advisory input.
+pub fn discard_notification(payload: &[u8]) -> Result<(), PlayerInputError> {
+    decode(payload).map(|_| ())
 }

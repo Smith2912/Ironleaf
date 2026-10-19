@@ -1,5 +1,7 @@
 //! Explicit source persistence operations. Probe/close are never sync receipts.
 //! These APIs do not grant launch, identity, session or I/O containment authority.
+//! Legacy world-only checkpoints remain explicit here. Native session entrypoints
+//! use session_custody::SessionStore to save actor/cursor/identity coherently.
 use ironleaf_integration::{
     edit_owner::ChunkEditor,
     world_checkpoint::{

@@ -229,6 +229,19 @@ struct SessionHooks<T> {
 /// Finite driver facade. A generic implementation supplies policy hooks, not
 /// admission authority. The actual sealed session owns its deadline and ledger;
 /// this facade cannot renew either and exposes no mutable transport.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "recover complete owner inline without allocation on failure"
+)]
+pub enum TerminalSessionFailure<T: BoundedTransport> {
+    Open(BoundedConnection<T>),
+    Model(ironleaf_integration::fractional_survival::FractionalRetirementFailure),
+}
+impl<T: BoundedTransport> std::fmt::Debug for TerminalSessionFailure<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TerminalSessionFailure { complete_custody: retained }")
+    }
+}
 pub struct BoundedConnection<T: BoundedTransport> {
     inner: DiagnosticConnection<T>,
     shutdown: Vec<u8>,
@@ -410,6 +423,41 @@ impl<T: BoundedTransport> BoundedConnection<T> {
         self.inner.poll()
     }
     /// Consumes only a closed connection; refusal returns complete live custody.
+    #[allow(clippy::result_large_err)]
+    pub fn close_into_session_parts(
+        mut self,
+    ) -> Result<
+        (
+            ironleaf_integration::edit_owner::ChunkEditor,
+            ironleaf_integration::actors::ActorState,
+            ironleaf_sim::inventory::InventorySession,
+        ),
+        ironleaf_integration::fractional_survival::FractionalRetirementFailure,
+    > {
+        self.close();
+        self.inner.bootstrap.into_session_parts()
+    }
+    /// Refuses an open connection without consuming any of its custody.
+    #[allow(clippy::result_large_err)]
+    pub fn into_session_parts(
+        self,
+    ) -> Result<
+        (
+            ironleaf_integration::edit_owner::ChunkEditor,
+            ironleaf_integration::actors::ActorState,
+            ironleaf_sim::inventory::InventorySession,
+        ),
+        TerminalSessionFailure<T>,
+    > {
+        if !self.is_closed() {
+            return Err(TerminalSessionFailure::Open(self));
+        }
+        self.inner
+            .bootstrap
+            .into_session_parts()
+            .map_err(TerminalSessionFailure::Model)
+    }
+    /// Legacy world-only transfer deliberately discards player state.
     #[allow(clippy::result_large_err)]
     pub fn into_world_editor(self) -> Result<ironleaf_integration::edit_owner::ChunkEditor, Self> {
         if !self.is_closed() {
@@ -879,18 +927,32 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             } else if packet.id == ironleaf_java::play_player_input::PACKET_ID {
                 // Advisory key flags grant no movement, jump, sprint or loading
                 // authority. Preserve the normal frame/envelope charges above.
-                ironleaf_java::play_player_input::discard_notification(packet.payload)
+                let input = ironleaf_java::play_player_input::decode(packet.payload)
                     .map_err(DiagnosticError::PlayerInput)?;
-            } else if matches!(packet.id, 0x13 | 0x28 | 0x2a | 0x2e | 0x2f) {
+                if self.play_started {
+                    self.bootstrap
+                        .trusted_ground_input(input.flags)
+                        .map_err(DiagnosticError::Bootstrap)?;
+                }
+            } else if matches!(packet.id, 0x28 | 0x2a | 0x2e | 0x2f) {
                 // Finite, version-pinned notifications only. The server's Join
                 // identity binds commands; validation grants no state/physics.
                 // Stateful use/inventory requests stay in the gameplay bridge.
-                ironleaf_java::play_controls::decode(
+                let control = ironleaf_java::play_controls::decode(
                     packet.id,
                     packet.payload,
                     self.bootstrap.player_entity_id(),
                 )
                 .map_err(DiagnosticError::PlayControl)?;
+                if self.play_started {
+                    if let ironleaf_java::play_controls::AdvisoryControl::Sprint { active } =
+                        control
+                    {
+                        self.bootstrap
+                            .trusted_sprint(active)
+                            .map_err(DiagnosticError::Bootstrap)?;
+                    }
+                }
             } else if packet.id == 0x0d {
                 // End of the client's tick is an empty notification, never an
                 // instruction to tick our model, grant credit or finish loading.
@@ -937,7 +999,12 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                     .accept(packet.payload, self.control_now())
                     .map_err(DiagnosticError::Control)?;
             } else {
-                if self.play_started && !self.bootstrap.ready_for_actions() && packet.id == 0x29 {
+                if self.play_started && !self.bootstrap.ready_for_actions() && packet.id == 0x13 {
+                    self.bootstrap.trusted_correction_close(packet.payload)
+                } else if self.play_started
+                    && !self.bootstrap.ready_for_actions()
+                    && packet.id == 0x29
+                {
                     self.bootstrap.trusted_correction_control(packet.payload)
                 } else {
                     self.bootstrap.trusted_payload(packet.id, packet.payload)

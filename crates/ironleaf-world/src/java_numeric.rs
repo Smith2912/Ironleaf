@@ -1,5 +1,6 @@
 //! Independently authored Java SE 25 Random/Math numeric primitives.
 //! Public specification exposure and original resource policy: M16_GENERATION.md.
+//! Fixed-draw floating extension: INTEGRATED_WORLDGEN_REFERENCE.md.
 
 const MULTIPLIER: u64 = 0x5deece66d;
 const MASK: u64 = (1 << 48) - 1;
@@ -80,6 +81,18 @@ impl JavaRandom48 {
         let high = i64::from(self.advance(32) as i32);
         let low = i64::from(self.advance(32) as i32);
         high.wrapping_shl(32).wrapping_add(low)
+    }
+    /// One fixed draw, scaled exactly by 2^-24 into [0, 1).
+    /// This Java SE primitive does not establish any game's random-stream use.
+    pub fn next_float(&mut self) -> f32 {
+        self.advance(24) as f32 / 16_777_216.0_f32
+    }
+    /// Two fixed draws in order: 26 high bits, then 27 low bits.
+    /// The combined integer is at most 2^53-1 and exactly representable as f64.
+    pub fn next_double(&mut self) -> f64 {
+        let high = u64::from(self.advance(26));
+        let low = u64::from(self.advance(27));
+        ((high << 27) + low) as f64 / 9_007_199_254_740_992.0_f64
     }
 }
 

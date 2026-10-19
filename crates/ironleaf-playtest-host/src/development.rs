@@ -64,7 +64,14 @@ fn run_inner(config: DevConfig, stop: &Cancellation) -> Result<(), LaunchError> 
     check(stop, auth_deadline)?;
     let (configuration, bootstrap) = assembly::assemble()
         .map_err(|_| LaunchError::Runtime("fixed in-memory assembly failed"))?;
-    let plan = assembly::session_plan(auth_deadline, whole_deadline, &configuration, &bootstrap)
+    let store = crate::session_custody::optional_from_environment()
+        .map_err(|error| LaunchError::SessionStore(Box::new(error)))?;
+    let (store, reservation) =
+        crate::session_custody::prepare_optional_reservation(store, bootstrap.policy())
+            .map_err(|error| LaunchError::SessionStore(Box::new(error)))?;
+    let reservation = reservation.as_ref().unwrap_or(&bootstrap);
+    let maximum_bootstrap_bytes = reservation.staged_bytes();
+    let plan = assembly::session_plan(auth_deadline, whole_deadline, &configuration, reservation)
         .map_err(|_| LaunchError::Runtime("finite stage reservations rejected"))?;
     check(stop, auth_deadline)?;
     let login = NativeLogin::new(KeyMode::LegacyLogin1024)
@@ -91,7 +98,8 @@ fn run_inner(config: DevConfig, stop: &Cancellation) -> Result<(), LaunchError> 
                     }
                     check(stop, auth_deadline)?;
                     return session_loop::run(SessionInput { stream, login, plan, configuration, bootstrap,
-                        membership: config.membership(), started, auth_deadline, whole_deadline }, Some(stop)).await;
+                        membership: config.membership(), started, auth_deadline, whole_deadline,
+                        resumed: store.as_ref().and_then(|store| store.resumed()), maximum_bootstrap_bytes }, Some(stop)).await;
                 },
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {},
                 Err(_) => return Err(LaunchError::Runtime("development accept failed")),
@@ -102,8 +110,21 @@ fn run_inner(config: DevConfig, stop: &Cancellation) -> Result<(), LaunchError> 
     });
     // Neither runtime drop nor process timeout is a native cleanup receipt.
     drop(runtime);
-    let (editor, session_result) = result?;
-    drop(editor); // deliberately disposable; no filesystem or checkpoint owner
+    let (custody, session_result) = result?;
+    let Some(store) = store else {
+        eprintln!(
+            "Private session retained at library boundary; no persistent session root configured. Reconnect persistence unsupported; process exit discards memory."
+        );
+        return Err(LaunchError::SessionRetained(Box::new(custody)));
+    };
+    let saved = store
+        .checkpoint(custody, whole_deadline)
+        .map_err(|error| LaunchError::SessionStore(Box::new(error)))?;
+    eprintln!(
+        "Private world/player session checkpoint confirmed generation={}",
+        saved.generation
+    );
+    drop(saved);
     session_result
 }
 #[cfg(test)]

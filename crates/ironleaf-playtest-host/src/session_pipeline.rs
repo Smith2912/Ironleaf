@@ -352,8 +352,13 @@ pub async fn run_bounded<'a>(
     configuration: ConfigurationExchange,
     bootstrap: CandidateBootstrap,
     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+    resumed: Option<&ironleaf_host::session_custody::SessionCustody>,
+    maximum_bootstrap_bytes: usize,
 ) -> Result<
-    ironleaf_host::diagnostic_connection::BoundedConnection<BoundedEncryptedTransport<'a>>,
+    (
+        ironleaf_host::diagnostic_connection::BoundedConnection<BoundedEncryptedTransport<'a>>,
+        [u8; 16],
+    ),
     AdmissionError,
 > {
     if !configuration.is_initial_output_boundary()
@@ -379,6 +384,20 @@ pub async fn run_bounded<'a>(
         // cutover directly; no second borrow or replacement owner is needed.
         drop(evidence);
         return Err(AdmissionError::Refused);
+    }
+    let bootstrap = if let Some(saved) = resumed {
+        // This equality is reached only with sealed service evidence; neither
+        // Hello, configuration, the allowlist alone, nor disk data supplies it.
+        if !saved.matches_identity(&uuid) {
+            return Err(AdmissionError::Refused);
+        }
+        crate::assembly::bootstrap_from_session(saved, bootstrap.policy())
+            .map_err(|_| AdmissionError::Input)?
+    } else {
+        bootstrap
+    };
+    if bootstrap.staged_bytes() > maximum_bootstrap_bytes {
+        return Err(AdmissionError::Input);
     }
     let name = evidence.name()?;
     let properties = evidence.properties()?;
@@ -454,6 +473,7 @@ pub async fn run_bounded<'a>(
                     deadline,
                     &ack[consumed..ack_len],
                 )
+                .map(|connection| (connection, uuid))
                 .map_err(|_| AdmissionError::Input);
             }
             if ack_len == ack.len() {

@@ -3,7 +3,34 @@ use ironleaf_java::{
     Phase, SessionError, SessionEvent, StatusInfo,
     candidate::{CandidateLimits, Java26_3StatusCandidate},
 };
+use ironleaf_wire::{
+    frame::{FrameLimits, encode_uncompressed},
+    primitive::StringLimits,
+};
 use std::io::{ErrorKind, Read, Write};
+
+// Trusted, prevalidated 64x64 owner artwork; compiled into the deployed binary.
+const FAVICON: &str = include_str!("../assets/ironleaf-status-icon.base64");
+const OUTPUT_JSON_BYTES: usize = 9216;
+const OUTPUT_FRAME_LIMITS: FrameLimits = FrameLimits {
+    maximum_body_bytes: OUTPUT_JSON_BYTES + 4,
+    maximum_length_prefix_bytes: 3,
+};
+
+fn branded_response() -> Result<Vec<u8>, &'static str> {
+    let payload = ironleaf_java::status::encode_status_payload_with_favicon(
+        info(),
+        777,
+        StringLimits {
+            maximum_bytes: OUTPUT_JSON_BYTES,
+            maximum_utf16_units: OUTPUT_JSON_BYTES,
+        },
+        FAVICON,
+    )
+    .map_err(|_| "branded status JSON exceeded output limit")?;
+    encode_uncompressed(0, &payload, OUTPUT_FRAME_LIMITS)
+        .map_err(|_| "branded status frame exceeded output limit")
+}
 
 pub(crate) const INPUT_BYTES: usize = 1027;
 #[cfg(feature = "railway-playtest")]
@@ -103,7 +130,10 @@ impl StatusExchange {
             let consumed = step.consumed;
             let response = match step.event {
                 SessionEvent::Handshake { .. } => None,
-                SessionEvent::StatusResponse(bytes) | SessionEvent::Pong(bytes) => Some(bytes),
+                // Keep the candidate's original inbound/classification limits. Only the
+                // validated status response receives the larger finite output allowance.
+                SessionEvent::StatusResponse(_) => Some(branded_response()?),
+                SessionEvent::Pong(bytes) => Some(bytes),
             };
             self.input.copy_within(consumed..self.used, 0);
             self.used -= consumed;
@@ -138,6 +168,48 @@ mod tests {
         primitive::{Reader, StringLimits, encode_varint},
     };
     use std::io::{self, Cursor};
+
+    fn verify_favicon(json: &str) -> Result<(), String> {
+        let uri = json
+            .split("\"favicon\":\"")
+            .nth(1)
+            .and_then(|tail| tail.split('"').next())
+            .ok_or("missing favicon field")?;
+        let encoded = uri
+            .strip_prefix("data:image/png;base64,")
+            .ok_or("incorrect favicon MIME type")?;
+        assert_eq!(encoded.len() % 4, 0);
+        let mut decoded = Vec::new();
+        for quartet in encoded.as_bytes().chunks_exact(4) {
+            let mut word = 0u32;
+            for byte in quartet {
+                let value = match byte {
+                    b'A'..=b'Z' => byte - b'A',
+                    b'a'..=b'z' => byte - b'a' + 26,
+                    b'0'..=b'9' => byte - b'0' + 52,
+                    b'+' => 62,
+                    b'/' => 63,
+                    b'=' => 0,
+                    _ => return Err("invalid base64 alphabet".into()),
+                };
+                word = (word << 6) | u32::from(value);
+            }
+            decoded.push((word >> 16) as u8);
+            if quartet[2] != b'=' {
+                decoded.push((word >> 8) as u8);
+            }
+            if quartet[3] != b'=' {
+                decoded.push(word as u8);
+            }
+        }
+        let icon = include_bytes!("../assets/ironleaf-status-icon.png");
+        assert_eq!(decoded.as_slice(), icon.as_slice());
+        assert_eq!(&decoded[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&decoded[12..16], b"IHDR");
+        assert_eq!(&decoded[16..20], &64u32.to_be_bytes());
+        assert_eq!(&decoded[20..24], &64u32.to_be_bytes());
+        Ok(())
+    }
 
     fn limits() -> FrameLimits {
         FrameLimits {
@@ -218,24 +290,26 @@ mod tests {
             };
             let mut exchange = StatusExchange::new()?;
             let mut completed = false;
-            for _ in 0..1000 {
+            // One-byte writes also exercise all icon bytes and WouldBlock retries.
+            for _ in 0..20_000 {
                 if exchange.poll(&mut socket)? {
                     completed = true;
                     break;
                 }
             }
             assert!(completed);
-            let status =
-                checked(decode_uncompressed(&socket.output, limits()))?.ok_or("missing status")?;
+            let status = checked(decode_uncompressed(&socket.output, OUTPUT_FRAME_LIMITS))?
+                .ok_or("missing status")?;
             assert_eq!(status.id, 0);
             let mut reader = Reader::new(status.payload);
             let text = checked(reader.string_utf8(StringLimits {
-                maximum_bytes: 768,
-                maximum_utf16_units: 768,
+                maximum_bytes: OUTPUT_JSON_BYTES,
+                maximum_utf16_units: OUTPUT_JSON_BYTES,
             }))?;
             assert!(text.contains("Original Ironleaf private playtest"));
             assert!(text.contains("\"protocol\":777"));
-            assert!(!text.contains("favicon"));
+            assert!(text.contains(&format!("\"favicon\":\"{FAVICON}\"")));
+            verify_favicon(text)?;
             assert!(!text.contains("Pumpkin"));
             assert!(reader.remaining().is_empty());
             let pong = checked(decode_uncompressed(

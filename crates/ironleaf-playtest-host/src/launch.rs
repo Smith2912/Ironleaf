@@ -77,6 +77,9 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
 }
 #[derive(Debug)]
 pub enum LaunchError {
+    SessionRetained(Box<ironleaf_host::session_custody::SessionCustody>),
+    SessionStore(Box<crate::session_custody::CustodyStoreFailure>),
+    SessionRetirement(Box<ironleaf_integration::fractional_survival::FractionalRetirementFailure>),
     Resume(Box<crate::world_session::ResumeFailure>),
     ResumeStage(Box<crate::world_session::ResumeStageBlocked>),
     QualificationIncomplete,
@@ -87,6 +90,13 @@ pub enum LaunchError {
 impl PartialEq for LaunchError {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::SessionRetained(a), Self::SessionRetained(b)) => {
+                core::ptr::eq(a.as_ref(), b.as_ref())
+            }
+            (Self::SessionStore(a), Self::SessionStore(b)) => core::ptr::eq(a.as_ref(), b.as_ref()),
+            (Self::SessionRetirement(a), Self::SessionRetirement(b)) => {
+                core::ptr::eq(a.as_ref(), b.as_ref())
+            }
             (Self::QualificationIncomplete, Self::QualificationIncomplete) => true,
             (Self::GuardedControl, Self::GuardedControl) => true,
             (Self::Runtime(a), Self::Runtime(b)) => a == b,
@@ -143,8 +153,22 @@ fn serve_with(
 ) -> Result<(), LaunchError> {
     let permit = qualification_gate()?;
     let result = prepare(config, &permit);
-    permit.finish()?;
-    result
+    preserve_preparation_result(result, permit.finish())
+}
+fn preserve_preparation_result(
+    prepared: Result<(), LaunchError>,
+    finished: Result<(), LaunchError>,
+) -> Result<(), LaunchError> {
+    match (prepared, finished) {
+        (Err(error), Err(_cleanup)) => {
+            eprintln!(
+                "Original supervisor completion also failed; retained preparation custody returned unchanged. Cleanup remains unconfirmed."
+            );
+            Err(error)
+        }
+        (Err(error), Ok(())) => Err(error),
+        (Ok(()), finish) => finish,
+    }
 }
 /// Fails before world creation, native setup, runtime creation, authentication
 /// or binding. An absent qualified cleanup/runtime backend remains a blocker.
@@ -155,6 +179,31 @@ pub fn serve(config: Config) -> Result<(), LaunchError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn supervisor_failure_cannot_replace_owned_private_session_state() -> Result<(), String> {
+        let (_, bootstrap) = crate::assembly::assemble()?;
+        let (editor, actor, cursor) = bootstrap
+            .into_session_parts()
+            .map_err(|error| format!("{error:?}"))?;
+        let custody = ironleaf_host::session_custody::SessionCustody::from_parts(
+            editor, actor, cursor, [7; 16],
+        );
+        let result = preserve_preparation_result(
+            Err(LaunchError::SessionRetained(Box::new(custody))),
+            Err(LaunchError::GuardedControl),
+        );
+        let Err(LaunchError::SessionRetained(custody)) = result else {
+            return Err("retained custody replaced".into());
+        };
+        assert_eq!(custody.item_count(), 8);
+        assert!(custody.matches_identity(&[7; 16]));
+        assert_eq!(
+            preserve_preparation_result(Ok(()), Err(LaunchError::GuardedControl)),
+            Err(LaunchError::GuardedControl)
+        );
+        assert_eq!(preserve_preparation_result(Ok(()), Ok(())), Ok(()));
+        Ok(())
+    }
     #[test]
     fn default_disabled_help_and_check_are_explicit() -> Result<(), ConfigError> {
         assert_eq!(parse_launch(&[])?, Launch::Disabled);

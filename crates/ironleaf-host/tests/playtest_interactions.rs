@@ -296,3 +296,164 @@ fn inventory_snapshot_encoding_failure_is_transactional_at_state_varint_growth()
     assert_eq!(owner.queued_outputs(), 0);
     Ok(())
 }
+
+fn click_bytes(state: i32, slot: i16, button: u8, mode: u8) -> Vec<u8> {
+    let (state_bytes, n) = ironleaf_wire::primitive::encode_varint(state);
+    let mut bytes = vec![0];
+    bytes.extend_from_slice(&state_bytes[..n]);
+    bytes.extend_from_slice(&slot.to_be_bytes());
+    bytes.extend([button, mode, 0, 0]); // No client predictions grant item authority.
+    bytes
+}
+fn conserved(owner: &GameplaySlice, expected: u32) -> Result<(), String> {
+    let actor = owner.host().actor().map_err(show)?;
+    let sum: u32 = actor
+        .inventory
+        .slots()
+        .iter()
+        .flatten()
+        .map(|s| s.count())
+        .sum();
+    assert_eq!(
+        sum + owner.host().cursor().map_or(0, |s| s.count()),
+        expected
+    );
+    Ok(())
+}
+fn click(owner: &mut GameplaySlice, slot: i16, button: u8, mode: u8) -> Result<(), String> {
+    let bytes = click_bytes(owner.inventory_state(), slot, button, mode);
+    let report = owner.trusted_payload(0x12, &bytes).map_err(show)?;
+    assert!(matches!(report, GameplayReport::InventoryApplied { .. }));
+    let output = drain(owner);
+    assert_eq!(output.len(), 1);
+    let InventoryPayload::Content(content) =
+        decode_inventory_payload(0x12, output[0].as_bytes(), limits().inventory).map_err(show)?
+    else {
+        return Err("not content".into());
+    };
+    assert_eq!(
+        content.carried.map(|s| u32::from(s.count)),
+        owner.host().cursor().map(|s| s.count())
+    );
+    Ok(())
+}
+#[test]
+fn real_pickup_split_merge_move_swap_and_selected_placement_conserve_items() -> Result<(), String> {
+    use ironleaf_java::gameplay::UseItemOn;
+    let mut owner = fixture(limits())?;
+    drain(&mut owner);
+    for (slot, button, mode) in [
+        (36, 0, 0),
+        (9, 1, 0),
+        (9, 1, 0),
+        (10, 0, 0),
+        (9, 0, 0),
+        (10, 0, 0),
+        (10, 2, 2),
+    ] {
+        click(&mut owner, slot, button, mode)?;
+        conserved(&owner, 8)?;
+    }
+    assert_eq!(
+        owner.host().actor().map_err(show)?.inventory.slots()[2].map(|s| s.count()),
+        Some(8)
+    );
+    send(&mut owner, ServerboundGameplay::SelectedSlot(2))?;
+    drain(&mut owner);
+    let report = send(
+        &mut owner,
+        ServerboundGameplay::UseItemOn(UseItemOn {
+            hand: 0,
+            packed_position: ironleaf_java::packed_position::pack(9, 0, 8).map_err(show)?,
+            face: 1,
+            relative_hit: [0.5; 3],
+            inside: false,
+            world_border_hit: false,
+            sequence: 1,
+        }),
+    )?;
+    assert!(matches!(
+        report,
+        GameplayReport::Action {
+            result: Ok(Some(_)),
+            ..
+        }
+    ));
+    conserved(&owner, 7)?;
+    assert_eq!(
+        owner.host().actor().map_err(show)?.inventory.slots()[2].map(|s| s.count()),
+        Some(7)
+    );
+    let outputs = drain(&mut owner);
+    let packet = outputs.last().ok_or("slot correction")?;
+    let InventoryPayload::Slot(slot) =
+        decode_inventory_payload(packet.id, packet.as_bytes(), limits().inventory).map_err(show)?
+    else {
+        return Err("expected slot".into());
+    };
+    assert_eq!(slot.slot, 38);
+    assert_eq!(slot.stack.map(|s| s.count), Some(7));
+    Ok(())
+}
+#[test]
+fn stale_replay_and_close_preserve_live_cursor_and_revisioned_actor() -> Result<(), String> {
+    let mut owner = fixture(limits())?;
+    drain(&mut owner);
+    let replay = click_bytes(0, 36, 0, 0);
+    owner.trusted_payload(0x12, &replay).map_err(show)?;
+    drain(&mut owner);
+    let actor = owner.host().actor().map_err(show)?.revision;
+    assert_eq!(owner.host().cursor().map(|s| s.count()), Some(8));
+    for old in [replay, click_bytes(999, 36, 0, 0), click_bytes(0, 45, 0, 0)] {
+        assert!(matches!(
+            owner.trusted_payload(0x12, &old).map_err(show)?,
+            GameplayReport::InventoryRefused { .. }
+        ));
+        conserved(&owner, 8)?;
+        assert_eq!(owner.host().actor().map_err(show)?.revision, actor);
+        assert_eq!(owner.host().cursor().map(|s| s.count()), Some(8));
+        drain(&mut owner);
+    }
+    owner.trusted_payload(0x13, &[0]).map_err(show)?;
+    drain(&mut owner);
+    assert_eq!(owner.host().cursor(), None);
+    conserved(&owner, 8)?;
+    assert_eq!(
+        owner.host().actor().map_err(show)?.inventory.slots()[0].map(|s| s.count()),
+        Some(8)
+    );
+    // Closing again cannot mint, lose or duplicate returned cursor items.
+    owner.trusted_payload(0x13, &[0]).map_err(show)?;
+    drain(&mut owner);
+    conserved(&owner, 8)?;
+    Ok(())
+}
+#[test]
+fn failed_candidate_output_preserves_storage_cursor_revisions_and_credits() -> Result<(), String> {
+    let mut reference = fixture(limits())?;
+    let maximum = drain(&mut reference)[0].as_bytes().len();
+    let mut tight = limits();
+    tight.inventory.maximum_payload_bytes = maximum;
+    let mut owner = fixture(tight)?;
+    drain(&mut owner);
+    click(&mut owner, 36, 0, 0)?;
+    let before = owner.host().actor().map_err(show)?.revision;
+    let inputs = owner.accepted_inputs();
+    let state = owner.inventory_state();
+    let bytes = click_bytes(state, 9, 1, 0);
+    assert!(matches!(
+        owner.trusted_payload(0x12, &bytes),
+        Err(GameplaySliceError::Inventory(_))
+    ));
+    assert_eq!(owner.host().actor().map_err(show)?.revision, before);
+    assert_eq!(owner.host().cursor().map(|s| s.count()), Some(8));
+    assert_eq!(owner.inventory_state(), state);
+    assert_eq!(owner.accepted_inputs(), inputs);
+    assert_eq!(owner.queued_outputs(), 0);
+    conserved(&owner, 8)?;
+    for n in 0..bytes.len() {
+        assert!(owner.trusted_payload(0x12, &bytes[..n]).is_err());
+        conserved(&owner, 8)?;
+    }
+    Ok(())
+}

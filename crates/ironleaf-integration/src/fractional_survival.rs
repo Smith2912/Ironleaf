@@ -3,15 +3,21 @@
 //! adapter or a coherent disk checkpoint. Fractions are retained only here.
 use crate::{
     actors::{
-        ActorDebitError, ActorError, ActorHandle, ActorLimits, ActorPositionError, ActorState,
-        ActorView, Actors,
+        ActorDebitError, ActorError, ActorHandle, ActorInventoryError, ActorInventoryReport,
+        ActorLimits, ActorPositionError, ActorState, ActorView, Actors, PreparedActorInventory,
     },
     edit_owner::{ChunkEditor, StagedEditError},
     flat_initialization::FlatContext,
     survival_slice::check_survival_boundary,
 };
 use ironleaf_model::{BlockPos, BlockState};
-use ironleaf_sim::{BlockCommand, BlockEvent, inventory::ItemId};
+use ironleaf_sim::{
+    BlockCommand, BlockEvent,
+    inventory::{
+        Inventory, InventoryAction, InventoryLayout, InventorySession, InventoryTransactionError,
+        ItemId, Stack,
+    },
+};
 
 pub const MAXIMUM_ACTIONS: u16 = 256;
 #[derive(Debug)]
@@ -31,6 +37,188 @@ pub enum FractionalError {
     Position(ActorPositionError),
     Debit(ActorDebitError),
     Edit(StagedEditError),
+    InventoryTransaction(InventoryTransactionError),
+}
+
+#[cfg(test)]
+mod inventory_cursor_contract {
+    use super::*;
+    use ironleaf_model::ChunkPos;
+    use ironleaf_sim::inventory::ClickButton;
+    use ironleaf_world::{ChunkSnapshot, LocalBlockPos};
+
+    fn fixture() -> Result<FractionalSurvival, String> {
+        let mut entries = Vec::new();
+        for x in 0..16 {
+            for z in 0..16 {
+                entries.push((LocalBlockPos { x, y: 0, z }, BlockState(9)));
+            }
+        }
+        entries.sort_by_key(|entry| (entry.0.x, entry.0.y, entry.0.z));
+        let editor = ChunkEditor::new(
+            ChunkSnapshot {
+                position: ChunkPos { x: 0, z: 0 },
+                default_state: BlockState(2),
+                entries,
+            },
+            264,
+        )
+        .map_err(|error| format!("{error:?}"))?;
+        let mut inventory = Inventory::new(1, 1, 8).map_err(|error| format!("{error:?}"))?;
+        let stack = Stack::new(ItemId(23), 8).map_err(|error| format!("{error:?}"))?;
+        inventory
+            .set_slot(0, Some(stack))
+            .map_err(|error| format!("{error:?}"))?;
+        FractionalSurvival::new(
+            editor,
+            ActorState {
+                position: BlockPos { x: 8, y: 1, z: 8 },
+                inventory,
+            },
+            FlatContext {
+                dimension_id: 0,
+                biome_id: 0,
+                minimum_y: 0,
+                maximum_y: 8,
+            },
+            BlockState(9),
+            ItemId(23),
+        )
+        .map_err(|error| format!("{error:?}"))
+    }
+
+    #[test]
+    fn preview_discard_does_not_charge_actions_or_publish_actor_or_cursor() -> Result<(), String> {
+        let mut owner = fixture()?;
+        assert_eq!(
+            owner
+                .actor()
+                .map_err(|error| format!("{error:?}"))?
+                .inventory
+                .slots()
+                .len(),
+            36
+        );
+        let prepared = owner
+            .prepare_inventory(InventoryAction::Click {
+                slot: 0,
+                button: ClickButton::Right,
+            })
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(prepared.inventory().slots()[0].map(Stack::count), Some(4));
+        assert_eq!(prepared.cursor().map(Stack::count), Some(4));
+        assert_eq!(
+            (prepared.actor_revision(), prepared.menu_revision()),
+            (1, 1)
+        );
+        drop(prepared);
+        assert_eq!(owner.accepted_actions(), 0);
+        assert_eq!(owner.inventory_session_revision(), 0);
+        assert_eq!(owner.cursor(), None);
+        assert_eq!(
+            owner
+                .actor()
+                .map_err(|error| format!("{error:?}"))?
+                .revision,
+            0
+        );
+        assert_eq!(
+            owner
+                .actor()
+                .map_err(|error| format!("{error:?}"))?
+                .inventory
+                .slots()[0]
+                .map(Stack::count),
+            Some(8)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn move_hotbar_selected_placement_and_terminal_return_preserve_items() -> Result<(), String> {
+        let mut owner = fixture()?;
+        for action in [
+            InventoryAction::Click {
+                slot: 0,
+                button: ClickButton::Left,
+            },
+            InventoryAction::Click {
+                slot: 1,
+                button: ClickButton::Left,
+            },
+        ] {
+            let _ = owner
+                .prepare_inventory(action)
+                .map_err(|error| format!("{error:?}"))?
+                .commit();
+        }
+        let actor = owner.actor().map_err(|error| format!("{error:?}"))?;
+        assert_eq!(actor.revision, 2);
+        assert_eq!(actor.inventory.slots()[0], None);
+        assert_eq!(actor.inventory.slots()[1].map(Stack::count), Some(8));
+        let placement = owner
+            .place_from_slot(2, 0, BlockPos { x: 9, y: 1, z: 8 }, BlockState(2), 1)
+            .map_err(|failure| format!("{:?}", failure.error))?;
+        assert_eq!(
+            (placement.actor_revision, placement.remaining_items),
+            (3, 7)
+        );
+        assert_eq!(owner.editor().revision(), 1);
+        assert_eq!(owner.inventory_session_revision(), 2);
+        let _ = owner
+            .prepare_inventory(InventoryAction::Click {
+                slot: 1,
+                button: ClickButton::Left,
+            })
+            .map_err(|error| format!("{error:?}"))?
+            .commit();
+        assert_eq!(owner.accepted_actions(), 4);
+        let (editor, actor, cursor) = owner
+            .into_session_parts()
+            .map_err(|failure| format!("{:?}", failure.error))?;
+        assert_eq!(editor.revision(), 1);
+        assert!(actor.inventory.slots().iter().all(Option::is_none));
+        assert_eq!(cursor.cursor().map(Stack::count), Some(7));
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_retirement_rejection_returns_the_complete_owner() -> Result<(), String> {
+        let mut owner = fixture()?;
+        let _ = owner
+            .prepare_inventory(InventoryAction::Click {
+                slot: 0,
+                button: ClickButton::Left,
+            })
+            .map_err(|error| format!("{error:?}"))?
+            .commit();
+        let valid = owner.handle;
+        // A foreign process-local handle must fail before retirement mutates.
+        let foreign = Actors::new(ActorLimits {
+            maximum_actors: 0,
+            maximum_inventory_slots: 36,
+            maximum_stack_count: 8,
+        })
+        .map_err(|error| format!("{error:?}"))?;
+        // Keep the real actor owner in a temporary so the failure path can
+        // return and restore it without cloning or discarding inventory.
+        let real = std::mem::replace(&mut owner.actors, foreign);
+        let failed = owner
+            .into_session_parts()
+            .err()
+            .ok_or("expected retirement rejection")?;
+        let mut owner = failed.owner;
+        assert_eq!(failed.error, ActorError::InvalidHandle);
+        assert_eq!(owner.cursor().map(Stack::count), Some(8));
+        owner.actors = real;
+        owner.handle = valid;
+        let (_, actor, session) = owner
+            .into_session_parts()
+            .map_err(|failure| format!("{:?}", failure.error))?;
+        assert!(actor.inventory.slots().iter().all(Option::is_none));
+        assert_eq!(session.cursor().map(Stack::count), Some(8));
+        Ok(())
+    }
 }
 #[derive(Debug)]
 pub struct FractionalFailure {
@@ -48,6 +236,47 @@ pub struct FractionalAction {
     pub actor_revision: u64,
     pub remaining_items: u32,
 }
+
+#[must_use = "admit preview output then commit or discard without mutation"]
+#[derive(Debug)]
+pub struct PreparedSurvivalInventory<'a> {
+    prepared: PreparedActorInventory<'a>,
+    actions: &'a mut u16,
+    next_actions: u16,
+}
+impl PreparedSurvivalInventory<'_> {
+    pub fn inventory(&self) -> &Inventory {
+        self.prepared.inventory()
+    }
+    pub fn cursor(&self) -> Option<Stack> {
+        self.prepared.cursor()
+    }
+    pub fn menu_revision(&self) -> u64 {
+        self.prepared.menu_revision()
+    }
+    pub fn actor_revision(&self) -> u64 {
+        self.prepared.actor_revision()
+    }
+    pub fn commit(self) -> ActorInventoryReport {
+        let report = self.prepared.commit();
+        *self.actions = self.next_actions;
+        report
+    }
+}
+
+#[must_use = "recover the complete live survival owner after retirement rejection"]
+pub struct FractionalRetirementFailure {
+    pub owner: FractionalSurvival,
+    pub error: ActorError,
+}
+impl std::fmt::Debug for FractionalRetirementFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FractionalRetirementFailure")
+            .field("error", &self.error)
+            .field("private_state", &"retained")
+            .finish()
+    }
+}
 #[derive(Debug)]
 pub struct FractionalSurvival {
     editor: ChunkEditor,
@@ -60,40 +289,121 @@ pub struct FractionalSurvival {
     ground_y: i32,
     actions: u16,
     policy: ironleaf_session_policy::SessionPolicy,
+    inventory_session: InventorySession,
 }
 impl FractionalSurvival {
+    /// Terminal handback preserves all item custody, including a cursor that
+    /// could not be returned to storage on disconnect. Rejection returns self.
+    #[allow(clippy::result_large_err)]
+    pub fn into_session_parts(
+        mut self,
+    ) -> Result<(ChunkEditor, ActorState, InventorySession), FractionalRetirementFailure> {
+        let actor = match self.actors.retire(self.handle) {
+            Ok(actor) => actor,
+            Err(error) => return Err(FractionalRetirementFailure { owner: self, error }),
+        };
+        Ok((self.editor, actor, self.inventory_session))
+    }
     /// Terminal consuming handback. Session actors/inventory/fractional position
     /// are deliberately discarded; only the actual owned world editor survives.
     pub fn into_world_editor(self) -> ChunkEditor {
         self.editor
     }
     /// Consumes a staged starter pair. Failure discards incoming staging, never a
-    /// live disk owner. Exactly one slot of eight items is required.
+    /// live disk owner. A one-slot eight-item starter expands to 36 bounded
+    /// storage slots; an already expanded empty-rest starter is also accepted.
     pub fn new(
         editor: ChunkEditor,
-        actor: ActorState,
+        mut actor: ActorState,
         context: FlatContext,
         fill: BlockState,
         item: ItemId,
     ) -> Result<Self, FractionalError> {
         if editor.default_state() == fill
-            || actor.inventory.slots().len() != 1
+            || !matches!(actor.inventory.slots().len(), 1 | 36)
             || actor.inventory.max_count() != 8
             || !matches!(actor.inventory.slots()[0],Some(s) if s.item()==item && s.count()==8)
+            || actor.inventory.slots()[1..].iter().any(Option::is_some)
         {
+            return Err(FractionalError::InvalidStarter);
+        }
+        if actor.inventory.slots().len() == 1 {
+            let mut storage = Inventory::new(36, 36, 8)
+                .map_err(|error| FractionalError::Actor(ActorError::Inventory(error)))?;
+            storage
+                .set_slot(0, actor.inventory.slots()[0])
+                .map_err(|error| FractionalError::Actor(ActorError::Inventory(error)))?;
+            actor.inventory = storage;
+        }
+        Self::restore_inner(
+            editor,
+            actor,
+            InventorySession::new(),
+            context,
+            fill,
+            item,
+            false,
+        )
+    }
+    /// Restores already owned player items, including complete exhaustion.
+    /// No starter refill occurs; caller authenticates identity before projection.
+    pub fn restore(
+        editor: ChunkEditor,
+        actor: ActorState,
+        inventory_session: InventorySession,
+        context: FlatContext,
+        fill: BlockState,
+        item: ItemId,
+    ) -> Result<Self, FractionalError> {
+        Self::restore_inner(editor, actor, inventory_session, context, fill, item, true)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn restore_inner(
+        editor: ChunkEditor,
+        actor: ActorState,
+        inventory_session: InventorySession,
+        context: FlatContext,
+        fill: BlockState,
+        item: ItemId,
+        centered: bool,
+    ) -> Result<Self, FractionalError> {
+        if editor.default_state() == fill
+            || actor.inventory.slots().len() != 36
+            || actor.inventory.max_count() != 8
+        {
+            return Err(FractionalError::InvalidStarter);
+        }
+        let mut total = 0u32;
+        for stack in actor
+            .inventory
+            .slots()
+            .iter()
+            .copied()
+            .chain([inventory_session.cursor()])
+            .flatten()
+        {
+            if stack.item() != item || stack.count() > 8 {
+                return Err(FractionalError::InvalidStarter);
+            }
+            total = total
+                .checked_add(stack.count())
+                .ok_or(FractionalError::InvalidStarter)?;
+        }
+        if total > 8 {
             return Err(FractionalError::InvalidStarter);
         }
         check_survival_boundary(editor.position(), context, actor.position)
             .map_err(|_| FractionalError::Boundary)?;
+        let offset = if centered { 0.5 } else { 0.0 };
         let position = [
-            f64::from(actor.position.x),
+            f64::from(actor.position.x) + offset,
             f64::from(actor.position.y),
-            f64::from(actor.position.z),
+            f64::from(actor.position.z) + offset,
         ];
         let ground_y = actor.position.y;
         let mut actors = Actors::new(ActorLimits {
             maximum_actors: 1,
-            maximum_inventory_slots: 1,
+            maximum_inventory_slots: 36,
             maximum_stack_count: 8,
         })
         .map_err(FractionalError::Actor)?;
@@ -111,6 +421,7 @@ impl FractionalSurvival {
             ground_y,
             actions: 0,
             policy: ironleaf_session_policy::SessionPolicy::Diagnostic,
+            inventory_session,
         };
         owner.inspect_cell(owner.cell(position)?)?;
         Ok(owner)
@@ -136,6 +447,46 @@ impl FractionalSurvival {
     }
     pub fn actor(&self) -> Result<ActorView<'_>, ActorError> {
         self.actors.view(self.handle)
+    }
+    pub fn cursor(&self) -> Option<Stack> {
+        self.inventory_session.cursor()
+    }
+    pub fn inventory_session_revision(&self) -> u64 {
+        self.inventory_session.revision()
+    }
+    pub fn prepare_inventory(
+        &mut self,
+        action: InventoryAction,
+    ) -> Result<PreparedSurvivalInventory<'_>, FractionalError> {
+        let revision = self.actor().map_err(FractionalError::Actor)?.revision;
+        self.revision(revision)?;
+        let next_actions = self
+            .actions
+            .checked_add(1)
+            .ok_or(FractionalError::ActionLimit)?;
+        let expected_menu_revision = self.inventory_session.revision();
+        let prepared = self
+            .actors
+            .prepare_inventory(
+                self.handle,
+                revision,
+                &mut self.inventory_session,
+                action,
+                InventoryLayout::player_storage(),
+                expected_menu_revision,
+                36,
+            )
+            .map_err(|error| match error {
+                ActorInventoryError::Actor(error) => FractionalError::Actor(error),
+                ActorInventoryError::Transaction(error) => {
+                    FractionalError::InventoryTransaction(error)
+                }
+            })?;
+        Ok(PreparedSurvivalInventory {
+            prepared,
+            actions: &mut self.actions,
+            next_actions,
+        })
     }
     pub fn position(&self) -> [f64; 3] {
         self.position
@@ -301,6 +652,16 @@ impl FractionalSurvival {
         p: BlockPos,
         expected: BlockState,
     ) -> Result<FractionalAction, FractionalFailure> {
+        self.place_from_slot(actor_revision, world_revision, p, expected, 0)
+    }
+    pub fn place_from_slot(
+        &mut self,
+        actor_revision: u64,
+        world_revision: u64,
+        p: BlockPos,
+        expected: BlockState,
+        slot: usize,
+    ) -> Result<FractionalAction, FractionalFailure> {
         let result = (|| {
             self.target(actor_revision, world_revision, p)?;
             let feet = self.cell(self.position)?;
@@ -317,7 +678,10 @@ impl FractionalSurvival {
                 .actor()
                 .map_err(FractionalError::Actor)?
                 .inventory
-                .slots()[0]
+                .slots()
+                .get(slot)
+                .copied()
+                .flatten()
                 .ok_or(FractionalError::InvalidStarter)?;
             let staged = self
                 .editor
@@ -332,7 +696,7 @@ impl FractionalSurvival {
                 .map_err(FractionalError::Edit)?;
             let debit = self
                 .actors
-                .prepare_debit(self.handle, actor_revision, 0, stack, self.item, 1, 1)
+                .prepare_debit(self.handle, actor_revision, slot, stack, self.item, 1, 36)
                 .map_err(FractionalError::Debit)?;
             let (candidate, event, _, _) = staged.into_parts();
             let report = debit.commit();

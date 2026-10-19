@@ -9,6 +9,7 @@ mod handshake_pump;
 pub mod launch;
 #[cfg(feature = "native-http")]
 mod runtime;
+pub mod session_custody;
 #[cfg(feature = "native-http")]
 pub mod session_pipeline;
 pub mod world_session;

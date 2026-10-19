@@ -116,6 +116,19 @@ pub struct CandidateBootstrap {
     loaded: bool,
 }
 impl CandidateBootstrap {
+    #[allow(clippy::result_large_err)]
+    pub fn into_session_parts(
+        self,
+    ) -> Result<
+        (
+            ironleaf_integration::edit_owner::ChunkEditor,
+            ironleaf_integration::actors::ActorState,
+            ironleaf_sim::inventory::InventorySession,
+        ),
+        ironleaf_integration::fractional_survival::FractionalRetirementFailure,
+    > {
+        self.gameplay.into_session_parts()
+    }
     pub fn into_world_editor(self) -> ironleaf_integration::edit_owner::ChunkEditor {
         self.gameplay.into_world_editor()
     }
@@ -524,6 +537,39 @@ impl CandidateBootstrap {
                     .map_err(BootstrapError::Gameplay)
             }
         }
+    }
+    pub(crate) fn trusted_ground_input(&mut self, flags: u8) -> Result<(), BootstrapError> {
+        if !self.loaded || !self.batch_received {
+            return Err(BootstrapError::LoadingPending);
+        }
+        self.gameplay
+            .trusted_ground_input(flags)
+            .map_err(BootstrapError::Gameplay)
+    }
+    pub(crate) fn trusted_sprint(&mut self, active: bool) -> Result<(), BootstrapError> {
+        if !self.loaded || !self.batch_received {
+            return Err(BootstrapError::LoadingPending);
+        }
+        self.gameplay
+            .trusted_sprint(active)
+            .map_err(BootstrapError::Gameplay)
+    }
+    /// Once Play started, closing during a position correction retains the cursor
+    /// until that correction is acknowledged. It grants no initial admission.
+    pub(crate) fn trusted_correction_close(
+        &mut self,
+        payload: &[u8],
+    ) -> Result<BootstrapReport, BootstrapError> {
+        if !self.packets.is_empty() || self.health_ready || self.gameplay.queued_outputs() != 0 {
+            return Err(BootstrapError::OutputPending);
+        }
+        if !self.loaded || !self.batch_received || self.gameplay.pending_teleport().is_none() {
+            return Err(BootstrapError::LoadingPending);
+        }
+        self.gameplay
+            .trusted_payload(0x13, payload)
+            .map(BootstrapReport::Gameplay)
+            .map_err(BootstrapError::Gameplay)
     }
     /// Driver-only route after Play has already begun. Keep initial bootstrap
     /// refusal/output accounting separate from later correction cancellation.

@@ -22,6 +22,7 @@ fn content() -> ContainerContent {
     ContainerContent {
         state_id: 0,
         slots: [None; MENU_SLOTS],
+        carried: None,
     }
 }
 
@@ -77,6 +78,7 @@ fn fixed_array_maximum_ids_counts_and_exact_payload_caps() -> Result<(), String>
             count: 8,
             item_id: i32::MAX,
         }); MENU_SLOTS],
+        carried: None,
     });
     let raw = encode_inventory_payload(&packet, limits()).map_err(show)?;
     assert_eq!(raw.len(), 376);
@@ -184,7 +186,7 @@ fn malformed_full_consumption_and_noncanonical_varints_are_refused() -> Result<(
 }
 
 #[test]
-fn unknown_component_additions_removals_and_nonempty_cursor_stay_closed() {
+fn unknown_components_and_truncated_cursor_stay_closed() {
     for tail in [
         &[1, 7, 1][..],
         &[1, 7, 0, 1][..],
@@ -207,7 +209,7 @@ fn unknown_component_additions_removals_and_nonempty_cursor_stay_closed() {
     raw[49] = 1;
     assert_eq!(
         decode_inventory_payload(0x12, &raw, limits()).err(),
-        Some(InventoryCodecError::Carried)
+        Some(InventoryCodecError::Wire(WireError::Incomplete))
     );
 }
 

@@ -159,7 +159,7 @@ fn assert_final(c: &BoundedConnection<Script>) -> Result<(), String> {
             .count(),
         7
     );
-    assert_eq!(g.inventory_state(), 8);
+    assert_eq!(g.inventory_state(), 9);
     assert!(c.observation().ready_for_actions && c.observation().play_started);
     assert!(!c.is_closed());
     Ok(())

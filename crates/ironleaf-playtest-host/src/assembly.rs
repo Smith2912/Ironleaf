@@ -34,6 +34,67 @@ pub fn assemble_railway60() -> Result<(ConfigurationExchange, CandidateBootstrap
     ))
 }
 
+/// Re-project a private saved actor only after the caller matches sealed service
+/// identity. All new bootstrap packets and byte/work bounds are rebuilt before
+/// any Play output; the borrowed original remains available on failure.
+pub fn bootstrap_from_session(
+    saved: &ironleaf_host::session_custody::SessionCustody,
+    policy: ironleaf_session_policy::SessionPolicy,
+) -> Result<CandidateBootstrap, String> {
+    use ironleaf_integration::{actors::ActorState, edit_owner::ChunkEditor};
+    use ironleaf_sim::inventory::Inventory;
+    let prepared = saved.editor().prepare_checkpoint().map_err(show)?;
+    let editor = ChunkEditor::from_stored(
+        prepared.snapshot().clone(),
+        saved
+            .editor()
+            .persisted_generation()
+            .ok_or("unconfirmed saved epoch")?,
+        264,
+    )
+    .map_err(show)?;
+    let mut inventory = Inventory::new(36, 36, 8).map_err(show)?;
+    if saved.actor().inventory.slots().len() != 36 {
+        return Err("saved storage shape".into());
+    }
+    for (index, stack) in saved.actor().inventory.slots().iter().copied().enumerate() {
+        inventory.set_slot(index, stack).map_err(show)?;
+    }
+    let host = SliceHost::restore(
+        (
+            editor,
+            ActorState {
+                position: saved.actor().position,
+                inventory,
+            },
+            saved.cursor().clone(),
+        ),
+        FlatContext {
+            dimension_id: 0,
+            biome_id: 0,
+            minimum_y: -64,
+            maximum_y: 319,
+        },
+        BlockState(9),
+        ItemId(23),
+    )
+    .map_err(show)?
+    .with_policy(policy)
+    .map_err(show)?;
+    CandidateBootstrap::new(
+        host,
+        mapping(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)
+}
+
 fn show(e: impl core::fmt::Debug) -> String {
     format!("{e:?}")
 }

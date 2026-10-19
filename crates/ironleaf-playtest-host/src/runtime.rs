@@ -86,31 +86,25 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
     let auth_deadline = started + config.policy().auth_limit;
     let whole_deadline = started + config.policy().whole_limit;
     fresh(auth_deadline)?;
-    let (configuration, bootstrap, world_store, world_epoch) = match config.world_mode() {
+    let (configuration, bootstrap) =
+        assembly::assemble().map_err(|_| LaunchError::Runtime("fixed core assembly failed"))?;
+    let world_store = match config.world_mode() {
         crate::config::WorldMode::Fresh => {
-            let (configuration, bootstrap) = assembly::assemble()
-                .map_err(|_| LaunchError::Runtime("fixed core assembly failed"))?;
             ensure_fresh_root(&config)?;
-            let store =
-                crate::world_session::open_fresh(config.fresh_world(), &[Path::new("/pumpkin")])
-                    .map_err(|_| LaunchError::Runtime("fresh world writer acquisition rejected"))?;
-            (configuration, bootstrap, store, None)
+            crate::session_custody::SessionStore::open(config.fresh_world(), None)
+                .map_err(|error| LaunchError::SessionStore(Box::new(error)))?
         }
         crate::config::WorldMode::Resume { epoch } => {
-            let owner = crate::world_session::open_resume(
-                config.fresh_world(),
-                &[Path::new("/pumpkin")],
-                crate::config::WORLD_NAMESPACE,
-                epoch,
-            )
-            .map_err(|error| LaunchError::Resume(Box::new(error)))?;
-            let (configuration, bootstrap, store, generation) =
-                crate::world_session::stage_resume(owner)
-                    .map_err(|error| LaunchError::ResumeStage(Box::new(error)))?;
-            (configuration, bootstrap, store, Some(generation))
+            crate::session_custody::SessionStore::open(config.fresh_world(), Some(epoch))
+                .map_err(|error| LaunchError::SessionStore(Box::new(error)))?
         }
     };
-    let plan = assembly::session_plan(auth_deadline, whole_deadline, &configuration, &bootstrap)
+    let (world_store, reservation) = world_store
+        .prepare_reservation(bootstrap.policy())
+        .map_err(|error| LaunchError::SessionStore(Box::new(error)))?;
+    let reservation = reservation.as_ref().unwrap_or(&bootstrap);
+    let maximum_bootstrap_bytes = reservation.staged_bytes();
+    let plan = assembly::session_plan(auth_deadline, whole_deadline, &configuration, reservation)
         .map_err(|_| LaunchError::Runtime("finite stage reservations rejected"))?;
     fresh(auth_deadline)?;
     // Exactly one native key owner. External qualified supervision must already
@@ -142,6 +136,8 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
                 started,
                 auth_deadline,
                 whole_deadline,
+                resumed: world_store.resumed(),
+                maximum_bootstrap_bytes,
             },
             None,
         )
@@ -151,17 +147,16 @@ pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), L
     // reference remains borrowed through teardown; outer domain cleanup and
     // host-global capacity release remain separately owned and unqualified.
     drop(runtime);
-    let (editor, session_result) = result?;
+    let (custody, session_result) = result?;
     // Close/runtime drop establish no durability or worker cleanup. Original
     // whole deadline still gates actual publication; failure retains world owner.
-    let parts = crate::world_session::checkpoint_terminal(
-        world_store,
-        editor,
-        crate::config::WORLD_NAMESPACE,
-        world_epoch,
-        whole_deadline,
-    )
-    .map_err(|blocked| LaunchError::World(Box::new(blocked)))?;
-    drop(parts);
+    let saved = world_store
+        .checkpoint(custody, whole_deadline)
+        .map_err(|blocked| LaunchError::SessionStore(Box::new(blocked)))?;
+    eprintln!(
+        "Private world/player session checkpoint confirmed generation={}",
+        saved.generation
+    );
+    drop(saved); // complete state has a file+directory sync receipt
     session_result
 }

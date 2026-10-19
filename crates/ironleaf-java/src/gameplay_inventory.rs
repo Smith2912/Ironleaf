@@ -18,6 +18,7 @@ pub struct InventoryStack {
 pub struct ContainerContent {
     pub state_id: i32,
     pub slots: [Option<InventoryStack>; MENU_SLOTS],
+    pub carried: Option<InventoryStack>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContainerSlot {
@@ -132,11 +133,12 @@ pub fn decode_inventory_payload(
             for slot in &mut slots {
                 *slot = stack(&mut input)?;
             }
-            // No carried stack data is admitted or interpreted.
-            if canonical(&mut input)? != 0 {
-                return Err(InventoryCodecError::Carried);
-            }
-            InventoryPayload::Content(ContainerContent { state_id, slots })
+            let carried = stack(&mut input)?;
+            InventoryPayload::Content(ContainerContent {
+                state_id,
+                slots,
+                carried,
+            })
         }
         0x6b => {
             let index = canonical(&mut input)?;
@@ -230,7 +232,7 @@ pub fn encode_inventory_payload(
             if content.state_id < 0 {
                 return Err(InventoryCodecError::State);
             }
-            let mut size = 3 + encode_varint(content.state_id).1;
+            let mut size = 2 + encode_varint(content.state_id).1 + stack_size(content.carried)?;
             for slot in content.slots {
                 size += stack_size(slot)?;
             }
@@ -259,7 +261,7 @@ pub fn encode_inventory_payload(
             for slot in content.slots {
                 append_stack(&mut output, slot);
             }
-            append(&mut output, 0);
+            append_stack(&mut output, content.carried);
         }
     }
     Ok(output)

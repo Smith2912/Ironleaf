@@ -45,13 +45,15 @@ pub(crate) struct SessionInput<'a> {
     pub started: Instant,
     pub auth_deadline: Instant,
     pub whole_deadline: Instant,
+    pub resumed: Option<&'a ironleaf_host::session_custody::SessionCustody>,
+    pub maximum_bootstrap_bytes: usize,
 }
 pub(crate) async fn run(
     input: SessionInput<'_>,
     stop: Option<&Cancellation>,
 ) -> Result<
     (
-        ironleaf_integration::edit_owner::ChunkEditor,
+        ironleaf_host::session_custody::SessionCustody,
         Result<(), LaunchError>,
     ),
     LaunchError,
@@ -66,6 +68,8 @@ pub(crate) async fn run(
         started,
         auth_deadline,
         whole_deadline,
+        resumed,
+        maximum_bootstrap_bytes,
     } = input;
     let policy = bootstrap.policy();
     eprintln!(
@@ -172,7 +176,14 @@ pub(crate) async fn run(
             }
         }
     }
-    let transfer = session_pipeline::run_bounded(&mut owner, configuration, bootstrap, membership);
+    let transfer = session_pipeline::run_bounded(
+        &mut owner,
+        configuration,
+        bootstrap,
+        membership,
+        resumed,
+        maximum_bootstrap_bytes,
+    );
     let transferred = if let Some(stop) = stop {
         let budget =
             ironleaf_attempt_budget_candidate::AttemptBudget::new(auth_deadline, stop.clone())
@@ -184,7 +195,7 @@ pub(crate) async fn run(
     } else {
         transfer.await
     };
-    let mut connection = transferred.map_err(|error| {
+    let (mut connection, verified_uuid) = transferred.map_err(|error| {
         eprintln!(
             "Original login diagnostic stage=bounded-session-transfer category={}",
             session_pipeline::admission_category(error)
@@ -334,6 +345,7 @@ pub(crate) async fn run(
         result,
         stop,
         &cancellation,
+        verified_uuid,
     )
     .await;
     drop(owner);
@@ -347,9 +359,10 @@ async fn finish_connection<T: ironleaf_java::driver::BoundedTransport>(
     mut result: Result<(), LaunchError>,
     stop: Option<&Cancellation>,
     cancellation: &Cancellation,
+    verified_uuid: [u8; 16],
 ) -> Result<
     (
-        ironleaf_integration::edit_owner::ChunkEditor,
+        ironleaf_host::session_custody::SessionCustody,
         Result<(), LaunchError>,
     ),
     LaunchError,
@@ -357,10 +370,8 @@ async fn finish_connection<T: ironleaf_java::driver::BoundedTransport>(
     if stop.is_some_and(Cancellation::is_cancelled) && !connection.observation().play_started {
         connection.close();
         cancellation.cancel();
-        let editor = connection
-            .into_world_editor()
-            .map_err(|_| LaunchError::Runtime("closed world handback rejected"))?;
-        return Ok((editor, result));
+        let custody = terminal_custody(connection, verified_uuid)?;
+        return Ok((custody, result));
     }
     // At most one second inside the existing three-second terminal window;
     // no reads/ticks/new control requests, and no fabricated final packet.
@@ -422,10 +433,22 @@ async fn finish_connection<T: ironleaf_java::driver::BoundedTransport>(
     // Actual output count is not peer receipt, world save or worker cleanup.
     connection.close();
     cancellation.cancel();
-    let editor = connection
-        .into_world_editor()
-        .map_err(|_| LaunchError::Runtime("closed world handback rejected"))?;
-    Ok((editor, result))
+    let custody = terminal_custody(connection, verified_uuid)?;
+    Ok((custody, result))
+}
+
+fn terminal_custody<T: ironleaf_java::driver::BoundedTransport>(
+    connection: ironleaf_host::diagnostic_connection::BoundedConnection<T>,
+    identity: [u8; 16],
+) -> Result<ironleaf_host::session_custody::SessionCustody, LaunchError> {
+    match connection.close_into_session_parts() {
+        Ok((editor, actor, cursor)) => {
+            Ok(ironleaf_host::session_custody::SessionCustody::from_parts(
+                editor, actor, cursor, identity,
+            ))
+        }
+        Err(failure) => Err(LaunchError::SessionRetirement(Box::new(failure))),
+    }
 }
 
 #[cfg(test)]
@@ -506,7 +529,8 @@ mod tests {
                 &[],
                 prior,
                 Some(&stop),
-                &native_cancel
+                &native_cancel,
+                [1; 16],
             ));
             let Poll::Ready(result) = future
                 .as_mut()
@@ -520,7 +544,10 @@ mod tests {
                 expected.map_or(Ok(()), |message| Err(LaunchError::Runtime(message)))
             );
             assert_eq!(
-                editor.prepare_checkpoint().map_err(|e| format!("{e:?}"))?,
+                editor
+                    .editor()
+                    .prepare_checkpoint()
+                    .map_err(|e| format!("{e:?}"))?,
                 snapshot
             );
             assert!(native_cancel.is_cancelled());

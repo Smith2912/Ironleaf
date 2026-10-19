@@ -317,7 +317,7 @@ fn full_drain_loading_and_teleport_gates_route_actual_model() -> Result<(), Stri
     incoming.extend(encode_uncompressed(0, ack.as_bytes(), frame).map_err(show)?);
     let movement =
         ironleaf_java::gameplay::ServerboundGameplay::Move(ironleaf_java::gameplay::Movement {
-            position: Some([8.5, 1.0, 8.0]),
+            position: Some([8.25, 1.0, 8.0]),
             rotation: None,
             flags: 0,
         });
@@ -345,7 +345,7 @@ fn full_drain_loading_and_teleport_gates_route_actual_model() -> Result<(), Stri
     assert!(owner.bootstrap().ready_for_actions());
     assert_eq!(
         owner.bootstrap().gameplay().host().position(),
-        [8.5, 1.0, 8.0]
+        [8.25, 1.0, 8.0]
     );
     let bytes = trace.borrow().writes.clone();
     let mut rest = &bytes[15..]; // offer3 + registry10 + finish2
@@ -1911,7 +1911,8 @@ fn player_input_is_nonprogressing_during_loading_and_fragmented_play() -> Result
         assert_eq!(c.observation().actions, 1);
         assert_eq!(t.borrow().actions, 1);
         assert_eq!(t.borrow().writes.len(), before);
-        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 1);
+        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 2);
+        assert!(c.bootstrap().gameplay().ground_controls().crouching);
         assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
         c.close();
         assert_eq!(t.borrow().drops, 1);
@@ -1991,6 +1992,6 @@ fn player_input_preserves_existing_envelope_limit() -> Result<(), String> {
     assert_eq!(c.observation().actions, 16);
     assert_eq!(t.borrow().actions, 16);
     assert_eq!(t.borrow().drops, 1);
-    assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 1);
+    assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 17);
     Ok(())
 }

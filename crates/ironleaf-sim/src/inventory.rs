@@ -166,3 +166,407 @@ impl Inventory {
         })
     }
 }
+
+/// Absolute staging bound for the original cursor transaction model.
+pub const MAXIMUM_TRANSACTION_SLOTS: usize = 256;
+
+/// Explicit internal storage range and its hotbar subset. No equipment,
+/// crafting, offhand or dropped-item storage participates in transactions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InventoryLayout {
+    slot_count: usize,
+    storage_start: usize,
+    storage_end: usize,
+    hotbar_start: usize,
+    hotbar_end: usize,
+}
+
+impl InventoryLayout {
+    pub fn new(
+        slot_count: usize,
+        storage: std::ops::Range<usize>,
+        hotbar: std::ops::Range<usize>,
+    ) -> Result<Self, InventoryTransactionError> {
+        if slot_count > MAXIMUM_TRANSACTION_SLOTS
+            || storage.start >= storage.end
+            || storage.end > slot_count
+            || hotbar.start >= hotbar.end
+            || hotbar.start < storage.start
+            || hotbar.end > storage.end
+        {
+            return Err(InventoryTransactionError::InvalidLayout);
+        }
+        Ok(Self {
+            slot_count,
+            storage_start: storage.start,
+            storage_end: storage.end,
+            hotbar_start: hotbar.start,
+            hotbar_end: hotbar.end,
+        })
+    }
+
+    /// Controlled player model: hotbar 0..9, remaining storage 9..36.
+    pub fn player_storage() -> Self {
+        Self {
+            slot_count: 36,
+            storage_start: 0,
+            storage_end: 36,
+            hotbar_start: 0,
+            hotbar_end: 9,
+        }
+    }
+
+    /// Finite player-menu mapping used by the controlled host. Slots 0..8
+    /// (crafting/equipment), 45 (offhand) and outside/drop targets are unsupported.
+    pub fn player_menu_slot(slot: i16) -> Result<usize, InventoryTransactionError> {
+        match slot {
+            9..=35 => Ok(slot as usize),
+            36..=44 => Ok((slot - 36) as usize),
+            _ => Err(InventoryTransactionError::UnsupportedSlot),
+        }
+    }
+
+    fn admits(self, slot: usize) -> bool {
+        (self.storage_start..self.storage_end).contains(&slot)
+    }
+
+    pub fn hotbar_slot(self, index: usize) -> Result<usize, InventoryTransactionError> {
+        let slot = self
+            .hotbar_start
+            .checked_add(index)
+            .ok_or(InventoryTransactionError::UnsupportedSlot)?;
+        if slot >= self.hotbar_end {
+            return Err(InventoryTransactionError::UnsupportedSlot);
+        }
+        Ok(slot)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickButton {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryAction {
+    Click {
+        slot: usize,
+        button: ClickButton,
+    },
+    SwapHotbar {
+        slot: usize,
+        hotbar: usize,
+    },
+    /// Also used on disconnect. Failure retains the live cursor and inventory.
+    Close,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryTransactionError {
+    InvalidLayout,
+    InventoryShape,
+    StagingLimit,
+    AllocationCapacity,
+    UnsupportedSlot,
+    StaleRevision { expected: u64, actual: u64 },
+    RevisionOverflow,
+    CursorReturnCapacity,
+    CursorCountCapacity,
+}
+
+/// Cursor custody is separate from Inventory so existing placement/debit owners
+/// retain the same storage model. The caller must retain both on disconnect if
+/// a close cannot return the cursor; discarding this owner would discard items.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InventorySession {
+    revision: u64,
+    cursor: Option<Stack>,
+    origin: Option<usize>,
+}
+
+impl InventorySession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Trusted restored cursor custody. Host policy validates item/count and
+    /// storage coherence before admitting this owner; no items are synthesized.
+    pub fn with_cursor(cursor: Option<Stack>) -> Self {
+        Self {
+            cursor,
+            ..Self::default()
+        }
+    }
+
+    /// Trusted caller-owned sequence restoration with an initially empty cursor.
+    pub fn at_revision(revision: u64) -> Self {
+        Self {
+            revision,
+            ..Self::default()
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn cursor(&self) -> Option<Stack> {
+        self.cursor
+    }
+
+    /// Trusted host hook for an already admitted external inventory mutation
+    /// (for example placement debit). Preserves cursor custody. The host must
+    /// preflight revision overflow before committing that external operation.
+    pub fn advance_revision(
+        &mut self,
+        expected_revision: u64,
+    ) -> Result<u64, InventoryTransactionError> {
+        if expected_revision != self.revision {
+            return Err(InventoryTransactionError::StaleRevision {
+                expected: expected_revision,
+                actual: self.revision,
+            });
+        }
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(InventoryTransactionError::RevisionOverflow)?;
+        Ok(self.revision)
+    }
+
+    /// Stages all fallible work without changing either live owner. The guard
+    /// holds exclusive borrows until commit or discard. Encode and reserve the
+    /// complete preview output before commit; a rejected output simply drops it.
+    /// Every accepted command advances revision, including a valid no-op, so an
+    /// old command cannot later acquire a different meaning through replay.
+    pub fn prepare<'a>(
+        &'a mut self,
+        inventory: &'a mut Inventory,
+        layout: InventoryLayout,
+        expected_revision: u64,
+        action: InventoryAction,
+        maximum_staged_slots: usize,
+    ) -> Result<PreparedInventoryTransaction<'a>, InventoryTransactionError> {
+        if expected_revision != self.revision {
+            return Err(InventoryTransactionError::StaleRevision {
+                expected: expected_revision,
+                actual: self.revision,
+            });
+        }
+        if inventory.slots.len() != layout.slot_count {
+            return Err(InventoryTransactionError::InventoryShape);
+        }
+        if self
+            .cursor
+            .is_some_and(|stack| stack.count > inventory.max_count)
+        {
+            return Err(InventoryTransactionError::CursorCountCapacity);
+        }
+        if maximum_staged_slots > MAXIMUM_TRANSACTION_SLOTS
+            || inventory.slots.len() > maximum_staged_slots
+        {
+            return Err(InventoryTransactionError::StagingLimit);
+        }
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(InventoryTransactionError::RevisionOverflow)?;
+        let mut slots = Vec::new();
+        slots
+            .try_reserve_exact(inventory.slots.len())
+            .map_err(|_| InventoryTransactionError::AllocationCapacity)?;
+        slots.extend_from_slice(&inventory.slots);
+        let mut candidate = Inventory {
+            slots,
+            max_count: inventory.max_count,
+        };
+        let mut cursor = self.cursor;
+        let mut origin = self.origin;
+        match action {
+            InventoryAction::Click { slot, button } => {
+                if !layout.admits(slot) {
+                    return Err(InventoryTransactionError::UnsupportedSlot);
+                }
+                click(&mut candidate, &mut cursor, &mut origin, slot, button);
+            }
+            InventoryAction::SwapHotbar { slot, hotbar } => {
+                if !layout.admits(slot) {
+                    return Err(InventoryTransactionError::UnsupportedSlot);
+                }
+                candidate.slots.swap(slot, layout.hotbar_slot(hotbar)?);
+            }
+            InventoryAction::Close => {
+                return_cursor(&mut candidate, &mut cursor, &mut origin, layout)?;
+            }
+        }
+        Ok(PreparedInventoryTransaction {
+            session: self,
+            inventory,
+            candidate,
+            cursor,
+            origin,
+            revision,
+        })
+    }
+}
+
+#[must_use = "encode/admit the preview, then commit, or discard without mutation"]
+#[derive(Debug)]
+pub struct PreparedInventoryTransaction<'a> {
+    session: &'a mut InventorySession,
+    inventory: &'a mut Inventory,
+    candidate: Inventory,
+    cursor: Option<Stack>,
+    origin: Option<usize>,
+    revision: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InventoryTransactionReport {
+    pub revision: u64,
+    pub cursor: Option<Stack>,
+}
+
+impl PreparedInventoryTransaction<'_> {
+    pub fn inventory(&self) -> &Inventory {
+        &self.candidate
+    }
+
+    pub fn cursor(&self) -> Option<Stack> {
+        self.cursor
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// No allocation, callbacks or validation remain after output admission.
+    pub fn commit(self) -> InventoryTransactionReport {
+        *self.inventory = self.candidate;
+        self.session.cursor = self.cursor;
+        self.session.origin = self.origin;
+        self.session.revision = self.revision;
+        InventoryTransactionReport {
+            revision: self.revision,
+            cursor: self.cursor,
+        }
+    }
+}
+
+fn remaining(stack: Stack, count: u32) -> Option<Stack> {
+    if count == 0 {
+        None
+    } else {
+        Some(Stack { count, ..stack })
+    }
+}
+
+fn click(
+    inventory: &mut Inventory,
+    cursor: &mut Option<Stack>,
+    origin: &mut Option<usize>,
+    slot: usize,
+    button: ClickButton,
+) {
+    let target = inventory.slots[slot];
+    match (*cursor, target) {
+        (None, Some(stack)) => {
+            let taken = match button {
+                ClickButton::Left => stack.count,
+                ClickButton::Right => stack.count / 2 + stack.count % 2,
+            };
+            *cursor = Some(Stack {
+                count: taken,
+                ..stack
+            });
+            *origin = Some(slot);
+            inventory.slots[slot] = remaining(stack, stack.count - taken);
+        }
+        (Some(carried), None) => {
+            let count = if button == ClickButton::Left {
+                carried.count
+            } else {
+                1
+            };
+            inventory.slots[slot] = Some(Stack { count, ..carried });
+            *cursor = remaining(carried, carried.count - count);
+        }
+        (Some(carried), Some(stack)) if carried.item == stack.item => {
+            let requested = if button == ClickButton::Left {
+                carried.count
+            } else {
+                1
+            };
+            let count = requested.min(inventory.max_count - stack.count);
+            inventory.slots[slot] = Some(Stack {
+                count: stack.count + count,
+                ..stack
+            });
+            *cursor = remaining(carried, carried.count - count);
+        }
+        (Some(carried), Some(stack)) => {
+            inventory.slots[slot] = Some(carried);
+            *cursor = Some(stack);
+            *origin = Some(slot);
+        }
+        (None, None) => {}
+    }
+    if cursor.is_none() {
+        *origin = None;
+    }
+}
+
+fn return_cursor(
+    inventory: &mut Inventory,
+    cursor: &mut Option<Stack>,
+    origin: &mut Option<usize>,
+    layout: InventoryLayout,
+) -> Result<(), InventoryTransactionError> {
+    let Some(mut carried) = *cursor else {
+        return Ok(());
+    };
+    // Prefer the pickup/swap origin, then compatible stacks, then empty slots.
+    if let Some(slot) = *origin {
+        if layout.admits(slot) {
+            return_into(inventory, slot, &mut carried);
+        }
+    }
+    for slot in layout.storage_start..layout.storage_end {
+        if inventory.slots[slot].is_some_and(|stack| stack.item == carried.item) {
+            return_into(inventory, slot, &mut carried);
+        }
+    }
+    for slot in layout.storage_start..layout.storage_end {
+        if inventory.slots[slot].is_none() {
+            return_into(inventory, slot, &mut carried);
+        }
+    }
+    if carried.count != 0 {
+        return Err(InventoryTransactionError::CursorReturnCapacity);
+    }
+    *cursor = None;
+    *origin = None;
+    Ok(())
+}
+
+fn return_into(inventory: &mut Inventory, slot: usize, carried: &mut Stack) {
+    if carried.count == 0 {
+        return;
+    }
+    match inventory.slots[slot] {
+        None => {
+            inventory.slots[slot] = Some(*carried);
+            carried.count = 0;
+        }
+        Some(stack) if stack.item == carried.item => {
+            let count = carried.count.min(inventory.max_count - stack.count);
+            inventory.slots[slot] = Some(Stack {
+                count: stack.count + count,
+                ..stack
+            });
+            carried.count -= count;
+        }
+        Some(_) => {}
+    }
+}

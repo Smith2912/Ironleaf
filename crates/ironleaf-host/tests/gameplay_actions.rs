@@ -229,7 +229,7 @@ fn block(packet: &OutputPacket, expected: i64, state: i32) -> Result<(), String>
     };
     Ok(())
 }
-fn slot(packet: &OutputPacket, state: i32, count: u8) -> Result<(), String> {
+fn slot_at(packet: &OutputPacket, state: i32, count: u8, selected: i16) -> Result<(), String> {
     assert_eq!(packet.id, 0x14);
     match gameplay_inventory::decode_inventory_payload(
         packet.id,
@@ -239,7 +239,7 @@ fn slot(packet: &OutputPacket, state: i32, count: u8) -> Result<(), String> {
     .map_err(show)?
     {
         InventoryPayload::Slot(value) => {
-            assert_eq!(value.slot, 36);
+            assert_eq!(value.slot, 36 + selected);
             assert_eq!(value.state_id, state);
             assert_eq!(
                 value.stack.map(|s| (s.item_id, s.count)),
@@ -261,6 +261,10 @@ fn tick(owner: &mut GameplaySlice, sequence: i32) -> Result<(), String> {
     };
     assert!(!owner.tick().map_err(show)?);
     Ok(())
+}
+
+fn slot(packet: &OutputPacket, state: i32, count: u8) -> Result<(), String> {
+    slot_at(packet, state, count, 0)
 }
 
 #[test]
@@ -394,7 +398,12 @@ fn policy_model_and_stale_sequence_refusals_never_claim_action_success() -> Resu
         assert_eq!(owner.inventory_state(), 0);
         assert_eq!(owner.host().actor().map_err(show)?.revision, before.actor);
         let packets = drain(&mut owner);
-        slot(packets.last().ok_or("slot")?, 0, 8)?;
+        slot_at(
+            packets.last().ok_or("slot")?,
+            0,
+            if selected == 0 { 8 } else { 0 },
+            selected,
+        )?;
         tick(&mut owner, 1)?;
         let before = observe(&owner)?;
         let value = use_on(0, [9, 0, 8], 1, 0, false)?;
@@ -447,7 +456,7 @@ fn policy_model_and_stale_sequence_refusals_never_claim_action_success() -> Resu
     assert!(matches!(
         send(&mut owner, action(3, 2, 8, 0, 8)?)?,
         GameplayReport::Action {
-            result: Err(ActionRefusal::Model(_)),
+            result: Err(ActionRefusal::PlayerBody),
             ..
         }
     ));
@@ -464,16 +473,21 @@ fn stale_attempts_unavailable_targets_and_abort_preserve_world_but_defer_maximum
 -> Result<(), String> {
     let mut owner = fixture()?;
     send(&mut owner, action(0, 1, 9, 0, 8)?)?;
-    send(
-        &mut owner,
-        ServerboundGameplay::Move(Movement {
-            // Cross a cell boundary: fractional motion within the same cell
-            // now preserves break custody and must not serve as stale evidence.
-            position: Some([9.0, 1.0, 8.0]),
-            rotation: None,
-            flags: 0,
-        }),
-    )?;
+    for x in [8.25, 8.5, 8.75, 9.0] {
+        send(
+            &mut owner,
+            ServerboundGameplay::Move(Movement {
+                // Cross a cell boundary over actual trusted-server ticks.
+                position: Some([x, 1.0, 8.0]),
+                rotation: None,
+                flags: 0,
+            }),
+        )?;
+        if x < 9.0 {
+            owner.tick().map_err(show)?;
+            drain(&mut owner);
+        }
+    }
     assert!(matches!(
         send(&mut owner, action(3, 2, 9, 0, 8)?)?,
         GameplayReport::Action {
@@ -674,13 +688,13 @@ fn pending_teleport_requires_matching_id_and_actual_model_acceptance_with_fresh_
     assert!(ack(&mut owner, 1, [8.0, 1.0, 8.0], 0.0, 0.0).is_err());
     assert_eq!(observe(&owner)?, before);
     assert!(matches!(
-        ack(&mut owner, 2, [8.5, 1.0, 8.0], 350.0, 99.0)?,
+        ack(&mut owner, 2, [8.25, 1.0, 8.0], 350.0, 99.0)?,
         GameplayReport::Teleport {
             result: Ok(_),
             pending_id: None
         }
     ));
-    assert_eq!(owner.host().position(), [8.5, 1.0, 8.0]);
+    assert_eq!(owner.host().position(), [8.25, 1.0, 8.0]);
     assert_eq!(owner.rotation(), [350.0, 90.0]);
     assert_eq!(owner.pending_teleport(), None);
     assert_eq!(owner.queued_outputs(), 0);
@@ -689,7 +703,7 @@ fn pending_teleport_requires_matching_id_and_actual_model_acceptance_with_fresh_
     let bytes = teleport::encode_accept(
         TeleportAccept {
             id: 2,
-            position: [8.5, 1.0, 8.0],
+            position: [8.25, 1.0, 8.0],
             yaw: 0.0,
             pitch: 0.0,
         },

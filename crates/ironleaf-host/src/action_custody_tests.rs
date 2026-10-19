@@ -610,3 +610,256 @@ fn zero_controls_before_initial_position_ack_cannot_start_play_or_spend_actions(
     }
     Ok(())
 }
+
+fn click_frame(state: i32, slot: i16, button: u8, mode: u8) -> Result<Vec<u8>, String> {
+    let (bytes, n) = ironleaf_wire::primitive::encode_varint(state);
+    let mut body = vec![0];
+    body.extend_from_slice(&bytes[..n]);
+    body.extend_from_slice(&slot.to_be_bytes());
+    body.extend([button, mode, 0, 0]);
+    wire(0x12, &body)
+}
+fn total_items(c: &BoundedConnection<Script>) -> Result<u32, String> {
+    let g = c.bootstrap().gameplay();
+    Ok(g.host()
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .flatten()
+        .map(|s| s.count())
+        .sum::<u32>()
+        + g.host().cursor().map_or(0, |s| s.count()))
+}
+#[test]
+fn storage_cursor_selected_placement_and_dig_sequence_survive_every_frame_split()
+-> Result<(), String> {
+    for split in 0..=10 {
+        let (mut c, t) = ready()?;
+        for (slot, button, mode) in [(36, 0, 0), (9, 1, 0), (9, 0, 0), (9, 2, 2)] {
+            let frame = click_frame(
+                c.bootstrap().gameplay().inventory_state(),
+                slot,
+                button,
+                mode,
+            )?;
+            let at = split.min(frame.len());
+            if at > 0 {
+                send(&mut c, &t, frame[..at].to_vec())?;
+            }
+            if at < frame.len() {
+                send(&mut c, &t, frame[at..].to_vec())?;
+            }
+            assert_eq!(total_items(&c)?, 8);
+        }
+        let selected = ServerboundGameplay::SelectedSlot(2);
+        let payload = ironleaf_java::gameplay::encode_serverbound(
+            &selected,
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
+        send(&mut c, &t, wire(selected.id(), payload.as_bytes())?)?;
+        send(&mut c, &t, movement([8.05, 1.0, 8.0])?)?;
+        // Existing crouch/sprint notifications are exercised, but physics is
+        // deliberately not claimed by this finite ground-editing acceptance test.
+        send(&mut c, &t, wire(0x2b, &[0x20])?)?;
+        send(&mut c, &t, wire(42, &[1, 1, 0])?)?;
+        send(&mut c, &t, wire(42, &[1, 2, 0])?)?;
+        let place = ServerboundGameplay::UseItemOn(ironleaf_java::gameplay::UseItemOn {
+            hand: 0,
+            packed_position: ironleaf_java::packed_position::pack(9, 0, 8).map_err(show)?,
+            face: 1,
+            relative_hit: [0.5; 3],
+            inside: false,
+            world_border_hit: false,
+            sequence: 1,
+        });
+        let payload = ironleaf_java::gameplay::encode_serverbound(
+            &place,
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
+        send(&mut c, &t, wire(place.id(), payload.as_bytes())?)?;
+        assert_eq!(total_items(&c)?, 7);
+        assert_eq!(revision(&c), 1);
+        send(&mut c, &t, action(0, 2)?)?;
+        let frame = click_frame(c.bootstrap().gameplay().inventory_state(), 38, 1, 0)?;
+        send(&mut c, &t, frame)?;
+        assert_eq!(
+            c.bootstrap().gameplay().host().cursor().map(|s| s.count()),
+            Some(4)
+        );
+        // Inventory actor revision invalidates the old dig attempt.
+        send(&mut c, &t, action(3, 3)?)?;
+        assert_eq!(revision(&c), 1);
+        send(&mut c, &t, action(0, 4)?)?;
+        send(&mut c, &t, action(2, 0)?)?;
+        send(&mut c, &t, action(0, 5)?)?;
+        send(&mut c, &t, action(3, 6)?)?;
+        assert_eq!(revision(&c), 2);
+        send(&mut c, &t, movement([8.05, 2.0, 8.0])?)?;
+        let actor_revision = c
+            .bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .revision;
+        let pending = c.bootstrap().gameplay().pending_teleport();
+        assert!(pending.is_some());
+        send(&mut c, &t, wire(0x13, &[0])?)?;
+        assert_eq!(
+            c.bootstrap()
+                .gameplay()
+                .host()
+                .actor()
+                .map_err(show)?
+                .revision,
+            actor_revision
+        );
+        assert_eq!(c.bootstrap().gameplay().pending_teleport(), pending);
+        assert!(!c.observation().ready_for_actions);
+        assert_eq!(total_items(&c)?, 7);
+        let ack = correction_ack(&c, 0)?;
+        send(&mut c, &t, ack)?;
+        assert!(c.observation().ready_for_actions);
+        c.tick().map_err(show)?;
+        for _ in 0..24 {
+            c.poll().map_err(show)?;
+        }
+        assert_eq!(c.bootstrap().gameplay().host().cursor(), None);
+        assert_eq!(total_items(&c)?, 7);
+        assert!(!c.is_closed());
+        c.close();
+        assert_eq!(t.borrow().drops, 1);
+    }
+    Ok(())
+}
+#[test]
+fn failed_transport_output_keeps_committed_cursor_on_closed_connection() -> Result<(), String> {
+    let (mut c, t) = ready()?;
+    t.borrow_mut().write_override = Some(0);
+    t.borrow_mut().injected.push_back(click_frame(0, 36, 0, 0)?);
+    for _ in 0..8 {
+        c.poll().map_err(show)?;
+    }
+    assert_eq!(
+        c.bootstrap().gameplay().host().cursor().map(|s| s.count()),
+        Some(8)
+    );
+    c.inner.transport.as_mut().ok_or("transport")?.bad_write = true;
+    let mut rejected = false;
+    for _ in 0..24 {
+        if c.poll().is_err() {
+            rejected = true;
+            break;
+        }
+    }
+    assert!(rejected && c.is_closed());
+    assert_eq!(total_items(&c)?, 8);
+    assert_eq!(
+        c.bootstrap().gameplay().host().cursor().map(|s| s.count()),
+        Some(8)
+    );
+    assert_eq!(c.bootstrap().gameplay().inventory_state(), 1);
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}
+
+#[test]
+fn crouch_sprint_body_and_ack_use_the_same_server_tick_authority() -> Result<(), String> {
+    let (mut c, t) = ready()?;
+    send(&mut c, &t, wire(0x2b, &[32])?)?;
+    assert!(c.bootstrap().gameplay().ground_controls().crouching);
+    send(&mut c, &t, movement([8.1, 1.0, 8.0])?)?;
+    assert_eq!(c.bootstrap().gameplay().host().position(), [8.1, 1.0, 8.0]);
+    let tick = c.bootstrap().gameplay().ground_tick();
+    send(&mut c, &t, tick_frame())?;
+    assert_eq!(c.bootstrap().gameplay().ground_tick(), tick);
+    send(&mut c, &t, movement([8.15, 1.0, 8.0])?)?;
+    assert!(c.bootstrap().gameplay().pending_teleport().is_some());
+    assert_eq!(c.bootstrap().gameplay().host().position(), [8.1, 1.0, 8.0]);
+    // Matching ID alone cannot bypass body/speed with different ACK coordinates.
+    let pending = c
+        .bootstrap()
+        .gameplay()
+        .pending_teleport()
+        .ok_or("pending")?;
+    let malicious = ironleaf_java::teleport::encode_accept(
+        ironleaf_java::teleport::TeleportAccept {
+            id: pending.id(),
+            position: [8.8, 1.0, 8.0],
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        ironleaf_java::teleport::TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    send(&mut c, &t, wire(0, malicious.as_bytes())?)?;
+    assert_eq!(c.bootstrap().gameplay().host().position(), [8.1, 1.0, 8.0]);
+    assert_ne!(
+        c.bootstrap()
+            .gameplay()
+            .pending_teleport()
+            .ok_or("replacement")?
+            .id(),
+        pending.id()
+    );
+    let ack = correction_ack(&c, 0)?;
+    send(&mut c, &t, ack)?;
+    c.tick().map_err(show)?;
+    for _ in 0..12 {
+        c.poll().map_err(show)?;
+    }
+    send(&mut c, &t, wire(0x2b, &[0])?)?;
+    send(&mut c, &t, movement([8.4, 1.0, 8.0])?)?;
+    assert_eq!(c.bootstrap().gameplay().host().position(), [8.4, 1.0, 8.0]);
+    c.tick().map_err(show)?;
+    for _ in 0..12 {
+        c.poll().map_err(show)?;
+    }
+    send(&mut c, &t, wire(42, &[1, 1, 0])?)?;
+    assert!(c.bootstrap().gameplay().ground_controls().sprinting);
+    send(&mut c, &t, movement([8.8, 1.0, 8.0])?)?;
+    assert_eq!(c.bootstrap().gameplay().host().position(), [8.8, 1.0, 8.0]);
+    // Target9 intersects the0.6-wide body, despite its center remaining in8.
+    let place = ServerboundGameplay::UseItemOn(ironleaf_java::gameplay::UseItemOn {
+        hand: 0,
+        packed_position: ironleaf_java::packed_position::pack(9, 0, 8).map_err(show)?,
+        face: 1,
+        relative_hit: [0.5; 3],
+        inside: false,
+        world_border_hit: false,
+        sequence: 1,
+    });
+    let payload = ironleaf_java::gameplay::encode_serverbound(
+        &place,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    send(&mut c, &t, wire(place.id(), payload.as_bytes())?)?;
+    assert_eq!(revision(&c), 0);
+    assert_eq!(total_items(&c)?, 8);
+    send(&mut c, &t, action(0, 2)?)?;
+    send(&mut c, &t, action(3, 3)?)?;
+    assert_eq!(revision(&c), 0); // Cannot remove a support block under the body.
+    send(&mut c, &t, wire(42, &[1, 2, 0])?)?;
+    assert!(!c.bootstrap().gameplay().ground_controls().sprinting);
+    send(&mut c, &t, wire(0x2b, &[16])?)?;
+    assert!(c.bootstrap().gameplay().ground_controls().jump_requested);
+    send(&mut c, &t, movement([8.8, 1.4, 8.0])?)?;
+    assert_eq!(c.bootstrap().gameplay().host().position(), [8.8, 1.0, 8.0]);
+    assert!(c.bootstrap().gameplay().pending_teleport().is_some());
+    c.close();
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}

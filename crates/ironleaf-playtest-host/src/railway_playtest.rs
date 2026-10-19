@@ -85,6 +85,16 @@ pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
     let process_started = Instant::now();
     let (configuration, bootstrap) = assembly::assemble_railway60()
         .map_err(|_| RailwayError::Setup("fixed in-memory assembly failed"))?;
+    let store = crate::session_custody::optional_from_environment().map_err(|error| {
+        RailwayError::Session(crate::launch::LaunchError::SessionStore(Box::new(error)))
+    })?;
+    let (store, reservation) =
+        crate::session_custody::prepare_optional_reservation(store, bootstrap.policy()).map_err(
+            |error| {
+                RailwayError::Session(crate::launch::LaunchError::SessionStore(Box::new(error)))
+            },
+        )?;
+    let maximum_bootstrap_bytes = reservation.as_ref().unwrap_or(&bootstrap).staged_bytes();
     if Instant::now() >= process_started + railway_config::STARTUP_LIMIT {
         return Err(RailwayError::Setup("startup deadline expired"));
     }
@@ -98,6 +108,7 @@ pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
         .enable_all()
         .build()
         .map_err(|_| RailwayError::Setup("runtime initialization failed"))?;
+    let mut session_deadline = None;
     let result=runtime.block_on(async {
         let idle_deadline=railway_config::accept_deadline(process_started,Instant::now()).ok_or(RailwayError::Setup("startup deadline expired"))?;
         let listener=TcpListener::bind(config.bind()).map_err(|_|RailwayError::Setup("TCP25565 bind failed"))?;
@@ -112,6 +123,7 @@ pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
                     if started>=idle_deadline { return Ok(None); }
                     let auth_deadline=started+FinitePolicy::FIXED.auth_limit;
                     let whole_deadline=started+Duration::from_secs(78);
+                    session_deadline=Some(whole_deadline);
                     match initial_kind(&stream,auth_deadline).await? {
                         InitialKind::Status=>{
                             println!("Original Railway connection classified: status (not login).");
@@ -120,9 +132,10 @@ pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
                         },
                         InitialKind::Login=>println!("Original Railway connection classified: login; original authentication deadline retained."),
                     }
-                    let plan=assembly::session_plan(auth_deadline,whole_deadline,&configuration,&bootstrap).map_err(|_|RailwayError::Setup("finite reservations refused"))?;
+                    let plan=assembly::session_plan(auth_deadline,whole_deadline,&configuration,reservation.as_ref().unwrap_or(&bootstrap)).map_err(|_|RailwayError::Setup("finite reservations refused"))?;
                     let stop=Cancellation::new(); // no stdin/EOF cancellation in headless mode
-                    return session_loop::run(SessionInput {stream,login,plan,configuration,bootstrap,membership:config.membership(),started,auth_deadline,whole_deadline},Some(&stop)).await.map(Some).map_err(RailwayError::Session);
+                    return session_loop::run(SessionInput {stream,login,plan,configuration,bootstrap,membership:config.membership(),started,auth_deadline,whole_deadline,
+                        resumed:store.as_ref().and_then(|store|store.resumed()),maximum_bootstrap_bytes},Some(&stop)).await.map(Some).map_err(RailwayError::Session);
                 },
                 Err(e) if e.kind()==ErrorKind::WouldBlock=>{},
                 Err(_)=>return Err(RailwayError::Setup("listener accept failed")),
@@ -132,8 +145,25 @@ pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
         Ok(None)
     });
     drop(runtime); // external process timeout also bounds residual teardown
-    if let Some((editor, session_result)) = result? {
-        drop(editor); // no HostStore/checkpoint or /pumpkin access
+    if let Some((custody, session_result)) = result? {
+        let Some(store) = store else {
+            eprintln!(
+                "Private session retained at library boundary; default Railway has no persistent root. Reconnect persistence unsupported; process exit discards memory."
+            );
+            return Err(RailwayError::Session(
+                crate::launch::LaunchError::SessionRetained(Box::new(custody)),
+            ));
+        };
+        let deadline =
+            session_deadline.ok_or(RailwayError::Setup("original session deadline missing"))?;
+        let saved = store.checkpoint(custody, deadline).map_err(|error| {
+            RailwayError::Session(crate::launch::LaunchError::SessionStore(Box::new(error)))
+        })?;
+        eprintln!(
+            "Private world/player session checkpoint confirmed generation={}",
+            saved.generation
+        );
+        drop(saved);
         session_result.map_err(RailwayError::Session)?;
     }
     Ok(())

@@ -355,6 +355,7 @@ fn railway_virtual_sixty_seconds_movement_ticks_and_keepalive() -> Result<(), St
     for tick in 1..=1200_u64 {
         let now = tick * 50_000_000;
         set_time(&mut c, now);
+        c.tick().map_err(show)?; // Trusted 50ms scheduler step, never client TickEnd credit.
         let mut incoming = tick_frame();
         let movement =
             ironleaf_java::gameplay::ServerboundGameplay::Move(ironleaf_java::gameplay::Movement {
@@ -886,7 +887,7 @@ fn railway_player_input_after_fifty_four_controls_allows_following_movement() ->
     assert!(c.bootstrap().loaded());
     assert_eq!(c.observation().actions, 55);
     assert_eq!(t.borrow().actions, 55);
-    assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 1); // Teleport only.
+    assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 2); // Teleport only.
     assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
     assert_eq!(c.inner.play_work_deadline, work_deadline);
     assert_eq!(c.inner.deadline, whole_deadline);
@@ -931,7 +932,7 @@ fn railway_player_input_preserves_rate_and_envelope_refusal() -> Result<(), Stri
         );
         assert_eq!(c.observation().actions, if envelope { 8192 } else { 200 });
         assert_eq!(t.borrow().actions, count);
-        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 1);
+        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 1 + count as u16);
         assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
         c.close();
         assert_eq!(t.borrow().drops, 1);

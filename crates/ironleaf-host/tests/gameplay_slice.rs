@@ -154,12 +154,12 @@ fn optional_movement_fields_retain_values_and_joint_refusal_preserves_metadata()
     send(
         &mut owner,
         ServerboundGameplay::Move(Movement {
-            position: Some([8.5, 1.0, 8.25]),
+            position: Some([8.2, 1.0, 8.1]),
             rotation: Some([10.0, 20.0]),
             flags: 3,
         }),
     )?;
-    assert_eq!(owner.host().position(), [8.5, 1.0, 8.25]);
+    assert_eq!(owner.host().position(), [8.2, 1.0, 8.1]);
     assert_eq!(owner.host().actor().map_err(show)?.revision, 0);
     send(
         &mut owner,
@@ -190,7 +190,7 @@ fn optional_movement_fields_retain_values_and_joint_refusal_preserves_metadata()
         GameplayReport::Movement {
             result: Err(refusal),
             ..
-        } => assert_eq!(refusal.correction, [8.5, 1.0, 8.25]),
+        } => assert_eq!(refusal.correction, [8.2, 1.0, 8.1]),
         other => return Err(format!("refusal: {other:?}")),
     }
     assert_eq!(owner.rotation(), [11.0, 21.0]);

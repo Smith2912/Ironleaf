@@ -5,11 +5,12 @@ use ironleaf_integration::{
     edit_owner::ChunkEditor,
     flat_initialization::FlatContext,
     fractional_survival::{
-        FractionalAction, FractionalError, FractionalFailure, FractionalMove, FractionalSurvival,
+        FractionalAction, FractionalError, FractionalFailure, FractionalMove,
+        FractionalRetirementFailure, FractionalSurvival, PreparedSurvivalInventory,
     },
 };
 use ironleaf_model::{BlockPos, BlockState};
-use ironleaf_sim::inventory::ItemId;
+use ironleaf_sim::inventory::{InventoryAction, InventorySession, ItemId, Stack};
 
 pub const MAXIMUM_OPERATOR_BYTES: usize = 256;
 
@@ -65,6 +66,22 @@ pub struct SliceHost {
 }
 
 impl SliceHost {
+    pub fn restore(
+        parts: (ChunkEditor, ActorState, InventorySession),
+        context: FlatContext,
+        fill: BlockState,
+        item: ItemId,
+    ) -> Result<Self, FractionalError> {
+        Ok(Self {
+            owner: FractionalSurvival::restore(parts.0, parts.1, parts.2, context, fill, item)?,
+        })
+    }
+    #[allow(clippy::result_large_err)]
+    pub fn into_session_parts(
+        self,
+    ) -> Result<(ChunkEditor, ActorState, InventorySession), FractionalRetirementFailure> {
+        self.owner.into_session_parts()
+    }
     pub fn into_world_editor(self) -> ChunkEditor {
         self.owner.into_world_editor()
     }
@@ -101,6 +118,29 @@ impl SliceHost {
     }
     pub fn actor(&self) -> Result<ActorView<'_>, ActorError> {
         self.owner.actor()
+    }
+    pub fn cursor(&self) -> Option<Stack> {
+        self.owner.cursor()
+    }
+    pub fn inventory_session_revision(&self) -> u64 {
+        self.owner.inventory_session_revision()
+    }
+    pub fn prepare_inventory(
+        &mut self,
+        action: InventoryAction,
+    ) -> Result<PreparedSurvivalInventory<'_>, FractionalError> {
+        self.owner.prepare_inventory(action)
+    }
+    pub fn place_from_slot(
+        &mut self,
+        actor_revision: u64,
+        world_revision: u64,
+        p: BlockPos,
+        expected: BlockState,
+        slot: usize,
+    ) -> Result<FractionalAction, FractionalFailure> {
+        self.owner
+            .place_from_slot(actor_revision, world_revision, p, expected, slot)
     }
     pub fn position(&self) -> [f64; 3] {
         self.owner.position()

@@ -1,0 +1,337 @@
+{
+  "schema": 1,
+  "recorded_at_utc": "2026-10-19T02:50:43.791403+00:00",
+  "repository": "Smith2912/Ironleaf",
+  "baseline_main": "b620bec221b62d2373c144732026fa3bc603aa6c",
+  "reviewed_action_checkpoint": "6ba0823ae8faa76fc61285244e391488ad52807a",
+  "integration_branch": "codex/playable-chunk-integration-20261019",
+  "modules": [
+    {
+      "name": "ironleaf-host",
+      "path": "crates/ironleaf-host"
+    },
+    {
+      "name": "ironleaf-integration",
+      "path": "crates/ironleaf-integration"
+    },
+    {
+      "name": "ironleaf-java",
+      "path": "crates/ironleaf-java"
+    },
+    {
+      "name": "ironleaf-model",
+      "path": "crates/ironleaf-model"
+    },
+    {
+      "name": "ironleaf-nbt",
+      "path": "crates/ironleaf-nbt"
+    },
+    {
+      "name": "ironleaf-playtest-host",
+      "path": "crates/ironleaf-playtest-host"
+    },
+    {
+      "name": "ironleaf-session-policy",
+      "path": "crates/ironleaf-session-policy"
+    },
+    {
+      "name": "ironleaf-sim",
+      "path": "crates/ironleaf-sim"
+    },
+    {
+      "name": "ironleaf-status-host",
+      "path": "crates/ironleaf-status-host"
+    },
+    {
+      "name": "ironleaf-storage",
+      "path": "crates/ironleaf-storage"
+    },
+    {
+      "name": "ironleaf-wire",
+      "path": "crates/ironleaf-wire"
+    },
+    {
+      "name": "ironleaf-world",
+      "path": "crates/ironleaf-world"
+    }
+  ],
+  "remote_branches": [
+    {
+      "ref": "origin",
+      "sha": "b620bec221b62d2373c144732026fa3bc603aa6c",
+      "subject": "fix(play): integrate bounded controlled-chunk packet flow",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/audit/container-recipe-20261012",
+      "sha": "2a12d8435d57a46d3ff30d0f7e7e9909761ba7e1",
+      "subject": "feat(container-audit): validate explicit static packaging declarations",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/audit/m80-dependency-inventory",
+      "sha": "1bec0939cdd3e7463e3dd1980f458b02bf0fc1aa",
+      "subject": "chore(deps): record static M80 lockfile inventory",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/deploy/ironleaf-staging",
+      "sha": "fecd4781125e277d7e4616627aeec1e621fd5ea4",
+      "subject": "build(deploy): add staging-only Railway root config",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/entities/tnt-gravity-order",
+      "sha": "bc8a0812af97d0c4b08406389af929f459280386",
+      "subject": "fix(entity): store TNT gravity before movement",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/feat/controlled-chunk-flow-20261018",
+      "sha": "b620bec221b62d2373c144732026fa3bc603aa6c",
+      "subject": "fix(play): integrate bounded controlled-chunk packet flow",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/feat/railway-playtest-60s-20261018",
+      "sha": "67f67a3a4e1ccf4a479683a2bb3a04f50b739d2d",
+      "subject": "feat(host): add fixed sixty-second Railway playtest profile",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/fix/break-attempt-same-cell-m80",
+      "sha": "8949ee1b1ee42e4bc556be2c672ba1dbc5c4475e",
+      "subject": "fix(integration): preserve break custody during same-cell motion",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/fix/configuration-component-holders-20261018",
+      "sha": "97b88ac46935270a46beafe5aaf1a8c1001df41b",
+      "subject": "fix(java): include required component holders before configuration finish",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/fix/configuration-tag-sync-20261018",
+      "sha": "b86ddb2bc82fdc18d460ba0ac53cc23b7b68eac7",
+      "subject": "fix(java): synchronize bounded initialization tags before finish",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/fix/early-play-notification-20261018",
+      "sha": "f9e4a179a0d01fb8b7b8dec31f1ac08cba34df3f",
+      "subject": "fix(java): handle bounded early chat-session notifications",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/fix/loading-transport-refusal-20261018",
+      "sha": "9e892c6a0e4d00d0c00c65035a72671e85940f2c",
+      "subject": "fix(host): supply initial section loading neighbors",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/fix/play-action-custody-20261019",
+      "sha": "6ba0823ae8faa76fc61285244e391488ad52807a",
+      "subject": "fix(play): preserve action custody across corrections",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/fix/play-player-input-20261018",
+      "sha": "17db1db409203ecc49968a55bad183eeacaa0d11",
+      "subject": "fix(play): validate advisory player input notifications",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/fix/railway-lock-notice-integrity-20261018",
+      "sha": "984ce7bea564a0cd8ed2cb9399798a8d555eb294",
+      "subject": "fix(railway): reseal lockfile notice bindings",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/fix/railway-service-admission-20261018",
+      "sha": "dbb7d7319efd79e19015af7ab60ed42dbc92f86a",
+      "subject": "fix(auth): accept current discovery schema and retain service failure stages",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/fix/railway-status-diagnostics-20261018",
+      "sha": "ccdf841fd3065fbec70cfeb5847e1d123015a437",
+      "subject": "fix(host): route server-list status and expose safe login stages",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/fix/session-termination-diagnostics-20261018",
+      "sha": "6204e1f47f64265c69729c0d851ec5d6e593697f",
+      "subject": "fix(playtest): expose safe session phase and refusal diagnostics",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/fix/verification-response-framing-20261018",
+      "sha": "2a5245a56676df6e31a35006f8ed5ac67406bc9f",
+      "subject": "fix(auth): accept bounded chunked verification response framing",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/handover/m77-current-pin-1427b040-20261012",
+      "sha": "4678282795de4045b3f7696f0303b17cb220ee56",
+      "subject": "chore(handover): preserve M77 current-pin evidence",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/handover/m77-replacement-drivers-source-20261012",
+      "sha": "6d5c8900cca6b62d858eea0c8994c2edaac119d5",
+      "subject": "feat(handover): add M77 replacement drivers",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/handover/m89-early-input-contract-f82188f-20261012",
+      "sha": "f335b2ee4cec1d2539a8eb44cd8c65c0d1dcff18",
+      "subject": "fix(fixture): match initial configuration refusal",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/handover/m89-f335-qualification-harness-20261012",
+      "sha": "e9ac33e58ec53547dc66092c1ddec9f41466df80",
+      "subject": "test(qualification): record f335 four-case pass",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/handover/m89-f821-qualification-harness-20261012",
+      "sha": "12dda68b469b5dac944a058315ea1765deb7d3ce",
+      "subject": "test(harness): run independent cases before known blocker",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/handover/m89-replacement-orchestration-f82188f-20261012",
+      "sha": "f82188f0e27b217c2e0dc4fb333c8cec02754db1",
+      "subject": "feat(fixture): bind replacement session orchestration",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/handover/m90-guarded-startup-f335-20261012",
+      "sha": "7af0a06c48bea2d45f46c413cf7577c1d183f882",
+      "subject": "feat(playtest): bind guarded startup custody",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/handover/m91-protected-package-7af0-20261012",
+      "sha": "9ba2c004c6337017783cbe03f6a819cbad497e8f",
+      "subject": "Record M91 compile and link evidence",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/handover/m93-source-bundle-transfer-20261012",
+      "sha": "80c6311c9e65996be6858c965e106143a0fa2caf",
+      "subject": "Store exact M93 source bundle transfer",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/integration-world-checkpoint-m82",
+      "sha": "9440c71f272757aa47d020538e16740de4309830",
+      "subject": "feat(integration): own explicit world-only checkpoint lifecycle",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/integration/accepted-ring-rng-tnt-inventory",
+      "sha": "f5d838095408f52e63645bc18335614e455528e8",
+      "subject": "fix(inventory): merge and cap equipment insertion safely",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/integration/original-playtest-20261017",
+      "sha": "50144777d4f11a90ee08a937021ccc0262d92c49",
+      "subject": "docs(host): record image validation and remaining DNS gate",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/main",
+      "sha": "b620bec221b62d2373c144732026fa3bc603aa6c",
+      "subject": "fix(play): integrate bounded controlled-chunk packet flow",
+      "ancestor_of_checkpoint": true
+    },
+    {
+      "ref": "origin/players/inventory-offhand-v2",
+      "sha": "a85ca86b3e83a140c7a21054d0d9f09144adb4af",
+      "subject": "fix(inventory): merge and cap equipment insertion safely",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/review/ironleaf-packed-palette-wave05",
+      "sha": "246de17ab308d5a810621ffed48b7e5c6d1da871",
+      "subject": "fix(world): validate packed Anvil block palette data",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/review/ironleaf-palette-wave04",
+      "sha": "e699c53d1b466ac1501791ba724ef8d95f5029c5",
+      "subject": "fix(world): preserve Anvil records with invalid terrain palettes",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/review/ironleaf-storage-staging-wave03",
+      "sha": "ee3ae336cafe02e6c751cd01553fe28a5dac823e",
+      "subject": "build: prepare source-built Ironleaf Railway staging",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/review/ironleaf-storage-wave01",
+      "sha": "4121d8d1aa9a1c8c6b611bda8c9abbe14e5be4db",
+      "subject": "test(world): match Anvil literal suffix style",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/rewrite/ironleaf-original-foundation-20261011",
+      "sha": "1427b04040af77c35c10e3c016ed60e4127bc0c7",
+      "subject": "fix(packaging): restore documentation directory traversal",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/storage-fresh-root-m80",
+      "sha": "8004275bacc388de641551af7051de22de872bc9",
+      "subject": "feat(storage): validate separate empty fresh-world roots",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/storage-resume-probe-m81",
+      "sha": "ac1dc168154d1be140754c5d2aecfc4c0606e59a",
+      "subject": "feat(storage): preflight resume roots and probe checkpoint epochs",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/transfer/m77-current-source-package-1427b040-20261012",
+      "sha": "66e2b5d9e133b5574ed8bb891a6f574a17cbfb1a",
+      "subject": "chore(transfer): stage M77 current-source package",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/worker/control-codecs-20261012",
+      "sha": "507b9241733339f3afd744ce247df093999fff19",
+      "subject": "test(java): cover play keepalive codec boundaries",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/workstream/m80-server-config",
+      "sha": "964384a83d6f4f60fca999fe2f08e0dcfdda695d",
+      "subject": "feat(config): add isolated closed server schema",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/workstream/native-package-audit-20261012",
+      "sha": "ff96ae81d0218aa9a82563a92cdfd1e7081ef6d0",
+      "subject": "feat(tooling): add static native ELF package audit",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/worldgen/ring-fork-draw-order",
+      "sha": "4cc1ee8e3b7f5494e2d7ad4949166e6cf69e93c7",
+      "subject": "fix(worldgen): preserve fallback ring fork draw order",
+      "ancestor_of_checkpoint": false
+    },
+    {
+      "ref": "origin/worldgen/rng-positive-bound-u32",
+      "sha": "17e77d7158eb74c056561ea44c017a6a8d140795",
+      "subject": "fix(random): use unsigned 32-bit positive-bound threshold",
+      "ancestor_of_checkpoint": false
+    }
+  ],
+  "limits": "Remote refs as fetched; current owner handoff checked before edits. Ancestor status is reuse evidence only, not branch review or runtime qualification."
+}

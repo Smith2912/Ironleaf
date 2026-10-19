@@ -116,6 +116,7 @@ fn render(
     json: &mut JsonBuilder,
     info: StatusInfo<'_>,
     protocol_number: i32,
+    favicon: Option<&str>,
 ) -> Result<(), WireError> {
     json.append("{\"version\":{\"name\":")?;
     json.quoted(info.version_name)?;
@@ -127,7 +128,12 @@ fn render(
     json.unsigned(info.online)?;
     json.append(",\"sample\":[]},\"description\":{\"text\":")?;
     json.quoted(info.description)?;
-    json.append("}}")?;
+    json.append("}")?;
+    if let Some(favicon) = favicon {
+        json.append(",\"favicon\":")?;
+        json.quoted(favicon)?;
+    }
+    json.append("}")?;
     Ok(())
 }
 
@@ -138,7 +144,19 @@ pub fn encode_status_payload(
     protocol_number: i32,
     limits: StringLimits,
 ) -> Result<Vec<u8>, StatusError> {
-    encode_payload(info, protocol_number, limits, None)
+    encode_payload(info, protocol_number, limits, None, None)
+}
+
+/// Produces bounded status JSON containing the caller's PNG data URI.
+/// The caller owns PNG validation; this encoder escapes and bounds every byte.
+/// Existing callers remain icon-free unless they explicitly select this API.
+pub fn encode_status_payload_with_favicon(
+    info: StatusInfo<'_>,
+    protocol_number: i32,
+    limits: StringLimits,
+    favicon: &str,
+) -> Result<Vec<u8>, StatusError> {
+    encode_payload(info, protocol_number, limits, Some(favicon), None)
 }
 
 pub(crate) fn encode_status_payload_for_frame(
@@ -148,13 +166,14 @@ pub(crate) fn encode_status_payload_for_frame(
     id: i32,
     frame: FrameLimits,
 ) -> Result<Vec<u8>, StatusError> {
-    encode_payload(info, protocol_number, limits, Some((id, frame)))
+    encode_payload(info, protocol_number, limits, None, Some((id, frame)))
 }
 
 fn encode_payload(
     info: StatusInfo<'_>,
     protocol_number: i32,
     limits: StringLimits,
+    favicon: Option<&str>,
     frame: Option<(i32, FrameLimits)>,
 ) -> Result<Vec<u8>, StatusError> {
     if info.online > info.maximum || protocol_number < 0 {
@@ -162,6 +181,9 @@ fn encode_payload(
     }
     check_text(info.description, limits)?;
     check_text(info.version_name, limits)?;
+    if let Some(favicon) = favicon {
+        check_text(favicon, limits)?;
+    }
     let mut json = JsonBuilder {
         text: None,
         limits,
@@ -170,7 +192,7 @@ fn encode_payload(
     };
     // Count escaped output before allocating; a second identical pass fills one
     // reservation, avoiding repeated growth per character.
-    render(&mut json, info, protocol_number)?;
+    render(&mut json, info, protocol_number, favicon)?;
     let length = i32::try_from(json.length).map_err(|_| WireError::LimitExceeded)?;
     let (prefix, prefix_length) = encode_varint(length);
     let total = prefix_length
@@ -202,7 +224,7 @@ fn encode_payload(
         units: 0,
         length: 0,
     };
-    render(&mut writer, info, protocol_number)?;
+    render(&mut writer, info, protocol_number, favicon)?;
     let text = writer.text.ok_or(WireError::AllocationFailed)?;
     let mut payload = Vec::new();
     payload
@@ -211,4 +233,66 @@ fn encode_payload(
     payload.extend_from_slice(&prefix[..prefix_length]);
     payload.extend_from_slice(text.as_bytes());
     Ok(payload)
+}
+
+#[cfg(test)]
+mod favicon_tests {
+    use super::*;
+    use ironleaf_wire::primitive::Reader;
+
+    #[test]
+    fn explicit_favicon_is_escaped_and_counted_before_allocation() -> Result<(), String> {
+        let info = StatusInfo {
+            description: "Ironleaf",
+            version_name: "original",
+            online: 0,
+            maximum: 1,
+        };
+        let limits = StringLimits {
+            maximum_bytes: 1024,
+            maximum_utf16_units: 1024,
+        };
+        let favicon = "data:image/png;base64,\"\\\n";
+        let payload = encode_status_payload_with_favicon(info, 777, limits, favicon)
+            .map_err(|error| format!("{error:?}"))?;
+        let mut reader = Reader::new(&payload);
+        let json = reader
+            .string_utf8(limits)
+            .map_err(|error| format!("{error:?}"))?;
+        assert!(reader.remaining().is_empty());
+        assert!(json.ends_with("\"favicon\":\"data:image/png;base64,\\\"\\\\\\u000a\"}"));
+        let exact = StringLimits {
+            maximum_bytes: json.len(),
+            maximum_utf16_units: json.len(),
+        };
+        assert_eq!(
+            encode_status_payload_with_favicon(info, 777, exact, favicon),
+            Ok(payload.clone())
+        );
+        for too_small in [
+            StringLimits {
+                maximum_bytes: json.len() - 1,
+                ..exact
+            },
+            StringLimits {
+                maximum_utf16_units: json.len() - 1,
+                ..exact
+            },
+        ] {
+            assert_eq!(
+                encode_status_payload_with_favicon(info, 777, too_small, favicon),
+                Err(StatusError::Wire(WireError::LimitExceeded))
+            );
+        }
+        let plain =
+            encode_status_payload(info, 777, limits).map_err(|error| format!("{error:?}"))?;
+        let mut reader = Reader::new(&plain);
+        assert!(
+            !reader
+                .string_utf8(limits)
+                .map_err(|error| format!("{error:?}"))?
+                .contains("favicon")
+        );
+        Ok(())
+    }
 }

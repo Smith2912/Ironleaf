@@ -303,7 +303,7 @@ fn finite_allowance_and_exact_eight_item_exhaustion() -> Result<(), Box<dyn std:
             .map_err(|e| format!("view {e:?}"))?
             .inventory
             .slots(),
-        &[None]
+        &[None; 36]
     );
     assert!(
         owner

@@ -16,7 +16,10 @@ use ironleaf_java::{
     teleport::{self, TeleportAccept, TeleportCorrection, TeleportLimits, TeleportState},
 };
 use ironleaf_model::{BlockPos, BlockState};
-use ironleaf_sim::inventory::ItemId;
+use ironleaf_sim::ground_locomotion::{GroundControls, GroundMotionError, GroundMotionState};
+use ironleaf_sim::inventory::{
+    ClickButton, Inventory, InventoryAction, InventoryLayout, ItemId, Stack,
+};
 
 pub const MAXIMUM_INPUTS: u16 = 256;
 pub const OUTBOX_SLOTS: usize = 4;
@@ -50,6 +53,9 @@ pub enum GameplaySliceError {
     Inventory(gameplay_inventory::InventoryCodecError),
     Sequence(SequenceError),
     InventoryRequest(play_inventory_request::InventoryRequestError),
+    InventoryTransaction(FractionalError),
+    Control(ironleaf_java::play_controls::ControlError),
+    GroundMotion(GroundMotionError),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MovementDeferral {
@@ -98,6 +104,10 @@ pub enum GameplayReport {
     InventoryRefused {
         state_id: i32,
     },
+    InventoryApplied {
+        state_id: i32,
+    },
+    InventoryCloseDeferred,
     Teleport {
         result: Result<SliceOutcome, FractionalFailure>,
         pending_id: Option<i32>,
@@ -114,6 +124,7 @@ pub enum ActionRefusal {
     UnsupportedHand,
     UnsupportedItemUse,
     SelectedEmptySlot,
+    PlayerBody,
     WorldBorder,
     TargetUnavailable,
     Model(FractionalFailure),
@@ -201,6 +212,7 @@ pub struct GameplaySlice {
     // need not identify the most recent frame or a later terminal error.
     last_movement_refusal: Option<MovementRefusal>,
     host: SliceHost,
+    ground: GroundMotionState,
     mapping: GameplayMapping,
     limits: GameplaySliceLimits,
     sequence: ActionSequence,
@@ -209,11 +221,25 @@ pub struct GameplaySlice {
     flags: u8,
     selected: u8,
     inventory_state: i32,
+    close_pending: bool,
     inputs: u16,
     outbox: [OutputPacket; OUTBOX_SLOTS],
     queued: usize,
 }
 impl GameplaySlice {
+    #[allow(clippy::result_large_err)]
+    pub fn into_session_parts(
+        self,
+    ) -> Result<
+        (
+            ironleaf_integration::edit_owner::ChunkEditor,
+            ironleaf_integration::actors::ActorState,
+            ironleaf_sim::inventory::InventorySession,
+        ),
+        ironleaf_integration::fractional_survival::FractionalRetirementFailure,
+    > {
+        self.host.into_session_parts()
+    }
     /// Consuming terminal transfer, never an acknowledgement or save.
     pub fn into_world_editor(self) -> ironleaf_integration::edit_owner::ChunkEditor {
         self.host.into_world_editor()
@@ -233,8 +259,14 @@ impl GameplaySlice {
         {
             return Err(GameplaySliceError::Mapping);
         }
+        let ground =
+            GroundMotionState::new(host.position(), 0).map_err(GameplaySliceError::GroundMotion)?;
+        ground
+            .validate_body(|cell| host.editor().block(cell) != Ok(mapping.default_state))
+            .map_err(GameplaySliceError::GroundMotion)?;
         let owner = Self {
             host,
+            ground,
             mapping,
             limits,
             sequence: ActionSequence::new(),
@@ -244,6 +276,7 @@ impl GameplaySlice {
             flags: 0,
             selected: 0,
             inventory_state: 0,
+            close_pending: false,
             inputs: 0,
             outbox: [OutputPacket::EMPTY; OUTBOX_SLOTS],
             queued: 0,
@@ -262,6 +295,54 @@ impl GameplaySlice {
     }
     pub fn host(&self) -> &SliceHost {
         &self.host
+    }
+    pub fn ground_controls(&self) -> GroundControls {
+        self.ground.controls()
+    }
+    pub fn ground_tick(&self) -> u64 {
+        self.ground.tick()
+    }
+    pub(crate) fn trusted_ground_input(&mut self, flags: u8) -> Result<(), GameplaySliceError> {
+        if self.queued != 0 {
+            return Err(GameplaySliceError::OutputPending);
+        }
+        if self.inputs >= self.host.policy().model_inputs() {
+            return Err(GameplaySliceError::InputLimit);
+        }
+        if flags & 0x80 != 0 {
+            return Err(GameplaySliceError::Unsupported);
+        }
+        let controls = GroundControls {
+            crouching: flags & 32 != 0,
+            sprinting: flags & 64 != 0,
+            jump_requested: flags & 16 != 0,
+        };
+        self.ground
+            .validate_controls(controls, |cell| {
+                self.host.editor().block(cell) != Ok(self.mapping.default_state)
+            })
+            .map_err(GameplaySliceError::GroundMotion)?;
+        self.ground.set_controls(controls);
+        self.inputs += 1;
+        Ok(())
+    }
+    pub(crate) fn trusted_sprint(&mut self, active: bool) -> Result<(), GameplaySliceError> {
+        if self.queued != 0 {
+            return Err(GameplaySliceError::OutputPending);
+        }
+        if self.inputs >= self.host.policy().model_inputs() {
+            return Err(GameplaySliceError::InputLimit);
+        }
+        let mut controls = self.ground.controls();
+        controls.sprinting = active;
+        self.ground
+            .validate_controls(controls, |cell| {
+                self.host.editor().block(cell) != Ok(self.mapping.default_state)
+            })
+            .map_err(GameplaySliceError::GroundMotion)?;
+        self.ground.set_controls(controls);
+        self.inputs += 1;
+        Ok(())
     }
     pub fn rotation(&self) -> [f32; 2] {
         self.rotation
@@ -313,10 +394,10 @@ impl GameplaySlice {
             .host
             .actor()
             .map_err(|_| GameplaySliceError::ActorUnavailable)?;
-        if actor.inventory.slots().len() != 1 {
+        if actor.inventory.slots().len() != 36 {
             return Err(GameplaySliceError::Mapping);
         }
-        match actor.inventory.slots()[0] {
+        match actor.inventory.slots()[usize::from(self.selected)] {
             None => Ok(0),
             Some(stack) if stack.item() == self.mapping.item && stack.count() <= 8 => {
                 Ok(stack.count() as u8)
@@ -324,21 +405,111 @@ impl GameplaySlice {
             _ => Err(GameplaySliceError::Mapping),
         }
     }
-    fn snapshot(&self, state: i32, count: u8) -> Result<OutputPacket, GameplaySliceError> {
+    fn project_stack(
+        mapping: GameplayMapping,
+        stack: Option<Stack>,
+    ) -> Result<Option<InventoryStack>, GameplaySliceError> {
+        match stack {
+            None => Ok(None),
+            Some(s) if s.item() == mapping.item && s.count() <= 8 => Ok(Some(InventoryStack {
+                count: s.count() as u8,
+                item_id: mapping.item_id,
+            })),
+            _ => Err(GameplaySliceError::Mapping),
+        }
+    }
+    fn snapshot_for(
+        mapping: GameplayMapping,
+        limits: InventoryLimits,
+        state: i32,
+        inventory: &Inventory,
+        cursor: Option<Stack>,
+    ) -> Result<OutputPacket, GameplaySliceError> {
+        if inventory.slots().len() != 36 {
+            return Err(GameplaySliceError::Mapping);
+        }
         let mut slots = [None; MENU_SLOTS];
-        if count > 0 {
-            slots[36] = Some(InventoryStack {
-                count,
-                item_id: self.mapping.item_id,
-            });
+        for (index, stack) in inventory.slots().iter().copied().enumerate() {
+            let menu = if index < 9 { index + 36 } else { index };
+            slots[menu] = Self::project_stack(mapping, stack)?;
         }
         OutputPacket::inventory(
             &InventoryPayload::Content(ContainerContent {
                 state_id: state,
                 slots,
+                carried: Self::project_stack(mapping, cursor)?,
             }),
-            self.limits.inventory,
+            limits,
         )
+    }
+    fn snapshot(&self, state: i32, _count: u8) -> Result<OutputPacket, GameplaySliceError> {
+        let actor = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?;
+        Self::snapshot_for(
+            self.mapping,
+            self.limits.inventory,
+            state,
+            actor.inventory,
+            self.host.cursor(),
+        )
+    }
+    fn transact_inventory(
+        &mut self,
+        action: InventoryAction,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let state = self
+            .inventory_state
+            .checked_add(1)
+            .ok_or(GameplaySliceError::CounterOverflow)?;
+        let mapping = self.mapping;
+        let limits = self.limits.inventory;
+        let candidate = self
+            .host
+            .prepare_inventory(action)
+            .map_err(GameplaySliceError::InventoryTransaction)?;
+        let packet = Self::snapshot_for(
+            mapping,
+            limits,
+            state,
+            candidate.inventory(),
+            candidate.cursor(),
+        )?;
+        candidate.commit();
+        self.inventory_state = state;
+        self.install(&[packet]);
+        Ok(GameplayReport::InventoryApplied { state_id: state })
+    }
+    fn inventory_request(
+        &mut self,
+        request: play_inventory_request::InventoryRequest,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let slot = InventoryLayout::player_menu_slot(request.slot).ok();
+        let action = match (request.mode, request.button, slot) {
+            (0, 0, Some(slot)) => Some(InventoryAction::Click {
+                slot,
+                button: ClickButton::Left,
+            }),
+            (0, 1, Some(slot)) => Some(InventoryAction::Click {
+                slot,
+                button: ClickButton::Right,
+            }),
+            (2, button @ 0..=8, Some(slot)) => Some(InventoryAction::SwapHotbar {
+                slot,
+                hotbar: button as usize,
+            }),
+            _ => None,
+        };
+        if request.state_id == self.inventory_state {
+            if let Some(action) = action {
+                return self.transact_inventory(action);
+            }
+        }
+        self.resync_inventory()?;
+        Ok(GameplayReport::InventoryRefused {
+            state_id: self.inventory_state,
+        })
     }
     /// Explicit listener tick only: a maximum receipt sequence, never success.
     /// Preencode before consuming the pending receipt.
@@ -346,13 +517,32 @@ impl GameplaySlice {
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
+        let next_tick = self
+            .ground
+            .tick()
+            .checked_add(1)
+            .ok_or(GameplaySliceError::CounterOverflow)?;
+        if self.close_pending && self.teleport.pending().is_none() {
+            self.transact_inventory(InventoryAction::Close)?;
+            self.close_pending = false;
+            self.ground
+                .advance_server_tick(next_tick)
+                .map_err(GameplaySliceError::GroundMotion)?;
+            return Ok(true);
+        }
         let Some(sequence) = self.sequence.pending_ack() else {
+            self.ground
+                .advance_server_tick(next_tick)
+                .map_err(GameplaySliceError::GroundMotion)?;
             return Ok(false);
         };
         let packet = OutputPacket::gameplay(
             ClientboundGameplay::Acknowledgement(sequence),
             self.limits.gameplay,
         )?;
+        self.ground
+            .advance_server_tick(next_tick)
+            .map_err(GameplaySliceError::GroundMotion)?;
         self.sequence.take_tick_ack();
         self.install(&[packet]);
         Ok(true)
@@ -388,7 +578,7 @@ impl GameplaySlice {
         OutputPacket::inventory(
             &InventoryPayload::Slot(ContainerSlot {
                 state_id: state,
-                slot: 36,
+                slot: 36 + i16::from(self.selected),
                 stack: if count == 0 {
                     None
                 } else {
@@ -400,6 +590,19 @@ impl GameplaySlice {
             }),
             self.limits.inventory,
         )
+    }
+    fn footprint_overlaps(&self, target: BlockPos) -> bool {
+        let p = self.host.position();
+        f64::from(target.x) < p[0] + 0.3
+            && f64::from(target.x) + 1.0 > p[0] - 0.3
+            && f64::from(target.z) < p[2] + 0.3
+            && f64::from(target.z) + 1.0 > p[2] - 0.3
+    }
+    fn body_overlaps(&self, target: BlockPos) -> bool {
+        let p = self.host.position();
+        self.footprint_overlaps(target)
+            && f64::from(target.y) < p[1] + self.ground.controls().body_height()
+            && f64::from(target.y) + 1.0 > p[1]
     }
     fn block_id(&self, target: BlockPos) -> Option<i32> {
         let context = self.host.context();
@@ -450,13 +653,43 @@ impl GameplaySlice {
         let correction =
             OutputPacket::correction(pending.id(), pending.position(), pending.rotation())?;
         let result = match value.position {
-            Some(position) => self
-                .host
-                .handle(OperatorIntent::Move {
-                    actor_revision: revision,
-                    position,
-                })
-                .map(Some),
+            Some(position) => {
+                let tick = self.ground.tick();
+                let editor = self.host.editor();
+                let default = self.mapping.default_state;
+                let staged = self
+                    .ground
+                    .stage_move(tick, position, |cell| editor.block(cell) != Ok(default));
+                match staged {
+                    Ok(prepared) => {
+                        let result = self
+                            .host
+                            .handle(OperatorIntent::Move {
+                                actor_revision: revision,
+                                position,
+                            })
+                            .map(Some);
+                        if result.is_ok() {
+                            prepared.commit();
+                        }
+                        result
+                    }
+                    Err(error) => Err(FractionalFailure {
+                        error: match error {
+                            GroundMotionError::NonFinite => FractionalError::NonFinite,
+                            GroundMotionError::JumpUnsupported
+                            | GroundMotionError::NonIntegralGround => FractionalError::GroundHeight,
+                            GroundMotionError::BodyCollision => FractionalError::Collision,
+                            GroundMotionError::UnsupportedGround => FractionalError::Unsupported,
+                            GroundMotionError::CoordinateRange | GroundMotionError::QueryLimit => {
+                                FractionalError::Boundary
+                            }
+                            _ => FractionalError::StepLimit,
+                        },
+                        correction: self.host.position(),
+                    }),
+                }
+            }
             None => Ok(None),
         };
         if result.is_ok() {
@@ -510,10 +743,39 @@ impl GameplaySlice {
             .teleport
             .stage_ack(value.id, actor_revision, world_revision)
             .map_err(GameplaySliceError::Pending)?;
-        let result = self.host.handle(OperatorIntent::Move {
-            actor_revision,
-            position: value.position,
+        let tick = self.ground.tick();
+        let editor = self.host.editor();
+        let default = self.mapping.default_state;
+        let staged = self.ground.stage_move(tick, value.position, |cell| {
+            editor.block(cell) != Ok(default)
         });
+        let result = match staged {
+            Ok(prepared) => {
+                let result = self.host.handle(OperatorIntent::Move {
+                    actor_revision,
+                    position: value.position,
+                });
+                if result.is_ok() {
+                    prepared.commit();
+                }
+                result
+            }
+            Err(error) => Err(FractionalFailure {
+                error: match error {
+                    GroundMotionError::NonFinite => FractionalError::NonFinite,
+                    GroundMotionError::JumpUnsupported | GroundMotionError::NonIntegralGround => {
+                        FractionalError::GroundHeight
+                    }
+                    GroundMotionError::BodyCollision => FractionalError::Collision,
+                    GroundMotionError::UnsupportedGround => FractionalError::Unsupported,
+                    GroundMotionError::CoordinateRange | GroundMotionError::QueryLimit => {
+                        FractionalError::Boundary
+                    }
+                    _ => FractionalError::StepLimit,
+                },
+                correction: position,
+            }),
+        };
         if result.is_ok() {
             candidate.commit();
             self.rotation = [value.yaw, value.pitch.clamp(-90.0, 90.0)];
@@ -640,6 +902,8 @@ impl GameplaySlice {
                 result: Err(ActionRefusal::TargetUnavailable),
             });
         }
+        let removes_support =
+            self.footprint_overlaps(target) && f64::from(target.y) + 1.0 == self.host.position()[1];
         let candidate = self
             .sequence
             .stage_action(
@@ -651,6 +915,7 @@ impl GameplaySlice {
             )
             .map_err(GameplaySliceError::Sequence)?;
         let result = match candidate.decision() {
+            ActionDecision::Break(_) if removes_support => Err(ActionRefusal::PlayerBody),
             ActionDecision::Break(_) => self
                 .host
                 .handle(OperatorIntent::Break {
@@ -799,8 +1064,10 @@ impl GameplaySlice {
         let current_slot = self.slot(self.inventory_state, count)?;
         let refusal = if value.hand != 0 {
             Some(ActionRefusal::UnsupportedHand)
-        } else if self.selected != 0 {
+        } else if count == 0 {
             Some(ActionRefusal::SelectedEmptySlot)
+        } else if adjacent.is_some_and(|target| self.body_overlaps(target)) {
+            Some(ActionRefusal::PlayerBody)
         } else if value.world_border_hit {
             Some(ActionRefusal::WorldBorder)
         } else if hit_id != Some(self.mapping.fill_id) || adjacent_id.is_none() || packed.is_none()
@@ -824,12 +1091,14 @@ impl GameplaySlice {
             Some(error) => Err(error),
             None => self
                 .host
-                .handle(OperatorIntent::Place {
+                .place_from_slot(
                     actor_revision,
                     world_revision,
-                    position: placement_target,
-                    expected: self.mapping.default_state,
-                })
+                    placement_target,
+                    self.mapping.default_state,
+                    usize::from(self.selected),
+                )
+                .map(SliceOutcome::Placed)
                 .map(Some)
                 .map_err(ActionRefusal::Model),
         };
@@ -933,16 +1202,20 @@ impl GameplaySlice {
             return Err(GameplaySliceError::InputLimit);
         }
         let report = if id == play_inventory_request::PACKET_ID {
-            let _request = play_inventory_request::decode(payload)
+            let request = play_inventory_request::decode(payload)
                 .map_err(GameplaySliceError::InventoryRequest)?;
             if self.teleport.pending().is_some() {
                 return Err(GameplaySliceError::PendingPosition);
             }
-            // State IDs and prediction hashes grant no authority. Even a matching
-            // client state is corrected until real cursor/menu transactions exist.
-            self.resync_inventory()?;
-            GameplayReport::InventoryRefused {
-                state_id: self.inventory_state,
+            self.inventory_request(request)?
+        } else if id == 0x13 {
+            ironleaf_java::play_controls::decode(id, payload, 0)
+                .map_err(GameplaySliceError::Control)?;
+            if self.teleport.pending().is_some() {
+                self.close_pending = true;
+                GameplayReport::InventoryCloseDeferred
+            } else {
+                self.transact_inventory(InventoryAction::Close)?
             }
         } else if id == teleport::ACCEPT_ID {
             let value = teleport::decode_accept(

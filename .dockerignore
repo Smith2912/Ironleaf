@@ -10,6 +10,11 @@
 !crates/*/Cargo.toml
 !crates/*/src/
 !crates/*/src/**
+# Exact owner-supplied branding inputs; runtime embeds the data URI at compile time.
+!crates/ironleaf-playtest-host/assets/
+!crates/ironleaf-playtest-host/assets/ironleaf-logo-original.png
+!crates/ironleaf-playtest-host/assets/ironleaf-status-icon.png
+!crates/ironleaf-playtest-host/assets/ironleaf-status-icon.base64
 !scratch/
 !scratch/auth-admission-candidate/
 !scratch/auth-json-candidate/

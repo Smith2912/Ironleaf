@@ -2,7 +2,10 @@
 pub use crate::actor_checkpoint::{ActorCheckpointError, PreparedActorsCheckpoint};
 use crate::{movement::move_session_point, session::WorldSession};
 use ironleaf_model::{BlockPos, BlockState};
-use ironleaf_sim::inventory::{ItemId, Stack};
+use ironleaf_sim::inventory::{
+    InventoryAction, InventoryLayout, InventorySession, InventoryTransactionError, ItemId,
+    PreparedInventoryTransaction, Stack,
+};
 use ironleaf_sim::{
     inventory::{Inventory, InventoryError, TransferEvent},
     movement::{MotionDelta, MotionError, MotionLimits, MotionReport},
@@ -162,6 +165,277 @@ pub struct ActorDebitReport {
     pub count: u32,
     pub before: Stack,
     pub after: Option<Stack>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActorInventoryError {
+    Actor(ActorError),
+    Transaction(InventoryTransactionError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorInventoryReport {
+    pub handle: ActorHandle,
+    pub revision: u64,
+    pub change_revision: u64,
+    pub menu_revision: u64,
+    pub cursor: Option<Stack>,
+}
+
+/// Inventory/cursor and actor metadata share one exclusive staged publication.
+/// Preview encoding or output rejection drops this guard without mutation.
+#[must_use = "admit preview output before committing actor inventory custody"]
+#[derive(Debug)]
+pub struct PreparedActorInventory<'a> {
+    prepared: PreparedInventoryTransaction<'a>,
+    actor_revision: &'a mut u64,
+    change_revision: &'a mut u64,
+    dirty: &'a mut bool,
+    handle: ActorHandle,
+    next_actor_revision: u64,
+    next_change_revision: u64,
+}
+
+impl PreparedActorInventory<'_> {
+    pub fn inventory(&self) -> &Inventory {
+        self.prepared.inventory()
+    }
+    pub fn cursor(&self) -> Option<Stack> {
+        self.prepared.cursor()
+    }
+    pub fn menu_revision(&self) -> u64 {
+        self.prepared.revision()
+    }
+    pub fn actor_revision(&self) -> u64 {
+        self.next_actor_revision
+    }
+    pub fn commit(self) -> ActorInventoryReport {
+        let transaction = self.prepared.commit();
+        *self.actor_revision = self.next_actor_revision;
+        *self.change_revision = self.next_change_revision;
+        *self.dirty = true;
+        ActorInventoryReport {
+            handle: self.handle,
+            revision: self.next_actor_revision,
+            change_revision: self.next_change_revision,
+            menu_revision: transaction.revision,
+            cursor: transaction.cursor,
+        }
+    }
+}
+
+#[cfg(test)]
+mod inventory_transaction_contract {
+    use super::*;
+    use ironleaf_sim::inventory::ClickButton;
+
+    fn fixture() -> Result<(Actors, ActorHandle, Stack), String> {
+        let mut actors = Actors::new(ActorLimits {
+            maximum_actors: 1,
+            maximum_inventory_slots: 36,
+            maximum_stack_count: 8,
+        })
+        .map_err(|error| format!("{error:?}"))?;
+        let mut inventory = Inventory::new(36, 36, 8).map_err(|error| format!("{error:?}"))?;
+        let stack = Stack::new(ItemId(17), 8).map_err(|error| format!("{error:?}"))?;
+        inventory
+            .set_slot(0, Some(stack))
+            .map_err(|error| format!("{error:?}"))?;
+        let handle = actors
+            .admit(ActorState {
+                position: BlockPos { x: 0, y: 0, z: 0 },
+                inventory,
+            })
+            .map_err(|error| format!("{:?}", error.error))?;
+        actors.dirty = false;
+        actors.persisted_generation = Some(1);
+        Ok((actors, handle, stack))
+    }
+
+    #[test]
+    fn discard_preserves_storage_cursor_actor_revision_and_checkpoint_metadata()
+    -> Result<(), String> {
+        let (mut actors, handle, stack) = fixture()?;
+        let mut session = InventorySession::new();
+        let change = actors.change_revision();
+        let action = InventoryAction::Click {
+            slot: 0,
+            button: ClickButton::Right,
+        };
+        for _rejected_output in ["encoding", "admission"] {
+            let prepared = actors
+                .prepare_inventory(
+                    handle,
+                    0,
+                    &mut session,
+                    action,
+                    InventoryLayout::player_storage(),
+                    0,
+                    36,
+                )
+                .map_err(|error| format!("{error:?}"))?;
+            assert_eq!(prepared.cursor().map(Stack::count), Some(4));
+            assert_eq!(prepared.inventory().slots()[0].map(Stack::count), Some(4));
+            assert_eq!(prepared.actor_revision(), 1);
+            assert_eq!(prepared.menu_revision(), 1);
+            drop(prepared);
+            let actor = actors.view(handle).map_err(|error| format!("{error:?}"))?;
+            assert_eq!(actor.revision, 0);
+            assert_eq!(actor.inventory.slots()[0], Some(stack));
+            assert_eq!(session, InventorySession::new());
+            assert_eq!(
+                (
+                    actors.change_revision(),
+                    actors.is_dirty(),
+                    actors.persisted_generation()
+                ),
+                (change, false, Some(1))
+            );
+        }
+        let report = actors
+            .prepare_inventory(
+                handle,
+                0,
+                &mut session,
+                action,
+                InventoryLayout::player_storage(),
+                0,
+                36,
+            )
+            .map_err(|error| format!("{error:?}"))?
+            .commit();
+        assert_eq!(
+            (
+                report.revision,
+                report.change_revision,
+                report.menu_revision
+            ),
+            (1, change + 1, 1)
+        );
+        assert_eq!(report.cursor.map(Stack::count), Some(4));
+        assert_eq!(
+            actors
+                .view(handle)
+                .map_err(|error| format!("{error:?}"))?
+                .revision,
+            1
+        );
+        assert!(actors.is_dirty());
+        assert_eq!(actors.persisted_generation(), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn stale_revisions_and_all_metadata_overflows_preserve_live_item_custody() -> Result<(), String>
+    {
+        let (mut actors, handle, stack) = fixture()?;
+        let mut session = InventorySession::new();
+        let action = InventoryAction::Click {
+            slot: 0,
+            button: ClickButton::Left,
+        };
+        assert_eq!(
+            actors
+                .prepare_inventory(
+                    handle,
+                    1,
+                    &mut session,
+                    action,
+                    InventoryLayout::player_storage(),
+                    0,
+                    36
+                )
+                .err(),
+            Some(ActorInventoryError::Actor(ActorError::RevisionMismatch {
+                expected: 1,
+                actual: 0
+            }))
+        );
+        assert_eq!(
+            actors
+                .prepare_inventory(
+                    handle,
+                    0,
+                    &mut session,
+                    action,
+                    InventoryLayout::player_storage(),
+                    1,
+                    36
+                )
+                .err(),
+            Some(ActorInventoryError::Transaction(
+                InventoryTransactionError::StaleRevision {
+                    expected: 1,
+                    actual: 0
+                }
+            ))
+        );
+        actors.slots[handle.slot]
+            .actor
+            .as_mut()
+            .ok_or("actor")?
+            .revision = u64::MAX;
+        assert_eq!(
+            actors
+                .prepare_inventory(
+                    handle,
+                    u64::MAX,
+                    &mut session,
+                    action,
+                    InventoryLayout::player_storage(),
+                    0,
+                    36
+                )
+                .err(),
+            Some(ActorInventoryError::Actor(ActorError::RevisionOverflow))
+        );
+        actors.slots[handle.slot]
+            .actor
+            .as_mut()
+            .ok_or("actor")?
+            .revision = 0;
+        actors.change_revision = u64::MAX;
+        assert_eq!(
+            actors
+                .prepare_inventory(
+                    handle,
+                    0,
+                    &mut session,
+                    action,
+                    InventoryLayout::player_storage(),
+                    0,
+                    36
+                )
+                .err(),
+            Some(ActorInventoryError::Actor(
+                ActorError::ChangeRevisionOverflow
+            ))
+        );
+        actors.change_revision = 1;
+        session = InventorySession::at_revision(u64::MAX);
+        assert_eq!(
+            actors
+                .prepare_inventory(
+                    handle,
+                    0,
+                    &mut session,
+                    action,
+                    InventoryLayout::player_storage(),
+                    u64::MAX,
+                    36
+                )
+                .err(),
+            Some(ActorInventoryError::Transaction(
+                InventoryTransactionError::RevisionOverflow
+            ))
+        );
+        let actor = actors.view(handle).map_err(|error| format!("{error:?}"))?;
+        assert_eq!(actor.revision, 0);
+        assert_eq!(actor.inventory.slots()[0], Some(stack));
+        assert_eq!(session.cursor(), None);
+        assert!(!actors.is_dirty());
+        Ok(())
+    }
 }
 
 /// Exclusive staged custody: dropping this guard changes no live actor state.
@@ -760,6 +1034,50 @@ impl Actors {
         actor.revision = revision;
         self.changed(change_revision);
         Ok(ActorTransferReport { revision, transfer })
+    }
+
+    /// Reuses the same authoritative Inventory as placement and debit. Every
+    /// actor/change/menu overflow and allocation is checked before publication.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_inventory<'a>(
+        &'a mut self,
+        handle: ActorHandle,
+        expected_actor_revision: u64,
+        session: &'a mut InventorySession,
+        action: InventoryAction,
+        layout: InventoryLayout,
+        expected_menu_revision: u64,
+        maximum_staged_slots: usize,
+    ) -> Result<PreparedActorInventory<'a>, ActorInventoryError> {
+        let index = self.index(handle).map_err(ActorInventoryError::Actor)?;
+        let next_actor_revision = self
+            .next_revision(index, expected_actor_revision)
+            .map_err(ActorInventoryError::Actor)?;
+        let next_change_revision = self
+            .next_change_revision()
+            .map_err(ActorInventoryError::Actor)?;
+        let actor = self.slots[index]
+            .actor
+            .as_mut()
+            .ok_or(ActorInventoryError::Actor(ActorError::InvalidHandle))?;
+        let prepared = session
+            .prepare(
+                &mut actor.state.inventory,
+                layout,
+                expected_menu_revision,
+                action,
+                maximum_staged_slots,
+            )
+            .map_err(ActorInventoryError::Transaction)?;
+        Ok(PreparedActorInventory {
+            prepared,
+            actor_revision: &mut actor.revision,
+            change_revision: &mut self.change_revision,
+            dirty: &mut self.dirty,
+            handle,
+            next_actor_revision,
+            next_change_revision,
+        })
     }
 
     /// Prepare a trusted host position update. Zero motion is an accepted update

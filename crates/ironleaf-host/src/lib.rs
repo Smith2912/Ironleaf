@@ -6,6 +6,7 @@ pub mod diagnostic_connection;
 pub mod gameplay_slice;
 pub mod parser;
 pub mod runner;
+pub mod session_custody;
 pub mod slice;
 use ironleaf_integration::lifecycle::{LifecycleError, UnloadPolicy, UnloadReport};
 use ironleaf_model::{BlockState, ChunkPos};

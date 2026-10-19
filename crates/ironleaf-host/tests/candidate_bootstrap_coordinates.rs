@@ -347,7 +347,7 @@ fn negative_fractional_moved_spawn_uses_floor_and_preserves_boundary() -> Result
             })
             .map_err(show)?;
     }
-    let position = [-0.25, 1.0, -16.25];
+    let position = [-0.5, 1.0, -16.5];
     let revision = source.actor().map_err(show)?.revision;
     source
         .handle(OperatorIntent::Move {
@@ -360,7 +360,7 @@ fn negative_fractional_moved_spawn_uses_floor_and_preserves_boundary() -> Result
         source
             .handle(OperatorIntent::Move {
                 actor_revision: revision,
-                position: [0.0, 1.0, -16.25]
+                position: [0.0, 1.0, -16.5]
             })
             .is_err()
     );

@@ -1,0 +1,586 @@
+//! Opt-in coherent native session persistence using the existing PlayableRecord.
+//! Opening/loading data does not authenticate its identity or enable a listener.
+use ironleaf_host::session_custody::{LIMITS, SessionCustody};
+use ironleaf_storage::{
+    RecordLimits,
+    host::{Durability, HostStore},
+};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustodyStoreError {
+    Configuration,
+    Root,
+    Open,
+    Load,
+    Record,
+    Save,
+    Unconfirmed,
+    Deadline,
+    Frozen,
+    Projection,
+}
+pub struct SessionStore {
+    store: HostStore,
+    epoch: Option<u64>,
+    resumed: Option<SessionCustody>,
+    frozen: bool,
+    expected_identity: Option<[u8; 16]>,
+    maximum_items: Option<u64>,
+}
+impl std::fmt::Debug for SessionStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionStore")
+            .field("epoch", &self.epoch)
+            .finish_non_exhaustive()
+    }
+}
+#[must_use = "retain the store fence and all private session custody on failure"]
+pub struct CustodyStoreFailure {
+    pub owner: Option<SessionStore>,
+    pub custody: Option<SessionCustody>,
+    pub error: CustodyStoreError,
+}
+impl std::fmt::Debug for CustodyStoreFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustodyStoreFailure")
+            .field("error", &self.error)
+            .field("private_state", &"retained")
+            .finish()
+    }
+}
+impl CustodyStoreFailure {
+    pub fn retain_reconciliation_marker(&mut self) {
+        if let Some(owner) = &mut self.owner {
+            owner.store.retain_reconciliation_marker();
+        }
+    }
+}
+pub struct SavedSession {
+    pub owner: SessionStore,
+    pub custody: SessionCustody,
+    pub generation: u64,
+}
+impl SessionStore {
+    /// Root must already exist. Fresh mode accepts only an empty owned root;
+    /// resume requires an explicit nonzero epoch and strict sync/namespace checks.
+    #[allow(clippy::result_large_err)]
+    pub fn open(root: &Path, epoch: Option<u64>) -> Result<Self, CustodyStoreFailure> {
+        let failure = |error| CustodyStoreFailure {
+            owner: None,
+            custody: None,
+            error,
+        };
+        if !root.is_absolute() || epoch == Some(0) {
+            return Err(failure(CustodyStoreError::Configuration));
+        }
+        let protected: &[&Path] = if cfg!(unix) {
+            &[Path::new("/pumpkin")]
+        } else {
+            &[]
+        };
+        match epoch {
+            None => ironleaf_storage::fresh_root::validate_fresh_root(root, protected)
+                .map_err(|_| failure(CustodyStoreError::Root))?,
+            Some(_) => ironleaf_storage::resume_root::validate_resume_root(root, protected)
+                .map_err(|_| failure(CustodyStoreError::Root))?,
+        };
+        let store = HostStore::open(
+            root,
+            RecordLimits {
+                maximum_bytes: 65536,
+                maximum_entries: 264,
+            },
+        )
+        .map_err(|_| failure(CustodyStoreError::Open))?;
+        let mut owner = Self {
+            store,
+            epoch,
+            resumed: None,
+            frozen: false,
+            expected_identity: None,
+            maximum_items: None,
+        };
+        if let Some(epoch) = epoch {
+            let loaded =
+                match owner
+                    .store
+                    .load_playable(crate::config::WORLD_NAMESPACE, epoch, LIMITS)
+                {
+                    Ok(loaded) => loaded,
+                    Err(_) => {
+                        return Err(CustodyStoreFailure {
+                            owner: Some(owner),
+                            custody: None,
+                            error: CustodyStoreError::Load,
+                        });
+                    }
+                };
+            match SessionCustody::from_record(loaded.record(), epoch) {
+                Ok(custody) => {
+                    owner.expected_identity = Some(loaded.record().identities[0].key);
+                    owner.maximum_items = Some(custody.item_count());
+                    owner.resumed = Some(custody);
+                }
+                Err(_) => {
+                    return Err(CustodyStoreFailure {
+                        owner: Some(owner),
+                        custody: None,
+                        error: CustodyStoreError::Record,
+                    });
+                }
+            }
+        }
+        Ok(owner)
+    }
+    pub fn resumed(&self) -> Option<&SessionCustody> {
+        self.resumed.as_ref()
+    }
+    pub fn epoch(&self) -> Option<u64> {
+        self.epoch
+    }
+    /// Retains decoded player custody and the writer fence if a structurally
+    /// valid saved world cannot enter this finite model. This private projection
+    /// reserves output capacity; it grants no identity or login authority.
+    #[allow(clippy::result_large_err)]
+    pub fn prepare_reservation(
+        mut self,
+        policy: ironleaf_session_policy::SessionPolicy,
+    ) -> Result<
+        (
+            Self,
+            Option<ironleaf_host::candidate_bootstrap::CandidateBootstrap>,
+        ),
+        CustodyStoreFailure,
+    > {
+        let projected = if self.frozen {
+            Err(CustodyStoreError::Frozen)
+        } else {
+            self.resumed
+                .as_ref()
+                .map(|saved| crate::assembly::bootstrap_from_session(saved, policy))
+                .transpose()
+                .map_err(|_| CustodyStoreError::Projection)
+        };
+        match projected {
+            Ok(reservation) => Ok((self, reservation)),
+            Err(error) => {
+                self.frozen = true;
+                self.store.retain_reconciliation_marker();
+                Err(CustodyStoreFailure {
+                    owner: Some(self),
+                    custody: None,
+                    error,
+                })
+            }
+        }
+    }
+    #[allow(clippy::result_large_err)]
+    pub fn checkpoint(
+        mut self,
+        custody: SessionCustody,
+        deadline: Instant,
+    ) -> Result<SavedSession, CustodyStoreFailure> {
+        let result = (|| {
+            if self.frozen {
+                return Err(CustodyStoreError::Frozen);
+            }
+            if Instant::now() >= deadline {
+                return Err(CustodyStoreError::Deadline);
+            }
+            if self
+                .expected_identity
+                .is_some_and(|identity| !custody.matches_identity(&identity))
+                || self
+                    .maximum_items
+                    .is_some_and(|maximum| custody.item_count() > maximum)
+            {
+                return Err(CustodyStoreError::Record);
+            }
+            let record = custody
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|_| CustodyStoreError::Record)?;
+            let receipt = self
+                .store
+                .commit_playable(&record, self.epoch, LIMITS)
+                .map_err(|_| CustodyStoreError::Save)?;
+            self.epoch = Some(receipt.generation());
+            self.expected_identity = Some(record.identities[0].key);
+            self.maximum_items = Some(custody.item_count());
+            self.resumed = None;
+            if receipt.durability() != Durability::FileAndDirectorySynced {
+                return Err(CustodyStoreError::Unconfirmed);
+            }
+            if Instant::now() >= deadline {
+                return Err(CustodyStoreError::Deadline);
+            }
+            Ok(receipt.generation())
+        })();
+        match result {
+            Ok(generation) => Ok(SavedSession {
+                owner: self,
+                custody,
+                generation,
+            }),
+            Err(error) => {
+                self.frozen = true;
+                self.store.retain_reconciliation_marker();
+                Err(CustodyStoreFailure {
+                    owner: Some(self),
+                    custody: Some(custody),
+                    error,
+                })
+            }
+        }
+    }
+}
+
+#[allow(clippy::result_large_err)]
+pub fn prepare_optional_reservation(
+    owner: Option<SessionStore>,
+    policy: ironleaf_session_policy::SessionPolicy,
+) -> Result<
+    (
+        Option<SessionStore>,
+        Option<ironleaf_host::candidate_bootstrap::CandidateBootstrap>,
+    ),
+    CustodyStoreFailure,
+> {
+    match owner {
+        Some(owner) => owner
+            .prepare_reservation(policy)
+            .map(|(owner, reservation)| (Some(owner), reservation)),
+        None => Ok((None, None)),
+    }
+}
+
+/// Explicit local opt-in. No default path, epoch probing, directory creation,
+/// missing-data regeneration, or live deployment configuration is supplied.
+#[allow(clippy::result_large_err)]
+pub fn optional_from_environment() -> Result<Option<SessionStore>, CustodyStoreFailure> {
+    let root = std::env::var_os("IRONLEAF_SESSION_ROOT");
+    let epoch = std::env::var_os("IRONLEAF_SESSION_EPOCH");
+    match (root, epoch) {
+        (None, None) => Ok(None),
+        (Some(root), Some(epoch)) => {
+            let epoch =
+                epoch
+                    .to_str()
+                    .filter(|value| value.len() <= 20)
+                    .ok_or(CustodyStoreFailure {
+                        owner: None,
+                        custody: None,
+                        error: CustodyStoreError::Configuration,
+                    })?;
+            let epoch = if epoch == "fresh" {
+                None
+            } else {
+                if epoch.is_empty()
+                    || epoch.starts_with('0')
+                    || !epoch.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    return Err(CustodyStoreFailure {
+                        owner: None,
+                        custody: None,
+                        error: CustodyStoreError::Configuration,
+                    });
+                }
+                Some(
+                    epoch
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|value| *value != 0)
+                        .ok_or(CustodyStoreFailure {
+                            owner: None,
+                            custody: None,
+                            error: CustodyStoreError::Configuration,
+                        })?,
+                )
+            };
+            let root = PathBuf::from(root);
+            if root.as_os_str().len() > 4096 {
+                return Err(CustodyStoreFailure {
+                    owner: None,
+                    custody: None,
+                    error: CustodyStoreError::Configuration,
+                });
+            }
+            SessionStore::open(&root, epoch).map(Some)
+        }
+        _ => Err(CustodyStoreFailure {
+            owner: None,
+            custody: None,
+            error: CustodyStoreError::Configuration,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironleaf_sim::inventory::{ClickButton, InventoryAction, Stack};
+    use std::{
+        fs,
+        sync::atomic::{AtomicU64, Ordering},
+        time::Duration,
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    struct Root(PathBuf);
+    impl Root {
+        fn new() -> Result<Self, String> {
+            let base = fs::canonicalize(std::env::temp_dir()).map_err(|error| error.to_string())?;
+            for _ in 0..32 {
+                let path = base.join(format!(
+                    "ironleaf-custody-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Ok(Self(path)),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            Err("owned temporary root capacity".into())
+        }
+    }
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn fixture() -> Result<SessionCustody, String> {
+        let (_, bootstrap) = crate::assembly::assemble()?;
+        let (editor, mut actor, mut cursor) = bootstrap
+            .into_session_parts()
+            .map_err(|error| format!("{error:?}"))?;
+        let _ = cursor
+            .prepare(
+                &mut actor.inventory,
+                ironleaf_sim::inventory::InventoryLayout::player_storage(),
+                0,
+                InventoryAction::Click {
+                    slot: 0,
+                    button: ClickButton::Right,
+                },
+                36,
+            )
+            .map_err(|error| format!("{error:?}"))?
+            .commit();
+        Ok(SessionCustody::from_parts(editor, actor, cursor, [7; 16]))
+    }
+    #[test]
+    fn restored_bootstrap_projects_current_storage_and_cursor_without_refill() -> Result<(), String>
+    {
+        let original = fixture()?;
+        let mut record = original
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|error| format!("{error:?}"))?;
+        let restored =
+            SessionCustody::from_record(&record, 1).map_err(|error| format!("{error:?}"))?;
+        let bootstrap = crate::assembly::bootstrap_from_session(
+            &restored,
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+        )?;
+        assert_eq!(
+            bootstrap.gameplay().host().cursor().map(Stack::count),
+            Some(4)
+        );
+        assert_eq!(
+            bootstrap
+                .gameplay()
+                .host()
+                .actor()
+                .map_err(|error| format!("{error:?}"))?
+                .inventory
+                .slots()[0]
+                .map(Stack::count),
+            Some(4)
+        );
+        record.actors.entries[0].inventory.fill(None);
+        let empty =
+            SessionCustody::from_record(&record, 2).map_err(|error| format!("{error:?}"))?;
+        let bootstrap = crate::assembly::bootstrap_from_session(
+            &empty,
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+        )?;
+        assert_eq!(bootstrap.gameplay().host().cursor(), None);
+        assert!(
+            bootstrap
+                .gameplay()
+                .host()
+                .actor()
+                .map_err(|error| format!("{error:?}"))?
+                .inventory
+                .slots()
+                .iter()
+                .all(Option::is_none)
+        );
+        Ok(())
+    }
+    #[test]
+    fn expired_checkpoint_preserves_cursor_storage_and_owned_writer_fence() -> Result<(), String> {
+        let root = Root::new()?;
+        let owner = SessionStore::open(&root.0, None).map_err(|error| format!("{error:?}"))?;
+        let failed = owner
+            .checkpoint(fixture()?, Instant::now())
+            .err()
+            .ok_or("expected deadline refusal")?;
+        assert_eq!(failed.error, CustodyStoreError::Deadline);
+        let custody = failed.custody.as_ref().ok_or("missing retained custody")?;
+        assert_eq!(custody.cursor().cursor().map(Stack::count), Some(4));
+        assert_eq!(
+            custody.actor().inventory.slots()[0].map(Stack::count),
+            Some(4)
+        );
+        assert!(failed.owner.is_some());
+        assert!(root.0.join(".ironleaf-writer.lock").exists());
+        assert!(!root.0.join("playable.ilpf").exists());
+        assert!(SessionStore::open(&root.0, None).is_err());
+        let owner = failed.owner.ok_or("retained owner")?;
+        let custody = failed.custody.ok_or("retained custody")?;
+        let failed = owner
+            .checkpoint(custody, Instant::now() + Duration::from_secs(2))
+            .err()
+            .ok_or("frozen owner must refuse retry")?;
+        assert_eq!(failed.error, CustodyStoreError::Frozen);
+        assert_eq!(
+            failed
+                .custody
+                .as_ref()
+                .ok_or("retained cursor")?
+                .cursor()
+                .cursor()
+                .map(Stack::count),
+            Some(4)
+        );
+        Ok(())
+    }
+    #[test]
+    fn unsupported_saved_world_projection_retains_decoded_cursor_and_writer_fence()
+    -> Result<(), String> {
+        let root = Root::new()?;
+        let mut owner = SessionStore::open(&root.0, None).map_err(|error| format!("{error:?}"))?;
+        let mut record = fixture()?
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|error| format!("{error:?}"))?;
+        // Structurally valid opaque world state unsupported by the finite
+        // bootstrap mapping. Decoded data supplies no authentication evidence.
+        record
+            .world
+            .entries
+            .first_mut()
+            .ok_or("missing finite ground entry")?
+            .1 = ironleaf_model::BlockState(99);
+        let custody =
+            SessionCustody::from_record(&record, 1).map_err(|error| format!("{error:?}"))?;
+        owner.resumed = Some(custody);
+        let failed = owner
+            .prepare_reservation(ironleaf_session_policy::SessionPolicy::Diagnostic)
+            .err()
+            .ok_or("expected unsupported projection refusal")?;
+        assert_eq!(failed.error, CustodyStoreError::Projection);
+        let owner = failed.owner.as_ref().ok_or("retained store owner")?;
+        assert!(owner.frozen);
+        let custody = owner.resumed().ok_or("retained decoded player")?;
+        assert_eq!(custody.cursor().cursor().map(Stack::count), Some(4));
+        assert_eq!(
+            custody.actor().inventory.slots()[0].map(Stack::count),
+            Some(4)
+        );
+        assert_eq!(custody.item_count(), 8);
+        assert!(root.0.join(".ironleaf-writer.lock").exists());
+        assert!(!root.0.join("playable.ilpf").exists());
+        assert!(SessionStore::open(&root.0, None).is_err());
+        drop(failed);
+        assert!(root.0.join(".ironleaf-writer.lock").exists());
+        Ok(())
+    }
+    #[test]
+    fn resumed_identity_and_count_ceiling_reject_replacement_or_refill_before_write()
+    -> Result<(), String> {
+        for (identity, maximum) in [([8; 16], 8), ([7; 16], 0)] {
+            let root = Root::new()?;
+            let mut owner =
+                SessionStore::open(&root.0, None).map_err(|error| format!("{error:?}"))?;
+            // Private decoded-state policy fixture, not sealed authentication.
+            owner.expected_identity = Some(identity);
+            owner.maximum_items = Some(maximum);
+            let failed = owner
+                .checkpoint(fixture()?, Instant::now() + Duration::from_secs(2))
+                .err()
+                .ok_or("expected identity/count refusal")?;
+            assert_eq!(failed.error, CustodyStoreError::Record);
+            assert_eq!(
+                failed
+                    .custody
+                    .as_ref()
+                    .ok_or("retained custody")?
+                    .item_count(),
+                8
+            );
+            assert!(!root.0.join("playable.ilpf").exists());
+        }
+        Ok(())
+    }
+    #[test]
+    fn save_rejection_preserves_cursor_and_does_not_replace_temp() -> Result<(), String> {
+        let root = Root::new()?;
+        let owner = SessionStore::open(&root.0, None).map_err(|error| format!("{error:?}"))?;
+        fs::write(root.0.join("playable.ilpf.tmp"), b"owned sentinel")
+            .map_err(|error| error.to_string())?;
+        let failed = owner
+            .checkpoint(fixture()?, Instant::now() + Duration::from_secs(2))
+            .err()
+            .ok_or("expected temp refusal")?;
+        assert_eq!(failed.error, CustodyStoreError::Save);
+        assert!(failed.owner.is_some());
+        assert_eq!(
+            failed
+                .custody
+                .as_ref()
+                .ok_or("custody")?
+                .cursor()
+                .cursor()
+                .map(Stack::count),
+            Some(4)
+        );
+        assert_eq!(
+            fs::read(root.0.join("playable.ilpf.tmp")).map_err(|error| error.to_string())?,
+            b"owned sentinel"
+        );
+        assert!(!root.0.join("playable.ilpf").exists());
+        Ok(())
+    }
+    #[test]
+    #[cfg(unix)]
+    fn coherent_durable_roundtrip_requires_exact_epoch_and_retains_all_counts() -> Result<(), String>
+    {
+        let root = Root::new()?;
+        let owner = SessionStore::open(&root.0, None).map_err(|error| format!("{error:?}"))?;
+        let saved = owner
+            .checkpoint(fixture()?, Instant::now() + Duration::from_secs(2))
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(saved.generation, 1);
+        drop(saved);
+        let failed = SessionStore::open(&root.0, Some(2))
+            .err()
+            .ok_or("expected epoch mismatch")?;
+        assert_eq!(failed.error, CustodyStoreError::Load);
+        assert!(failed.owner.is_some());
+        drop(failed);
+        let restored =
+            SessionStore::open(&root.0, Some(1)).map_err(|error| format!("{error:?}"))?;
+        let custody = restored.resumed().ok_or("missing stored player")?;
+        assert_eq!(custody.cursor().cursor().map(Stack::count), Some(4));
+        assert_eq!(
+            custody.actor().inventory.slots()[0].map(Stack::count),
+            Some(4)
+        );
+        assert!(custody.matches_identity(&[7; 16]));
+        Ok(())
+    }
+}

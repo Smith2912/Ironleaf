@@ -276,7 +276,7 @@ fn assembled_flow(railway: bool) -> Result<(), String> {
             && c.observation().pending_output_bytes == 0
             && c.bootstrap().gameplay().queued_outputs() == 0
     })?;
-    assert_eq!(connection.bootstrap().gameplay().inventory_state(), 2);
+    assert_eq!(connection.bootstrap().gameplay().inventory_state(), 3);
     assert_eq!(
         connection.bootstrap().gameplay().host().position(),
         destination
@@ -304,9 +304,20 @@ fn assembled_flow(railway: bool) -> Result<(), String> {
         c.observation().pending_output_bytes == 0 && c.bootstrap().gameplay().queued_outputs() == 0
     })?;
     connection.close();
-    let editor = connection
-        .into_world_editor()
+    let (editor, actor, cursor) = connection
+        .close_into_session_parts()
         .map_err(|_| "closed handback")?;
+    assert_eq!(
+        actor
+            .inventory
+            .slots()
+            .iter()
+            .flatten()
+            .map(|s| s.count())
+            .sum::<u32>()
+            + cursor.cursor().map_or(0, |s| s.count()),
+        8
+    );
     assert_eq!(editor.position().x, 0);
     assert_eq!(editor.position().z, 0);
     assert_eq!(state.borrow().drops, 1);

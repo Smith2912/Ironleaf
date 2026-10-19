@@ -1,4 +1,4 @@
-//! Hand-derived public-spec numeric vectors; no helper/oracle/test execution.
+//! Exact public-spec arithmetic vectors; no Java/game/helper output fixtures.
 use ironleaf_world::java_numeric::{
     JavaRandom48, NumericError, RandomDraw, RandomError, floor_div, floor_mod,
 };
@@ -118,4 +118,84 @@ fn floor_division_remainder_match_signed_extremes_and_zero_policy() -> Result<()
     assert_eq!(floor_div(i32::MIN, 0), Err(NumericError::DivisionByZero));
     assert_eq!(floor_mod(1, 0), Err(NumericError::DivisionByZero));
     Ok(())
+}
+
+#[test]
+fn float_vectors_preserve_exact_bits_and_single_draw_state() {
+    // Initial0 ->11 ->277363943098: high24 values0,16532.
+    // 16532/2^24 = (1+148/16384)*2^-10 -> exponent117, fraction148<<9.
+    let mut zero = JavaRandom48::new(A);
+    assert_eq!(zero.next_float().to_bits(), 0x0000_0000);
+    assert_eq!(zero.state(), 11);
+    assert_eq!(zero.next_float().to_bits(), 0x3a81_2800);
+    assert_eq!(zero.state(), 277_363_943_098);
+
+    // Initial1 ->25214903928: high24=1502. (1502-1024)<<13 is fraction.
+    let mut one = JavaRandom48::new(A ^ 1);
+    assert_eq!(one.next_float().to_bits(), 0x38bb_c000);
+    assert_eq!(one.state(), 25_214_903_928);
+
+    // Existing seed0 state205749139540596 has high24=12263604 (0xbb20b4).
+    // Its exact value has exponent126 and fraction12263604-2^23.
+    for seed in [0, i64::MIN] {
+        let mut random = JavaRandom48::new(seed);
+        assert_eq!(random.next_float().to_bits(), 0x3f3b_20b4);
+        assert_eq!(random.state(), 205_749_139_540_596);
+    }
+}
+
+#[test]
+fn double_vectors_preserve_26_then_27_draw_order_and_exact_bits() {
+    // Seed xor A gives107048004364969; its product*A+11 equals
+    // 9589503039*2^48. Draw states0,11 therefore supply zero bits both times.
+    let mut zero = JavaRandom48::new(107_038_380_838_084);
+    assert_eq!(zero.next_double().to_bits(), 0x0000_0000_0000_0000);
+    assert_eq!(zero.state(), 11);
+
+    // Initial0 first state11 supplies high26=0. Second277363943098 supplies
+    // low27=132257. 132257/2^53 has exponent987, fraction1185<<35.
+    let mut small = JavaRandom48::new(A);
+    assert_eq!(small.next_double().to_bits(), 0x3db0_2508_0000_0000);
+    assert_eq!(small.state(), 277_363_943_098);
+
+    // Literal seed0 states from the existing integer vectors supply
+    // high26=49054417, low27=111594121. Combined numerator=6583972509698697.
+    // It has exponent1022 and fraction numerator-2^52. Reversing draws or
+    // using 27+26 bits produces a different result even with the same states.
+    for seed in [0, i64::MIN] {
+        let mut random = JavaRandom48::new(seed);
+        assert_eq!(random.next_double().to_bits(), 0x3fe7_6416_8ea6_ca89);
+        assert_eq!(random.state(), 234_029_835_660_143);
+    }
+}
+
+#[test]
+fn floating_upper_boundary_remains_exclusive_and_errors_do_not_consume_draws() {
+    // Chosen seed xor A gives142368275371844. Its product*A+11 equals
+    // 12753540034*2^48+MASK. Thus the next state is exactlyMASK, proving
+    // nextFloat's maximum numerator2^24-1 without searching output fixtures.
+    const PREDECESSOR_SEED: i64 = 142_379_987_759_401;
+    let mut upper_float = JavaRandom48::new(PREDECESSOR_SEED);
+    let maximum_float = upper_float.next_float();
+    assert_eq!(maximum_float.to_bits(), 0x3f7f_ffff);
+    assert!(maximum_float < 1.0);
+    assert_eq!(upper_float.state(), MASK);
+
+    // StateMASK then advances to281449761806750; its high27=134205704.
+    // With high26=2^26-1 this yields numerator9007199254728968 <2^53.
+    let mut upper_double = JavaRandom48::new(PREDECESSOR_SEED);
+    let near_one = upper_double.next_double();
+    assert_eq!(near_one.to_bits(), 0x3fef_ffff_ffff_d108);
+    assert!(near_one < 1.0);
+    assert_eq!(upper_double.state(), 281_449_761_806_750);
+
+    // Floating methods have no invalid arguments or rejection loop. A failed
+    // variable-draw call between them still preserves the existing stream.
+    let mut mixed = JavaRandom48::new(A);
+    assert_eq!(mixed.next_float().to_bits(), 0);
+    assert_eq!(mixed.next_int(3, 0), Err(RandomError::DrawLimit));
+    assert_eq!(mixed.next_bits(0), Err(RandomError::InvalidBits));
+    assert_eq!(mixed.state(), 11);
+    assert_eq!(mixed.next_float().to_bits(), 0x3a81_2800);
+    assert_eq!(mixed.state(), 277_363_943_098);
 }
