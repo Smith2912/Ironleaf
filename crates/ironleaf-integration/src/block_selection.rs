@@ -1,4 +1,4 @@
-//! Original exact bounded cell-center segment selection; no game shape data.
+//! Original exact bounded segment selection; no game shape or eye-position data.
 use crate::session::WorldSession;
 use ironleaf_model::{BlockPos, BlockState, BlockWorld, WorldError};
 
@@ -13,6 +13,24 @@ pub struct DeltaTicks {
     pub x: i32,
     pub y: i32,
     pub z: i32,
+}
+/// A trusted caller's explicit point on the existing 1024-tick cell grid.
+///
+/// Each local coordinate must be in `0..TICKS_PER_CELL`. There is no float
+/// conversion, rounding, eye height, stance or client-origin admission here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionOrigin {
+    pub cell: BlockPos,
+    pub local_ticks: [u16; 3],
+}
+impl SelectionOrigin {
+    /// Preserve the original integer-cell-center selection contract exactly.
+    pub const fn cell_center(cell: BlockPos) -> Self {
+        Self {
+            cell,
+            local_ticks: [TICKS_PER_CELL / 2; 3],
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalBox {
@@ -169,6 +187,7 @@ pub struct SelectionCredits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionError {
     InvalidLimits,
+    InvalidOrigin,
     ZeroDelta,
     DeltaLimit,
     CoordinateOverflow,
@@ -310,10 +329,39 @@ pub fn select(
     limits: SelectionLimits,
     credits: &mut SelectionCredits,
 ) -> Result<Option<SelectionHit>, SelectionError> {
+    select_from_origin(
+        world,
+        catalog,
+        SelectionOrigin::cell_center(origin),
+        delta,
+        limits,
+        credits,
+    )
+}
+
+/// Select from an explicit point on the existing fixed tick grid, retaining the
+/// closed segment, exact fractions, complete conservative scan and work policy.
+/// Invalid local coordinates refuse before world reads or credit consumption.
+/// This does not define a gameplay eye/aim/stance or floating-point policy.
+pub fn select_from_origin(
+    world: &impl BlockWorld,
+    catalog: &ShapeCatalog,
+    origin: SelectionOrigin,
+    delta: DeltaTicks,
+    limits: SelectionLimits,
+    credits: &mut SelectionCredits,
+) -> Result<Option<SelectionHit>, SelectionError> {
     if limits.maximum_candidate_cells > MAXIMUM_CANDIDATE_CELLS
         || limits.maximum_abs_delta_ticks > MAXIMUM_ABS_DELTA_TICKS
     {
         return Err(SelectionError::InvalidLimits);
+    }
+    if origin
+        .local_ticks
+        .iter()
+        .any(|&tick| tick >= TICKS_PER_CELL)
+    {
+        return Err(SelectionError::InvalidOrigin);
     }
     let delta = [i64::from(delta.x), i64::from(delta.y), i64::from(delta.z)];
     if delta == [0; 3] {
@@ -325,8 +373,12 @@ pub fn select(
     {
         return Err(SelectionError::DeltaLimit);
     }
-    let cells = [origin.x, origin.y, origin.z];
-    let origin_ticks = cells.map(|cell| i64::from(cell) * i64::from(TICKS_PER_CELL) + 512);
+    let cells = [origin.cell.x, origin.cell.y, origin.cell.z];
+    // i32 cell *1024 plus a validated local tick fits i64, including both
+    // signed extrema. Endpoint/closed-neighbor bounds remain checked below.
+    let origin_ticks: [i64; 3] = std::array::from_fn(|axis| {
+        i64::from(cells[axis]) * i64::from(TICKS_PER_CELL) + i64::from(origin.local_ticks[axis])
+    });
     let mut low = [0i32; 3];
     let mut high = [0i32; 3];
     let mut volume = 1usize;

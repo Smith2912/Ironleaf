@@ -939,3 +939,16 @@ All requirements come from retained finite facts and existing original ownership
 contracts. General item use/effects remain unfinished. Existing notices and
 prior exposure remain; no reference execution, client acceptance, universal
 compatibility, legal clean-room or rights-clearance guarantee follows.
+
+## Original explicit selection-origin followup
+
+The original bounded segment selector already owns exact rational intersections,
+shape catalogs, conservative reads, work limits and hit/face tie policies. This
+followup adds an explicit cell plus0..1023 local-tick origin and retains the old
+cell-center wrapper. It imports no eye-height, stance, game-shape, reference
+implementation, generated dataset, asset or archive. No new foreign body read
+or reference execution supplies this original API or its independent tests.
+It does not activate gameplay visibility: current digging/placement occlusion,
+trusted eye/aim/precision facts and active-loop integration remain unfinished.
+Existing notices and prior exposure remain; no universal gameplay/physics/parity,
+client acceptance, legal clean-room or rights-clearance guarantee follows.
