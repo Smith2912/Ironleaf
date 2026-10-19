@@ -1,21 +1,41 @@
 //! Fixed headless worker; the existing service's source entrypoint owns restart.
 use ironleaf_playtest_host::{
     railway_config::RailwayConfig,
-    railway_playtest::{self, RailwayError},
+    railway_playtest::{self, RailwayError, RailwayOutcome},
+    session_lifecycle::{EPOCH_ENV, ROOT_ENV, SessionPersistence},
 };
 use std::process::ExitCode;
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).take(2).collect();
-    let checking = if arguments == ["--check-config"] {
-        true
-    } else if arguments == ["--serve"] {
-        false
-    } else {
+    let checking = arguments == ["--check-config"];
+    let advancing = arguments == ["--advance-session-epoch"];
+    if !checking && !advancing && arguments != ["--serve"] {
         eprintln!(
-            "Use --check-config or --serve; source/environment selects only the fixed Railway TCP25565 worker."
+            "Use --check-config, --advance-session-epoch or --serve; source/environment selects only the fixed Railway TCP25565 worker."
         );
         return ExitCode::from(64);
+    }
+    let Ok(persistence) =
+        SessionPersistence::from_pair(std::env::var_os(ROOT_ENV), std::env::var_os(EPOCH_ENV))
+    else {
+        eprintln!("Explicit session persistence configuration refused");
+        return ExitCode::from(78);
     };
+    // Called by the source-owned parent only after exit code2 confirms an exact
+    // next-generation durable checkpoint. Pure configuration: no storage probe,
+    // native initialization, socket, session service or epoch guessing.
+    if advancing {
+        let Some(epoch) = persistence.epoch().and_then(|epoch| epoch.next().ok()) else {
+            eprintln!("Session epoch advancement refused");
+            return ExitCode::from(78);
+        };
+        println!("{epoch}");
+        return ExitCode::SUCCESS;
+    }
+    if persistence.require_writable_epoch().is_err() {
+        eprintln!("Persistent epoch exhausted; writable session startup refused");
+        return ExitCode::from(78);
+    }
     let Ok(uuid) = std::env::var("IRONLEAF_ALLOWED_UUID") else {
         eprintln!("One eligible UUID is required");
         return ExitCode::from(78);
@@ -26,12 +46,29 @@ fn main() -> ExitCode {
     };
     if checking {
         println!(
-            "Original Railway worker config valid: TCP25565; fixed 60-second Play profile; in-memory world; no runtime/native/network started."
+            "Original Railway worker config valid: TCP25565; fixed 60-second Play profile; explicit session policy; no storage/runtime/native/network started."
         );
         return ExitCode::SUCCESS;
     }
-    match railway_playtest::run(config) {
-        Ok(()) => ExitCode::SUCCESS,
+    match railway_playtest::run(config, &persistence) {
+        Ok(RailwayOutcome::NoCheckpoint) => ExitCode::SUCCESS,
+        Ok(RailwayOutcome::CheckpointConfirmed {
+            generation,
+            session_result,
+        }) => {
+            if persistence.after_confirmed_save(generation).is_err() {
+                eprintln!(
+                    "Confirmed session generation disagrees with explicit epoch; restart refused"
+                );
+                return ExitCode::from(78);
+            }
+            if session_result.is_err() {
+                eprintln!("Session ended with refusal after its coherent checkpoint was confirmed");
+            }
+            // Distinct from no-save exits. The parent advances exactly once,
+            // never by parsing logs, client data, or discovering a file epoch.
+            ExitCode::from(2)
+        }
         Err(RailwayError::Setup(reason)) => {
             eprintln!("Original Railway worker setup refused: {reason}");
             ExitCode::from(78)
@@ -47,9 +84,23 @@ fn main() -> ExitCode {
             // peer names/addresses, service responses or cryptographic payloads.
             let reason = match error {
                 ironleaf_playtest_host::launch::LaunchError::Runtime(reason) => reason,
+                ironleaf_playtest_host::launch::LaunchError::SessionStore(_) => {
+                    eprintln!("Session storage/custody uncertain; supervised restart refused");
+                    return ExitCode::from(78);
+                }
+                _ if persistence.epoch().is_some() => {
+                    eprintln!("Persistent session handback uncertain; supervised restart refused");
+                    return ExitCode::from(78);
+                }
                 _ => "non-runtime session refusal",
             };
-            eprintln!("Original Railway login/session ended: {reason}; world discarded");
+            if persistence.epoch().is_some() {
+                eprintln!(
+                    "Original Railway login/session ended: {reason}; no new confirmed checkpoint"
+                );
+            } else {
+                eprintln!("Original Railway login/session ended: {reason}; world discarded");
+            }
             ExitCode::from(1)
         }
     }

@@ -5,10 +5,7 @@ use ironleaf_storage::{
     RecordLimits,
     host::{Durability, HostStore},
 };
-use std::{
-    path::{Path, PathBuf},
-    time::Instant,
-};
+use std::{path::Path, time::Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CustodyStoreError {
@@ -142,6 +139,13 @@ impl SessionStore {
     pub fn epoch(&self) -> Option<u64> {
         self.epoch
     }
+    /// A terminal model handback failed before a coherent checkpoint could be
+    /// built. Preserve the writer marker instead of allowing a supervised fresh
+    /// retry to refill from an older record. Reconciliation is an explicit task.
+    pub fn retain_uncertain_session(&mut self) {
+        self.frozen = true;
+        self.store.retain_reconciliation_marker();
+    }
     /// Retains decoded player custody and the writer fence if a structurally
     /// valid saved world cannot enter this finite model. This private projection
     /// reserves output capacity; it grants no identity or login authority.
@@ -261,54 +265,28 @@ pub fn prepare_optional_reservation(
 /// missing-data regeneration, or live deployment configuration is supplied.
 #[allow(clippy::result_large_err)]
 pub fn optional_from_environment() -> Result<Option<SessionStore>, CustodyStoreFailure> {
-    let root = std::env::var_os("IRONLEAF_SESSION_ROOT");
-    let epoch = std::env::var_os("IRONLEAF_SESSION_EPOCH");
-    match (root, epoch) {
+    let configuration = crate::session_lifecycle::SessionPersistence::from_pair(
+        std::env::var_os(crate::session_lifecycle::ROOT_ENV),
+        std::env::var_os(crate::session_lifecycle::EPOCH_ENV),
+    )
+    .map_err(|_| CustodyStoreFailure {
+        owner: None,
+        custody: None,
+        error: CustodyStoreError::Configuration,
+    })?;
+    optional_from_configuration(&configuration)
+}
+
+/// A prevalidated explicit opt-in still needs the actual owned-root, exact epoch,
+/// and coherent-record checks. This never creates storage or discovers an epoch.
+#[allow(clippy::result_large_err)]
+pub fn optional_from_configuration(
+    configuration: &crate::session_lifecycle::SessionPersistence,
+) -> Result<Option<SessionStore>, CustodyStoreFailure> {
+    match (configuration.root(), configuration.epoch()) {
         (None, None) => Ok(None),
         (Some(root), Some(epoch)) => {
-            let epoch =
-                epoch
-                    .to_str()
-                    .filter(|value| value.len() <= 20)
-                    .ok_or(CustodyStoreFailure {
-                        owner: None,
-                        custody: None,
-                        error: CustodyStoreError::Configuration,
-                    })?;
-            let epoch = if epoch == "fresh" {
-                None
-            } else {
-                if epoch.is_empty()
-                    || epoch.starts_with('0')
-                    || !epoch.bytes().all(|byte| byte.is_ascii_digit())
-                {
-                    return Err(CustodyStoreFailure {
-                        owner: None,
-                        custody: None,
-                        error: CustodyStoreError::Configuration,
-                    });
-                }
-                Some(
-                    epoch
-                        .parse::<u64>()
-                        .ok()
-                        .filter(|value| *value != 0)
-                        .ok_or(CustodyStoreFailure {
-                            owner: None,
-                            custody: None,
-                            error: CustodyStoreError::Configuration,
-                        })?,
-                )
-            };
-            let root = PathBuf::from(root);
-            if root.as_os_str().len() > 4096 {
-                return Err(CustodyStoreFailure {
-                    owner: None,
-                    custody: None,
-                    error: CustodyStoreError::Configuration,
-                });
-            }
-            SessionStore::open(&root, epoch).map(Some)
+            SessionStore::open(root, epoch.expected_generation()).map(Some)
         }
         _ => Err(CustodyStoreFailure {
             owner: None,
@@ -324,6 +302,7 @@ mod tests {
     use ironleaf_sim::inventory::{ClickButton, InventoryAction, Stack};
     use std::{
         fs,
+        path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
         time::Duration,
     };
@@ -555,6 +534,19 @@ mod tests {
         assert!(!root.0.join("playable.ilpf").exists());
         Ok(())
     }
+    #[test]
+    fn uncertain_terminal_handoff_leaves_reconciliation_marker_after_drop() -> Result<(), String> {
+        let root = Root::new()?;
+        let mut owner = SessionStore::open(&root.0, None).map_err(|error| format!("{error:?}"))?;
+        owner.retain_uncertain_session();
+        assert!(owner.frozen);
+        drop(owner);
+        assert!(root.0.join(".ironleaf-writer.lock").exists());
+        assert!(!root.0.join("playable.ilpf").exists());
+        assert!(SessionStore::open(&root.0, None).is_err());
+        Ok(())
+    }
+
     #[test]
     #[cfg(unix)]
     fn coherent_durable_roundtrip_requires_exact_epoch_and_retains_all_counts() -> Result<(), String>

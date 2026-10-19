@@ -4,10 +4,29 @@
 set -eu
 [ "$#" -eq 0 ] || exit 64
 [ -n "${IRONLEAF_ALLOWED_UUID-}" ] || { echo 'One eligible UUID is required' >&2; exit 78; }
-# No ambient loader/proxy or command overrides reach the native worker.
-/usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
-    IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
-    /usr/local/bin/ironleaf-railway-playtest --check-config || exit 78
+# Persistence is explicitly paired and opt-in. Neither path creation nor epoch
+# discovery is allowed. The native store still verifies the actual owned root,
+# writer fence, complete coherent record and exact expected epoch before use.
+persistence=0
+session_root=${IRONLEAF_SESSION_ROOT-}
+session_epoch=${IRONLEAF_SESSION_EPOCH-}
+if [ "${IRONLEAF_SESSION_ROOT+x}" = x ] || [ "${IRONLEAF_SESSION_EPOCH+x}" = x ]; then
+    persistence=1
+fi
+# This function is invoked only in a subshell: exec preserves the timeout PID and
+# its signal forwarding. No ambient loader/proxy or command override is passed.
+exec_clean() {
+    if [ "$persistence" -eq 1 ]; then
+        exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
+            IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
+            IRONLEAF_SESSION_ROOT="$session_root" \
+            IRONLEAF_SESSION_EPOCH="$session_epoch" "$@"
+    else
+        exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
+            IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" "$@"
+    fi
+}
+(exec_clean /usr/local/bin/ironleaf-railway-playtest --check-config) || exit 78
 worker=''
 stop() {
     trap - TERM INT
@@ -20,17 +39,23 @@ stop() {
 trap stop TERM INT
 while :; do
     # Platform remains 1 CPU/2GB; per-worker limits are lower, not expanded.
-    /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
-        IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
+    (exec_clean \
         /usr/bin/timeout --signal=TERM --kill-after=2s 215s \
         /usr/bin/prlimit --as=1073741824:1073741824 --cpu=30:30 \
         --nofile=128:128 --core=0:0 \
-        /usr/local/bin/ironleaf-railway-playtest --serve &
+        /usr/local/bin/ironleaf-railway-playtest --serve) &
     worker=$!
     if wait "$worker"; then status=0; else status=$?; fi
     worker=''
     case "$status" in
         0|1) sleep 1 ;; # idle/ordinary session end: next independent attempt
+        2)
+            # Only the source-owned worker's exact, synced checkpoint outcome
+            # may advance. Rust performs checked u64 arithmetic; no shell-width
+            # truncation, log scraping, client claim or file-epoch guess.
+            [ "$persistence" -eq 1 ] || exit 78
+            session_epoch=$(exec_clean /usr/local/bin/ironleaf-railway-playtest --advance-session-epoch) || exit 78
+            ;;
         *) exit "$status" ;; # setup/resource/watchdog failure stops service
     esac
 done

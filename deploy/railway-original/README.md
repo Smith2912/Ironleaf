@@ -35,13 +35,23 @@ The earlier all-click-refusal and icon-free descriptions are superseded history.
 Actual client menu acceptance and displayed branding remain unproved; this
 candidate still needs separate deployment approval and real-client observation.
 
-The current Railway path is disposable. Its unchanged entrypoint uses `env -i`
-and forwards only its fixed environment and allowed UUID, so it strips
-`IRONLEAF_SESSION_ROOT` and `IRONLEAF_SESSION_EPOCH`. The tested opt-in library
-save/load path does not enable durable reconnect through this entrypoint.
-Deployed durable reconnect is UNFINISHED and requires separately approved owned
-storage/lifecycle wiring. No storage change, existing `/pumpkin` access or
-deployment is included.
+The default Railway path is disposable. This followup's source-owned entrypoint
+retains `env -i` and additionally forwards `IRONLEAF_SESSION_ROOT` and
+`IRONLEAF_SESSION_EPOCH` only as an explicit validated opt-in pair. Worker exit2
+means the coherent world/player/cursor checkpoint was confirmed at the exact
+expected successor epoch; only then does the parent advance its configuration
+using checked Rust arithmetic. Status/idle/refused-login exits never advance.
+Storage uncertainty, handback failure and epoch overflow stop automatic restart.
+The parent never parses log text, probes a file for an epoch or creates storage.
+
+An operator must explicitly provision and approve a dedicated owned persistence
+root before enabling this mode. After service/process restart the configured
+epoch must match the last confirmed generation; stale configuration fails closed.
+Actual authenticated reconnect and deployed durability remain UNPROVED. The
+previous sealed integration candidate `977464e4` stripped persistence settings;
+this followup is separate until its exact final checks pass. No existing
+`/pumpkin` access, resource provisioning, environment change or deployment is
+included. See the inventory/custody contract for failure and recovery limits.
 
 [World-generation parity](../../docs/WORLDGEN_PARITY_INVENTORY.md) is separate:
 the synthetic slab and loading halo provide no vanilla26.3 same-seed1:1 evidence.

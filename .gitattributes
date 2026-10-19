@@ -1,0 +1,2 @@
+# The actual container entrypoint must remain executable from Windows checkouts.
+deploy/railway-original/entrypoint.sh text eol=lf

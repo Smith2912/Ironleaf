@@ -44,8 +44,33 @@ they are not silently promoted into persistent player sessions.
 Default development/Railway mode still has no persistent session root. It
 returns typed, redacted SessionCustody at the library boundary and reports that
 process exit discards memory. It does not satisfy reconnect persistence. The
-opt-in durable path is necessary for that acceptance scenario; Railway storage
-provisioning and live deployment remain separate, unfinished work.
+opt-in durable path is necessary for that acceptance scenario. The source-owned
+Railway entrypoint now forwards only the explicitly paired root/epoch alongside
+its fixed environment and allowed UUID. After a worker confirms the exact next
+generation under the existing durable barrier, it exits with the dedicated code2;
+the parent obtains its checked successor from the pure `--advance-session-epoch`
+command before starting another independently authenticated worker. Idle/status
+requests and refused logins leave the epoch unchanged. Client packets and log
+text cannot select an epoch or manufacture the confirmed-save process outcome.
+
+The parent never probes storage for an epoch, creates a directory, or uses the
+existing `/pumpkin` volume. A partial/invalid pair, storage failure, uncertain
+terminal handback or epoch overflow stops the service instead of restarting from
+old state. Uncertain handback preserves the writer reconciliation marker. Process
+startup also refuses the terminal u64 epoch before native initialization or any
+gameplay, since it cannot admit a later durable save. A last representable save
+is preserved without allowing another mutation-capable session. Process
+or service restart begins from the operator's configured epoch; if that has
+become stale, exact resume fails closed. The operator must supply the last
+confirmed exact epoch rather than automatically discovering one. Hard process
+termination before a confirmed save is not a durability guarantee. A marker or
+retained in-memory failure is not proof that unsaved edits reached storage.
+
+Owned writable persistent storage must be explicitly approved and provisioned
+before enabling the opt-in. No environment, mount, existing volume or running
+service was changed by this local implementation. Default deployment remains
+disposable; actual authenticated reconnect, launcher/container execution and
+deployment remain separate acceptance gates.
 
 Checkpoint failure, deadline expiry or uncertain directory sync returns the
 owned writer fence and complete new session custody. The reconciliation marker

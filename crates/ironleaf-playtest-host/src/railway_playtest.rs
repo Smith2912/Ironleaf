@@ -1,6 +1,7 @@
 //! Headless original one-attempt worker for the existing Railway TCP route.
 //! The image entrypoint starts workers sequentially, with an external timeout.
-//! No console reader, protected permit, filesystem world or persistent state.
+//! The default is disposable. Explicit persistence retains the same coherent
+//! world/player/cursor record across independently authenticated attempts.
 use crate::{
     assembly,
     config::FinitePolicy,
@@ -20,6 +21,16 @@ pub enum RailwayError {
     Setup(&'static str),
     Connection(&'static str),
     Session(crate::launch::LaunchError),
+}
+
+/// A confirmed save is a distinct supervised-process outcome. Ordinary status,
+/// idle and refused-login exits must never advance the expected storage epoch.
+pub enum RailwayOutcome {
+    NoCheckpoint,
+    CheckpointConfirmed {
+        generation: u64,
+        session_result: Result<(), crate::launch::LaunchError>,
+    },
 }
 
 async fn initial_kind(stream: &TcpStream, deadline: Instant) -> Result<InitialKind, RailwayError> {
@@ -81,13 +92,20 @@ async fn serve_status(mut stream: TcpStream, deadline: Instant) -> Result<(), Ra
     }
     Err(RailwayError::Connection("status poll budget exhausted"))
 }
-pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
+pub fn run(
+    config: RailwayConfig,
+    persistence: &crate::session_lifecycle::SessionPersistence,
+) -> Result<RailwayOutcome, RailwayError> {
+    persistence
+        .require_writable_epoch()
+        .map_err(|_| RailwayError::Setup("persistent epoch exhausted; writable session refused"))?;
     let process_started = Instant::now();
     let (configuration, bootstrap) = assembly::assemble_railway60()
         .map_err(|_| RailwayError::Setup("fixed in-memory assembly failed"))?;
-    let store = crate::session_custody::optional_from_environment().map_err(|error| {
-        RailwayError::Session(crate::launch::LaunchError::SessionStore(Box::new(error)))
-    })?;
+    let store =
+        crate::session_custody::optional_from_configuration(persistence).map_err(|error| {
+            RailwayError::Session(crate::launch::LaunchError::SessionStore(Box::new(error)))
+        })?;
     let (store, reservation) =
         crate::session_custody::prepare_optional_reservation(store, bootstrap.policy()).map_err(
             |error| {
@@ -113,7 +131,7 @@ pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
         let idle_deadline=railway_config::accept_deadline(process_started,Instant::now()).ok_or(RailwayError::Setup("startup deadline expired"))?;
         let listener=TcpListener::bind(config.bind()).map_err(|_|RailwayError::Setup("TCP25565 bind failed"))?;
         listener.set_nonblocking(true).map_err(|_|RailwayError::Setup("nonblocking listener failed"))?;
-        println!("Original Ironleaf Railway worker listening on TCP25565; disposable world, online authentication, one attempt.");
+        println!("Original Ironleaf Railway worker listening on TCP25565; explicit session policy, online authentication, one attempt.");
         for _ in 0..1200 {
             if Instant::now()>=idle_deadline { return Ok(None); }
             match listener.accept() {
@@ -145,7 +163,19 @@ pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
         Ok(None)
     });
     drop(runtime); // external process timeout also bounds residual teardown
-    if let Some((custody, session_result)) = result? {
+    let terminal = match result {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            if matches!(error, RailwayError::Session(ref inner) if !matches!(inner, crate::launch::LaunchError::Runtime(_)))
+            {
+                if let Some(mut store) = store {
+                    store.retain_uncertain_session();
+                }
+            }
+            return Err(error);
+        }
+    };
+    if let Some((custody, session_result)) = terminal {
         let Some(store) = store else {
             eprintln!(
                 "Private session retained at library boundary; default Railway has no persistent root. Reconnect persistence unsupported; process exit discards memory."
@@ -163,10 +193,14 @@ pub fn run(config: RailwayConfig) -> Result<(), RailwayError> {
             "Private world/player session checkpoint confirmed generation={}",
             saved.generation
         );
+        let generation = saved.generation;
         drop(saved);
-        session_result.map_err(RailwayError::Session)?;
+        return Ok(RailwayOutcome::CheckpointConfirmed {
+            generation,
+            session_result,
+        });
     }
-    Ok(())
+    Ok(RailwayOutcome::NoCheckpoint)
 }
 
 #[cfg(test)]
@@ -177,6 +211,28 @@ mod tests {
         primitive::encode_varint,
     };
     use std::io::{Read, Write};
+
+    #[test]
+    fn terminal_epoch_cannot_start_a_mutation_capable_session() -> Result<(), String> {
+        let persistence = crate::session_lifecycle::SessionPersistence::from_pair(
+            Some(
+                std::env::temp_dir()
+                    .join("ironleaf-terminal-epoch-never-opened")
+                    .into_os_string(),
+            ),
+            Some(u64::MAX.to_string().into()),
+        )
+        .map_err(|_| "terminal epoch fixture configuration")?;
+        let config = RailwayConfig::new("01010101-0101-0101-0101-010101010101")
+            .map_err(|_| "membership fixture configuration")?;
+        assert!(matches!(
+            run(config, &persistence),
+            Err(RailwayError::Setup(
+                "persistent epoch exhausted; writable session refused"
+            ))
+        ));
+        Ok(())
+    }
 
     fn pair() -> Result<(TcpStream, TcpStream), String> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
