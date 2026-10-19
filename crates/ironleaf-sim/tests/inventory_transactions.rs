@@ -1,7 +1,7 @@
 //! Original offline fixtures; no game executable or reference implementation.
 use ironleaf_sim::inventory::{
-    ClickButton, Inventory, InventoryAction, InventoryLayout, InventorySession,
-    InventoryTransactionError, ItemId, Stack,
+    ClickButton, DistributionPolicy, DistributionTargets, Inventory, InventoryAction,
+    InventoryLayout, InventorySession, InventoryTransactionError, ItemId, Stack,
 };
 
 type TestResult = Result<(), String>;
@@ -536,6 +536,313 @@ fn exhaustive_short_click_sequences_conserve_each_item_and_close_without_loss() 
                         Err(error) => return Err(format!("{error:?}")),
                     }
                     assert_eq!(totals(&inventory, &session), total);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn distribution(slots: &[usize], policy: DistributionPolicy) -> Result<InventoryAction, String> {
+    let mut targets = DistributionTargets::EMPTY;
+    for slot in slots {
+        targets
+            .insert(*slot)
+            .map_err(|error| format!("{error:?}"))?;
+    }
+    Ok(InventoryAction::Distribute { targets, policy })
+}
+
+#[test]
+fn distribution_mask_is_unique_bounded_and_covers_all_four_words() -> TestResult {
+    let mut targets = DistributionTargets::EMPTY;
+    assert!(targets.is_empty());
+    for slot in [0, 63, 64, 127, 128, 191, 192, 255] {
+        assert_eq!(targets.insert(slot), Ok(true));
+        assert_eq!(targets.insert(slot), Ok(false));
+        assert!(targets.contains(slot));
+    }
+    assert_eq!(targets.len(), 8);
+    let before = targets;
+    for slot in [256, usize::MAX] {
+        assert_eq!(
+            targets.insert(slot),
+            Err(InventoryTransactionError::UnsupportedSlot)
+        );
+        assert!(!targets.contains(slot));
+        assert_eq!(targets, before);
+    }
+    assert_eq!(DistributionTargets::from_mask(targets.mask()), targets);
+    let (mut inventory, _, layout) = fixture(256, 256)?;
+    let mut session = InventorySession::with_cursor(Some(stack(1, 256)?));
+    let total = totals(&inventory, &session);
+    let action = InventoryAction::Distribute {
+        targets: DistributionTargets::from_mask([u64::MAX; 4]),
+        policy: DistributionPolicy::OneEach,
+    };
+    session
+        .prepare(&mut inventory, layout, 0, action, 256)
+        .map_err(|error| format!("{error:?}"))?
+        .commit();
+    let each = Some(stack(1, 1)?);
+    assert!(inventory.slots().iter().all(|value| *value == each));
+    assert_eq!(session.cursor(), None);
+    assert_eq!(totals(&inventory, &session), total);
+    Ok(())
+}
+
+#[test]
+fn even_distribution_uses_initial_portions_and_keeps_clipped_remainder() -> TestResult {
+    for (existing, expected, left) in [([0, 0, 0], [2, 2, 2], 2), ([0, 7, 3], [2, 8, 5], 3)] {
+        let (mut inventory, _, layout) = fixture(4, 8)?;
+        for (slot, count) in existing.into_iter().enumerate() {
+            if count != 0 {
+                set(&mut inventory, slot, 1, count)?;
+            }
+        }
+        set(&mut inventory, 3, 2, 7)?;
+        let mut session = InventorySession::with_cursor(Some(stack(1, 8)?));
+        let total = totals(&inventory, &session);
+        apply(
+            &mut inventory,
+            &mut session,
+            layout,
+            distribution(&[2, 0, 1], DistributionPolicy::EvenEach)?,
+        )?;
+        for (slot, count) in expected.into_iter().enumerate() {
+            assert_eq!(inventory.slots()[slot], Some(stack(1, count)?));
+        }
+        assert_eq!(inventory.slots()[3], Some(stack(2, 7)?));
+        assert_eq!(session.cursor(), Some(stack(1, left)?));
+        assert_eq!(session.revision(), 1);
+        assert_eq!(totals(&inventory, &session), total);
+    }
+    Ok(())
+}
+
+#[test]
+fn one_each_and_exact_even_exhaustion_conserve_cursor_and_storage() -> TestResult {
+    for (policy, carried, existing, expected, cursor) in [
+        (DistributionPolicy::OneEach, 5, 7, [1, 8, 1], Some(2)),
+        (DistributionPolicy::OneEach, 3, 0, [1, 1, 1], None),
+        (DistributionPolicy::EvenEach, 6, 0, [2, 2, 2], None),
+    ] {
+        let (mut inventory, _, layout) = fixture(3, 8)?;
+        if existing != 0 {
+            set(&mut inventory, 1, 1, existing)?;
+        }
+        let mut session = InventorySession::with_cursor(Some(stack(1, carried)?));
+        let total = totals(&inventory, &session);
+        apply(
+            &mut inventory,
+            &mut session,
+            layout,
+            distribution(&[0, 1, 2], policy)?,
+        )?;
+        for (slot, count) in expected.into_iter().enumerate() {
+            assert_eq!(inventory.slots()[slot], Some(stack(1, count)?));
+        }
+        assert_eq!(session.cursor().map(|value| value.count()), cursor);
+        assert_eq!(totals(&inventory, &session), total);
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_distribution_targets_and_counts_leave_both_owners_unchanged() -> TestResult {
+    let mut inventory = Inventory::new(5, 5, 8).map_err(|error| format!("{error:?}"))?;
+    let layout = InventoryLayout::new(5, 1..4, 1..2).map_err(|error| format!("{error:?}"))?;
+    set(&mut inventory, 2, 2, 1)?;
+    set(&mut inventory, 3, 1, 8)?;
+    let mut session = InventorySession::with_cursor(Some(stack(1, 2)?));
+    let before_inventory = inventory.clone();
+    let before_session = session.clone();
+    for policy in [DistributionPolicy::EvenEach, DistributionPolicy::OneEach] {
+        for (slots, expected) in [
+            (vec![], InventoryTransactionError::DistributionTargetCount),
+            (
+                vec![1, 2, 3],
+                InventoryTransactionError::DistributionTargetCount,
+            ),
+            (vec![1, 0], InventoryTransactionError::UnsupportedSlot),
+            (vec![1, 4], InventoryTransactionError::UnsupportedSlot),
+            (vec![1, 5], InventoryTransactionError::UnsupportedSlot),
+            (vec![1, 255], InventoryTransactionError::UnsupportedSlot),
+            (
+                vec![1, 2],
+                InventoryTransactionError::IneligibleDistributionTarget,
+            ),
+            (
+                vec![1, 3],
+                InventoryTransactionError::IneligibleDistributionTarget,
+            ),
+        ] {
+            assert_eq!(
+                session
+                    .prepare(&mut inventory, layout, 0, distribution(&slots, policy)?, 5)
+                    .err(),
+                Some(expected)
+            );
+            assert_eq!(inventory, before_inventory);
+            assert_eq!(session, before_session);
+        }
+    }
+    session = InventorySession::new();
+    assert_eq!(
+        session
+            .prepare(
+                &mut inventory,
+                layout,
+                0,
+                distribution(&[1], DistributionPolicy::OneEach)?,
+                5
+            )
+            .err(),
+        Some(InventoryTransactionError::EmptyCursor)
+    );
+    assert_eq!(inventory, before_inventory);
+    assert_eq!(session, InventorySession::new());
+    Ok(())
+}
+
+#[test]
+fn distribution_preview_drop_stale_replay_and_staging_limits_are_atomic() -> TestResult {
+    let (mut inventory, _, layout) = fixture(3, 8)?;
+    let mut session = InventorySession::with_cursor(Some(stack(1, 5)?));
+    let action = distribution(&[0, 1], DistributionPolicy::EvenEach)?;
+    let before_inventory = inventory.clone();
+    let before_session = session.clone();
+    for _failure in ["encode", "output-admission"] {
+        let prepared = session
+            .prepare(&mut inventory, layout, 0, action, 3)
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(
+            prepared.inventory().slots(),
+            &[Some(stack(1, 2)?), Some(stack(1, 2)?), None]
+        );
+        assert_eq!(prepared.cursor(), Some(stack(1, 1)?));
+        assert_eq!(prepared.revision(), 1);
+        drop(prepared);
+        assert_eq!(inventory, before_inventory);
+        assert_eq!(session, before_session);
+    }
+    for budget in [2, 257] {
+        assert_eq!(
+            session
+                .prepare(&mut inventory, layout, 0, action, budget)
+                .err(),
+            Some(InventoryTransactionError::StagingLimit)
+        );
+        assert_eq!(inventory, before_inventory);
+        assert_eq!(session, before_session);
+    }
+    for revision in [1, u64::MAX] {
+        assert_eq!(
+            session
+                .prepare(&mut inventory, layout, revision, action, 3)
+                .err(),
+            Some(InventoryTransactionError::StaleRevision {
+                expected: revision,
+                actual: 0
+            })
+        );
+        assert_eq!(inventory, before_inventory);
+        assert_eq!(session, before_session);
+    }
+    apply(&mut inventory, &mut session, layout, action)?;
+    let committed_inventory = inventory.clone();
+    let committed_session = session.clone();
+    assert_eq!(
+        session.prepare(&mut inventory, layout, 0, action, 3).err(),
+        Some(InventoryTransactionError::StaleRevision {
+            expected: 0,
+            actual: 1
+        })
+    );
+    assert_eq!(inventory, committed_inventory);
+    assert_eq!(session, committed_session);
+    Ok(())
+}
+
+#[test]
+fn distribution_remainder_keeps_pickup_origin_for_close() -> TestResult {
+    let (mut inventory, mut session, layout) = fixture(4, 8)?;
+    set(&mut inventory, 3, 1, 5)?;
+    let total = totals(&inventory, &session);
+    apply(
+        &mut inventory,
+        &mut session,
+        layout,
+        click(3, ClickButton::Left),
+    )?;
+    apply(
+        &mut inventory,
+        &mut session,
+        layout,
+        distribution(&[0, 1], DistributionPolicy::EvenEach)?,
+    )?;
+    assert_eq!(session.cursor(), Some(stack(1, 1)?));
+    apply(&mut inventory, &mut session, layout, InventoryAction::Close)?;
+    assert_eq!(
+        inventory.slots(),
+        &[
+            Some(stack(1, 2)?),
+            Some(stack(1, 2)?),
+            None,
+            Some(stack(1, 1)?)
+        ]
+    );
+    assert_eq!(session.cursor(), None);
+    assert_eq!(totals(&inventory, &session), total);
+    Ok(())
+}
+
+#[test]
+fn finite_distribution_capacities_and_masks_conserve_each_item() -> TestResult {
+    for policy in [DistributionPolicy::EvenEach, DistributionPolicy::OneEach] {
+        for carried in 1..=8 {
+            for first in 0..=8 {
+                for second in 0..=8 {
+                    for mask in 1..8 {
+                        let (mut inventory, _, layout) = fixture(4, 8)?;
+                        if first != 0 {
+                            set(&mut inventory, 0, 1, first)?;
+                        }
+                        if second != 0 {
+                            set(&mut inventory, 1, 1, second)?;
+                        }
+                        set(&mut inventory, 3, 2, 7)?;
+                        let mut session = InventorySession::with_cursor(Some(stack(1, carried)?));
+                        let total = totals(&inventory, &session);
+                        let before_inventory = inventory.clone();
+                        let before_session = session.clone();
+                        let action = InventoryAction::Distribute {
+                            targets: DistributionTargets::from_mask([mask, 0, 0, 0]),
+                            policy,
+                        };
+                        match session.prepare(&mut inventory, layout, 0, action, 4) {
+                            Ok(prepared) => {
+                                prepared.commit();
+                            }
+                            Err(
+                                InventoryTransactionError::DistributionTargetCount
+                                | InventoryTransactionError::IneligibleDistributionTarget,
+                            ) => {
+                                assert_eq!(inventory, before_inventory);
+                                assert_eq!(session, before_session);
+                            }
+                            Err(error) => return Err(format!("{error:?}")),
+                        }
+                        assert_eq!(totals(&inventory, &session), total);
+                        assert_eq!(inventory.slots()[3], Some(stack(2, 7)?));
+                        assert!(
+                            inventory
+                                .slots()
+                                .iter()
+                                .flatten()
+                                .all(|value| (1..=8).contains(&value.count()))
+                        );
+                    }
                 }
             }
         }

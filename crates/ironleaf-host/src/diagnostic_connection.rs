@@ -84,6 +84,7 @@ pub struct InboundFrameMetadata {
 pub struct BoundedDiagnostics {
     pub last_movement_refusal: Option<crate::gameplay_slice::MovementRefusal>,
     pub last_inventory_refusal: Option<crate::gameplay_slice::InventoryRefusal>,
+    pub last_inventory_refusal_request: Option<crate::gameplay_slice::InventoryRefusalRequest>,
     pub inventory_refusals: u16,
     pub polls: usize,
     pub frames: usize,
@@ -255,6 +256,11 @@ impl<T: BoundedTransport> BoundedConnection<T> {
         BoundedDiagnostics {
             last_movement_refusal: self.inner.bootstrap.gameplay().last_movement_refusal(),
             last_inventory_refusal: self.inner.bootstrap.gameplay().last_inventory_refusal(),
+            last_inventory_refusal_request: self
+                .inner
+                .bootstrap
+                .gameplay()
+                .last_inventory_refusal_request(),
             inventory_refusals: self.inner.bootstrap.gameplay().inventory_refusals(),
             polls: self.inner.polls,
             frames: self.inner.frames,

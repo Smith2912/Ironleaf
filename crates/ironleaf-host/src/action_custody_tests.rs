@@ -648,6 +648,199 @@ fn predicted_transfer_frame(state: i32, slot: i16, pickup: bool) -> Result<Vec<u
     wire(0x12, &body)
 }
 
+fn drag_frame(
+    state: i32,
+    slot: i16,
+    button: u8,
+    changes: &[(i16, u8)],
+    cursor: u8,
+) -> Result<Vec<u8>, String> {
+    let mut body = vec![0];
+    let (encoded, length) = ironleaf_wire::primitive::encode_varint(state);
+    body.extend_from_slice(&encoded[..length]);
+    body.extend_from_slice(&slot.to_be_bytes());
+    body.extend([button, 5, changes.len() as u8]);
+    for (slot, count) in changes {
+        body.extend_from_slice(&slot.to_be_bytes());
+        body.extend([1, 1, *count, 0, 0]);
+    }
+    if cursor == 0 {
+        body.push(0);
+    } else {
+        body.extend([1, 1, cursor, 0, 0]);
+    }
+    wire(0x12, &body)
+}
+
+#[test]
+fn drag_start_add_end_and_close_survive_coalescing_and_every_byte_split() -> Result<(), String> {
+    let mut frames = predicted_transfer_frame(0, 36, true)?;
+    frames.extend(drag_frame(0, -999, 0, &[], 8)?);
+    frames.extend(drag_frame(0, 9, 1, &[], 8)?);
+    frames.extend(drag_frame(0, 10, 1, &[], 8)?);
+    frames.extend(drag_frame(0, -999, 2, &[(9, 4), (10, 4)], 0)?);
+    frames.extend(wire(0x13, &[0])?);
+    for split in 0..=frames.len() {
+        let (mut c, t) = ready()?;
+        if split != 0 {
+            send(&mut c, &t, frames[..split].to_vec())?;
+        }
+        if split != frames.len() {
+            send(&mut c, &t, frames[split..].to_vec())?;
+        }
+        for _ in 0..128 {
+            c.poll().map_err(show)?;
+        }
+        let g = c.bootstrap().gameplay();
+        assert_eq!(g.inventory_state(), 3, "split{split}");
+        assert_eq!(g.inventory_refusals(), 0);
+        assert_eq!(g.host().cursor(), None);
+        for slot in [9, 10] {
+            assert_eq!(
+                g.host().actor().map_err(show)?.inventory.slots()[slot].map(|value| value.count()),
+                Some(4)
+            );
+        }
+        assert_eq!(total_items(&c)?, 8);
+        assert!(!c.is_closed());
+        c.close();
+        assert_eq!(t.borrow().drops, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn right_drag_then_selected_hotbar_placement_uses_distributed_authoritative_count()
+-> Result<(), String> {
+    let (mut c, t) = ready()?;
+    send(&mut c, &t, predicted_transfer_frame(0, 36, true)?)?;
+    let mut frames = drag_frame(1, -999, 4, &[], 8)?;
+    frames.extend(drag_frame(1, 38, 5, &[], 8)?);
+    frames.extend(drag_frame(1, 9, 5, &[], 8)?);
+    frames.extend(drag_frame(1, -999, 6, &[(38, 1), (9, 1)], 6)?);
+    send(&mut c, &t, frames)?;
+    for _ in 0..64 {
+        c.poll().map_err(show)?;
+    }
+    assert_eq!(total_items(&c)?, 8);
+    assert_eq!(
+        c.bootstrap()
+            .gameplay()
+            .host()
+            .cursor()
+            .map(|value| value.count()),
+        Some(6)
+    );
+    let selected = ServerboundGameplay::SelectedSlot(2);
+    let payload = ironleaf_java::gameplay::encode_serverbound(
+        &selected,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    send(&mut c, &t, wire(selected.id(), payload.as_bytes())?)?;
+    let place = ServerboundGameplay::UseItemOn(ironleaf_java::gameplay::UseItemOn {
+        hand: 0,
+        packed_position: ironleaf_java::packed_position::pack(9, 0, 8).map_err(show)?,
+        face: 1,
+        relative_hit: [0.5; 3],
+        inside: false,
+        world_border_hit: false,
+        sequence: 1,
+    });
+    let payload = ironleaf_java::gameplay::encode_serverbound(
+        &place,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    send(&mut c, &t, wire(place.id(), payload.as_bytes())?)?;
+    assert_eq!(revision(&c), 1);
+    assert_eq!(total_items(&c)?, 7);
+    assert_eq!(
+        c.bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()[2],
+        None
+    );
+    assert_eq!(
+        c.bootstrap()
+            .gameplay()
+            .host()
+            .cursor()
+            .map(|value| value.count()),
+        Some(6)
+    );
+    let (editor, actor, cursor) = c.close_into_session_parts().map_err(show)?;
+    let custody =
+        crate::session_custody::SessionCustody::from_parts(editor, actor, cursor, [7; 16]);
+    let record = custody.record([4; 16]).map_err(show)?;
+    let bytes =
+        ironleaf_storage::playable::encode_playable_record(&record, crate::session_custody::LIMITS)
+            .map_err(show)?;
+    let record =
+        ironleaf_storage::playable::decode_playable_record(&bytes, crate::session_custody::LIMITS)
+            .map_err(show)?;
+    let restored = crate::session_custody::SessionCustody::from_record(&record, 1).map_err(show)?;
+    assert_eq!(restored.item_count(), 7);
+    assert_eq!(
+        restored.cursor().cursor().map(|value| value.count()),
+        Some(6)
+    );
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}
+
+#[test]
+fn failed_drag_transport_output_retains_committed_cursor_and_storage_for_handback()
+-> Result<(), String> {
+    let (mut c, t) = ready()?;
+    send(&mut c, &t, predicted_transfer_frame(0, 36, true)?)?;
+    send(&mut c, &t, drag_frame(1, -999, 4, &[], 8)?)?;
+    send(&mut c, &t, drag_frame(1, 9, 5, &[], 8)?)?;
+    t.borrow_mut().write_override = Some(0);
+    send(&mut c, &t, drag_frame(1, -999, 6, &[(9, 1)], 7)?)?;
+    assert_eq!(
+        c.bootstrap()
+            .gameplay()
+            .host()
+            .cursor()
+            .map(|value| value.count()),
+        Some(7)
+    );
+    assert_eq!(total_items(&c)?, 8);
+    c.inner.transport.as_mut().ok_or("transport")?.bad_write = true;
+    let mut failed = false;
+    for _ in 0..24 {
+        if c.poll().is_err() {
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed && c.is_closed());
+    assert_eq!(total_items(&c)?, 8);
+    let (editor, actor, cursor) = c.into_session_parts().map_err(show)?;
+    let custody =
+        crate::session_custody::SessionCustody::from_parts(editor, actor, cursor, [7; 16]);
+    assert_eq!(custody.item_count(), 8);
+    assert_eq!(
+        custody.actor().inventory.slots()[9].map(|value| value.count()),
+        Some(1)
+    );
+    assert_eq!(
+        custody.cursor().cursor().map(|value| value.count()),
+        Some(7)
+    );
+    assert_eq!(t.borrow().drops, 1);
+    Ok(())
+}
+
 #[test]
 fn pipelined_pickup_place_interleaved_base_and_replay_survive_every_frame_split()
 -> Result<(), String> {

@@ -6,15 +6,18 @@ implementation, tests and project-authored docs use the proprietary notice in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Historical grants and third-party
 notices remain; no copyrightability or legal-clearance guarantee is claimed.
 
-This rewrite targets Java 26.3 first. It provides bounded library contracts,
-original simulation and persistence, configuration candidates and an opt-in
-experimental status-only host. It is not yet a playable or authenticated server.
-The latest implementation milestone is M60, which adds bounded response-body
-staging and a gated native/HTTPS authentication plan. The explicit configuration
-preamble and original offer-first constructor remain available.
-All 636 original tests passed across 104 nonempty binaries.
-Offline reference progression is separate parent-reported evidence,
-not online authentication or client compatibility.
+This rewrite targets Java 26.3 first. Its controlled test host connects the
+original online authentication, configuration, loading, bounded Play, inventory
+and checkpoint owners. The published `ad6d0467` milestone includes a synthetic
+digging yard and cursor sequencing repairs. Real-client inventory acceptance is
+still open: the latest test reached Play and saved, but recorded unsupported
+inventory gestures. A successful session or save is not a complete playtest.
+
+The current followup adds original atomic left/right cursor distribution and
+bounded drag intent. See [the drag milestone](docs/INVENTORY_DRAG_MILESTONE.md)
+for its exact policy, tests and compatibility limits. Jumping, general physics,
+crafting, equipment and item effects remain unfinished. Exact vanilla world
+generation is tracked separately; the artificial yard establishes no parity.
 
 Read [current status](docs/DEVELOPER_STATUS.md),
 [the playable critical path](docs/PLAYABLE_SLICE_CRITICAL_PATH.md),
@@ -30,8 +33,10 @@ Archived baseline governance is not active product guidance or deployment input.
 
 ## Build and validation
 
-Use an installed Rust toolchain supporting edition 2024/MSRV 1.85. The Cargo graph
-contains only ten internal path crates; no registry dependencies need downloading.
+Use an installed Rust toolchain supporting edition 2024/MSRV 1.85. The workspace
+reuses its original path crates; optional native authentication/runtime features
+also use the exact dependencies in Cargo.lock. Offline checks require their
+existing cache and platform prerequisites.
 
 ```sh
 cargo fmt --all -- --check

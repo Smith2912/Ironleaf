@@ -18,12 +18,14 @@ use ironleaf_java::{
 use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::ground_locomotion::{GroundControls, GroundMotionError, GroundMotionState};
 use ironleaf_sim::inventory::{
-    ClickButton, Inventory, InventoryAction, InventoryLayout, ItemId, Stack,
+    ClickButton, DistributionPolicy, DistributionTargets, Inventory, InventoryAction,
+    InventoryLayout, ItemId, Stack,
 };
 
 pub const MAXIMUM_INPUTS: u16 = 256;
 pub const OUTBOX_SLOTS: usize = 4;
 pub const MAXIMUM_PIPELINED_INVENTORY_CLICKS: usize = 16;
+pub const MAXIMUM_INVENTORY_DRAG_TICKS: u64 = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryRefusal {
@@ -36,6 +38,9 @@ pub enum InventoryRefusal {
     Replay,
     PredictionMismatch,
     HistoryExhausted,
+    DragPhase,
+    DragInterrupted,
+    DragTarget,
 }
 impl InventoryRefusal {
     pub fn label(self) -> &'static str {
@@ -49,6 +54,34 @@ impl InventoryRefusal {
             Self::Replay => "replay",
             Self::PredictionMismatch => "prediction-mismatch",
             Self::HistoryExhausted => "history-exhausted",
+            Self::DragPhase => "drag-phase",
+            Self::DragInterrupted => "drag-interrupted",
+            Self::DragTarget => "drag-target",
+        }
+    }
+}
+
+/// Bounded gesture metadata only: no item identity, contents, hashes or peer data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InventoryRefusalRequest {
+    pub mode: u8,
+    pub button: i8,
+    pub slot: i16,
+    pub changed_slots: u8,
+    pub state_relation: InventoryStateRelation,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryStateRelation {
+    Older,
+    Current,
+    Future,
+}
+impl InventoryStateRelation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Older => "older",
+            Self::Current => "current",
+            Self::Future => "future",
         }
     }
 }
@@ -94,6 +127,18 @@ impl InventoryClickHistory {
     }
 }
 const _: () = assert!(core::mem::size_of::<InventoryClickHistory>() <= 8192);
+
+/// Intent only. The cursor and every item remain in existing inventory custody
+/// until the final server-derived transaction and its output are prepared.
+#[derive(Debug, Clone, Copy)]
+struct InventoryDrag {
+    policy: DistributionPolicy,
+    targets: DistributionTargets,
+    inventory_revision: u64,
+    wire_state: i32,
+    cursor: Stack,
+    started_tick: u64,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct GameplayMapping {
@@ -178,6 +223,9 @@ pub enum GameplayReport {
     },
     InventoryApplied {
         state_id: i32,
+    },
+    InventoryDragCollected {
+        targets: u8,
     },
     InventoryCloseDeferred,
     Teleport {
@@ -294,7 +342,9 @@ pub struct GameplaySlice {
     selected: u8,
     inventory_state: i32,
     inventory_clicks: InventoryClickHistory,
+    inventory_drag: Option<InventoryDrag>,
     last_inventory_refusal: Option<InventoryRefusal>,
+    last_inventory_refusal_request: Option<InventoryRefusalRequest>,
     inventory_refusals: u16,
     close_pending: bool,
     inputs: u16,
@@ -352,7 +402,9 @@ impl GameplaySlice {
             selected: 0,
             inventory_state: 0,
             inventory_clicks: InventoryClickHistory::EMPTY,
+            inventory_drag: None,
             last_inventory_refusal: None,
+            last_inventory_refusal_request: None,
             inventory_refusals: 0,
             close_pending: false,
             inputs: 0,
@@ -441,6 +493,9 @@ impl GameplaySlice {
     pub fn inventory_refusals(&self) -> u16 {
         self.inventory_refusals
     }
+    pub fn last_inventory_refusal_request(&self) -> Option<InventoryRefusalRequest> {
+        self.last_inventory_refusal_request
+    }
     pub fn accepted_inputs(&self) -> u16 {
         self.inputs
     }
@@ -471,6 +526,9 @@ impl GameplaySlice {
     }
     fn install(&mut self, packets: &[OutputPacket]) {
         // Private callers only: empty queue and fixed <=4 packet plans preflighted.
+        // Any published correction or other response interrupts item-free drag
+        // intent. Output preparation failure never reaches this publication.
+        self.inventory_drag = None;
         self.outbox[..packets.len()].copy_from_slice(packets);
         self.queued = packets.len();
     }
@@ -584,6 +642,9 @@ impl GameplaySlice {
                 reason: InventoryRefusal::DeferredClose,
             });
         }
+        if request.mode == 5 {
+            return self.drag_request(&request);
+        }
         let slot = InventoryLayout::player_menu_slot(request.slot).ok();
         let action = match (request.mode, request.button, slot) {
             (0, 0, Some(slot)) => Some(InventoryAction::Click {
@@ -613,21 +674,124 @@ impl GameplaySlice {
         if request.opaque_components {
             return self.refuse_inventory(InventoryRefusal::UnsupportedComponents);
         }
-        let current = request.state_id == self.inventory_state;
-        if !current {
-            if request.state_id > self.inventory_state {
-                return self.refuse_inventory(InventoryRefusal::FutureState);
-            }
-            if !self.inventory_clicks.continues(self.inventory_state)
-                || !self.inventory_clicks.knows_base(request.state_id)
-            {
-                return self.refuse_inventory(InventoryRefusal::UnknownOrExpiredState);
-            }
-            if self.inventory_clicks.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
-                return self.refuse_inventory(InventoryRefusal::HistoryExhausted);
-            }
+        if let Some(reason) = self.inventory_base_refusal(request.state_id) {
+            return self.refuse_inventory(reason);
         }
-        self.transact_click(action, &request, current)
+        self.transact_click(
+            action,
+            &request,
+            request.state_id == self.inventory_state,
+            false,
+        )
+    }
+    fn inventory_base_refusal(&self, state: i32) -> Option<InventoryRefusal> {
+        if state == self.inventory_state {
+            None
+        } else if state > self.inventory_state {
+            Some(InventoryRefusal::FutureState)
+        } else if !self.inventory_clicks.continues(self.inventory_state)
+            || !self.inventory_clicks.knows_base(state)
+        {
+            Some(InventoryRefusal::UnknownOrExpiredState)
+        } else if self.inventory_clicks.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
+            Some(InventoryRefusal::HistoryExhausted)
+        } else {
+            None
+        }
+    }
+    /// Mode5 phase scalars are finite maintainer-observed facts. This implements
+    /// the original controlled EvenEach/OneEach policy; final predictions must
+    /// match the server candidate even at a current wire state. No creative fill.
+    fn drag_request(
+        &mut self,
+        request: &play_inventory_request::InventoryRequest,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let (policy, phase) = match request.button {
+            0..=2 => (DistributionPolicy::EvenEach, request.button),
+            4..=6 => (DistributionPolicy::OneEach, request.button - 4),
+            _ => return self.refuse_inventory(InventoryRefusal::UnsupportedMode),
+        };
+        if request.opaque_components {
+            return self.refuse_inventory(InventoryRefusal::UnsupportedComponents);
+        }
+        if let Some(reason) = self.inventory_base_refusal(request.state_id) {
+            return self.refuse_inventory(reason);
+        }
+        let Some(cursor) = self.host.cursor() else {
+            return self.refuse_inventory(InventoryRefusal::DragPhase);
+        };
+        let unchanged_prediction = request.changed_mask == 0
+            && request.carried
+                == Some(play_inventory_request::PredictedStack {
+                    item_id: self.mapping.item_id,
+                    count: cursor.count(),
+                });
+        if phase == 0 {
+            // Start/end do not select a destination. Accept the structurally
+            // decoded sentinel or menu scalar without inventing a -999-only rule.
+            if self.inventory_drag.is_some() || !unchanged_prediction {
+                return self.refuse_inventory(InventoryRefusal::DragPhase);
+            }
+            self.inventory_drag = Some(InventoryDrag {
+                policy,
+                targets: DistributionTargets::EMPTY,
+                inventory_revision: self.host.inventory_session_revision(),
+                wire_state: self.inventory_state,
+                cursor,
+                started_tick: self.ground.tick(),
+            });
+            return Ok(GameplayReport::InventoryDragCollected { targets: 0 });
+        }
+        let Some(mut drag) = self.inventory_drag else {
+            return self.refuse_inventory(InventoryRefusal::DragPhase);
+        };
+        if drag.policy != policy
+            || drag.inventory_revision != self.host.inventory_session_revision()
+            || drag.wire_state != self.inventory_state
+            || drag.cursor != cursor
+            || self.ground.tick().saturating_sub(drag.started_tick) > MAXIMUM_INVENTORY_DRAG_TICKS
+        {
+            return self.refuse_inventory(InventoryRefusal::DragInterrupted);
+        }
+        if phase == 1 {
+            if !unchanged_prediction {
+                return self.refuse_inventory(InventoryRefusal::PredictionMismatch);
+            }
+            let Ok(slot) = InventoryLayout::player_menu_slot(request.slot) else {
+                return self.refuse_inventory(InventoryRefusal::DragTarget);
+            };
+            let inventory = self
+                .host
+                .actor()
+                .map_err(|_| GameplaySliceError::ActorUnavailable)?
+                .inventory;
+            let eligible = inventory.slots()[slot].is_none_or(|stack| {
+                stack.item() == cursor.item() && stack.count() < inventory.max_count()
+            });
+            if !eligible || (!drag.targets.contains(slot) && drag.targets.len() >= cursor.count()) {
+                return self.refuse_inventory(InventoryRefusal::DragTarget);
+            }
+            // The mapped storage slot is below36, hence below the model's256 cap.
+            if drag.targets.insert(slot).is_err() {
+                return Err(GameplaySliceError::Mapping);
+            }
+            self.inventory_drag = Some(drag);
+            return Ok(GameplayReport::InventoryDragCollected {
+                targets: drag.targets.len() as u8,
+            });
+        }
+        if drag.targets.is_empty() {
+            return self.refuse_inventory(InventoryRefusal::DragTarget);
+        }
+        self.transact_click(
+            InventoryAction::Distribute {
+                targets: drag.targets,
+                policy,
+            },
+            request,
+            request.state_id == self.inventory_state,
+            true,
+        )
     }
     fn refuse_inventory(
         &mut self,
@@ -653,6 +817,7 @@ impl GameplaySlice {
         action: InventoryAction,
         request: &play_inventory_request::InventoryRequest,
         current: bool,
+        require_prediction: bool,
     ) -> Result<GameplayReport, GameplaySliceError> {
         let state = self
             .inventory_state
@@ -689,7 +854,7 @@ impl GameplaySlice {
         };
         let refused = if !current && history.contains(key) {
             Some(InventoryRefusal::Replay)
-        } else if !current
+        } else if (!current || require_prediction)
             && !Self::prediction_matches(
                 mapping,
                 request,
@@ -1453,11 +1618,27 @@ impl GameplaySlice {
             if self.teleport.pending().is_some() {
                 return Err(GameplaySliceError::PendingPosition);
             }
-            self.inventory_request(request)?
+            let metadata = InventoryRefusalRequest {
+                mode: request.mode,
+                button: request.button,
+                slot: request.slot,
+                changed_slots: request.changed_slots,
+                state_relation: match request.state_id.cmp(&self.inventory_state) {
+                    core::cmp::Ordering::Less => InventoryStateRelation::Older,
+                    core::cmp::Ordering::Equal => InventoryStateRelation::Current,
+                    core::cmp::Ordering::Greater => InventoryStateRelation::Future,
+                },
+            };
+            let report = self.inventory_request(request)?;
+            if matches!(report, GameplayReport::InventoryRefused { .. }) {
+                self.last_inventory_refusal_request = Some(metadata);
+            }
+            report
         } else if id == 0x13 {
             ironleaf_java::play_controls::decode(id, payload, 0)
                 .map_err(GameplaySliceError::Control)?;
             if self.teleport.pending().is_some() {
+                self.inventory_drag = None;
                 self.close_pending = true;
                 GameplayReport::InventoryCloseDeferred
             } else {

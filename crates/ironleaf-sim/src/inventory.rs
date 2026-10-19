@@ -248,6 +248,58 @@ pub enum ClickButton {
     Right,
 }
 
+/// Original controlled distribution policy, not a universal 26.3 drag contract.
+/// Capacity-clipped portions remain on the cursor and are never redistributed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DistributionPolicy {
+    /// Initial cursor count divided by the number of targets, rounded down.
+    EvenEach,
+    /// One item to each eligible target.
+    OneEach,
+}
+
+/// Unique internal destinations, bounded independently of any wire slot format.
+/// All bits are validated against the admitted storage layout during prepare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DistributionTargets([u64; 4]);
+
+impl DistributionTargets {
+    pub const EMPTY: Self = Self([0; 4]);
+
+    pub const fn from_mask(mask: [u64; 4]) -> Self {
+        Self(mask)
+    }
+
+    pub const fn mask(self) -> [u64; 4] {
+        self.0
+    }
+
+    pub fn len(self) -> u32 {
+        self.0.iter().map(|word| word.count_ones()).sum()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == [0; 4]
+    }
+
+    pub fn contains(self, slot: usize) -> bool {
+        slot < MAXIMUM_TRANSACTION_SLOTS && self.0[slot / 64] & (1u64 << (slot % 64)) != 0
+    }
+
+    /// Returns whether a new target was added. Repeating a target cannot add a
+    /// second share; hosts may choose to refuse duplicate gesture messages.
+    pub fn insert(&mut self, slot: usize) -> Result<bool, InventoryTransactionError> {
+        if slot >= MAXIMUM_TRANSACTION_SLOTS {
+            return Err(InventoryTransactionError::UnsupportedSlot);
+        }
+        let word = &mut self.0[slot / 64];
+        let bit = 1u64 << (slot % 64);
+        let added = *word & bit == 0;
+        *word |= bit;
+        Ok(added)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryAction {
     Click {
@@ -257,6 +309,11 @@ pub enum InventoryAction {
     SwapHotbar {
         slot: usize,
         hotbar: usize,
+    },
+    /// One atomic candidate across every destination and the remaining cursor.
+    Distribute {
+        targets: DistributionTargets,
+        policy: DistributionPolicy,
     },
     /// Also used on disconnect. Failure retains the live cursor and inventory.
     Close,
@@ -273,6 +330,9 @@ pub enum InventoryTransactionError {
     RevisionOverflow,
     CursorReturnCapacity,
     CursorCountCapacity,
+    EmptyCursor,
+    DistributionTargetCount,
+    IneligibleDistributionTarget,
 }
 
 /// Cursor custody is separate from Inventory so existing placement/debit owners
@@ -396,6 +456,16 @@ impl InventorySession {
                 }
                 candidate.slots.swap(slot, layout.hotbar_slot(hotbar)?);
             }
+            InventoryAction::Distribute { targets, policy } => {
+                distribute(
+                    &mut candidate,
+                    &mut cursor,
+                    &mut origin,
+                    layout,
+                    targets,
+                    policy,
+                )?;
+            }
             InventoryAction::Close => {
                 return_cursor(&mut candidate, &mut cursor, &mut origin, layout)?;
             }
@@ -460,6 +530,59 @@ fn remaining(stack: Stack, count: u32) -> Option<Stack> {
     } else {
         Some(Stack { count, ..stack })
     }
+}
+
+fn distribute(
+    inventory: &mut Inventory,
+    cursor: &mut Option<Stack>,
+    origin: &mut Option<usize>,
+    layout: InventoryLayout,
+    targets: DistributionTargets,
+    policy: DistributionPolicy,
+) -> Result<(), InventoryTransactionError> {
+    let carried = cursor.ok_or(InventoryTransactionError::EmptyCursor)?;
+    let count = targets.len();
+    if count == 0 || count > carried.count {
+        return Err(InventoryTransactionError::DistributionTargetCount);
+    }
+    // Validate every target before changing the private candidate, including
+    // bits beyond the inventory's shape or its admitted storage range.
+    for slot in 0..MAXIMUM_TRANSACTION_SLOTS {
+        if !targets.contains(slot) {
+            continue;
+        }
+        if !layout.admits(slot) {
+            return Err(InventoryTransactionError::UnsupportedSlot);
+        }
+        if inventory.slots[slot]
+            .is_some_and(|stack| stack.item != carried.item || stack.count >= inventory.max_count)
+        {
+            return Err(InventoryTransactionError::IneligibleDistributionTarget);
+        }
+    }
+    let portion = match policy {
+        DistributionPolicy::EvenEach => carried.count / count,
+        DistributionPolicy::OneEach => 1,
+    };
+    let mut left = carried.count;
+    for slot in 0..inventory.slots.len() {
+        if targets.contains(slot) {
+            let existing = inventory.slots[slot].map_or(0, |stack| stack.count);
+            let placed = portion.min(inventory.max_count - existing);
+            // portion * target_count <= initial carried count, so neither
+            // clipping nor iteration order can overspend the cursor.
+            left -= placed;
+            inventory.slots[slot] = Some(Stack {
+                item: carried.item,
+                count: existing + placed,
+            });
+        }
+    }
+    *cursor = remaining(carried, left);
+    if cursor.is_none() {
+        *origin = None;
+    }
+    Ok(())
 }
 
 fn click(

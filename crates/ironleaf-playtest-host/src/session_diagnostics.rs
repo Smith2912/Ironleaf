@@ -21,8 +21,9 @@ pub(crate) fn line(
     counters: BoundedDiagnostics,
 ) -> String {
     let last = counters.last_frame;
+    let inventory = counters.last_inventory_refusal_request;
     format!(
-        "Original session diagnostic event={} reason={} budget={} phase={} play_started={} ready={} loaded={} batch_received={} actions={} polls={} frames={} bytes={} buffered_input={} input_at_close={:?} bootstrap_queued={} gameplay_queued={} pending_output={} last_frame_phase={} last_packet_id={:?} last_payload_bytes={:?} last_movement_refusal={} inventory_refusals={} last_inventory_refusal={} closed={}",
+        "Original session diagnostic event={} reason={} budget={} phase={} play_started={} ready={} loaded={} batch_received={} actions={} polls={} frames={} bytes={} buffered_input={} input_at_close={:?} bootstrap_queued={} gameplay_queued={} pending_output={} last_frame_phase={} last_packet_id={:?} last_payload_bytes={:?} last_movement_refusal={} inventory_refusals={} last_inventory_refusal={} inventory_mode={:?} inventory_button={:?} inventory_slot={:?} inventory_changed_slots={:?} inventory_state_relation={} closed={}",
         event,
         error.map_or("none", DiagnosticError::category),
         counters.budget.map_or("none", |b| b.label()),
@@ -52,6 +53,11 @@ pub(crate) fn line(
         counters
             .last_inventory_refusal
             .map_or("none", |r| r.label()),
+        inventory.map(|r| r.mode),
+        inventory.map(|r| r.button),
+        inventory.map(|r| r.slot),
+        inventory.map(|r| r.changed_slots),
+        inventory.map_or("none", |r| r.state_relation.label()),
         state.closed,
     )
 }
@@ -93,6 +99,7 @@ mod tests {
         BoundedDiagnostics {
             last_movement_refusal: None,
             last_inventory_refusal: None,
+            last_inventory_refusal_request: None,
             inventory_refusals: 0,
             polls: 30,
             frames: 2,
@@ -183,5 +190,32 @@ mod tests {
             assert!(!text.contains('\n'));
             before = after;
         }
+    }
+
+    #[test]
+    fn refused_gesture_metadata_is_numeric_bounded_and_has_no_item_data() {
+        use ironleaf_host::gameplay_slice::{InventoryRefusalRequest, InventoryStateRelation};
+        let mut counters = counters();
+        counters.last_inventory_refusal_request = Some(InventoryRefusalRequest {
+            mode: 5,
+            button: 2,
+            slot: -999,
+            changed_slots: 36,
+            state_relation: InventoryStateRelation::Older,
+        });
+        let text = line("progress", None, state(), counters);
+        for expected in [
+            "inventory_mode=Some(5)",
+            "inventory_button=Some(2)",
+            "inventory_slot=Some(-999)",
+            "inventory_changed_slots=Some(36)",
+            "inventory_state_relation=older",
+        ] {
+            assert!(text.contains(expected));
+        }
+        assert!(text.len() < 1024);
+        assert!(!text.contains('\n'));
+        assert!(!text.contains("item_id"));
+        assert!(!text.contains("hash"));
     }
 }

@@ -579,3 +579,24 @@ execute game/reference classes. ACTION_CUSTODY_INTEGRATION.md records identities
 original policy and uncertainty in the live terminal action. No new reference
 source, archive, asset or registry dataset entered the product; the logo transfer
 remains explicitly blocked. Prior exposure and notices remain unchanged.
+
+## Original controlled inventory distribution followup
+
+The 31 refusal labels in a real `ad6d0467` session motivated finite primary
+maintainer phase research. Pumpkin commit
+`c7a234ab8a3b3296d68a5f40411995920e11528a` scalar/parser declarations and doc
+comments, Minestom commit `704be783b63cfb0666f38f527f90f5d118cffae3` phase tests,
+and PrismarineJS commit `2561f56d25cf88f0ec917b369b6c12c13ed0ac77` API/test text
+were read outside the graph. Public scalar parsing bodies and the transient
+disabled Pumpkin drag-handler text were exposed; its algorithm was not adopted.
+Only phase numbers, phase/target distinctions and broad distribution intent
+inform the new original code. Full rounding/capacity/eligibility compatibility
+with 26.3 remains unqualified, with an explicit controlled policy and exact
+server-derived end-prediction checks. No foreign source, tests, registry dataset,
+archive or assets entered the active graph. No clean-room claim is made.
+INVENTORY_DRAG_MILESTONE.md records the pinned links and limitations.
+
+The earlier logo-blocked wording describes its historical milestone. The supplied
+logo is now included by the existing deployment artifact; the actual `ad6d0467`
+server-list response decoded to 64x64 with SHA256
+`dfc67bc0701a742554e7201cc4331bb28108b7b829206eaa882671073696109e`.
