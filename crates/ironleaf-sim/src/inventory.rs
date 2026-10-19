@@ -521,6 +521,24 @@ pub struct InventorySession {
     origin: Option<usize>,
 }
 
+/// Trusted external inventory effects stage their revision alongside the actual
+/// resource transaction. This guard alone creates or moves no items.
+#[must_use = "commit with the external custody transaction or discard unchanged"]
+#[derive(Debug)]
+pub struct PreparedInventoryRevision<'a> {
+    owner: &'a mut InventorySession,
+    revision: u64,
+}
+impl PreparedInventoryRevision<'_> {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn commit(self) -> u64 {
+        self.owner.revision = self.revision;
+        self.revision
+    }
+}
+
 impl InventorySession {
     pub fn new() -> Self {
         Self::default()
@@ -558,17 +576,26 @@ impl InventorySession {
         &mut self,
         expected_revision: u64,
     ) -> Result<u64, InventoryTransactionError> {
+        Ok(self.prepare_external_revision(expected_revision)?.commit())
+    }
+    pub fn prepare_external_revision(
+        &mut self,
+        expected_revision: u64,
+    ) -> Result<PreparedInventoryRevision<'_>, InventoryTransactionError> {
         if expected_revision != self.revision {
             return Err(InventoryTransactionError::StaleRevision {
                 expected: expected_revision,
                 actual: self.revision,
             });
         }
-        self.revision = self
+        let revision = self
             .revision
             .checked_add(1)
             .ok_or(InventoryTransactionError::RevisionOverflow)?;
-        Ok(self.revision)
+        Ok(PreparedInventoryRevision {
+            owner: self,
+            revision,
+        })
     }
 
     /// Stages all fallible work without changing either live owner. The guard

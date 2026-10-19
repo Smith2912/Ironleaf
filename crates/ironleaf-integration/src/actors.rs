@@ -4,7 +4,7 @@ use crate::{movement::move_session_point, session::WorldSession};
 use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::inventory::{
     InventoryAction, InventoryLayout, InventorySession, InventoryTransactionError, ItemId,
-    PreparedInventoryTransaction, Stack, ToolWear,
+    PreparedInventoryRevision, PreparedInventoryTransaction, Stack, ToolWear,
 };
 use ironleaf_sim::{
     inventory::{Inventory, InventoryError, TransferEvent},
@@ -211,6 +211,52 @@ impl PreparedActorToolWear<'_> {
         self.actor.revision = self.report.revision;
         *self.change_revision = self.report.change_revision;
         *self.dirty = true;
+        self.report
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActorPickupError {
+    Actor(ActorError),
+    Inventory(InventoryError),
+    Transaction(InventoryTransactionError),
+    InvalidLayout,
+    InvalidStagingLimit,
+    StagedSlotLimit,
+    Full,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorPickupReport {
+    pub handle: ActorHandle,
+    pub revision: u64,
+    pub change_revision: u64,
+    pub menu_revision: u64,
+    pub accepted: u32,
+    pub remainder: Option<Stack>,
+    pub cursor: Option<Stack>,
+}
+/// Crate-private credit: only a composed resource owner may publish this guard.
+pub(crate) struct PreparedActorPickup<'a> {
+    actor: &'a mut ResidentActor,
+    change_revision: &'a mut u64,
+    dirty: &'a mut bool,
+    menu: PreparedInventoryRevision<'a>,
+    candidate: Inventory,
+    report: ActorPickupReport,
+}
+impl PreparedActorPickup<'_> {
+    pub(crate) fn preview_inventory(&self) -> &Inventory {
+        &self.candidate
+    }
+    pub(crate) fn report(&self) -> ActorPickupReport {
+        self.report
+    }
+    pub(crate) fn commit(self) -> ActorPickupReport {
+        self.actor.state.inventory = self.candidate;
+        self.actor.revision = self.report.revision;
+        *self.change_revision = self.report.change_revision;
+        *self.dirty = true;
+        self.menu.commit();
         self.report
     }
 }
@@ -1215,6 +1261,122 @@ impl Actors {
             actor,
             change_revision: &mut self.change_revision,
             dirty: &mut self.dirty,
+            report,
+        })
+    }
+
+    /// Private credit staging. The enclosing pickup guard must remove exactly
+    /// the accepted count from an existing ground item before publishing either.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_pickup_credit<'a>(
+        &'a mut self,
+        handle: ActorHandle,
+        expected_revision: u64,
+        session: &'a mut InventorySession,
+        expected_menu_revision: u64,
+        incoming: Stack,
+        layout: InventoryLayout,
+        maximum_staged_slots: usize,
+    ) -> Result<PreparedActorPickup<'a>, ActorPickupError> {
+        let index = self.index(handle).map_err(ActorPickupError::Actor)?;
+        let revision = self
+            .next_revision(index, expected_revision)
+            .map_err(ActorPickupError::Actor)?;
+        let change_revision = self
+            .next_change_revision()
+            .map_err(ActorPickupError::Actor)?;
+        if maximum_staged_slots > MAXIMUM_STAGED_ACTOR_SLOTS {
+            return Err(ActorPickupError::InvalidStagingLimit);
+        }
+        let actor = self.slots[index]
+            .actor
+            .as_ref()
+            .ok_or(ActorPickupError::Actor(ActorError::InvalidHandle))?;
+        let slots = actor.state.inventory.slots();
+        if layout.slot_count() != slots.len() {
+            return Err(ActorPickupError::InvalidLayout);
+        }
+        if slots.len() > maximum_staged_slots {
+            return Err(ActorPickupError::StagedSlotLimit);
+        }
+        let cursor = session.cursor();
+        let menu = session
+            .prepare_external_revision(expected_menu_revision)
+            .map_err(ActorPickupError::Transaction)?;
+        let mut candidate = Inventory::new(
+            slots.len(),
+            maximum_staged_slots,
+            actor.state.inventory.max_count(),
+        )
+        .map_err(ActorPickupError::Inventory)?;
+        for (index, &stack) in slots.iter().enumerate() {
+            candidate
+                .set_slot(index, stack)
+                .map_err(ActorPickupError::Inventory)?;
+        }
+        let mut remaining = incoming.count();
+        // Merge compatible ordinary storage before filling empty ordinary slots.
+        // Cursor, crafting and offhand cannot become automatic pickup targets.
+        for merge in [true, false] {
+            for slot in layout.ordinary_storage() {
+                if remaining == 0 {
+                    break;
+                }
+                let count = match candidate.slots()[slot] {
+                    Some(stack) if merge && stack.same_item(incoming) => stack.count(),
+                    None if !merge => 0,
+                    _ => continue,
+                };
+                let taken =
+                    remaining.min(incoming.effective_max_count(candidate.max_count()) - count);
+                if taken == 0 {
+                    continue;
+                }
+                candidate
+                    .set_slot(
+                        slot,
+                        Some(
+                            incoming
+                                .with_count(count + taken)
+                                .map_err(ActorPickupError::Inventory)?,
+                        ),
+                    )
+                    .map_err(ActorPickupError::Inventory)?;
+                remaining -= taken;
+            }
+        }
+        let accepted = incoming.count() - remaining;
+        if accepted == 0 {
+            return Err(ActorPickupError::Full);
+        }
+        let remainder = if remaining == 0 {
+            None
+        } else {
+            Some(
+                incoming
+                    .with_count(remaining)
+                    .map_err(ActorPickupError::Inventory)?,
+            )
+        };
+        let report = ActorPickupReport {
+            handle,
+            revision,
+            change_revision,
+            menu_revision: menu.revision(),
+            accepted,
+            remainder,
+            cursor,
+        };
+        let actor = self.slots[index]
+            .actor
+            .as_mut()
+            .ok_or(ActorPickupError::Actor(ActorError::InvalidHandle))?;
+        Ok(PreparedActorPickup {
+            actor,
+            change_revision: &mut self.change_revision,
+            dirty: &mut self.dirty,
+            menu,
+            candidate,
             report,
         })
     }

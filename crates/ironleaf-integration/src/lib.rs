@@ -19,6 +19,7 @@ pub mod flat_initialization;
 pub mod fractional_survival;
 pub mod generation;
 pub mod generation_jobs;
+pub mod ground_pickup;
 pub mod item_placement;
 pub mod item_placement_queue;
 pub mod lifecycle;

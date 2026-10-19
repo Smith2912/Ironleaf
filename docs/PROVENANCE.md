@@ -735,3 +735,14 @@ item registry, implementation, archive, data, asset or dependency was read or
 imported for this work. TOOL_WEAR_CUSTODY_MILESTONE.md separates this implemented
 custody/effect primitive from unfinished timing, harvest, drops, pickup, wire and
 native/client integration. Earlier exposure and notices are preserved.
+
+## Original bounded ground-item custody and pickup composition
+
+An original bounded ground-item owner and staged ground-to-storage composition
+reuse existing Stack, ToolWear, InventorySession and Actors. IDs, clocks, unit
+caps and integer-anchor reach are explicit original policies. No foreign packet
+implementation, item/entity mapping, constants, archive, data, assets or
+dependencies were read or imported. No live entities, drops, mining grant,
+filesystem reconnect or Minecraft pickup compatibility is established. See
+GROUND_ITEM_CUSTODY_MILESTONE.md for exact contracts and unconnected persistence,
+resource-source, protocol and native/client gates. Earlier exposure is preserved.

@@ -1,5 +1,6 @@
 //! Original bounded mutation contracts. No Minecraft gameplay compatibility claim.
 
+pub mod ground_items;
 pub mod ground_locomotion;
 pub mod inventory;
 pub mod movement;
