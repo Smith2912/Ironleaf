@@ -86,10 +86,38 @@ alternate-data-stream output-name gap; its owner supplied this reviewed fix.
 All 20 exact-commit Python synthetic tests passed in the qualification worktree,
 including output-name refusal without mutation. This adds diagnostic tooling only.
 
-Placement and survival components are pending reviewed immutable handoffs.
-Do not cherry-pick a moving worktree, call model-only crafting playable, or add
-placement to the frozen pickaxe branch. Preserve component provenance and
-record every conflict resolution for independent review.
+Accepted original snapshot exporter: source
+`9f81d4e5e03658d3e940a0de4264011d5f466311`, integrated as `55d1cbe4` with original
+commit attribution. All five paths were independently read and their committed
+blobs matched the sealed handoff. Its 16 Python adapter tests passed here.
+The component's 204 Rust tests, strict lint, build and four executable CLI
+checks are separately retained component evidence, not final combined checks.
+
+Accepted placement repair: source
+`691ab37df08c8c596ee0ec2192df022ed7e79922`, integrated as `2f180ad5`. All eight
+changed paths were independently reviewed. Initial and resumed chunks now use
+the same explicit cobblestone14 mapping as updates; generic stone1 interfaces
+retain their strict contract. No placement transaction or save schema changed.
+At exact `2f180ad5`, the four independent public host acceptance tests compiled:
+three passed, including 24 both-hand/all-face/signed-coordinate placement and
+resume scenarios. One failed: delayed harvest leaves motion tick14 at trusted
+interval15. The baseline `f789101b` had two failures; the repaired projection
+test now passes, while the clock failure remains. Failed receipts are preserved.
+
+Accepted survival core: source `86190f5a25cf8854b0ca2a8101fb326c010faf80`,
+integrated as `6c0ab27d`. Independent review covered all seven paths, finite
+recipe transactions, bounds, custody and provenance. Nine focused tests passed
+at that exact combined commit, including empty inventory through gather, craft,
+mine, pickup, build and in-memory snapshot reopen. Full workspace strict lint
+and formatting passed at `6c0ab27d`. Native menus, the new46-slot profile,
+versioned mappings/timings and durable save wiring remain unimplemented.
+
+The combined branch is **not release-qualified or deployed**. A separate owner
+is repairing trusted motion-tick composition against the preserved independent
+failure. Full final-candidate workspace, feature, release and Linux checks must
+run after that reviewed component is integrated. Do not call model-only crafting
+playable or add these changes to the frozen pickaxe release. Preserve provenance
+and record every conflict resolution for independent review.
 
 ## Qualification gates for every combined candidate
 
