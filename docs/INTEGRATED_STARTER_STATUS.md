@@ -2,13 +2,34 @@
 
 Sealed integration branch: `codex/playable-chunk-integration-20261019`, checked
 commit `977464e412e27786ad6a498932fb293ad0d5d37a`.
-Current reversible followup: `codex/persistent-session-followup-20261019`.
+Deployed reconnect milestone: `f80502283896afd6bc3c67badc089e478067133c`.
+Current reversible followup: `codex/cursor-digging-milestone-20261019`.
 Starting main: `b620bec221b62d2373c144732026fa3bc603aa6c`.
 Reviewed action checkpoint: `6ba0823ae8faa76fc61285244e391488ad52807a`.
 The prior owner was contacted before implementation; their clean checkpoint was
-published privately and used directly as this branch's starting commit. No merge,
-default-branch replacement, deployment, reference execution or paid operation was
-performed by this integration task. Existing checkout/evidence directories remain.
+published privately and used directly as this branch's starting commit. The human
+subsequently approved promoting f8050228 and deploying reconnect testing on the
+existing service. Main was promoted; the human applied its exact staged Railway
+patch after a connector approval cancellation. Read-only verification confirmed
+deployment `46fd18eb-2bb3-4f62-a2df-984e1af58238` succeeded. No reference execution
+or paid operation occurred. Existing checkout/evidence directories remain.
+
+## Real-client observations on f8050228 (2026-10-19 UTC)
+
+The client completed authenticated configuration, loading and Play twice. Runtime
+logs confirmed coherent saves at generations 1 and 2. The human reports: "Placed
+block and inventory total persisted" after reconnecting. This is one reported
+scenario within the current container; `/app` is lost on container replacement.
+The human also reports cursor-to-storage snap-back. Inventory client acceptance
+therefore **fails**, despite earlier passing simulated tests. A later reply
+"1-3" did not isolate slow clicks, fast clicks or drag; no single cause is claimed.
+Movement corrections occurred while jumping/changing height, which is explicitly
+unsupported. Digging remains untested adequately: the deployed slab supplies no
+convenient standing targets. These observations keep overall acceptance open.
+
+The current followup adds a clearly synthetic digging yard and repairs cursor
+sequencing. Saved worlds are never filled in or replaced during resume. See
+`CURSOR_DIGGING_MILESTONE.md`; this is not vanilla terrain generation.
 
 ## Original source and ownership inventory
 
@@ -30,23 +51,23 @@ shared terminal forwarding regions were explicitly coordinated with the lead.
 
 | Feature | Current status | Evidence and remaining gate |
 | --- | --- | --- |
-| Login/configuration/loading/Play | Implemented; simulated tests | Existing sealed online-auth path and initial admission preserved. Actual client on this candidate remains unproved. |
+| Login/configuration/loading/Play | Implemented; actual f805 client reached Play | Existing sealed online-auth path preserved; real first and reconnect sessions reached loaded/ready/Play. Followup requires retest. |
 | Action sequencing/correction ACK | Tested in simulated full-driver flows | Prediction custody, safe ABORT, malformed/fragmented controls, stale revisions and matching-ID ACK movement all retain authority. |
 | Looking/ground movement | Implemented; simulated tests | Finite rotation and staged full-block swept body/support/travel checks. Native client/jitter behavior remains unproved. |
 | Crouch/sprint | Implemented original bounded policy; simulated tests | Different server-tick travel allowances and body height; no key-validation-only gameplay claim. See INTEGRATED_GROUND_GAMEPLAY.md. |
 | Jump/gravity/swimming/partial geometry | Unfinished | Jump intent retained, vertical travel explicitly corrected; no jump or vanilla physics claim. |
 | Dig start/cancel/finish and placement | Tested in simulated combined flows | Selected inventory debit, actor/world custody, body/support protections; breaking creates no drops. |
-| Inventory pickup/split/merge/move/hotbar swap | Implemented; model and combined-driver tests | Authoritative36-slot storage/cursor, output preflight, replay/stale correction, selected-slot projection. Real client menu acceptance remains unproved. |
+| Inventory pickup/split/merge/move/hotbar swap | Implemented; model tests pass; client bug open | Human reports cursor-to-storage snap-back on f805. Followup must repair and retest this actual failure; simulated passes are insufficient. |
 | Close/output failure/disconnect custody | Implemented; simulated tests | Deferred close across correction ACK, precommit output refusal and postcommit transport failure preserve items; native terminal returns complete custody. |
-| Durable authenticated reconnect | Opt-in library and parent sequencing implemented; native/client followup gate open | Coherent PlayableRecord, exact epoch and sealed UUID binding preserve exhaustion. Followup clean-env forwarding and save-confirmed epoch advancement enable repeated independent workers; default remains disposable. Uncertain storage/handback halts with a reconciliation marker. Actual approved writable storage, native followup checks, authenticated reconnect and deployment remain unproved. No existing `/pumpkin` access. |
+| Authenticated reconnect within current container | Implemented; runtime saves and human scenario passed | Approved f805 /app deployment saved generations1/2 and resumed after fresh authentication; human reports block and total persisted. Container replacement and unsaved hard termination are not durability guarantees. No existing `/pumpkin` access. |
 | Crafting/armor/offhand/item effects/containers | Unfinished | Explicit unsupported semantics; no item creation from untrusted claims. Shift-click/drag/drop and creative insertion remain unsupported. |
-| Supplied Ironleaf logo | Tested returned PNG in actual status module | Original source preserved; exact64x64 PNG returned byte-for-byte and embedded in binary build graph; .dockerignore admits required assets. Container execution and deployment remain unproved. |
+| Supplied Ironleaf logo | Returned PNG and release artifact checked | Exact64x64 source-derived PNG decoded from actual977 status and recovered from f805 release binary; Docker COPY/asset allowlist checked. f805 is deployed; no different image substituted. |
 | RNG integer/float/double helpers | Tested finite Java numeric facts | Exact draw/bit vectors only; no claim that complete target release worldgen uses these streams. |
 | Terrain/biomes/surfaces/caves/aquifers | Unfinished | Current test chunk is synthetic. No vanilla generation equality result. |
 | Structures/features/neighbor generation | Unfinished | Empty display neighbors are not generated terrain. New fixture admission requires complete primary neighbor exports. |
 | Reference fixtures | Admission and lossless NBT tooling tested synthetically; real oracle blocked | Exact official26.3 artifact acquired outside product graph; zero real fixtures. New bounded offline raw/gzip/zlib capture preserves all typed NBT; it is not a complete region/section extractor. Missing release-pinned framing/palettes, exporter, settings/mappings, isolation and frozen tick boundary. |
-| Final Linux test/lint/build checks | Sealed candidate passed; followup exact-commit receipt pending | The existing `/workspace/integrated-validation-final/INTEGRATED_LINUX_VALIDATION_RECEIPT.json` proves only sealed977464e4:998 workspace passes/1ignore,50Railway passes,15Python passes, lint/fmt/release pass. The followup requires its own final Linux/native and shell receipt; historical green results cannot qualify changed source. Receipts stay outside the source/build graph. |
-| Real Minecraft-client controlled-chunk playtest | Unproved | Requires approved candidate runtime/deployment and actual authenticated client; simulated driver tests are not this gate. |
+| Final Linux test/lint/build checks | f805 passed; followup requires a separate exact-commit receipt | `/workspace/persistence-validation-f8050228/PERSISTENT_SESSION_LINUX_VALIDATION_RECEIPT.json`:1006 workspace passes/1ignore,59Railway passes,10 shell/integrity,6 comparator,16 reference tests; fmt/lint/release passed. Historical results do not qualify changed followup source. Its final receipt is recorded outside source/build graph and must match the proposed commit. |
+| Real Minecraft-client controlled-chunk playtest | Incomplete; actual inventory failure | Authenticated Play and reported reconnect persistence passed on f805; cursor snap-back and inadequate digging fixture remain open. Current followup needs its own real-client retest after approved deployment. |
 
 ## Independent review closure
 

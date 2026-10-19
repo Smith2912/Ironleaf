@@ -1,6 +1,6 @@
 //! Original bounded structural decoder for the pinned26.3 ContainerClick layout.
 //! Predictions and component hashes are untrusted claims, never item authority.
-//! The caller must refuse the transaction and resend authoritative inventory.
+//! Summaries may verify a server-derived candidate; they never supply items.
 use ironleaf_wire::{
     WireError,
     primitive::{Reader, encode_varint},
@@ -18,7 +18,18 @@ pub struct InventoryRequest {
     pub button: i8,
     pub mode: u8,
     pub changed_slots: u8,
+    pub changed_mask: u64,
+    pub predicted_slots: [Option<PredictedStack>; MENU_SLOTS],
+    pub carried: Option<PredictedStack>,
+    /// Unknown hashes cannot verify this host's component-free item profile.
+    pub opaque_components: bool,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PredictedStack {
+    pub item_id: i32,
+    pub count: u32,
+}
+const _: () = assert!(core::mem::size_of::<InventoryRequest>() <= 1024);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryRequestError {
     PayloadLimit,
@@ -65,17 +76,21 @@ fn component(r: &mut Reader<'_>) -> Result<i32, InventoryRequestError> {
     }
     Ok(id)
 }
-fn hashed_stack(r: &mut Reader<'_>) -> Result<(), InventoryRequestError> {
+fn hashed_stack(
+    r: &mut Reader<'_>,
+) -> Result<(Option<PredictedStack>, bool), InventoryRequestError> {
     match fixed::<1>(r)?[0] {
-        0 => return Ok(()),
+        0 => return Ok((None, false)),
         1 => {}
         _ => return Err(InventoryRequestError::Presence),
     }
     // Registry IDs remain opaque: no lookup, item creation or hash acceptance.
-    if varint(r)? < 0 {
+    let item_id = varint(r)?;
+    if item_id < 0 {
         return Err(InventoryRequestError::Item);
     }
-    if varint(r)? <= 0 {
+    let count = varint(r)?;
+    if count <= 0 {
         return Err(InventoryRequestError::Count);
     }
     let additions = varint(r)?;
@@ -104,10 +119,17 @@ fn hashed_stack(r: &mut Reader<'_>) -> Result<(), InventoryRequestError> {
         }
         removed[index] = id;
     }
-    Ok(())
+    Ok((
+        Some(PredictedStack {
+            item_id,
+            count: count as u32,
+        }),
+        additions != 0 || removals != 0,
+    ))
 }
 /// Fully parses one menu0 request with at most46 unique slot predictions and
-/// 256 added/removed hashes per stack. No allocation or prediction survives.
+/// 256 added/removed hashes per stack. Only bounded scalar summaries survive;
+/// opaque component hashes are discarded and flagged, never treated as state.
 /// Payload and structural caps are local refusal policy, not protocol maxima.
 pub fn decode(payload: &[u8]) -> Result<InventoryRequest, InventoryRequestError> {
     if payload.len() > MAXIMUM_PAYLOAD_BYTES {
@@ -138,6 +160,9 @@ pub fn decode(payload: &[u8]) -> Result<InventoryRequest, InventoryRequestError>
         return Err(InventoryRequestError::ChangedSlots);
     }
     let mut seen = [false; MENU_SLOTS];
+    let mut changed_mask = 0u64;
+    let mut predicted_slots = [None; MENU_SLOTS];
+    let mut opaque_components = false;
     for _ in 0..changed {
         let key = i16::from_be_bytes(fixed(&mut r)?);
         if !(0..MENU_SLOTS as i16).contains(&key) {
@@ -147,9 +172,13 @@ pub fn decode(payload: &[u8]) -> Result<InventoryRequest, InventoryRequestError>
             return Err(InventoryRequestError::DuplicateSlot);
         }
         seen[key as usize] = true;
-        hashed_stack(&mut r)?;
+        changed_mask |= 1u64 << key;
+        let (prediction, opaque) = hashed_stack(&mut r)?;
+        predicted_slots[key as usize] = prediction;
+        opaque_components |= opaque;
     }
-    hashed_stack(&mut r)?;
+    let (carried, opaque) = hashed_stack(&mut r)?;
+    opaque_components |= opaque;
     if !r.remaining().is_empty() {
         return Err(InventoryRequestError::TrailingPayload);
     }
@@ -159,5 +188,9 @@ pub fn decode(payload: &[u8]) -> Result<InventoryRequest, InventoryRequestError>
         button,
         mode: mode as u8,
         changed_slots: changed as u8,
+        changed_mask,
+        predicted_slots,
+        carried,
+        opaque_components,
     })
 }

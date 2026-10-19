@@ -90,11 +90,37 @@ fn click_parses_entire_untrusted_prediction_without_importing_claims() -> Result
     predicted_stack(&mut bytes);
     let r = inventory::decode(&bytes).map_err(|e| format!("{e:?}"))?;
     assert_eq!((r.state_id, r.slot, r.mode, r.changed_slots), (7, 36, 0, 1));
+    assert_eq!(r.changed_mask, 1u64 << 36);
+    let claimed = Some(inventory::PredictedStack {
+        item_id: 123,
+        count: 64,
+    });
+    assert_eq!(r.predicted_slots[36], claimed);
+    assert_eq!(r.carried, claimed);
+    assert!(r.opaque_components);
+    assert!(r.predicted_slots[..36].iter().all(Option::is_none));
     for n in 0..bytes.len() {
         assert!(inventory::decode(&bytes[..n]).is_err(), "prefix {n}");
     }
     bytes.push(0);
     assert_eq!(inventory::decode(&bytes), Err(E::TrailingPayload));
+    Ok(())
+}
+#[test]
+fn empty_component_predictions_preserve_exact_changed_set_and_carried() -> Result<(), String> {
+    let bytes = [0, 0, 0, 9, 0, 0, 2, 0, 36, 0, 0, 9, 1, 41, 8, 0, 0, 0];
+    let request = inventory::decode(&bytes).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(request.changed_mask, (1u64 << 36) | (1u64 << 9));
+    assert_eq!(request.predicted_slots[36], None);
+    assert_eq!(
+        request.predicted_slots[9],
+        Some(inventory::PredictedStack {
+            item_id: 41,
+            count: 8
+        })
+    );
+    assert_eq!(request.carried, None);
+    assert!(!request.opaque_components);
     Ok(())
 }
 #[test]

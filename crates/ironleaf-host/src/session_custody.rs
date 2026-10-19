@@ -11,12 +11,16 @@ use ironleaf_world::snapshot::SnapshotLimits;
 pub const STORAGE_SLOTS: usize = 36;
 /// Private persistence-only slot. Never projected as equipment/offhand/storage.
 pub const CURSOR_SLOT: usize = STORAGE_SLOTS;
+/// Finite controlled digging yard: three foundation layers, fifteen removable
+/// targets and eight starter placements fit without widening the record codec.
+/// Older slab records remain valid; loading never regenerates saved blocks.
+pub const MAXIMUM_WORLD_ENTRIES: usize = 1024;
 pub const LIMITS: PlayableLimits = PlayableLimits {
     maximum_bytes: 65536,
     maximum_identities: 1,
     world: SnapshotLimits {
         maximum_bytes: 65000,
-        maximum_entries: 264,
+        maximum_entries: MAXIMUM_WORLD_ENTRIES,
     },
     actors: ActorRecordLimits {
         maximum_bytes: 512,
@@ -207,8 +211,9 @@ impl SessionCustody {
             return Err(CustodyError::ItemPolicy);
         }
         let cursor = InventorySession::with_cursor(carried);
-        let editor = ChunkEditor::from_stored(record.world.clone(), generation, 264)
-            .map_err(|_| CustodyError::World)?;
+        let editor =
+            ChunkEditor::from_stored(record.world.clone(), generation, MAXIMUM_WORLD_ENTRIES)
+                .map_err(|_| CustodyError::World)?;
         Ok(Self::from_parts(
             editor,
             ActorState {

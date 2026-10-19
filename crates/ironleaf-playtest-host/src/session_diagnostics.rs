@@ -22,7 +22,7 @@ pub(crate) fn line(
 ) -> String {
     let last = counters.last_frame;
     format!(
-        "Original session diagnostic event={} reason={} budget={} phase={} play_started={} ready={} loaded={} batch_received={} actions={} polls={} frames={} bytes={} buffered_input={} input_at_close={:?} bootstrap_queued={} gameplay_queued={} pending_output={} last_frame_phase={} last_packet_id={:?} last_payload_bytes={:?} last_movement_refusal={} closed={}",
+        "Original session diagnostic event={} reason={} budget={} phase={} play_started={} ready={} loaded={} batch_received={} actions={} polls={} frames={} bytes={} buffered_input={} input_at_close={:?} bootstrap_queued={} gameplay_queued={} pending_output={} last_frame_phase={} last_packet_id={:?} last_payload_bytes={:?} last_movement_refusal={} inventory_refusals={} last_inventory_refusal={} closed={}",
         event,
         error.map_or("none", DiagnosticError::category),
         counters.budget.map_or("none", |b| b.label()),
@@ -48,6 +48,10 @@ pub(crate) fn line(
         last.map(|p| p.id),
         last.map(|p| p.payload_bytes),
         counters.last_movement_refusal.map_or("none", |r| r.label()),
+        counters.inventory_refusals,
+        counters
+            .last_inventory_refusal
+            .map_or("none", |r| r.label()),
         state.closed,
     )
 }
@@ -61,6 +65,10 @@ pub(crate) fn changed(
         || before.0.ready_for_actions != after.0.ready_for_actions
         || before.1.loaded != after.1.loaded
         || before.1.batch_received != after.1.batch_received
+        // At most eight additional progress lines per connection. Later refusal
+        // counts and the last static label remain visible in terminal diagnostics.
+        || (before.1.inventory_refusals != after.1.inventory_refusals
+            && (1..=8).contains(&after.1.inventory_refusals))
 }
 
 #[cfg(test)]
@@ -84,6 +92,8 @@ mod tests {
     fn counters() -> BoundedDiagnostics {
         BoundedDiagnostics {
             last_movement_refusal: None,
+            last_inventory_refusal: None,
+            inventory_refusals: 0,
             polls: 30,
             frames: 2,
             bytes: 128,
@@ -155,5 +165,23 @@ mod tests {
         after = before;
         after.0.play_started = true;
         assert!(changed(before, after));
+    }
+
+    #[test]
+    fn inventory_refusals_emit_only_eight_bounded_labels_without_payloads() {
+        use ironleaf_host::gameplay_slice::InventoryRefusal;
+        let mut before = (state(), counters());
+        for count in 1..=12 {
+            let mut after = before;
+            after.1.inventory_refusals = count;
+            after.1.last_inventory_refusal = Some(InventoryRefusal::DeferredClose);
+            assert_eq!(changed(before, after), count <= 8);
+            let text = line("progress", None, after.0, after.1);
+            assert!(text.contains("last_inventory_refusal=deferred-close"));
+            assert!(text.contains(&format!("inventory_refusals={count}")));
+            assert!(text.len() < 1024);
+            assert!(!text.contains('\n'));
+            before = after;
+        }
     }
 }

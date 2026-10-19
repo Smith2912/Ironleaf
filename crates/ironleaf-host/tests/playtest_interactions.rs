@@ -240,7 +240,7 @@ fn inventory_click_prediction_never_mints_items_and_resets_all_slots_and_cursor(
     let report = owner.trusted_payload(0x12, &bytes).map_err(show)?;
     assert!(matches!(
         report,
-        GameplayReport::InventoryRefused { state_id: 1 }
+        GameplayReport::InventoryRefused { state_id: 1, .. }
     ));
     let packets = drain(&mut owner);
     assert_eq!(packets.len(), 1);
@@ -304,6 +304,68 @@ fn click_bytes(state: i32, slot: i16, button: u8, mode: u8) -> Vec<u8> {
     bytes.extend_from_slice(&slot.to_be_bytes());
     bytes.extend([button, mode, 0, 0]); // No client predictions grant item authority.
     bytes
+}
+fn predicted_click(
+    state: i32,
+    slot: i16,
+    button: u8,
+    changes: &[(i16, Option<(i32, u32)>)],
+    carried: Option<(i32, u32)>,
+    opaque: bool,
+) -> Vec<u8> {
+    fn varint(bytes: &mut Vec<u8>, value: i32) {
+        let (encoded, length) = ironleaf_wire::primitive::encode_varint(value);
+        bytes.extend_from_slice(&encoded[..length]);
+    }
+    fn stack(bytes: &mut Vec<u8>, value: Option<(i32, u32)>, opaque: bool) {
+        match value {
+            None => bytes.push(0),
+            Some((item, count)) => {
+                bytes.push(1);
+                varint(bytes, item);
+                varint(bytes, count as i32);
+                varint(bytes, i32::from(opaque));
+                if opaque {
+                    varint(bytes, 5);
+                    bytes.extend_from_slice(&[0; 4]);
+                }
+                bytes.push(0);
+            }
+        }
+    }
+    let mut bytes = vec![0];
+    varint(&mut bytes, state);
+    bytes.extend_from_slice(&slot.to_be_bytes());
+    bytes.extend([button, 0]);
+    varint(&mut bytes, changes.len() as i32);
+    for (slot, value) in changes {
+        bytes.extend_from_slice(&slot.to_be_bytes());
+        stack(&mut bytes, *value, opaque);
+    }
+    stack(&mut bytes, carried, opaque);
+    bytes
+}
+fn predicted_apply(owner: &mut GameplaySlice, bytes: &[u8]) -> Result<(), String> {
+    assert!(matches!(
+        owner.trusted_payload(0x12, bytes).map_err(show)?,
+        GameplayReport::InventoryApplied { .. }
+    ));
+    let packets = drain(owner);
+    let InventoryPayload::Content(content) = decode_inventory_payload(
+        0x12,
+        packets.first().ok_or("inventory output")?.as_bytes(),
+        limits().inventory,
+    )
+    .map_err(show)?
+    else {
+        return Err("expected inventory snapshot".into());
+    };
+    assert_eq!(
+        content.carried.map(|stack| u32::from(stack.count)),
+        owner.host().cursor().map(|stack| stack.count())
+    );
+    assert_eq!(content.state_id, owner.inventory_state());
+    conserved(owner, 8)
 }
 fn conserved(owner: &GameplaySlice, expected: u32) -> Result<(), String> {
     let actor = owner.host().actor().map_err(show)?;
@@ -426,6 +488,279 @@ fn stale_replay_and_close_preserve_live_cursor_and_revisioned_actor() -> Result<
     owner.trusted_payload(0x13, &[0]).map_err(show)?;
     drain(&mut owner);
     conserved(&owner, 8)?;
+    Ok(())
+}
+
+#[test]
+fn deferred_close_is_settled_before_a_reopened_menu_can_pick_up_again() -> Result<(), String> {
+    use ironleaf_java::{
+        gameplay::Movement,
+        teleport::{self, TeleportAccept, TeleportLimits},
+    };
+    let mut owner = fixture(limits())?;
+    drain(&mut owner);
+    click(&mut owner, 36, 0, 0)?;
+    assert_eq!(owner.host().cursor().map(|stack| stack.count()), Some(8));
+    send(
+        &mut owner,
+        ServerboundGameplay::Move(Movement {
+            position: Some([100.0, 1.0, 8.0]),
+            rotation: None,
+            flags: 0,
+        }),
+    )?;
+    drain(&mut owner);
+    let pending = owner.pending_teleport().ok_or("pending correction")?;
+    assert!(matches!(
+        owner.trusted_payload(0x13, &[0]).map_err(show)?,
+        GameplayReport::InventoryCloseDeferred
+    ));
+    let accept = teleport::encode_accept(
+        TeleportAccept {
+            id: pending.id(),
+            position: owner.host().position(),
+            yaw: owner.rotation()[0],
+            pitch: owner.rotation()[1],
+        },
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    owner
+        .trusted_payload(teleport::ACCEPT_ID, accept.as_bytes())
+        .map_err(show)?;
+    drain(&mut owner);
+    assert_eq!(owner.pending_teleport(), None);
+
+    // The first click after reopening still names the pre-close menu snapshot.
+    // Settle the older close and return its authoritative cursor/storage result
+    // before admitting a new transaction from a refreshed snapshot.
+    let old = click_bytes(owner.inventory_state(), 9, 0, 0);
+    assert!(matches!(
+        owner.trusted_payload(0x12, &old).map_err(show)?,
+        GameplayReport::InventoryRefused { .. }
+    ));
+    let output = drain(&mut owner);
+    let InventoryPayload::Content(content) = decode_inventory_payload(
+        0x12,
+        output.first().ok_or("close correction")?.as_bytes(),
+        limits().inventory,
+    )
+    .map_err(show)?
+    else {
+        return Err("expected complete close correction".into());
+    };
+    assert_eq!(content.carried, None);
+    assert_eq!(content.slots[36].map(|stack| stack.count), Some(8));
+    assert_eq!(owner.host().cursor(), None);
+    conserved(&owner, 8)?;
+
+    click(&mut owner, 36, 0, 0)?;
+    assert_eq!(owner.host().cursor().map(|stack| stack.count()), Some(8));
+    owner.tick().map_err(show)?;
+    drain(&mut owner);
+    assert_eq!(owner.host().cursor().map(|stack| stack.count()), Some(8));
+    conserved(&owner, 8)?;
+    Ok(())
+}
+
+#[test]
+fn immediate_pickup_place_split_and_merge_verify_server_candidates_at_the_same_base()
+-> Result<(), String> {
+    let mut owner = fixture(limits())?;
+    drain(&mut owner);
+    for (slot, button, changes, carried) in [
+        (36, 0, vec![(36, None)], Some((41, 8))),
+        (9, 1, vec![(9, Some((41, 1)))], Some((41, 7))),
+        (9, 1, vec![(9, Some((41, 2)))], Some((41, 6))),
+        (10, 0, vec![(10, Some((41, 6)))], None),
+        (9, 0, vec![(9, None)], Some((41, 2))),
+        (10, 0, vec![(10, Some((41, 8)))], None),
+    ] {
+        predicted_apply(
+            &mut owner,
+            &predicted_click(0, slot, button, &changes, carried, false),
+        )?;
+    }
+    assert_eq!(owner.inventory_state(), 6);
+    assert_eq!(owner.host().cursor(), None);
+    assert_eq!(
+        owner.host().actor().map_err(show)?.inventory.slots()[10].map(|stack| stack.count()),
+        Some(8)
+    );
+    assert_eq!(owner.inventory_refusals(), 0);
+    Ok(())
+}
+
+#[test]
+fn interleaved_recent_published_base_remains_valid_and_full_cycle_replay_is_refused()
+-> Result<(), String> {
+    let mut owner = fixture(limits())?;
+    drain(&mut owner);
+    let first = predicted_click(0, 36, 0, &[(36, None)], Some((41, 8)), false);
+    for bytes in [
+        first.clone(),
+        predicted_click(0, 9, 0, &[(9, Some((41, 8)))], None, false),
+        // Client has received publication1, while publication2 is still in flight.
+        predicted_click(1, 9, 0, &[(9, None)], Some((41, 8)), false),
+        predicted_click(1, 36, 0, &[(36, Some((41, 8)))], None, false),
+    ] {
+        predicted_apply(&mut owner, &bytes)?;
+    }
+    assert_eq!(owner.inventory_state(), 4);
+    assert_eq!(owner.inventory_refusals(), 0);
+    let revision = owner.host().actor().map_err(show)?.revision;
+    assert!(matches!(
+        owner.trusted_payload(0x12, &first).map_err(show)?,
+        GameplayReport::InventoryRefused {
+            reason: InventoryRefusal::Replay,
+            ..
+        }
+    ));
+    assert_eq!(owner.host().actor().map_err(show)?.revision, revision);
+    assert_eq!(owner.host().cursor(), None);
+    conserved(&owner, 8)
+}
+
+#[test]
+fn full_cycle_pickup_replay_and_duplicate_stale_noop_cannot_execute_again() -> Result<(), String> {
+    let mut owner = fixture(limits())?;
+    drain(&mut owner);
+    let first = predicted_click(0, 36, 0, &[(36, None)], Some((41, 8)), false);
+    for bytes in [
+        first.clone(),
+        predicted_click(0, 9, 0, &[(9, Some((41, 8)))], None, false),
+        predicted_click(0, 9, 0, &[(9, None)], Some((41, 8)), false),
+        predicted_click(0, 36, 0, &[(36, Some((41, 8)))], None, false),
+    ] {
+        predicted_apply(&mut owner, &bytes)?;
+    }
+    let actor = owner.host().actor().map_err(show)?.revision;
+    assert!(matches!(
+        owner.trusted_payload(0x12, &first).map_err(show)?,
+        GameplayReport::InventoryRefused {
+            reason: InventoryRefusal::Replay,
+            ..
+        }
+    ));
+    assert_eq!(owner.host().actor().map_err(show)?.revision, actor);
+    assert_eq!(owner.host().cursor(), None);
+    conserved(&owner, 8)?;
+    drain(&mut owner);
+    let noop = predicted_click(owner.inventory_state(), 11, 0, &[], None, false);
+    predicted_apply(&mut owner, &noop)?;
+    let actor = owner.host().actor().map_err(show)?.revision;
+    assert!(matches!(
+        owner.trusted_payload(0x12, &noop).map_err(show)?,
+        GameplayReport::InventoryRefused {
+            reason: InventoryRefusal::Replay,
+            ..
+        }
+    ));
+    assert_eq!(owner.host().actor().map_err(show)?.revision, actor);
+    assert_eq!(owner.inventory_refusals(), 2);
+    conserved(&owner, 8)
+}
+
+#[test]
+fn future_expired_state_and_history_exhaustion_resync_without_inventory_mutation()
+-> Result<(), String> {
+    let mut owner = fixture(limits())?;
+    drain(&mut owner);
+    for slot in 9..9 + MAXIMUM_PIPELINED_INVENTORY_CLICKS as i16 {
+        predicted_apply(&mut owner, &predicted_click(0, slot, 0, &[], None, false))?;
+    }
+    let actor = owner.host().actor().map_err(show)?.revision;
+    assert!(matches!(
+        owner
+            .trusted_payload(0x12, &predicted_click(0, 25, 0, &[], None, false))
+            .map_err(show)?,
+        GameplayReport::InventoryRefused {
+            reason: InventoryRefusal::HistoryExhausted,
+            ..
+        }
+    ));
+    drain(&mut owner);
+    for (state, reason) in [
+        (0, InventoryRefusal::UnknownOrExpiredState),
+        (999, InventoryRefusal::FutureState),
+    ] {
+        assert!(
+            matches!(owner.trusted_payload(0x12, &predicted_click(state, 26, 0, &[], None, false)).map_err(show)?,
+            GameplayReport::InventoryRefused { reason: actual, .. } if actual == reason)
+        );
+        assert_eq!(owner.host().actor().map_err(show)?.revision, actor);
+        conserved(&owner, 8)?;
+        drain(&mut owner);
+    }
+    click(&mut owner, 36, 0, 0)?;
+    assert_eq!(owner.host().cursor().map(|stack| stack.count()), Some(8));
+    Ok(())
+}
+
+#[test]
+fn incomplete_extra_wrong_or_opaque_predictions_cannot_authorize_old_state_clicks()
+-> Result<(), String> {
+    for (changes, carried, opaque) in [
+        (vec![], None, false),
+        (vec![(10, Some((41, 8)))], None, false),
+        (vec![(9, Some((41, 8))), (45, None)], None, false),
+        (vec![(9, Some((41, 7)))], None, false),
+        (vec![(9, Some((99, 8)))], None, false),
+        (vec![(9, Some((41, 8)))], Some((41, 8)), false),
+        (vec![(9, Some((41, 8)))], None, true),
+    ] {
+        let mut owner = fixture(limits())?;
+        drain(&mut owner);
+        click(&mut owner, 36, 0, 0)?;
+        let actor = owner.host().actor().map_err(show)?.revision;
+        assert!(matches!(
+            owner
+                .trusted_payload(0x12, &predicted_click(0, 9, 0, &changes, carried, opaque))
+                .map_err(show)?,
+            GameplayReport::InventoryRefused {
+                reason: InventoryRefusal::PredictionMismatch,
+                ..
+            }
+        ));
+        assert_eq!(owner.host().actor().map_err(show)?.revision, actor);
+        assert_eq!(owner.host().cursor().map(|stack| stack.count()), Some(8));
+        conserved(&owner, 8)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_pipelined_output_publishes_neither_history_nor_inventory() -> Result<(), String> {
+    let mut reference = fixture(limits())?;
+    let mut tight = limits();
+    tight.inventory.maximum_payload_bytes = drain(&mut reference)[0].as_bytes().len();
+    let mut owner = fixture(tight)?;
+    drain(&mut owner);
+    click(&mut owner, 36, 0, 0)?;
+    let actor = owner.host().actor().map_err(show)?.revision;
+    let inputs = owner.accepted_inputs();
+    let state = owner.inventory_state();
+    let bytes = predicted_click(0, 9, 1, &[(9, Some((41, 1)))], Some((41, 7)), false);
+    for _rejected_output in 0..2 {
+        assert!(matches!(
+            owner.trusted_payload(0x12, &bytes),
+            Err(GameplaySliceError::Inventory(_))
+        ));
+        assert_eq!(owner.host().actor().map_err(show)?.revision, actor);
+        assert_eq!(owner.host().cursor().map(|stack| stack.count()), Some(8));
+        assert_eq!(
+            (
+                owner.inventory_state(),
+                owner.accepted_inputs(),
+                owner.inventory_refusals(),
+                owner.queued_outputs()
+            ),
+            (state, inputs, 0, 0)
+        );
+        conserved(&owner, 8)?;
+    }
     Ok(())
 }
 #[test]

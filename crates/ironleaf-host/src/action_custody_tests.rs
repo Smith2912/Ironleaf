@@ -632,6 +632,74 @@ fn total_items(c: &BoundedConnection<Script>) -> Result<u32, String> {
         .sum::<u32>()
         + g.host().cursor().map_or(0, |s| s.count()))
 }
+fn predicted_transfer_frame(state: i32, slot: i16, pickup: bool) -> Result<Vec<u8>, String> {
+    let mut body = vec![0];
+    let (bytes, length) = ironleaf_wire::primitive::encode_varint(state);
+    body.extend_from_slice(&bytes[..length]);
+    body.extend_from_slice(&slot.to_be_bytes());
+    body.extend([0, 0, 1]); // Left click, one exact changed slot.
+    body.extend_from_slice(&slot.to_be_bytes());
+    // The driver fixture maps its sole item to external ID1, component-free.
+    if pickup {
+        body.extend([0, 1, 1, 8, 0, 0]);
+    } else {
+        body.extend([1, 1, 8, 0, 0, 0]);
+    }
+    wire(0x12, &body)
+}
+
+#[test]
+fn pipelined_pickup_place_interleaved_base_and_replay_survive_every_frame_split()
+-> Result<(), String> {
+    let pickup = predicted_transfer_frame(0, 36, true)?;
+    let mut pipeline = pickup.clone();
+    pipeline.extend(predicted_transfer_frame(0, 9, false)?);
+    for split in 0..=pipeline.len() {
+        let (mut c, t) = ready()?;
+        if split != 0 {
+            send(&mut c, &t, pipeline[..split].to_vec())?;
+        }
+        if split != pipeline.len() {
+            send(&mut c, &t, pipeline[split..].to_vec())?;
+        }
+        let g = c.bootstrap().gameplay();
+        assert_eq!(g.inventory_state(), 2, "split{split}");
+        assert_eq!(g.inventory_refusals(), 0);
+        assert_eq!(g.host().cursor(), None);
+        assert_eq!(
+            g.host().actor().map_err(show)?.inventory.slots()[9].map(|s| s.count()),
+            Some(8)
+        );
+        assert_eq!(total_items(&c)?, 8);
+
+        let mut interleaved = predicted_transfer_frame(1, 9, true)?;
+        interleaved.extend(predicted_transfer_frame(1, 36, false)?);
+        send(&mut c, &t, interleaved)?;
+        assert_eq!(c.bootstrap().gameplay().inventory_state(), 4);
+        assert_eq!(c.bootstrap().gameplay().inventory_refusals(), 0);
+        let revision = c
+            .bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .revision;
+        send(&mut c, &t, pickup.clone())?;
+        let g = c.bootstrap().gameplay();
+        assert_eq!(
+            g.last_inventory_refusal(),
+            Some(crate::gameplay_slice::InventoryRefusal::Replay)
+        );
+        assert_eq!(g.host().actor().map_err(show)?.revision, revision);
+        assert_eq!(g.host().cursor(), None);
+        assert_eq!(count(&c)?, 8);
+        assert_eq!(total_items(&c)?, 8);
+        assert!(!c.is_closed());
+        c.close();
+        assert_eq!(t.borrow().drops, 1);
+    }
+    Ok(())
+}
 #[test]
 fn storage_cursor_selected_placement_and_dig_sequence_survive_every_frame_split()
 -> Result<(), String> {

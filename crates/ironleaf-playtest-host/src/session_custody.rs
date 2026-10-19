@@ -1,6 +1,6 @@
 //! Opt-in coherent native session persistence using the existing PlayableRecord.
 //! Opening/loading data does not authenticate its identity or enable a listener.
-use ironleaf_host::session_custody::{LIMITS, SessionCustody};
+use ironleaf_host::session_custody::{LIMITS, MAXIMUM_WORLD_ENTRIES, SessionCustody};
 use ironleaf_storage::{
     RecordLimits,
     host::{Durability, HostStore},
@@ -89,7 +89,7 @@ impl SessionStore {
             root,
             RecordLimits {
                 maximum_bytes: 65536,
-                maximum_entries: 264,
+                maximum_entries: MAXIMUM_WORLD_ENTRIES,
             },
         )
         .map_err(|_| failure(CustodyStoreError::Open))?;

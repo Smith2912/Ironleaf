@@ -9,10 +9,27 @@ Inventory/cursor actions stage a bounded complete candidate under exclusive
 ownership. The host encodes and admits the preview output before the infallible
 commit publishes inventory, cursor, actor revision and action allowance together.
 Dropping a preview after encoding or output admission failure changes none of
-those live fields. Accepted no-ops advance the menu sequence; stale or replayed
-sequences reject without mutation. Selected-slot placement debits the same
+those live fields. Accepted no-ops advance the menu sequence. The cursor followup
+distinguishes replay from a legitimate pipelined click sent before the preceding
+snapshot arrived. A current-state click starts a bounded window; an older state
+must have been issued within that uninterrupted window. Its complete changed-slot
+set and carried item/count must match a candidate calculated from current owned
+inventory. Nonempty component patches cannot qualify this restricted profile.
+Predictions verify a candidate; they never create items or select owned counts.
+Sixteen inline full semantic operation/result records (at most8KiB) detect replay
+even after a complete pickup/place cycle returns to the same state. Refusal,
+intervening inventory-state publication, a new current-state window, or history
+exhaustion ends old-state admission. Unknown, future, mismatched and replayed
+requests resynchronize without changing items. Selected-slot placement debits the same
 authoritative Inventory. Closing returns carried items to compatible storage;
 if capacity is unavailable, the cursor and every live slot remain owned.
+
+A close deferred by movement correction is now settled before any reopened-menu
+click can run. The old click receives the authoritative post-close snapshot and
+can be retried with its new state; a later tick cannot return a newly picked-up
+stack by applying that older close. Encoding failure preserves close intent and
+item custody. Native diagnostics expose only a bounded refusal count and static
+reason labels; at most eight refusal progress lines are emitted per connection.
 
 Native terminal handback now carries the actual world editor, actor Inventory
 and cursor owner together. The production identity comes only from sealed
@@ -67,10 +84,14 @@ termination before a confirmed save is not a durability guarantee. A marker or
 retained in-memory failure is not proof that unsaved edits reached storage.
 
 Owned writable persistent storage must be explicitly approved and provisioned
-before enabling the opt-in. No environment, mount, existing volume or running
-service was changed by this local implementation. Default deployment remains
-disposable; actual authenticated reconnect, launcher/container execution and
-deployment remain separate acceptance gates.
+before enabling the opt-in. For f8050228 the human approved the existing service's
+owned `/app` directory with the explicit fresh epoch; the exact staged patch was
+applied by the human and verified live. Actual authenticated sessions confirmed
+generations1/2, and the human reports a placed block and the inventory total
+persisted. This covers worker replacement within that container. Container
+replacement loses `/app`; no persistent volume, `/pumpkin` access or durable
+service-replacement guarantee was introduced. The cursor followup still needs
+its own Linux checks and approved client retest; f805 has a reported snap-back bug.
 
 Checkpoint failure, deadline expiry or uncertain directory sync returns the
 owned writer fence and complete new session custody. The reconciliation marker
@@ -83,7 +104,8 @@ hotbar traces, stale/replay and staging failure, selected placement, terminal
 ownership, existing-format roundtrip, exhausted reconnect projection, strict
 shape/identity coherence, save refusal and deadline refusal. Linux-only tests
 exercise the real coherent save/load barrier and exact epoch. These tests do
-not manufacture sealed service evidence or prove a real authenticated reconnect.
+not manufacture sealed service evidence. The separate f805 runtime and human
+observations above establish only their specifically reported reconnect scenario.
 Windows directory synchronization does not establish the Linux durability gate.
-Actual client gameplay, supported Linux native builds and authenticated
-disconnect/reconnect execution remain separate validation gates.
+Actual client acceptance of the cursor followup and its supported Linux native
+build remain separate validation gates.

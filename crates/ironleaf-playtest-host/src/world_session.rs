@@ -2,6 +2,7 @@
 //! These APIs do not grant launch, identity, session or I/O containment authority.
 //! Legacy world-only checkpoints remain explicit here. Native session entrypoints
 //! use session_custody::SessionStore to save actor/cursor/identity coherently.
+use ironleaf_host::session_custody::MAXIMUM_WORLD_ENTRIES;
 use ironleaf_integration::{
     edit_owner::ChunkEditor,
     world_checkpoint::{
@@ -24,7 +25,7 @@ pub const LIMITS: PlayableLimits = PlayableLimits {
     maximum_identities: 0,
     world: SnapshotLimits {
         maximum_bytes: 65500,
-        maximum_entries: 264,
+        maximum_entries: MAXIMUM_WORLD_ENTRIES,
     },
     actors: ActorRecordLimits {
         maximum_bytes: 9,
@@ -54,7 +55,7 @@ pub fn open_fresh(root: &Path, protected: &[&Path]) -> Result<HostStore, OpenWor
         root,
         RecordLimits {
             maximum_bytes: 65536,
-            maximum_entries: 264,
+            maximum_entries: MAXIMUM_WORLD_ENTRIES,
         },
     )
     .map_err(OpenWorldError::Store)
@@ -74,7 +75,7 @@ pub fn open_resume(
         root,
         RecordLimits {
             maximum_bytes: 65536,
-            maximum_entries: 264,
+            maximum_entries: MAXIMUM_WORLD_ENTRIES,
         },
     )
     .map_err(|error| ResumeFailure::Preflight(OpenWorldError::Store(error)))?;

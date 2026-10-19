@@ -43,6 +43,9 @@ succeeds; failure preserves position, travel usage, rotation and pending custody
 Wrong IDs/revisions refuse, while a model-refused ACK receives a fresh correction.
 Inventory Close during pending correction retains intent and cursor until the ACK;
 a later trusted tick stages the return and its output without changing readiness.
+If a reopened-menu click arrives first, that older close is settled before the
+click and an authoritative post-close inventory snapshot is returned. The old
+close cannot subsequently return a stack picked up in the reopened menu.
 
 Original model tests cover speed modes, same-tick spam, mode transitions, dropped
 previews, support, bounds, body collision and query limits. Full driver fixtures

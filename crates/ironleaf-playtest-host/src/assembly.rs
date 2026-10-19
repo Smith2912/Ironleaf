@@ -1,6 +1,9 @@
 //! Original fixed core profile and finite single-chunk playtest assembly.
 //! Internal model IDs below are local mapping keys, not account identity.
-use ironleaf_host::{candidate_bootstrap::*, gameplay_slice::*, slice::SliceHost};
+use ironleaf_host::{
+    candidate_bootstrap::*, gameplay_slice::*, session_custody::MAXIMUM_WORLD_ENTRIES,
+    slice::SliceHost,
+};
 use ironleaf_integration::{
     flat_initialization::FlatContext,
     section_projection::{MapLimits, ProjectionCredits, StateMapping, StateRegistryMap},
@@ -50,7 +53,7 @@ pub fn bootstrap_from_session(
             .editor()
             .persisted_generation()
             .ok_or("unconfirmed saved epoch")?,
-        264,
+        MAXIMUM_WORLD_ENTRIES,
     )
     .map_err(show)?;
     let mut inventory = Inventory::new(36, 36, 8).map_err(show)?;
@@ -153,11 +156,13 @@ fn host() -> Result<SliceHost, String> {
         MapLimits { maximum_entries: 2 },
     )
     .map_err(show)?;
-    let pair = initialize_survival_slice(
+    // An explicitly constructed digging yard, not a vanilla generation result.
+    // Keep feet at y=1 while giving side digs depth and reachable standing targets.
+    let (mut editor, actor) = initialize_survival_slice(
         FlatSpec {
             position: ChunkPos { x: 0, z: 0 },
-            base_y: 0,
-            height: 1,
+            base_y: -2,
+            height: 3,
             default_state: BlockState(2),
             fill_state: BlockState(9),
         },
@@ -165,16 +170,27 @@ fn host() -> Result<SliceHost, String> {
         &map,
         ItemId(23),
         FlatLimits {
-            maximum_cells: 256,
-            maximum_entries: 264,
+            maximum_cells: 768,
+            maximum_entries: MAXIMUM_WORLD_ENTRIES,
         },
         &mut FlatCredits {
-            cells: 256,
-            entries: 256,
+            cells: 768,
+            entries: 768,
         },
     )
     .map_err(show)?;
-    SliceHost::new(pair, context, BlockState(9), ItemId(23)).map_err(show)
+    for z in 6..=10 {
+        for y in 1..=3 {
+            editor
+                .apply(ironleaf_sim::BlockCommand {
+                    position: ironleaf_model::BlockPos { x: 11, y, z },
+                    expected: BlockState(2),
+                    replacement: BlockState(9),
+                })
+                .map_err(show)?;
+        }
+    }
+    SliceHost::new((editor, actor), context, BlockState(9), ItemId(23)).map_err(show)
 }
 fn bootstrap() -> Result<CandidateBootstrap, String> {
     bootstrap_with_policy(ironleaf_session_policy::SessionPolicy::Diagnostic)
@@ -311,7 +327,7 @@ pub fn assemble_from_world(
         || editor.persisted_generation().is_none()
         || snapshot.position != (ChunkPos { x: 0, z: 0 })
         || snapshot.default_state != BlockState(2)
-        || snapshot.entries.len() > 264
+        || snapshot.entries.len() > MAXIMUM_WORLD_ENTRIES
         || snapshot
             .entries
             .iter()
@@ -323,7 +339,7 @@ pub fn assemble_from_world(
     let copy = ChunkEditor::from_stored(
         snapshot.clone(),
         editor.persisted_generation().ok_or("missing epoch")?,
-        264,
+        MAXIMUM_WORLD_ENTRIES,
     )
     .map_err(show)?;
     let mut inventory = Inventory::new(1, 1, 8).map_err(show)?;
@@ -413,6 +429,132 @@ mod tests {
         self, ClientboundConfiguration, KnownPacks, ServerboundConfiguration,
     };
     use ironleaf_wire::frame::{decode_uncompressed, encode_uncompressed};
+
+    #[test]
+    fn digging_yard_has_depth_targets_and_placement_capacity_without_changing_spawn()
+    -> Result<(), String> {
+        use ironleaf_model::BlockPos;
+        let host = host()?;
+        assert_eq!(host.position(), [8.0, 1.0, 8.0]);
+        let snapshot = host.editor().prepare_checkpoint().map_err(show)?;
+        assert_eq!(snapshot.snapshot().entries.len(), 768 + 15);
+        assert!(snapshot.snapshot().entries.len() + 8 <= MAXIMUM_WORLD_ENTRIES);
+        for z in 0..16 {
+            for x in 0..16 {
+                for y in -2..=0 {
+                    assert_eq!(host.editor().block(BlockPos { x, y, z }), Ok(BlockState(9)));
+                }
+            }
+        }
+        for z in 6..=10 {
+            for y in 1..=3 {
+                assert_eq!(
+                    host.editor().block(BlockPos { x: 11, y, z }),
+                    Ok(BlockState(9))
+                );
+            }
+        }
+        assert_eq!(
+            host.editor().block(BlockPos { x: 8, y: 1, z: 8 }),
+            Ok(BlockState(2))
+        );
+        assert_eq!(
+            supported_spawn(host.editor())?,
+            BlockPos { x: 8, y: 1, z: 8 }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn digging_yard_start_cancel_finish_place_and_custody_roundtrip() -> Result<(), String> {
+        use ironleaf_host::{session_custody::SessionCustody, slice::SliceOutcome};
+        use ironleaf_java::{
+            gameplay::{self, PlayerAction, ServerboundGameplay, UseItemOn},
+            packed_position,
+        };
+        use ironleaf_model::BlockPos;
+        let mut gameplay =
+            GameplaySlice::new(host()?, mapping(), limits().gameplay).map_err(show)?;
+        let drain = |g: &mut GameplaySlice| {
+            while g.pop_output().is_some() {}
+        };
+        drain(&mut gameplay);
+        let send = |g: &mut GameplaySlice, value: ServerboundGameplay| {
+            let encoded =
+                gameplay::encode_serverbound(&value, limits().gameplay.gameplay).map_err(show)?;
+            g.trusted_payload(value.id(), encoded.as_bytes())
+                .map_err(show)
+        };
+        let target = BlockPos { x: 11, y: 1, z: 8 };
+        let packed_target = packed_position::pack(target.x, target.y, target.z).map_err(show)?;
+        let action = |status, sequence| {
+            ServerboundGameplay::Action(PlayerAction {
+                action: status,
+                packed_position: packed_target,
+                face: 4,
+                sequence,
+            })
+        };
+        // Finite target from the same fresh assembly used by the worker.
+        send(&mut gameplay, action(0, 1))?;
+        drain(&mut gameplay);
+        send(&mut gameplay, action(2, 0))?;
+        drain(&mut gameplay);
+        assert_eq!(gameplay.host().editor().block(target), Ok(BlockState(9)));
+        send(&mut gameplay, action(0, 2))?;
+        drain(&mut gameplay);
+        assert!(matches!(
+            send(&mut gameplay, action(3, 3))?,
+            GameplayReport::Action {
+                result: Ok(Some(SliceOutcome::Broken(_))),
+                ..
+            }
+        ));
+        drain(&mut gameplay);
+        assert_eq!(gameplay.host().editor().block(target), Ok(BlockState(2)));
+        assert_eq!(
+            gameplay.host().actor().map_err(show)?.inventory.slots()[0].map(|s| s.count()),
+            Some(8)
+        );
+        let revision = gameplay.host().editor().revision();
+        assert!(send(&mut gameplay, action(3, 3)).is_err()); // replay cannot mutate or award anything
+        drain(&mut gameplay);
+        assert_eq!(gameplay.host().editor().revision(), revision);
+        let place = ServerboundGameplay::UseItemOn(UseItemOn {
+            hand: 0,
+            packed_position: packed_position::pack(11, 0, 8).map_err(show)?,
+            face: 1,
+            relative_hit: [0.5, 1.0, 0.5],
+            inside: false,
+            world_border_hit: false,
+            sequence: 4,
+        });
+        assert!(matches!(
+            send(&mut gameplay, place)?,
+            GameplayReport::Action {
+                result: Ok(Some(SliceOutcome::Placed(_))),
+                ..
+            }
+        ));
+        drain(&mut gameplay);
+        assert_eq!(gameplay.host().editor().block(target), Ok(BlockState(9)));
+        assert_eq!(
+            gameplay.host().actor().map_err(show)?.inventory.slots()[0].map(|s| s.count()),
+            Some(7)
+        );
+        let (editor, actor, cursor) = gameplay.into_session_parts().map_err(show)?;
+        let custody = SessionCustody::from_parts(editor, actor, cursor, [3; 16]);
+        let record = custody.record([4; 16]).map_err(show)?;
+        let restored = SessionCustody::from_record(&record, 1).map_err(show)?;
+        assert_eq!(restored.item_count(), 7);
+        assert_eq!(restored.editor().block(target), Ok(BlockState(9)));
+        assert_eq!(
+            restored.editor().block(BlockPos { x: 11, y: -2, z: 8 }),
+            Ok(BlockState(9))
+        );
+        assert_eq!(record.world.entries.len(), 783);
+        Ok(())
+    }
 
     #[test]
     fn supported_spawn_checks_adjacent_head_and_support_without_editing_world() -> Result<(), String>

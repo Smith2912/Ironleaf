@@ -23,6 +23,75 @@ use ironleaf_sim::inventory::{
 
 pub const MAXIMUM_INPUTS: u16 = 256;
 pub const OUTBOX_SLOTS: usize = 4;
+pub const MAXIMUM_PIPELINED_INVENTORY_CLICKS: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryRefusal {
+    DeferredClose,
+    UnsupportedSlot,
+    UnsupportedMode,
+    FutureState,
+    UnknownOrExpiredState,
+    Replay,
+    PredictionMismatch,
+    HistoryExhausted,
+}
+impl InventoryRefusal {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DeferredClose => "deferred-close",
+            Self::UnsupportedSlot => "unsupported-slot",
+            Self::UnsupportedMode => "unsupported-mode",
+            Self::FutureState => "future-state",
+            Self::UnknownOrExpiredState => "unknown-or-expired-state",
+            Self::Replay => "replay",
+            Self::PredictionMismatch => "prediction-mismatch",
+            Self::HistoryExhausted => "history-exhausted",
+        }
+    }
+}
+
+/// Full server-derived semantic identity, with no hash collision ambiguity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InventoryClickKey {
+    base_state: i32,
+    action: InventoryAction,
+    slots: [Option<Stack>; 36],
+    cursor: Option<Stack>,
+}
+#[derive(Debug, Clone, Copy)]
+struct InventoryClickEntry {
+    key: InventoryClickKey,
+    published_state: i32,
+}
+#[derive(Debug, Clone, Copy)]
+struct InventoryClickHistory {
+    entries: [Option<InventoryClickEntry>; MAXIMUM_PIPELINED_INVENTORY_CLICKS],
+    length: usize,
+}
+impl InventoryClickHistory {
+    const EMPTY: Self = Self {
+        entries: [None; MAXIMUM_PIPELINED_INVENTORY_CLICKS],
+        length: 0,
+    };
+    fn continues(&self, state: i32) -> bool {
+        self.length != 0
+            && self.entries[self.length - 1].is_some_and(|entry| entry.published_state == state)
+    }
+    fn knows_base(&self, state: i32) -> bool {
+        self.entries[..self.length]
+            .iter()
+            .flatten()
+            .any(|entry| entry.key.base_state == state || entry.published_state == state)
+    }
+    fn contains(&self, key: InventoryClickKey) -> bool {
+        self.entries[..self.length]
+            .iter()
+            .flatten()
+            .any(|entry| entry.key == key)
+    }
+}
+const _: () = assert!(core::mem::size_of::<InventoryClickHistory>() <= 8192);
 
 #[derive(Debug, Clone, Copy)]
 pub struct GameplayMapping {
@@ -100,9 +169,10 @@ pub enum GameplayReport {
     },
     Selected(u8),
     /// A parsed inventory prediction was refused; the queued full snapshot owns
-    /// all slot and empty-cursor correction bytes. No client claim is authority.
+    /// all slot and carried-cursor correction bytes. No client claim is authority.
     InventoryRefused {
         state_id: i32,
+        reason: InventoryRefusal,
     },
     InventoryApplied {
         state_id: i32,
@@ -221,6 +291,9 @@ pub struct GameplaySlice {
     flags: u8,
     selected: u8,
     inventory_state: i32,
+    inventory_clicks: InventoryClickHistory,
+    last_inventory_refusal: Option<InventoryRefusal>,
+    inventory_refusals: u16,
     close_pending: bool,
     inputs: u16,
     outbox: [OutputPacket; OUTBOX_SLOTS],
@@ -276,6 +349,9 @@ impl GameplaySlice {
             flags: 0,
             selected: 0,
             inventory_state: 0,
+            inventory_clicks: InventoryClickHistory::EMPTY,
+            last_inventory_refusal: None,
+            inventory_refusals: 0,
             close_pending: false,
             inputs: 0,
             outbox: [OutputPacket::EMPTY; OUTBOX_SLOTS],
@@ -355,6 +431,13 @@ impl GameplaySlice {
     }
     pub fn inventory_state(&self) -> i32 {
         self.inventory_state
+    }
+    /// Historical fixed category only; no item contents or client hashes.
+    pub fn last_inventory_refusal(&self) -> Option<InventoryRefusal> {
+        self.last_inventory_refusal
+    }
+    pub fn inventory_refusals(&self) -> u16 {
+        self.inventory_refusals
     }
     pub fn accepted_inputs(&self) -> u16 {
         self.inputs
@@ -485,6 +568,20 @@ impl GameplaySlice {
         &mut self,
         request: play_inventory_request::InventoryRequest,
     ) -> Result<GameplayReport, GameplaySliceError> {
+        // A close deferred by movement custody predates this reopened-menu
+        // request. Settle it first: executing the new click now would let the
+        // next tick apply the old close to a newly picked-up cursor. The old
+        // snapshot cannot authorize a transaction after this close publication.
+        if self.close_pending {
+            self.transact_inventory(InventoryAction::Close)?;
+            self.close_pending = false;
+            self.last_inventory_refusal = Some(InventoryRefusal::DeferredClose);
+            self.inventory_refusals = self.inventory_refusals.saturating_add(1);
+            return Ok(GameplayReport::InventoryRefused {
+                state_id: self.inventory_state,
+                reason: InventoryRefusal::DeferredClose,
+            });
+        }
         let slot = InventoryLayout::player_menu_slot(request.slot).ok();
         let action = match (request.mode, request.button, slot) {
             (0, 0, Some(slot)) => Some(InventoryAction::Click {
@@ -501,15 +598,155 @@ impl GameplaySlice {
             }),
             _ => None,
         };
-        if request.state_id == self.inventory_state {
-            if let Some(action) = action {
-                return self.transact_inventory(action);
+        let Some(action) = action else {
+            return self.refuse_inventory(if slot.is_none() {
+                InventoryRefusal::UnsupportedSlot
+            } else {
+                InventoryRefusal::UnsupportedMode
+            });
+        };
+        let current = request.state_id == self.inventory_state;
+        if !current {
+            if request.state_id > self.inventory_state {
+                return self.refuse_inventory(InventoryRefusal::FutureState);
+            }
+            if !self.inventory_clicks.continues(self.inventory_state)
+                || !self.inventory_clicks.knows_base(request.state_id)
+            {
+                return self.refuse_inventory(InventoryRefusal::UnknownOrExpiredState);
+            }
+            if self.inventory_clicks.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
+                return self.refuse_inventory(InventoryRefusal::HistoryExhausted);
             }
         }
+        self.transact_click(action, &request, current)
+    }
+    fn refuse_inventory(
+        &mut self,
+        reason: InventoryRefusal,
+    ) -> Result<GameplayReport, GameplaySliceError> {
         self.resync_inventory()?;
+        self.last_inventory_refusal = Some(reason);
+        self.inventory_refusals = self.inventory_refusals.saturating_add(1);
         Ok(GameplayReport::InventoryRefused {
             state_id: self.inventory_state,
+            reason,
         })
+    }
+
+    /// An old state may identify a click pipelined before the prior snapshot was
+    /// received. It never grants execution by itself: exact component-free
+    /// postconditions must match the candidate derived from current server state,
+    /// and this complete semantic operation must not have executed in the window.
+    /// A current-state click starts a new window; nonclick state publication or
+    /// refusal expires every old base. At most16 entries are retained, no eviction.
+    fn transact_click(
+        &mut self,
+        action: InventoryAction,
+        request: &play_inventory_request::InventoryRequest,
+        current: bool,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let state = self
+            .inventory_state
+            .checked_add(1)
+            .ok_or(GameplaySliceError::CounterOverflow)?;
+        let before = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?
+            .inventory
+            .slots();
+        if before.len() != 36 {
+            return Err(GameplaySliceError::Mapping);
+        }
+        let mut before_slots = [None; 36];
+        before_slots.copy_from_slice(before);
+        let mapping = self.mapping;
+        let mut history = if current {
+            InventoryClickHistory::EMPTY
+        } else {
+            self.inventory_clicks
+        };
+        let candidate = self
+            .host
+            .prepare_inventory(action)
+            .map_err(GameplaySliceError::InventoryTransaction)?;
+        let mut slots = [None; 36];
+        slots.copy_from_slice(candidate.inventory().slots());
+        let key = InventoryClickKey {
+            base_state: request.state_id,
+            action,
+            slots,
+            cursor: candidate.cursor(),
+        };
+        let refused = if !current && history.contains(key) {
+            Some(InventoryRefusal::Replay)
+        } else if !current
+            && !Self::prediction_matches(
+                mapping,
+                request,
+                &before_slots,
+                &slots,
+                candidate.cursor(),
+            )
+        {
+            Some(InventoryRefusal::PredictionMismatch)
+        } else {
+            None
+        };
+        if let Some(reason) = refused {
+            drop(candidate);
+            return self.refuse_inventory(reason);
+        }
+        let packet = Self::snapshot_for(
+            mapping,
+            self.limits.inventory,
+            state,
+            candidate.inventory(),
+            candidate.cursor(),
+        )?;
+        history.entries[history.length] = Some(InventoryClickEntry {
+            key,
+            published_state: state,
+        });
+        history.length += 1;
+        // All output and history admission preceded either publication.
+        candidate.commit();
+        self.inventory_clicks = history;
+        self.inventory_state = state;
+        self.install(&[packet]);
+        Ok(GameplayReport::InventoryApplied { state_id: state })
+    }
+    fn prediction_matches(
+        mapping: GameplayMapping,
+        request: &play_inventory_request::InventoryRequest,
+        before: &[Option<Stack>; 36],
+        after: &[Option<Stack>; 36],
+        cursor: Option<Stack>,
+    ) -> bool {
+        if request.opaque_components {
+            return false;
+        }
+        let project = |stack: Option<Stack>| {
+            stack.map(|stack| play_inventory_request::PredictedStack {
+                item_id: mapping.item_id,
+                count: stack.count(),
+            })
+        };
+        if request.carried != project(cursor) {
+            return false;
+        }
+        let mut changed_mask = 0u64;
+        for (index, (before, after)) in before.iter().zip(after).enumerate() {
+            if before != after {
+                let menu = if index < 9 { index + 36 } else { index };
+                changed_mask |= 1u64 << menu;
+                if request.predicted_slots[menu] != project(*after) {
+                    return false;
+                }
+            }
+        }
+        request.changed_mask == changed_mask
     }
     /// Explicit listener tick only: a maximum receipt sequence, never success.
     /// Preencode before consuming the pending receipt.
@@ -1132,7 +1369,7 @@ impl GameplaySlice {
         })
     }
     /// Explicit inventory correction only. The fixed snapshot includes all46
-    /// menu slots and an empty carried stack; it never imports predictions.
+    /// menu slots and the actual carried stack; it never imports predictions.
     /// Only the parsed trusted entry may request this plan under its quota.
     fn resync_inventory(&mut self) -> Result<(), GameplaySliceError> {
         if self.queued != 0 {
@@ -1144,6 +1381,7 @@ impl GameplaySlice {
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let packet = self.snapshot(state, self.count()?)?;
         self.inventory_state = state;
+        self.inventory_clicks = InventoryClickHistory::EMPTY;
         self.install(&[packet]);
         Ok(())
     }
