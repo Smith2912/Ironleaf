@@ -162,6 +162,56 @@ impl MiningProgress {
     pub fn take_tick_ack(&mut self) -> Option<i32> {
         self.sequence.take_tick_ack()
     }
+    /// Host receipt-only decisions share the same prediction high-water mark.
+    pub fn prepare_receipt(&mut self, sequence: i32) -> Result<PreparedAction<'_>, SequenceError> {
+        self.sequence.stage_receipt(sequence)
+    }
+    pub fn prepare_placement(
+        &mut self,
+        sequence: i32,
+    ) -> Result<PreparedAction<'_>, SequenceError> {
+        self.sequence.stage_placement(sequence)
+    }
+    /// Direction changes never restart the attempt or advance its ready time.
+    pub fn prepare_direction(
+        &mut self,
+        sequence: i32,
+        target: BlockPos,
+        actor_revision: u64,
+        world_revision: u64,
+    ) -> Result<PreparedMiningChange<'_>, SequenceError> {
+        let next = self.active;
+        let guard = if sequence == 0 {
+            SequenceGuard::Control(self.sequence.stage_control(
+                1,
+                target,
+                actor_revision,
+                world_revision,
+            )?)
+        } else {
+            SequenceGuard::Action(self.sequence.stage_action(
+                sequence,
+                1,
+                target,
+                actor_revision,
+                world_revision,
+            )?)
+        };
+        Ok(PreparedMiningChange {
+            sequence: guard,
+            active: &mut self.active,
+            next,
+            outcome: Ok(None),
+        })
+    }
+    pub fn invalidate_world(&mut self, revision: u64) {
+        if self
+            .active
+            .is_some_and(|attempt| attempt.custody.world_revision != revision)
+        {
+            self.cancel();
+        }
+    }
     /// Every accepted selection change invalidates progress, including a switch
     /// away and back. Invalid selection preserves all fields and grants nothing.
     pub fn select_slot(&mut self, slot: u8) -> Result<(), MiningRefusal> {

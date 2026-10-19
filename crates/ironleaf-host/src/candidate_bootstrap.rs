@@ -115,6 +115,11 @@ pub struct CandidateBootstrap {
     batch_received: bool,
     loaded: bool,
 }
+enum BootstrapMode {
+    Ground,
+    Motion,
+    ResourceHandMotion,
+}
 impl CandidateBootstrap {
     #[allow(clippy::result_large_err)]
     pub fn into_session_parts(
@@ -147,7 +152,7 @@ impl CandidateBootstrap {
         limits: BootstrapLimits,
         credits: &mut ProjectionCredits,
     ) -> Result<Self, BootstrapError> {
-        Self::build(host, mapping, spec, limits, credits, false)
+        Self::build(host, mapping, spec, limits, credits, BootstrapMode::Ground)
     }
     /// Explicit original motion mode; caller supplies the already configured
     /// host. No production profile or authenticated/native activation is implied.
@@ -158,7 +163,25 @@ impl CandidateBootstrap {
         limits: BootstrapLimits,
         credits: &mut ProjectionCredits,
     ) -> Result<Self, BootstrapError> {
-        Self::build(host, mapping, spec, limits, credits, true)
+        Self::build(host, mapping, spec, limits, credits, BootstrapMode::Motion)
+    }
+    /// Explicit private staging of the existing hand-only resource controller.
+    /// Native assembly and legacy constructors retain their refusal boundaries.
+    pub fn new_resource_hand_motion(
+        host: SliceHost,
+        mapping: GameplayMapping,
+        spec: BootstrapSpec,
+        limits: BootstrapLimits,
+        credits: &mut ProjectionCredits,
+    ) -> Result<Self, BootstrapError> {
+        Self::build(
+            host,
+            mapping,
+            spec,
+            limits,
+            credits,
+            BootstrapMode::ResourceHandMotion,
+        )
     }
     fn build(
         host: SliceHost,
@@ -166,7 +189,7 @@ impl CandidateBootstrap {
         spec: BootstrapSpec,
         limits: BootstrapLimits,
         credits: &mut ProjectionCredits,
-        motion: bool,
+        mode: BootstrapMode,
     ) -> Result<Self, BootstrapError> {
         if limits.maximum_bytes > MAXIMUM_BOOTSTRAP_BYTES {
             return Err(BootstrapError::InvalidLimits);
@@ -322,10 +345,12 @@ impl CandidateBootstrap {
             },
         )
         .map_err(BootstrapError::Join)?;
-        let mut gameplay = if motion {
-            GameplaySlice::new_motion(host, mapping, limits.gameplay)
-        } else {
-            GameplaySlice::new(host, mapping, limits.gameplay)
+        let mut gameplay = match mode {
+            BootstrapMode::Ground => GameplaySlice::new(host, mapping, limits.gameplay),
+            BootstrapMode::Motion => GameplaySlice::new_motion(host, mapping, limits.gameplay),
+            BootstrapMode::ResourceHandMotion => {
+                GameplaySlice::new_resource_hand_motion(host, mapping, limits.gameplay)
+            }
         }
         .map_err(BootstrapError::Gameplay)?;
         let inventory = gameplay.pop_output().ok_or(BootstrapError::Mapping)?;

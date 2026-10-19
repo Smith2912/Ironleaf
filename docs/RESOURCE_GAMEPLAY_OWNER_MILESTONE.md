@@ -42,8 +42,11 @@ timing, retained retirement/restore and synchronized motion/resource clocks.
 All identifiers and motion/timing values in these fixtures are explicit original
 test policies, not claimed Minecraft 26.3 constants or vanilla physics.
 
-Native admission and the component-free inventory projector still reject this
-mode. There are no qualified protocol777 mappings yet for dropped-item entities,
+Native admission still rejects this mode. The component-free inventory projector
+cannot represent its general tool/drop state. The subsequent
+RESOURCE_HAND_HOST_MILESTONE.md adds an explicit hand-only host projection for
+plain mapped items and no ground entities. There are no qualified protocol777
+mappings yet for dropped-item entities,
 item metadata, pickup/removal or pickaxe identity/damage components. This branch
 does not fabricate those mappings, enable live tools or establish a client
 playtest result. Crafting recipes/results, armor, offhand effects and exact

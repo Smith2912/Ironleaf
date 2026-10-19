@@ -769,3 +769,14 @@ archive, registry dataset, assets, packet/entity mapping, constants or dependenc
 was read or imported. RESOURCE_SESSION_CUSTODY_MILESTONE.md separates codec and
 filesystem simulations from unfinished active/native/client integration. Earlier
 exposure, licensing and attribution remain unchanged.
+
+## Original resource hand-mining host composition
+
+The original resource survival owner is connected to the existing host codecs,
+action sequencing, selected-slot placement, motion clock and bootstrap gates in
+an explicit hand-only projection. No packet IDs, item/component/entity mappings,
+Minecraft timing constants, foreign code, archives, generated datasets or assets
+were imported for this composition. Fixtures use opaque original profiles and
+synthetic timing/physics. RESOURCE_HAND_HOST_MILESTONE.md records supported
+in-process behavior and the remaining native/tool/entity/client gates. Earlier
+exposure, notices and source-derived candidate evidence remain unchanged.

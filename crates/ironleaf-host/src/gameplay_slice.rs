@@ -25,6 +25,9 @@ use ironleaf_sim::inventory::{
     ClickButton, DistributionPolicy, DistributionTargets, Inventory, InventoryAction,
     InventoryLayout, ItemId, Stack,
 };
+#[path = "resource_gameplay.rs"]
+mod resources;
+use resources::ActionTracking;
 
 fn motion_transaction_error(error: MotionTransactionError) -> GameplaySliceError {
     match error {
@@ -270,6 +273,7 @@ pub enum GameplayReport {
 
 #[derive(Debug)]
 pub enum ActionRefusal {
+    Mining(ironleaf_integration::mining_progress::MiningRefusal),
     Sequence(SequenceError),
     UnsupportedHand,
     UnsupportedItemUse,
@@ -376,7 +380,7 @@ pub struct GameplaySlice {
     locomotion: Locomotion,
     mapping: GameplayMapping,
     limits: GameplaySliceLimits,
-    sequence: ActionSequence,
+    sequence: ActionTracking,
     teleport: TeleportPending,
     rotation: [f32; 2],
     flags: u8,
@@ -446,7 +450,7 @@ impl GameplaySlice {
         limits: GameplaySliceLimits,
     ) -> Result<Self, GameplaySliceError> {
         // Explicit constructors keep legacy and motion modes from downgrading.
-        if host.motion_snapshot().is_some() {
+        if host.motion_snapshot().is_some() || host.resource_config().is_some() {
             return Err(GameplaySliceError::Unsupported);
         }
         Self::validate_mapping(&host, mapping)?;
@@ -455,7 +459,7 @@ impl GameplaySlice {
         ground
             .validate_body(|cell| host.editor().block(cell) != Ok(mapping.default_state))
             .map_err(GameplaySliceError::GroundMotion)?;
-        Self::build(host, mapping, limits, Locomotion::Ground(ground))
+        Self::build(host, mapping, limits, Locomotion::Ground(ground), None)
     }
     /// Trusted explicit mode only. The host must already own a validated motion
     /// model/profile; this constructor selects no profile or native activation.
@@ -464,6 +468,9 @@ impl GameplaySlice {
         mapping: GameplayMapping,
         limits: GameplaySliceLimits,
     ) -> Result<Self, GameplaySliceError> {
+        if host.resource_config().is_some() {
+            return Err(GameplaySliceError::Unsupported);
+        }
         let snapshot = host
             .motion_snapshot()
             .ok_or(GameplaySliceError::Unsupported)?;
@@ -473,6 +480,7 @@ impl GameplaySlice {
             mapping,
             limits,
             Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
+            None,
         )
     }
     fn build(
@@ -480,6 +488,7 @@ impl GameplaySlice {
         mapping: GameplayMapping,
         limits: GameplaySliceLimits,
         locomotion: Locomotion,
+        mining: Option<ironleaf_integration::mining_progress::MiningProgress>,
     ) -> Result<Self, GameplaySliceError> {
         Self::validate_mapping(&host, mapping)?;
         let owner = Self {
@@ -487,7 +496,10 @@ impl GameplaySlice {
             locomotion,
             mapping,
             limits,
-            sequence: ActionSequence::new(),
+            sequence: mining.map_or_else(
+                || ActionTracking::Legacy(ActionSequence::new()),
+                ActionTracking::Resource,
+            ),
             teleport: TeleportPending::new(),
             last_movement_refusal: None,
             rotation: [0.0; 2],
@@ -1686,6 +1698,9 @@ impl GameplaySlice {
         &mut self,
         value: gameplay::PlayerAction,
     ) -> Result<GameplayReport, GameplaySliceError> {
+        if matches!(self.sequence, ActionTracking::Resource(_)) {
+            return self.resource_action(value);
+        }
         if value.sequence == 0 && matches!(value.action, 1 | 2 | 4..=8) {
             return self.unsequenced_action(value);
         }
@@ -1988,6 +2003,22 @@ impl GameplaySlice {
             .map_err(GameplaySliceError::Sequence)?;
         let result = match refusal {
             Some(error) => Err(error),
+            None if self.host.resource_config().is_some() => self
+                .host
+                .prepare_resource_placement(
+                    actor_revision,
+                    world_revision,
+                    placement_target,
+                    self.mapping.default_state,
+                    usize::from(self.selected),
+                )
+                .map(|prepared| Some(SliceOutcome::Placed(prepared.commit())))
+                .map_err(|error| {
+                    ActionRefusal::Model(FractionalFailure {
+                        error,
+                        correction: self.host.position(),
+                    })
+                }),
             None => self
                 .host
                 .place_from_slot(
@@ -2164,6 +2195,7 @@ impl GameplaySlice {
                         &InventoryPayload::Selected(selected),
                         self.limits.inventory,
                     )?;
+                    self.sequence.select(selected)?;
                     self.selected = selected;
                     self.install(&[packet]);
                     GameplayReport::Selected(selected)
@@ -2181,3 +2213,7 @@ impl GameplaySlice {
 #[cfg(test)]
 #[path = "motion_controller_tests.rs"]
 mod motion_controller_tests;
+
+#[cfg(test)]
+#[path = "resource_controller_tests.rs"]
+mod resource_controller_tests;

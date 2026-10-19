@@ -71,6 +71,83 @@ pub struct SliceHost {
 }
 
 impl SliceHost {
+    pub fn restore_resource_mode(
+        parts: FractionalSessionParts,
+        context: FlatContext,
+        config: ironleaf_integration::fractional_survival::ResourceModeConfig,
+        motion: Option<(MotionProfile, u64)>,
+    ) -> Result<Self, FractionalError> {
+        Ok(Self {
+            owner: FractionalSurvival::restore_resource_mode(parts, context, config, motion)?,
+        })
+    }
+    pub fn resource_config(
+        &self,
+    ) -> Option<ironleaf_integration::fractional_survival::ResourceModeConfig> {
+        self.owner.resource_config()
+    }
+    pub fn resource_snapshot(
+        &self,
+    ) -> Result<
+        Option<ironleaf_integration::resource_custody::ResourceSessionSnapshot>,
+        ironleaf_integration::resource_custody::ResourceCustodyError,
+    > {
+        self.owner.resource_snapshot()
+    }
+    pub fn ground_items(&self) -> &[ironleaf_sim::ground_items::GroundItem] {
+        self.owner.ground_items()
+    }
+    pub fn prepare_mining_start<'a>(
+        &mut self,
+        progress: &'a mut ironleaf_integration::mining_progress::MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<ironleaf_integration::mining_progress::PreparedMiningChange<'a>, FractionalError>
+    {
+        self.owner.prepare_mining_start(progress, sequence, target)
+    }
+    pub fn prepare_mining_cancel<'a>(
+        &mut self,
+        progress: &'a mut ironleaf_integration::mining_progress::MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<
+        ironleaf_integration::mining_progress::PreparedMiningChange<'a>,
+        ironleaf_integration::action_sequence::SequenceError,
+    > {
+        self.owner.prepare_mining_cancel(progress, sequence, target)
+    }
+    pub fn harvest_intent(
+        &self,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<ironleaf_integration::mining_harvest::HarvestIntent, FractionalError> {
+        self.owner.harvest_intent(sequence, target)
+    }
+    pub fn prepare_resource_harvest<'a>(
+        &'a mut self,
+        progress: &'a mut ironleaf_integration::mining_progress::MiningProgress,
+        intent: ironleaf_integration::mining_harvest::HarvestIntent,
+    ) -> Result<
+        ironleaf_integration::fractional_survival::PreparedResourceHarvest<'a>,
+        FractionalError,
+    > {
+        self.owner.prepare_resource_harvest(progress, intent)
+    }
+    pub fn prepare_resource_placement(
+        &mut self,
+        actor_revision: u64,
+        world_revision: u64,
+        p: BlockPos,
+        expected: BlockState,
+        slot: usize,
+    ) -> Result<
+        ironleaf_integration::fractional_survival::PreparedResourcePlacement<'_>,
+        FractionalError,
+    > {
+        self.owner
+            .prepare_resource_placement(actor_revision, world_revision, p, expected, slot)
+    }
     pub fn restore_with_motion(
         parts: FractionalSessionParts,
         context: FlatContext,
