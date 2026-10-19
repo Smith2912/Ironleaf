@@ -42,7 +42,7 @@ fn config() -> Result<ResourceModeConfig, String> {
             .map_err(show)?,
         HarvestPolicy {
             wear_cost: 1,
-            pickup_delay: 2,
+            pickup_delay: 10,
             maximum_staged_slots: 41,
             maximum_staged_entries: 512,
         },
@@ -113,6 +113,14 @@ fn bootstrap(parts: FractionalSessionParts) -> Result<CandidateBootstrap, String
     .map_err(show)
 }
 fn fixture(chunk: ChunkPos, local_x: u8, y: i32) -> Result<(CandidateBootstrap, BlockPos), String> {
+    fixture_with_lower_material(chunk, local_x, y, false)
+}
+fn fixture_with_lower_material(
+    chunk: ChunkPos,
+    local_x: u8,
+    y: i32,
+    lower_material: bool,
+) -> Result<(CandidateBootstrap, BlockPos), String> {
     let actor_x = if local_x < 2 {
         local_x + 2
     } else {
@@ -141,6 +149,16 @@ fn fixture(chunk: ChunkPos, local_x: u8, y: i32) -> Result<(CandidateBootstrap, 
             BlockState(9),
         ),
     ];
+    if lower_material {
+        entries.push((
+            LocalBlockPos {
+                x: local_x,
+                y: y - 1,
+                z: 8,
+            },
+            BlockState(9),
+        ));
+    }
     entries.sort_by_key(|entry| entry.0);
     let editor = ChunkEditor::new(
         ChunkSnapshot {
@@ -193,8 +211,17 @@ fn fixture(chunk: ChunkPos, local_x: u8, y: i32) -> Result<(CandidateBootstrap, 
     };
     Ok((bootstrap(parts)?, support))
 }
-fn drain(owner: &mut CandidateBootstrap) -> Vec<BootstrapOutput> {
-    core::iter::from_fn(|| owner.pop_output()).collect()
+fn drain(owner: &mut CandidateBootstrap) -> Result<Vec<BootstrapOutput>, String> {
+    let mut packets = Vec::new();
+    for _ in 0..4 {
+        packets.extend(core::iter::from_fn(|| owner.pop_output()));
+        // This services an existing owned interval; it never calls ordinary
+        // tick() and therefore cannot manufacture new server time from reads.
+        if !owner.continue_tick().map_err(show)? {
+            return Ok(packets);
+        }
+    }
+    Err("bounded owned continuation did not finish".into())
 }
 fn varint(out: &mut Vec<u8>, value: u32) {
     let mut remaining = value;
@@ -223,6 +250,20 @@ fn placement(hand: u8, support: BlockPos, face: u8, sequence: u32) -> Vec<u8> {
     varint(&mut bytes, sequence);
     bytes
 }
+fn dig(
+    owner: &mut CandidateBootstrap,
+    action: u8,
+    target: BlockPos,
+    sequence: u32,
+) -> Result<(), String> {
+    let mut bytes = vec![action];
+    bytes.extend_from_slice(&packed(target).to_be_bytes());
+    bytes.push(1);
+    varint(&mut bytes, sequence);
+    owner.trusted_payload(0x29, &bytes).map_err(show)?;
+    drain(owner)?;
+    Ok(())
+}
 fn load(owner: &mut CandidateBootstrap) -> Result<(), String> {
     owner
         .trusted_payload(0x0b, &1.0_f32.to_be_bytes())
@@ -238,7 +279,7 @@ fn load(owner: &mut CandidateBootstrap) -> Result<(), String> {
     }
     bytes.extend_from_slice(&[0; 8]);
     owner.trusted_payload(0x00, &bytes).map_err(show)?;
-    drain(owner);
+    drain(owner)?;
     assert!(owner.ready_for_actions());
     Ok(())
 }
@@ -373,7 +414,7 @@ fn native_bootstrap_placement_and_record_resume_agree_for_both_hands_all_faces_a
         for hand in [0, 1] {
             for (face, (dx, dy, dz)) in offsets.into_iter().enumerate() {
                 let (mut owner, support) = fixture(chunk, 10, y)?;
-                let initial = drain(&mut owner);
+                let initial = drain(&mut owner)?;
                 let before_wire = chunk_cells(&initial, chunk)?;
                 assert_eq!(before_wire[index(support)], 14);
                 let inventory = initial.iter().find(|p| p.id() == 0x12).ok_or("inventory")?;
@@ -397,7 +438,7 @@ fn native_bootstrap_placement_and_record_resume_agree_for_both_hands_all_faces_a
                     owner
                         .trusted_payload(0x36, &1_i16.to_be_bytes())
                         .map_err(show)?;
-                    drain(&mut owner);
+                    drain(&mut owner)?;
                 }
                 let before = snapshot(&owner)?;
                 let world_revision = owner.gameplay().host().editor().revision();
@@ -410,7 +451,7 @@ fn native_bootstrap_placement_and_record_resume_agree_for_both_hands_all_faces_a
                 owner
                     .trusted_payload(0x42, &placement(hand, support, face as u8, 1))
                     .map_err(show)?;
-                let packets = drain(&mut owner);
+                let packets = drain(&mut owner)?;
                 let updates = packets
                     .iter()
                     .filter(|p| p.id() == 0x08)
@@ -457,7 +498,7 @@ fn native_bootstrap_placement_and_record_resume_agree_for_both_hands_all_faces_a
                     Some(7)
                 );
                 let mut resumed = bootstrap(saved.into_parts())?;
-                let resumed_wire = chunk_cells(&drain(&mut resumed), chunk)?;
+                let resumed_wire = chunk_cells(&drain(&mut resumed)?, chunk)?;
                 let mut expected_wire = before_wire;
                 expected_wire[index(target)] = 14;
                 assert_eq!(resumed_wire, expected_wire);
@@ -476,13 +517,13 @@ fn adjacent_unowned_chunk_refuses_without_debit_or_extra_cell() -> Result<(), St
     ] {
         for hand in [0, 1] {
             let (mut owner, support) = fixture(chunk, local_x, 1)?;
-            drain(&mut owner);
+            drain(&mut owner)?;
             load(&mut owner)?;
             let before = snapshot(&owner)?;
             owner
                 .trusted_payload(0x42, &placement(hand, support, face, 1))
                 .map_err(show)?;
-            drain(&mut owner);
+            drain(&mut owner)?;
             assert_eq!(snapshot(&owner)?, before);
             assert_eq!((count(&owner, 0)?, count(&owner, 40)?), (3, 3));
             assert_eq!(owner.gameplay().host().editor().revision(), 0);
@@ -498,7 +539,7 @@ fn malformed_pending_output_and_replayed_packets_cannot_repeat_placement() -> Re
     let original = snapshot(&owner)?;
     assert!(owner.trusted_payload(0x42, &packet).is_err());
     assert_eq!(snapshot(&owner)?, original);
-    drain(&mut owner);
+    drain(&mut owner)?;
     load(&mut owner)?;
     let inputs = owner.gameplay().accepted_inputs();
     for malformed in [&packet[..packet.len() - 1], &[0xff][..]] {
@@ -515,7 +556,7 @@ fn malformed_pending_output_and_replayed_packets_cannot_repeat_placement() -> Re
             .is_err()
     );
     assert_eq!(snapshot(&owner)?, placed);
-    drain(&mut owner);
+    drain(&mut owner)?;
     assert!(owner.trusted_payload(0x42, &packet).is_err());
     assert_eq!(snapshot(&owner)?, placed);
     assert_eq!(owner.gameplay().accepted_inputs(), committed_inputs);
@@ -526,12 +567,12 @@ fn malformed_pending_output_and_replayed_packets_cannot_repeat_placement() -> Re
 #[test]
 fn delayed_harvest_preserves_the_trusted_flat_movement_tick() -> Result<(), String> {
     let (mut owner, support) = fixture(ChunkPos { x: 0, z: 0 }, 10, 1)?;
-    drain(&mut owner);
+    drain(&mut owner)?;
     load(&mut owner)?;
     owner
         .trusted_payload(0x36, &1_i16.to_be_bytes())
         .map_err(show)?;
-    drain(&mut owner);
+    drain(&mut owner)?;
     // Original protocol start and early stop, with no client-generated tick credit.
     for (action, sequence) in [(0, 1), (3, 2)] {
         let mut bytes = vec![action];
@@ -539,11 +580,11 @@ fn delayed_harvest_preserves_the_trusted_flat_movement_tick() -> Result<(), Stri
         bytes.push(1);
         varint(&mut bytes, sequence);
         owner.trusted_payload(0x29, &bytes).map_err(show)?;
-        drain(&mut owner);
+        drain(&mut owner)?;
     }
     for next in 1..=14 {
         owner.tick().map_err(show)?;
-        drain(&mut owner);
+        drain(&mut owner)?;
         assert_eq!(owner.gameplay().host().motion_tick(), Some(next));
     }
     let origin = owner.gameplay().host().position();
@@ -559,7 +600,7 @@ fn delayed_harvest_preserves_the_trusted_flat_movement_tick() -> Result<(), Stri
         owner.trusted_payload(0x1e, &bytes).map_err(show)?;
         assert!(owner.gameplay().pending_teleport().is_none());
         owner.tick().map_err(show)?;
-        drain(&mut owner);
+        drain(&mut owner)?;
         // A harvest output bundle must not consume an elapsed model interval
         // while leaving the prior movement stamp behind.
         assert_eq!(owner.gameplay().host().motion_tick(), Some(interval));
@@ -586,6 +627,84 @@ fn delayed_harvest_preserves_the_trusted_flat_movement_tick() -> Result<(), Stri
             .and_then(Stack::wear)
             .map(|wear| wear.damage()),
         Some(8)
+    );
+    Ok(())
+}
+
+#[test]
+fn earlier_drop_pickup_preserves_the_unchanged_tool_next_mining_attempt() -> Result<(), String> {
+    let (mut owner, first) = fixture_with_lower_material(ChunkPos { x: 0, z: 0 }, 10, 1, true)?;
+    drain(&mut owner)?;
+    load(&mut owner)?;
+    owner
+        .trusted_payload(0x36, &1_i16.to_be_bytes())
+        .map_err(show)?;
+    drain(&mut owner)?;
+    dig(&mut owner, 0, first, 1)?;
+    for _ in 0..10 {
+        owner.tick().map_err(show)?;
+        drain(&mut owner)?;
+    }
+    dig(&mut owner, 3, first, 2)?;
+    assert_eq!(
+        owner
+            .gameplay()
+            .host()
+            .editor()
+            .block(first)
+            .map_err(show)?,
+        BlockState(2)
+    );
+    assert_eq!(owner.gameplay().host().ground_items().len(), 1);
+    let second = BlockPos {
+        y: first.y - 1,
+        ..first
+    };
+    dig(&mut owner, 0, second, 3)?;
+    // Drop A becomes available at20 and is picked up in the following trusted
+    // interval while B's existing attempt is still active. No new START follows.
+    for interval in 11..=21 {
+        owner.tick().map_err(show)?;
+        drain(&mut owner)?;
+        assert_eq!(owner.gameplay().host().motion_tick(), Some(interval));
+    }
+    assert!(owner.gameplay().host().ground_items().is_empty());
+    assert_eq!(count(&owner, 0)?, 4);
+    dig(&mut owner, 3, second, 4)?;
+    assert_eq!(
+        owner
+            .gameplay()
+            .host()
+            .editor()
+            .block(second)
+            .map_err(show)?,
+        BlockState(2)
+    );
+    assert_eq!(owner.gameplay().host().ground_items().len(), 1);
+    assert_eq!(
+        owner
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()[1]
+            .and_then(Stack::wear)
+            .map(|wear| wear.damage()),
+        Some(9)
+    );
+    let saved = record(owner)?;
+    assert_eq!(
+        saved
+            .resource_snapshot()
+            .ok_or("ledger")?
+            .ledger
+            .material_budget,
+        9
+    );
+    assert_eq!(
+        saved.actor().inventory.slots()[0].map(Stack::count),
+        Some(4)
     );
     Ok(())
 }
