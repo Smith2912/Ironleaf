@@ -6,10 +6,14 @@ that a check ran. The release owner retains main, Railway and live-save custody.
 
 ## Readiness at a glance
 
+This is the source-handoff snapshot before final qualification. The external
+exact-commit candidate report records subsequent checks without moving the
+qualified source commit.
+
 | Candidate / data | Evidence and remaining gate |
 | --- | --- |
 | Live `3b18f63e` | Save-preserving deployment and corrected tool tooltip verified; real-client flat movement and double-break acceptance failed |
-| Next code snapshot `54052401` | Five independent public host tests: four pass, one consecutive-mining/pickup failure; not deployed |
+| Next combined source | Placement, trusted-tick and typed pickup repairs integrated; component tests green, final combined qualification pending; not deployed |
 | Survival core | Nine integrated offline model tests pass; native menu, mapping and durable profile wiring remain open |
 | Worldgen tools | Corrected matrix20 and exporter16 synthetic tests pass; genuine comparisons0, parity unverified |
 | Newer save | Generation4 backup8172 bytes, SHA-256 `2094afe5e663384d93e7e6a437526f283f3b447167822bd0beb0fa73e212d30b`; future restore/deploy needs a fresh check and approval |
@@ -17,7 +21,7 @@ that a check ran. The release owner retains main, Railway and live-save custody.
 - [x] Preserve release ownership, frozen3b and the newer generation4 backup.
 - [x] Independently review and integrate completed placement/model/worldgen tools.
 - [x] Reproduce lost motion interval and verify clock15/16 after its repair.
-- [ ] Repair the separately reproduced pickup/mining proof interaction.
+- [x] Review and integrate the separate typed pickup/mining proof repair.
 - [ ] Pass final exact-candidate Windows/Linux, feature, release and recovery checks.
 - [ ] Bind a fresh current save to an approved rollout and pass real-client retest.
 - [ ] Complete native gather/craft/mine/collect/build/reconnect integration.
@@ -139,8 +143,20 @@ tick. At exact `54052401`, clock15/16 and the prior three placement/refusal test
 pass. A new fifth independent test fails: automatic pickup of an earlier drop
 invalidates the next attempt's actor revision despite an unchanged tool and
 target. The second block remains solid rather than mining once. No blanket
-revision bypass or test restart is accepted; a separate typed pickup transition
-is under repair. The actual client double-break cause is still unproved.
+revision bypass or test restart is accepted. The actual client double-break
+cause is still unproved.
+
+Accepted pickup transition: source
+`2f099cbf7f1dcba6aeac67dffae7e2ccd73e0b53`, integrated as `c329a05a`. All nine
+paths were independently reviewed. An already-valid private witness and the
+actual prepared accounted pickup stage exactly one actor-revision update in
+both proof owners, with all tool/time/world/sequence/ACK fields retained. Failed
+output publishes neither pickup nor proof; legitimate non-material pickup keeps
+its old behavior without refreshing a stale attempt. Independent review caught
+and the author corrected that fallback edge case before sealing the component.
+Five unchanged public acceptance tests, five guard tests, an actual host output
+refusal/retry case and the affected-package806/0/1 regression pass in the sealed
+component. These remain component evidence until final combined checks run.
 
 The combined branch is **not release-qualified or deployed**. The pre-motion
 workspace at exact `ef412d40` recorded1565 passed, one failed, one ignored; its
