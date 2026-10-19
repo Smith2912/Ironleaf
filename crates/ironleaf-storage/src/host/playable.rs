@@ -202,6 +202,14 @@ impl HostStore {
         &self,
         limits: PlayableLimits,
     ) -> Result<Option<(File, u64, PlayableRecord)>, PlayableHostError> {
+        self.open_playable_with_access(limits, false)
+    }
+
+    fn open_playable_with_access(
+        &self,
+        limits: PlayableLimits,
+        _for_sync: bool,
+    ) -> Result<Option<(File, u64, PlayableRecord)>, PlayableHostError> {
         let maximum = bound(limits)?;
         absent_temp(&self.root.join(TEMP))?;
         let target = self.root.join(TARGET);
@@ -211,7 +219,15 @@ impl HostStore {
             Err(e) => return Err(io_error(IoStage::TargetMetadata, e).into()),
         };
         check_file_bound(&metadata, maximum - 1)?;
-        let mut file = File::open(target).map_err(|e| io_error(IoStage::TargetOpen, e))?;
+        // Windows regular-file sync requires write access. Probe and commit
+        // preflight remain read-only. Open once, never create/truncate/reopen.
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        options.write(_for_sync);
+        let mut file = options
+            .open(target)
+            .map_err(|e| io_error(IoStage::TargetOpen, e))?;
         let bytes = read_opened(&mut file, maximum)?;
         let (generation, record) = decode(&bytes, limits)?;
         Ok(Some((file, generation, record)))
@@ -229,7 +245,7 @@ impl HostStore {
             return Err(PlayableHostError::InvalidGeneration);
         }
         let (file, generation, record) = self
-            .open_playable(limits)?
+            .open_playable_with_access(limits, true)?
             .ok_or(PlayableHostError::Missing)?;
         if record.world_id != world_id {
             return Err(PlayableHostError::WorldMismatch);
@@ -454,6 +470,98 @@ mod tests {
             resources: None,
             motions: Vec::new(),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_load_sync_reaches_directory_refusal_and_probe_remains_read_only()
+    -> Result<(), String> {
+        use crate::{
+            actors::{StoredActor, StoredStack},
+            playable::IdentityEntry,
+        };
+        use ironleaf_model::BlockPos;
+        let mut limits = LIMITS;
+        limits.maximum_bytes = 1024;
+        limits.actors.maximum_bytes = 512;
+        limits.actors.maximum_slots_per_actor = 37;
+        limits.actors.maximum_total_slots = 37;
+        let mut original = record();
+        let mut inventory = vec![None; 37];
+        inventory[0] = Some(StoredStack {
+            item: 23,
+            count: 3,
+            wear: None,
+        });
+        inventory[36] = Some(StoredStack {
+            item: 23,
+            count: 1,
+            wear: None,
+        });
+        original.actors.entries.push(StoredActor {
+            slot: 0,
+            revision: 7,
+            position: BlockPos { x: 8, y: 1, z: 8 },
+            maximum_stack_count: 8,
+            inventory,
+        });
+        original.identities.push(IdentityEntry {
+            key: [7; 16],
+            slot: 0,
+            revision: 7,
+        });
+        let root = Root::new()?;
+        let mut store = root.store()?;
+        let receipt = store
+            .commit_playable(&original, None, limits)
+            .map_err(show)?;
+        assert_eq!(receipt.durability(), Durability::DirectoryUnconfirmed);
+        let before = fs::read(root.0.join(TARGET)).map_err(show)?;
+        let lock_before = fs::read(root.0.join(".ironleaf-writer.lock")).map_err(show)?;
+        let visible = store
+            .probe_playable(limits)
+            .map_err(show)?
+            .ok_or("missing probe")?;
+        assert_eq!(visible.generation(), 1);
+        assert_eq!(visible.world_id(), original.world_id);
+        // This is the same read-only path used by probe and commit preflight.
+        let (mut file, generation, decoded) = store
+            .open_playable(limits)
+            .map_err(show)?
+            .ok_or("missing read-only target")?;
+        assert_eq!(generation, 1);
+        assert_eq!(decoded, original);
+        let write_error = file
+            .write(&[0])
+            .err()
+            .ok_or("read-only handle allowed write")?;
+        assert_eq!(write_error.kind(), io::ErrorKind::PermissionDenied);
+        drop(file);
+        let refusal = store
+            .load_playable(original.world_id, 1, limits)
+            .err()
+            .ok_or("Windows directory durability unexpectedly confirmed")?;
+        assert!(
+            matches!(refusal, PlayableHostError::DirectoryUnconfirmed),
+            "{refusal:?}"
+        );
+        assert_eq!(fs::read(root.0.join(TARGET)).map_err(show)?, before);
+        assert_eq!(
+            fs::read(root.0.join(".ironleaf-writer.lock")).map_err(show)?,
+            lock_before
+        );
+        assert!(!root.0.join(TEMP).exists());
+        assert!(root.store().is_err()); // The original owner still holds its fence.
+        let (_, _, retained) = store
+            .open_playable(limits)
+            .map_err(show)?
+            .ok_or("lost checkpoint custody")?;
+        assert_eq!(retained, original);
+        assert_eq!(
+            retained.actors.entries[0].inventory[36].map(|s| s.count),
+            Some(1)
+        );
+        Ok(())
     }
 
     #[cfg(unix)]

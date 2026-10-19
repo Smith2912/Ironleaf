@@ -870,7 +870,7 @@ mod tests {
         use ironleaf_model::BlockPos;
         use ironleaf_sim::{BlockCommand, ground_locomotion::GroundMotionState};
         let (_, bootstrap) = assemble()?;
-        let mut editor = bootstrap.into_world_editor();
+        let mut editor = bootstrap.into_world_editor().map_err(show)?;
         assert_eq!(supported_spawn(&editor)?, BlockPos { x: 8, y: 1, z: 8 });
         editor
             .apply(BlockCommand {

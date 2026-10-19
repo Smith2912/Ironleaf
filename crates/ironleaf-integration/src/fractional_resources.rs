@@ -1,0 +1,572 @@
+//! Resource mode in the existing survival owner. All profiles and timings are
+//! explicit original policies; no Minecraft catalog or native admission follows.
+use super::*;
+use crate::{
+    actors::PreparedActorDebit,
+    ground_pickup::{PickupIntent, PickupPolicy, PickupReport},
+    mining_harvest::{
+        HarvestIntent, HarvestPolicy, HarvestReport, PreparedAccountedPickup, PreparedHarvest,
+        prepare_accounted_pickup, prepare_harvest,
+    },
+    mining_progress::{MiningProgress, MiningTiming, PreparedMiningChange},
+    mining_resources::{
+        MiningResourceProfile, MiningResources, PreparedResourceTransition, ResourceEffect,
+        ResourceView,
+    },
+    resource_custody::{ResourceCustodyError, ResourceSessionSnapshot},
+};
+use ironleaf_sim::{
+    ground_items::{GroundItem, GroundItems, PreparedGroundTick},
+    inventory::PreparedInventoryRevision,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResourceModeConfig {
+    profile: MiningResourceProfile,
+    timing: MiningTiming,
+    harvest: HarvestPolicy,
+    maximum_ground_items: usize,
+    maximum_ground_units: u64,
+    pickup_radius: f64,
+}
+impl ResourceModeConfig {
+    pub fn new(
+        profile: MiningResourceProfile,
+        timing: MiningTiming,
+        harvest: HarvestPolicy,
+        maximum_ground_items: usize,
+        maximum_ground_units: u64,
+        pickup_radius: f64,
+    ) -> Result<Self, FractionalError> {
+        if maximum_ground_items > 256
+            || harvest.wear_cost == 0
+            || harvest.maximum_staged_slots > 256
+            || harvest.maximum_staged_entries > 4096
+            || !pickup_radius.is_finite()
+            || !(0.0..=2.0).contains(&pickup_radius)
+        {
+            return Err(FractionalError::InvalidStarter);
+        }
+        Ok(Self {
+            profile,
+            timing,
+            harvest,
+            maximum_ground_items,
+            maximum_ground_units,
+            pickup_radius,
+        })
+    }
+    pub fn profile(self) -> MiningResourceProfile {
+        self.profile
+    }
+    pub fn timing(self) -> MiningTiming {
+        self.timing
+    }
+    pub fn harvest(self) -> HarvestPolicy {
+        self.harvest
+    }
+}
+#[derive(Debug)]
+pub(super) struct OwnedResources {
+    pub(super) config: ResourceModeConfig,
+    pub(super) ground: GroundItems,
+    pub(super) ledger: MiningResources,
+}
+
+#[must_use = "admit the complete harvest output before committing any owner"]
+pub struct PreparedResourceHarvest<'a> {
+    harvest: PreparedHarvest<'a>,
+    motion: Option<PreparedMotionChange<'a>>,
+    actions: &'a mut u16,
+    next_actions: u16,
+}
+impl PreparedResourceHarvest<'_> {
+    pub fn report(&self) -> HarvestReport {
+        self.harvest.report()
+    }
+    pub fn inventory(&self) -> &Inventory {
+        self.harvest.preview_inventory()
+    }
+    pub fn ground(&self) -> &[GroundItem] {
+        self.harvest.preview_ground()
+    }
+    pub fn motion(&self) -> Option<MotionSnapshot> {
+        self.motion.as_ref().map(|value| value.preview().snapshot)
+    }
+    pub fn commit(self) -> HarvestReport {
+        let report = self.harvest.commit();
+        if let Some(motion) = self.motion {
+            motion.commit();
+        }
+        *self.actions = self.next_actions;
+        report
+    }
+}
+#[must_use = "admit the complete pickup output before committing any owner"]
+pub struct PreparedResourcePickup<'a> {
+    pickup: PreparedAccountedPickup<'a>,
+    actions: &'a mut u16,
+    next_actions: u16,
+}
+impl PreparedResourcePickup<'_> {
+    pub fn report(&self) -> PickupReport {
+        self.pickup.report()
+    }
+    pub fn inventory(&self) -> &Inventory {
+        self.pickup.preview_inventory()
+    }
+    pub fn ground(&self) -> &[GroundItem] {
+        self.pickup.preview_ground()
+    }
+    pub fn commit(self) -> PickupReport {
+        let report = self.pickup.commit();
+        *self.actions = self.next_actions;
+        report
+    }
+}
+#[must_use = "admit complete placement output before commit, or discard all owners"]
+pub struct PreparedResourcePlacement<'a> {
+    editor: &'a mut ChunkEditor,
+    candidate: ChunkEditor,
+    debit: PreparedActorDebit<'a>,
+    motion: Option<PreparedMotionChange<'a>>,
+    ledger: PreparedResourceTransition<'a>,
+    menu: PreparedInventoryRevision<'a>,
+    _ground: &'a GroundItems,
+    actions: &'a mut u16,
+    next_actions: u16,
+    report: FractionalAction,
+}
+impl PreparedResourcePlacement<'_> {
+    pub fn report(&self) -> &FractionalAction {
+        &self.report
+    }
+    pub fn inventory(&self) -> &Inventory {
+        self.debit.preview_inventory()
+    }
+    pub fn menu_revision(&self) -> u64 {
+        self.menu.revision()
+    }
+    pub fn commit(self) -> FractionalAction {
+        *self.editor = self.candidate;
+        self.debit.commit();
+        if let Some(motion) = self.motion {
+            motion.commit();
+        }
+        self.ledger.commit();
+        self.menu.commit();
+        *self.actions = self.next_actions;
+        self.report
+    }
+}
+impl FractionalSurvival {
+    /// Explicit private staging only. Absence of saved resource custody is not a
+    /// fresh-budget grant. Native callers must retain their authoritative source.
+    pub fn restore_resource_mode(
+        parts: FractionalSessionParts,
+        context: FlatContext,
+        config: ResourceModeConfig,
+        motion: Option<(MotionProfile, u64)>,
+    ) -> Result<Self, FractionalError> {
+        let saved = parts
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        let (ground, ledger) = saved
+            .restore_owners(
+                &parts.editor,
+                &parts.actor.inventory,
+                parts.cursor.cursor(),
+                config.profile,
+                config.maximum_ground_items,
+                config.maximum_ground_units,
+            )
+            .map_err(FractionalError::ResourceCustody)?;
+        if parts.motion.is_some() && motion.is_none() {
+            return Err(FractionalError::Unsupported);
+        }
+        let motion = match motion {
+            Some((profile, tick)) => {
+                if tick != ground.tick() {
+                    return Err(FractionalError::Ground(
+                        ironleaf_sim::ground_items::GroundItemError::UnexpectedTick {
+                            expected: ground.tick(),
+                            supplied: tick,
+                        },
+                    ));
+                }
+                Some(MotionRestore {
+                    profile,
+                    tick,
+                    snapshot: parts.motion,
+                })
+            }
+            None => None,
+        };
+        Self::restore_inner(
+            parts.editor,
+            parts.actor,
+            parts.cursor,
+            context,
+            config.profile.material(),
+            config.profile.resource(),
+            true,
+            motion,
+            Some(OwnedResources {
+                config,
+                ground,
+                ledger,
+            }),
+        )
+    }
+    pub fn resource_config(&self) -> Option<ResourceModeConfig> {
+        self.resources.as_ref().map(|value| value.config)
+    }
+    pub fn resource_tick(&self) -> Option<u64> {
+        self.resources.as_ref().map(|value| value.ground.tick())
+    }
+    pub fn ground_items(&self) -> &[GroundItem] {
+        self.resources
+            .as_ref()
+            .map_or(&[], |value| value.ground.items())
+    }
+    pub fn resource_snapshot(
+        &self,
+    ) -> Result<Option<ResourceSessionSnapshot>, ResourceCustodyError> {
+        self.resources
+            .as_ref()
+            .map(|value| {
+                let actor = self.actors.view(self.handle).map_err(|_| {
+                    ResourceCustodyError::Ledger(
+                        crate::mining_resources::MiningResourceError::InventoryShape,
+                    )
+                })?;
+                value
+                    .ledger
+                    .validate(ResourceView {
+                        editor: &self.editor,
+                        inventory: actor.inventory,
+                        cursor: self.inventory_session.cursor(),
+                        ground: value.ground.items(),
+                    })
+                    .map_err(ResourceCustodyError::Ledger)?;
+                ResourceSessionSnapshot::capture(&value.ground, &value.ledger)
+            })
+            .transpose()
+    }
+    /// Ground-only resource clock. Physics mode advances the same clock through
+    /// prepare_motion_step; a packet or correction acknowledgement grants no tick.
+    pub fn prepare_resource_tick(
+        &mut self,
+        next: u64,
+    ) -> Result<PreparedGroundTick<'_>, FractionalError> {
+        if self.motion.is_some() {
+            return Err(FractionalError::Unsupported);
+        }
+        self.resources
+            .as_mut()
+            .ok_or(FractionalError::ResourceModeRequired)?
+            .ground
+            .prepare_tick(next)
+            .map_err(FractionalError::Ground)
+    }
+    pub fn prepare_mining_start<'a>(
+        &mut self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<PreparedMiningChange<'a>, FractionalError> {
+        let resource = self
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        if progress.profile() != resource.config.profile
+            || progress.timing() != resource.config.timing
+        {
+            return Err(FractionalError::InvalidStarter);
+        }
+        let revision = self.actor().map_err(FractionalError::Actor)?.revision;
+        self.target(revision, self.editor.revision(), target)?;
+        progress
+            .prepare_start(
+                sequence,
+                target,
+                &self.actors,
+                self.handle,
+                &self.editor,
+                &resource.ground,
+                self.context,
+            )
+            .map_err(|value| {
+                FractionalError::Harvest(crate::mining_harvest::HarvestError::Sequence(value))
+            })
+    }
+    pub fn prepare_mining_cancel<'a>(
+        &mut self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<PreparedMiningChange<'a>, crate::action_sequence::SequenceError> {
+        progress.prepare_cancel(sequence, target, &self.actors, &self.editor)
+    }
+    pub fn harvest_intent(
+        &self,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<HarvestIntent, FractionalError> {
+        let resource = self
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        Ok(HarvestIntent {
+            sequence,
+            target,
+            menu_revision: self.inventory_session.revision(),
+            ground_revision: resource.ground.revision(),
+            resource_revision: resource.ledger.revision(),
+        })
+    }
+    pub fn prepare_resource_harvest<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        intent: HarvestIntent,
+    ) -> Result<PreparedResourceHarvest<'a>, FractionalError> {
+        let revision = self.actor().map_err(FractionalError::Actor)?.revision;
+        self.target(revision, self.editor.revision(), intent.target)?;
+        let feet = self.cell(self.position)?;
+        if self.motion.is_none()
+            && intent.target.x == feet.x
+            && intent.target.z == feet.z
+            && Some(intent.target.y) == feet.y.checked_sub(1)
+        {
+            return Err(FractionalError::Unsupported);
+        }
+        let next_actions = self
+            .actions
+            .checked_add(1)
+            .ok_or(FractionalError::ActionLimit)?;
+        let resource = self
+            .resources
+            .as_mut()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        if progress.profile() != resource.config.profile
+            || progress.timing() != resource.config.timing
+        {
+            return Err(FractionalError::InvalidStarter);
+        }
+        let harvest = prepare_harvest(
+            progress,
+            &mut self.actors,
+            &mut self.editor,
+            &mut resource.ground,
+            &mut self.inventory_session,
+            &mut resource.ledger,
+            intent,
+            resource.config.harvest,
+        )
+        .map_err(FractionalError::Harvest)?;
+        let motion = self
+            .motion
+            .as_mut()
+            .map(|motion| {
+                motion.prepare_world_reconciliation(|cell| {
+                    motion_occupancy(harvest.preview_editor(), self.context, self.fill, cell)
+                })
+            })
+            .transpose()
+            .map_err(FractionalError::Motion)?;
+        Ok(PreparedResourceHarvest {
+            harvest,
+            motion,
+            actions: &mut self.actions,
+            next_actions,
+        })
+    }
+    pub fn pickup_intent(&self, id: u64) -> Result<PickupIntent, FractionalError> {
+        let resource = self
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        let item = resource
+            .ground
+            .items()
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or(FractionalError::Harvest(
+                crate::mining_harvest::HarvestError::Pickup(
+                    crate::ground_pickup::PickupError::MissingItem,
+                ),
+            ))?;
+        Ok(PickupIntent {
+            actor: self.handle,
+            actor_revision: self.actor().map_err(FractionalError::Actor)?.revision,
+            menu_revision: self.inventory_session.revision(),
+            ground_revision: resource.ground.revision(),
+            item_id: id,
+            expected_stack: item.stack,
+        })
+    }
+    pub fn prepare_resource_pickup(
+        &mut self,
+        intent: PickupIntent,
+    ) -> Result<PreparedResourcePickup<'_>, FractionalError> {
+        if intent.actor != self.handle {
+            return Err(FractionalError::Actor(ActorError::InvalidHandle));
+        }
+        self.revision(intent.actor_revision)?;
+        let next_actions = self
+            .actions
+            .checked_add(1)
+            .ok_or(FractionalError::ActionLimit)?;
+        let resource = self
+            .resources
+            .as_mut()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        let item = resource
+            .ground
+            .items()
+            .iter()
+            .find(|item| item.id == intent.item_id)
+            .ok_or(FractionalError::Harvest(
+                crate::mining_harvest::HarvestError::Pickup(
+                    crate::ground_pickup::PickupError::MissingItem,
+                ),
+            ))?;
+        let squared = [
+            f64::from(item.position.x) - self.position[0],
+            f64::from(item.position.y) - self.position[1],
+            f64::from(item.position.z) - self.position[2],
+        ]
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>();
+        if squared > resource.config.pickup_radius * resource.config.pickup_radius {
+            return Err(FractionalError::Reach);
+        }
+        // Exact fractional preflight above grants reach. Radius4 is only a broad
+        // integer-anchor enclosure: configured radius<=2 plus sqrt(3) rounding.
+        let policy = PickupPolicy::new(
+            self.editor.position(),
+            self.context.minimum_y,
+            self.context.maximum_y,
+            4.0,
+            self.inventory_layout,
+            resource.config.harvest.maximum_staged_slots,
+        )
+        .map_err(|value| {
+            FractionalError::Harvest(crate::mining_harvest::HarvestError::Pickup(value))
+        })?;
+        let resource_revision = resource.ledger.revision();
+        let pickup = prepare_accounted_pickup(
+            &mut self.actors,
+            &mut self.inventory_session,
+            &mut resource.ground,
+            &self.editor,
+            &mut resource.ledger,
+            intent,
+            policy,
+            resource_revision,
+        )
+        .map_err(FractionalError::Harvest)?;
+        Ok(PreparedResourcePickup {
+            pickup,
+            actions: &mut self.actions,
+            next_actions,
+        })
+    }
+    pub fn prepare_resource_placement(
+        &mut self,
+        actor_revision: u64,
+        world_revision: u64,
+        p: BlockPos,
+        expected: BlockState,
+        slot: usize,
+    ) -> Result<PreparedResourcePlacement<'_>, FractionalError> {
+        self.check_placement(actor_revision, world_revision, p, expected)?;
+        let next_actions = self
+            .actions
+            .checked_add(1)
+            .ok_or(FractionalError::ActionLimit)?;
+        let stack = self
+            .actor()
+            .map_err(FractionalError::Actor)?
+            .inventory
+            .slots()
+            .get(slot)
+            .copied()
+            .flatten()
+            .ok_or(FractionalError::InvalidStarter)?;
+        let resource = self
+            .resources
+            .as_mut()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        let staged = self
+            .editor
+            .stage_changed(
+                BlockCommand {
+                    position: p,
+                    expected,
+                    replacement: self.fill,
+                },
+                resource.config.harvest.maximum_staged_entries,
+            )
+            .map_err(FractionalError::Edit)?;
+        let (candidate, event, _, _) = staged.into_parts();
+        let motion = self
+            .motion
+            .as_mut()
+            .map(|motion| {
+                motion.prepare_world_reconciliation(|cell| {
+                    motion_occupancy(&candidate, self.context, self.fill, cell)
+                })
+            })
+            .transpose()
+            .map_err(FractionalError::Motion)?;
+        let debit = self
+            .actors
+            .prepare_debit(
+                self.handle,
+                actor_revision,
+                slot,
+                stack,
+                self.item,
+                1,
+                resource.config.harvest.maximum_staged_slots,
+            )
+            .map_err(FractionalError::Debit)?;
+        let ledger = resource
+            .ledger
+            .prepare_transition(
+                resource.ledger.revision(),
+                ResourceEffect::Conserve,
+                ResourceView {
+                    editor: &candidate,
+                    inventory: debit.preview_inventory(),
+                    cursor: self.inventory_session.cursor(),
+                    ground: resource.ground.items(),
+                },
+            )
+            .map_err(FractionalError::Resource)?;
+        let menu = self
+            .inventory_session
+            .prepare_external_revision(self.inventory_session.revision())
+            .map_err(FractionalError::InventoryTransaction)?;
+        let report = FractionalAction {
+            world: event,
+            actor_revision: debit.report().revision,
+            remaining_items: debit.report().after.map_or(0, |stack| stack.count()),
+        };
+        Ok(PreparedResourcePlacement {
+            editor: &mut self.editor,
+            candidate,
+            debit,
+            motion,
+            ledger,
+            menu,
+            _ground: &resource.ground,
+            actions: &mut self.actions,
+            next_actions,
+            report,
+        })
+    }
+}

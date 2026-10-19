@@ -132,6 +132,12 @@ impl PreparedMiningChange<'_> {
     }
 }
 impl MiningProgress {
+    pub fn profile(&self) -> MiningResourceProfile {
+        self.profile
+    }
+    pub fn timing(&self) -> MiningTiming {
+        self.timing
+    }
     pub fn new(profile: MiningResourceProfile, timing: MiningTiming) -> Self {
         Self {
             sequence: ActionSequence::new(),

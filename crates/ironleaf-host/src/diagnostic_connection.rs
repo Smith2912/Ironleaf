@@ -461,11 +461,19 @@ impl<T: BoundedTransport> BoundedConnection<T> {
     }
     /// Legacy world-only transfer deliberately discards player state.
     #[allow(clippy::result_large_err)]
-    pub fn into_world_editor(self) -> Result<ironleaf_integration::edit_owner::ChunkEditor, Self> {
+    pub fn into_world_editor(
+        mut self,
+    ) -> Result<ironleaf_integration::edit_owner::ChunkEditor, Self> {
         if !self.is_closed() {
             return Err(self);
         }
-        Ok(self.inner.bootstrap.into_world_editor())
+        match self.inner.bootstrap.into_world_editor() {
+            Ok(editor) => Ok(editor),
+            Err(bootstrap) => {
+                self.inner.bootstrap = bootstrap;
+                Err(self)
+            }
+        }
     }
     /// Deadline must be the whole-session deadline declared before authentication.
     /// This cooperative check never substitutes for the owned worker watchdog.

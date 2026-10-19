@@ -42,8 +42,10 @@ owner, identity and cursor remain available after refusal. The generic
 PlayableOwner also refuses sections it cannot retain and keeps its reconciliation
 marker; it cannot silently rewrite them as an older format. The existing native
 inventory-only count guard, sealed identity/allowlist checks and writer fences
-remain unchanged. Current FractionalSurvival terminal extraction still emits no
-resource mode, and restore_with_motion explicitly refuses resource staging.
+remain unchanged. This initial custody milestone did not activate resource mode.
+The subsequent RESOURCE_GAMEPLAY_OWNER_MILESTONE.md connects the explicitly
+configured survival owner and complete terminal extraction. Legacy
+restore_with_motion still explicitly refuses resource staging.
 That constructor consumes private staging on failure; it must not receive the
 sole authoritative terminal handback. Native borrowed projection checks first.
 
@@ -56,9 +58,10 @@ temporary output and verifies unchanged committed bytes and blocked reload.
 Codec, model and filesystem simulations remain distinct from actual-client or
 authenticated native reconnect acceptance.
 
-The active FractionalSurvival resource bundle, fractional geometry/support
-reconciliation, clock/selection routing, ledger-backed placement/inventory changes,
-qualified tool/component/entity packets, harvesting facts and native checkpoint
-policy remain unfinished. This record extension is a prerequisite for retaining
-that future mode, not a live pickaxe/drop implementation. No world-generation
+The subsequent owner milestone implements the FractionalSurvival resource bundle,
+fractional geometry/support reconciliation, coupled clocks and ledger-backed
+placement/inventory changes. Native clock/selection routing, qualified
+tool/component/entity packets, harvesting facts and native checkpoint policy
+remain unfinished. These record and owner extensions do not activate a live
+pickaxe/drop implementation. No world-generation
 parity is established, and no existing save is automatically upgraded/refilled.

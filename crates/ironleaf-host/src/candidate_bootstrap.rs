@@ -125,8 +125,17 @@ impl CandidateBootstrap {
     > {
         self.gameplay.into_session_parts()
     }
-    pub fn into_world_editor(self) -> ironleaf_integration::edit_owner::ChunkEditor {
-        self.gameplay.into_world_editor()
+    #[allow(clippy::result_large_err)]
+    pub fn into_world_editor(
+        mut self,
+    ) -> Result<ironleaf_integration::edit_owner::ChunkEditor, Self> {
+        match self.gameplay.into_world_editor() {
+            Ok(editor) => Ok(editor),
+            Err(gameplay) => {
+                self.gameplay = gameplay;
+                Err(self)
+            }
+        }
     }
     /// Consumes incoming trusted staging. Any returned error leaves projection
     /// credits unchanged, discarding all staged owners/packets. Fixed profile

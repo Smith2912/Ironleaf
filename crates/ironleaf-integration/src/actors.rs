@@ -545,6 +545,9 @@ pub struct PreparedActorDebit<'a> {
 }
 
 impl PreparedActorDebit<'_> {
+    pub fn preview_inventory(&self) -> &Inventory {
+        &self.candidate
+    }
     pub fn report(&self) -> ActorDebitReport {
         self.report
     }

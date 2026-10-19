@@ -382,7 +382,7 @@ mod tests {
         let store = open_fresh(&root.0, &[]).map_err(show)?;
         let parts = checkpoint_terminal(
             store,
-            bootstrap.into_world_editor(),
+            bootstrap.into_world_editor().map_err(show)?,
             crate::config::WORLD_NAMESPACE,
             None,
             Instant::now() + Duration::from_secs(2),
@@ -436,7 +436,7 @@ mod tests {
         assert_eq!(bootstrap.gameplay().accepted_inputs(), 0);
         let parts = checkpoint_terminal(
             store,
-            bootstrap.into_world_editor(),
+            bootstrap.into_world_editor().map_err(show)?,
             crate::config::WORLD_NAMESPACE,
             Some(2),
             Instant::now() + Duration::from_secs(2),

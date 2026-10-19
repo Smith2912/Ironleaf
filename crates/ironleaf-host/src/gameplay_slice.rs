@@ -428,8 +428,17 @@ impl GameplaySlice {
         self.host.into_motion_session_parts()
     }
     /// Consuming terminal transfer, never an acknowledgement or save.
-    pub fn into_world_editor(self) -> ironleaf_integration::edit_owner::ChunkEditor {
-        self.host.into_world_editor()
+    #[allow(clippy::result_large_err)]
+    pub fn into_world_editor(
+        mut self,
+    ) -> Result<ironleaf_integration::edit_owner::ChunkEditor, Self> {
+        match self.host.into_world_editor() {
+            Ok(editor) => Ok(editor),
+            Err(host) => {
+                self.host = host;
+                Err(self)
+            }
+        }
     }
     pub fn new(
         host: SliceHost,

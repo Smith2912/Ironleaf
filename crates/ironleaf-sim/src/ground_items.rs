@@ -71,6 +71,21 @@ pub struct GroundItems {
     total_count: u64,
 }
 
+#[must_use = "commit only with the owning server step, or discard unchanged"]
+#[derive(Debug)]
+pub struct PreparedGroundTick<'a> {
+    tick: &'a mut u64,
+    next: u64,
+}
+impl PreparedGroundTick<'_> {
+    pub fn tick(&self) -> u64 {
+        self.next
+    }
+    pub fn commit(self) {
+        *self.tick = self.next;
+    }
+}
+
 impl GroundItems {
     /// Zero capacities are valid closed policies. No initial items are granted.
     pub fn new(maximum_items: usize, maximum_total_count: u64) -> Result<Self, GroundItemError> {
@@ -162,6 +177,10 @@ impl GroundItems {
 
     /// One exact caller-owned logical interval. This changes no item revision.
     pub fn advance_tick(&mut self, next: u64) -> Result<(), GroundItemError> {
+        self.prepare_tick(next)?.commit();
+        Ok(())
+    }
+    pub fn prepare_tick(&mut self, next: u64) -> Result<PreparedGroundTick<'_>, GroundItemError> {
         let expected = self
             .tick
             .checked_add(1)
@@ -172,8 +191,10 @@ impl GroundItems {
                 supplied: next,
             });
         }
-        self.tick = next;
-        Ok(())
+        Ok(PreparedGroundTick {
+            tick: &mut self.tick,
+            next,
+        })
     }
 
     fn next_revision(&self, expected: u64) -> Result<u64, GroundItemError> {

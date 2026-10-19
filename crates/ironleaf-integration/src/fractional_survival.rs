@@ -24,11 +24,20 @@ use ironleaf_sim::{
         PreparedMotionChange,
     },
 };
+#[path = "fractional_resources.rs"]
+mod resources;
+pub use resources::{
+    PreparedResourceHarvest, PreparedResourcePickup, PreparedResourcePlacement, ResourceModeConfig,
+};
 
 pub const MAXIMUM_ACTIONS: u16 = 256;
 #[derive(Debug)]
 pub enum FractionalError {
     ResourceModeRequired,
+    Resource(crate::mining_resources::MiningResourceError),
+    ResourceCustody(crate::resource_custody::ResourceCustodyError),
+    Harvest(crate::mining_harvest::HarvestError),
+    Ground(ironleaf_sim::ground_items::GroundItemError),
     InvalidStarter,
     Boundary,
     NonFinite,
@@ -308,6 +317,9 @@ pub struct PreparedSurvivalInventory<'a> {
     prepared: PreparedActorInventory<'a>,
     actions: &'a mut u16,
     next_actions: u16,
+    resource: Option<crate::mining_resources::PreparedResourceTransition<'a>>,
+    _world: &'a ChunkEditor,
+    _ground: Option<&'a ironleaf_sim::ground_items::GroundItems>,
 }
 impl PreparedSurvivalInventory<'_> {
     pub fn inventory(&self) -> &Inventory {
@@ -324,6 +336,9 @@ impl PreparedSurvivalInventory<'_> {
     }
     pub fn commit(self) -> ActorInventoryReport {
         let report = self.prepared.commit();
+        if let Some(resource) = self.resource {
+            resource.commit();
+        }
         *self.actions = self.next_actions;
         report
     }
@@ -338,6 +353,8 @@ pub struct FractionalRetirementFailure {
 pub enum FractionalRetirementError {
     Actor(ActorError),
     MotionCustodyRequired,
+    ResourceCustodyRequired,
+    ResourceSnapshot(crate::resource_custody::ResourceCustodyError),
 }
 
 /// Complete terminal handback. Identity remains an external authenticated host
@@ -369,6 +386,7 @@ pub struct PreparedSurvivalMotion<'a> {
     position: &'a mut [f64; 3],
     world: &'a ChunkEditor,
     report: SurvivalMotionReport,
+    resource_tick: Option<ironleaf_sim::ground_items::PreparedGroundTick<'a>>,
 }
 impl PreparedSurvivalMotion<'_> {
     pub fn preview(&self) -> SurvivalMotionReport {
@@ -380,6 +398,9 @@ impl PreparedSurvivalMotion<'_> {
             actor.commit();
         }
         *self.position = self.report.motion.snapshot.position;
+        if let Some(tick) = self.resource_tick {
+            tick.commit();
+        }
         self.report
     }
     pub fn world_revision(&self) -> u64 {
@@ -415,6 +436,7 @@ pub struct FractionalSurvival {
     inventory_session: InventorySession,
     inventory_layout: InventoryLayout,
     motion: Option<PlayerMotionState>,
+    resources: Option<resources::OwnedResources>,
 }
 impl FractionalSurvival {
     /// Terminal handback preserves all item custody, including a cursor that
@@ -423,6 +445,12 @@ impl FractionalSurvival {
     pub fn into_session_parts(
         mut self,
     ) -> Result<(ChunkEditor, ActorState, InventorySession), FractionalRetirementFailure> {
+        if self.resources.is_some() {
+            return Err(FractionalRetirementFailure {
+                owner: self,
+                error: FractionalRetirementError::ResourceCustodyRequired,
+            });
+        }
         if self.motion.is_some() {
             return Err(FractionalRetirementFailure {
                 owner: self,
@@ -444,6 +472,15 @@ impl FractionalSurvival {
     pub fn into_motion_session_parts(
         mut self,
     ) -> Result<FractionalSessionParts, FractionalRetirementFailure> {
+        let resources = match self.resource_snapshot() {
+            Ok(value) => value,
+            Err(error) => {
+                return Err(FractionalRetirementFailure {
+                    owner: self,
+                    error: FractionalRetirementError::ResourceSnapshot(error),
+                });
+            }
+        };
         let actor = match self.actors.retire(self.handle) {
             Ok(actor) => actor,
             Err(error) => {
@@ -458,13 +495,17 @@ impl FractionalSurvival {
             actor,
             cursor: self.inventory_session,
             motion: self.motion.map(|motion| motion.snapshot()),
-            resources: None,
+            resources,
         })
     }
-    /// Terminal consuming handback. Session actors/inventory/fractional position
-    /// are deliberately discarded; only the actual owned world editor survives.
-    pub fn into_world_editor(self) -> ChunkEditor {
-        self.editor
+    /// Legacy world-only handback cannot discard resource accounting or items.
+    /// Resource owners must use the complete session handback instead.
+    #[allow(clippy::result_large_err)]
+    pub fn into_world_editor(self) -> Result<ChunkEditor, Self> {
+        if self.resources.is_some() {
+            return Err(self);
+        }
+        Ok(self.editor)
     }
     /// Consumes a staged starter pair. Failure discards incoming staging, never a
     /// live disk owner. A one-slot eight-item starter expands to 36 bounded
@@ -537,6 +578,7 @@ impl FractionalSurvival {
             item,
             false,
             None,
+            None,
         )
     }
     /// Restores already owned player items, including complete exhaustion.
@@ -557,6 +599,7 @@ impl FractionalSurvival {
             fill,
             item,
             true,
+            None,
             None,
         )
     }
@@ -589,6 +632,7 @@ impl FractionalSurvival {
                 snapshot: parts.motion,
                 tick: trusted_tick,
             }),
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -601,31 +645,52 @@ impl FractionalSurvival {
         item: ItemId,
         centered: bool,
         motion_restore: Option<MotionRestore>,
+        resources: Option<resources::OwnedResources>,
     ) -> Result<Self, FractionalError> {
         if editor.default_state() == fill
             || !matches!(actor.inventory.slots().len(), 36 | 41)
-            || actor.inventory.max_count() != 8
+            || actor.inventory.max_count()
+                != resources
+                    .as_ref()
+                    .map_or(8, |value| value.config.profile().resource_stack_limit())
         {
             return Err(FractionalError::InvalidStarter);
         }
-        let mut total = 0u32;
-        for stack in actor
-            .inventory
-            .slots()
-            .iter()
-            .copied()
-            .chain([inventory_session.cursor()])
-            .flatten()
-        {
-            if stack.item() != item || stack.count() > 8 || stack.wear().is_some() {
+        if let Some(resource) = &resources {
+            if resource.config.profile().material() != fill
+                || resource.config.profile().resource() != item
+            {
                 return Err(FractionalError::InvalidStarter);
             }
-            total = total
-                .checked_add(stack.count())
-                .ok_or(FractionalError::InvalidStarter)?;
-        }
-        if total > 8 {
-            return Err(FractionalError::InvalidStarter);
+            resource
+                .ledger
+                .validate(crate::mining_resources::ResourceView {
+                    editor: &editor,
+                    inventory: &actor.inventory,
+                    cursor: inventory_session.cursor(),
+                    ground: resource.ground.items(),
+                })
+                .map_err(FractionalError::Resource)?;
+        } else {
+            let mut total = 0u32;
+            for stack in actor
+                .inventory
+                .slots()
+                .iter()
+                .copied()
+                .chain([inventory_session.cursor()])
+                .flatten()
+            {
+                if stack.item() != item || stack.count() > 8 || stack.wear().is_some() {
+                    return Err(FractionalError::InvalidStarter);
+                }
+                total = total
+                    .checked_add(stack.count())
+                    .ok_or(FractionalError::InvalidStarter)?;
+            }
+            if total > 8 {
+                return Err(FractionalError::InvalidStarter);
+            }
         }
         let inventory_layout = if actor.inventory.slots().len() == 41 {
             InventoryLayout::player_custody()
@@ -672,7 +737,7 @@ impl FractionalSurvival {
         let mut actors = Actors::new(ActorLimits {
             maximum_actors: 1,
             maximum_inventory_slots: 41,
-            maximum_stack_count: 8,
+            maximum_stack_count: actor.inventory.max_count(),
         })
         .map_err(FractionalError::Actor)?;
         let handle = actors
@@ -692,6 +757,7 @@ impl FractionalSurvival {
             inventory_session,
             inventory_layout,
             motion,
+            resources,
         };
         if owner.motion.is_none() {
             owner.inspect_cell(owner.cell(position)?)?;
@@ -704,9 +770,14 @@ impl FractionalSurvival {
         if self.actions != 0 || self.motion.is_some() {
             return Err(FractionalError::Unsupported);
         }
-        let motion = PlayerMotionState::new(profile, self.position, 0, |cell| {
-            motion_occupancy(&self.editor, self.context, self.fill, cell)
-        })
+        let motion = PlayerMotionState::new(
+            profile,
+            self.position,
+            self.resources
+                .as_ref()
+                .map_or(0, |value| value.ground.tick()),
+            |cell| motion_occupancy(&self.editor, self.context, self.fill, cell),
+        )
         .map_err(FractionalError::Motion)?;
         self.motion = Some(motion);
         Ok(())
@@ -783,6 +854,12 @@ impl FractionalSurvival {
                 actor_revision,
                 world_revision: expected_world,
             },
+            resource_tick: self
+                .resources
+                .as_mut()
+                .map(|value| value.ground.prepare_tick(next_tick))
+                .transpose()
+                .map_err(FractionalError::Ground)?,
         })
     }
     pub fn with_policy(
@@ -845,10 +922,32 @@ impl FractionalSurvival {
                     FractionalError::InventoryTransaction(error)
                 }
             })?;
+        let (resource, ground) = match &mut self.resources {
+            Some(value) => {
+                let resource = value
+                    .ledger
+                    .prepare_transition(
+                        value.ledger.revision(),
+                        crate::mining_resources::ResourceEffect::Conserve,
+                        crate::mining_resources::ResourceView {
+                            editor: &self.editor,
+                            inventory: prepared.inventory(),
+                            cursor: prepared.cursor(),
+                            ground: value.ground.items(),
+                        },
+                    )
+                    .map_err(FractionalError::Resource)?;
+                (Some(resource), Some(&value.ground))
+            }
+            None => (None, None),
+        };
         Ok(PreparedSurvivalInventory {
             prepared,
             actions: &mut self.actions,
             next_actions,
+            resource,
+            _world: &self.editor,
+            _ground: ground,
         })
     }
     pub fn position(&self) -> [f64; 3] {
@@ -1014,6 +1113,34 @@ impl FractionalSurvival {
         }
         Ok(())
     }
+    fn check_placement(
+        &self,
+        actor_revision: u64,
+        world_revision: u64,
+        p: BlockPos,
+        expected: BlockState,
+    ) -> Result<(), FractionalError> {
+        self.target(actor_revision, world_revision, p)?;
+        let feet = self.cell(self.position)?;
+        let overlaps = if let Some(motion) = &self.motion {
+            let position = self.position;
+            f64::from(p.x) < position[0] + 0.3
+                && f64::from(p.x) + 1.0 > position[0] - 0.3
+                && f64::from(p.z) < position[2] + 0.3
+                && f64::from(p.z) + 1.0 > position[2] - 0.3
+                && f64::from(p.y) < position[1] + motion.snapshot().controls.body_height()
+                && f64::from(p.y) + 1.0 > position[1]
+        } else {
+            p.x == feet.x && p.z == feet.z && (p.y == feet.y || Some(p.y) == feet.y.checked_add(1))
+        };
+        if overlaps {
+            return Err(FractionalError::Occupied);
+        }
+        if expected != self.editor.default_state() {
+            return Err(FractionalError::InvalidStarter);
+        }
+        Ok(())
+    }
     pub fn place(
         &mut self,
         actor_revision: u64,
@@ -1031,28 +1158,15 @@ impl FractionalSurvival {
         expected: BlockState,
         slot: usize,
     ) -> Result<FractionalAction, FractionalFailure> {
+        if self.resources.is_some() {
+            let correction = self.position;
+            return self
+                .prepare_resource_placement(actor_revision, world_revision, p, expected, slot)
+                .map(|guard| guard.commit())
+                .map_err(|error| FractionalFailure { error, correction });
+        }
         let result = (|| {
-            self.target(actor_revision, world_revision, p)?;
-            let feet = self.cell(self.position)?;
-            let overlaps = if let Some(motion) = &self.motion {
-                let position = self.position;
-                f64::from(p.x) < position[0] + 0.3
-                    && f64::from(p.x) + 1.0 > position[0] - 0.3
-                    && f64::from(p.z) < position[2] + 0.3
-                    && f64::from(p.z) + 1.0 > position[2] - 0.3
-                    && f64::from(p.y) < position[1] + motion.snapshot().controls.body_height()
-                    && f64::from(p.y) + 1.0 > position[1]
-            } else {
-                p.x == feet.x
-                    && p.z == feet.z
-                    && (p.y == feet.y || Some(p.y) == feet.y.checked_add(1))
-            };
-            if overlaps {
-                return Err(FractionalError::Occupied);
-            }
-            if expected != self.editor.default_state() {
-                return Err(FractionalError::InvalidStarter);
-            }
+            self.check_placement(actor_revision, world_revision, p, expected)?;
             let stack = self
                 .actor()
                 .map_err(FractionalError::Actor)?
@@ -1110,6 +1224,9 @@ impl FractionalSurvival {
         p: BlockPos,
         expected: BlockState,
     ) -> Result<FractionalAction, FractionalFailure> {
+        if self.resources.is_some() {
+            return Err(self.failure(FractionalError::ResourceModeRequired));
+        }
         let result = (|| {
             self.target(actor_revision, world_revision, p)?;
             let feet = self.cell(self.position)?;

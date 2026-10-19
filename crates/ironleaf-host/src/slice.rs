@@ -146,8 +146,15 @@ impl SliceHost {
     ) -> Result<(ChunkEditor, ActorState, InventorySession), FractionalRetirementFailure> {
         self.owner.into_session_parts()
     }
-    pub fn into_world_editor(self) -> ChunkEditor {
-        self.owner.into_world_editor()
+    #[allow(clippy::result_large_err)]
+    pub fn into_world_editor(mut self) -> Result<ChunkEditor, Self> {
+        match self.owner.into_world_editor() {
+            Ok(editor) => Ok(editor),
+            Err(owner) => {
+                self.owner = owner;
+                Err(self)
+            }
+        }
     }
     /// Consumes the original world initializer's staged pair and caller assertions.
     /// These opaque state/item rules do not establish lawful Java registry inputs.
