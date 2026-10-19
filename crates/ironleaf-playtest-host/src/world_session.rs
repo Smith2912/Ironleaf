@@ -256,6 +256,7 @@ mod tests {
             replacement: BlockState(9),
         }
     }
+    #[cfg(unix)]
     #[test]
     fn terminal_save_and_strict_resume_preserve_only_world_with_actual_barrier()
     -> Result<(), String> {
@@ -302,6 +303,7 @@ mod tests {
         );
         Ok(())
     }
+    #[cfg(unix)]
     #[test]
     fn wrong_epoch_namespace_unknown_temp_and_deadline_do_not_overwrite() -> Result<(), String> {
         let root = Root::new()?;
@@ -374,6 +376,7 @@ mod tests {
         assert!(owner.finish().is_err());
         Ok(())
     }
+    #[cfg(unix)]
     #[test]
     fn resumed_staging_preserves_saved_edits_and_selects_supported_disposable_spawn()
     -> Result<(), String> {
@@ -452,6 +455,7 @@ mod tests {
         );
         Ok(())
     }
+    #[cfg(unix)]
     #[test]
     fn no_supported_spawn_retains_original_confirmed_world_and_writer() -> Result<(), String> {
         let root = Root::new()?;
@@ -519,6 +523,7 @@ mod tests {
         assert!(!root.0.join("playable.ilpf").exists());
         Ok(())
     }
+    #[cfg(unix)]
     #[test]
     fn saved_unsupported_mapping_is_not_replaced_or_regenerated() -> Result<(), String> {
         let root = Root::new()?;
@@ -569,6 +574,155 @@ mod tests {
         assert!(!root.0.join("playable.ilpf").exists());
         assert!(open_fresh(&root.0, &[]).is_err());
         assert!(open_resume(&root.0, &[], [7; 16], 1).is_err());
+        Ok(())
+    }
+    /// Real Windows publication is retained as unconfirmed custody; this is a
+    /// refusal/fence regression, never successful native persistence support.
+    #[cfg(windows)]
+    #[test]
+    fn windows_terminal_publication_and_strict_load_preserve_unconfirmed_custody_and_fence()
+    -> Result<(), String> {
+        use ironleaf_storage::host::playable::PlayableHostError;
+        use ironleaf_storage::resume_root::ResumeRootError;
+        let root = Root::new()?;
+        let store = open_fresh(&root.0, &[]).map_err(show)?;
+        let mut edited = editor()?;
+        edited.apply(command()).map_err(show)?;
+        let snapshot = edited
+            .prepare_checkpoint()
+            .map_err(show)?
+            .snapshot()
+            .clone();
+        let mut failure = checkpoint_terminal(
+            store,
+            edited,
+            [7; 16],
+            None,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .err()
+        .ok_or("Windows publication claimed confirmed")?;
+        assert!(!failure.confirmed_sync());
+        let TerminalBlocked::Finish(blocked) = &mut failure else {
+            return Err("published unconfirmed owner missing at finish boundary".into());
+        };
+        assert!(matches!(blocked.error, WorldCheckpointError::Frozen));
+        assert_eq!(blocked.owner.generation(), Some(1));
+        assert_eq!(blocked.owner.editor().persisted_generation(), Some(1));
+        assert!(blocked.owner.editor().is_dirty());
+        assert!(blocked.owner.is_frozen());
+        assert!(!blocked.owner.is_confirmed());
+        assert_eq!(
+            blocked
+                .owner
+                .editor()
+                .prepare_checkpoint()
+                .map_err(show)?
+                .snapshot(),
+            &snapshot
+        );
+        assert!(matches!(
+            blocked.owner.apply_changed(command()),
+            Err(WorldCheckpointError::Frozen)
+        ));
+        assert!(matches!(
+            blocked.owner.checkpoint(),
+            Err(WorldCheckpointError::Frozen)
+        ));
+        let bytes = fs::read(root.0.join("playable.ilpf")).map_err(show)?;
+        let lock = fs::read(root.0.join(".ironleaf-writer.lock")).map_err(show)?;
+        assert!(!root.0.join("playable.ilpf.tmp").exists());
+        assert!(matches!(
+            HostStore::open(
+                &root.0,
+                RecordLimits {
+                    maximum_bytes: 65536,
+                    maximum_entries: MAXIMUM_WORLD_ENTRIES
+                }
+            ),
+            Err(HostError::AlreadyLocked)
+        ));
+        assert!(!failure.confirmed_sync());
+        failure.retain_reconciliation_marker();
+        drop(failure);
+        assert_eq!(fs::read(root.0.join("playable.ilpf")).map_err(show)?, bytes);
+        assert_eq!(
+            fs::read(root.0.join(".ironleaf-writer.lock")).map_err(show)?,
+            lock
+        );
+        assert!(open_fresh(&root.0, &[]).is_err());
+        assert!(matches!(
+            open_resume(&root.0, &[], [7; 16], 1),
+            Err(ResumeFailure::Preflight(OpenWorldError::Resume(
+                ResumeRootError::WriterMarker
+            )))
+        ));
+
+        // A second bounded fixture explicitly releases the first terminal owner
+        // without claiming sync, so the real strict-load boundary is exercised.
+        let resume_root = Root::new()?;
+        let store = open_fresh(&resume_root.0, &[]).map_err(show)?;
+        let mut edited = editor()?;
+        edited.apply(command()).map_err(show)?;
+        let failure = checkpoint_terminal(
+            store,
+            edited,
+            [7; 16],
+            None,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .err()
+        .ok_or("Windows publication claimed confirmed")?;
+        assert!(matches!(&failure, TerminalBlocked::Finish(_)));
+        assert!(!failure.confirmed_sync());
+        let bytes = fs::read(resume_root.0.join("playable.ilpf")).map_err(show)?;
+        drop(failure);
+        assert!(!resume_root.0.join(".ironleaf-writer.lock").exists());
+        let failure = open_resume(&resume_root.0, &[], [7; 16], 1)
+            .err()
+            .ok_or("unconfirmed strict resume allowed")?;
+        let ResumeFailure::Load(mut failed) = failure else {
+            return Err("strict-load store custody missing".into());
+        };
+        assert!(matches!(
+            failed.error,
+            WorldCheckpointError::Host(PlayableHostError::DirectoryUnconfirmed)
+        ));
+        let visible = failed
+            .store
+            .probe_playable(LIMITS)
+            .map_err(show)?
+            .ok_or("visible checkpoint missing")?;
+        assert_eq!(visible.world_id(), [7; 16]);
+        assert_eq!(visible.generation(), 1);
+        assert_eq!(
+            fs::read(resume_root.0.join("playable.ilpf")).map_err(show)?,
+            bytes
+        );
+        assert!(!resume_root.0.join("playable.ilpf.tmp").exists());
+        assert!(matches!(
+            HostStore::open(
+                &resume_root.0,
+                RecordLimits {
+                    maximum_bytes: 65536,
+                    maximum_entries: MAXIMUM_WORLD_ENTRIES
+                }
+            ),
+            Err(HostError::AlreadyLocked)
+        ));
+        failed.store.retain_reconciliation_marker();
+        drop(failed);
+        assert!(matches!(
+            open_resume(&resume_root.0, &[], [7; 16], 1),
+            Err(ResumeFailure::Preflight(OpenWorldError::Resume(
+                ResumeRootError::WriterMarker
+            )))
+        ));
+        assert!(open_fresh(&resume_root.0, &[]).is_err());
+        assert_eq!(
+            fs::read(resume_root.0.join("playable.ilpf")).map_err(show)?,
+            bytes
+        );
         Ok(())
     }
 }

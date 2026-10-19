@@ -739,13 +739,43 @@ mod tests {
             .map_err(show)?
             .ok_or("missing current probe")?;
         assert_eq!(current.generation(), 2);
-        let loaded = store
-            .load_playable(current.world_id(), current.generation(), LIMITS)
-            .map_err(show)?;
-        assert_eq!(
-            loaded.receipt().durability(),
-            Durability::FileAndDirectorySynced
-        );
+        #[cfg(unix)]
+        {
+            let loaded = store
+                .load_playable(current.world_id(), current.generation(), LIMITS)
+                .map_err(show)?;
+            assert_eq!(
+                loaded.receipt().durability(),
+                Durability::FileAndDirectorySynced
+            );
+        }
+        #[cfg(windows)]
+        let verify_unconfirmed =
+            |owner: &HostStore, visible: VisiblePlayable| -> Result<(), String> {
+                let before = fs::read(root.0.join(TARGET)).map_err(show)?;
+                let marker = fs::read(root.0.join(".ironleaf-writer.lock")).map_err(show)?;
+                assert!(matches!(
+                    owner.load_playable(visible.world_id(), visible.generation(), LIMITS),
+                    Err(PlayableHostError::DirectoryUnconfirmed)
+                ));
+                assert_eq!(fs::read(root.0.join(TARGET)).map_err(show)?, before);
+                assert_eq!(
+                    fs::read(root.0.join(".ironleaf-writer.lock")).map_err(show)?,
+                    marker
+                );
+                assert_eq!(owner.probe_playable(LIMITS).map_err(show)?, Some(visible));
+                let (_, epoch, retained) = owner
+                    .open_playable(LIMITS)
+                    .map_err(show)?
+                    .ok_or("lost visible checkpoint")?;
+                assert_eq!(epoch, 2);
+                assert_eq!(retained, record());
+                assert!(!root.0.join(TEMP).exists());
+                assert!(root.store().is_err());
+                Ok(())
+            };
+        #[cfg(windows)]
+        verify_unconfirmed(&store, current)?;
         drop(store);
         crate::resume_root::validate_resume_root(&root.0, &[]).map_err(show)?;
         let reopened = root.store()?;
@@ -753,11 +783,17 @@ mod tests {
             .probe_playable(LIMITS)
             .map_err(show)?
             .ok_or("missing reopened probe")?;
-        let restored = reopened
-            .load_playable([3; 16], observed.generation(), LIMITS)
-            .map_err(show)?;
-        assert_eq!(restored.record(), &record());
-        assert_eq!(restored.receipt().generation(), 2);
+        assert_eq!(observed, current);
+        #[cfg(unix)]
+        {
+            let restored = reopened
+                .load_playable([3; 16], observed.generation(), LIMITS)
+                .map_err(show)?;
+            assert_eq!(restored.record(), &record());
+            assert_eq!(restored.receipt().generation(), 2);
+        }
+        #[cfg(windows)]
+        verify_unconfirmed(&reopened, observed)?;
         Ok(())
     }
 
