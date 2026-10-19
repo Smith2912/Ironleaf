@@ -142,6 +142,19 @@ def empty_counts():
     return {name: {'compared': 0, 'different': 0} for name in DOMAINS}
 
 
+def validate_output(path):
+    name = Path(path).name
+    require(re.fullmatch(r'[A-Za-z0-9_.-]+', name) is not None and
+            name not in ('.', '..') and not name.endswith('.'), 'plain output filename required')
+    stem = name.split('.')[0].upper()
+    require(stem not in {'CON', 'PRN', 'AUX', 'NUL',
+                         *('COM' + str(i) for i in range(1, 10)),
+                         *('LPT' + str(i) for i in range(1, 10))}, 'reserved output filename')
+    parent = Path(os.path.abspath(path)).parent
+    for ancestor in reversed([parent, *parent.parents]):
+        regular(ancestor, directory=True)
+
+
 def leaves(left, right, path):
     """Typed recursive differences; added/removed list entries are one structural event."""
     if type(left) is not type(right):
@@ -289,6 +302,7 @@ def main(argv=None):
         report['manifest_raw_sha256'] = hashlib.sha256(raw).hexdigest()
         encoded = (canonical(report) + '\n').encode('ascii')
         require(len(encoded) <= MAX_REPORT_BYTES, 'report byte bound')
+        validate_output(args.report)
         with Path(args.report).open('xb') as stream:
             require(stream.write(encoded) == len(encoded), 'partial report write')
         return 0 if report['matrix_equal'] else 1

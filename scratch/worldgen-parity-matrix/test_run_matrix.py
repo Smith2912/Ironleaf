@@ -418,6 +418,23 @@ class MatrixContractTests(unittest.TestCase):
         self.assertEqual(self.cli(manifest_path, manifest_path), 2)
         self.assertEqual(manifest_path.read_bytes(), manifest_bytes)
 
+    def test_cli_nonplain_and_windows_device_output_names_refuse_without_mutation(self):
+        manifest_path = self.root / 'snapshot.ilcs'
+        manifest_bytes = encoded(self.manifest(self.case()))
+        manifest_path.write_bytes(manifest_bytes)
+        reference_path = self.bundle / 'case_a' / 'reference.json'
+        reference_bytes = reference_path.read_bytes()
+        entries = sorted(path.name for path in self.root.iterdir())
+        for name in ('snapshot.ilcs:extra.json', 'NUL', 'CON.json', 'com1.json',
+                     'LPT9', 'out.', 'out space'):
+            # Do not open or inspect an ADS/device path: enumerate the ordinary
+            # directory and verify the admitted input bytes after guard refusal.
+            with self.subTest(name=name):
+                self.assertEqual(self.cli(manifest_path, self.root / name), 2)
+                self.assertEqual(sorted(path.name for path in self.root.iterdir()), entries)
+                self.assertEqual(manifest_path.read_bytes(), manifest_bytes)
+                self.assertEqual(reference_path.read_bytes(), reference_bytes)
+
     def test_cli_missing_altered_or_nonregular_validator_refuses_without_traceback(self):
         manifest_path = self.root / 'manifest.json'
         manifest_path.write_bytes(encoded(self.manifest(self.case())))
