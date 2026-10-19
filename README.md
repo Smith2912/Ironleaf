@@ -8,19 +8,20 @@ notices remain; no copyrightability or legal-clearance guarantee is claimed.
 
 This rewrite targets Java 26.3 first. Its controlled test host connects the
 original online authentication, configuration, loading, bounded Play, inventory
-and checkpoint owners. The published `b1c49935` milestone includes a synthetic
-digging yard, cursor sequencing repairs and atomic left/right cursor dragging.
-The human client retest reported the requested inventory actions working except
-shift-click, and reported stone removal without item drops. This does not verify
-dig cancellation, complete mining, or this build's reconnect result.
+and checkpoint owners. The published `c4279997` milestone includes a synthetic
+digging yard, cursor sequencing repairs, left/right dragging and authoritative
+storage/hotbar shift-click. The human client retest reported shift-click working
+and crafting-input/offhand transfers unavailable. Earlier stone removal without
+item drops does not verify complete survival mining.
 
-The current source followup implements authoritative storage/hotbar shift-click
-through the existing transaction owner. See [the quick-move milestone](docs/INVENTORY_QUICK_MOVE_MILESTONE.md)
-and [the drag milestone](docs/INVENTORY_DRAG_MILESTONE.md) for exact policies and
-compatibility limits. This followup still requires full checks, review and its
-own merge/deploy approval. Jumping, general physics, crafting, equipment, mining
-tools, drops, hardness and item effects remain unfinished. Exact vanilla world
-generation is tracked separately; the artificial yard establishes no parity.
+The current isolated source followup adds four crafting-input custody slots and
+offhand storage through the existing transaction owner, with explicit legacy-save
+migration and atomic close return. See [the slot-custody milestone](docs/INVENTORY_SLOT_CUSTODY_MILESTONE.md)
+for exact policies and verification gates. It requires final checks, independent
+review and separate merge/deploy approval. Recipes, crafting results, armor,
+offhand use effects, jumping, general physics, mining tools, drops and hardness
+remain unfinished. Exact vanilla world generation is tracked separately; the
+artificial yard establishes no parity.
 
 Read [current status](docs/DEVELOPER_STATUS.md),
 [the playable critical path](docs/PLAYABLE_SLICE_CRITICAL_PATH.md),

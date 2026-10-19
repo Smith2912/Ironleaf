@@ -290,6 +290,7 @@ pub struct FractionalSurvival {
     actions: u16,
     policy: ironleaf_session_policy::SessionPolicy,
     inventory_session: InventorySession,
+    inventory_layout: InventoryLayout,
 }
 impl FractionalSurvival {
     /// Terminal handback preserves all item custody, including a cursor that
@@ -314,13 +315,49 @@ impl FractionalSurvival {
     /// storage slots; an already expanded empty-rest starter is also accepted.
     pub fn new(
         editor: ChunkEditor,
-        mut actor: ActorState,
+        actor: ActorState,
         context: FlatContext,
         fill: BlockState,
         item: ItemId,
     ) -> Result<Self, FractionalError> {
+        Self::new_with_layout(
+            editor,
+            actor,
+            context,
+            fill,
+            item,
+            InventoryLayout::player_storage(),
+        )
+    }
+    /// Explicit staged-player admission with four crafting input custody slots
+    /// and an offhand. This adds storage roles, not recipes or item effects.
+    pub fn new_player_custody(
+        editor: ChunkEditor,
+        actor: ActorState,
+        context: FlatContext,
+        fill: BlockState,
+        item: ItemId,
+    ) -> Result<Self, FractionalError> {
+        Self::new_with_layout(
+            editor,
+            actor,
+            context,
+            fill,
+            item,
+            InventoryLayout::player_custody(),
+        )
+    }
+    fn new_with_layout(
+        editor: ChunkEditor,
+        mut actor: ActorState,
+        context: FlatContext,
+        fill: BlockState,
+        item: ItemId,
+        layout: InventoryLayout,
+    ) -> Result<Self, FractionalError> {
         if editor.default_state() == fill
-            || !matches!(actor.inventory.slots().len(), 1 | 36)
+            || (actor.inventory.slots().len() != 1
+                && actor.inventory.slots().len() != layout.slot_count())
             || actor.inventory.max_count() != 8
             || !matches!(actor.inventory.slots()[0],Some(s) if s.item()==item && s.count()==8)
             || actor.inventory.slots()[1..].iter().any(Option::is_some)
@@ -328,7 +365,7 @@ impl FractionalSurvival {
             return Err(FractionalError::InvalidStarter);
         }
         if actor.inventory.slots().len() == 1 {
-            let mut storage = Inventory::new(36, 36, 8)
+            let mut storage = Inventory::new(layout.slot_count(), layout.slot_count(), 8)
                 .map_err(|error| FractionalError::Actor(ActorError::Inventory(error)))?;
             storage
                 .set_slot(0, actor.inventory.slots()[0])
@@ -368,7 +405,7 @@ impl FractionalSurvival {
         centered: bool,
     ) -> Result<Self, FractionalError> {
         if editor.default_state() == fill
-            || actor.inventory.slots().len() != 36
+            || !matches!(actor.inventory.slots().len(), 36 | 41)
             || actor.inventory.max_count() != 8
         {
             return Err(FractionalError::InvalidStarter);
@@ -392,6 +429,11 @@ impl FractionalSurvival {
         if total > 8 {
             return Err(FractionalError::InvalidStarter);
         }
+        let inventory_layout = if actor.inventory.slots().len() == 41 {
+            InventoryLayout::player_custody()
+        } else {
+            InventoryLayout::player_storage()
+        };
         check_survival_boundary(editor.position(), context, actor.position)
             .map_err(|_| FractionalError::Boundary)?;
         let offset = if centered { 0.5 } else { 0.0 };
@@ -403,7 +445,7 @@ impl FractionalSurvival {
         let ground_y = actor.position.y;
         let mut actors = Actors::new(ActorLimits {
             maximum_actors: 1,
-            maximum_inventory_slots: 36,
+            maximum_inventory_slots: 41,
             maximum_stack_count: 8,
         })
         .map_err(FractionalError::Actor)?;
@@ -422,6 +464,7 @@ impl FractionalSurvival {
             actions: 0,
             policy: ironleaf_session_policy::SessionPolicy::Diagnostic,
             inventory_session,
+            inventory_layout,
         };
         owner.inspect_cell(owner.cell(position)?)?;
         Ok(owner)
@@ -451,6 +494,9 @@ impl FractionalSurvival {
     pub fn cursor(&self) -> Option<Stack> {
         self.inventory_session.cursor()
     }
+    pub fn inventory_layout(&self) -> InventoryLayout {
+        self.inventory_layout
+    }
     pub fn inventory_session_revision(&self) -> u64 {
         self.inventory_session.revision()
     }
@@ -465,6 +511,7 @@ impl FractionalSurvival {
             .checked_add(1)
             .ok_or(FractionalError::ActionLimit)?;
         let expected_menu_revision = self.inventory_session.revision();
+        let layout = self.inventory_layout();
         let prepared = self
             .actors
             .prepare_inventory(
@@ -472,9 +519,9 @@ impl FractionalSurvival {
                 revision,
                 &mut self.inventory_session,
                 action,
-                InventoryLayout::player_storage(),
+                layout,
                 expected_menu_revision,
-                36,
+                layout.slot_count(),
             )
             .map_err(|error| match error {
                 ActorInventoryError::Actor(error) => FractionalError::Actor(error),
@@ -696,7 +743,7 @@ impl FractionalSurvival {
                 .map_err(FractionalError::Edit)?;
             let debit = self
                 .actors
-                .prepare_debit(self.handle, actor_revision, slot, stack, self.item, 1, 36)
+                .prepare_debit(self.handle, actor_revision, slot, stack, self.item, 1, 41)
                 .map_err(FractionalError::Debit)?;
             let (candidate, event, _, _) = staged.into_parts();
             let report = debit.commit();

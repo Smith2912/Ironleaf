@@ -170,8 +170,18 @@ impl Inventory {
 /// Absolute staging bound for the original cursor transaction model.
 pub const MAXIMUM_TRANSACTION_SLOTS: usize = 256;
 
-/// Explicit internal storage range and its hotbar subset. No equipment,
-/// crafting, offhand or dropped-item storage participates in transactions.
+/// Owned slot roles are independent of automatic storage destinations.
+/// Crafting inputs hold items only; no recipe or result behavior is implied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventorySlotRole {
+    Hotbar,
+    Storage,
+    CraftingInput,
+    Offhand,
+}
+
+/// Explicit ordinary storage, its hotbar subset, and optional auxiliary custody.
+/// Armor, crafting results and dropped items are never owned by this layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InventoryLayout {
     slot_count: usize,
@@ -179,6 +189,9 @@ pub struct InventoryLayout {
     storage_end: usize,
     hotbar_start: usize,
     hotbar_end: usize,
+    crafting_start: usize,
+    crafting_end: usize,
+    offhand: Option<usize>,
 }
 
 impl InventoryLayout {
@@ -202,6 +215,9 @@ impl InventoryLayout {
             storage_end: storage.end,
             hotbar_start: hotbar.start,
             hotbar_end: hotbar.end,
+            crafting_start: 0,
+            crafting_end: 0,
+            offhand: None,
         })
     }
 
@@ -213,6 +229,95 @@ impl InventoryLayout {
             storage_end: 36,
             hotbar_start: 0,
             hotbar_end: 9,
+            crafting_start: 0,
+            crafting_end: 0,
+            offhand: None,
+        }
+    }
+
+    /// Original player custody: storage0..36, four inputs36..40, offhand40.
+    /// Automatic routing remains restricted to the original 36 storage slots.
+    pub fn player_custody() -> Self {
+        Self {
+            slot_count: 41,
+            crafting_start: 36,
+            crafting_end: 40,
+            offhand: Some(40),
+            ..Self::player_storage()
+        }
+    }
+
+    /// Add disjoint auxiliary roles to an already validated bounded layout.
+    /// The ordinary storage and hotbar ranges are unchanged.
+    pub fn with_auxiliary_roles(
+        self,
+        crafting_inputs: std::ops::Range<usize>,
+        offhand: usize,
+    ) -> Result<Self, InventoryTransactionError> {
+        if crafting_inputs.start >= crafting_inputs.end
+            || crafting_inputs.end > self.slot_count
+            || (crafting_inputs.start < self.storage_end
+                && crafting_inputs.end > self.storage_start)
+            || offhand >= self.slot_count
+            || self.ordinary_storage().contains(&offhand)
+            || crafting_inputs.contains(&offhand)
+        {
+            return Err(InventoryTransactionError::InvalidLayout);
+        }
+        Ok(Self {
+            crafting_start: crafting_inputs.start,
+            crafting_end: crafting_inputs.end,
+            offhand: Some(offhand),
+            ..self
+        })
+    }
+
+    pub fn slot_count(self) -> usize {
+        self.slot_count
+    }
+
+    pub fn ordinary_storage(self) -> std::ops::Range<usize> {
+        self.storage_start..self.storage_end
+    }
+
+    pub fn crafting_inputs(self) -> std::ops::Range<usize> {
+        self.crafting_start..self.crafting_end
+    }
+
+    pub fn offhand_slot(self) -> Option<usize> {
+        self.offhand
+    }
+
+    pub fn role(self, slot: usize) -> Option<InventorySlotRole> {
+        if (self.hotbar_start..self.hotbar_end).contains(&slot) {
+            Some(InventorySlotRole::Hotbar)
+        } else if self.ordinary_storage().contains(&slot) {
+            Some(InventorySlotRole::Storage)
+        } else if self.crafting_inputs().contains(&slot) {
+            Some(InventorySlotRole::CraftingInput)
+        } else if self.offhand == Some(slot) {
+            Some(InventorySlotRole::Offhand)
+        } else {
+            None
+        }
+    }
+
+    /// Fixed player-custody mapping; legacy player_menu_slot stays storage-only.
+    pub fn player_custody_slot(slot: i16) -> Result<usize, InventoryTransactionError> {
+        match slot {
+            1..=4 => Ok(36 + (slot - 1) as usize),
+            45 => Ok(40),
+            _ => Self::player_menu_slot(slot),
+        }
+    }
+
+    pub fn player_custody_menu_index(slot: usize) -> Result<i16, InventoryTransactionError> {
+        match slot {
+            0..=8 => Ok((slot + 36) as i16),
+            9..=35 => Ok(slot as i16),
+            36..=39 => Ok((slot - 35) as i16),
+            40 => Ok(45),
+            _ => Err(InventoryTransactionError::UnsupportedSlot),
         }
     }
 
@@ -227,7 +332,7 @@ impl InventoryLayout {
     }
 
     fn admits(self, slot: usize) -> bool {
-        (self.storage_start..self.storage_end).contains(&slot)
+        self.role(slot).is_some()
     }
 
     pub fn hotbar_slot(self, index: usize) -> Result<usize, InventoryTransactionError> {
@@ -315,6 +420,10 @@ pub enum InventoryAction {
         slot: usize,
         hotbar: usize,
     },
+    /// Swap owned custody with offhand; no use/equipment effect is performed.
+    SwapOffhand {
+        slot: usize,
+    },
     /// One atomic candidate across every destination and the remaining cursor.
     Distribute {
         targets: DistributionTargets,
@@ -338,6 +447,7 @@ pub enum InventoryTransactionError {
     EmptyCursor,
     DistributionTargetCount,
     IneligibleDistributionTarget,
+    CraftingReturnCapacity,
 }
 
 /// Cursor custody is separate from Inventory so existing placement/debit owners
@@ -464,6 +574,15 @@ impl InventorySession {
                 }
                 candidate.slots.swap(slot, layout.hotbar_slot(hotbar)?);
             }
+            InventoryAction::SwapOffhand { slot } => {
+                if !layout.admits(slot) {
+                    return Err(InventoryTransactionError::UnsupportedSlot);
+                }
+                let offhand = layout
+                    .offhand
+                    .ok_or(InventoryTransactionError::UnsupportedSlot)?;
+                candidate.slots.swap(slot, offhand);
+            }
             InventoryAction::Distribute { targets, policy } => {
                 distribute(
                     &mut candidate,
@@ -476,6 +595,15 @@ impl InventorySession {
             }
             InventoryAction::Close => {
                 return_cursor(&mut candidate, &mut cursor, &mut origin, layout)?;
+                for slot in layout.crafting_inputs() {
+                    if let Some(mut carried) = candidate.slots[slot] {
+                        return_to_storage(&mut candidate, &mut carried, layout, None);
+                        if carried.count != 0 {
+                            return Err(InventoryTransactionError::CraftingReturnCapacity);
+                        }
+                        candidate.slots[slot] = None;
+                    }
+                }
             }
         }
         Ok(PreparedInventoryTransaction {
@@ -551,34 +679,41 @@ fn quick_move(
     let Some(mut moving) = inventory.slots[source] else {
         return Ok(());
     };
-    let source_is_hotbar = (layout.hotbar_start..layout.hotbar_end).contains(&source);
+    let source_role = layout.role(source);
+    let regions: &[bool] = match source_role {
+        Some(InventorySlotRole::Hotbar) => &[false],
+        Some(InventorySlotRole::Storage) => &[true],
+        Some(InventorySlotRole::CraftingInput | InventorySlotRole::Offhand) => &[false, true],
+        None => return Err(InventoryTransactionError::UnsupportedSlot),
+    };
     // Original controlled storage policy: ascending destinations, compatible
     // stacks before empty slots. Each pass is bounded by the admitted layout.
     for merge in [true, false] {
-        for destination in layout.storage_start..layout.storage_end {
-            if moving.count == 0 {
-                break;
+        for destination_is_hotbar in regions {
+            for destination in layout.storage_start..layout.storage_end {
+                if moving.count == 0 {
+                    break;
+                }
+                let is_hotbar = (layout.hotbar_start..layout.hotbar_end).contains(&destination);
+                if is_hotbar != *destination_is_hotbar {
+                    continue;
+                }
+                let existing = inventory.slots[destination];
+                let count = match existing {
+                    Some(stack) if merge && stack.item == moving.item => stack.count,
+                    None if !merge => 0,
+                    _ => continue,
+                };
+                let transferred = moving.count.min(inventory.max_count - count);
+                if transferred == 0 {
+                    continue;
+                }
+                inventory.slots[destination] = Some(Stack {
+                    item: moving.item,
+                    count: count + transferred,
+                });
+                moving.count -= transferred;
             }
-            let destination_is_hotbar =
-                (layout.hotbar_start..layout.hotbar_end).contains(&destination);
-            if source_is_hotbar == destination_is_hotbar {
-                continue;
-            }
-            let existing = inventory.slots[destination];
-            let count = match existing {
-                Some(stack) if merge && stack.item == moving.item => stack.count,
-                None if !merge => 0,
-                _ => continue,
-            };
-            let transferred = moving.count.min(inventory.max_count - count);
-            if transferred == 0 {
-                continue;
-            }
-            inventory.slots[destination] = Some(Stack {
-                item: moving.item,
-                count: count + transferred,
-            });
-            moving.count -= transferred;
         }
     }
     inventory.slots[source] = remaining(moving, moving.count);
@@ -599,7 +734,7 @@ fn distribute(
         return Err(InventoryTransactionError::DistributionTargetCount);
     }
     // Validate every target before changing the private candidate, including
-    // bits beyond the inventory's shape or its admitted storage range.
+    // bits beyond the inventory's shape or its owned slot roles.
     for slot in 0..MAXIMUM_TRANSACTION_SLOTS {
         if !targets.contains(slot) {
             continue;
@@ -702,28 +837,35 @@ fn return_cursor(
     let Some(mut carried) = *cursor else {
         return Ok(());
     };
-    // Prefer the pickup/swap origin, then compatible stacks, then empty slots.
-    if let Some(slot) = *origin {
-        if layout.admits(slot) {
-            return_into(inventory, slot, &mut carried);
-        }
-    }
-    for slot in layout.storage_start..layout.storage_end {
-        if inventory.slots[slot].is_some_and(|stack| stack.item == carried.item) {
-            return_into(inventory, slot, &mut carried);
-        }
-    }
-    for slot in layout.storage_start..layout.storage_end {
-        if inventory.slots[slot].is_none() {
-            return_into(inventory, slot, &mut carried);
-        }
-    }
+    return_to_storage(inventory, &mut carried, layout, *origin);
     if carried.count != 0 {
         return Err(InventoryTransactionError::CursorReturnCapacity);
     }
     *cursor = None;
     *origin = None;
     Ok(())
+}
+
+fn return_to_storage(
+    inventory: &mut Inventory,
+    carried: &mut Stack,
+    layout: InventoryLayout,
+    origin: Option<usize>,
+) {
+    // An auxiliary pickup origin never becomes an automatic close destination.
+    if let Some(slot) = origin.filter(|slot| layout.ordinary_storage().contains(slot)) {
+        return_into(inventory, slot, carried);
+    }
+    for slot in layout.storage_start..layout.storage_end {
+        if inventory.slots[slot].is_some_and(|stack| stack.item == carried.item) {
+            return_into(inventory, slot, carried);
+        }
+    }
+    for slot in layout.storage_start..layout.storage_end {
+        if inventory.slots[slot].is_none() {
+            return_into(inventory, slot, carried);
+        }
+    }
 }
 
 fn return_into(inventory: &mut Inventory, slot: usize, carried: &mut Stack) {

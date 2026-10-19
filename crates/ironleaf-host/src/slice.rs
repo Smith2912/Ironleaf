@@ -10,7 +10,7 @@ use ironleaf_integration::{
     },
 };
 use ironleaf_model::{BlockPos, BlockState};
-use ironleaf_sim::inventory::{InventoryAction, InventorySession, ItemId, Stack};
+use ironleaf_sim::inventory::{InventoryAction, InventoryLayout, InventorySession, ItemId, Stack};
 
 pub const MAXIMUM_OPERATOR_BYTES: usize = 256;
 
@@ -99,6 +99,19 @@ impl SliceHost {
         })
     }
 
+    /// Opt in to crafting-input and offhand custody for a fresh staged player.
+    pub fn new_player_custody(
+        world_output: (ChunkEditor, ActorState),
+        context: FlatContext,
+        fill: BlockState,
+        item: ItemId,
+    ) -> Result<Self, FractionalError> {
+        let (editor, actor) = world_output;
+        Ok(Self {
+            owner: FractionalSurvival::new_player_custody(editor, actor, context, fill, item)?,
+        })
+    }
+
     pub fn with_policy(
         self,
         policy: ironleaf_session_policy::SessionPolicy,
@@ -121,6 +134,9 @@ impl SliceHost {
     }
     pub fn cursor(&self) -> Option<Stack> {
         self.owner.cursor()
+    }
+    pub fn inventory_layout(&self) -> InventoryLayout {
+        self.owner.inventory_layout()
     }
     pub fn inventory_session_revision(&self) -> u64 {
         self.owner.inventory_session_revision()

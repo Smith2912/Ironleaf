@@ -1,7 +1,7 @@
 //! Original offline fixtures; no game executable or reference implementation.
 use ironleaf_sim::inventory::{
     ClickButton, DistributionPolicy, DistributionTargets, Inventory, InventoryAction,
-    InventoryLayout, InventorySession, InventoryTransactionError, ItemId, Stack,
+    InventoryLayout, InventorySession, InventorySlotRole, InventoryTransactionError, ItemId, Stack,
 };
 
 type TestResult = Result<(), String>;
@@ -551,6 +551,444 @@ fn distribution(slots: &[usize], policy: DistributionPolicy) -> Result<Inventory
             .map_err(|error| format!("{error:?}"))?;
     }
     Ok(InventoryAction::Distribute { targets, policy })
+}
+
+fn custody_fixture() -> Result<(Inventory, InventorySession, InventoryLayout), String> {
+    Ok((
+        Inventory::new(41, 41, 8).map_err(|error| format!("{error:?}"))?,
+        InventorySession::new(),
+        InventoryLayout::player_custody(),
+    ))
+}
+
+fn custody_apply(
+    inventory: &mut Inventory,
+    session: &mut InventorySession,
+    layout: InventoryLayout,
+    action: InventoryAction,
+) -> TestResult {
+    let revision = session.revision();
+    session
+        .prepare(inventory, layout, revision, action, 41)
+        .map_err(|error| format!("{error:?}"))?
+        .commit();
+    Ok(())
+}
+
+#[test]
+fn custody_roles_and_mapping_are_bijective_without_changing_legacy_admission() -> TestResult {
+    let layout = InventoryLayout::player_custody();
+    assert_eq!(layout.slot_count(), 41);
+    assert_eq!(layout.ordinary_storage(), 0..36);
+    assert_eq!(layout.crafting_inputs(), 36..40);
+    assert_eq!(layout.offhand_slot(), Some(40));
+    for slot in 0..41 {
+        let role = match slot {
+            0..=8 => InventorySlotRole::Hotbar,
+            9..=35 => InventorySlotRole::Storage,
+            36..=39 => InventorySlotRole::CraftingInput,
+            _ => InventorySlotRole::Offhand,
+        };
+        assert_eq!(layout.role(slot), Some(role));
+        let menu = InventoryLayout::player_custody_menu_index(slot)
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(InventoryLayout::player_custody_slot(menu), Ok(slot));
+    }
+    for menu in [-999, -1, 0, 5, 6, 7, 8, 46, i16::MAX] {
+        assert_eq!(
+            InventoryLayout::player_custody_slot(menu),
+            Err(InventoryTransactionError::UnsupportedSlot)
+        );
+    }
+    for slot in [41, 255, usize::MAX] {
+        assert_eq!(layout.role(slot), None);
+        assert_eq!(
+            InventoryLayout::player_custody_menu_index(slot),
+            Err(InventoryTransactionError::UnsupportedSlot)
+        );
+    }
+    let legacy = InventoryLayout::player_storage();
+    assert_eq!(legacy.slot_count(), 36);
+    assert!(legacy.crafting_inputs().is_empty());
+    assert_eq!(legacy.offhand_slot(), None);
+    for slot in 36..41 {
+        assert_eq!(legacy.role(slot), None);
+    }
+    for menu in [1, 2, 3, 4, 45] {
+        assert_eq!(
+            InventoryLayout::player_menu_slot(menu),
+            Err(InventoryTransactionError::UnsupportedSlot)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn auxiliary_layout_validation_refuses_overlap_empty_and_out_of_bounds_roles() -> TestResult {
+    let base = InventoryLayout::new(41, 0..36, 0..9).map_err(|error| format!("{error:?}"))?;
+    for (inputs, offhand) in [
+        (35..40, 40),
+        (36..41, 40),
+        (36..40, 35),
+        (36..42, 40),
+        (36..36, 40),
+        (std::ops::Range { start: 40, end: 36 }, 40),
+        (36..40, 41),
+        (36..40, usize::MAX),
+    ] {
+        assert_eq!(
+            base.with_auxiliary_roles(inputs, offhand),
+            Err(InventoryTransactionError::InvalidLayout)
+        );
+        assert_eq!(base.crafting_inputs(), 0..0);
+        assert_eq!(base.offhand_slot(), None);
+    }
+    let generic = InventoryLayout::new(8, 1..4, 1..2)
+        .and_then(|layout| layout.with_auxiliary_roles(4..6, 7))
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(generic.role(0), None);
+    assert_eq!(generic.role(6), None);
+    assert_eq!(generic.role(4), Some(InventorySlotRole::CraftingInput));
+    assert_eq!(generic.role(7), Some(InventorySlotRole::Offhand));
+    let mut inventory = Inventory::new(8, 8, 8).map_err(|error| format!("{error:?}"))?;
+    let mut session = InventorySession::new();
+    let before = inventory.clone();
+    for action in [
+        click(6, ClickButton::Left),
+        InventoryAction::SwapOffhand { slot: 6 },
+        InventoryAction::QuickMove { slot: 0 },
+    ] {
+        assert_eq!(
+            session.prepare(&mut inventory, generic, 0, action, 8).err(),
+            Some(InventoryTransactionError::UnsupportedSlot)
+        );
+        assert_eq!(inventory, before);
+        assert_eq!(session, InventorySession::new());
+    }
+    Ok(())
+}
+
+#[test]
+fn auxiliary_click_split_merge_drag_and_swaps_conserve_both_item_identities() -> TestResult {
+    let (mut inventory, mut session, layout) = custody_fixture()?;
+    set(&mut inventory, 0, 1, 7)?;
+    set(&mut inventory, 40, 2, 3)?;
+    let total = totals(&inventory, &session);
+    for action in [
+        click(0, ClickButton::Right),
+        click(36, ClickButton::Right),
+        click(40, ClickButton::Left),
+        click(37, ClickButton::Left),
+        InventoryAction::SwapHotbar {
+            slot: 36,
+            hotbar: 1,
+        },
+        InventoryAction::SwapOffhand { slot: 37 },
+        click(40, ClickButton::Left),
+        click(9, ClickButton::Left),
+        click(0, ClickButton::Left),
+        distribution(&[36, 38, 40], DistributionPolicy::OneEach)?,
+    ] {
+        custody_apply(&mut inventory, &mut session, layout, action)?;
+        assert_eq!(totals(&inventory, &session), total);
+    }
+    assert_eq!(session.cursor(), None);
+    assert_eq!(inventory.slots()[36], Some(stack(1, 1)?));
+    assert_eq!(inventory.slots()[38], Some(stack(1, 1)?));
+    assert_eq!(inventory.slots()[40], Some(stack(1, 1)?));
+    assert_eq!(inventory.slots()[9], Some(stack(2, 3)?));
+    Ok(())
+}
+
+#[test]
+fn offhand_and_hotbar_swaps_preserve_carried_cursor_and_its_ordinary_origin() -> TestResult {
+    let (mut inventory, mut session, layout) = custody_fixture()?;
+    set(&mut inventory, 9, 1, 4)?;
+    set(&mut inventory, 36, 2, 3)?;
+    set(&mut inventory, 40, 1, 2)?;
+    let total = totals(&inventory, &session);
+    for action in [
+        click(9, ClickButton::Left),
+        InventoryAction::SwapOffhand { slot: 36 },
+        InventoryAction::SwapHotbar {
+            slot: 36,
+            hotbar: 0,
+        },
+    ] {
+        custody_apply(&mut inventory, &mut session, layout, action)?;
+        assert_eq!(session.cursor(), Some(stack(1, 4)?));
+    }
+    custody_apply(&mut inventory, &mut session, layout, InventoryAction::Close)?;
+    assert_eq!(inventory.slots()[0], Some(stack(1, 2)?));
+    assert_eq!(inventory.slots()[9], Some(stack(1, 4)?));
+    assert_eq!(inventory.slots()[40], Some(stack(2, 3)?));
+    assert_eq!(totals(&inventory, &session), total);
+    let revision = session.revision();
+    let before = inventory.clone();
+    custody_apply(
+        &mut inventory,
+        &mut session,
+        layout,
+        InventoryAction::SwapOffhand { slot: 40 },
+    )?;
+    assert_eq!(inventory, before);
+    assert_eq!(session.revision(), revision + 1);
+    let (mut legacy_inventory, mut legacy_session, legacy_layout) = fixture(4, 8)?;
+    assert_eq!(
+        legacy_session
+            .prepare(
+                &mut legacy_inventory,
+                legacy_layout,
+                0,
+                InventoryAction::SwapOffhand { slot: 0 },
+                4
+            )
+            .err(),
+        Some(InventoryTransactionError::UnsupportedSlot)
+    );
+    Ok(())
+}
+
+#[test]
+fn auxiliary_quick_move_prefers_main_then_hotbar_merges_and_never_targets_auxiliary() -> TestResult
+{
+    for source in 36..41 {
+        let (mut inventory, mut session, layout) = custody_fixture()?;
+        set(&mut inventory, source, 1, 5)?;
+        set(&mut inventory, 0, 1, 7)?;
+        set(&mut inventory, 10, 1, 7)?;
+        let total = totals(&inventory, &session);
+        custody_apply(
+            &mut inventory,
+            &mut session,
+            layout,
+            InventoryAction::QuickMove { slot: source },
+        )?;
+        assert_eq!(inventory.slots()[10], Some(stack(1, 8)?));
+        assert_eq!(inventory.slots()[0], Some(stack(1, 8)?));
+        assert_eq!(inventory.slots()[9], Some(stack(1, 3)?));
+        assert_eq!(inventory.slots()[1], None);
+        assert!(inventory.slots()[36..41].iter().all(Option::is_none));
+        assert_eq!(totals(&inventory, &session), total);
+    }
+    // Full ordinary destinations cannot spill into empty inputs or offhand.
+    for source in [0, 9] {
+        let (mut inventory, mut session, layout) = custody_fixture()?;
+        for slot in 0..36 {
+            set(&mut inventory, slot, 2, 8)?;
+        }
+        set(&mut inventory, source, 1, 5)?;
+        let before = inventory.clone();
+        custody_apply(
+            &mut inventory,
+            &mut session,
+            layout,
+            InventoryAction::QuickMove { slot: source },
+        )?;
+        assert_eq!(inventory, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn close_returns_cursor_and_every_input_exactly_to_ordinary_storage_and_retains_offhand()
+-> TestResult {
+    let (mut inventory, _, layout) = custody_fixture()?;
+    for slot in 0..36 {
+        set(&mut inventory, slot, 1, 8)?;
+    }
+    inventory
+        .set_slot(0, None)
+        .map_err(|error| format!("{error:?}"))?;
+    set(&mut inventory, 1, 1, 5)?;
+    for (slot, count) in [(36, 2), (37, 2), (38, 1), (39, 3)] {
+        set(&mut inventory, slot, 1, count)?;
+    }
+    set(&mut inventory, 40, 2, 5)?;
+    let mut session = InventorySession::with_cursor(Some(stack(1, 3)?));
+    let total = totals(&inventory, &session);
+    custody_apply(&mut inventory, &mut session, layout, InventoryAction::Close)?;
+    assert!(inventory.slots()[..36].iter().all(|value| value.is_some_and(|stack| stack.item() == ItemId(1) && stack.count() == 8)));
+    assert!(inventory.slots()[36..40].iter().all(Option::is_none));
+    assert_eq!(inventory.slots()[40], Some(stack(2, 5)?));
+    assert_eq!(session.cursor(), None);
+    assert_eq!(totals(&inventory, &session), total);
+    let before = inventory.clone();
+    custody_apply(&mut inventory, &mut session, layout, InventoryAction::Close)?;
+    assert_eq!(inventory, before);
+    Ok(())
+}
+
+#[test]
+fn auxiliary_origin_cursor_never_returns_to_an_input_or_offhand_on_close() -> TestResult {
+    for source in 36..41 {
+        let (mut inventory, mut session, layout) = custody_fixture()?;
+        set(&mut inventory, source, 1, 3)?;
+        let total = totals(&inventory, &session);
+        custody_apply(
+            &mut inventory,
+            &mut session,
+            layout,
+            click(source, ClickButton::Right),
+        )?;
+        custody_apply(&mut inventory, &mut session, layout, InventoryAction::Close)?;
+        assert_eq!(
+            inventory.slots()[0],
+            Some(stack(1, if source == 40 { 2 } else { 3 })?)
+        );
+        assert_eq!(
+            inventory.slots()[source],
+            if source == 40 {
+                Some(stack(1, 1)?)
+            } else {
+                None
+            }
+        );
+        assert_eq!(session.cursor(), None);
+        assert_eq!(totals(&inventory, &session), total);
+    }
+    Ok(())
+}
+
+#[test]
+fn close_overflow_and_preview_failure_retain_all_auxiliary_cursor_origin_and_revisions()
+-> TestResult {
+    let (mut inventory, mut session, layout) = custody_fixture()?;
+    set(&mut inventory, 36, 1, 3)?;
+    custody_apply(
+        &mut inventory,
+        &mut session,
+        layout,
+        click(36, ClickButton::Left),
+    )?;
+    for slot in 0..36 {
+        set(&mut inventory, slot, 1, 8)?;
+    }
+    inventory
+        .set_slot(0, None)
+        .map_err(|error| format!("{error:?}"))?;
+    set(&mut inventory, 1, 1, 6)?; // Only10 free places, cursor+inputs require11.
+    for (slot, count) in [(36, 2), (37, 2), (38, 1), (39, 3)] {
+        set(&mut inventory, slot, 1, count)?;
+    }
+    set(&mut inventory, 40, 2, 5)?;
+    let before_inventory = inventory.clone();
+    let before_session = session.clone();
+    assert_eq!(
+        session
+            .prepare(&mut inventory, layout, 1, InventoryAction::Close, 41)
+            .err(),
+        Some(InventoryTransactionError::CraftingReturnCapacity)
+    );
+    assert_eq!(inventory, before_inventory);
+    assert_eq!(session, before_session);
+    inventory
+        .set_slot(2, None)
+        .map_err(|error| format!("{error:?}"))?;
+    let before_inventory = inventory.clone();
+    let total = totals(&inventory, &session);
+    for _failure in ["encode", "output-admission"] {
+        let prepared = session
+            .prepare(&mut inventory, layout, 1, InventoryAction::Close, 41)
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(prepared.cursor(), None);
+        assert!(
+            prepared.inventory().slots()[36..40]
+                .iter()
+                .all(Option::is_none)
+        );
+        assert_eq!(prepared.inventory().slots()[40], Some(stack(2, 5)?));
+        drop(prepared);
+        assert_eq!(inventory, before_inventory);
+        assert_eq!(session, before_session);
+    }
+    for (revision, budget, expected) in [
+        (
+            0,
+            41,
+            InventoryTransactionError::StaleRevision {
+                expected: 0,
+                actual: 1,
+            },
+        ),
+        (1, 40, InventoryTransactionError::StagingLimit),
+        (1, 257, InventoryTransactionError::StagingLimit),
+    ] {
+        assert_eq!(
+            session
+                .prepare(
+                    &mut inventory,
+                    layout,
+                    revision,
+                    InventoryAction::Close,
+                    budget
+                )
+                .err(),
+            Some(expected)
+        );
+        assert_eq!(inventory, before_inventory);
+        assert_eq!(session, before_session);
+    }
+    custody_apply(&mut inventory, &mut session, layout, InventoryAction::Close)?;
+    assert_eq!(totals(&inventory, &session), total);
+    Ok(())
+}
+
+#[test]
+fn finite_role_action_pairs_conserve_each_item_through_close() -> TestResult {
+    let roles = [0, 9, 36, 37, 38, 39, 40];
+    let mut actions = Vec::new();
+    for slot in roles {
+        actions.extend([
+            click(slot, ClickButton::Left),
+            click(slot, ClickButton::Right),
+            InventoryAction::QuickMove { slot },
+            InventoryAction::SwapOffhand { slot },
+        ]);
+    }
+    actions.extend([
+        InventoryAction::SwapHotbar {
+            slot: 36,
+            hotbar: 1,
+        },
+        distribution(&[36, 40], DistributionPolicy::EvenEach)?,
+        InventoryAction::Close,
+    ]);
+    for other_item in [1, 2] {
+        for first in &actions {
+            for second in &actions {
+                let (mut inventory, mut session, layout) = custody_fixture()?;
+                set(&mut inventory, 0, 1, 3)?;
+                set(&mut inventory, 9, other_item, 3)?;
+                set(&mut inventory, 36, 1, 1)?;
+                set(&mut inventory, 40, other_item, 1)?;
+                let total = totals(&inventory, &session);
+                for action in [*first, *second, InventoryAction::Close] {
+                    let before_inventory = inventory.clone();
+                    let before_session = session.clone();
+                    let revision = session.revision();
+                    match session.prepare(&mut inventory, layout, revision, action, 41) {
+                        Ok(prepared) => {
+                            prepared.commit();
+                        }
+                        Err(
+                            InventoryTransactionError::EmptyCursor
+                            | InventoryTransactionError::DistributionTargetCount
+                            | InventoryTransactionError::IneligibleDistributionTarget,
+                        ) => {
+                            assert_eq!(inventory, before_inventory);
+                            assert_eq!(session, before_session);
+                        }
+                        Err(error) => return Err(format!("{error:?}")),
+                    }
+                    assert_eq!(totals(&inventory, &session), total);
+                }
+                assert!(inventory.slots()[36..40].iter().all(Option::is_none));
+                assert_eq!(session.cursor(), None);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]

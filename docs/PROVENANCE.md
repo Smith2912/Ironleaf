@@ -615,3 +615,16 @@ with mandatory server-derived predictions and unchanged replay/cursor custody.
 No new dependency, registry dataset, game archive, asset or foreign source enters
 the product graph. INVENTORY_QUICK_MOVE_MILESTONE.md records scope and limits.
 No clean-room, universal vanilla inventory or complete mining claim is made.
+
+## Original auxiliary inventory custody followup
+
+The human c427 real-client report confirmed the requested shift-click group and
+identified unavailable crafting-input/offhand transfers. The existing original
+inventory roles, transaction owner, menu parser scalars and full-content wire
+projection were extended directly. No further foreign implementation or data was
+read for this package. Menu1..4/45 and mode2 button40 were already represented by
+the original codec and its prior finite declaration exposure. The new routing,
+close policy and exact37/42-entry persistence migration are original explicit
+policies with finite tests; they do not establish full vanilla menu behavior.
+No new dependency, archive, registry dataset, asset or reference runner enters
+the product graph. See INVENTORY_SLOT_CUSTODY_MILESTONE.md for unproved gates.

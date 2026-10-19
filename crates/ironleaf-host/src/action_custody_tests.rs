@@ -632,6 +632,198 @@ fn total_items(c: &BoundedConnection<Script>) -> Result<u32, String> {
         .sum::<u32>()
         + g.host().cursor().map_or(0, |s| s.count()))
 }
+fn ready_custody() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    let legacy = host()?;
+    let context = legacy.context();
+    let (editor, mut actor, cursor) = legacy.into_session_parts().map_err(show)?;
+    assert_eq!(cursor.cursor(), None);
+    let mut inventory = ironleaf_sim::inventory::Inventory::new(41, 41, 8).map_err(show)?;
+    for (slot, stack) in actor.inventory.slots().iter().copied().enumerate() {
+        inventory.set_slot(slot, stack).map_err(show)?;
+    }
+    actor.inventory = inventory;
+    let host = SliceHost::new_player_custody((editor, actor), context, BlockState(9), ItemId(23))
+        .map_err(show)?
+        .with_policy(SessionPolicy::Railway60)
+        .map_err(show)?;
+    let bootstrap = CandidateBootstrap::new(
+        host,
+        mapping(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)?;
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let transport = Script {
+        trace: trace.clone(),
+        input: vec![vec![2, 7, 0], vec![1, 3], controls_and_actions(0)?].into(),
+        write_cap: 4096,
+        bad_write: false,
+    };
+    let mut connection = BoundedConnection::new_bounded(
+        transport,
+        exchange()?,
+        bootstrap,
+        Instant::now() + Duration::from_secs(78),
+    )
+    .map_err(show)?;
+    for _ in 0..512 {
+        connection.poll().map_err(show)?;
+        if connection.observation().play_started {
+            break;
+        }
+    }
+    assert!(connection.observation().play_started && connection.observation().ready_for_actions);
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()
+            .len(),
+        41
+    );
+    Ok((connection, trace))
+}
+
+fn custody_frame(
+    state: i32,
+    slot: i16,
+    button: u8,
+    mode: u8,
+    changes: &[(i16, u8)],
+    carried: u8,
+) -> Result<Vec<u8>, String> {
+    fn stack(body: &mut Vec<u8>, count: u8) {
+        if count == 0 {
+            body.push(0);
+        } else {
+            body.extend([1, 1, count, 0, 0]);
+        }
+    }
+    let mut body = vec![0];
+    let (encoded, length) = ironleaf_wire::primitive::encode_varint(state);
+    body.extend_from_slice(&encoded[..length]);
+    body.extend_from_slice(&slot.to_be_bytes());
+    body.extend([button, mode, changes.len() as u8]);
+    for (slot, count) in changes {
+        body.extend_from_slice(&slot.to_be_bytes());
+        stack(&mut body, *count);
+    }
+    stack(&mut body, carried);
+    wire(0x12, &body)
+}
+
+#[test]
+fn crafting_offhand_drag_swap_replay_close_and_terminal_custody_survive_every_split()
+-> Result<(), String> {
+    let mut frames = custody_frame(0, 36, 0, 0, &[(36, 0)], 8)?;
+    frames.extend(custody_frame(0, -999, 0, 5, &[], 8)?);
+    frames.extend(custody_frame(0, 1, 1, 5, &[], 8)?);
+    frames.extend(custody_frame(0, 45, 1, 5, &[], 8)?);
+    frames.extend(custody_frame(0, -999, 2, 5, &[(1, 4), (45, 4)], 0)?);
+    frames.extend(custody_frame(0, 1, 1, 0, &[(1, 2)], 2)?);
+    let swap = custody_frame(0, 1, 40, 2, &[(1, 4), (45, 2)], 2)?;
+    frames.extend(swap.clone());
+    frames.extend(custody_frame(0, 1, 40, 2, &[(1, 2), (45, 4)], 2)?);
+    frames.extend(swap);
+    frames.extend(wire(0x13, &[0])?);
+    for split in 0..=frames.len() {
+        let (mut c, trace) = ready_custody()?;
+        if split != 0 {
+            send(&mut c, &trace, frames[..split].to_vec())?;
+        }
+        if split != frames.len() {
+            send(&mut c, &trace, frames[split..].to_vec())?;
+        }
+        for _ in 0..128 {
+            c.poll().map_err(show)?;
+        }
+        let g = c.bootstrap().gameplay();
+        assert_eq!(g.inventory_state(), 7, "split{split}");
+        assert_eq!(g.inventory_refusals(), 1);
+        assert_eq!(
+            g.last_inventory_refusal(),
+            Some(crate::gameplay_slice::InventoryRefusal::Replay)
+        );
+        assert_eq!(g.host().cursor(), None);
+        assert_eq!(
+            g.host().actor().map_err(show)?.inventory.slots()[0].map(|value| value.count()),
+            Some(4)
+        );
+        assert_eq!(
+            g.host().actor().map_err(show)?.inventory.slots()[40].map(|value| value.count()),
+            Some(4)
+        );
+        assert!(
+            g.host().actor().map_err(show)?.inventory.slots()[36..40]
+                .iter()
+                .all(Option::is_none)
+        );
+        assert_eq!(total_items(&c)?, 8);
+        assert!(!c.is_closed());
+        let (_editor, actor, cursor) = c.close_into_session_parts().map_err(show)?;
+        assert_eq!(actor.inventory.slots().len(), 41);
+        assert_eq!(
+            actor.inventory.slots()[40].map(|value| value.count()),
+            Some(4)
+        );
+        assert_eq!(cursor.cursor(), None);
+        assert_eq!(trace.borrow().drops, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn offhand_swap_failed_transport_output_retains_offhand_until_terminal_handback()
+-> Result<(), String> {
+    let (mut c, trace) = ready_custody()?;
+    trace.borrow_mut().write_override = Some(0);
+    send(
+        &mut c,
+        &trace,
+        custody_frame(0, 36, 40, 2, &[(36, 0), (45, 8)], 0)?,
+    )?;
+    assert_eq!(
+        c.bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()[40]
+            .map(|value| value.count()),
+        Some(8)
+    );
+    c.inner.transport.as_mut().ok_or("transport")?.bad_write = true;
+    let mut failed = false;
+    for _ in 0..24 {
+        if c.poll().is_err() {
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed && c.is_closed());
+    assert_eq!(total_items(&c)?, 8);
+    let (_editor, actor, cursor) = c.into_session_parts().map_err(show)?;
+    assert_eq!(actor.inventory.slots().len(), 41);
+    assert_eq!(
+        actor.inventory.slots()[40].map(|value| value.count()),
+        Some(8)
+    );
+    assert!(actor.inventory.slots()[..40].iter().all(Option::is_none));
+    assert_eq!(cursor.cursor(), None);
+    assert_eq!(trace.borrow().drops, 1);
+    Ok(())
+}
 fn predicted_transfer_frame(state: i32, slot: i16, pickup: bool) -> Result<Vec<u8>, String> {
     let mut body = vec![0];
     let (bytes, length) = ironleaf_wire::primitive::encode_varint(state);

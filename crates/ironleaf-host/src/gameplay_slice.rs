@@ -26,6 +26,7 @@ pub const MAXIMUM_INPUTS: u16 = 256;
 pub const OUTBOX_SLOTS: usize = 4;
 pub const MAXIMUM_PIPELINED_INVENTORY_CLICKS: usize = 16;
 pub const MAXIMUM_INVENTORY_DRAG_TICKS: u64 = 200;
+pub const MAXIMUM_OWNED_INVENTORY_SLOTS: usize = 41;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryRefusal {
@@ -91,7 +92,8 @@ impl InventoryStateRelation {
 struct InventoryClickKey {
     base_state: i32,
     action: InventoryAction,
-    slots: [Option<Stack>; 36],
+    owned_slots: u8,
+    slots: [Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS],
     cursor: Option<Stack>,
 }
 #[derive(Debug, Clone, Copy)]
@@ -126,7 +128,9 @@ impl InventoryClickHistory {
             .any(|entry| entry.key == key)
     }
 }
-const _: () = assert!(core::mem::size_of::<InventoryClickHistory>() <= 8192);
+// Keep all 16 complete semantic entries as custody grows from 36 to 41 slots.
+// No hashing, eviction or weakened replay identity substitutes for this bound.
+const _: () = assert!(core::mem::size_of::<InventoryClickHistory>() <= 10240);
 
 /// Intent only. The cursor and every item remain in existing inventory custody
 /// until the final server-derived transaction and its output are prepared.
@@ -537,7 +541,8 @@ impl GameplaySlice {
             .host
             .actor()
             .map_err(|_| GameplaySliceError::ActorUnavailable)?;
-        if actor.inventory.slots().len() != 36 {
+        let layout = Self::layout_for_slots(actor.inventory.slots().len())?;
+        if self.host.inventory_layout() != layout {
             return Err(GameplaySliceError::Mapping);
         }
         match actor.inventory.slots()[usize::from(self.selected)] {
@@ -547,6 +552,28 @@ impl GameplaySlice {
             }
             _ => Err(GameplaySliceError::Mapping),
         }
+    }
+    fn layout_for_slots(count: usize) -> Result<InventoryLayout, GameplaySliceError> {
+        match count {
+            36 => Ok(InventoryLayout::player_storage()),
+            41 => Ok(InventoryLayout::player_custody()),
+            _ => Err(GameplaySliceError::Mapping),
+        }
+    }
+    fn inventory_slot(
+        &self,
+        menu: i16,
+    ) -> Result<usize, ironleaf_sim::inventory::InventoryTransactionError> {
+        let layout = self.host.inventory_layout();
+        let slot = if layout == InventoryLayout::player_custody() {
+            InventoryLayout::player_custody_slot(menu)?
+        } else {
+            InventoryLayout::player_menu_slot(menu)?
+        };
+        if layout.role(slot).is_none() {
+            return Err(ironleaf_sim::inventory::InventoryTransactionError::UnsupportedSlot);
+        }
+        Ok(slot)
     }
     fn project_stack(
         mapping: GameplayMapping,
@@ -568,12 +595,11 @@ impl GameplaySlice {
         inventory: &Inventory,
         cursor: Option<Stack>,
     ) -> Result<OutputPacket, GameplaySliceError> {
-        if inventory.slots().len() != 36 {
-            return Err(GameplaySliceError::Mapping);
-        }
+        Self::layout_for_slots(inventory.slots().len())?;
         let mut slots = [None; MENU_SLOTS];
         for (index, stack) in inventory.slots().iter().copied().enumerate() {
-            let menu = if index < 9 { index + 36 } else { index };
+            let menu = InventoryLayout::player_custody_menu_index(index)
+                .map_err(|_| GameplaySliceError::Mapping)? as usize;
             slots[menu] = Self::project_stack(mapping, stack)?;
         }
         OutputPacket::inventory(
@@ -645,7 +671,7 @@ impl GameplaySlice {
         if request.mode == 5 {
             return self.drag_request(&request);
         }
-        let slot = InventoryLayout::player_menu_slot(request.slot).ok();
+        let slot = self.inventory_slot(request.slot).ok();
         let action = match (request.mode, request.button, slot) {
             (0, 0, Some(slot)) => Some(InventoryAction::Click {
                 slot,
@@ -660,6 +686,9 @@ impl GameplaySlice {
                 slot,
                 hotbar: button as usize,
             }),
+            (2, 40, Some(slot)) if self.host.inventory_layout().offhand_slot().is_some() => {
+                Some(InventoryAction::SwapOffhand { slot })
+            }
             _ => None,
         };
         let Some(action) = action else {
@@ -682,7 +711,7 @@ impl GameplaySlice {
             action,
             &request,
             request.state_id == self.inventory_state,
-            request.mode == 1,
+            request.mode == 1 || matches!(action, InventoryAction::SwapOffhand { .. }),
         )
     }
     fn inventory_base_refusal(&self, state: i32) -> Option<InventoryRefusal> {
@@ -758,7 +787,7 @@ impl GameplaySlice {
             if !unchanged_prediction {
                 return self.refuse_inventory(InventoryRefusal::PredictionMismatch);
             }
-            let Ok(slot) = InventoryLayout::player_menu_slot(request.slot) else {
+            let Ok(slot) = self.inventory_slot(request.slot) else {
                 return self.refuse_inventory(InventoryRefusal::DragTarget);
             };
             let inventory = self
@@ -772,7 +801,7 @@ impl GameplaySlice {
             if !eligible || (!drag.targets.contains(slot) && drag.targets.len() >= cursor.count()) {
                 return self.refuse_inventory(InventoryRefusal::DragTarget);
             }
-            // The mapped storage slot is below36, hence below the model's256 cap.
+            // Both exact owned layouts remain below the model's 256 target cap.
             if drag.targets.insert(slot).is_err() {
                 return Err(GameplaySliceError::Mapping);
             }
@@ -830,11 +859,13 @@ impl GameplaySlice {
             .map_err(|_| GameplaySliceError::ActorUnavailable)?
             .inventory
             .slots();
-        if before.len() != 36 {
+        let layout = Self::layout_for_slots(before.len())?;
+        if layout != self.host.inventory_layout() {
             return Err(GameplaySliceError::Mapping);
         }
-        let mut before_slots = [None; 36];
-        before_slots.copy_from_slice(before);
+        let owned_slots = before.len();
+        let mut before_slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
+        before_slots[..owned_slots].copy_from_slice(before);
         let mapping = self.mapping;
         let mut history = if current {
             InventoryClickHistory::EMPTY
@@ -845,11 +876,15 @@ impl GameplaySlice {
             .host
             .prepare_inventory(action)
             .map_err(GameplaySliceError::InventoryTransaction)?;
-        let mut slots = [None; 36];
-        slots.copy_from_slice(candidate.inventory().slots());
+        if candidate.inventory().slots().len() != owned_slots {
+            return Err(GameplaySliceError::Mapping);
+        }
+        let mut slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
+        slots[..owned_slots].copy_from_slice(candidate.inventory().slots());
         let key = InventoryClickKey {
             base_state: request.state_id,
             action,
+            owned_slots: owned_slots as u8,
             slots,
             cursor: candidate.cursor(),
         };
@@ -894,8 +929,8 @@ impl GameplaySlice {
     fn prediction_matches(
         mapping: GameplayMapping,
         request: &play_inventory_request::InventoryRequest,
-        before: &[Option<Stack>; 36],
-        after: &[Option<Stack>; 36],
+        before: &[Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS],
+        after: &[Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS],
         cursor: Option<Stack>,
     ) -> bool {
         if request.opaque_components {
@@ -913,7 +948,10 @@ impl GameplaySlice {
         let mut changed_mask = 0u64;
         for (index, (before, after)) in before.iter().zip(after).enumerate() {
             if before != after {
-                let menu = if index < 9 { index + 36 } else { index };
+                let Ok(menu) = InventoryLayout::player_custody_menu_index(index) else {
+                    return false;
+                };
+                let menu = menu as usize;
                 changed_mask |= 1u64 << menu;
                 if request.predicted_slots[menu] != project(*after) {
                     return false;
@@ -1472,7 +1510,14 @@ impl GameplaySlice {
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let success_slot = self.slot(next_state, count.saturating_sub(1))?;
-        let current_slot = self.slot(self.inventory_state, count)?;
+        let current_slot =
+            if value.hand == 1 && self.host.inventory_layout().offhand_slot().is_some() {
+                // Unsupported offhand placement may still have been predicted by
+                // the client. Correct its owned slot too without authorizing use.
+                self.snapshot(self.inventory_state, count)?
+            } else {
+                self.slot(self.inventory_state, count)?
+            };
         let refusal = if value.hand != 0 {
             Some(ActionRefusal::UnsupportedHand)
         } else if count == 0 {

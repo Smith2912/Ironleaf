@@ -9,7 +9,9 @@ use ironleaf_storage::{
 use ironleaf_world::snapshot::SnapshotLimits;
 
 pub const STORAGE_SLOTS: usize = 36;
-/// Private persistence-only slot. Never projected as equipment/offhand/storage.
+pub const PLAYER_CUSTODY_SLOTS: usize = 41;
+/// Legacy record cursor index. New records append the cursor after all 41 roles.
+/// Neither private cursor index is a player-menu slot.
 pub const CURSOR_SLOT: usize = STORAGE_SLOTS;
 /// Finite controlled digging yard: three foundation layers, fifteen removable
 /// targets and eight starter placements fit without widening the record codec.
@@ -25,8 +27,8 @@ pub const LIMITS: PlayableLimits = PlayableLimits {
     actors: ActorRecordLimits {
         maximum_bytes: 512,
         maximum_actors: 1,
-        maximum_slots_per_actor: 37,
-        maximum_total_slots: 37,
+        maximum_slots_per_actor: 42,
+        maximum_total_slots: 42,
     },
 };
 
@@ -94,16 +96,18 @@ impl SessionCustody {
         (self.editor, self.actor, self.cursor)
     }
     /// Existing coherent record format, one identity and one actor. Cursor lives
-    /// in a private 37th persistence slot; no second file or independent epoch.
+    /// after the owned slots: legacy 37-entry or explicit 42-entry shape.
+    /// No second file or independent epoch; exact length disambiguates custody.
     pub fn record(&self, world_id: [u8; 16]) -> Result<PlayableRecord, CustodyError> {
-        if self.actor.inventory.slots().len() != STORAGE_SLOTS
+        let slots = self.actor.inventory.slots().len();
+        if !matches!(slots, STORAGE_SLOTS | PLAYER_CUSTODY_SLOTS)
             || self.actor.inventory.max_count() != 8
         {
             return Err(CustodyError::Shape);
         }
         let mut inventory = Vec::new();
         inventory
-            .try_reserve_exact(37)
+            .try_reserve_exact(slots + 1)
             .map_err(|_| CustodyError::Allocation)?;
         let mut total = 0u32;
         for stack in self
@@ -176,11 +180,14 @@ impl SessionCustody {
         if actor.slot != 0
             || actor.revision != 0
             || actor.maximum_stack_count != 8
-            || actor.inventory.len() != 37
+            || !matches!(actor.inventory.len(), 37 | 42)
         {
             return Err(CustodyError::Shape);
         }
-        let mut inventory = Inventory::new(36, 36, 8).map_err(|_| CustodyError::Allocation)?;
+        // The legacy record's entry36 is its cursor, never crafting input36.
+        let slots = actor.inventory.len() - 1;
+        let mut inventory =
+            Inventory::new(slots, slots, 8).map_err(|_| CustodyError::Allocation)?;
         let mut total = 0u32;
         let mut carried = None;
         for (index, entry) in actor.inventory.iter().enumerate() {
@@ -199,7 +206,7 @@ impl SessionCustody {
                     )
                 }
             };
-            if index == CURSOR_SLOT {
+            if index == slots {
                 carried = stack;
             } else {
                 inventory
@@ -348,6 +355,91 @@ mod tests {
             format!("{:?}", fixture(true)?),
             "SessionCustody { world_and_private_player_state: retained }"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn auxiliary_roles_and_cursor_roundtrip_without_reinterpreting_legacy_cursor()
+    -> Result<(), String> {
+        let legacy = fixture(true)?;
+        let legacy_record = legacy
+            .record([4; 16])
+            .map_err(|error| format!("{error:?}"))?;
+        let restored =
+            SessionCustody::from_record(&legacy_record, 1).map_err(|error| format!("{error:?}"))?;
+        assert_eq!(restored.actor.inventory.slots().len(), 36);
+        assert_eq!(restored.cursor.cursor().map(Stack::count), Some(4));
+
+        let (editor, mut actor, _) = restored.into_parts();
+        actor.inventory = Inventory::new(41, 41, 8).map_err(|error| format!("{error:?}"))?;
+        for slot in 36..40 {
+            actor
+                .inventory
+                .set_slot(
+                    slot,
+                    Some(Stack::new(ItemId(23), 1).map_err(|error| format!("{error:?}"))?),
+                )
+                .map_err(|error| format!("{error:?}"))?;
+        }
+        actor
+            .inventory
+            .set_slot(
+                40,
+                Some(Stack::new(ItemId(23), 2).map_err(|error| format!("{error:?}"))?),
+            )
+            .map_err(|error| format!("{error:?}"))?;
+        let owner = SessionCustody::from_parts(
+            editor,
+            actor,
+            InventorySession::with_cursor(Some(
+                Stack::new(ItemId(23), 2).map_err(|error| format!("{error:?}"))?,
+            )),
+            [7; 16],
+        );
+        let record = owner
+            .record([4; 16])
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(record.actors.entries[0].inventory.len(), 42);
+        let bytes = ironleaf_storage::playable::encode_playable_record(&record, LIMITS)
+            .map_err(|error| format!("{error:?}"))?;
+        let decoded = ironleaf_storage::playable::decode_playable_record(&bytes, LIMITS)
+            .map_err(|error| format!("{error:?}"))?;
+        let restored =
+            SessionCustody::from_record(&decoded, 2).map_err(|error| format!("{error:?}"))?;
+        assert_eq!(restored.actor.inventory, owner.actor.inventory);
+        assert_eq!(restored.cursor.cursor(), owner.cursor.cursor());
+        assert_eq!(restored.item_count(), 8);
+        assert_eq!(
+            restored.actor.inventory.slots()[36].map(Stack::count),
+            Some(1)
+        );
+        assert_eq!(
+            restored.actor.inventory.slots()[40].map(Stack::count),
+            Some(2)
+        );
+
+        for length in 38..=41 {
+            let mut ambiguous = record.clone();
+            ambiguous.actors.entries[0].inventory.truncate(length);
+            assert!(matches!(
+                SessionCustody::from_record(&ambiguous, 2),
+                Err(CustodyError::Shape)
+            ));
+        }
+        for slot in [36, 40, 41] {
+            let mut minted = record.clone();
+            minted.actors.entries[0].inventory[slot] = Some(StoredStack { item: 23, count: 3 });
+            assert!(matches!(
+                SessionCustody::from_record(&minted, 2),
+                Err(CustodyError::ItemPolicy)
+            ));
+            let mut foreign = record.clone();
+            foreign.actors.entries[0].inventory[slot] = Some(StoredStack { item: 24, count: 1 });
+            assert!(matches!(
+                SessionCustody::from_record(&foreign, 2),
+                Err(CustodyError::ItemPolicy)
+            ));
+        }
         Ok(())
     }
 }

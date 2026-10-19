@@ -1,7 +1,9 @@
 //! Original fixed core profile and finite single-chunk playtest assembly.
 //! Internal model IDs below are local mapping keys, not account identity.
 use ironleaf_host::{
-    candidate_bootstrap::*, gameplay_slice::*, session_custody::MAXIMUM_WORLD_ENTRIES,
+    candidate_bootstrap::*,
+    gameplay_slice::*,
+    session_custody::{MAXIMUM_WORLD_ENTRIES, PLAYER_CUSTODY_SLOTS},
     slice::SliceHost,
 };
 use ironleaf_integration::{
@@ -56,8 +58,14 @@ pub fn bootstrap_from_session(
         MAXIMUM_WORLD_ENTRIES,
     )
     .map_err(show)?;
-    let mut inventory = Inventory::new(36, 36, 8).map_err(show)?;
-    if saved.actor().inventory.slots().len() != 36 {
+    // Projection copies private staging. Failure leaves the borrowed saved owner
+    // intact; the legacy cursor is already separated by the record decoder.
+    let mut inventory =
+        Inventory::new(PLAYER_CUSTODY_SLOTS, PLAYER_CUSTODY_SLOTS, 8).map_err(show)?;
+    if !matches!(
+        saved.actor().inventory.slots().len(),
+        36 | PLAYER_CUSTODY_SLOTS
+    ) {
         return Err("saved storage shape".into());
     }
     for (index, stack) in saved.actor().inventory.slots().iter().copied().enumerate() {
@@ -201,7 +209,7 @@ fn host() -> Result<SliceHost, String> {
     let editor =
         ironleaf_integration::edit_owner::ChunkEditor::new(snapshot, MAXIMUM_WORLD_ENTRIES)
             .map_err(show)?;
-    SliceHost::new((editor, actor), context, BlockState(9), ItemId(23)).map_err(show)
+    SliceHost::new_player_custody((editor, actor), context, BlockState(9), ItemId(23)).map_err(show)
 }
 fn bootstrap() -> Result<CandidateBootstrap, String> {
     bootstrap_with_policy(ironleaf_session_policy::SessionPolicy::Diagnostic)
@@ -357,7 +365,7 @@ pub fn assemble_from_world(
     inventory
         .set_slot(0, Some(Stack::new(ItemId(23), 8).map_err(show)?))
         .map_err(show)?;
-    let host = SliceHost::new(
+    let host = SliceHost::new_player_custody(
         (
             copy,
             ActorState {

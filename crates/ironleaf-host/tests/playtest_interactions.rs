@@ -18,6 +18,9 @@ fn show(e: impl core::fmt::Debug) -> String {
 fn fixture(limits: GameplaySliceLimits) -> Result<GameplaySlice, String> {
     fixture_mapped(limits, mapping()).map_err(show)
 }
+fn custody_fixture(limits: GameplaySliceLimits) -> Result<GameplaySlice, String> {
+    GameplaySlice::new(staged_with_custody(true)?, mapping(), limits).map_err(show)
+}
 fn mapping() -> GameplayMapping {
     GameplayMapping {
         default_state: BlockState(2),
@@ -36,6 +39,9 @@ fn fixture_mapped(
     GameplaySlice::new(host, mapping, limits)
 }
 fn staged() -> Result<SliceHost, String> {
+    staged_with_custody(false)
+}
+fn staged_with_custody(custody: bool) -> Result<SliceHost, String> {
     let context = FlatContext {
         dimension_id: 0,
         biome_id: 0,
@@ -77,7 +83,11 @@ fn staged() -> Result<SliceHost, String> {
         },
     )
     .map_err(show)?;
-    SliceHost::new(pair, context, BlockState(9), ItemId(23)).map_err(show)
+    if custody {
+        SliceHost::new_player_custody(pair, context, BlockState(9), ItemId(23)).map_err(show)
+    } else {
+        SliceHost::new(pair, context, BlockState(9), ItemId(23)).map_err(show)
+    }
 }
 fn limits() -> GameplaySliceLimits {
     GameplaySliceLimits {
@@ -346,10 +356,11 @@ fn predicted_click(
     bytes
 }
 fn predicted_apply(owner: &mut GameplaySlice, bytes: &[u8]) -> Result<(), String> {
-    assert!(matches!(
-        owner.trusted_payload(0x12, bytes).map_err(show)?,
-        GameplayReport::InventoryApplied { .. }
-    ));
+    let report = owner.trusted_payload(0x12, bytes).map_err(show)?;
+    assert!(
+        matches!(report, GameplayReport::InventoryApplied { .. }),
+        "{report:?}"
+    );
     let packets = drain(owner);
     let InventoryPayload::Content(content) = decode_inventory_payload(
         0x12,
@@ -634,6 +645,298 @@ fn collect_drag(
     assert_eq!(owner.host().cursor(), cursor);
     assert_eq!(owner.queued_outputs(), 0);
     conserved(owner, 8)
+}
+fn offhand_swap_bytes(
+    state: i32,
+    slot: i16,
+    changes: &[(i16, Option<(i32, u32)>)],
+    carried: Option<(i32, u32)>,
+    opaque: bool,
+) -> Vec<u8> {
+    let mut bytes = predicted_click(state, slot, 40, changes, carried, opaque);
+    let (_, length) = ironleaf_wire::primitive::encode_varint(state);
+    bytes[4 + length] = 2;
+    bytes
+}
+
+#[test]
+fn owned_inputs_offhand_drag_swap_quick_move_and_close_project_every_role() -> Result<(), String> {
+    let mut owner = custody_fixture(limits())?;
+    drain(&mut owner);
+    assert_eq!(
+        owner.host().actor().map_err(show)?.inventory.slots().len(),
+        41
+    );
+    click(&mut owner, 36, 0, 0)?;
+    collect_drag(&mut owner, 0, -999, 4, 0)?;
+    for (count, slot) in [1, 2, 3, 4, 45].into_iter().enumerate() {
+        collect_drag(&mut owner, 0, slot, 5, count as u8 + 1)?;
+    }
+    predicted_apply(
+        &mut owner,
+        &drag_bytes(
+            0,
+            -999,
+            6,
+            &[
+                (1, Some((41, 1))),
+                (2, Some((41, 1))),
+                (3, Some((41, 1))),
+                (4, Some((41, 1))),
+                (45, Some((41, 1))),
+            ],
+            Some((41, 3)),
+            false,
+        ),
+    )?;
+    click(&mut owner, 1, 1, 0)?; // Input1=2, offhand1, cursor2.
+    let state = owner.inventory_state();
+    predicted_apply(
+        &mut owner,
+        &offhand_swap_bytes(
+            state,
+            1,
+            &[(1, Some((41, 1))), (45, Some((41, 2)))],
+            Some((41, 2)),
+            false,
+        ),
+    )?;
+    click(&mut owner, 2, 2, 2)?; // Input2 -> hotbar2; cursor unchanged.
+    let state = owner.inventory_state();
+    predicted_apply(
+        &mut owner,
+        &quick_move_bytes(
+            state,
+            3,
+            0,
+            &[(3, None), (38, Some((41, 2)))],
+            Some((41, 2)),
+            false,
+        ),
+    )?;
+    owner.trusted_payload(0x13, &[0]).map_err(show)?;
+    let packets = drain(&mut owner);
+    let packet = packets.first().ok_or("close output")?;
+    let InventoryPayload::Content(content) =
+        decode_inventory_payload(packet.id, packet.as_bytes(), limits().inventory).map_err(show)?
+    else {
+        return Err("close snapshot".into());
+    };
+    for slot in 0..=8 {
+        assert_eq!(content.slots[slot], None);
+    }
+    assert_eq!(content.slots[45].map(|value| value.count), Some(2));
+    assert_eq!(content.slots[36].map(|value| value.count), Some(4));
+    assert_eq!(content.slots[38].map(|value| value.count), Some(2));
+    assert_eq!(content.slots[9], None);
+    assert_eq!(content.carried, None);
+    assert_eq!(owner.host().cursor(), None);
+    assert_eq!(owner.inventory_refusals(), 0);
+    conserved(&owner, 8)
+}
+
+#[test]
+fn auxiliary_and_offhand_swap_full_cycle_replays_cannot_move_items_again() -> Result<(), String> {
+    let mut owner = custody_fixture(limits())?;
+    drain(&mut owner);
+    let swap = offhand_swap_bytes(0, 36, &[(36, None), (45, Some((41, 8)))], None, false);
+    predicted_apply(&mut owner, &swap)?;
+    predicted_apply(
+        &mut owner,
+        &offhand_swap_bytes(0, 36, &[(36, Some((41, 8))), (45, None)], None, false),
+    )?;
+    refuse_drag(&mut owner, &swap, InventoryRefusal::Replay)?;
+    click(&mut owner, 36, 0, 0)?;
+    let base = owner.inventory_state();
+    let place = predicted_click(base, 1, 0, &[(1, Some((41, 8)))], None, false);
+    predicted_apply(&mut owner, &place)?;
+    for bytes in [
+        predicted_click(base, 1, 0, &[(1, None)], Some((41, 8)), false),
+        predicted_click(base, 45, 0, &[(45, Some((41, 8)))], None, false),
+        predicted_click(base, 45, 0, &[(45, None)], Some((41, 8)), false),
+    ] {
+        predicted_apply(&mut owner, &bytes)?;
+    }
+    refuse_drag(&mut owner, &place, InventoryRefusal::Replay)
+}
+
+#[test]
+fn reserved_roles_legacy_auxiliary_and_unverified_offhand_swaps_are_refused() -> Result<(), String>
+{
+    for custody in [false, true] {
+        for slot in [0, 5, 6, 7, 8, -999] {
+            let mut owner = if custody {
+                custody_fixture(limits())?
+            } else {
+                fixture(limits())?
+            };
+            drain(&mut owner);
+            refuse_drag(
+                &mut owner,
+                &click_bytes(0, slot, 0, 0),
+                InventoryRefusal::UnsupportedSlot,
+            )?;
+        }
+    }
+    let mut legacy = fixture(limits())?;
+    drain(&mut legacy);
+    for slot in [1, 2, 3, 4, 45] {
+        let state = legacy.inventory_state();
+        refuse_drag(
+            &mut legacy,
+            &click_bytes(state, slot, 0, 0),
+            InventoryRefusal::UnsupportedSlot,
+        )?;
+    }
+    let state = legacy.inventory_state();
+    refuse_drag(
+        &mut legacy,
+        &offhand_swap_bytes(state, 36, &[], None, false),
+        InventoryRefusal::UnsupportedMode,
+    )?;
+    for (changes, carried, opaque, reason) in [
+        (vec![], None, false, InventoryRefusal::PredictionMismatch),
+        (
+            vec![(36, None), (45, Some((41, 7)))],
+            None,
+            false,
+            InventoryRefusal::PredictionMismatch,
+        ),
+        (
+            vec![(36, None), (45, Some((41, 8)))],
+            Some((41, 1)),
+            false,
+            InventoryRefusal::PredictionMismatch,
+        ),
+        (
+            vec![(36, None), (45, Some((41, 8)))],
+            None,
+            true,
+            InventoryRefusal::UnsupportedComponents,
+        ),
+    ] {
+        let mut owner = custody_fixture(limits())?;
+        drain(&mut owner);
+        refuse_drag(
+            &mut owner,
+            &offhand_swap_bytes(0, 36, &changes, carried, opaque),
+            reason,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn auxiliary_close_and_swap_output_failures_keep_live_slots_cursor_revisions_and_history()
+-> Result<(), String> {
+    for close in [false, true] {
+        let mut reference = custody_fixture(limits())?;
+        let mut tight = limits();
+        tight.inventory.maximum_payload_bytes = drain(&mut reference)[0].as_bytes().len();
+        let mut owner = custody_fixture(tight)?;
+        drain(&mut owner);
+        if close {
+            click(&mut owner, 36, 0, 0)?;
+            click(&mut owner, 1, 0, 0)?;
+        }
+        while owner.inventory_state() < 127 {
+            click(&mut owner, 4, 0, 0)?;
+        }
+        let actor = owner.host().actor().map_err(show)?;
+        let slots = actor.inventory.slots().to_vec();
+        let revision = actor.revision;
+        let session = owner.host().inventory_session_revision();
+        let cursor = owner.host().cursor();
+        let inputs = owner.accepted_inputs();
+        let swap = offhand_swap_bytes(127, 36, &[(36, None), (45, Some((41, 8)))], None, false);
+        for _attempt in 0..2 {
+            let result = if close {
+                owner.trusted_payload(0x13, &[0])
+            } else {
+                owner.trusted_payload(0x12, &swap)
+            };
+            assert!(matches!(result, Err(GameplaySliceError::Inventory(_))));
+            assert_eq!(owner.host().actor().map_err(show)?.inventory.slots(), slots);
+            assert_eq!(owner.host().actor().map_err(show)?.revision, revision);
+            assert_eq!(owner.host().inventory_session_revision(), session);
+            assert_eq!(owner.host().cursor(), cursor);
+            assert_eq!(
+                (
+                    owner.inventory_state(),
+                    owner.accepted_inputs(),
+                    owner.inventory_refusals(),
+                    owner.queued_outputs()
+                ),
+                (127, inputs, 0, 0)
+            );
+            conserved(&owner, 8)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn custody_does_not_authorize_offhand_placement_or_item_effects() -> Result<(), String> {
+    let mut owner = custody_fixture(limits())?;
+    drain(&mut owner);
+    predicted_apply(
+        &mut owner,
+        &offhand_swap_bytes(0, 36, &[(36, None), (45, Some((41, 8)))], None, false),
+    )?;
+    let actor_revision = owner.host().actor().map_err(show)?.revision;
+    let world_revision = owner.host().editor().revision();
+    let report = send(
+        &mut owner,
+        ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+            hand: 1,
+            packed_position: ironleaf_java::packed_position::pack(9, 0, 8).map_err(show)?,
+            face: 1,
+            relative_hit: [0.5; 3],
+            inside: false,
+            world_border_hit: false,
+            sequence: 1,
+        }),
+    )?;
+    assert!(matches!(
+        report,
+        GameplayReport::Action {
+            result: Err(ActionRefusal::UnsupportedHand),
+            ..
+        }
+    ));
+    let corrections = drain(&mut owner);
+    let inventory = corrections.last().ok_or("offhand correction")?;
+    let InventoryPayload::Content(content) =
+        decode_inventory_payload(inventory.id, inventory.as_bytes(), limits().inventory)
+            .map_err(show)?
+    else {
+        return Err("offhand use must reconcile all owned slots".into());
+    };
+    assert_eq!(content.slots[45].map(|value| value.count), Some(8));
+    assert_eq!(content.slots[36], None);
+    let report = send(
+        &mut owner,
+        ServerboundGameplay::UseItem(UseItem {
+            hand: 1,
+            sequence: 2,
+            rotation: [0.0; 2],
+        }),
+    )?;
+    assert!(matches!(
+        report,
+        GameplayReport::Action {
+            result: Err(ActionRefusal::UnsupportedItemUse),
+            ..
+        }
+    ));
+    drain(&mut owner);
+    assert_eq!(owner.host().actor().map_err(show)?.revision, actor_revision);
+    assert_eq!(owner.host().editor().revision(), world_revision);
+    assert_eq!(
+        owner.host().actor().map_err(show)?.inventory.slots()[40].map(|value| value.count()),
+        Some(8)
+    );
+    conserved(&owner, 8)
 }
 fn refuse_drag(
     owner: &mut GameplaySlice,

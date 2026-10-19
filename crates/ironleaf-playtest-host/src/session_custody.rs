@@ -339,17 +339,122 @@ mod tests {
         let _ = cursor
             .prepare(
                 &mut actor.inventory,
-                ironleaf_sim::inventory::InventoryLayout::player_storage(),
+                ironleaf_sim::inventory::InventoryLayout::player_custody(),
                 0,
                 InventoryAction::Click {
                     slot: 0,
                     button: ClickButton::Right,
                 },
-                36,
+                41,
             )
             .map_err(|error| format!("{error:?}"))?
             .commit();
         Ok(SessionCustody::from_parts(editor, actor, cursor, [7; 16]))
+    }
+    fn auxiliary_fixture() -> Result<SessionCustody, String> {
+        let mut record = fixture()?
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|error| format!("{error:?}"))?;
+        record.actors.entries[0].inventory.fill(None);
+        for (slot, count) in [(0, 2), (36, 1), (39, 1), (40, 2), (41, 2)] {
+            record.actors.entries[0].inventory[slot] =
+                Some(ironleaf_storage::actors::StoredStack { item: 23, count });
+        }
+        SessionCustody::from_record(&record, 1).map_err(|error| format!("{error:?}"))
+    }
+    #[test]
+    fn legacy_cursor_upgrade_and_new_auxiliary_projection_keep_distinct_custody()
+    -> Result<(), String> {
+        let mut legacy = fixture()?
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|error| format!("{error:?}"))?;
+        let carried = legacy.actors.entries[0].inventory[41];
+        legacy.actors.entries[0].inventory.truncate(36);
+        legacy.actors.entries[0].inventory.push(carried);
+        let saved =
+            SessionCustody::from_record(&legacy, 1).map_err(|error| format!("{error:?}"))?;
+        assert_eq!(saved.actor().inventory.slots().len(), 36);
+        let projected = crate::assembly::bootstrap_from_session(
+            &saved,
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+        )?;
+        let host = projected.gameplay().host();
+        assert_eq!(
+            host.actor()
+                .map_err(|error| format!("{error:?}"))?
+                .inventory
+                .slots()
+                .len(),
+            41
+        );
+        assert_eq!(host.cursor().map(Stack::count), Some(4));
+        assert!(
+            host.actor()
+                .map_err(|error| format!("{error:?}"))?
+                .inventory
+                .slots()[36..]
+                .iter()
+                .all(Option::is_none)
+        );
+        assert_eq!(saved.actor().inventory.slots().len(), 36); // Borrowed original unchanged.
+
+        let saved = auxiliary_fixture()?;
+        let projected = crate::assembly::bootstrap_from_session(
+            &saved,
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+        )?;
+        assert_eq!(
+            projected
+                .gameplay()
+                .host()
+                .actor()
+                .map_err(|error| format!("{error:?}"))?
+                .inventory,
+            &saved.actor().inventory
+        );
+        assert_eq!(
+            projected.gameplay().host().cursor(),
+            saved.cursor().cursor()
+        );
+        assert_eq!(saved.item_count(), 8);
+        Ok(())
+    }
+    #[test]
+    fn failed_auxiliary_checkpoint_retains_cursor_inputs_offhand_and_sentinel() -> Result<(), String>
+    {
+        let root = Root::new()?;
+        let owner = SessionStore::open(&root.0, None).map_err(|error| format!("{error:?}"))?;
+        fs::write(
+            root.0.join("playable.ilpf.tmp"),
+            b"owned auxiliary sentinel",
+        )
+        .map_err(|error| error.to_string())?;
+        let custody = auxiliary_fixture()?;
+        let before = custody
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|error| format!("{error:?}"))?;
+        let failure = owner
+            .checkpoint(custody, Instant::now() + Duration::from_secs(2))
+            .err()
+            .ok_or("expected sentinel refusal")?;
+        assert_eq!(failure.error, CustodyStoreError::Save);
+        let retained = failure
+            .custody
+            .as_ref()
+            .ok_or("retained auxiliary custody")?;
+        assert_eq!(
+            retained
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|error| format!("{error:?}"))?,
+            before
+        );
+        assert_eq!(retained.item_count(), 8);
+        assert_eq!(
+            fs::read(root.0.join("playable.ilpf.tmp")).map_err(|error| error.to_string())?,
+            b"owned auxiliary sentinel"
+        );
+        assert!(!root.0.join("playable.ilpf").exists());
+        Ok(())
     }
     #[test]
     fn restored_bootstrap_projects_current_storage_and_cursor_without_refill() -> Result<(), String>
@@ -547,6 +652,33 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn auxiliary_durable_roundtrip_preserves_all_roles_and_cursor() -> Result<(), String> {
+        let root = Root::new()?;
+        let owner = SessionStore::open(&root.0, None).map_err(|error| format!("{error:?}"))?;
+        let custody = auxiliary_fixture()?;
+        let before = custody
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|error| format!("{error:?}"))?;
+        let saved = owner
+            .checkpoint(custody, Instant::now() + Duration::from_secs(2))
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(saved.generation, 1);
+        drop(saved);
+        let restored =
+            SessionStore::open(&root.0, Some(1)).map_err(|error| format!("{error:?}"))?;
+        let custody = restored.resumed().ok_or("missing auxiliary player")?;
+        assert_eq!(
+            custody
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|error| format!("{error:?}"))?,
+            before
+        );
+        assert_eq!(custody.item_count(), 8);
+        assert!(custody.matches_identity(&[7; 16]));
+        Ok(())
+    }
     #[test]
     #[cfg(unix)]
     fn coherent_durable_roundtrip_requires_exact_epoch_and_retains_all_counts() -> Result<(), String>
