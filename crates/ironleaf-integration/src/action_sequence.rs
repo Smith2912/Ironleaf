@@ -51,6 +51,22 @@ pub struct PreparedAction<'a> {
     owner: &'a mut ActionSequence,
     candidate: Candidate,
 }
+/// A nonpredictive client control owns only cancellation/direction custody.
+/// Committing cannot create a receipt or change the prediction high-water mark.
+#[must_use = "commit the validated control or drop it without changing custody"]
+pub struct PreparedControl<'a> {
+    owner: &'a mut ActionSequence,
+    attempt: Option<BreakAttempt>,
+    decision: ActionDecision,
+}
+impl PreparedControl<'_> {
+    pub fn decision(&self) -> ActionDecision {
+        self.decision
+    }
+    pub fn commit(self) {
+        self.owner.attempt = self.attempt;
+    }
+}
 impl PreparedAction<'_> {
     pub fn decision(&self) -> ActionDecision {
         self.candidate.decision
@@ -77,6 +93,38 @@ impl ActionSequence {
     }
     pub fn attempt(&self) -> Option<BreakAttempt> {
         self.attempt
+    }
+    /// Only direction and abort controls; never start, finish or retarget.
+    /// Cancellation can clear matching stale custody but cannot grant an effect.
+    pub fn stage_control(
+        &mut self,
+        status: u8,
+        target: BlockPos,
+        actor_revision: u64,
+        world_revision: u64,
+    ) -> Result<PreparedControl<'_>, SequenceError> {
+        if !matches!(status, 1 | 2) {
+            return Err(SequenceError::UnsupportedAction);
+        }
+        let attempt = self.attempt.ok_or(SequenceError::MissingAttempt)?;
+        if attempt.target != target {
+            return Err(SequenceError::TargetMismatch);
+        }
+        if status == 1
+            && (attempt.actor_revision != actor_revision
+                || attempt.world_revision != world_revision)
+        {
+            return Err(SequenceError::RevisionMismatch);
+        }
+        Ok(PreparedControl {
+            owner: self,
+            attempt: if status == 2 { None } else { Some(attempt) },
+            decision: if status == 2 {
+                ActionDecision::Aborted
+            } else {
+                ActionDecision::DirectionChanged
+            },
+        })
     }
     fn validate_sequence(&self, sequence: i32) -> Result<(), SequenceError> {
         if sequence < 0 {

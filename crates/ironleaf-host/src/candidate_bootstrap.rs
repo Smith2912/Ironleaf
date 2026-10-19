@@ -525,6 +525,25 @@ impl CandidateBootstrap {
             }
         }
     }
+    /// Driver-only route after Play has already begun. Keep initial bootstrap
+    /// refusal/output accounting separate from later correction cancellation.
+    pub(crate) fn trusted_correction_control(
+        &mut self,
+        payload: &[u8],
+    ) -> Result<BootstrapReport, BootstrapError> {
+        if !self.packets.is_empty() || self.health_ready || self.gameplay.queued_outputs() != 0 {
+            return Err(BootstrapError::OutputPending);
+        }
+        if !self.loaded || !self.batch_received || self.gameplay.pending_teleport().is_none() {
+            return Err(BootstrapError::LoadingPending);
+        }
+        // Gameplay fully parses the body and permits only zero nonpredictive
+        // controls under pending custody; all predicted mutations still refuse.
+        self.gameplay
+            .trusted_payload(0x29, payload)
+            .map(BootstrapReport::Gameplay)
+            .map_err(BootstrapError::Gameplay)
+    }
 }
 
 /// Callers supply a fixed list of locally encoded payload lengths. All sums are

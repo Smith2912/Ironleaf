@@ -22,7 +22,7 @@ pub(crate) fn line(
 ) -> String {
     let last = counters.last_frame;
     format!(
-        "Original session diagnostic event={} reason={} budget={} phase={} play_started={} ready={} loaded={} batch_received={} actions={} polls={} frames={} bytes={} buffered_input={} input_at_close={:?} bootstrap_queued={} gameplay_queued={} pending_output={} last_frame_phase={} last_packet_id={:?} last_payload_bytes={:?} closed={}",
+        "Original session diagnostic event={} reason={} budget={} phase={} play_started={} ready={} loaded={} batch_received={} actions={} polls={} frames={} bytes={} buffered_input={} input_at_close={:?} bootstrap_queued={} gameplay_queued={} pending_output={} last_frame_phase={} last_packet_id={:?} last_payload_bytes={:?} last_movement_refusal={} closed={}",
         event,
         error.map_or("none", DiagnosticError::category),
         counters.budget.map_or("none", |b| b.label()),
@@ -47,6 +47,7 @@ pub(crate) fn line(
         }),
         last.map(|p| p.id),
         last.map(|p| p.payload_bytes),
+        counters.last_movement_refusal.map_or("none", |r| r.label()),
         state.closed,
     )
 }
@@ -82,6 +83,7 @@ mod tests {
     }
     fn counters() -> BoundedDiagnostics {
         BoundedDiagnostics {
+            last_movement_refusal: None,
             polls: 30,
             frames: 2,
             bytes: 128,
@@ -105,6 +107,8 @@ mod tests {
         state.closed = true;
         let mut counts = counters();
         counts.budget = Some(DiagnosticBudget::PlayEnvelopes);
+        counts.last_movement_refusal =
+            Some(ironleaf_host::gameplay_slice::MovementRefusal::GroundHeight);
         counts.last_frame = Some(InboundFrameMetadata {
             configuration: false,
             id: 13,
@@ -120,6 +124,7 @@ mod tests {
             text.contains("reason=budget budget=play-envelopes phase=configuration-acknowledged")
         );
         assert!(text.contains("actions=16"));
+        assert!(text.contains("last_movement_refusal=ground-height"));
         assert!(text.contains("last_packet_id=Some(13) last_payload_bytes=Some(0)"));
         assert!(text.len() < 1024);
         assert!(!text.contains('\n'));

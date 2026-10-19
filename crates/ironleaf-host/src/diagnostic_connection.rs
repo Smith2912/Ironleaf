@@ -82,6 +82,7 @@ pub struct InboundFrameMetadata {
 /// Last frame can precede a later IO/budget failure and is not necessarily its cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoundedDiagnostics {
+    pub last_movement_refusal: Option<crate::gameplay_slice::MovementRefusal>,
     pub polls: usize,
     pub frames: usize,
     pub bytes: usize,
@@ -146,6 +147,24 @@ impl DiagnosticError {
             Self::Bootstrap(BootstrapError::Gameplay(GameplaySliceError::Gameplay(
                 GameplayError::UnknownPacketId(_),
             ))) => "play-unsupported-packet",
+            Self::Bootstrap(BootstrapError::Gameplay(GameplaySliceError::Sequence(
+                ironleaf_integration::action_sequence::SequenceError::StaleSequence,
+            ))) => "play-sequence-stale",
+            Self::Bootstrap(BootstrapError::Gameplay(GameplaySliceError::Sequence(
+                ironleaf_integration::action_sequence::SequenceError::NegativeSequence,
+            ))) => "play-sequence-negative",
+            Self::Bootstrap(BootstrapError::Gameplay(GameplaySliceError::Sequence(_))) => {
+                "play-sequence-refused"
+            }
+            Self::Bootstrap(BootstrapError::Gameplay(GameplaySliceError::PendingPosition)) => {
+                "play-position-ack-pending"
+            }
+            Self::Bootstrap(BootstrapError::Gameplay(GameplaySliceError::Gameplay(_))) => {
+                "play-payload-malformed"
+            }
+            Self::Bootstrap(BootstrapError::Gameplay(GameplaySliceError::InventoryRequest(_))) => {
+                "inventory-request-malformed"
+            }
             Self::Bootstrap(BootstrapError::Gameplay(_)) => "play-input-refused",
             Self::Bootstrap(_) => "bootstrap-refused",
         }
@@ -219,6 +238,7 @@ pub struct BoundedConnection<T: BoundedTransport> {
 impl<T: BoundedTransport> BoundedConnection<T> {
     pub fn diagnostics(&self) -> BoundedDiagnostics {
         BoundedDiagnostics {
+            last_movement_refusal: self.inner.bootstrap.gameplay().last_movement_refusal(),
             polls: self.inner.polls,
             frames: self.inner.frames,
             bytes: self.inner.bytes,
@@ -917,9 +937,12 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                     .accept(packet.payload, self.control_now())
                     .map_err(DiagnosticError::Control)?;
             } else {
-                self.bootstrap
-                    .trusted_payload(packet.id, packet.payload)
-                    .map_err(DiagnosticError::Bootstrap)?;
+                if self.play_started && !self.bootstrap.ready_for_actions() && packet.id == 0x29 {
+                    self.bootstrap.trusted_correction_control(packet.payload)
+                } else {
+                    self.bootstrap.trusted_payload(packet.id, packet.payload)
+                }
+                .map_err(DiagnosticError::Bootstrap)?;
             }
             Some(packet.consumed)
         };

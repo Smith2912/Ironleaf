@@ -567,3 +567,15 @@ archive, asset or generated registry dataset entered the product. The realtrace
 contains no disclosed payload bytes. Prior exposure and notices remain; no
 clean-room or vanilla generation parity claim is made. CONTROLLED_CHUNK_FLOW.md,
 PLAYTEST_PACKET_COVERAGE.md and WORLDGEN_PARITY_INVENTORY.md record boundaries.
+
+## Predicted-action and nonpredictive-control custody
+
+Finite static references in the existing pinned26.3 packet constructor and named
+client send/prediction callsites establish literalzero control sequences versus
+explicit predicted START/STOP sequences. The audit includes direction, abort,
+drop/release/swap/stab format facts only. New original custody guards, integration
+fixtures and closed diagnostics do not translate reference implementations or
+execute game/reference classes. ACTION_CUSTODY_INTEGRATION.md records identities,
+original policy and uncertainty in the live terminal action. No new reference
+source, archive, asset or registry dataset entered the product; the logo transfer
+remains explicitly blocked. Prior exposure and notices remain unchanged.

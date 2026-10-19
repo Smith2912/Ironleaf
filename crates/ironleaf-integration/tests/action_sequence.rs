@@ -242,3 +242,59 @@ fn direction_change_retains_only_the_same_live_break_custody() -> Result<(), Str
     ));
     Ok(())
 }
+
+#[test]
+fn unsequenced_control_commit_never_rewrites_prediction_or_ack() -> Result<(), String> {
+    let mut owner = ActionSequence::new();
+    owner
+        .stage_action(7, 0, TARGET, 1, 2)
+        .map_err(show)?
+        .commit();
+    let before = (owner.last_sequence(), owner.pending_ack(), owner.attempt());
+    let direction = owner.stage_control(1, TARGET, 1, 2).map_err(show)?;
+    assert_eq!(direction.decision(), ActionDecision::DirectionChanged);
+    drop(direction);
+    assert_eq!(
+        (owner.last_sequence(), owner.pending_ack(), owner.attempt()),
+        before
+    );
+    for status in [0, 3, 4, 5, 6, 7, 8, 255] {
+        assert_eq!(
+            owner.stage_control(status, TARGET, 1, 2).err(),
+            Some(SequenceError::UnsupportedAction)
+        );
+    }
+    assert_eq!(
+        owner.stage_control(1, TARGET, 9, 2).err(),
+        Some(SequenceError::RevisionMismatch)
+    );
+    assert_eq!(
+        owner
+            .stage_control(2, BlockPos { x: 9, ..TARGET }, 1, 2)
+            .err(),
+        Some(SequenceError::TargetMismatch)
+    );
+    owner.stage_control(1, TARGET, 1, 2).map_err(show)?.commit();
+    assert_eq!(
+        (owner.last_sequence(), owner.pending_ack(), owner.attempt()),
+        before
+    );
+    assert_eq!(owner.take_tick_ack(), Some(7));
+    // Matching cancellation cleans stale custody; never makes an old receipt new.
+    owner
+        .stage_control(2, TARGET, 99, 99)
+        .map_err(show)?
+        .commit();
+    assert_eq!(owner.last_sequence(), Some(7));
+    assert_eq!(owner.pending_ack(), None);
+    assert_eq!(owner.attempt(), None);
+    assert_eq!(
+        owner.stage_control(2, TARGET, 99, 99).err(),
+        Some(SequenceError::MissingAttempt)
+    );
+    assert_eq!(
+        owner.stage_action(7, 0, TARGET, 1, 2).err(),
+        Some(SequenceError::StaleSequence)
+    );
+    Ok(())
+}

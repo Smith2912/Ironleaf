@@ -3,7 +3,7 @@
 use crate::slice::{NetworkRefusal, OperatorIntent, SliceHost, SliceOutcome};
 use ironleaf_integration::{
     action_sequence::{ActionDecision, ActionSequence, SequenceError},
-    fractional_survival::FractionalFailure,
+    fractional_survival::{FractionalError, FractionalFailure},
     teleport_pending::{PendingTeleport, TeleportPending, TeleportPendingError},
 };
 use ironleaf_java::{
@@ -55,6 +55,29 @@ pub enum GameplaySliceError {
 pub enum MovementDeferral {
     Loading,
     AwaitingCorrection,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MovementRefusal {
+    GroundHeight,
+    StepLimit,
+    Collision,
+    Boundary,
+    NonFinite,
+    ActionLimit,
+    Other,
+}
+impl MovementRefusal {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GroundHeight => "ground-height",
+            Self::StepLimit => "step-limit",
+            Self::Collision => "collision",
+            Self::Boundary => "chunk-boundary",
+            Self::NonFinite => "nonfinite",
+            Self::ActionLimit => "action-limit",
+            Self::Other => "model-refused",
+        }
+    }
 }
 #[derive(Debug)]
 pub enum GameplayReport {
@@ -174,6 +197,9 @@ impl OutputPacket {
 
 #[derive(Debug)]
 pub struct GameplaySlice {
+    // Historical witness: later success does not erase the last refusal; this
+    // need not identify the most recent frame or a later terminal error.
+    last_movement_refusal: Option<MovementRefusal>,
     host: SliceHost,
     mapping: GameplayMapping,
     limits: GameplaySliceLimits,
@@ -213,6 +239,7 @@ impl GameplaySlice {
             limits,
             sequence: ActionSequence::new(),
             teleport: TeleportPending::new(),
+            last_movement_refusal: None,
             rotation: [0.0; 2],
             flags: 0,
             selected: 0,
@@ -259,6 +286,9 @@ impl GameplaySlice {
     }
     pub fn queued_outputs(&self) -> usize {
         self.queued
+    }
+    pub fn last_movement_refusal(&self) -> Option<MovementRefusal> {
+        self.last_movement_refusal
     }
     pub fn pop_output(&mut self) -> Option<OutputPacket> {
         if self.queued == 0 {
@@ -436,6 +466,17 @@ impl GameplaySlice {
             }
             self.flags = value.flags;
         } else {
+            if let Err(failure) = &result {
+                self.last_movement_refusal = Some(match failure.error {
+                    FractionalError::GroundHeight => MovementRefusal::GroundHeight,
+                    FractionalError::StepLimit => MovementRefusal::StepLimit,
+                    FractionalError::Collision => MovementRefusal::Collision,
+                    FractionalError::Boundary => MovementRefusal::Boundary,
+                    FractionalError::NonFinite => MovementRefusal::NonFinite,
+                    FractionalError::ActionLimit => MovementRefusal::ActionLimit,
+                    _ => MovementRefusal::Other,
+                });
+            }
             candidate.commit();
             self.install(&[correction]);
         }
@@ -495,6 +536,9 @@ impl GameplaySlice {
         &mut self,
         value: gameplay::PlayerAction,
     ) -> Result<GameplayReport, GameplaySliceError> {
+        if value.sequence == 0 && matches!(value.action, 1 | 2 | 4..=8) {
+            return self.unsequenced_action(value);
+        }
         let p = packed_position::unpack(value.packed_position);
         let target = BlockPos {
             x: p.x,
@@ -633,6 +677,73 @@ impl GameplaySlice {
         Ok(GameplayReport::Action {
             sequence: value.sequence,
             result,
+        })
+    }
+    /// The pinned client uses the no-sequence constructor for these controls.
+    /// Zero is not a new prediction: preserve both high-water and pending ACK.
+    fn unsequenced_action(
+        &mut self,
+        value: gameplay::PlayerAction,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let p = packed_position::unpack(value.packed_position);
+        let target = BlockPos {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+        };
+        let actor_revision = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?
+            .revision;
+        let world_revision = self.host.editor().revision();
+        if matches!(value.action, 1 | 2) {
+            let decision =
+                self.sequence
+                    .stage_control(value.action, target, actor_revision, world_revision);
+            let refusal = match decision {
+                Ok(candidate) => {
+                    candidate.commit();
+                    return Ok(GameplayReport::Action {
+                        sequence: 0,
+                        result: Ok(None),
+                    });
+                }
+                Err(error) => error,
+            };
+            // A stale/mismatched control receives only current block correction.
+            // Its failure changes neither custody nor any receipt/actor/world.
+            if let Some(id) = self.block_id(target) {
+                let packet = self.update(value.packed_position, id)?;
+                self.install(&[packet]);
+            }
+            return Ok(GameplayReport::Action {
+                sequence: 0,
+                result: Err(ActionRefusal::Sequence(refusal)),
+            });
+        }
+        let state = self
+            .inventory_state
+            .checked_add(1)
+            .ok_or(GameplaySliceError::CounterOverflow)?;
+        let inventory = self.snapshot(state, self.count()?)?;
+        let current = self
+            .block_id(target)
+            .map(|id| self.update(value.packed_position, id))
+            .transpose()?;
+        let mut packets = [OutputPacket::EMPTY; 2];
+        let mut length = 0;
+        if let Some(packet) = current {
+            packets[length] = packet;
+            length += 1;
+        }
+        packets[length] = inventory;
+        length += 1;
+        self.inventory_state = state;
+        self.install(&packets[..length]);
+        Ok(GameplayReport::Action {
+            sequence: 0,
+            result: Err(ActionRefusal::Sequence(SequenceError::UnsupportedAction)),
         })
     }
     fn placement(
@@ -845,7 +956,9 @@ impl GameplaySlice {
         } else {
             let value = gameplay::decode_serverbound(id, payload, self.limits.gameplay)
                 .map_err(GameplaySliceError::Gameplay)?;
-            if self.teleport.pending().is_some() {
+            let unsequenced_control = matches!(value, ServerboundGameplay::Action(v)
+                if v.sequence == 0 && matches!(v.action, 1 | 2 | 4..=8));
+            if self.teleport.pending().is_some() && !unsequenced_control {
                 if matches!(value, ServerboundGameplay::Move(_)) {
                     self.inputs += 1;
                     return Ok(GameplayReport::DeferredMovement {

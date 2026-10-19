@@ -941,3 +941,6 @@ fn railway_player_input_preserves_rate_and_envelope_refusal() -> Result<(), Stri
 
 #[path = "playtest_flow_tests.rs"]
 mod playtest_flow_tests;
+
+#[path = "action_custody_tests.rs"]
+mod action_custody_tests;
