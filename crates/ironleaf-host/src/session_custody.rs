@@ -5,7 +5,7 @@ use ironleaf_integration::{
     actors::ActorState, edit_owner::ChunkEditor, fractional_survival::FractionalSessionParts,
 };
 use ironleaf_sim::{
-    inventory::{Inventory, InventorySession, ItemId, Stack},
+    inventory::{Inventory, InventorySession, ItemId},
     player_motion::MotionSnapshot,
 };
 use ironleaf_storage::{
@@ -47,13 +47,14 @@ pub enum CustodyError {
     Record,
 }
 
-#[must_use = "retain or coherently checkpoint world, inventory, cursor and motion together"]
+#[must_use = "retain or coherently checkpoint world, items, cursor, motion and resource budgets together"]
 pub struct SessionCustody {
     editor: ChunkEditor,
     actor: ActorState,
     cursor: InventorySession,
     identity: [u8; 16],
     motion: Option<MotionSnapshot>,
+    resources: Option<ironleaf_integration::resource_custody::ResourceSessionSnapshot>,
 }
 
 impl std::fmt::Debug for SessionCustody {
@@ -75,6 +76,7 @@ impl SessionCustody {
             cursor,
             identity,
             motion: None,
+            resources: None,
         }
     }
     /// Complete trusted handback; retained motion is not a profile, collision or
@@ -86,10 +88,16 @@ impl SessionCustody {
             cursor: parts.cursor,
             identity,
             motion: parts.motion,
+            resources: parts.resources,
         }
     }
     pub fn motion_snapshot(&self) -> Option<MotionSnapshot> {
         self.motion
+    }
+    pub fn resource_snapshot(
+        &self,
+    ) -> Option<&ironleaf_integration::resource_custody::ResourceSessionSnapshot> {
+        self.resources.as_ref()
     }
     pub fn editor(&self) -> &ChunkEditor {
         &self.editor
@@ -103,6 +111,8 @@ impl SessionCustody {
     pub fn matches_identity(&self, identity: &[u8; 16]) -> bool {
         &self.identity == identity
     }
+    /// Inventory/cursor count only, not conservation evidence for resource mode.
+    /// Ground items and world material require the complete paired ledger.
     pub fn item_count(&self) -> u64 {
         self.actor
             .inventory
@@ -120,6 +130,7 @@ impl SessionCustody {
             actor: self.actor,
             cursor: self.cursor,
             motion: self.motion,
+            resources: self.resources,
         }
     }
     /// Existing coherent record format, one identity and one actor. Cursor lives
@@ -128,7 +139,11 @@ impl SessionCustody {
     pub fn record(&self, world_id: [u8; 16]) -> Result<PlayableRecord, CustodyError> {
         let slots = self.actor.inventory.slots().len();
         if !matches!(slots, STORAGE_SLOTS | PLAYER_CUSTODY_SLOTS)
-            || self.actor.inventory.max_count() != 8
+            || self.actor.inventory.max_count()
+                != self
+                    .resources
+                    .as_ref()
+                    .map_or(8, |value| value.ledger.profile.resource_stack_limit())
         {
             return Err(CustodyError::Shape);
         }
@@ -146,17 +161,28 @@ impl SessionCustody {
             .chain([self.cursor.cursor()])
         {
             if let Some(stack) = stack {
-                if stack.item() != ItemId(23) || stack.count() > 8 || stack.wear().is_some() {
+                if self.resources.is_none()
+                    && (stack.item() != ItemId(23) || stack.count() > 8 || stack.wear().is_some())
+                {
                     return Err(CustodyError::ItemPolicy);
                 }
-                total = total
-                    .checked_add(stack.count())
-                    .ok_or(CustodyError::ItemPolicy)?;
+                if self.resources.is_none() {
+                    total = total
+                        .checked_add(stack.count())
+                        .ok_or(CustodyError::ItemPolicy)?;
+                }
             }
-            inventory.push(stack.map(|stack| StoredStack {
-                item: stack.item().0,
-                count: stack.count(),
-                wear: None,
+            inventory.push(stack.map(|stack| {
+                StoredStack {
+                    item: stack.item().0,
+                    count: stack.count(),
+                    wear: stack
+                        .wear()
+                        .map(|wear| ironleaf_storage::actors::StoredToolWear {
+                            damage: wear.damage(),
+                            maximum: wear.maximum(),
+                        }),
+                }
             }));
         }
         if total > 8 {
@@ -176,7 +202,7 @@ impl SessionCustody {
             slot: 0,
             revision: 0,
             position: self.actor.position,
-            maximum_stack_count: 8,
+            maximum_stack_count: self.actor.inventory.max_count(),
             inventory,
         });
         let mut identities = Vec::new();
@@ -201,6 +227,11 @@ impl SessionCustody {
             actors: ActorRecord { entries },
             identities,
             motions,
+            resources: self
+                .resources
+                .as_ref()
+                .map(crate::resource_checkpoint::capture_resources)
+                .transpose()?,
         };
         validate_playable_record(&record, LIMITS).map_err(|_| CustodyError::Record)?;
         Ok(record)
@@ -217,35 +248,39 @@ impl SessionCustody {
         let actor = &record.actors.entries[0];
         if actor.slot != 0
             || actor.revision != 0
-            || actor.maximum_stack_count != 8
+            || actor.maximum_stack_count
+                != record
+                    .resources
+                    .as_ref()
+                    .map_or(8, |value| value.profile.resource_stack_limit)
             || !matches!(actor.inventory.len(), 37 | 42)
         {
             return Err(CustodyError::Shape);
         }
         // The legacy record's entry36 is its cursor, never crafting input36.
         let slots = actor.inventory.len() - 1;
-        let mut inventory =
-            Inventory::new(slots, slots, 8).map_err(|_| CustodyError::Allocation)?;
+        let mut inventory = Inventory::new(slots, slots, actor.maximum_stack_count)
+            .map_err(|_| CustodyError::Allocation)?;
         let mut total = 0u32;
         let mut carried = None;
         for (index, entry) in actor.inventory.iter().enumerate() {
             let stack = match entry {
                 None => None,
                 Some(value) => {
-                    if value.item != 23
-                        || value.count == 0
-                        || value.count > 8
-                        || value.wear.is_some()
+                    if record.resources.is_none()
+                        && (value.item != 23
+                            || value.count == 0
+                            || value.count > 8
+                            || value.wear.is_some())
                     {
                         return Err(CustodyError::ItemPolicy);
                     }
-                    total = total
-                        .checked_add(value.count)
-                        .ok_or(CustodyError::ItemPolicy)?;
-                    Some(
-                        Stack::new(ItemId(value.item), value.count)
-                            .map_err(|_| CustodyError::ItemPolicy)?,
-                    )
+                    if record.resources.is_none() {
+                        total = total
+                            .checked_add(value.count)
+                            .ok_or(CustodyError::ItemPolicy)?;
+                    }
+                    Some(crate::resource_checkpoint::retained_stack(*value)?)
                 }
             };
             if index == slots {
@@ -272,6 +307,11 @@ impl SessionCustody {
                 },
                 cursor,
                 motion,
+                resources: record
+                    .resources
+                    .as_ref()
+                    .map(crate::resource_checkpoint::retained_resources)
+                    .transpose()?,
             },
             record.identities[0].key,
         ))
@@ -282,7 +322,7 @@ impl SessionCustody {
 mod tests {
     use super::*;
     use ironleaf_model::{BlockPos, BlockState, ChunkPos};
-    use ironleaf_sim::inventory::{ClickButton, InventoryAction, InventoryLayout};
+    use ironleaf_sim::inventory::{ClickButton, InventoryAction, InventoryLayout, Stack};
     use ironleaf_world::ChunkSnapshot;
     fn fixture(carried: bool) -> Result<SessionCustody, String> {
         let editor = ChunkEditor::new(
@@ -465,6 +505,7 @@ mod tests {
             mut actor,
             cursor: _,
             motion,
+            resources: _,
         } = restored.into_parts();
         assert!(motion.is_none());
         actor.inventory = Inventory::new(41, 41, 8).map_err(|error| format!("{error:?}"))?;
@@ -758,6 +799,176 @@ mod tests {
         assert_eq!(
             capture_snapshot(0, 0, parts.motion.ok_or("lost failed motion")?),
             capture_snapshot(0, 0, invalid)
+        );
+        Ok(())
+    }
+
+    fn resource_fixture() -> Result<SessionCustody, String> {
+        use ironleaf_integration::{
+            mining_resources::{MiningResourceProfile, MiningResources, ResourceView},
+            resource_custody::ResourceSessionSnapshot,
+        };
+        use ironleaf_sim::{ground_items::GroundItems, inventory::ToolWear};
+        let mut owner = fixture(true)?;
+        owner
+            .actor
+            .inventory
+            .set_slot(
+                1,
+                Some(Stack::tool(
+                    ItemId(24),
+                    ToolWear::new(7, 10).map_err(|e| format!("{e:?}"))?,
+                )),
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        let mut ground = GroundItems::new(8, 32).map_err(|e| format!("{e:?}"))?;
+        ground
+            .prepare_spawn(
+                0,
+                BlockPos { x: 8, y: 1, z: 8 },
+                Stack::new(ItemId(23), 2).map_err(|e| format!("{e:?}"))?,
+                7,
+            )
+            .map_err(|e| format!("{e:?}"))?
+            .commit();
+        for tick in 1..=3 {
+            ground.advance_tick(tick).map_err(|e| format!("{e:?}"))?;
+        }
+        let profile = MiningResourceProfile::new(BlockState(9), ItemId(23), 8, ItemId(24), 10)
+            .map_err(|e| format!("{e:?}"))?;
+        let ledger = MiningResources::fresh(
+            profile,
+            ResourceView {
+                editor: &owner.editor,
+                inventory: &owner.actor.inventory,
+                cursor: owner.cursor.cursor(),
+                ground: ground.items(),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        owner.resources =
+            Some(ResourceSessionSnapshot::capture(&ground, &ledger).map_err(|e| format!("{e:?}"))?);
+        Ok(owner)
+    }
+    #[test]
+    fn resource_world_tool_ground_cursor_and_saved_budgets_roundtrip_without_refill()
+    -> Result<(), String> {
+        use ironleaf_storage::playable::{decode_playable_record, encode_playable_record};
+        let owner = resource_fixture()?;
+        let before = owner
+            .resource_snapshot()
+            .ok_or("missing resources")?
+            .clone();
+        let record = owner.record([4; 16]).map_err(|e| format!("{e:?}"))?;
+        let encoded = encode_playable_record(&record, LIMITS).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(encoded[4], 3);
+        let decoded = decode_playable_record(&encoded, LIMITS).map_err(|e| format!("{e:?}"))?;
+        let restored = SessionCustody::from_record(&decoded, 2).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(restored.resource_snapshot(), Some(&before));
+        assert_eq!(restored.actor.inventory, owner.actor.inventory);
+        assert_eq!(restored.cursor.cursor(), owner.cursor.cursor());
+        assert!(restored.matches_identity(&[7; 16]));
+        let (ground, ledger) = before
+            .restore_owners(
+                &restored.editor,
+                &restored.actor.inventory,
+                restored.cursor.cursor(),
+                before.ledger.profile,
+                8,
+                32,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(ground.tick(), 3);
+        assert_eq!(ground.items()[0].available_at, 7);
+        assert_eq!(ground.next_id(), 2);
+        assert_eq!(ledger.snapshot().material_budget, 10);
+        assert_eq!(ledger.snapshot().spent_wear, 7);
+        let different_profile = ironleaf_integration::mining_resources::MiningResourceProfile::new(
+            ironleaf_model::BlockState(9),
+            ItemId(23),
+            8,
+            ItemId(25),
+            10,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            before
+                .restore_owners(
+                    &restored.editor,
+                    &restored.actor.inventory,
+                    restored.cursor.cursor(),
+                    different_profile,
+                    0,
+                    0
+                )
+                .err(),
+            Some(
+                ironleaf_integration::resource_custody::ResourceCustodyError::Ledger(
+                    ironleaf_integration::mining_resources::MiningResourceError::ProfileMismatch
+                )
+            )
+        );
+        assert_eq!(restored.resource_snapshot(), Some(&before));
+        let parts = restored.into_parts();
+        assert_eq!(parts.resources, Some(before));
+        assert_eq!(
+            parts.actor.inventory.slots()[1]
+                .and_then(|s| s.wear())
+                .map(|w| w.damage()),
+            Some(7)
+        );
+        Ok(())
+    }
+    #[test]
+    fn malformed_resource_budget_or_clock_identity_preserves_borrowed_record_and_live_handback()
+    -> Result<(), String> {
+        let owner = resource_fixture()?;
+        let before = owner
+            .resource_snapshot()
+            .ok_or("missing resources")?
+            .clone();
+        let mut record = owner.record([4; 16]).map_err(|e| format!("{e:?}"))?;
+        record
+            .resources
+            .as_mut()
+            .ok_or("missing record resource")?
+            .ledger
+            .material_budget += 1;
+        let borrowed = record.clone();
+        assert!(SessionCustody::from_record(&record, 1).is_err());
+        assert_eq!(record, borrowed);
+        assert_eq!(owner.resource_snapshot(), Some(&before));
+        assert_eq!(owner.cursor.cursor().map(|s| s.count()), Some(4));
+        let mut record = owner.record([4; 16]).map_err(|e| format!("{e:?}"))?;
+        record
+            .resources
+            .as_mut()
+            .ok_or("missing record resource")?
+            .ground
+            .next_id = 1;
+        assert!(SessionCustody::from_record(&record, 1).is_err());
+        let mut parts = owner.into_parts();
+        parts
+            .resources
+            .as_mut()
+            .ok_or("missing resources")?
+            .ledger
+            .spent_wear = 0;
+        let owner = SessionCustody::from_motion_parts(parts, [7; 16]);
+        assert!(owner.record([4; 16]).is_err());
+        assert_eq!(
+            owner
+                .resource_snapshot()
+                .ok_or("lost resources")?
+                .ledger
+                .spent_wear,
+            0
+        );
+        assert_eq!(
+            owner.actor.inventory.slots()[1]
+                .and_then(|s| s.wear())
+                .map(|w| w.damage()),
+            Some(7)
         );
         Ok(())
     }

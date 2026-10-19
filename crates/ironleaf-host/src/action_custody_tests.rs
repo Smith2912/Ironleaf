@@ -646,6 +646,7 @@ fn ready_custody_mode(
         mut actor,
         cursor,
         motion,
+        resources: _,
     } = legacy.into_motion_session_parts().map_err(show)?;
     assert!(motion.is_none());
     assert_eq!(cursor.cursor(), None);
@@ -1042,6 +1043,7 @@ fn crafting_offhand_drag_swap_replay_close_and_terminal_custody_survive_every_sp
             actor,
             cursor,
             motion,
+            resources: _,
         } = c.close_into_session_parts().map_err(show)?;
         assert!(motion.is_none());
         assert_eq!(actor.inventory.slots().len(), 41);
@@ -1091,6 +1093,7 @@ fn offhand_swap_failed_transport_output_retains_offhand_until_terminal_handback(
         actor,
         cursor,
         motion,
+        resources: _,
     } = c.into_session_parts().map_err(show)?;
     assert!(motion.is_none());
     assert_eq!(actor.inventory.slots().len(), 41);
@@ -1196,6 +1199,7 @@ fn quick_move_roundtrip_close_and_replay_survive_every_coalesced_frame_split() -
             actor,
             cursor,
             motion,
+            resources: _,
         } = c.close_into_session_parts().map_err(show)?;
         assert!(motion.is_none());
         let custody =
@@ -1257,6 +1261,7 @@ fn quick_move_then_selected_hotbar_placement_and_disconnect_record_preserve_coun
         actor,
         cursor,
         motion,
+        resources: _,
     } = c.close_into_session_parts().map_err(show)?;
     assert!(motion.is_none());
     let custody =
@@ -1311,6 +1316,7 @@ fn quick_move_failed_transport_output_keeps_committed_destination_for_retained_h
         actor,
         cursor,
         motion,
+        resources: _,
     } = c.into_session_parts().map_err(show)?;
     assert!(motion.is_none());
     let custody =
@@ -1435,6 +1441,7 @@ fn right_drag_then_selected_hotbar_placement_uses_distributed_authoritative_coun
         actor,
         cursor,
         motion,
+        resources: _,
     } = c.close_into_session_parts().map_err(show)?;
     assert!(motion.is_none());
     let custody =
@@ -1489,6 +1496,7 @@ fn failed_drag_transport_output_retains_committed_cursor_and_storage_for_handbac
         actor,
         cursor,
         motion,
+        resources: _,
     } = c.into_session_parts().map_err(show)?;
     assert!(motion.is_none());
     let custody =

@@ -28,6 +28,7 @@ use ironleaf_sim::{
 pub const MAXIMUM_ACTIONS: u16 = 256;
 #[derive(Debug)]
 pub enum FractionalError {
+    ResourceModeRequired,
     InvalidStarter,
     Boundary,
     NonFinite,
@@ -341,12 +342,13 @@ pub enum FractionalRetirementError {
 
 /// Complete terminal handback. Identity remains an external authenticated host
 /// assertion; this value supplies no save receipt or profile selection.
-#[must_use = "retain or coherently checkpoint world, items, cursor and motion together"]
+#[must_use = "retain or coherently checkpoint world, items, cursor, motion and resource budgets together"]
 pub struct FractionalSessionParts {
     pub editor: ChunkEditor,
     pub actor: ActorState,
     pub cursor: InventorySession,
     pub motion: Option<MotionSnapshot>,
+    pub resources: Option<crate::resource_custody::ResourceSessionSnapshot>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -456,6 +458,7 @@ impl FractionalSurvival {
             actor,
             cursor: self.inventory_session,
             motion: self.motion.map(|motion| motion.snapshot()),
+            resources: None,
         })
     }
     /// Terminal consuming handback. Session actors/inventory/fractional position
@@ -560,6 +563,8 @@ impl FractionalSurvival {
     /// Explicit profile-bearing restore of exact optional motion, using the same
     /// bounded item/layout checks as the legacy path. Missing motion initializes
     /// contact at the legacy centered position; no items or input edge refill.
+    /// This consumes private staging, including on failure. Keep the authoritative
+    /// terminal owner while projecting; resource custody is explicitly unsupported.
     pub fn restore_with_motion(
         parts: FractionalSessionParts,
         context: FlatContext,
@@ -568,6 +573,9 @@ impl FractionalSurvival {
         profile: MotionProfile,
         trusted_tick: u64,
     ) -> Result<Self, FractionalError> {
+        if parts.resources.is_some() {
+            return Err(FractionalError::ResourceModeRequired);
+        }
         Self::restore_inner(
             parts.editor,
             parts.actor,

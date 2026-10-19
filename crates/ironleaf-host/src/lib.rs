@@ -8,6 +8,7 @@ pub mod motion_checkpoint;
 mod motion_ingress;
 pub mod motion_transaction;
 pub mod parser;
+mod resource_checkpoint;
 pub mod runner;
 pub mod session_custody;
 pub mod slice;

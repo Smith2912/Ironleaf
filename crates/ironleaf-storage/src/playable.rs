@@ -4,7 +4,8 @@ use crate::actors::{
     ActorRecord, ActorRecordError, ActorRecordLimits, decode_actor_record, encode_actor_record,
     validate_actor_record, validate_encoded_actor_record,
 };
-use ironleaf_model::{BlockPos, ChunkPos};
+use crate::resources::{self, ResourceRecordError, StoredResources};
+use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_wire::{WireError, primitive::Reader};
 use ironleaf_world::{
     ChunkSnapshot, chunk_position,
@@ -17,6 +18,7 @@ use ironleaf_world::{
 const MAGIC: &[u8; 4] = b"ILPR";
 const LEGACY_VERSION: u8 = 1;
 const MOTION_VERSION: u8 = 2;
+const RESOURCE_VERSION: u8 = 3;
 const MOTION_BYTES: usize = 45;
 const HEADER_BYTES: usize = 33;
 const IDENTITY_BYTES: usize = 28;
@@ -47,6 +49,7 @@ pub struct PlayableRecord {
     pub actors: ActorRecord,
     pub identities: Vec<IdentityEntry>,
     pub motions: Vec<MotionEntry>,
+    pub resources: Option<StoredResources>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayableLimits {
@@ -84,6 +87,7 @@ pub enum PlayableError {
     InvalidActorSlot,
     World(CodecError),
     Actors(ActorRecordError),
+    Resources(ResourceRecordError),
     Wire(WireError),
 }
 impl From<WireError> for PlayableError {
@@ -133,6 +137,7 @@ fn size(
     actors: usize,
     ids: usize,
     motions: usize,
+    resources: usize,
     limits: PlayableLimits,
 ) -> Result<usize, PlayableError> {
     let size = HEADER_BYTES
@@ -140,6 +145,7 @@ fn size(
         .and_then(|size| size.checked_add(actors))
         .and_then(|size| size.checked_add(ids))
         .and_then(|size| size.checked_add(motions))
+        .and_then(|size| size.checked_add(resources))
         .ok_or(PlayableError::SizeOverflow)?;
     if size > limits.maximum_bytes {
         return Err(PlayableError::ByteLimit);
@@ -203,8 +209,23 @@ pub fn validate_playable_record(
         validate_snapshot(&record.world, limits.world).map_err(PlayableError::World)?;
     let actor_bytes =
         validate_actor_record(&record.actors, limits.actors).map_err(PlayableError::Actors)?;
-    let motion_bytes = motion_bytes(record.motions.len(), record.actors.entries.len(), limits)?;
-    let size = size(world_bytes, actor_bytes, id_bytes, motion_bytes, limits)?;
+    let mut motion_bytes = motion_bytes(record.motions.len(), record.actors.entries.len(), limits)?;
+    if record.resources.is_some() && record.motions.is_empty() {
+        motion_bytes = 4;
+    }
+    let resource_bytes = match &record.resources {
+        None => 0,
+        Some(resource) => resources::encoded_size(resource.ground.entries.len())
+            .map_err(PlayableError::Resources)?,
+    };
+    let size = size(
+        world_bytes,
+        actor_bytes,
+        id_bytes,
+        motion_bytes,
+        resource_bytes,
+        limits,
+    )?;
     extent(record.world.position)?;
     if record.identities.len() != record.actors.entries.len() {
         return Err(PlayableError::IncompleteAssociations);
@@ -248,6 +269,41 @@ pub fn validate_playable_record(
             .ok_or(PlayableError::StaleMotionAssociation)?;
         motion_values(*entry, actor.position)?;
     }
+    if let Some(resource) = &record.resources {
+        let mut validation = resources::Validation::new(
+            resource.profile,
+            resource.ledger,
+            record.world.position,
+            record.world.default_state,
+            resource.ground.next_id,
+            resource.ground.entries.len(),
+        )
+        .map_err(PlayableError::Resources)?;
+        if record.actors.entries.len() != 1 {
+            return Err(PlayableError::Resources(ResourceRecordError::ActorShape));
+        }
+        let actor = &record.actors.entries[0];
+        validation
+            .actor(
+                record.actors.entries.len(),
+                record.identities.len(),
+                actor.maximum_stack_count,
+                actor.inventory.len(),
+            )
+            .map_err(PlayableError::Resources)?;
+        for (_, state) in &record.world.entries {
+            validation
+                .material_cell(*state)
+                .map_err(PlayableError::Resources)?;
+        }
+        for stack in actor.inventory.iter().flatten() {
+            validation.stack(*stack).map_err(PlayableError::Resources)?;
+        }
+        for item in &resource.ground.entries {
+            validation.ground(*item).map_err(PlayableError::Resources)?;
+        }
+        validation.finish().map_err(PlayableError::Resources)?;
+    }
     Ok(size)
 }
 
@@ -264,7 +320,9 @@ pub fn encode_playable_record(
         .try_reserve_exact(size)
         .map_err(|_| PlayableError::AllocationCapacity)?;
     output.extend_from_slice(MAGIC);
-    output.push(if record.motions.is_empty() {
+    output.push(if record.resources.is_some() {
+        RESOURCE_VERSION
+    } else if record.motions.is_empty() {
         LEGACY_VERSION
     } else {
         MOTION_VERSION
@@ -280,7 +338,7 @@ pub fn encode_playable_record(
         output.extend_from_slice(&entry.slot.to_be_bytes());
         output.extend_from_slice(&entry.revision.to_be_bytes());
     }
-    if !record.motions.is_empty() {
+    if !record.motions.is_empty() || record.resources.is_some() {
         output.extend_from_slice(&(record.motions.len() as u32).to_be_bytes());
         for entry in &record.motions {
             output.extend_from_slice(&entry.slot.to_be_bytes());
@@ -291,6 +349,9 @@ pub fn encode_playable_record(
             output.extend_from_slice(&entry.vertical_velocity_bits.to_be_bytes());
             output.push(entry.flags);
         }
+    }
+    if let Some(resource) = &record.resources {
+        resources::encode(resource, &mut output);
     }
     Ok(output)
 }
@@ -331,6 +392,7 @@ struct Parts<'a> {
     actors: &'a [u8],
     identities: &'a [u8],
     motions: &'a [u8],
+    resources: Option<&'a [u8]>,
 }
 
 /// Scan every nested field and cross-record association before decode allocations.
@@ -344,7 +406,7 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
         return Err(PlayableError::InvalidMagic);
     }
     let version = reader.take(1, 1)?[0];
-    if version != LEGACY_VERSION && version != MOTION_VERSION {
+    if version != LEGACY_VERSION && version != MOTION_VERSION && version != RESOURCE_VERSION {
         return Err(PlayableError::UnsupportedVersion(version));
     }
     let world_id = field(reader.take(16, 16)?, 0)?;
@@ -357,18 +419,29 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
     let count =
         usize::try_from(u32_field(&mut reader)?).map_err(|_| PlayableError::SizeOverflow)?;
     let identities = reader.take(identities(count, limits)?, limits.maximum_bytes)?;
-    let motions = if version == MOTION_VERSION {
+    let motions = if version == MOTION_VERSION || version == RESOURCE_VERSION {
         let motion_count =
             usize::try_from(u32_field(&mut reader)?).map_err(|_| PlayableError::SizeOverflow)?;
-        if motion_count == 0 {
+        if motion_count == 0 && version == MOTION_VERSION {
             return Err(PlayableError::NonCanonicalMotionTrailer);
         }
         // Actor/identity counts must match below. Bounding by the already
         // bounded identity count prevents an attacker-sized loop or allocation.
-        let bytes = motion_bytes(motion_count, count, limits)? - 4;
+        let bytes = if motion_count == 0 {
+            0
+        } else {
+            motion_bytes(motion_count, count, limits)? - 4
+        };
         reader.take(bytes, limits.maximum_bytes)?
     } else {
         &[]
+    };
+    let resource_bytes = if version == RESOURCE_VERSION {
+        let bytes = reader.remaining();
+        resources::header(bytes).map_err(PlayableError::Resources)?;
+        Some(reader.take(bytes.len(), limits.maximum_bytes)?)
+    } else {
+        None
     };
     if !reader.remaining().is_empty() {
         return Err(PlayableError::TrailingData);
@@ -380,6 +453,27 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
         z: i32::from_be_bytes(field(world, 12)?),
     };
     extent(position)?;
+    let mut resource_validation = match resource_bytes {
+        None => None,
+        Some(bytes) => {
+            let header = resources::header(bytes).map_err(PlayableError::Resources)?;
+            let mut validation = resources::Validation::new(
+                header.profile,
+                header.ledger,
+                position,
+                BlockState(u32::from_be_bytes(field(world, 16)?)),
+                header.next_id,
+                header.count,
+            )
+            .map_err(PlayableError::Resources)?;
+            for entry in world[24..].chunks_exact(10) {
+                validation
+                    .material_cell(BlockState(u32::from_be_bytes(field(entry, 6)?)))
+                    .map_err(PlayableError::Resources)?;
+            }
+            Some(validation)
+        }
+    };
     // Fixed stack staging only; no heap allocation during cross-reference checks.
     let mut actor_keys = [None; MAXIMUM_PLAYABLE_IDENTITIES];
     let mut actor_reader = Reader::new(actors);
@@ -406,9 +500,21 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
         let maximum_stack_count = u32_field(&mut actor_reader)?;
         let slots = usize::try_from(u32_field(&mut actor_reader)?)
             .map_err(|_| PlayableError::SizeOverflow)?;
+        if let Some(validation) = &mut resource_validation {
+            validation
+                .actor(actor_count, count, maximum_stack_count, slots)
+                .map_err(PlayableError::Resources)?;
+        }
         for _ in 0..slots {
-            crate::actors::read_stored_stack(&mut actor_reader, maximum_stack_count, actor_version)
-                .map_err(PlayableError::Actors)?;
+            let stack = crate::actors::read_stored_stack(
+                &mut actor_reader,
+                maximum_stack_count,
+                actor_version,
+            )
+            .map_err(PlayableError::Actors)?;
+            if let (Some(validation), Some(stack)) = (&mut resource_validation, stack) {
+                validation.stack(stack).map_err(PlayableError::Resources)?;
+            }
         }
         *target = Some((slot, revision, actor_position));
     }
@@ -442,12 +548,26 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
             .ok_or(PlayableError::StaleMotionAssociation)?;
         motion_values(entry, *anchor)?;
     }
+    if let Some(mut validation) = resource_validation {
+        // Zero actors would never enter the actor loop; reject explicitly.
+        if actor_count != 1 || count != 1 {
+            return Err(PlayableError::Resources(ResourceRecordError::ActorShape));
+        }
+        let bytes = resource_bytes.ok_or(PlayableError::Resources(ResourceRecordError::Length))?;
+        for raw in bytes[resources::HEADER_BYTES..].chunks_exact(resources::ITEM_BYTES) {
+            validation
+                .ground(resources::ground(raw).map_err(PlayableError::Resources)?)
+                .map_err(PlayableError::Resources)?;
+        }
+        validation.finish().map_err(PlayableError::Resources)?;
+    }
     Ok(Parts {
         world_id,
         world,
         actors,
         identities,
         motions,
+        resources: resource_bytes,
     })
 }
 
@@ -484,5 +604,10 @@ pub fn decode_playable_record(
         actors,
         identities,
         motions,
+        resources: parts
+            .resources
+            .map(resources::decode)
+            .transpose()
+            .map_err(PlayableError::Resources)?,
     })
 }

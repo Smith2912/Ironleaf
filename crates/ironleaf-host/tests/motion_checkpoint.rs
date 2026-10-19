@@ -63,6 +63,7 @@ fn record(owner: &PlayerMotionState) -> PlayableRecord {
             slot: 0,
             revision: 7,
         }],
+        resources: None,
         motions: vec![capture_motion(0, 7, owner)],
     }
 }

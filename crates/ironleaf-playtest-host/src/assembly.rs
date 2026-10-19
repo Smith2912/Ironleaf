@@ -115,6 +115,9 @@ fn bootstrap_from_session_inner(
     // Exact motion is retained by custody, but the active bootstrap has not yet
     // selected a qualified profile or motion controller. Preserve the borrowed
     // saved owner and refuse projection rather than centering/grounding it.
+    if saved.resource_snapshot().is_some() {
+        return Err("resource bootstrap is not configured".into());
+    }
     if saved.motion_snapshot().is_some() && motion.is_none() {
         return Err("motion bootstrap is not configured".into());
     }
@@ -151,6 +154,7 @@ fn bootstrap_from_session_inner(
         },
         cursor: saved.cursor().clone(),
         motion: saved.motion_snapshot(),
+        resources: None,
     };
     let context = FlatContext {
         dimension_id: 0,
@@ -528,6 +532,83 @@ pub fn supported_spawn(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resource_projection_refuses_both_modes_without_losing_ground_budget_or_cursor()
+    -> Result<(), String> {
+        use super::*;
+        use ironleaf_host::session_custody::SessionCustody;
+        use ironleaf_integration::{
+            mining_resources::{MiningResourceProfile, MiningResources, ResourceView},
+            resource_custody::ResourceSessionSnapshot,
+        };
+        use ironleaf_sim::{
+            ground_items::GroundItems,
+            inventory::{ItemId, Stack},
+            player_motion::MotionProfile,
+        };
+        let (_, bootstrap) = assemble()?;
+        let mut parts = bootstrap.into_session_parts().map_err(show)?;
+        let mut ground = GroundItems::new(8, 64).map_err(show)?;
+        ground
+            .prepare_spawn(
+                0,
+                parts.actor.position,
+                Stack::new(ItemId(23), 2).map_err(show)?,
+                7,
+            )
+            .map_err(show)?
+            .commit();
+        ground.advance_tick(1).map_err(show)?;
+        let profile = MiningResourceProfile::new(BlockState(9), ItemId(23), 8, ItemId(24), 10)
+            .map_err(show)?;
+        let ledger = MiningResources::fresh(
+            profile,
+            ResourceView {
+                editor: &parts.editor,
+                inventory: &parts.actor.inventory,
+                cursor: parts.cursor.cursor(),
+                ground: ground.items(),
+            },
+        )
+        .map_err(show)?;
+        parts.resources = Some(ResourceSessionSnapshot::capture(&ground, &ledger).map_err(show)?);
+        let saved = SessionCustody::from_motion_parts(parts, [7; 16]);
+        let record = saved.record([4; 16]).map_err(show)?;
+        let saved = SessionCustody::from_record(&record, 1).map_err(show)?;
+        assert!(
+            bootstrap_from_session(&saved, ironleaf_session_policy::SessionPolicy::Railway60)
+                .is_err()
+        );
+        assert!(
+            bootstrap_from_motion_session(
+                &saved,
+                ironleaf_session_policy::SessionPolicy::Railway60,
+                MotionProfile::new(0.5, 0.125, 1.0, 4.0).map_err(show)?,
+                1
+            )
+            .is_err()
+        );
+        assert_eq!(saved.record([4; 16]).map_err(show)?, record);
+        assert_eq!(
+            saved
+                .resource_snapshot()
+                .ok_or("lost resources")?
+                .ground
+                .tick,
+            1
+        );
+        assert_eq!(
+            saved
+                .resource_snapshot()
+                .ok_or("lost resources")?
+                .ground
+                .entries[0]
+                .available_at,
+            7
+        );
+        assert!(saved.matches_identity(&[7; 16]));
+        Ok(())
+    }
     #[test]
     fn explicit_motion_projection_preserves_midair_bits_and_loading_ack_freeze()
     -> Result<(), String> {

@@ -451,8 +451,149 @@ mod tests {
             },
             actors: ActorRecord { entries: vec![] },
             identities: vec![],
+            resources: None,
             motions: Vec::new(),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resource_v3_reopen_and_failed_temp_output_preserve_one_coherent_record() -> Result<(), String>
+    {
+        use crate::{
+            actors::{StoredActor, StoredStack, StoredToolWear},
+            playable::IdentityEntry,
+            resources::{
+                StoredGroundItem, StoredGroundState, StoredResourceLedger, StoredResourceProfile,
+                StoredResources,
+            },
+        };
+        use ironleaf_model::BlockPos;
+        use ironleaf_world::LocalBlockPos;
+        let limits = PlayableLimits {
+            maximum_bytes: 1024,
+            maximum_identities: 1,
+            world: SnapshotLimits {
+                maximum_bytes: 128,
+                maximum_entries: 4,
+            },
+            actors: ActorRecordLimits {
+                maximum_bytes: 512,
+                maximum_actors: 1,
+                maximum_slots_per_actor: 42,
+                maximum_total_slots: 42,
+            },
+        };
+        let mut original = record();
+        original
+            .world
+            .entries
+            .push((LocalBlockPos { x: 8, y: 0, z: 8 }, BlockState(9)));
+        let mut inventory = vec![None; 42];
+        inventory[0] = Some(StoredStack {
+            item: 23,
+            count: 2,
+            wear: None,
+        });
+        inventory[1] = Some(StoredStack {
+            item: 24,
+            count: 1,
+            wear: Some(StoredToolWear {
+                damage: 3,
+                maximum: 10,
+            }),
+        });
+        inventory[41] = Some(StoredStack {
+            item: 23,
+            count: 1,
+            wear: None,
+        });
+        original.actors.entries.push(StoredActor {
+            slot: 0,
+            revision: 0,
+            position: BlockPos { x: 8, y: 1, z: 8 },
+            maximum_stack_count: 8,
+            inventory,
+        });
+        original.identities.push(IdentityEntry {
+            key: [7; 16],
+            slot: 0,
+            revision: 0,
+        });
+        original.resources = Some(StoredResources {
+            profile: StoredResourceProfile {
+                material: BlockState(9),
+                resource: 23,
+                resource_stack_limit: 8,
+                tool: 24,
+                tool_durability: 10,
+            },
+            ledger: StoredResourceLedger {
+                revision: 7,
+                material_budget: 7,
+                destroyed_material: 0,
+                tool_budget: 1,
+                spent_wear: 3,
+                broken_tools: 0,
+            },
+            ground: StoredGroundState {
+                revision: 5,
+                tick: 4,
+                next_id: 2,
+                entries: vec![StoredGroundItem {
+                    id: 1,
+                    position: BlockPos { x: 8, y: 1, z: 8 },
+                    stack: StoredStack {
+                        item: 23,
+                        count: 3,
+                        wear: None,
+                    },
+                    available_at: 10,
+                }],
+            },
+        });
+        let root = Root::new()?;
+        let mut store = root.store()?;
+        let receipt = store
+            .commit_playable(&original, None, limits)
+            .map_err(show)?;
+        assert_eq!(receipt.durability(), Durability::FileAndDirectorySynced);
+        let before = fs::read(root.0.join(TARGET)).map_err(show)?;
+        drop(store);
+        let mut store = root.store()?;
+        let loaded = store
+            .load_playable(original.world_id, 1, limits)
+            .map_err(show)?;
+        assert_eq!(loaded.record(), &original);
+        drop(loaded);
+        let mut candidate = original.clone();
+        candidate
+            .resources
+            .as_mut()
+            .ok_or("missing resources")?
+            .ledger
+            .revision += 1;
+        assert!(
+            store
+                .commit_playable_inner(&candidate, Some(1), limits, Fault::PartialTemp)
+                .is_err()
+        );
+        assert_eq!(fs::read(root.0.join(TARGET)).map_err(show)?, before);
+        assert!(root.0.join(TEMP).is_file());
+        assert!(matches!(
+            store.load_playable(original.world_id, 1, limits),
+            Err(PlayableHostError::Host(HostError::TempExists))
+        ));
+        assert_eq!(
+            original
+                .resources
+                .as_ref()
+                .ok_or("lost resources")?
+                .ledger
+                .revision,
+            7
+        );
+        Ok(())
     }
 
     #[test]

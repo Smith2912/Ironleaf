@@ -60,6 +60,7 @@ fn record() -> PlayableRecord {
             revision: 12,
         }],
         motions: Vec::new(),
+        resources: None,
     }
 }
 fn identity_offset(bytes: &[u8]) -> Result<usize, String> {
@@ -124,10 +125,10 @@ fn every_truncation_and_outer_header_length_corruption_rejects() -> Result<(), S
         Err(PlayableError::InvalidMagic)
     );
     invalid = bytes.clone();
-    invalid[4] = 3;
+    invalid[4] = 4;
     assert_eq!(
         decode_playable_record(&invalid, LIMITS),
-        Err(PlayableError::UnsupportedVersion(3))
+        Err(PlayableError::UnsupportedVersion(4))
     );
     invalid = bytes.clone();
     invalid.extend_from_slice(&[0]);
@@ -798,7 +799,7 @@ fn motion_truncations_counts_versions_trailing_and_exact_byte_budget_refuse() ->
         decode_playable_record(&trailing, LIMITS),
         Err(PlayableError::TrailingData)
     );
-    for version in [0, 3, 255] {
+    for version in [0, 4, 255] {
         let mut invalid = bytes.clone();
         invalid[4] = version;
         assert_eq!(

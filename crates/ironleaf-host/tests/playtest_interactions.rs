@@ -1360,6 +1360,7 @@ fn completed_and_unfinished_drag_disconnect_roundtrip_keeps_exact_cursor_and_sto
             actor,
             cursor,
             motion,
+            resources: _,
         } = owner.into_session_parts().map_err(show)?;
         assert!(motion.is_none());
         // Fictional trusted handback identity is not authentication evidence.

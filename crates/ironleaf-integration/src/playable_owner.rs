@@ -34,6 +34,7 @@ pub enum PlayableOwnerError {
     RevisionMismatch,
     UnknownIdentity,
     UnsupportedMotion,
+    UnsupportedResources,
     WrongChunk,
     Edit(EditError),
     StagedEdit(StagedEditError),
@@ -103,6 +104,7 @@ impl PlayableOwner {
                     world: world.into_snapshot(),
                     actors: actors.record,
                     identities,
+                    resources: None,
                     motions: Vec::new(),
                 },
                 limits,
@@ -145,8 +147,8 @@ impl PlayableOwner {
             .map_err(PlayableOwnerError::Host)?;
         let (record, _receipt) = loaded.into_parts();
         if let Err(error) = check_restored_motion(&record) {
-            // This owner has no motion custody. Do not silently strip a v2
-            // snapshot on the next checkpoint or permit an automatic retry.
+            // This owner cannot retain motion or resource custody. Do not strip
+            // record sections on checkpoint or permit an automatic retry.
             store.retain_reconciliation_marker();
             return Err(error);
         }
@@ -280,6 +282,7 @@ impl PlayableOwner {
             world: world.into_snapshot(),
             actors: actors.record,
             identities,
+            resources: None,
             motions: Vec::new(),
         };
         validate_playable_record(&record, self.limits).map_err(PlayableOwnerError::Record)?;
@@ -348,6 +351,9 @@ impl PlayableOwner {
     }
 }
 fn check_restored_motion(record: &PlayableRecord) -> Result<(), PlayableOwnerError> {
+    if record.resources.is_some() {
+        return Err(PlayableOwnerError::UnsupportedResources);
+    }
     if record.motions.is_empty() {
         Ok(())
     } else {
@@ -445,6 +451,7 @@ mod uncertainty_contract {
                 slot: 0,
                 revision: 7,
             }],
+            resources: None,
             motions: vec![MotionEntry {
                 slot: 0,
                 revision: 7,

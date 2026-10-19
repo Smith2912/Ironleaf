@@ -309,6 +309,7 @@ fn assembled_flow(railway: bool) -> Result<(), String> {
         actor,
         cursor,
         motion,
+        resources: _,
     } = connection
         .close_into_session_parts()
         .map_err(|_| "closed handback")?;

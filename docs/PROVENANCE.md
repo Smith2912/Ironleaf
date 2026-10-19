@@ -758,3 +758,14 @@ item/entity mapping, timing constant, asset or dependency was read or imported.
 MINING_RESOURCE_ACCOUNTING_MILESTONE.md records exact ownership contracts and
 unfinished native/fractional geometry, persistence, placement and protocol gates.
 Earlier exposure and notices are preserved.
+
+## Original paired resource persistence custody
+
+The existing coherent PlayableRecord and terminal handback were extended with
+primitive resource DTOs, allocation-free v3 preflight, exact paired ground/ledger
+conversion and explicit unsupported native-projection gates. Fixtures retain
+original opaque profiles and synthetic timing, not game facts. No foreign source,
+archive, registry dataset, assets, packet/entity mapping, constants or dependency
+was read or imported. RESOURCE_SESSION_CUSTODY_MILESTONE.md separates codec and
+filesystem simulations from unfinished active/native/client integration. Earlier
+exposure, licensing and attribution remain unchanged.

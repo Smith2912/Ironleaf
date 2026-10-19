@@ -541,6 +541,7 @@ mod tests {
             mut actor,
             mut cursor,
             motion,
+            resources: _,
         } = bootstrap
             .into_session_parts()
             .map_err(|error| format!("{error:?}"))?;

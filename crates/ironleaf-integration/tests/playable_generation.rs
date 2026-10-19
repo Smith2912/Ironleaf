@@ -110,6 +110,7 @@ impl Root {
                 slot: 0,
                 revision: 4,
             }],
+            resources: None,
             motions: Vec::new(),
         };
         let body = encode_playable_record(&record, LIMITS).map_err(show)?;

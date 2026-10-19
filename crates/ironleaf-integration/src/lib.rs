@@ -37,6 +37,7 @@ pub mod recovery_plan;
 pub mod recovery_receipts;
 pub mod resident_actor_admission;
 pub mod resident_interactions;
+pub mod resource_custody;
 pub mod retained_sizes;
 pub mod section_light;
 pub mod section_palette;
