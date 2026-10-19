@@ -99,6 +99,25 @@ impl ActionSequence {
     pub fn cancel_attempt(&mut self) {
         self.attempt = None;
     }
+    /// Trusted completion of an already-received finish. This cannot advance a
+    /// client sequence or mint another receipt; the original attempt must match.
+    pub(crate) fn stage_completion(
+        &mut self,
+        expected: BreakAttempt,
+    ) -> Result<PreparedControl<'_>, SequenceError> {
+        let attempt = self.attempt.ok_or(SequenceError::MissingAttempt)?;
+        if attempt.target != expected.target {
+            return Err(SequenceError::TargetMismatch);
+        }
+        if attempt != expected {
+            return Err(SequenceError::RevisionMismatch);
+        }
+        Ok(PreparedControl {
+            owner: self,
+            attempt: None,
+            decision: ActionDecision::Break(attempt),
+        })
+    }
     /// Only direction and abort controls; never start, finish or retarget.
     /// Cancellation can clear matching stale custody but cannot grant an effect.
     pub fn stage_control(

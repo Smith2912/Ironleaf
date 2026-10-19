@@ -241,6 +241,38 @@ pub fn prepare_harvest<'a>(
     intent: HarvestIntent,
     policy: HarvestPolicy,
 ) -> Result<PreparedHarvest<'a>, HarvestError> {
+    prepare_harvest_inner(
+        progress, actors, editor, ground, menu, resources, intent, policy, false,
+    )
+}
+/// The same harvest guards, using only an already-received pending finish.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_delayed_harvest<'a>(
+    progress: &'a mut MiningProgress,
+    actors: &'a mut Actors,
+    editor: &'a mut ChunkEditor,
+    ground: &'a mut GroundItems,
+    menu: &'a mut InventorySession,
+    resources: &'a mut MiningResources,
+    intent: HarvestIntent,
+    policy: HarvestPolicy,
+) -> Result<PreparedHarvest<'a>, HarvestError> {
+    prepare_harvest_inner(
+        progress, actors, editor, ground, menu, resources, intent, policy, true,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn prepare_harvest_inner<'a>(
+    progress: &'a mut MiningProgress,
+    actors: &'a mut Actors,
+    editor: &'a mut ChunkEditor,
+    ground: &'a mut GroundItems,
+    menu: &'a mut InventorySession,
+    resources: &'a mut MiningResources,
+    intent: HarvestIntent,
+    policy: HarvestPolicy,
+    delayed: bool,
+) -> Result<PreparedHarvest<'a>, HarvestError> {
     if policy.wear_cost == 0
         || policy.maximum_staged_slots > ironleaf_sim::inventory::MAXIMUM_TRANSACTION_SLOTS
         || policy.maximum_staged_entries > crate::edit_owner::MAXIMUM_STAGED_WORLD_ENTRIES
@@ -259,9 +291,22 @@ pub fn prepare_harvest<'a>(
         ));
     }
     let cursor = menu.cursor();
-    let prepared_progress = progress
-        .prepare_finish(intent.sequence, intent.target, actors, editor, ground)
-        .map_err(HarvestError::Sequence)?;
+    let prepared_progress = if delayed {
+        if progress
+            .pending_finish()
+            .map(|(sequence, attempt)| (sequence, attempt.custody().target))
+            != Some((intent.sequence, intent.target))
+        {
+            return Err(HarvestError::Mining(MiningRefusal::MissingAttempt));
+        }
+        progress
+            .prepare_delayed_completion(actors, editor, ground)
+            .map_err(HarvestError::Mining)?
+    } else {
+        progress
+            .prepare_finish(intent.sequence, intent.target, actors, editor, ground)
+            .map_err(HarvestError::Sequence)?
+    };
     let proof = prepared_progress
         .outcome()
         .map_err(HarvestError::Mining)?

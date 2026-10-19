@@ -41,9 +41,12 @@ pub fn resource_yard_config() -> Result<ResourceModeConfig, String> {
     ResourceModeConfig::new(
         MiningResourceProfile::new(BlockState(9), ItemId(23), 8, ItemId(24), 131).map_err(show)?,
         // Pinned grounded/no-effects early-stop readiness: inclusive source
-        // samples140/11 translate to139/10 elapsed intervals. This controlled
-        // refusal policy does not implement vanilla's delayed-completion path.
-        MiningTiming::new(139, 10).map_err(show)?,
+        // samples140/11 translate to139/10 elapsed intervals. Below that stop
+        // gate,199/14 full-progress intervals are explicit original policy;
+        // the pinned reference delayed-counter discrepancy remains unqualified.
+        MiningTiming::new(139, 10)
+            .and_then(|timing| timing.with_delayed_completion(199, 14))
+            .map_err(show)?,
         HarvestPolicy {
             wear_cost: 1,
             pickup_delay: 10,

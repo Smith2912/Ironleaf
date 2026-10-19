@@ -1494,6 +1494,12 @@ impl GameplaySlice {
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
+        if !self.close_pending
+            && self.teleport.pending().is_none()
+            && self.resource_mining_tick()?
+        {
+            return Ok(true);
+        }
         if self.tool.is_some()
             && self.teleport.pending().is_none()
             && self.resource_entities_tick()?

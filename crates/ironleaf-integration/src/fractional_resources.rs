@@ -6,7 +6,7 @@ use crate::{
     ground_pickup::{PickupIntent, PickupPolicy, PickupReport},
     mining_harvest::{
         HarvestIntent, HarvestPolicy, HarvestReport, PreparedAccountedPickup, PreparedHarvest,
-        prepare_accounted_pickup, prepare_harvest,
+        prepare_accounted_pickup, prepare_delayed_harvest, prepare_harvest,
     },
     mining_progress::{MiningProgress, MiningTiming, PreparedMiningChange},
     mining_resources::{
@@ -309,6 +309,35 @@ impl FractionalSurvival {
     ) -> Result<PreparedMiningChange<'a>, crate::action_sequence::SequenceError> {
         progress.prepare_cancel(sequence, target, &self.actors, &self.editor)
     }
+    pub fn prepare_pending_mining_finish<'a>(
+        &mut self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<PreparedMiningChange<'a>, FractionalError> {
+        let resource = self
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        if progress.profile() != resource.config.profile
+            || progress.timing() != resource.config.timing
+        {
+            return Err(FractionalError::InvalidStarter);
+        }
+        let revision = self.actor().map_err(FractionalError::Actor)?.revision;
+        self.target(revision, self.editor.revision(), target)?;
+        progress
+            .prepare_pending_finish(
+                sequence,
+                target,
+                &self.actors,
+                &self.editor,
+                &resource.ground,
+            )
+            .map_err(|error| {
+                FractionalError::Harvest(crate::mining_harvest::HarvestError::Sequence(error))
+            })
+    }
     pub fn harvest_intent(
         &self,
         sequence: i32,
@@ -330,6 +359,21 @@ impl FractionalSurvival {
         &'a mut self,
         progress: &'a mut MiningProgress,
         intent: HarvestIntent,
+    ) -> Result<PreparedResourceHarvest<'a>, FractionalError> {
+        self.prepare_resource_harvest_inner(progress, intent, false)
+    }
+    pub fn prepare_delayed_resource_harvest<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        intent: HarvestIntent,
+    ) -> Result<PreparedResourceHarvest<'a>, FractionalError> {
+        self.prepare_resource_harvest_inner(progress, intent, true)
+    }
+    fn prepare_resource_harvest_inner<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        intent: HarvestIntent,
+        delayed: bool,
     ) -> Result<PreparedResourceHarvest<'a>, FractionalError> {
         let revision = self.actor().map_err(FractionalError::Actor)?.revision;
         self.target(revision, self.editor.revision(), intent.target)?;
@@ -354,7 +398,12 @@ impl FractionalSurvival {
         {
             return Err(FractionalError::InvalidStarter);
         }
-        let harvest = prepare_harvest(
+        let prepare = if delayed {
+            prepare_delayed_harvest
+        } else {
+            prepare_harvest
+        };
+        let harvest = prepare(
             progress,
             &mut self.actors,
             &mut self.editor,

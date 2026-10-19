@@ -838,3 +838,21 @@ records supported behavior, original caps and policies, synthetic/framed/file
 evidence classes, unfinished client/physics/delayed-mining behavior and separate
 unverified generation parity. No legal clean-room, copyrightability or clearance
 guarantee is made, and existing notices/exposure remain unchanged.
+
+## Original pending mining finish
+
+The next controlled milestone adds one transactional pending finish to the
+existing MiningProgress owner and reuses the existing harvest/output transaction.
+One read-only specialist inspected three pin-verified26.3 reference files only
+for finite delayed-stop/threshold/ACK facts. The outside-product relay
+mining-delayed-finish-facts-70d65961.json has SHA256
+96c2aef35fecd53601cead1c0ec98137c3df80290b3f54ef3382093f00e88b80
+and retains exact anchors, blob hashes, exposure and counter ambiguity.
+ROOT authored original Rust from those bounded requirements and existing original
+modules, without reading/importing the reference implementation bodies. Original
+strict cancellation, revision, reach, selected-tool and source-budget guards
+remain. The199/14 delayed elapsed deadlines are explicit original policy; exact
+reference delayed-counter timing is unqualified. No reference execution,
+implementation/dataset import, client acceptance, universal parity or legal
+clearance guarantee follows. DELAYED_MINING_COMPLETION.md records behavior,
+simulated/framed evidence and remaining qualification limits.

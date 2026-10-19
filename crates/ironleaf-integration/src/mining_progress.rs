@@ -17,13 +17,27 @@ use ironleaf_sim::{ground_items::GroundItems, inventory::Stack};
 pub struct MiningTiming {
     hand: u32,
     tool: u32,
+    delayed: Option<(u32, u32)>,
 }
 impl MiningTiming {
     pub fn new(hand: u32, tool: u32) -> Result<Self, MiningRefusal> {
         if hand == 0 || tool == 0 {
             return Err(MiningRefusal::InvalidTiming);
         }
-        Ok(Self { hand, tool })
+        Ok(Self {
+            hand,
+            tool,
+            delayed: None,
+        })
+    }
+    /// Explicit full-progress intervals for a finish received before its stop
+    /// gate. Existing policies remain refusal-only unless this is selected.
+    pub fn with_delayed_completion(mut self, hand: u32, tool: u32) -> Result<Self, MiningRefusal> {
+        if hand < self.hand || tool < self.tool {
+            return Err(MiningRefusal::InvalidTiming);
+        }
+        self.delayed = Some((hand, tool));
+        Ok(self)
     }
     pub fn hand_ticks(self) -> u32 {
         self.hand
@@ -45,6 +59,7 @@ pub enum MiningRefusal {
     ClockOverflow,
     ClockRegression,
     NotReady,
+    DelayedUnavailable,
     Sequence(SequenceError),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +70,7 @@ pub struct TimedAttempt {
     held: Option<Stack>,
     started: u64,
     ready: u64,
+    completion: Option<u64>,
     suitable_tool: bool,
 }
 impl TimedAttempt {
@@ -75,6 +91,9 @@ impl TimedAttempt {
     }
     pub fn ready_at(self) -> u64 {
         self.ready
+    }
+    pub fn completion_at(self) -> Option<u64> {
+        self.completion
     }
     pub fn suitable_tool(self) -> bool {
         self.suitable_tool
@@ -103,6 +122,7 @@ impl MiningProof {
 pub struct MiningProgress {
     sequence: ActionSequence,
     active: Option<TimedAttempt>,
+    pending_finish: Option<i32>,
     selected: u8,
     timing: MiningTiming,
     profile: MiningResourceProfile,
@@ -116,6 +136,8 @@ pub struct PreparedMiningChange<'a> {
     sequence: SequenceGuard<'a>,
     active: &'a mut Option<TimedAttempt>,
     next: Option<TimedAttempt>,
+    pending_finish: &'a mut Option<i32>,
+    next_pending: Option<i32>,
     outcome: Result<Option<MiningProof>, MiningRefusal>,
 }
 impl PreparedMiningChange<'_> {
@@ -128,6 +150,7 @@ impl PreparedMiningChange<'_> {
             SequenceGuard::Control(guard) => guard.commit(),
         }
         *self.active = self.next;
+        *self.pending_finish = self.next_pending;
         self.outcome
     }
 }
@@ -142,6 +165,7 @@ impl MiningProgress {
         Self {
             sequence: ActionSequence::new(),
             active: None,
+            pending_finish: None,
             selected: 0,
             timing,
             profile,
@@ -152,6 +176,9 @@ impl MiningProgress {
     }
     pub fn attempt(&self) -> Option<TimedAttempt> {
         self.active
+    }
+    pub fn pending_finish(&self) -> Option<(i32, TimedAttempt)> {
+        self.pending_finish.zip(self.active)
     }
     pub fn last_sequence(&self) -> Option<i32> {
         self.sequence.last_sequence()
@@ -181,6 +208,7 @@ impl MiningProgress {
         world_revision: u64,
     ) -> Result<PreparedMiningChange<'_>, SequenceError> {
         let next = self.active;
+        let next_pending = self.pending_finish;
         let guard = if sequence == 0 {
             SequenceGuard::Control(self.sequence.stage_control(
                 1,
@@ -201,6 +229,8 @@ impl MiningProgress {
             sequence: guard,
             active: &mut self.active,
             next,
+            pending_finish: &mut self.pending_finish,
+            next_pending,
             outcome: Ok(None),
         })
     }
@@ -227,6 +257,7 @@ impl MiningProgress {
     pub fn cancel(&mut self) {
         self.sequence.cancel_attempt();
         self.active = None;
+        self.pending_finish = None;
     }
     fn refuse(
         &mut self,
@@ -234,11 +265,14 @@ impl MiningProgress {
         reason: MiningRefusal,
     ) -> Result<PreparedMiningChange<'_>, SequenceError> {
         let next = self.active;
+        let next_pending = self.pending_finish;
         let guard = self.sequence.stage_receipt(sequence)?;
         Ok(PreparedMiningChange {
             sequence: SequenceGuard::Action(guard),
             active: &mut self.active,
             next,
+            pending_finish: &mut self.pending_finish,
+            next_pending,
             outcome: Err(reason),
         })
     }
@@ -311,6 +345,15 @@ impl MiningProgress {
             let ready = started
                 .checked_add(u64::from(duration))
                 .ok_or(MiningRefusal::ClockOverflow)?;
+            let completion = self
+                .timing
+                .delayed
+                .map(|(hand, tool)| {
+                    started
+                        .checked_add(u64::from(if suitable_tool { tool } else { hand }))
+                        .ok_or(MiningRefusal::ClockOverflow)
+                })
+                .transpose()?;
             Ok(TimedAttempt {
                 actor,
                 custody: BreakAttempt {
@@ -322,6 +365,7 @@ impl MiningProgress {
                 held,
                 started,
                 ready,
+                completion,
                 suitable_tool,
             })
         })();
@@ -340,7 +384,122 @@ impl MiningProgress {
             sequence: SequenceGuard::Action(guard),
             active: &mut self.active,
             next: Some(candidate),
+            pending_finish: &mut self.pending_finish,
+            next_pending: None,
             outcome: Ok(None),
+        })
+    }
+    fn checked_attempt(
+        &self,
+        target: BlockPos,
+        actors: &Actors,
+        editor: &ChunkEditor,
+        ground: &GroundItems,
+    ) -> Result<TimedAttempt, MiningRefusal> {
+        let attempt = self.active.ok_or(MiningRefusal::MissingAttempt)?;
+        let actor = actors
+            .view(attempt.actor)
+            .map_err(|_| MiningRefusal::ActorUnavailable)?;
+        if self.sequence.attempt() != Some(attempt.custody)
+            || actor.revision != attempt.custody.actor_revision
+            || editor.revision() != attempt.custody.world_revision
+        {
+            return Err(MiningRefusal::Sequence(SequenceError::RevisionMismatch));
+        }
+        if target != attempt.custody.target {
+            return Err(MiningRefusal::Sequence(SequenceError::TargetMismatch));
+        }
+        if attempt.selected != self.selected
+            || actor
+                .inventory
+                .slots()
+                .get(usize::from(self.selected))
+                .copied()
+                != Some(attempt.held)
+        {
+            return Err(MiningRefusal::HeldItem);
+        }
+        if ground.tick() < attempt.started {
+            return Err(MiningRefusal::ClockRegression);
+        }
+        if editor.block(target).ok() != Some(self.profile.material()) {
+            return Err(MiningRefusal::Target);
+        }
+        Ok(attempt)
+    }
+    /// Accept exactly one early finish as receipt plus pending custody. No
+    /// world/item effect or time is granted; dropping the guard changes nothing.
+    pub fn prepare_pending_finish(
+        &mut self,
+        sequence: i32,
+        target: BlockPos,
+        actors: &Actors,
+        editor: &ChunkEditor,
+        ground: &GroundItems,
+    ) -> Result<PreparedMiningChange<'_>, SequenceError> {
+        drop(self.sequence.stage_receipt(sequence)?);
+        let checked = self
+            .checked_attempt(target, actors, editor, ground)
+            .and_then(|attempt| {
+                if self.pending_finish.is_some()
+                    || attempt.completion.is_none()
+                    || ground.tick() >= attempt.ready
+                {
+                    return Err(MiningRefusal::DelayedUnavailable);
+                }
+                Ok(attempt)
+            });
+        let attempt = match checked {
+            Ok(attempt) => attempt,
+            Err(reason) => return self.refuse(sequence, reason),
+        };
+        let guard = self.sequence.stage_receipt(sequence)?;
+        Ok(PreparedMiningChange {
+            sequence: SequenceGuard::Action(guard),
+            active: &mut self.active,
+            next: Some(attempt),
+            pending_finish: &mut self.pending_finish,
+            next_pending: Some(sequence),
+            outcome: Ok(None),
+        })
+    }
+    /// Trusted tick completion uses the already-consumed finish, never a fresh
+    /// or replayed client sequence. Every original custody field is rechecked.
+    pub fn prepare_delayed_completion(
+        &mut self,
+        actors: &Actors,
+        editor: &ChunkEditor,
+        ground: &GroundItems,
+    ) -> Result<PreparedMiningChange<'_>, MiningRefusal> {
+        self.pending_finish.ok_or(MiningRefusal::MissingAttempt)?;
+        let target = self
+            .active
+            .ok_or(MiningRefusal::MissingAttempt)?
+            .custody
+            .target;
+        let attempt = self.checked_attempt(target, actors, editor, ground)?;
+        let completion = attempt
+            .completion
+            .ok_or(MiningRefusal::DelayedUnavailable)?;
+        if ground.tick() < completion {
+            return Err(MiningRefusal::NotReady);
+        }
+        let proof = MiningProof {
+            attempt,
+            profile: self.profile,
+            observed_tick: ground.tick(),
+        };
+        let guard = self
+            .sequence
+            .stage_completion(attempt.custody)
+            .map_err(MiningRefusal::Sequence)?;
+        Ok(PreparedMiningChange {
+            sequence: SequenceGuard::Control(guard),
+            active: &mut self.active,
+            next: None,
+            pending_finish: &mut self.pending_finish,
+            next_pending: None,
+            outcome: Ok(Some(proof)),
         })
     }
     pub fn prepare_finish(
@@ -353,33 +512,12 @@ impl MiningProgress {
     ) -> Result<PreparedMiningChange<'_>, SequenceError> {
         drop(self.sequence.stage_receipt(sequence)?);
         let checked = (|| {
-            let attempt = self.active.ok_or(MiningRefusal::MissingAttempt)?;
-            let actor = actors
-                .view(attempt.actor)
-                .map_err(|_| MiningRefusal::ActorUnavailable)?;
-            let decision = self
-                .sequence
-                .stage_action(sequence, 3, target, actor.revision, editor.revision())
-                .map_err(MiningRefusal::Sequence)?;
-            drop(decision);
-            if attempt.selected != self.selected
-                || actor
-                    .inventory
-                    .slots()
-                    .get(usize::from(self.selected))
-                    .copied()
-                    != Some(attempt.held)
-            {
-                return Err(MiningRefusal::HeldItem);
-            }
-            if ground.tick() < attempt.started {
-                return Err(MiningRefusal::ClockRegression);
+            let attempt = self.checked_attempt(target, actors, editor, ground)?;
+            if self.pending_finish.is_some() {
+                return Err(MiningRefusal::DelayedUnavailable);
             }
             if ground.tick() < attempt.ready {
                 return Err(MiningRefusal::NotReady);
-            }
-            if editor.block(target).ok() != Some(self.profile.material()) {
-                return Err(MiningRefusal::Target);
             }
             Ok(MiningProof {
                 attempt,
@@ -402,6 +540,8 @@ impl MiningProgress {
             sequence: SequenceGuard::Action(guard),
             active: &mut self.active,
             next: None,
+            pending_finish: &mut self.pending_finish,
+            next_pending: None,
             outcome: Ok(Some(proof)),
         })
     }
@@ -430,6 +570,8 @@ impl MiningProgress {
                 sequence: SequenceGuard::Control(guard),
                 active: &mut self.active,
                 next: None,
+                pending_finish: &mut self.pending_finish,
+                next_pending: None,
                 outcome: Ok(None),
             })
         } else {
@@ -440,6 +582,8 @@ impl MiningProgress {
                 sequence: SequenceGuard::Action(guard),
                 active: &mut self.active,
                 next: None,
+                pending_finish: &mut self.pending_finish,
+                next_pending: None,
                 outcome: Ok(None),
             })
         }

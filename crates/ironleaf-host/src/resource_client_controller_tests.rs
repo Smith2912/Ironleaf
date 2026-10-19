@@ -2,6 +2,8 @@
 //! Payload custody and v3 codec round trips are not a client, socket, native
 //! authentication, filesystem durability, or vanilla physics observation.
 use super::*;
+#[path = "resource_delayed_controller_tests.rs"]
+mod resource_delayed_controller_tests;
 use ironleaf_java::gameplay_inventory::ContainerContent;
 use ironleaf_storage::playable::{decode_playable_record, encode_playable_record};
 

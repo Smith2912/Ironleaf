@@ -124,6 +124,16 @@ impl SliceHost {
     ) -> Result<ironleaf_integration::mining_harvest::HarvestIntent, FractionalError> {
         self.owner.harvest_intent(sequence, target)
     }
+    pub fn prepare_pending_mining_finish<'a>(
+        &mut self,
+        progress: &'a mut ironleaf_integration::mining_progress::MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<ironleaf_integration::mining_progress::PreparedMiningChange<'a>, FractionalError>
+    {
+        self.owner
+            .prepare_pending_mining_finish(progress, sequence, target)
+    }
     pub fn prepare_resource_harvest<'a>(
         &'a mut self,
         progress: &'a mut ironleaf_integration::mining_progress::MiningProgress,
@@ -133,6 +143,17 @@ impl SliceHost {
         FractionalError,
     > {
         self.owner.prepare_resource_harvest(progress, intent)
+    }
+    pub fn prepare_delayed_resource_harvest<'a>(
+        &'a mut self,
+        progress: &'a mut ironleaf_integration::mining_progress::MiningProgress,
+        intent: ironleaf_integration::mining_harvest::HarvestIntent,
+    ) -> Result<
+        ironleaf_integration::fractional_survival::PreparedResourceHarvest<'a>,
+        FractionalError,
+    > {
+        self.owner
+            .prepare_delayed_resource_harvest(progress, intent)
     }
     /// Capture this owner's actor/menu/ground revisions for a resource pickup.
     /// Packet data cannot substitute an actor handle or supply clock credit.
