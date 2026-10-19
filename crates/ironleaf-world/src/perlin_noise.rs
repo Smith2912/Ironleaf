@@ -24,6 +24,11 @@ pub struct PerlinNoise {
 }
 
 impl PerlinNoise {
+    /// Copy the explicit numeric state without exposing mutable sampler storage.
+    pub fn parts(&self) -> ([u8; 256], [f64; 3]) {
+        (self.permutation, self.offsets)
+    }
+
     /// Accept an explicit permutation bijection and offsets in [0, 256).
     /// Negative-zero offsets are rejected by original policy. No PRNG is used.
     pub fn from_parts(permutation: [u8; 256], offsets: [f64; 3]) -> Result<Self, NoiseError> {

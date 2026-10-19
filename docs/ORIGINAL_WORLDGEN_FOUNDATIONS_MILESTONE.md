@@ -1,7 +1,9 @@
 # Original world-generation foundations
 
 This candidate brings the original deterministic random owner and explicit-state
-scalar noise sampler into the existing world crate. It also retains a separate
+scalar noise sampler into the existing world crate. It adds bounded construction
+from a supplied random owner and an explicit ordered scalar noise stack. It also
+retains a separate
 offline partial-observation comparison tool. It changes no default world
 generation settings or gameplay world. The authored digging yard is still a test
 fixture, not a vanilla-generated chunk.
@@ -19,6 +21,18 @@ It implements the qualified normal scalar float arithmetic and X/Z entry point,
 with original finite-coordinate and negative-zero-offset admission rules. It
 does not allocate a seeded permutation, select a random stream or create octaves.
 See ORIGINAL_PERLIN_NOISE.md for rounding, wrapping, source facts and limits.
+
+`perlin_construction::from_xoroshiro` stages a supplied original random owner,
+creates offsets and the complete suffix-shuffled permutation, then publishes
+only after sampler validation. A shared finite word budget includes rejected
+draws and the final bound-one call. It does not choose the world's random stream.
+See ORIGINAL_PERLIN_CONSTRUCTION.md for its original rollback contract.
+
+`noise_octaves::NoiseOctaves` owns at most 64 explicitly provided Perlin layers.
+It preserves double coordinate scaling, separate float weighting and ordered
+float accumulation. Atomic scaled append preserves each stored multiplication;
+there is no automatic octave recipe, normalization or zero-amplitude skip.
+See ORIGINAL_NOISE_OCTAVES.md for its finite policies and exclusions.
 
 The partial comparator under `scratch/vanilla-observation-compare/` requires an
 explicit domain, effective identity, semantic qualification and phase relation.
@@ -54,8 +68,8 @@ comparison. Generation snapshots and later saved state remain different phases.
 Unknown effective settings or opaque numeric IDs cannot be silently converted
 into a normal-Overworld claim.
 
-Seeded permutation allocation, random-stream routing, octave scheduling, density
-and interpolation, terrain, biomes, surfaces, caves, aquifers, structures,
+World and named random-stream allocation, release-specific octave scheduling,
+density and interpolation, terrain, biomes, surfaces, caves, aquifers, structures,
 features and neighboring-chunk behavior remain unfinished or unverified. The
 existing original column generator is not the normal vanilla generation graph.
 No sample result can establish coverage beyond the measured domain and phase.

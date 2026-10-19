@@ -1002,3 +1002,41 @@ No foreign implementation body, generated registry dataset, asset, archive or
 reference executable is imported into the active product/build/runtime graph.
 Existing exposure and notices remain, without legal clean-room, copyrightability,
 rights-clearance, actual reference execution or world-generation parity claims.
+
+## Original explicit-provider scalar construction
+
+The next original composition stages the existing qualified Xoroshiro owner,
+derives the three scalar offsets and full permutation, and constructs the
+existing original sampler. It chooses no world/dimension/keyed stream. Whole
+construction draw credits and complete RNG rollback are original failure
+policies, separate from reference-constructor exception/provider behavior.
+
+Three additive finite-fact records, listed with exact hashes and bounds in
+ORIGINAL_PERLIN_CONSTRUCTION.md, establish the default scale, ordinary visible
+delegation, offset call order and all suffix-shuffle calls including bound one.
+Fresh private identity/ref and exact file checks preceded each narrow rendering;
+no provider or stream-selection delegate was read. Earlier exposure and the
+initial noise-reader ordering deviation remain preserved. ROOT authored the
+original composition, with independently derived mathematical test fixtures.
+No foreign implementation, generated registry dataset, asset, archive or
+reference executable enters the active product/build/runtime. No actual
+reference output, normal-generation stream, terrain/parity, legal clean-room,
+copyrightability or rights-clearance guarantee follows.
+
+## Original bounded ordered scalar stack
+
+The separately authored original stack reuses the qualified Perlin arithmetic
+and accepts explicit ordered layers. It imports no octave recipe, normalization,
+world-seed allocation or density graph. A single bounded NoiseStack.java read
+followed fresh private identity/ref and exact file admission; no further
+provider/interval/volume delegate was opened. The finite facts record is
+noise-octaves-finite-facts-v1.json, 7072 bytes, SHA256
+48ae48687e25c2f640b166b68993e208d3055d225aeb10e82791a678b56cd9e8.
+ROOT composed the reviewed original files and public imports without a Git merge.
+Independent rational/float fixtures cover ordering, staged rescaling and a
+discriminating stack weighting/addition FMA case; they are synthetic evidence.
+The 64-layer limit, finite admission, error precedence and append rollback are
+original policies. No foreign implementation body, asset, generated registry
+dataset, archive or reference executable enters the product/build graph.
+Existing exposure and notices remain. No actual reference output, ordinary
+octave/density/terrain parity or legal clean-room/clearance guarantee follows.
