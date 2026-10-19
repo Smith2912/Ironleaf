@@ -1,6 +1,7 @@
 //! Finite parent-relayed CB12/CB14/CB6b layouts with original narrow admission policy.
 //! Raw item IDs are opaque caller-bound inputs. Empty component patches preserve
-//! defaults; no component schema, actual defaults, authentication or send permit.
+//! defaults. The sole supported added component is pinned26.3 damage (ID3,
+//! VarInt); no registry dataset, authentication or send permit is supplied.
 use ironleaf_wire::{
     WireError,
     primitive::{decode_varint, encode_varint},
@@ -13,6 +14,8 @@ pub const HOTBAR_START: usize = 36;
 pub struct InventoryStack {
     pub count: u8,
     pub item_id: i32,
+    /// A single damage addition; None retains the item's default patch.
+    pub damage: Option<u32>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainerContent {
@@ -35,7 +38,7 @@ pub enum InventoryPayload {
     Slot(ContainerSlot),
     Selected(u8),
 }
-const _: () = assert!(core::mem::size_of::<InventoryPayload>() <= 640);
+const _: () = assert!(core::mem::size_of::<InventoryPayload>() <= 1024);
 impl InventoryPayload {
     pub fn id(&self) -> i32 {
         match self {
@@ -83,7 +86,7 @@ fn canonical(input: &mut &[u8]) -> Result<i32, InventoryCodecError> {
     *input = &input[count..];
     Ok(value)
 }
-fn stack(input: &mut &[u8]) -> Result<Option<InventoryStack>, InventoryCodecError> {
+pub(crate) fn stack(input: &mut &[u8]) -> Result<Option<InventoryStack>, InventoryCodecError> {
     let count = canonical(input)?;
     if count == 0 {
         return Ok(None);
@@ -95,17 +98,30 @@ fn stack(input: &mut &[u8]) -> Result<Option<InventoryStack>, InventoryCodecErro
     if item_id < 0 {
         return Err(InventoryCodecError::ItemId);
     }
-    // Reject additions before interpreting any unknown component value schema.
-    if canonical(input)? != 0 || canonical(input)? != 0 {
+    let additions = canonical(input)?;
+    if !(0..=1).contains(&additions) || canonical(input)? != 0 {
         return Err(InventoryCodecError::ComponentPatch);
     }
+    let damage = if additions == 1 {
+        if count != 1 || canonical(input)? != 3 {
+            return Err(InventoryCodecError::ComponentPatch);
+        }
+        let damage = canonical(input)?;
+        if damage < 0 {
+            return Err(InventoryCodecError::ComponentPatch);
+        }
+        Some(damage as u32)
+    } else {
+        None
+    };
     Ok(Some(InventoryStack {
         count: count as u8,
         item_id,
+        damage,
     }))
 }
-/// Allocation-free full decoding: container0, exact46-slot content with empty
-/// carried, or one signed BE menu slot0..45.
+/// Allocation-free full decoding: container0, exact46-slot content with its
+/// carried cursor, or one signed BE menu slot0..45.
 /// Canonical encoding and count1..8 are original restrictions, not release maxima.
 pub fn decode_inventory_payload(
     id: i32,
@@ -180,7 +196,7 @@ fn append(output: &mut Vec<u8>, value: i32) {
     let (bytes, size) = encode_varint(value);
     output.extend_from_slice(&bytes[..size]);
 }
-fn stack_size(value: Option<InventoryStack>) -> Result<usize, InventoryCodecError> {
+pub(crate) fn stack_size(value: Option<InventoryStack>) -> Result<usize, InventoryCodecError> {
     match value {
         None => Ok(1),
         Some(stack) => {
@@ -190,23 +206,35 @@ fn stack_size(value: Option<InventoryStack>) -> Result<usize, InventoryCodecErro
             if stack.item_id < 0 {
                 return Err(InventoryCodecError::ItemId);
             }
-            Ok(3 + encode_varint(stack.item_id).1)
+            let damage_size = match stack.damage {
+                Some(damage) if stack.count == 1 && damage <= i32::MAX as u32 => {
+                    1 + encode_varint(damage as i32).1
+                }
+                Some(_) => return Err(InventoryCodecError::ComponentPatch),
+                None => 0,
+            };
+            Ok(3 + encode_varint(stack.item_id).1 + damage_size)
         }
     }
 }
-fn append_stack(output: &mut Vec<u8>, value: Option<InventoryStack>) {
+pub(crate) fn append_stack(output: &mut Vec<u8>, value: Option<InventoryStack>) {
     match value {
         None => append(output, 0),
         Some(stack) => {
             append(output, i32::from(stack.count));
             append(output, stack.item_id);
+            append(output, i32::from(stack.damage.is_some()));
             append(output, 0);
-            append(output, 0);
+            if let Some(damage) = stack.damage {
+                append(output, 3);
+                append(output, damage as i32);
+            }
         }
     }
 }
 /// Full scalar/size preflight before one fallible reservation. Packet/framing ID
-/// is excluded. All stacks emit an empty added/removed patch; no defaults invented.
+/// is excluded. Plain/default stacks retain empty patches; an explicit damage
+/// addition uses the sole supported schema. Item defaults are caller-qualified.
 pub fn encode_inventory_payload(
     value: &InventoryPayload,
     limits: InventoryLimits,

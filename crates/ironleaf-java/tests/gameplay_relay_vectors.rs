@@ -231,10 +231,12 @@ fn expected_inventory(name: &str, value: &InventoryPayload) -> Result<(), String
                 "slot_fixture_item5" => Some(InventoryStack {
                     count: 1,
                     item_id: 5,
+                    damage: None,
                 }),
                 _ => Some(InventoryStack {
                     count: 1,
                     item_id: 1,
+                    damage: None,
                 }),
             };
             assert_eq!(v.stack, expected);
@@ -250,10 +252,12 @@ fn expected_inventory(name: &str, value: &InventoryPayload) -> Result<(), String
                 "snapshot_fixture_item5" => Some(InventoryStack {
                     count: 1,
                     item_id: 5,
+                    damage: None,
                 }),
                 _ => Some(InventoryStack {
                     count: 1,
                     item_id: 1,
+                    damage: None,
                 }),
             };
             for (index, slot) in v.slots.iter().enumerate() {

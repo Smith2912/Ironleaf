@@ -76,9 +76,78 @@ impl HandResourceBoundary {
 enum ResourceAuthority {
     Legacy,
     Hand(HandResourceBoundary),
+    Tool(ToolResourceBoundary),
     Unsupported,
 }
+/// Pins the complete fresh/resumed resource source independently of the
+/// candidate ledger. World-to-inventory transfer may grow inventory while the
+/// original material/tool budgets, spent wear and destroyed units stay fenced.
+#[derive(Debug, Clone, Copy)]
+struct ToolResourceBoundary {
+    ledger: ironleaf_integration::mining_resources::MiningResourceSnapshot,
+    ground_revision: u64,
+    tick: u64,
+    next_id: u64,
+}
+impl ToolResourceBoundary {
+    fn capture(
+        snapshot: &ironleaf_integration::resource_custody::ResourceSessionSnapshot,
+    ) -> Result<Self, CustodyStoreError> {
+        let ledger = snapshot.ledger;
+        let expected = crate::assembly::resource_yard_config()
+            .map_err(|_| CustodyStoreError::Record)?
+            .profile();
+        if ledger.profile != expected
+            || ledger.tool_budget != 1
+            || ledger.spent_wear > 131
+            || ledger.broken_tools > 1
+            || snapshot.ground.entries.len() > 16
+        {
+            return Err(CustodyStoreError::Record);
+        }
+        Ok(Self {
+            ledger,
+            ground_revision: snapshot.ground.revision,
+            tick: snapshot.ground.tick,
+            next_id: snapshot.ground.next_id,
+        })
+    }
+    fn accepts(
+        self,
+        snapshot: &ironleaf_integration::resource_custody::ResourceSessionSnapshot,
+    ) -> bool {
+        let Ok(next) = Self::capture(snapshot) else {
+            return false;
+        };
+        next.ledger.profile == self.ledger.profile
+            && next.ledger.material_budget == self.ledger.material_budget
+            && next.ledger.tool_budget == self.ledger.tool_budget
+            && next.ledger.revision >= self.ledger.revision
+            && next.ledger.destroyed_material >= self.ledger.destroyed_material
+            && next.ledger.spent_wear >= self.ledger.spent_wear
+            && next.ledger.broken_tools >= self.ledger.broken_tools
+            && next.ground_revision >= self.ground_revision
+            && next.tick >= self.tick
+            && next.next_id >= self.next_id
+    }
+}
 impl ResourceAuthority {
+    fn from_custody(custody: &SessionCustody) -> Self {
+        if custody.resource_snapshot().is_some() && custody.motion_snapshot().is_none() {
+            Self::Unsupported
+        } else {
+            Self::from_snapshot(custody.resource_snapshot())
+        }
+    }
+    fn item_ceiling(self, actual: u64) -> Option<u64> {
+        match self {
+            Self::Tool(boundary) => boundary
+                .ledger
+                .material_budget
+                .checked_add(boundary.ledger.tool_budget),
+            _ => Some(actual),
+        }
+    }
     fn from_snapshot(
         snapshot: Option<&ironleaf_integration::resource_custody::ResourceSessionSnapshot>,
     ) -> Self {
@@ -86,7 +155,10 @@ impl ResourceAuthority {
             None => Self::Legacy,
             Some(snapshot) => match HandResourceBoundary::capture(snapshot) {
                 Ok(boundary) => Self::Hand(boundary),
-                Err(_) => Self::Unsupported,
+                Err(_) => match ToolResourceBoundary::capture(snapshot) {
+                    Ok(boundary) => Self::Tool(boundary),
+                    Err(_) => Self::Unsupported,
+                },
             },
         }
     }
@@ -97,6 +169,7 @@ impl ResourceAuthority {
         match (self, snapshot) {
             (Self::Legacy, None) => true,
             (Self::Hand(expected), Some(snapshot)) => expected.accepts(snapshot),
+            (Self::Tool(expected), Some(snapshot)) => expected.accepts(snapshot),
             _ => false,
         }
     }
@@ -202,9 +275,16 @@ impl SessionStore {
             match SessionCustody::from_record(loaded.record(), epoch) {
                 Ok(custody) => {
                     owner.expected_identity = Some(loaded.record().identities[0].key);
-                    owner.maximum_items = Some(custody.item_count());
-                    owner.expected_resources =
-                        ResourceAuthority::from_snapshot(custody.resource_snapshot());
+                    owner.expected_resources = ResourceAuthority::from_custody(&custody);
+                    owner.maximum_items =
+                        owner.expected_resources.item_ceiling(custody.item_count());
+                    if owner.maximum_items.is_none() {
+                        return Err(CustodyStoreFailure {
+                            owner: Some(owner),
+                            custody: Some(custody),
+                            error: CustodyStoreError::Record,
+                        });
+                    }
                     owner.resumed = Some(custody);
                 }
                 Err(_) => {
@@ -340,16 +420,31 @@ impl SessionStore {
         if snapshot.ledger.profile != config.profile() {
             return Err(CustodyStoreError::Projection);
         }
-        let boundary =
-            HandResourceBoundary::capture(snapshot).map_err(|_| CustodyStoreError::Projection)?;
+        let boundary = ResourceAuthority::from_snapshot(Some(snapshot));
+        let qualified = match (template.gameplay().tool_projection(), boundary) {
+            (None, ResourceAuthority::Hand(_)) => true,
+            (Some(tool), ResourceAuthority::Tool(_)) => {
+                tool.item == config.profile().tool()
+                    && tool.item_id == 733
+                    && tool.durability == 131
+            }
+            _ => false,
+        };
+        if !qualified {
+            return Err(CustodyStoreError::Projection);
+        }
         if !matches!(self.expected_resources, ResourceAuthority::Legacy)
             && !self.expected_resources.allows(Some(snapshot))
             || self.maximum_items.is_some_and(|maximum| count > maximum)
         {
             return Err(CustodyStoreError::Projection);
         }
-        self.expected_resources = ResourceAuthority::Hand(boundary);
-        self.maximum_items = Some(count);
+        self.expected_resources = boundary;
+        self.maximum_items = Some(
+            boundary
+                .item_ceiling(count)
+                .ok_or(CustodyStoreError::Projection)?,
+        );
         Ok(())
     }
     #[allow(clippy::result_large_err)]
@@ -413,6 +508,13 @@ impl SessionStore {
             if !self.expected_resources.allows(custody.resource_snapshot()) {
                 return Err(CustodyStoreError::Record);
             }
+            if matches!(
+                self.expected_resources,
+                ResourceAuthority::Hand(_) | ResourceAuthority::Tool(_)
+            ) && custody.motion_snapshot().is_none()
+            {
+                return Err(CustodyStoreError::Record);
+            }
             let record = custody
                 .record(crate::config::WORLD_NAMESPACE)
                 .map_err(|_| CustodyStoreError::Record)?;
@@ -422,8 +524,12 @@ impl SessionStore {
                 .map_err(|_| CustodyStoreError::Save)?;
             self.epoch = Some(receipt.generation());
             self.expected_identity = Some(record.identities[0].key);
-            self.maximum_items = Some(custody.item_count());
-            self.expected_resources = ResourceAuthority::from_snapshot(custody.resource_snapshot());
+            self.expected_resources = ResourceAuthority::from_custody(&custody);
+            self.maximum_items = Some(
+                self.expected_resources
+                    .item_ceiling(custody.item_count())
+                    .ok_or(CustodyStoreError::Record)?,
+            );
             self.resumed = None;
             if receipt.durability() != Durability::FileAndDirectorySynced {
                 return Err(CustodyStoreError::Unconfirmed);

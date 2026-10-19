@@ -817,3 +817,24 @@ only on the nested survival owner. SliceHost now exposes its existing intent and
 prepared pickup transaction without replacing any checks or copying state. Both
 scenarios continue through the same host API after v3 reload. No new packet
 mapping, timing default, automatic pickup scheduler or native activation follows.
+
+## Original controlled resource-client integration
+
+Two read-only specialists inspected selected finite facts in the private26.3
+reference pinned70d6596173e53d4191e0b815ccc6f1af45bda098. Each read file matched
+the fresh pinned Git-tree blob metadata; frozen fact relays retain precise source
+anchors, hashes, prior exposure and qualification limits outside the product.
+ROOT authored the Rust integration from those relayed scalar/layout facts and
+existing original modules, without reading or importing the implementation
+bodies. No reference archive, assets or generated registry dataset enters the
+active tree/build/runtime. The official Guava Javadoc byte-order contract supports
+the finite damage-hash domain; exact dependency-version matching is unverified.
+
+The candidate composes tool damage and hash predictions, stationary item-entity
+payloads, the original guarded harvest/pickup owner, inventory, motion, v3 records
+and native source authority. Its dedicated test binary selects an authored yard;
+that source change is not execution or deployment. RESOURCE_CLIENT_YARD_MILESTONE.md
+records supported behavior, original caps and policies, synthetic/framed/file
+evidence classes, unfinished client/physics/delayed-mining behavior and separate
+unverified generation parity. No legal clean-room, copyrightability or clearance
+guarantee is made, and existing notices/exposure remain unchanged.

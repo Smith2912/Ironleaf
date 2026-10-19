@@ -41,7 +41,9 @@ fn motion_transaction_error(error: MotionTransactionError) -> GameplaySliceError
 }
 
 pub const MAXIMUM_INPUTS: u16 = 256;
-pub const OUTBOX_SLOTS: usize = 4;
+/// One harvest can publish a block, inventory and a complete four-packet entity
+/// pairing bundle. Reserve the complete fixed plan before committing the model.
+pub const OUTBOX_SLOTS: usize = 8;
 pub const MAXIMUM_PIPELINED_INVENTORY_CLICKS: usize = 16;
 pub const MAXIMUM_INVENTORY_DRAG_TICKS: u64 = 200;
 pub const MAXIMUM_OWNED_INVENTORY_SLOTS: usize = 41;
@@ -173,6 +175,14 @@ pub struct GameplayMapping {
     pub item: ItemId,
     pub item_id: i32,
 }
+/// Explicit single-tool projection. Opaque model identity stays separate from
+/// qualified client registry IDs and item-default durability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolProjection {
+    pub item: ItemId,
+    pub item_id: i32,
+    pub durability: u32,
+}
 #[derive(Debug, Clone, Copy)]
 pub struct GameplaySliceLimits {
     pub gameplay: GameplayLimits,
@@ -191,6 +201,7 @@ pub enum GameplaySliceError {
     Pending(TeleportPendingError),
     Gameplay(gameplay::GameplayError),
     Inventory(gameplay_inventory::InventoryCodecError),
+    Entity(ironleaf_java::item_entities::EntityCodecError),
     Sequence(SequenceError),
     InventoryRequest(play_inventory_request::InventoryRequestError),
     InventoryTransaction(FractionalError),
@@ -277,6 +288,7 @@ pub enum ActionRefusal {
     Sequence(SequenceError),
     UnsupportedHand,
     UnsupportedItemUse,
+    UnsupportedMiningConditions,
     SelectedEmptySlot,
     PlayerBody,
     WorldBorder,
@@ -369,6 +381,19 @@ impl OutputPacket {
         packet.length = encoded.as_bytes().len();
         Ok(packet)
     }
+    fn entity(
+        value: ironleaf_java::item_entities::ItemEntityPacket,
+    ) -> Result<Self, GameplaySliceError> {
+        let encoded =
+            ironleaf_java::item_entities::encode(value, 128).map_err(GameplaySliceError::Entity)?;
+        let mut packet = Self {
+            id: value.id(),
+            ..Self::EMPTY
+        };
+        packet.bytes[..encoded.len()].copy_from_slice(&encoded);
+        packet.length = encoded.len();
+        Ok(packet)
+    }
 }
 
 #[derive(Debug)]
@@ -379,6 +404,10 @@ pub struct GameplaySlice {
     host: SliceHost,
     locomotion: Locomotion,
     mapping: GameplayMapping,
+    tool: Option<ToolProjection>,
+    player_entity: i32,
+    visible_drops: [u64; 256],
+    visible_count: usize,
     limits: GameplaySliceLimits,
     sequence: ActionTracking,
     teleport: TeleportPending,
@@ -459,7 +488,14 @@ impl GameplaySlice {
         ground
             .validate_body(|cell| host.editor().block(cell) != Ok(mapping.default_state))
             .map_err(GameplaySliceError::GroundMotion)?;
-        Self::build(host, mapping, limits, Locomotion::Ground(ground), None)
+        Self::build(
+            host,
+            mapping,
+            limits,
+            Locomotion::Ground(ground),
+            None,
+            None,
+        )
     }
     /// Trusted explicit mode only. The host must already own a validated motion
     /// model/profile; this constructor selects no profile or native activation.
@@ -481,6 +517,7 @@ impl GameplaySlice {
             limits,
             Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
             None,
+            None,
         )
     }
     fn build(
@@ -489,12 +526,17 @@ impl GameplaySlice {
         limits: GameplaySliceLimits,
         locomotion: Locomotion,
         mining: Option<ironleaf_integration::mining_progress::MiningProgress>,
+        tool: Option<ToolProjection>,
     ) -> Result<Self, GameplaySliceError> {
         Self::validate_mapping(&host, mapping)?;
         let owner = Self {
             host,
             locomotion,
             mapping,
+            tool,
+            player_entity: 1,
+            visible_drops: [0; 256],
+            visible_count: 0,
             limits,
             sequence: mining.map_or_else(
                 || ActionTracking::Legacy(ActionSequence::new()),
@@ -542,6 +584,9 @@ impl GameplaySlice {
     }
     pub fn mapping(&self) -> GameplayMapping {
         self.mapping
+    }
+    pub fn tool_projection(&self) -> Option<ToolProjection> {
+        self.tool
     }
     pub fn host(&self) -> &SliceHost {
         &self.host
@@ -691,7 +736,7 @@ impl GameplaySlice {
         self.host.network_input(input)
     }
     fn install(&mut self, packets: &[OutputPacket]) {
-        // Private callers only: empty queue and fixed <=4 packet plans preflighted.
+        // Private callers only: empty queue and fixed <=8 packet plans preflighted.
         // Any published correction or other response interrupts item-free drag
         // intent. Output preparation failure never reaches this publication.
         self.inventory_drag = None;
@@ -715,6 +760,9 @@ impl GameplaySlice {
                     && stack.wear().is_none() =>
             {
                 Ok(stack.count() as u8)
+            }
+            Some(stack) if Self::project_stack(self.mapping, self.tool, Some(stack))?.is_some() => {
+                Ok(0)
             }
             _ => Err(GameplaySliceError::Mapping),
         }
@@ -743,6 +791,7 @@ impl GameplaySlice {
     }
     fn project_stack(
         mapping: GameplayMapping,
+        tool: Option<ToolProjection>,
         stack: Option<Stack>,
     ) -> Result<Option<InventoryStack>, GameplaySliceError> {
         match stack {
@@ -751,6 +800,23 @@ impl GameplaySlice {
                 Ok(Some(InventoryStack {
                     count: s.count() as u8,
                     item_id: mapping.item_id,
+                    damage: None,
+                }))
+            }
+            Some(s)
+                if tool.is_some_and(|tool| {
+                    s.item() == tool.item
+                        && s.count() == 1
+                        && s.wear()
+                            .is_some_and(|wear| wear.maximum() == tool.durability)
+                }) =>
+            {
+                let tool = tool.ok_or(GameplaySliceError::Mapping)?;
+                let wear = s.wear().ok_or(GameplaySliceError::Mapping)?;
+                Ok(Some(InventoryStack {
+                    count: 1,
+                    item_id: tool.item_id,
+                    damage: (wear.damage() != 0).then_some(wear.damage()),
                 }))
             }
             _ => Err(GameplaySliceError::Mapping),
@@ -758,6 +824,7 @@ impl GameplaySlice {
     }
     fn snapshot_for(
         mapping: GameplayMapping,
+        tool: Option<ToolProjection>,
         limits: InventoryLimits,
         state: i32,
         inventory: &Inventory,
@@ -768,13 +835,13 @@ impl GameplaySlice {
         for (index, stack) in inventory.slots().iter().copied().enumerate() {
             let menu = InventoryLayout::player_custody_menu_index(index)
                 .map_err(|_| GameplaySliceError::Mapping)? as usize;
-            slots[menu] = Self::project_stack(mapping, stack)?;
+            slots[menu] = Self::project_stack(mapping, tool, stack)?;
         }
         OutputPacket::inventory(
             &InventoryPayload::Content(ContainerContent {
                 state_id: state,
                 slots,
-                carried: Self::project_stack(mapping, cursor)?,
+                carried: Self::project_stack(mapping, tool, cursor)?,
             }),
             limits,
         )
@@ -786,6 +853,7 @@ impl GameplaySlice {
             .map_err(|_| GameplaySliceError::ActorUnavailable)?;
         Self::snapshot_for(
             self.mapping,
+            self.tool,
             self.limits.inventory,
             state,
             actor.inventory,
@@ -801,6 +869,7 @@ impl GameplaySlice {
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let mapping = self.mapping;
+        let tool = self.tool;
         let limits = self.limits.inventory;
         let candidate = self
             .host
@@ -808,6 +877,7 @@ impl GameplaySlice {
             .map_err(GameplaySliceError::InventoryTransaction)?;
         let packet = Self::snapshot_for(
             mapping,
+            tool,
             limits,
             state,
             candidate.inventory(),
@@ -869,7 +939,7 @@ impl GameplaySlice {
         // Claims never install components. Refuse this unsupported profile even
         // for current-state clicks, instead of silently performing a plain-item
         // action while discarding the client's nonempty component patch.
-        if request.opaque_components {
+        if self.unsupported_components(&request) {
             return self.refuse_inventory(InventoryRefusal::UnsupportedComponents);
         }
         if let Some(reason) = self.inventory_base_refusal(request.state_id) {
@@ -909,7 +979,7 @@ impl GameplaySlice {
             4..=6 => (DistributionPolicy::OneEach, request.button - 4),
             _ => return self.refuse_inventory(InventoryRefusal::UnsupportedMode),
         };
-        if request.opaque_components {
+        if self.unsupported_components(request) {
             return self.refuse_inventory(InventoryRefusal::UnsupportedComponents);
         }
         if let Some(reason) = self.inventory_base_refusal(request.state_id) {
@@ -919,11 +989,7 @@ impl GameplaySlice {
             return self.refuse_inventory(InventoryRefusal::DragPhase);
         };
         let unchanged_prediction = request.changed_mask == 0
-            && request.carried
-                == Some(play_inventory_request::PredictedStack {
-                    item_id: self.mapping.item_id,
-                    count: cursor.count(),
-                });
+            && request.carried == Self::predict_stack(self.mapping, self.tool, Some(cursor));
         if phase == 0 {
             // Start/end do not select a destination. Accept the structurally
             // decoded sentinel or menu scalar without inventing a -999-only rule.
@@ -965,7 +1031,8 @@ impl GameplaySlice {
                 .map_err(|_| GameplaySliceError::ActorUnavailable)?
                 .inventory;
             let eligible = inventory.slots()[slot].is_none_or(|stack| {
-                stack.item() == cursor.item() && stack.count() < inventory.max_count()
+                stack.same_item(cursor)
+                    && stack.count() < stack.effective_max_count(inventory.max_count())
             });
             if !eligible || (!drag.targets.contains(slot) && drag.targets.len() >= cursor.count()) {
                 return self.refuse_inventory(InventoryRefusal::DragTarget);
@@ -1036,6 +1103,7 @@ impl GameplaySlice {
         let mut before_slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
         before_slots[..owned_slots].copy_from_slice(before);
         let mapping = self.mapping;
+        let tool = self.tool;
         let mut history = if current {
             InventoryClickHistory::EMPTY
         } else {
@@ -1059,9 +1127,10 @@ impl GameplaySlice {
         };
         let refused = if !current && history.contains(key) {
             Some(InventoryRefusal::Replay)
-        } else if (!current || require_prediction)
+        } else if (!current || require_prediction || tool.is_some())
             && !Self::prediction_matches(
                 mapping,
+                tool,
                 request,
                 &before_slots,
                 &slots,
@@ -1078,6 +1147,7 @@ impl GameplaySlice {
         }
         let packet = Self::snapshot_for(
             mapping,
+            tool,
             self.limits.inventory,
             state,
             candidate.inventory(),
@@ -1097,6 +1167,7 @@ impl GameplaySlice {
     }
     fn prediction_matches(
         mapping: GameplayMapping,
+        tool: Option<ToolProjection>,
         request: &play_inventory_request::InventoryRequest,
         before: &[Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS],
         after: &[Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS],
@@ -1105,12 +1176,7 @@ impl GameplaySlice {
         if request.opaque_components {
             return false;
         }
-        let project = |stack: Option<Stack>| {
-            stack.map(|stack| play_inventory_request::PredictedStack {
-                item_id: mapping.item_id,
-                count: stack.count(),
-            })
-        };
+        let project = |stack| Self::predict_stack(mapping, tool, stack);
         if request.carried != project(cursor) {
             return false;
         }
@@ -1128,6 +1194,31 @@ impl GameplaySlice {
             }
         }
         request.changed_mask == changed_mask
+    }
+    fn unsupported_components(&self, request: &play_inventory_request::InventoryRequest) -> bool {
+        request.opaque_components
+            || (self.tool.is_none()
+                && request
+                    .predicted_slots
+                    .iter()
+                    .copied()
+                    .chain([request.carried])
+                    .flatten()
+                    .any(|s| s.damage_hash.is_some()))
+    }
+    fn predict_stack(
+        mapping: GameplayMapping,
+        tool: Option<ToolProjection>,
+        stack: Option<Stack>,
+    ) -> Option<play_inventory_request::PredictedStack> {
+        Self::project_stack(mapping, tool, stack)
+            .ok()
+            .flatten()
+            .map(|s| play_inventory_request::PredictedStack {
+                item_id: s.item_id,
+                count: u32::from(s.count),
+                damage_hash: s.damage.map(play_inventory_request::damage_hash),
+            })
     }
     /// Explicit listener tick only: a maximum receipt sequence, never success.
     /// Preencode before consuming the pending receipt.
@@ -1369,6 +1460,11 @@ impl GameplaySlice {
         // Everything fallible is complete. The fixed outbox has room for these
         // two packets, and every prepared owner is exclusively borrowed.
         movement.commit();
+        if self.tool.is_some() && !report.motion.snapshot.grounded {
+            if let ActionTracking::Resource(progress) = &mut self.sequence {
+                progress.cancel();
+            }
+        }
         let mut packets = [OutputPacket::EMPTY; 2];
         let mut count = 0;
         if let Some(packet) = acknowledgement {
@@ -1397,6 +1493,12 @@ impl GameplaySlice {
     pub fn tick(&mut self) -> Result<bool, GameplaySliceError> {
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
+        }
+        if self.tool.is_some()
+            && self.teleport.pending().is_none()
+            && self.resource_entities_tick()?
+        {
+            return Ok(true);
         }
         if matches!(self.locomotion, Locomotion::Motion(_)) {
             return self.motion_tick();
@@ -1474,6 +1576,7 @@ impl GameplaySlice {
                     Some(InventoryStack {
                         count,
                         item_id: self.mapping.item_id,
+                        damage: None,
                     })
                 },
             }),
@@ -1968,14 +2071,15 @@ impl GameplaySlice {
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let success_slot = self.slot(next_state, count.saturating_sub(1))?;
-        let current_slot =
-            if value.hand == 1 && self.host.inventory_layout().offhand_slot().is_some() {
-                // Unsupported offhand placement may still have been predicted by
-                // the client. Correct its owned slot too without authorizing use.
-                self.snapshot(self.inventory_state, count)?
-            } else {
-                self.slot(self.inventory_state, count)?
-            };
+        let current_slot = if self.tool.is_some()
+            || (value.hand == 1 && self.host.inventory_layout().offhand_slot().is_some())
+        {
+            // Unsupported offhand placement may still have been predicted by
+            // the client. Correct its owned slot too without authorizing use.
+            self.snapshot(self.inventory_state, count)?
+        } else {
+            self.slot(self.inventory_state, count)?
+        };
         let refusal = if value.hand != 0 {
             Some(ActionRefusal::UnsupportedHand)
         } else if count == 0 {

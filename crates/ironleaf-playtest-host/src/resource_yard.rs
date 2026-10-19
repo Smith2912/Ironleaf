@@ -1,0 +1,148 @@
+//! Original controlled resource-yard assembly from qualified finite26.3 facts.
+//! An authored yard is not vanilla terrain or a production activation.
+use super::*;
+use ironleaf_integration::{
+    fractional_survival::ResourceModeConfig,
+    mining_harvest::HarvestPolicy,
+    mining_progress::MiningTiming,
+    mining_resources::{MiningResourceProfile, MiningResources, ResourceView},
+    resource_custody::ResourceSessionSnapshot,
+};
+use ironleaf_sim::{
+    ground_items::GroundItems,
+    inventory::{Stack, ToolWear},
+    player_motion::MotionProfile,
+};
+
+fn tool() -> ToolProjection {
+    ToolProjection {
+        item: ItemId(24),
+        item_id: 733,
+        durability: 131,
+    }
+}
+fn yard_mapping() -> GameplayMapping {
+    GameplayMapping {
+        fill_id: 14,
+        item_id: 62,
+        ..mapping()
+    }
+}
+/// Qualified normal-air scalar subset with a separate original four-block
+/// travel bound. Full-cube collision and horizontal policy remain original;
+/// fluids, effects, steps and complete vanilla movement parity are unfinished.
+pub fn resource_yard_motion_profile() -> Result<MotionProfile, String> {
+    MotionProfile::new(0.41999998688697815, 0.08, 0.9800000190734863, 4.0).map_err(show)
+}
+/// Finite controlled policy: one material/tool, eight-unit local stack cap,
+/// stationary drops and bounded pickup. Timing qualification is documented
+/// separately from vanilla server leniency and environmental modifiers.
+pub fn resource_yard_config() -> Result<ResourceModeConfig, String> {
+    ResourceModeConfig::new(
+        MiningResourceProfile::new(BlockState(9), ItemId(23), 8, ItemId(24), 131).map_err(show)?,
+        // Pinned grounded/no-effects early-stop readiness: inclusive source
+        // samples140/11 translate to139/10 elapsed intervals. This controlled
+        // refusal policy does not implement vanilla's delayed-completion path.
+        MiningTiming::new(139, 10).map_err(show)?,
+        HarvestPolicy {
+            wear_cost: 1,
+            pickup_delay: 10,
+            maximum_staged_slots: 41,
+            maximum_staged_entries: MAXIMUM_WORLD_ENTRIES,
+        },
+        16,
+        128,
+        2.0,
+    )
+    .map_err(show)
+}
+pub fn assemble_resource_yard(
+    policy: ironleaf_session_policy::SessionPolicy,
+    profile: MotionProfile,
+) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    let config = resource_yard_config()?;
+    let mut parts = host()?.into_motion_session_parts().map_err(show)?;
+    parts
+        .actor
+        .inventory
+        .set_slot(
+            1,
+            Some(Stack::tool(
+                ItemId(24),
+                ToolWear::new(0, 131).map_err(show)?,
+            )),
+        )
+        .map_err(show)?;
+    let ground = GroundItems::new(16, 128).map_err(show)?;
+    let ledger = MiningResources::fresh(
+        config.profile(),
+        ResourceView {
+            editor: &parts.editor,
+            inventory: &parts.actor.inventory,
+            cursor: parts.cursor.cursor(),
+            ground: ground.items(),
+        },
+    )
+    .map_err(show)?;
+    parts.resources = Some(ResourceSessionSnapshot::capture(&ground, &ledger).map_err(show)?);
+    let host = SliceHost::restore_resource_mode(parts, hand_context(), config, Some((profile, 0)))
+        .map_err(show)?
+        .with_policy(policy)
+        .map_err(show)?;
+    let bootstrap = CandidateBootstrap::new_resource_motion(
+        host,
+        yard_mapping(),
+        tool(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)?;
+    Ok((exchange()?, bootstrap))
+}
+pub(super) fn bootstrap_from_resource_yard_session(
+    saved: &ironleaf_host::session_custody::SessionCustody,
+    policy: ironleaf_session_policy::SessionPolicy,
+    profile: MotionProfile,
+    config: ResourceModeConfig,
+) -> Result<CandidateBootstrap, String> {
+    if config != resource_yard_config()? {
+        return Err("resource yard policy mismatch".into());
+    }
+    let resources = saved
+        .resource_snapshot()
+        .ok_or("resource custody missing")?;
+    if resources.ledger.profile != config.profile()
+        || resources.ledger.tool_budget != 1
+        || saved.motion_snapshot().is_none()
+    {
+        return Err("resource yard custody mismatch".into());
+    }
+    let parts = resource_parts_from_saved(saved)?;
+    let host = SliceHost::restore_resource_mode(
+        parts,
+        hand_context(),
+        config,
+        Some((profile, resources.ground.tick)),
+    )
+    .map_err(show)?
+    .with_policy(policy)
+    .map_err(show)?;
+    CandidateBootstrap::new_resource_motion(
+        host,
+        yard_mapping(),
+        tool(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)
+}

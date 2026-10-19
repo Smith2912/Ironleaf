@@ -33,14 +33,17 @@ fn exact_46_slot_snapshot_preserves_hotbar_and_last_slot_and_empty_patch() -> Re
     value.slots[HOTBAR_START] = Some(InventoryStack {
         count: 8,
         item_id: 303,
+        damage: None,
     });
     value.slots[44] = Some(InventoryStack {
         count: 1,
         item_id: 404,
+        damage: None,
     });
     value.slots[45] = Some(InventoryStack {
         count: 2,
         item_id: 505,
+        damage: None,
     });
     let packet = InventoryPayload::Content(value.clone());
     let raw = encode_inventory_payload(&packet, limits()).map_err(show)?;
@@ -77,6 +80,7 @@ fn fixed_array_maximum_ids_counts_and_exact_payload_caps() -> Result<(), String>
         slots: [Some(InventoryStack {
             count: 8,
             item_id: i32::MAX,
+            damage: None,
         }); MENU_SLOTS],
         carried: None,
     });
@@ -188,7 +192,7 @@ fn malformed_full_consumption_and_noncanonical_varints_are_refused() -> Result<(
 #[test]
 fn unknown_components_and_truncated_cursor_stay_closed() {
     for tail in [
-        &[1, 7, 1][..],
+        &[1, 7, 2][..],
         &[1, 7, 0, 1][..],
         &[1, 7, 0x80, 0, 0][..],
         &[1, 7, 0, 0x80, 0][..],
@@ -250,14 +254,17 @@ fn original_container_state_stack_and_selected_policies_are_explicit() {
         InventoryStack {
             count: 0,
             item_id: 7,
+            damage: None,
         },
         InventoryStack {
             count: 9,
             item_id: 7,
+            damage: None,
         },
         InventoryStack {
             count: 1,
             item_id: -1,
+            damage: None,
         },
     ] {
         let mut value = content();
@@ -287,6 +294,7 @@ fn single_menu_slot_exact_literals_boundaries_and_full_consumption() -> Result<(
         stack: Some(InventoryStack {
             count: 8,
             item_id: 303,
+            damage: None,
         }),
     });
     let literal = [0, 0x80, 1, 0, 45, 8, 0xaf, 2, 0, 0];
@@ -333,6 +341,7 @@ fn single_menu_slot_exact_literals_boundaries_and_full_consumption() -> Result<(
         stack: Some(InventoryStack {
             count: 8,
             item_id: i32::MAX,
+            damage: None,
         }),
     });
     let bytes = encode_inventory_payload(&max, limits()).map_err(show)?;
@@ -410,7 +419,7 @@ fn single_menu_slot_refuses_ranges_noncanonical_fields_and_unknown_patches() {
             Some(error)
         );
     }
-    for tail in [&[1, 7, 1][..], &[1, 7, 0, 1][..]] {
+    for tail in [&[1, 7, 2][..], &[1, 7, 0, 1][..]] {
         let mut bytes = vec![0, 0, 0, 36];
         bytes.extend_from_slice(tail);
         assert_eq!(
@@ -425,6 +434,7 @@ fn single_menu_slot_refuses_ranges_noncanonical_fields_and_unknown_patches() {
             Some(InventoryStack {
                 count: 0,
                 item_id: 7,
+                damage: None,
             }),
             InventoryCodecError::StackCount,
         ),
@@ -433,6 +443,7 @@ fn single_menu_slot_refuses_ranges_noncanonical_fields_and_unknown_patches() {
             Some(InventoryStack {
                 count: 9,
                 item_id: 7,
+                damage: None,
             }),
             InventoryCodecError::StackCount,
         ),
@@ -441,6 +452,7 @@ fn single_menu_slot_refuses_ranges_noncanonical_fields_and_unknown_patches() {
             Some(InventoryStack {
                 count: 1,
                 item_id: -1,
+                damage: None,
             }),
             InventoryCodecError::ItemId,
         ),

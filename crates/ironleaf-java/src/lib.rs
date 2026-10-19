@@ -15,6 +15,7 @@ pub mod driver;
 pub mod gameplay;
 pub mod gameplay_inventory;
 mod initialization_tags;
+pub mod item_entities;
 pub mod join;
 pub mod level_setup;
 pub mod login;

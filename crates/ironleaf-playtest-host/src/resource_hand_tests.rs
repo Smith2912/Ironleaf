@@ -1,4 +1,6 @@
 //! Original finite policy regressions; synthetic identities are not authentication.
+#[path = "resource_yard_tests.rs"]
+mod resource_yard_tests;
 use super::*;
 use ironleaf_host::{candidate_bootstrap::CandidateBootstrap, slice::SliceHost};
 use ironleaf_integration::{

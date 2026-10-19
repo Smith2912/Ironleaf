@@ -1,4 +1,6 @@
 //! Original codec/controller simulations. No framing, native auth or client run.
+#[path = "resource_client_controller_tests.rs"]
+mod resource_client_controller_tests;
 use super::*;
 use ironleaf_integration::{
     actors::ActorState,

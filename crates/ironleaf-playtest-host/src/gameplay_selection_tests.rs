@@ -251,6 +251,13 @@ fn selector_builds_actual_owned_modes_with_callers_fixed_policy_and_eight_items(
                     assert_eq!(saved.ground.tick, 0);
                     assert!(saved.ground.entries.is_empty());
                 }
+                GameplayMode::ResourceYard { profile } => {
+                    assert_eq!(host.motion_profile(), Some(profile));
+                    assert_eq!(
+                        host.resource_config(),
+                        Some(assembly::resource_yard_config()?)
+                    );
+                }
             }
         }
     }

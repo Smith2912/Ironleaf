@@ -11,6 +11,21 @@ pub const MAXIMUM_PAYLOAD_BYTES: usize = 4096;
 pub const MENU_SLOTS: usize = 46;
 const MAXIMUM_COMPONENTS: usize = 256;
 
+/// Original scalar CRC32C for the pinned typed-integer prediction domain:
+/// integer tag8 followed by the value's four little-endian bytes. This hash is
+/// not item authority, cryptographic authentication or a resource identity.
+pub fn damage_hash(damage: u32) -> u32 {
+    let bytes = damage.to_le_bytes();
+    let mut crc = u32::MAX;
+    for byte in [8, bytes[0], bytes[1], bytes[2], bytes[3]] {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0x82f6_3b78 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InventoryRequest {
     pub state_id: i32,
@@ -21,15 +36,19 @@ pub struct InventoryRequest {
     pub changed_mask: u64,
     pub predicted_slots: [Option<PredictedStack>; MENU_SLOTS],
     pub carried: Option<PredictedStack>,
-    /// Unknown hashes cannot verify this host's component-free item profile.
+    /// Unsupported schemas remain opaque. A recognized damage hash is still
+    /// only a claim until compared with a server-derived candidate.
     pub opaque_components: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PredictedStack {
     pub item_id: i32,
     pub count: u32,
+    /// Untrusted typed-value hash for the sole admitted DAMAGE addition.
+    /// Equality is useful only against a server-derived expected stack.
+    pub damage_hash: Option<u32>,
 }
-const _: () = assert!(core::mem::size_of::<InventoryRequest>() <= 1024);
+const _: () = assert!(core::mem::size_of::<InventoryRequest>() <= 1536);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryRequestError {
     PayloadLimit,
@@ -98,6 +117,8 @@ fn hashed_stack(
         return Err(InventoryRequestError::Components);
     }
     let mut added = [-1; MAXIMUM_COMPONENTS];
+    let mut damage_hash = None;
+    let mut opaque = false;
     for index in 0..additions as usize {
         let id = component(r)?;
         if added[..index].contains(&id) {
@@ -105,7 +126,12 @@ fn hashed_stack(
         }
         added[index] = id;
         // Component values are fixed big-endian hashes, not component schemas.
-        fixed::<4>(r)?;
+        let hash = u32::from_be_bytes(fixed::<4>(r)?);
+        if id == 3 && additions == 1 && count == 1 {
+            damage_hash = Some(hash);
+        } else {
+            opaque = true;
+        }
     }
     let removals = varint(r)?;
     if !(0..=MAXIMUM_COMPONENTS as i32).contains(&removals) {
@@ -123,8 +149,9 @@ fn hashed_stack(
         Some(PredictedStack {
             item_id,
             count: count as u32,
+            damage_hash,
         }),
-        additions != 0 || removals != 0,
+        opaque || removals != 0,
     ))
 }
 /// Fully parses one menu0 request with at most46 unique slot predictions and

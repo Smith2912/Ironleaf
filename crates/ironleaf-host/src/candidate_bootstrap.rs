@@ -115,12 +115,31 @@ pub struct CandidateBootstrap {
     batch_received: bool,
     loaded: bool,
 }
+#[derive(Clone, Copy)]
 enum BootstrapMode {
     Ground,
     Motion,
     ResourceHandMotion,
+    ResourceMotion(crate::gameplay_slice::ToolProjection),
 }
 impl CandidateBootstrap {
+    pub fn new_resource_motion(
+        host: SliceHost,
+        mapping: GameplayMapping,
+        tool: crate::gameplay_slice::ToolProjection,
+        spec: BootstrapSpec,
+        limits: BootstrapLimits,
+        credits: &mut ProjectionCredits,
+    ) -> Result<Self, BootstrapError> {
+        Self::build(
+            host,
+            mapping,
+            spec,
+            limits,
+            credits,
+            BootstrapMode::ResourceMotion(tool),
+        )
+    }
     #[allow(clippy::result_large_err)]
     pub fn into_session_parts(
         self,
@@ -194,7 +213,16 @@ impl CandidateBootstrap {
         if limits.maximum_bytes > MAXIMUM_BOOTSTRAP_BYTES {
             return Err(BootstrapError::InvalidLimits);
         }
-        if mapping.default_id != 0 || mapping.fill_id != 1 || mapping.item_id != 1 {
+        let qualified = match mode {
+            BootstrapMode::ResourceMotion(tool) => {
+                mapping.fill_id == 14
+                    && mapping.item_id == 62
+                    && tool.item_id == 733
+                    && tool.durability == 131
+            }
+            _ => mapping.fill_id == 1 && mapping.item_id == 1,
+        };
+        if mapping.default_id != 0 || !qualified {
             return Err(BootstrapError::Mapping);
         }
         let context = host.context();
@@ -351,6 +379,13 @@ impl CandidateBootstrap {
             BootstrapMode::ResourceHandMotion => {
                 GameplaySlice::new_resource_hand_motion(host, mapping, limits.gameplay)
             }
+            BootstrapMode::ResourceMotion(tool) => GameplaySlice::new_resource_motion(
+                host,
+                mapping,
+                tool,
+                limits.gameplay,
+                spec.player_id,
+            ),
         }
         .map_err(BootstrapError::Gameplay)?;
         let inventory = gameplay.pop_output().ok_or(BootstrapError::Mapping)?;

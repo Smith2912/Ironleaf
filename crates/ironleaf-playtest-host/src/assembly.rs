@@ -23,6 +23,11 @@ use ironleaf_nbt::NbtLimits;
 use ironleaf_sim::inventory::ItemId;
 use ironleaf_wire::frame::FrameLimits;
 use ironleaf_world::flat::{FlatCredits, FlatLimits, FlatSpec};
+#[path = "resource_yard.rs"]
+mod resource_yard;
+pub use resource_yard::{
+    assemble_resource_yard, resource_yard_config, resource_yard_motion_profile,
+};
 
 /// Build the fixed minecraft/core/26.3 exchange and twenty-four original bootstrap
 /// roles. Incoming KnownPacks must match its exact tuple before omitted registry
@@ -55,6 +60,7 @@ pub fn assemble_gameplay(
         GameplayMode::ResourceHand { profile, resources } => {
             assemble_resource_hand_motion(policy, profile, resources)
         }
+        GameplayMode::ResourceYard { profile } => assemble_resource_yard(policy, profile),
     }
 }
 
@@ -163,6 +169,36 @@ pub fn bootstrap_from_resource_hand_session(
     {
         return Err("unsupported hand resource custody".into());
     }
+    let parts = resource_parts_from_saved(saved)?;
+    let host = SliceHost::restore_resource_mode(
+        parts,
+        hand_context(),
+        config,
+        Some((profile, resources.ground.tick)),
+    )
+    .map_err(show)?
+    .with_policy(policy)
+    .map_err(show)?;
+    CandidateBootstrap::new_resource_hand_motion(
+        host,
+        mapping(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)
+}
+
+fn resource_parts_from_saved(
+    saved: &ironleaf_host::session_custody::SessionCustody,
+) -> Result<ironleaf_integration::fractional_survival::FractionalSessionParts, String> {
+    let resources = saved
+        .resource_snapshot()
+        .ok_or("resource custody missing")?;
     let mut inventory =
         ironleaf_sim::inventory::Inventory::new(PLAYER_CUSTODY_SLOTS, PLAYER_CUSTODY_SLOTS, 8)
             .map_err(show)?;
@@ -195,27 +231,7 @@ pub fn bootstrap_from_resource_hand_session(
         motion: saved.motion_snapshot(),
         resources: Some(resources.clone()),
     };
-    let host = SliceHost::restore_resource_mode(
-        parts,
-        hand_context(),
-        config,
-        Some((profile, resources.ground.tick)),
-    )
-    .map_err(show)?
-    .with_policy(policy)
-    .map_err(show)?;
-    CandidateBootstrap::new_resource_hand_motion(
-        host,
-        mapping(),
-        BootstrapSpec {
-            player_id: 1,
-            seed: 0,
-            sea_level: 63,
-        },
-        limits(),
-        &mut budget(),
-    )
-    .map_err(show)
+    Ok(parts)
 }
 
 /// Preauthentication reservation and postauthentication projection derive their
@@ -236,6 +252,14 @@ pub(crate) fn bootstrap_from_template(
             .host()
             .motion_profile()
             .ok_or("resource motion missing")?;
+        if template.gameplay().tool_projection().is_some() {
+            return resource_yard::bootstrap_from_resource_yard_session(
+                saved,
+                template.policy(),
+                profile,
+                config,
+            );
+        }
         return bootstrap_from_resource_hand_session(saved, template.policy(), profile, config);
     }
     match template.gameplay().host().motion_profile() {

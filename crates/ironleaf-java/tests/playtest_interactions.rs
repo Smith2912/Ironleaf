@@ -94,6 +94,7 @@ fn click_parses_entire_untrusted_prediction_without_importing_claims() -> Result
     let claimed = Some(inventory::PredictedStack {
         item_id: 123,
         count: 64,
+        damage_hash: None,
     });
     assert_eq!(r.predicted_slots[36], claimed);
     assert_eq!(r.carried, claimed);
@@ -116,7 +117,8 @@ fn empty_component_predictions_preserve_exact_changed_set_and_carried() -> Resul
         request.predicted_slots[9],
         Some(inventory::PredictedStack {
             item_id: 41,
-            count: 8
+            count: 8,
+            damage_hash: None,
         })
     );
     assert_eq!(request.carried, None);

@@ -14,4 +14,9 @@ pub enum GameplayMode {
         profile: MotionProfile,
         resources: ResourceModeConfig,
     },
+    /// Authored cobblestone yard with one stone pickaxe. Source selection only;
+    /// no launcher/default activation or execution authority is implied.
+    ResourceYard {
+        profile: MotionProfile,
+    },
 }

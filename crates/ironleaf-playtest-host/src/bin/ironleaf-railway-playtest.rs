@@ -44,9 +44,19 @@ fn main() -> ExitCode {
         eprintln!("Eligible UUID configuration refused");
         return ExitCode::from(78);
     };
+    // This dedicated controlled-test artifact selects the complete authored
+    // resource yard. Generic config constructors remain ground-only; no peer or
+    // environment value can choose a policy, registry map or resource budget.
+    let Ok(profile) = ironleaf_playtest_host::assembly::resource_yard_motion_profile() else {
+        eprintln!("Controlled resource movement profile refused");
+        return ExitCode::from(78);
+    };
+    let config = config.with_gameplay(
+        ironleaf_playtest_host::gameplay_mode::GameplayMode::ResourceYard { profile },
+    );
     if checking {
         println!(
-            "Original Railway worker config valid: TCP25565; fixed 60-second Play profile; explicit session policy; no storage/runtime/native/network started."
+            "Original Railway worker config valid: TCP25565; fixed 60-second Play profile; controlled cobblestone/resource yard; explicit session policy; no storage/runtime/native/network started."
         );
         return ExitCode::SUCCESS;
     }

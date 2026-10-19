@@ -1,0 +1,547 @@
+//! Original complete-controller simulations using artificial item/block mappings.
+//! Payload custody and v3 codec round trips are not a client, socket, native
+//! authentication, filesystem durability, or vanilla physics observation.
+use super::*;
+use ironleaf_java::gameplay_inventory::ContainerContent;
+use ironleaf_storage::playable::{decode_playable_record, encode_playable_record};
+
+fn tool() -> ToolProjection {
+    ToolProjection {
+        item: ItemId(24),
+        item_id: 733,
+        durability: 10,
+    }
+}
+fn client_owner(host: SliceHost) -> Result<GameplaySlice, String> {
+    let mut owner =
+        GameplaySlice::new_resource_motion(host, mapping(), tool(), limits(), 1).map_err(show)?;
+    drain(&mut owner);
+    Ok(owner)
+}
+fn ledger(owner: &GameplaySlice) -> Result<ResourceSessionSnapshot, String> {
+    owner
+        .host()
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or_else(|| "missing resources".into())
+}
+fn full_inventory(packets: &[OutputPacket]) -> Result<ContainerContent, String> {
+    let packet = packets
+        .iter()
+        .find(|p| p.id == 0x12)
+        .ok_or("full inventory packet")?;
+    match gameplay_inventory::decode_inventory_payload(
+        packet.id,
+        packet.as_bytes(),
+        limits().inventory,
+    )
+    .map_err(show)?
+    {
+        InventoryPayload::Content(value) => Ok(value),
+        value => Err(format!("not full inventory: {value:?}")),
+    }
+}
+fn packet_ids(packets: &[OutputPacket]) -> Vec<i32> {
+    packets.iter().map(|p| p.id).collect()
+}
+fn selected_wear(owner: &GameplaySlice) -> Result<Option<u32>, String> {
+    Ok(owner.host().actor().map_err(show)?.inventory.slots()[0]
+        .and_then(Stack::wear)
+        .map(ToolWear::damage))
+}
+fn start_and_wait(owner: &mut GameplaySlice, sequence: i32) -> Result<(), String> {
+    success(act(owner, 0, sequence)?)?;
+    drain(owner);
+    tick(owner)?;
+    tick(owner)?;
+    Ok(())
+}
+// Explicit synthetic initial custody, with a fresh ledger derived only after
+// these finite owned items are created. This is not a resume/refill operation.
+fn custom_host(
+    damage: u32,
+    ordinary_fill: Option<u32>,
+    drop_count: u32,
+    delay: u64,
+) -> Result<SliceHost, String> {
+    let mut parts = host(true, false)?
+        .into_motion_session_parts()
+        .map_err(show)?;
+    parts
+        .actor
+        .inventory
+        .set_slot(
+            0,
+            Some(Stack::tool(
+                ItemId(24),
+                ToolWear::new(damage, 10).map_err(show)?,
+            )),
+        )
+        .map_err(show)?;
+    if let Some(first) = ordinary_fill {
+        for slot in 1..36 {
+            let count = if slot == 1 { first } else { 8 };
+            parts
+                .actor
+                .inventory
+                .set_slot(slot, Some(Stack::new(ItemId(23), count).map_err(show)?))
+                .map_err(show)?;
+        }
+    }
+    let mut ground = GroundItems::new(8, 64).map_err(show)?;
+    if drop_count != 0 {
+        ground
+            .prepare_spawn(
+                0,
+                BlockPos { x: 8, y: 1, z: 8 },
+                Stack::new(ItemId(23), drop_count).map_err(show)?,
+                delay,
+            )
+            .map_err(show)?
+            .commit();
+    }
+    let resources = MiningResources::fresh(
+        config()?.profile(),
+        ResourceView {
+            editor: &parts.editor,
+            inventory: &parts.actor.inventory,
+            cursor: parts.cursor.cursor(),
+            ground: ground.items(),
+        },
+    )
+    .map_err(show)?;
+    parts.resources = Some(ResourceSessionSnapshot::capture(&ground, &resources).map_err(show)?);
+    SliceHost::restore_resource_mode(parts, CONTEXT, config()?, Some((physics()?, 0))).map_err(show)
+}
+
+#[test]
+fn timed_tool_finish_publishes_complete_harvest_plan_and_actual_committed_revision()
+-> Result<(), String> {
+    let mut owner = client_owner(host(true, false)?)?;
+    let initial = ledger(&owner)?;
+    assert_eq!(initial.ledger.spent_wear, 3);
+    start_and_wait(&mut owner, 1)?;
+    let before_actor = owner.host().actor().map_err(show)?.revision;
+    let report = act(&mut owner, 3, 2)?;
+    let GameplayReport::Action {
+        sequence: 2,
+        result: Ok(Some(SliceOutcome::Broken(broken))),
+    } = report
+    else {
+        return Err(format!("missing tool outcome: {report:?}"));
+    };
+    assert_eq!(
+        owner.host().editor().block(TARGET).map_err(show)?,
+        BlockState(2)
+    );
+    assert_eq!(selected_wear(&owner)?, Some(4));
+    assert_eq!(
+        broken.actor_revision,
+        owner.host().actor().map_err(show)?.revision
+    );
+    assert_eq!(broken.actor_revision, before_actor + 1);
+    assert_eq!(broken.remaining_items, 1);
+    let packets = drain(&mut owner);
+    assert_eq!(packet_ids(&packets), [0, 8, 0x12, 1, 0x65, 0]);
+    assert!(packets[0].as_bytes().is_empty() && packets[5].as_bytes().is_empty());
+    assert!(matches!(
+        gameplay::decode_clientbound(packets[1].id, packets[1].as_bytes(), limits().gameplay)
+            .map_err(show)?,
+        ClientboundGameplay::BlockUpdate { state_id: 0, .. }
+    ));
+    let inventory = full_inventory(&packets)?;
+    assert_eq!(inventory.state_id, owner.inventory_state());
+    assert_eq!(
+        inventory.slots[36],
+        Some(InventoryStack {
+            count: 1,
+            item_id: 733,
+            damage: Some(4)
+        })
+    );
+    assert_eq!(inventory.carried, None);
+    let ground = owner.host().ground_items();
+    assert_eq!(ground.len(), 1);
+    assert_eq!(ground[0].id, 1);
+    assert_eq!(ground[0].position, TARGET);
+    assert_eq!(ground[0].stack.count(), 1);
+    assert_eq!(ground[0].available_at, 4);
+    let spawn = packets[3].as_bytes();
+    assert_eq!(spawn[0], 17); // Original per-ground-ID projection, player ID1 excluded.
+    assert_eq!(spawn[17], 72);
+    assert_eq!(&spawn[18..26], &10.5_f64.to_be_bytes());
+    assert_eq!(&spawn[26..34], &1.25_f64.to_be_bytes());
+    assert_eq!(&spawn[34..42], &8.5_f64.to_be_bytes());
+    assert_eq!(&spawn[42..], &[0, 0, 0, 0, 0]);
+    assert_eq!(packets[4].as_bytes(), [17, 5, 8, 1, 8, 7, 1, 1, 0, 0, 0xff]);
+    let after = ledger(&owner)?;
+    assert_eq!(after.ledger.material_budget, initial.ledger.material_budget);
+    assert_eq!(after.ledger.tool_budget, initial.ledger.tool_budget);
+    assert_eq!(after.ledger.destroyed_material, 0);
+    assert_eq!(after.ledger.spent_wear, initial.ledger.spent_wear + 1);
+    assert_eq!(after.ledger.broken_tools, 0);
+    assert_eq!(owner.pending_ack(), Some(2));
+    Ok(())
+}
+
+#[test]
+fn tool_harvest_delay_then_full_pickup_admits_inventory_collect_remove_bundle() -> Result<(), String>
+{
+    let mut owner = client_owner(host(true, false)?)?;
+    start_and_wait(&mut owner, 1)?;
+    success(act(&mut owner, 3, 2)?)?;
+    drain(&mut owner);
+    let total_before = total(&owner)?;
+    let initial = ledger(&owner)?;
+    for next in [3, 4] {
+        let packets = tick(&mut owner)?;
+        assert!(!packets.iter().any(|p| matches!(p.id, 0x7f | 0x4e)));
+        assert_eq!(owner.ground_tick(), next);
+        assert_eq!(owner.host().ground_items().len(), 1);
+        assert_eq!(total(&owner)?, total_before);
+    }
+    let packets = tick(&mut owner)?;
+    assert_eq!(packet_ids(&packets), [0, 0x12, 0x7f, 0x4e, 0]);
+    assert_eq!(packets[2].as_bytes(), [17, 1, 1]);
+    assert_eq!(packets[3].as_bytes(), [1, 17]);
+    assert!(owner.host().ground_items().is_empty());
+    assert_eq!(owner.ground_tick(), 4); // Pickup is a separate admitted transaction.
+    assert_eq!(total(&owner)?, total_before + 1);
+    assert_eq!(
+        full_inventory(&packets)?.slots[37].map(|s| s.count),
+        Some(3)
+    );
+    let after = ledger(&owner)?;
+    assert_eq!(after.ledger.material_budget, initial.ledger.material_budget);
+    assert_eq!(after.ledger.spent_wear, initial.ledger.spent_wear);
+    assert_eq!(after.ledger.destroyed_material, 0);
+    assert_eq!(owner.visible_count, 0);
+    Ok(())
+}
+
+#[test]
+fn initially_saved_drop_pairs_once_and_full_inventory_does_not_stall_clock_or_mint()
+-> Result<(), String> {
+    let mut owner = client_owner(custom_host(3, Some(8), 3, 0)?)?;
+    let before = ledger(&owner)?;
+    let inventory = owner.host().actor().map_err(show)?.inventory.clone();
+    let packets = tick(&mut owner)?;
+    assert_eq!(packet_ids(&packets), [0, 1, 0x65, 0]);
+    assert_eq!(owner.ground_tick(), 0);
+    assert_eq!(owner.visible_count, 1);
+    for next in 1..=3 {
+        let packets = tick(&mut owner)?;
+        assert!(
+            !packets
+                .iter()
+                .any(|p| matches!(p.id, 1 | 0x65 | 0x7f | 0x4e | 0x12))
+        );
+        assert_eq!(owner.ground_tick(), next);
+        assert_eq!(owner.host().actor().map_err(show)?.inventory, &inventory);
+        let after = ledger(&owner)?;
+        assert_eq!(after.ledger, before.ledger);
+        assert_eq!(after.ground.entries, before.ground.entries);
+        assert_eq!(after.ground.revision, before.ground.revision);
+        assert_eq!(after.ground.next_id, before.ground.next_id);
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_pickup_updates_same_entity_stack_and_preserves_exact_remainder() -> Result<(), String> {
+    let mut owner = client_owner(custom_host(3, Some(7), 3, 0)?)?;
+    let before = ledger(&owner)?;
+    let count = total(&owner)?;
+    tick(&mut owner)?; // Initial pairing only.
+    let packets = tick(&mut owner)?;
+    assert_eq!(packet_ids(&packets), [0, 0x12, 0x65, 0]);
+    assert_eq!(packets[2].as_bytes(), [17, 5, 8, 1, 8, 7, 2, 1, 0, 0, 0xff]);
+    assert_eq!(
+        full_inventory(&packets)?.slots[37].map(|s| s.count),
+        Some(8)
+    );
+    assert_eq!(total(&owner)?, count + 1);
+    assert_eq!(owner.host().ground_items()[0].id, 1);
+    assert_eq!(owner.host().ground_items()[0].stack.count(), 2);
+    assert_eq!(owner.ground_tick(), 0);
+    assert_eq!(owner.visible_count, 1);
+    assert_eq!(
+        ledger(&owner)?.ledger.material_budget,
+        before.ledger.material_budget
+    );
+    assert_eq!(ledger(&owner)?.ledger.spent_wear, before.ledger.spent_wear);
+    let ground = owner.host().ground_items().to_vec();
+    let packets = tick(&mut owner)?;
+    assert!(
+        !packets
+            .iter()
+            .any(|p| matches!(p.id, 0x12 | 0x65 | 0x7f | 0x4e))
+    );
+    assert_eq!(owner.host().ground_items(), ground);
+    assert_eq!(owner.ground_tick(), 1);
+    assert_eq!(total(&owner)?, count + 1);
+    Ok(())
+}
+
+#[test]
+fn complete_output_preflight_failure_rolls_back_tool_finish_and_automatic_pickup()
+-> Result<(), String> {
+    let mut owner = client_owner(host(true, false)?)?;
+    start_and_wait(&mut owner, 1)?;
+    owner.limits.inventory.maximum_payload_bytes = 1;
+    let before = state(&owner)?;
+    let visible = (owner.visible_count, owner.visible_drops);
+    assert!(send(&mut owner, action(3, 2)?).is_err());
+    assert_eq!(state(&owner)?, before);
+    assert_eq!((owner.visible_count, owner.visible_drops), visible);
+    owner.limits.inventory = limits().inventory;
+    success(act(&mut owner, 3, 2)?)?; // Same sequence remains valid after discarded preparation.
+    drain(&mut owner);
+    tick(&mut owner)?;
+    tick(&mut owner)?;
+    owner.limits.inventory.maximum_payload_bytes = 1;
+    let before = state(&owner)?;
+    let visible = (owner.visible_count, owner.visible_drops);
+    assert!(owner.tick().is_err());
+    assert_eq!(state(&owner)?, before);
+    assert_eq!((owner.visible_count, owner.visible_drops), visible);
+    owner.limits.inventory = limits().inventory;
+    let packets = tick(&mut owner)?;
+    assert_eq!(packet_ids(&packets), [0, 0x12, 0x7f, 0x4e, 0]);
+    assert!(owner.host().ground_items().is_empty());
+    Ok(())
+}
+
+#[test]
+fn early_finish_receipt_replay_and_selected_tool_placement_cannot_spend_or_rebind_attempt()
+-> Result<(), String> {
+    let mut owner = client_owner(host(true, false)?)?;
+    success(act(&mut owner, 0, 1)?)?;
+    drain(&mut owner);
+    let initial = ledger(&owner)?;
+    rejected(act(&mut owner, 3, 2)?)?;
+    drain(&mut owner);
+    tick(&mut owner)?;
+    tick(&mut owner)?;
+    let before = state(&owner)?;
+    assert!(send(&mut owner, action(3, 2)?).is_err());
+    assert_eq!(state(&owner)?, before);
+    let attempt = progress(&owner)?.attempt();
+    rejected(send(&mut owner, placement(3)?).map_err(show)?)?;
+    drain(&mut owner);
+    assert_eq!(progress(&owner)?.attempt(), attempt);
+    assert_eq!(selected_wear(&owner)?, Some(3));
+    assert_eq!(ledger(&owner)?.ledger, initial.ledger);
+    assert_eq!(ledger(&owner)?.ground.entries, initial.ground.entries);
+    assert_eq!(owner.ground_tick(), 2);
+    success(act(&mut owner, 3, 4)?)?;
+    drain(&mut owner);
+    let before = state(&owner)?;
+    assert!(send(&mut owner, action(3, 4)?).is_err());
+    assert_eq!(state(&owner)?, before);
+    assert_eq!(selected_wear(&owner)?, Some(4));
+    Ok(())
+}
+
+#[test]
+fn final_wear_removes_tool_in_inventory_and_conserves_break_and_material_equations()
+-> Result<(), String> {
+    let mut owner = client_owner(custom_host(9, None, 0, 0)?)?;
+    let before = ledger(&owner)?;
+    start_and_wait(&mut owner, 1)?;
+    success(act(&mut owner, 3, 2)?)?;
+    let packets = drain(&mut owner);
+    assert_eq!(packet_ids(&packets), [0, 8, 0x12, 1, 0x65, 0]);
+    assert_eq!(full_inventory(&packets)?.slots[36], None);
+    assert_eq!(selected_wear(&owner)?, None);
+    assert_eq!(
+        owner.host().actor().map_err(show)?.inventory.slots()[0],
+        None
+    );
+    assert_eq!(packets[4].as_bytes(), [17, 5, 8, 1, 8, 7, 1, 1, 0, 0, 0xff]);
+    let after = ledger(&owner)?;
+    assert_eq!(after.ledger.material_budget, before.ledger.material_budget);
+    assert_eq!(after.ledger.tool_budget, 1);
+    assert_eq!(after.ledger.spent_wear, 10);
+    assert_eq!(after.ledger.broken_tools, 1);
+    assert_eq!(after.ledger.destroyed_material, 0);
+    assert_eq!(after.ground.entries.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn v3_codec_restore_preserves_wear_pending_drop_and_clock_but_requires_fresh_timed_start()
+-> Result<(), String> {
+    let mut owner = client_owner(host(true, false)?)?;
+    start_and_wait(&mut owner, 1)?;
+    success(act(&mut owner, 3, 2)?)?;
+    drain(&mut owner);
+    // Retire with a live attempt at a different, still-material target. The
+    // saved physical custody must not turn that old connection proof into a new
+    // connection's completed attempt.
+    let next_target = BlockPos { x: 10, y: 0, z: 8 };
+    let at = |status, sequence| -> Result<ServerboundGameplay, String> {
+        Ok(ServerboundGameplay::Action(gameplay::PlayerAction {
+            action: status,
+            packed_position: packed_position::pack(next_target.x, next_target.y, next_target.z)
+                .map_err(show)?,
+            face: 1,
+            sequence,
+        }))
+    };
+    success(send(&mut owner, at(0, 3)?).map_err(show)?)?;
+    drain(&mut owner);
+    assert!(progress(&owner)?.attempt().is_some());
+    let before = ledger(&owner)?;
+    let motion = owner.host().motion_snapshot();
+    let parts = owner.into_session_parts().map_err(show)?;
+    let custody = crate::session_custody::SessionCustody::from_motion_parts(parts, [0x31; 16]);
+    let record = custody.record([0x41; 16]).map_err(show)?;
+    let bytes = encode_playable_record(&record, crate::session_custody::LIMITS).map_err(show)?;
+    let record = decode_playable_record(&bytes, crate::session_custody::LIMITS).map_err(show)?;
+    let restored = crate::session_custody::SessionCustody::from_record(&record, 1).map_err(show)?;
+    assert!(restored.matches_identity(&[0x31; 16]));
+    assert_eq!(restored.resource_snapshot(), Some(&before));
+    assert_eq!(restored.motion_snapshot(), motion);
+    let host = SliceHost::restore_resource_mode(
+        restored.into_parts(),
+        CONTEXT,
+        config()?,
+        Some((physics()?, before.ground.tick)),
+    )
+    .map_err(show)?;
+    let mut owner = client_owner(host)?;
+    assert_eq!(ledger(&owner)?, before);
+    assert_eq!(owner.ground_tick(), 2);
+    assert_eq!(selected_wear(&owner)?, Some(4));
+    assert!(progress(&owner)?.attempt().is_none());
+    assert_eq!(progress(&owner)?.last_sequence(), None);
+    let packets = tick(&mut owner)?;
+    assert_eq!(packet_ids(&packets), [0, 1, 0x65, 0]);
+    assert_eq!(ledger(&owner)?, before);
+    rejected(send(&mut owner, at(3, 1)?).map_err(show)?)?;
+    drain(&mut owner);
+    assert_eq!(owner.host().ground_items(), before.ground.entries);
+    assert_eq!(selected_wear(&owner)?, Some(4));
+    assert_eq!(
+        owner.host().editor().block(next_target).map_err(show)?,
+        BlockState(9)
+    );
+    success(send(&mut owner, at(0, 2)?).map_err(show)?)?;
+    drain(&mut owner);
+    tick(&mut owner)?;
+    tick(&mut owner)?;
+    success(send(&mut owner, at(3, 3)?).map_err(show)?)?;
+    drain(&mut owner);
+    assert_eq!(
+        owner.host().editor().block(next_target).map_err(show)?,
+        BlockState(2)
+    );
+    assert_eq!(selected_wear(&owner)?, Some(5));
+    assert_eq!(owner.host().ground_items().len(), 2);
+    assert_eq!(
+        ledger(&owner)?.ledger.material_budget,
+        before.ledger.material_budget
+    );
+    Ok(())
+}
+
+#[test]
+fn selection_change_makes_old_tool_attempt_stale_without_spending_wear_or_material()
+-> Result<(), String> {
+    let mut owner = client_owner(host(true, false)?)?;
+    let before = ledger(&owner)?;
+    success(act(&mut owner, 0, 1)?)?;
+    drain(&mut owner);
+    assert!(progress(&owner)?.attempt().is_some());
+    for selected in [1, 0] {
+        send(&mut owner, ServerboundGameplay::SelectedSlot(selected)).map_err(show)?;
+        drain(&mut owner);
+    }
+    assert!(progress(&owner)?.attempt().is_none());
+    tick(&mut owner)?;
+    tick(&mut owner)?;
+    rejected(act(&mut owner, 3, 2)?)?;
+    drain(&mut owner);
+    assert_eq!(
+        owner.host().editor().block(TARGET).map_err(show)?,
+        BlockState(9)
+    );
+    assert_eq!(selected_wear(&owner)?, Some(3));
+    assert!(owner.host().ground_items().is_empty());
+    assert_eq!(ledger(&owner)?.ledger, before.ledger);
+    assert_eq!(progress(&owner)?.last_sequence(), Some(2));
+    let after = state(&owner)?;
+    assert!(send(&mut owner, action(3, 2)?).is_err());
+    assert_eq!(state(&owner)?, after);
+    Ok(())
+}
+
+#[test]
+fn jump_on_last_tool_interval_cancels_attempt_and_airborne_requests_cannot_harvest()
+-> Result<(), String> {
+    let mut owner = client_owner(host(true, false)?)?;
+    let before = ledger(&owner)?;
+    success(act(&mut owner, 0, 1)?)?;
+    drain(&mut owner);
+    tick(&mut owner)?;
+    assert_eq!(owner.ground_tick(), 1);
+    assert!(progress(&owner)?.attempt().is_some());
+    owner.trusted_ground_input(16).map_err(show)?;
+    tick(&mut owner)?;
+    assert_eq!(owner.ground_tick(), 2);
+    assert!(!owner.host().motion_snapshot().ok_or("motion")?.grounded);
+    assert!(progress(&owner)?.attempt().is_none());
+    for (status, sequence) in [(0, 2), (3, 3)] {
+        let report = act(&mut owner, status, sequence)?;
+        assert!(matches!(
+            report,
+            GameplayReport::Action {
+                result: Err(ActionRefusal::UnsupportedMiningConditions),
+                ..
+            }
+        ));
+        drain(&mut owner);
+    }
+    assert_eq!(selected_wear(&owner)?, Some(3));
+    assert_eq!(
+        owner.host().editor().block(TARGET).map_err(show)?,
+        BlockState(9)
+    );
+    assert!(owner.host().ground_items().is_empty());
+    assert_eq!(ledger(&owner)?.ledger, before.ledger);
+    owner.trusted_ground_input(0).map_err(show)?;
+    for _ in 0..12 {
+        if owner.host().motion_snapshot().ok_or("motion")?.grounded {
+            break;
+        }
+        tick(&mut owner)?;
+    }
+    assert!(
+        owner
+            .host()
+            .motion_snapshot()
+            .ok_or("landed motion")?
+            .grounded
+    );
+    rejected(act(&mut owner, 3, 4)?)?;
+    drain(&mut owner);
+    assert_eq!(selected_wear(&owner)?, Some(3));
+    start_and_wait(&mut owner, 5)?;
+    success(act(&mut owner, 3, 6)?)?;
+    drain(&mut owner);
+    assert_eq!(selected_wear(&owner)?, Some(4));
+    Ok(())
+}
+
+#[test]
+fn raw_tool_resource_item_alias_is_refused_at_explicit_projection_admission() -> Result<(), String>
+{
+    let mut alias = tool();
+    alias.item_id = mapping().item_id;
+    assert!(matches!(
+        GameplaySlice::new_resource_motion(host(true, false)?, mapping(), alias, limits(), 1),
+        Err(GameplaySliceError::Mapping)
+    ));
+    Ok(())
+}
