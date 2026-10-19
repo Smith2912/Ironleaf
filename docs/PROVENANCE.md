@@ -1119,3 +1119,34 @@ the product/build/runtime graph. Existing notices/exposure and their limits
 remain; no legal clean-room or rights-clearance guarantee follows. Real-client
 corrected tool/mining acceptance, merges/deployment and world-generation parity
 remain separate gates.
+
+## Original supplied amplitude and deviation public integration
+
+This isolated milestone reuses only the original amplitude-plan and deviation
+components frozen as422f3828443d2c5805e239dd5c68b6eac6323b04 and
+ed733766a19020d34206aef0d2e02dd5818bad3f. Both production modules and historical
+component documents retain their exact reviewed bytes. ROOT adds their public
+exports, changes two test imports to the public crate, adapts deviation test
+success/error helpers to the existing strict lint policy without changing their
+named cases or literal/error expectations, and adds one original cross-component
+regression and this integration account. The existing normal
+sampler and later root Perlin/RNG/positional changes are preserved; the older
+external tree is not merged over them.
+
+The retained finite normalization facts, precise prior exposure and versioned
+abs/sqrt API contracts remain the basis documented in ORIGINAL_AMPLITUDE_PLAN.md
+and ORIGINAL_NORMAL_DEVIATION.md. Selected literal deviation expectations come
+from the independent original exact-rational synthetic receipt eed755e924b40867
+1107da240d747812623c2a821b44b0ed770550280e378b4a. The new public-boundary test
+uses its1,2,3 vector after sparse original positions0,2,3 are retained. No
+reference implementation, generated dataset or executable enters the active
+product. This is not a genuine vanilla result or a runtime equivalence proof.
+
+No default world generation, target-stream reduction, power recipe or complete
+normalization is selected by these exports. The separately allocated factor
+component remains outside this milestone. The playable yard, authentication,
+inventory, save formats and root policies remain on their retained paths.
+Full terrain/biomes/surfaces/caves/aquifers/structures/features/neighbors and exact
+vanilla parity remain unfinished; genuine fixtures and paired comparisons are0.
+Independent component review and standalone tests precede this integration;
+final integrated Cargo/lint/build review is separately required.

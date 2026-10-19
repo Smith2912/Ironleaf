@@ -3,10 +3,12 @@
 //! The 16-cell horizontal partition is an original policy, not a claim of
 //! compatibility with a particular game release or persisted world format.
 
+pub mod amplitude_plan;
 pub mod flat;
 pub mod generation;
 pub mod java_numeric;
 pub mod noise_octaves;
+pub mod normal_deviation;
 pub mod normal_noise;
 pub mod perlin_construction;
 pub mod perlin_noise;
