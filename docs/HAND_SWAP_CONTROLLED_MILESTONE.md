@@ -36,5 +36,6 @@ preserve those bytes through container replacement.
 The later `COLLECT_TO_CURSOR_MILESTONE.md` connects bounded double-click
 collection. VOLUNTARY_DROP_CUSTODY_MILESTONE.md subsequently connects controls4/5
 and owned-menu/cursor drops through paired stationary ground custody.
-Release-use6, stab8, armor, crafting recipes and offhand item use/placement effects
-remain unfinished.
+HELD_ITEM_CONTROLLED_MILESTONE.md subsequently connects the one supported block
+placement from the owned offhand. Release-use6, stab8, armor, crafting recipes
+and general offhand item-use effects remain unfinished.

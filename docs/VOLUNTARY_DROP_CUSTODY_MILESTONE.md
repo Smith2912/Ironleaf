@@ -10,6 +10,10 @@ It builds on the checked F-key and collect-to-cursor milestones.
 Ordinary actions4/5 use sequence0 and the server-selected hotbar slot. Their
 packet target grants no slot, position or clock authority. Positive action
 sequences retain refusal and reconciliation; no drop receipt is fabricated.
+The later HELD_ITEM_CONTROLLED_MILESTONE.md corrects the efcb binding: ordinary
+action4 means all and5 means one. Efcb implementation/tests reversed these
+despite the retained facts; its automated passes do not qualify that binding.
+The frozen source/receipts remain preserved and that candidate was not deployed.
 Menu mode4 buttons0/1 remove one/all from an owned slot only with empty cursor.
 Outside slot-999 in modes0/1 drops the complete cursor with button0 or one with
 button1. Empty sources and held-cursor THROW have explicit checked no-op

@@ -2,6 +2,8 @@
 use super::*;
 #[path = "collect_cursor_tests.rs"]
 mod collect_cursor_tests;
+#[path = "held_item_placement_tests.rs"]
+mod held_item_placement_tests;
 #[path = "voluntary_drop_tests.rs"]
 mod voluntary_drop_tests;
 

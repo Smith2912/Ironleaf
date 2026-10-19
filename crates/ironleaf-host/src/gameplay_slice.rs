@@ -299,6 +299,9 @@ pub enum ActionRefusal {
     UnsupportedItemUse,
     UnsupportedMiningConditions,
     SelectedEmptySlot,
+    OffhandEmptySlot,
+    UnsupportedPlacementItem,
+    DeferredClose,
     DropUnavailable,
     PlayerBody,
     WorldBorder,
@@ -2015,8 +2018,10 @@ impl GameplaySlice {
                         error,
                     ))
                 })?;
+            // Retained26.3 control facts:4 drops all,5 drops one. Menu THROW
+            // buttons have a separate mapping and cannot select this policy.
             let report =
-                self.transact_drop(InventorySource::Slot(slot), value.action == 5, None)?;
+                self.transact_drop(InventorySource::Slot(slot), value.action == 4, None)?;
             return Ok(GameplayReport::Action {
                 sequence: 0,
                 result: if matches!(report, GameplayReport::InventoryRefused { .. }) {
@@ -2156,23 +2161,54 @@ impl GameplaySlice {
         let success_packet = packed
             .map(|p| self.update(p, self.mapping.fill_id))
             .transpose()?;
-        let count = self.count()?;
+        let selected_count = self.count()?;
+        let resource_mode = self.host.resource_config().is_some();
+        let complete_resource = resource_mode && self.tool.is_some();
+        let offhand = if complete_resource {
+            self.host.inventory_layout().offhand_slot()
+        } else {
+            None
+        };
+        let source_slot = match value.hand {
+            0 => Some(usize::from(self.selected)),
+            1 => offhand,
+            _ => None,
+        };
+        let actor = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?;
+        let source_stack =
+            source_slot.and_then(|slot| actor.inventory.slots().get(slot).copied().flatten());
+        let count = source_stack
+            .filter(|stack| stack.item() == self.mapping.item && stack.wear().is_none())
+            .map_or(0, Stack::count);
         let next_state = self
             .inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
-        let success_slot = self.slot(next_state, count.saturating_sub(1))?;
         let current_slot = if self.tool.is_some()
             || (value.hand == 1 && self.host.inventory_layout().offhand_slot().is_some())
         {
-            // Unsupported offhand placement may still have been predicted by
-            // the client. Correct its owned slot too without authorizing use.
-            self.snapshot(self.inventory_state, count)?
+            self.snapshot(self.inventory_state, selected_count)?
         } else {
-            self.slot(self.inventory_state, count)?
+            self.slot(self.inventory_state, selected_count)?
         };
-        let refusal = if value.hand != 0 {
+        // Complete tool/resource success uses the actual prepared inventory.
+        // Generic and hand-only success retain their existing slot projection.
+        let mut success_inventory = if complete_resource {
+            current_slot
+        } else {
+            self.slot(next_state, selected_count.saturating_sub(1))?
+        };
+        let refusal = if source_slot.is_none() {
             Some(ActionRefusal::UnsupportedHand)
+        } else if resource_mode && self.close_pending {
+            Some(ActionRefusal::DeferredClose)
+        } else if value.hand == 1 && source_stack.is_none() {
+            Some(ActionRefusal::OffhandEmptySlot)
+        } else if value.hand == 1 && count == 0 {
+            Some(ActionRefusal::UnsupportedPlacementItem)
         } else if count == 0 {
             Some(ActionRefusal::SelectedEmptySlot)
         } else if adjacent.is_some_and(|target| self.body_overlaps(target)) {
@@ -2191,6 +2227,11 @@ impl GameplaySlice {
             .map_err(|_| GameplaySliceError::ActorUnavailable)?
             .revision;
         let world_revision = self.host.editor().revision();
+        let position = self.host.position();
+        let mapping = self.mapping;
+        let tool = self.tool;
+        let inventory_limits = self.limits.inventory;
+        let cursor = self.host.cursor();
         let placement_target = adjacent.unwrap_or(hit); // Unavailable branch refuses before use.
         let candidate = self
             .sequence
@@ -2198,22 +2239,33 @@ impl GameplaySlice {
             .map_err(GameplaySliceError::Sequence)?;
         let result = match refusal {
             Some(error) => Err(error),
-            None if self.host.resource_config().is_some() => self
-                .host
-                .prepare_resource_placement(
-                    actor_revision,
-                    world_revision,
-                    placement_target,
-                    self.mapping.default_state,
-                    usize::from(self.selected),
-                )
-                .map(|prepared| Some(SliceOutcome::Placed(prepared.commit())))
-                .map_err(|error| {
-                    ActionRefusal::Model(FractionalFailure {
-                        error,
-                        correction: self.host.position(),
-                    })
-                }),
+            None if resource_mode => match self.host.prepare_resource_placement(
+                actor_revision,
+                world_revision,
+                placement_target,
+                self.mapping.default_state,
+                source_slot.ok_or(GameplaySliceError::Mapping)?,
+            ) {
+                Ok(prepared) => {
+                    if complete_resource {
+                        success_inventory = Self::snapshot_for(
+                            mapping,
+                            tool,
+                            inventory_limits,
+                            next_state,
+                            prepared.inventory(),
+                            cursor,
+                        )?;
+                    }
+                    // World, source debit, motion, ledger and menu remain
+                    // staged until their actual complete output is ready.
+                    Ok(Some(SliceOutcome::Placed(prepared.commit())))
+                }
+                Err(error) => Err(ActionRefusal::Model(FractionalFailure {
+                    error,
+                    correction: position,
+                })),
+            },
             None => self
                 .host
                 .place_from_slot(
@@ -2248,7 +2300,11 @@ impl GameplaySlice {
             packets[length] = packet;
             length += 1;
         }
-        packets[length] = if changed { success_slot } else { current_slot };
+        packets[length] = if changed {
+            success_inventory
+        } else {
+            current_slot
+        };
         length += 1;
         self.install(&packets[..length]);
         Ok(GameplayReport::Action {

@@ -925,3 +925,17 @@ owners. No foreign implementation body, generated dataset, asset or archive
 was imported into the active product/build/runtime. No reference execution,
 client acceptance, general callback parity or legal clearance guarantee follows.
 Existing exposure and notices are preserved.
+
+## Original held-item control and placement followup
+
+The later audit found efcb's ordinary drop4/5 binding reversed from retained
+M62 facts and the sealed voluntary-drop-control relay. Its tests shared that
+mistake. Historical checks/reviews remain recorded, but do not qualify that
+numeric binding; the undeployed candidate's release eligibility is retracted.
+The original followup corrects it with independent literal packet vectors and
+connects the existing guarded resource placement to the owned offhand. No new
+foreign body, generated registry dataset, asset or archive read/import is used.
+All requirements come from retained finite facts and existing original ownership
+contracts. General item use/effects remain unfinished. Existing notices and
+prior exposure remain; no reference execution, client acceptance, universal
+compatibility, legal clean-room or rights-clearance guarantee follows.

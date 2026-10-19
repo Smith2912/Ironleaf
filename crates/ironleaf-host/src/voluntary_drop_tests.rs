@@ -36,7 +36,9 @@ fn selected_one_all_repeated_controls_keep_wear_receipts_and_conserved_custody()
         success(act(&mut owner, 0, 5)?)?;
         drain(&mut owner);
         let before = ledger(&owner)?;
-        for status in [4, 4, 5] {
+        // Retained26.3 facts:5 drops one,4 drops all. These are independent
+        // protocol expectations, not aliases derived from the dispatcher.
+        for status in [5, 5, 4] {
             success(act(&mut owner, status, 0)?)?;
             assert_eq!(packet_ids(&drain(&mut owner)), [0x12, 0, 1, 0x65, 0]);
             assert_eq!(owner.pending_ack(), Some(5));
@@ -153,7 +155,7 @@ fn drop_prediction_stale_malformed_and_nonowned_requests_cannot_take_items() -> 
     }
     let old_state = owner.inventory_state();
     selected(&mut owner, 3)?;
-    success(act(&mut owner, 4, 0)?)?;
+    success(act(&mut owner, 5, 0)?)?;
     drain(&mut owner);
     let stale = click_bytes(old_state, 39, 0, 4, &[(39, material(2))], None);
     refusal(&mut owner, &stale, InventoryRefusal::UnknownOrExpiredState)?;
@@ -204,11 +206,11 @@ fn ground_capacity_refuses_with_correction_and_no_extraction() -> Result<(), Str
     let mut owner = capacity_owner(&[(3, 16)])?;
     selected(&mut owner, 3)?;
     for _ in 0..8 {
-        success(act(&mut owner, 4, 0)?)?;
+        success(act(&mut owner, 5, 0)?)?;
         drain(&mut owner);
     }
     let before = physical(&owner)?;
-    rejected(act(&mut owner, 4, 0)?)?;
+    rejected(act(&mut owner, 5, 0)?)?;
     assert_eq!(
         owner.last_inventory_refusal(),
         Some(InventoryRefusal::DropUnavailable)
@@ -291,7 +293,7 @@ fn ordinary_drops_keep_correction_and_deferred_close_authority() -> Result<(), S
 fn dropped_items_wait_forty_ticks_then_rejoin_inventory_and_v3_custody() -> Result<(), String> {
     let mut owner = capacity_owner(&[(3, 7)])?;
     selected(&mut owner, 3)?;
-    success(act(&mut owner, 5, 0)?)?;
+    success(act(&mut owner, 4, 0)?)?;
     drain(&mut owner);
     for _ in 0..39 {
         tick(&mut owner)?;
@@ -323,5 +325,51 @@ fn dropped_items_wait_forty_ticks_then_rejoin_inventory_and_v3_custody() -> Resu
     tick(&mut owner)?;
     assert_eq!(ground_units(&owner), 0);
     assert_eq!(owned_material(&owner)?, 7);
+    Ok(())
+}
+
+#[test]
+fn literal_action_four_drops_all_and_five_drops_one_with_zero_sequence() -> Result<(), String> {
+    // Fixed payloads: action VarInt, packed position0 (eight bytes), face0,
+    // sequence0. Numeric meanings come from M62_GAMEPLAY_FACTS_RELAY.md:33
+    // and voluntary-drop-control-facts-70d65961.json ordinary_control_identity.
+    // These are original literal vectors, not captured client traffic.
+    const DROP_ALL: [u8; 11] = [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const DROP_ONE: [u8; 11] = [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for capacity in [8, 64] {
+        for (payload, expected_remaining, expected_ground) in [
+            (DROP_ALL, None, capacity),
+            (DROP_ONE, Some(capacity - 1), 1),
+        ] {
+            let mut owner = client_owner(capacity_host(capacity, 3, &[(3, capacity)])?)?;
+            selected(&mut owner, 3)?;
+            let before = ledger(&owner)?;
+            assert!(matches!(
+                owner.trusted_payload(0x29, &payload).map_err(show)?,
+                GameplayReport::Action {
+                    sequence: 0,
+                    result: Ok(None)
+                }
+            ));
+            drain(&mut owner);
+            assert_eq!(
+                owner.host().actor().map_err(show)?.inventory.slots()[3].map(Stack::count),
+                expected_remaining
+            );
+            assert_eq!(owner.host().ground_items().len(), 1);
+            assert_eq!(
+                owner.host().ground_items()[0].stack.count(),
+                expected_ground
+            );
+            assert_eq!(owned_material(&owner)? + ground_units(&owner), capacity);
+            assert_eq!(owner.selected(), 3);
+            assert_eq!(progress(&owner)?.last_sequence(), None);
+            assert_eq!(owner.pending_ack(), None);
+            assert_eq!(owner.ground_tick(), 0);
+            let after = ledger(&owner)?;
+            assert_eq!(after.ledger.material_budget, before.ledger.material_budget);
+            assert_eq!(after.ledger.spent_wear, before.ledger.spent_wear);
+        }
+    }
     Ok(())
 }

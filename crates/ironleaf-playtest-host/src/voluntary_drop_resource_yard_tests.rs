@@ -1,4 +1,5 @@
-//! Original framed post-login simulations; no account, client or disk save.
+//! Original scripted post-login simulations; no actual account or client.
+//! The Unix-only case also checkpoints and reopens an owned temporary directory.
 use super::*;
 use ironleaf_sim::inventory::Stack;
 
@@ -12,7 +13,9 @@ fn fragmented_harvest_drop_cursor_pipeline_tool_drop_and_resume_keep_complete_cu
             step(&mut c)?;
         }
         send(&mut c, &t, ServerboundGameplay::SelectedSlot(0))?;
-        send(&mut c, &t, action(4, 0)?)?;
+        // Retained finite control facts bind literal5 to ONE and literal4 to
+        // ALL. Distinct nine/one/seven counts make a reversed binding fail.
+        send(&mut c, &t, action(5, 0)?)?;
         assert_eq!(
             c.bootstrap().gameplay().host().ground_items()[0]
                 .stack
@@ -32,9 +35,9 @@ fn fragmented_harvest_drop_cursor_pipeline_tool_drop_and_resume_keep_complete_cu
         t.borrow_mut().input.push_back(bytes[split..].to_vec());
         pump(&mut c)?;
         assert_eq!(c.bootstrap().gameplay().inventory_refusals(), 0);
-        send(&mut c, &t, action(5, 0)?)?;
+        send(&mut c, &t, action(4, 0)?)?;
         send(&mut c, &t, ServerboundGameplay::SelectedSlot(1))?;
-        send(&mut c, &t, action(5, 0)?)?;
+        send(&mut c, &t, action(4, 0)?)?;
         let saved =
             SessionCustody::from_motion_parts(c.close_into_session_parts().map_err(show)?, ID);
         assert_eq!(saved.item_count(), 0);
