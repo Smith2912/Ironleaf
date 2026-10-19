@@ -1,5 +1,17 @@
 # Original actor, motion, world-edit and correction transactions
 
+Controller preparation followup: prepare_current_correction stages an initial
+or replacement correction from the existing owned snapshot, without a physics
+step. It derives the current actor/world revisions and exact motion stamp,
+preencodes the retained velocity, and borrows the host through commit or discard.
+Initial/replacement intents enforce the existing pending-state and fresh-ID
+rules; output reservation must precede commit. Its inline guard is bounded to
+768 bytes, including the existing 512-byte output payload. New original codec
+sequences cover failed reservation, malformed retry, stale superseded ACK,
+preserved midair velocity, exact terminal item/motion handback, and the next jump
+edge remaining available after initial correction and matching ACK. This helper
+is preparation for controller wiring; it is not active native jump support.
+
 This package connects the checked parameterized motion model to the existing
 FractionalSurvival actor, world and inventory owners. It does not enable jumping
 in the active packet controller or native service. No production physics profile

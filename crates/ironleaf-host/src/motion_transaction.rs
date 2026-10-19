@@ -140,3 +140,71 @@ impl PreparedMotionCorrection<'_> {
 }
 const _: () = assert!(core::mem::size_of::<PreparedMotionCorrection<'static>>() <= 1536);
 const _: () = assert!(core::mem::size_of::<PreparedMotionAck<'static>>() <= 160);
+
+/// Explicit correction intent. Replacing a pending stamp requires a fresh ID;
+/// creating one refuses existing custody. Neither choice grants physics time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurrentCorrection {
+    Initial,
+    Replacement,
+}
+
+/// Encode the current authoritative snapshot for initial placement or correction
+/// retry. Unlike prepare_correction_step, this borrows the host immutably and
+/// cannot advance its clock, move its actor or consume a jump edge. The complete
+/// stamp and revisions come from the live owner, never client-provided fields.
+pub fn prepare_current_correction<'a>(
+    host: &'a SliceHost,
+    pending: &'a mut TeleportPending,
+    rotation: [f32; 2],
+    intent: CurrentCorrection,
+) -> Result<PreparedCurrentCorrection<'a>, MotionTransactionError> {
+    let snapshot = host
+        .motion_snapshot()
+        .ok_or(MotionTransactionError::Model(FractionalError::Unsupported))?;
+    let tick = host
+        .motion_tick()
+        .ok_or(MotionTransactionError::Model(FractionalError::Unsupported))?;
+    let ar = host
+        .actor()
+        .map_err(|e| MotionTransactionError::Model(FractionalError::Actor(e)))?
+        .revision;
+    let wr = host.editor().revision();
+    let stamp = MotionStamp { snapshot, tick };
+    let correction = match intent {
+        CurrentCorrection::Initial => pending.stage_motion_new(stamp, rotation, ar, wr),
+        CurrentCorrection::Replacement => pending.stage_motion_replacement(stamp, rotation, ar, wr),
+    }
+    .map_err(MotionTransactionError::Pending)?;
+    let packet =
+        OutputPacket::correction(correction.pending()).map_err(MotionTransactionError::Output)?;
+    Ok(PreparedCurrentCorrection {
+        _host: host,
+        correction,
+        packet,
+    })
+}
+
+/// Output must be reserved before commit. A dropped guard leaves the pending
+/// correction and last issued ID unchanged; the host remains borrowed throughout.
+#[must_use = "reserve output before commit or discard the correction unchanged"]
+#[derive(Debug)]
+pub struct PreparedCurrentCorrection<'a> {
+    _host: &'a SliceHost,
+    correction: PreparedTeleport<'a>,
+    packet: OutputPacket,
+}
+impl PreparedCurrentCorrection<'_> {
+    pub fn packet(&self) -> &OutputPacket {
+        &self.packet
+    }
+    pub fn pending(&self) -> PendingTeleport {
+        self.correction.pending()
+    }
+    pub fn commit(self) -> (OutputPacket, PendingTeleport) {
+        let pending = self.correction.commit();
+        (self.packet, pending)
+    }
+}
+// Includes the existing 512-byte output payload and inline pending stamp.
+const _: () = assert!(core::mem::size_of::<PreparedCurrentCorrection<'static>>() <= 768);

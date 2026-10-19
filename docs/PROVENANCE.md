@@ -682,3 +682,13 @@ were read or imported for this package. The active ground-only bootstrap still
 refuses saved motion explicitly. MOTION_SESSION_CUSTODY_MILESTONE.md records the
 implemented handback and unfinished controller/native/client gates; prior
 exposure and notices remain unchanged.
+
+## Original current-snapshot motion corrections
+
+The existing original teleport pending owner and packet encoder now have a
+host-borrowed initial/replacement composition that preserves the current motion
+clock and velocity. Tests use the existing original binary-fraction profile;
+they establish no production Minecraft profile. No further foreign source,
+numeric facts, data, archives, assets or dependencies were read or imported.
+The active controller remains unchanged pending complete ingress/scheduler and
+authenticated projection integration. Prior exposure and notices remain.

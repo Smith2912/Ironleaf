@@ -1,7 +1,10 @@
 //! Actual original owner/codec composition with simulated output reservation.
 //! No Minecraft client, native write, listener or authentication is executed.
 use ironleaf_host::{
-    motion_transaction::{MotionTransactionError, prepare_correction_step, prepare_motion_ack},
+    motion_transaction::{
+        CurrentCorrection, MotionTransactionError, prepare_correction_step,
+        prepare_current_correction, prepare_motion_ack,
+    },
     slice::SliceHost,
 };
 use ironleaf_integration::{
@@ -23,6 +26,165 @@ use ironleaf_world::{ChunkSnapshot, LocalBlockPos};
 
 fn show(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
+}
+
+#[test]
+fn initial_and_replacement_corrections_preserve_current_clock_and_unconsumed_jump()
+-> Result<(), String> {
+    let mut host = fixture()?;
+    let snapshot = host.motion_snapshot().ok_or("missing snapshot")?;
+    let mut pending = TeleportPending::new();
+    assert_eq!(host.motion_tick(), Some(0));
+    assert!(!snapshot.jump_held);
+    assert!(snapshot.controls.jump_requested);
+    let candidate =
+        prepare_current_correction(&host, &mut pending, [12.0, 3.0], CurrentCorrection::Initial)
+            .map_err(show)?;
+    let id = candidate.pending().id();
+    assert_eq!(
+        candidate.pending().motion_stamp(),
+        Some(MotionStamp { snapshot, tick: 0 })
+    );
+    drop(candidate); // No output reservation available.
+    assert_eq!(pending.pending(), None);
+    assert_eq!(pending.last_id(), 0);
+    let (packet, first) =
+        prepare_current_correction(&host, &mut pending, [12.0, 3.0], CurrentCorrection::Initial)
+            .map_err(show)?
+            .commit();
+    assert_eq!(first.id(), id);
+    let decoded = decode_correction(
+        packet.as_bytes(),
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    assert_eq!(
+        decoded.state.position.map(f64::to_bits),
+        snapshot.position.map(f64::to_bits)
+    );
+    assert_eq!(
+        decoded.state.delta[1].to_bits(),
+        snapshot.vertical_velocity.to_bits()
+    );
+    assert!(matches!(
+        prepare_current_correction(&host, &mut pending, [0.0; 2], CurrentCorrection::Initial,),
+        Err(MotionTransactionError::Pending(
+            TeleportPendingError::ExistingPending
+        ))
+    ));
+    let replacement = prepare_current_correction(
+        &host,
+        &mut pending,
+        [12.0, 3.0],
+        CurrentCorrection::Replacement,
+    )
+    .map_err(show)?;
+    assert_eq!(replacement.pending().id(), first.id() + 1);
+    drop(replacement);
+    assert_eq!(pending.pending(), Some(first));
+    let (packet, second) = prepare_current_correction(
+        &host,
+        &mut pending,
+        [12.0, 3.0],
+        CurrentCorrection::Replacement,
+    )
+    .map_err(show)?
+    .commit();
+    assert_eq!(second.id(), first.id() + 1);
+    let decoded = decode_correction(
+        packet.as_bytes(),
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    let value = TeleportAccept {
+        id: first.id(),
+        position: decoded.state.position,
+        yaw: 12.0,
+        pitch: 3.0,
+    };
+    assert!(prepare_motion_ack(&host, &mut pending, value).is_err());
+    assert_eq!(pending.pending(), Some(second));
+    prepare_motion_ack(
+        &host,
+        &mut pending,
+        TeleportAccept {
+            id: second.id(),
+            ..value
+        },
+    )
+    .map_err(show)?
+    .commit();
+    assert_eq!(host.motion_snapshot(), Some(snapshot));
+    assert_eq!(host.motion_tick(), Some(0));
+    let ar = host.actor().map_err(show)?.revision;
+    let wr = host.editor().revision();
+    let step = host
+        .prepare_motion_step(ar, wr, 1, [0.0; 2], 256)
+        .map_err(show)?
+        .commit();
+    assert!(step.motion.jumped); // Corrections never consumed the input edge.
+    assert_eq!(step.motion.snapshot.position[1], 1.5);
+    Ok(())
+}
+
+#[test]
+fn current_midair_correction_output_failure_and_malformed_retry_retain_all_custody()
+-> Result<(), String> {
+    let mut host = fixture()?;
+    let ar = host.actor().map_err(show)?.revision;
+    host.prepare_motion_step(ar, host.editor().revision(), 1, [0.0; 2], 256)
+        .map_err(show)?
+        .commit();
+    let snapshot = host.motion_snapshot().ok_or("missing midair")?;
+    assert_eq!(snapshot.vertical_velocity, 0.375);
+    let mut pending = TeleportPending::new();
+    let (packet, first) =
+        prepare_current_correction(&host, &mut pending, [0.0; 2], CurrentCorrection::Initial)
+            .map_err(show)?
+            .commit();
+    let decoded = decode_correction(
+        packet.as_bytes(),
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    assert_eq!(decoded.state.delta, [0.0, 0.375, 0.0]);
+    assert!(
+        prepare_current_correction(
+            &host,
+            &mut pending,
+            [f32::NAN, 0.0],
+            CurrentCorrection::Replacement
+        )
+        .is_err()
+    );
+    assert_eq!(pending.pending(), Some(first));
+    let candidate = prepare_current_correction(
+        &host,
+        &mut pending,
+        [0.0; 2],
+        CurrentCorrection::Replacement,
+    )
+    .map_err(show)?;
+    let _encoded = candidate.packet().as_bytes();
+    drop(candidate); // Simulated failed reservation before any output publication.
+    assert_eq!(pending.pending(), Some(first));
+    assert_eq!(host.motion_snapshot(), Some(snapshot));
+    assert_eq!(host.motion_tick(), Some(1));
+    assert_eq!(
+        host.actor().map_err(show)?.inventory.slots()[0].map(Stack::count),
+        Some(8)
+    );
+    let parts = host.into_motion_session_parts().map_err(show)?;
+    assert_eq!(parts.motion, Some(snapshot));
+    assert_eq!(parts.cursor.cursor(), None);
+    assert_eq!(parts.actor.inventory.slots()[0].map(Stack::count), Some(8));
+    Ok(())
 }
 fn fixture() -> Result<SliceHost, String> {
     let mut entries = Vec::new();
