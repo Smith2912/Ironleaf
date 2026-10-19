@@ -10,7 +10,7 @@ use ironleaf_integration::{
 };
 use ironleaf_sim::{
     ground_items::GroundItems,
-    inventory::{Stack, ToolWear},
+    inventory::{Inventory, Stack, ToolWear},
     player_motion::MotionProfile,
 };
 
@@ -34,12 +34,12 @@ fn yard_mapping() -> GameplayMapping {
 pub fn resource_yard_motion_profile() -> Result<MotionProfile, String> {
     MotionProfile::new(0.41999998688697815, 0.08, 0.9800000190734863, 4.0).map_err(show)
 }
-/// Finite controlled policy: one material/tool, eight-unit local stack cap,
+/// Finite controlled policy: one material/tool, default64-unit material stacks,
 /// stationary drops and bounded pickup. Timing qualification is documented
 /// separately from vanilla server leniency and environmental modifiers.
 pub fn resource_yard_config() -> Result<ResourceModeConfig, String> {
     ResourceModeConfig::new(
-        MiningResourceProfile::new(BlockState(9), ItemId(23), 8, ItemId(24), 131).map_err(show)?,
+        MiningResourceProfile::new(BlockState(9), ItemId(23), 64, ItemId(24), 131).map_err(show)?,
         // Pinned grounded/no-effects early-stop readiness: inclusive source
         // samples140/11 translate to139/10 elapsed intervals. Below that stop
         // gate,199/14 full-progress intervals are explicit original policy;
@@ -65,6 +65,19 @@ pub fn assemble_resource_yard(
 ) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
     let config = resource_yard_config()?;
     let mut parts = host()?.into_motion_session_parts().map_err(show)?;
+    // Fresh construction only: retain the original eight starter units while
+    // choosing the qualified material capacity before deriving source budgets.
+    // This path never upgrades a saved profile or creates a resume ledger.
+    let mut inventory = Inventory::new(
+        PLAYER_CUSTODY_SLOTS,
+        PLAYER_CUSTODY_SLOTS,
+        config.profile().resource_stack_limit(),
+    )
+    .map_err(show)?;
+    for (slot, stack) in parts.actor.inventory.slots().iter().copied().enumerate() {
+        inventory.set_slot(slot, stack).map_err(show)?;
+    }
+    parts.actor.inventory = inventory;
     parts
         .actor
         .inventory

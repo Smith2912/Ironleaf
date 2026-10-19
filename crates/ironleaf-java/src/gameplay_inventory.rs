@@ -7,6 +7,9 @@ use ironleaf_wire::{
     primitive::{decode_varint, encode_varint},
 };
 
+/// Finite plain-stack wire cap; item-specific authority stays with the owner.
+/// The controlled cobblestone default is64; worn tool stacks remain singular.
+pub const MAXIMUM_STACK_COUNT: u8 = 64;
 pub const MENU_SLOTS: usize = 46;
 pub const HOTBAR_START: usize = 36;
 
@@ -91,7 +94,7 @@ pub(crate) fn stack(input: &mut &[u8]) -> Result<Option<InventoryStack>, Invento
     if count == 0 {
         return Ok(None);
     }
-    if !(1..=8).contains(&count) {
+    if !(1..=i32::from(MAXIMUM_STACK_COUNT)).contains(&count) {
         return Err(InventoryCodecError::StackCount);
     }
     let item_id = canonical(input)?;
@@ -122,7 +125,8 @@ pub(crate) fn stack(input: &mut &[u8]) -> Result<Option<InventoryStack>, Invento
 }
 /// Allocation-free full decoding: container0, exact46-slot content with its
 /// carried cursor, or one signed BE menu slot0..45.
-/// Canonical encoding and count1..8 are original restrictions, not release maxima.
+/// Canonical encoding and count1..64 are finite admission bounds. Item defaults
+/// and any stricter inventory/profile limit remain caller-owned authority.
 pub fn decode_inventory_payload(
     id: i32,
     payload: &[u8],
@@ -200,7 +204,7 @@ pub(crate) fn stack_size(value: Option<InventoryStack>) -> Result<usize, Invento
     match value {
         None => Ok(1),
         Some(stack) => {
-            if !(1..=8).contains(&stack.count) {
+            if !(1..=MAXIMUM_STACK_COUNT).contains(&stack.count) {
                 return Err(InventoryCodecError::StackCount);
             }
             if stack.item_id < 0 {

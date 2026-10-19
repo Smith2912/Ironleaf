@@ -4,6 +4,8 @@
 use super::*;
 #[path = "resource_delayed_controller_tests.rs"]
 mod resource_delayed_controller_tests;
+#[path = "resource_stack_capacity_tests.rs"]
+mod resource_stack_capacity_tests;
 use ironleaf_java::gameplay_inventory::ContainerContent;
 use ironleaf_storage::playable::{decode_playable_record, encode_playable_record};
 

@@ -59,7 +59,8 @@ fn positive(id: i32) -> Result<(), EntityCodecError> {
     }
 }
 /// Validate the complete restricted payload before reserving or writing bytes.
-/// Local positive IDs, nonnil UUIDs, count1..8 and 128 bytes are original caps.
+/// Local positive IDs, nonnil UUIDs, count1..64 and 128 bytes are finite caps.
+/// The caller still binds material/tool identity, item limits and source custody.
 pub fn encode(packet: ItemEntityPacket, maximum: usize) -> Result<Vec<u8>, EntityCodecError> {
     let size = match packet {
         ItemEntityPacket::Bundle => 0,
@@ -94,7 +95,7 @@ pub fn encode(packet: ItemEntityPacket, maximum: usize) -> Result<Vec<u8>, Entit
             if id == collector {
                 return Err(EntityCodecError::Identity);
             }
-            if !(1..=8).contains(&amount) {
+            if !(1..=gameplay_inventory::MAXIMUM_STACK_COUNT).contains(&amount) {
                 return Err(EntityCodecError::Amount);
             }
             encode_varint(id).1 + encode_varint(collector).1 + 1

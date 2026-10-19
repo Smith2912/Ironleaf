@@ -245,7 +245,7 @@ fn stationary_entity_profile_refuses_invalid_identity_position_amount_and_caps()
             Err(EntityCodecError::Identity)
         );
     }
-    for amount in [0, 9, u8::MAX] {
+    for amount in [0, 65, u8::MAX] {
         assert_eq!(
             item_entities::encode(
                 ItemEntityPacket::Collect {
@@ -269,7 +269,7 @@ fn stationary_entity_profile_refuses_invalid_identity_position_amount_and_caps()
         ),
         (
             InventoryStack {
-                count: 9,
+                count: 65,
                 item_id: 7,
                 damage: None,
             },

@@ -224,7 +224,7 @@ fn original_container_state_stack_and_selected_policies_are_explicit() {
         (1, -1, InventoryCodecError::State),
         (2, 45, InventoryCodecError::SlotCount),
         (2, 47, InventoryCodecError::SlotCount),
-        (3, 9, InventoryCodecError::StackCount),
+        (3, 65, InventoryCodecError::StackCount),
         (3, -1, InventoryCodecError::StackCount),
     ] {
         let mut raw = empty();
@@ -257,7 +257,7 @@ fn original_container_state_stack_and_selected_policies_are_explicit() {
             damage: None,
         },
         InventoryStack {
-            count: 9,
+            count: 65,
             item_id: 7,
             damage: None,
         },
@@ -408,7 +408,7 @@ fn single_menu_slot_refuses_ranges_noncanonical_fields_and_unknown_patches() {
     for (offset, value, error) in [
         (0, 1, InventoryCodecError::Container),
         (1, -1, InventoryCodecError::State),
-        (4, 9, InventoryCodecError::StackCount),
+        (4, 65, InventoryCodecError::StackCount),
         (4, -1, InventoryCodecError::StackCount),
         (5, -1, InventoryCodecError::ItemId),
     ] {
@@ -441,7 +441,7 @@ fn single_menu_slot_refuses_ranges_noncanonical_fields_and_unknown_patches() {
         (
             0,
             Some(InventoryStack {
-                count: 9,
+                count: 65,
                 item_id: 7,
                 damage: None,
             }),

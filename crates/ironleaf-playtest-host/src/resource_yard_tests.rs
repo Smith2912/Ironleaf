@@ -3,6 +3,8 @@
 use super::*;
 #[path = "resource_delayed_yard_tests.rs"]
 mod resource_delayed_yard_tests;
+#[path = "resource_stack_capacity_yard_tests.rs"]
+mod resource_stack_capacity_yard_tests;
 use ironleaf_host::diagnostic_connection::{BoundedConnection, DiagnosticProgress};
 use ironleaf_java::{
     configuration_exchange::ExchangePhase,
@@ -44,6 +46,15 @@ fn resource_yard_is_explicit_qualified_and_owns_one_tool_without_granting_play()
         assert_eq!(b.queued_bootstrap(), 24);
         assert_eq!(b.gameplay().mapping().fill_id, 14);
         assert_eq!(b.gameplay().mapping().item_id, 62);
+        assert_eq!(
+            b.gameplay()
+                .host()
+                .actor()
+                .map_err(show)?
+                .inventory
+                .max_count(),
+            64
+        );
         let resources = b
             .gameplay()
             .host()
@@ -58,6 +69,7 @@ fn resource_yard_is_explicit_qualified_and_owns_one_tool_without_granting_play()
             ),
             (791, 1, 0)
         );
+        assert_eq!(resources.ledger.profile.resource_stack_limit(), 64);
         let mut inventory = None;
         while let Some(p) = b.pop_output() {
             if p.id() == 0x12 {

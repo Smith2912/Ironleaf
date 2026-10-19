@@ -756,7 +756,7 @@ impl GameplaySlice {
             None => Ok(0),
             Some(stack)
                 if stack.item() == self.mapping.item
-                    && stack.count() <= 8
+                    && stack.count() <= u32::from(gameplay_inventory::MAXIMUM_STACK_COUNT)
                     && stack.wear().is_none() =>
             {
                 Ok(stack.count() as u8)
@@ -796,7 +796,11 @@ impl GameplaySlice {
     ) -> Result<Option<InventoryStack>, GameplaySliceError> {
         match stack {
             None => Ok(None),
-            Some(s) if s.item() == mapping.item && s.count() <= 8 && s.wear().is_none() => {
+            Some(s)
+                if s.item() == mapping.item
+                    && s.count() <= u32::from(gameplay_inventory::MAXIMUM_STACK_COUNT)
+                    && s.wear().is_none() =>
+            {
                 Ok(Some(InventoryStack {
                     count: s.count() as u8,
                     item_id: mapping.item_id,

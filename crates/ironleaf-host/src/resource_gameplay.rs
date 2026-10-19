@@ -97,7 +97,8 @@ impl GameplaySlice {
         let config = host
             .resource_config()
             .ok_or(GameplaySliceError::Unsupported)?;
-        if config.profile().resource_stack_limit() > 8
+        if config.profile().resource_stack_limit()
+            > u32::from(gameplay_inventory::MAXIMUM_STACK_COUNT)
             || tool.item != config.profile().tool()
             || tool.durability != config.profile().tool_durability()
             || tool.item_id < 0

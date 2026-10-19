@@ -199,9 +199,18 @@ fn resource_parts_from_saved(
     let resources = saved
         .resource_snapshot()
         .ok_or("resource custody missing")?;
-    let mut inventory =
-        ironleaf_sim::inventory::Inventory::new(PLAYER_CUSTODY_SLOTS, PLAYER_CUSTODY_SLOTS, 8)
-            .map_err(show)?;
+    let capacity = saved.actor().inventory.max_count();
+    if capacity != resources.ledger.profile.resource_stack_limit() {
+        return Err("saved resource capacity mismatch".into());
+    }
+    // Preserve the validated recorded capacity. The caller already requires an
+    // exact configured profile; a legacy eight-unit yard is never upgraded here.
+    let mut inventory = ironleaf_sim::inventory::Inventory::new(
+        PLAYER_CUSTODY_SLOTS,
+        PLAYER_CUSTODY_SLOTS,
+        capacity,
+    )
+    .map_err(show)?;
     if !matches!(
         saved.actor().inventory.slots().len(),
         36 | PLAYER_CUSTODY_SLOTS

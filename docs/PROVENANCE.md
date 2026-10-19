@@ -856,3 +856,21 @@ reference delayed-counter timing is unqualified. No reference execution,
 implementation/dataset import, client acceptance, universal parity or legal
 clearance guarantee follows. DELAYED_MINING_COMPLETION.md records behavior,
 simulated/framed evidence and remaining qualification limits.
+
+## Original controlled material capacity
+
+The dedicated ResourceYard capacity correction reuses the existing original
+inventory, ledger, wire projection and v3 custody owners. One read-only specialist
+verified four selected private26.3 files against pinned Git blobs before reading
+finite unmodified defaults: cobblestone64 and stone pickaxe1. The outside-product
+relay material-stack-limit-facts-70d65961.json has SHA256
+6e30efe59a1db411f3ef2d418d474e17c51d108b7a1f6d340243621ffdfeaa00
+and retains precise anchors, file hashes, prior exposure and static-only limits.
+The tool-material durability delegation was reused from the previously frozen
+peer relay and was not reopened for this fact read. ROOT authored original Rust
+from those scalar facts and existing original modules without reading/importing
+the foreign implementation bodies. No reference execution, dataset or archive
+import, runtime default override qualification, client acceptance, universal
+parity or legal clearance guarantee follows. MATERIAL_STACK_CAPACITY.md records
+the unchanged source budgets, singular tool authority and explicit old-profile
+save refusal; existing notices and exposure remain preserved.
