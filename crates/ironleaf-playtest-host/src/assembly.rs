@@ -190,6 +190,17 @@ fn host() -> Result<SliceHost, String> {
                 .map_err(show)?;
         }
     }
+    // Construction precedes actor admission. Publish the complete fresh world
+    // as its baseline, so target-building is not counted as player edits. This
+    // path never handles a stored world or resets an admitted owner's revision.
+    let snapshot = editor
+        .prepare_checkpoint()
+        .map_err(show)?
+        .snapshot()
+        .clone();
+    let editor =
+        ironleaf_integration::edit_owner::ChunkEditor::new(snapshot, MAXIMUM_WORLD_ENTRIES)
+            .map_err(show)?;
     SliceHost::new((editor, actor), context, BlockState(9), ItemId(23)).map_err(show)
 }
 fn bootstrap() -> Result<CandidateBootstrap, String> {
@@ -436,6 +447,8 @@ mod tests {
         use ironleaf_model::BlockPos;
         let host = host()?;
         assert_eq!(host.position(), [8.0, 1.0, 8.0]);
+        assert_eq!(host.editor().revision(), 0);
+        assert_eq!(host.editor().persisted_generation(), None);
         let snapshot = host.editor().prepare_checkpoint().map_err(show)?;
         assert_eq!(snapshot.snapshot().entries.len(), 768 + 15);
         assert!(snapshot.snapshot().entries.len() + 8 <= MAXIMUM_WORLD_ENTRIES);
