@@ -37,7 +37,9 @@ fn show(error: impl core::fmt::Debug) -> String {
 fn config() -> Result<ResourceModeConfig, String> {
     ResourceModeConfig::new(
         MiningResourceProfile::new(BlockState(9), ItemId(23), 64, ItemId(24), 131).map_err(show)?,
-        MiningTiming::new(4, 2).map_err(show)?,
+        MiningTiming::new(139, 10)
+            .and_then(|timing| timing.with_delayed_completion(199, 14))
+            .map_err(show)?,
         HarvestPolicy {
             wear_cost: 1,
             pickup_delay: 2,
@@ -518,5 +520,72 @@ fn malformed_pending_output_and_replayed_packets_cannot_repeat_placement() -> Re
     assert_eq!(snapshot(&owner)?, placed);
     assert_eq!(owner.gameplay().accepted_inputs(), committed_inputs);
     assert_eq!(count(&owner, 0)?, 2);
+    Ok(())
+}
+
+#[test]
+fn delayed_harvest_preserves_the_trusted_flat_movement_tick() -> Result<(), String> {
+    let (mut owner, support) = fixture(ChunkPos { x: 0, z: 0 }, 10, 1)?;
+    drain(&mut owner);
+    load(&mut owner)?;
+    owner
+        .trusted_payload(0x36, &1_i16.to_be_bytes())
+        .map_err(show)?;
+    drain(&mut owner);
+    // Original protocol start and early stop, with no client-generated tick credit.
+    for (action, sequence) in [(0, 1), (3, 2)] {
+        let mut bytes = vec![action];
+        bytes.extend_from_slice(&packed(support).to_be_bytes());
+        bytes.push(1);
+        varint(&mut bytes, sequence);
+        owner.trusted_payload(0x29, &bytes).map_err(show)?;
+        drain(&mut owner);
+    }
+    for next in 1..=14 {
+        owner.tick().map_err(show)?;
+        drain(&mut owner);
+        assert_eq!(owner.gameplay().host().motion_tick(), Some(next));
+    }
+    let origin = owner.gameplay().host().position();
+    // Each call below represents a DISTINCT trusted scheduling interval. Two
+    // client reports alone must never manufacture a second interval of credit.
+    for (interval, distance) in [(15, 0.2), (16, 0.4)] {
+        let position = [origin[0] + distance, origin[1], origin[2]];
+        let mut bytes = Vec::new();
+        for coordinate in position {
+            bytes.extend_from_slice(&coordinate.to_be_bytes());
+        }
+        bytes.push(1); // grounded, no horizontal-collision assertion
+        owner.trusted_payload(0x1e, &bytes).map_err(show)?;
+        assert!(owner.gameplay().pending_teleport().is_none());
+        owner.tick().map_err(show)?;
+        drain(&mut owner);
+        // A harvest output bundle must not consume an elapsed model interval
+        // while leaving the prior movement stamp behind.
+        assert_eq!(owner.gameplay().host().motion_tick(), Some(interval));
+        assert_eq!(owner.gameplay().host().position(), position);
+    }
+    assert_eq!(
+        owner
+            .gameplay()
+            .host()
+            .editor()
+            .block(support)
+            .map_err(show)?,
+        BlockState(2)
+    );
+    assert_eq!(owner.gameplay().host().ground_items().len(), 1);
+    assert_eq!(
+        owner
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()[1]
+            .and_then(Stack::wear)
+            .map(|wear| wear.damage()),
+        Some(8)
+    );
     Ok(())
 }
