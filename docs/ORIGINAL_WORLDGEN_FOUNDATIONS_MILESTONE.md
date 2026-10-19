@@ -2,9 +2,9 @@
 
 This candidate brings the original deterministic random owner and explicit-state
 scalar noise sampler into the existing world crate. It adds bounded construction
-from a supplied random owner and an explicit ordered scalar noise stack. It also
-retains a separate
-offline partial-observation comparison tool. It changes no default world
+from a supplied random owner, explicit positional-factory arithmetic, an ordered
+scalar noise stack and modern pair assembly with a supplied normalization factor.
+It retains a separate offline partial-observation comparison tool. It changes no default world
 generation settings or gameplay world. The authored digging yard is still a test
 fixture, not a vanilla-generated chunk.
 
@@ -34,6 +34,19 @@ float accumulation. Atomic scaled append preserves each stored multiplication;
 there is no automatic octave recipe, normalization or zero-amplitude skip.
 See ORIGINAL_NOISE_OCTAVES.md for its finite policies and exclusions.
 
+`normal_noise::SuppliedNormalNoise` interleaves two supplied samplers for each
+supplied octave. The pair shares a weight cast once from the double factor and
+amplitude product; the second frequency is stored after its double multiplier.
+It reuses the original ordered stack. It does not derive the normalization factor
+or a parameter/octave recipe. See ORIGINAL_NORMAL_NOISE.md.
+
+`positional_random::PositionalXoroshiro` preserves raw factory words, derives
+coordinate children and explicit-seed children, and consumes exactly two parent
+words for a positional fork. Its integer coordinate function preserves the
+distinct32-bit X and64-bit Z operations and signed final shift. Name/string
+hashing and caller/world stream selection remain absent. See
+ORIGINAL_POSITIONAL_RANDOM.md for source facts and original ownership boundaries.
+
 The partial comparator under `scratch/vanilla-observation-compare/` requires an
 explicit domain, effective identity, semantic qualification and phase relation.
 Missing or unqualified samples remain unavailable; they never become air or a
@@ -57,9 +70,10 @@ generation mismatches are unmeasured, rather than zero.
 
 The intended first reference sample is the pinned official Minecraft 26.3 server,
 seed 0, normal Overworld, under the separately bounded run proposal. The earlier
-approved attempt stopped before reference startup. A fresh specific approval is
-required for the corrected one-attempt runner; this candidate does not execute,
-rearm or retry it.
+approved attempt stopped before reference startup. The corrected one-attempt
+runner has its own specific approval, fresh admission and sole-executor gates;
+this candidate does not execute, rearm or retry it. Source qualification never
+substitutes for the actual capture and export evidence.
 
 A saved-state observation must retain the exact artifact, settings and pack
 identity, raw source hashes, ordinary save/stop and writer-quiescence evidence.

@@ -7,8 +7,10 @@ pub mod flat;
 pub mod generation;
 pub mod java_numeric;
 pub mod noise_octaves;
+pub mod normal_noise;
 pub mod perlin_construction;
 pub mod perlin_noise;
+pub mod positional_random;
 pub mod snapshot;
 pub mod xoroshiro;
 

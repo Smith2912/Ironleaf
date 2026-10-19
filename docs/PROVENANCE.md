@@ -1040,3 +1040,44 @@ original policies. No foreign implementation body, asset, generated registry
 dataset, archive or reference executable enters the product/build graph.
 Existing exposure and notices remain. No actual reference output, ordinary
 octave/density/terrain parity or legal clean-room/clearance guarantee follows.
+
+## Original explicit positional factory and modern pair assembly
+
+The positional arithmetic owner is original Rust written from the bounded prose
+relay positional-coordinate-seed-finite-facts-20261019.json, 10953 bytes, SHA256
+06687d8859e4d30664a87aa0dcb7fd59a393804a6a4c0e00afbde208f1384912.
+The fact reader freshly admitted private reference ID1414713690, immutable pin
+70d6596173e53d4191e0b815ccc6f1af45bda098, before interpreting only Mth.java
+getSeed(int,int,int), lines336–341, six lines/235 bytes. Source identity is
+27784 bytes, blob796921f1122e47d2327a34f973c305b3a87576dc, SHA256
+9fb5c751e4e199208b9e235f5a5c96886e757110cbdb1b644b6005d9a2e3a77c.
+The first locator failed before rendering any method; fresh corrected admission
+and both records remain preserved. Only the optional-final parameter locator
+changed. Retained original Xoroshiro wrapper fork/storage/seed facts were reused;
+those bodies and excluded string-hash delegates were not reopened. Factory word
+storage and child normalization remain distinct; no caller stream is selected.
+
+Modern normal-noise assembly reuses separately authored original commit
+0d9e5dbac77678a4ac13a3080213c61deb55f6ee and the unchanged original ordered
+stack. The finite fact relay normal-noise-finite-facts-v1.json is8096 bytes,
+SHA25606f658c96abc7f59fe703fb9d58ddec13db3de4706b6f1c80b03afc5934b9204.
+Its exact NormalNoise.java source was17979 bytes, blob
+82070f88768d48e1038251f06b28e99ee2a532a8, SHA256
+882fe80e15247ff9b7314212ee3a4b3b93800c3a99f99f8acfb5aad0dba42d1c,
+same private pin. Its lines1–360 were admitted before reading; other bodies,
+Builder continuation, range and codec delegates stayed excluded. Per-octave pair
+interleaving, the early double-to-float weight cast and stored second-frequency
+product are qualified finite facts. Factor derivation remains absent here.
+Independent original rational/IEEE fixtures distinguish these orderings without
+executing Java or claiming genuine vanilla outputs. Root changes only public
+imports/exports and integration prose around the reviewed original component;
+its production arithmetic and all literal test bodies remain unchanged.
+
+No foreign implementation body, generated registry data, asset or executable is
+added to the product/build/runtime graph. The underlying exposure history and
+notices remain, without a legal clean-room or rights-clearance guarantee. Exact
+immutable integrated checks must qualify the combined source; component checks
+do not automatically qualify integration. Normalization/parameter recipes,
+string hashing, default world streams and the generation graph remain separate
+unfinished work. No merge, deployment, live save change or reference execution
+is part of this source integration.

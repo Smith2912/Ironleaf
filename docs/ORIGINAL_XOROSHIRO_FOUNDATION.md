@@ -69,17 +69,21 @@ executed reference outputs. Final immutable tests, lint, build and independent
 review must qualify this source; earlier ca7/c985 passes do not qualify it.
 
 Gaussian generation/cache/reset, nondeterministic seed uniquifiers, complete
-string hashing, positional coordinate hashing, consume-count/skip APIs, external
+string hashing, consume-count/skip APIs, external
 codec behavior, world/dimension seed routing and the generator's choice of stream
 remain unimplemented or unqualified. No random-source framework compatibility is
 claimed for those omitted methods. The existing generation algorithm and defaults
 remain unchanged, and no constructor is selected on a native or packet path.
 
-The parallel original noise worker owns an explicit permutation/offset sampler
-and comparison tooling. It must independently qualify 26.3 float semantics rather
-than reuse an older ImprovedNoise algorithm. Seeding/permutation allocation,
-octaves, density, terrain, biomes, surfaces, caves, aquifers, structures, features
-and neighboring chunks still need original implementation and comparison.
+The separate original positional_random module now supplies qualified integer
+coordinate hashing and explicit factory composition without adding world routing
+to this owner. The integrated original noise modules supply explicit-state scalar
+sampling, bounded supplied-Xoroshiro permutation construction, ordered layers and
+modern supplied-factor pair assembly. See the combined foundations milestone for
+their exact policies and independent qualification. World/named stream selection,
+parameter recipes, normalization-factor derivation, density, terrain, biomes,
+surfaces, caves, aquifers, structures, features and neighbors remain unfinished or
+unverified. None follows from this numeric owner's primitive compatibility.
 
 Genuine official saved observations and paired original/vanilla generated-chunk
 comparisons remain zero. The separately versioned typed-storage adapter's 51
