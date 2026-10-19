@@ -715,17 +715,56 @@ fn incomplete_extra_wrong_or_opaque_predictions_cannot_authorize_old_state_click
         drain(&mut owner);
         click(&mut owner, 36, 0, 0)?;
         let actor = owner.host().actor().map_err(show)?.revision;
+        let reason = if opaque {
+            InventoryRefusal::UnsupportedComponents
+        } else {
+            InventoryRefusal::PredictionMismatch
+        };
         assert!(matches!(
             owner
                 .trusted_payload(0x12, &predicted_click(0, 9, 0, &changes, carried, opaque))
                 .map_err(show)?,
-            GameplayReport::InventoryRefused {
-                reason: InventoryRefusal::PredictionMismatch,
-                ..
-            }
+            GameplayReport::InventoryRefused { reason: actual, .. } if actual == reason
         ));
         assert_eq!(owner.host().actor().map_err(show)?.revision, actor);
         assert_eq!(owner.host().cursor().map(|stack| stack.count()), Some(8));
+        conserved(&owner, 8)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn opaque_components_refuse_current_and_old_states_without_executing_plain_item_actions()
+-> Result<(), String> {
+    for old in [false, true] {
+        let mut owner = fixture(limits())?;
+        drain(&mut owner);
+        if old {
+            click(&mut owner, 36, 0, 0)?;
+        }
+        let cursor = owner.host().cursor();
+        let actor = owner.host().actor().map_err(show)?;
+        let revision = actor.revision;
+        let slots = actor.inventory.slots().to_vec();
+        let state = owner.inventory_state();
+        let bytes = if old {
+            predicted_click(0, 9, 0, &[(9, Some((41, 8)))], None, true)
+        } else {
+            predicted_click(state, 36, 0, &[(36, None)], Some((41, 8)), true)
+        };
+        assert!(matches!(
+            owner.trusted_payload(0x12, &bytes).map_err(show)?,
+            GameplayReport::InventoryRefused {
+                reason: InventoryRefusal::UnsupportedComponents,
+                ..
+            }
+        ));
+        assert_eq!(owner.host().actor().map_err(show)?.revision, revision);
+        assert_eq!(owner.host().actor().map_err(show)?.inventory.slots(), slots);
+        assert_eq!(owner.host().cursor(), cursor);
+        assert_eq!(owner.inventory_state(), state + 1);
+        assert_eq!(owner.inventory_refusals(), 1);
+        assert_eq!(drain(&mut owner).len(), 1);
         conserved(&owner, 8)?;
     }
     Ok(())

@@ -30,6 +30,7 @@ pub enum InventoryRefusal {
     DeferredClose,
     UnsupportedSlot,
     UnsupportedMode,
+    UnsupportedComponents,
     FutureState,
     UnknownOrExpiredState,
     Replay,
@@ -42,6 +43,7 @@ impl InventoryRefusal {
             Self::DeferredClose => "deferred-close",
             Self::UnsupportedSlot => "unsupported-slot",
             Self::UnsupportedMode => "unsupported-mode",
+            Self::UnsupportedComponents => "unsupported-components",
             Self::FutureState => "future-state",
             Self::UnknownOrExpiredState => "unknown-or-expired-state",
             Self::Replay => "replay",
@@ -605,6 +607,12 @@ impl GameplaySlice {
                 InventoryRefusal::UnsupportedMode
             });
         };
+        // Claims never install components. Refuse this unsupported profile even
+        // for current-state clicks, instead of silently performing a plain-item
+        // action while discarding the client's nonempty component patch.
+        if request.opaque_components {
+            return self.refuse_inventory(InventoryRefusal::UnsupportedComponents);
+        }
         let current = request.state_id == self.inventory_state;
         if !current {
             if request.state_id > self.inventory_state {
