@@ -28,6 +28,7 @@ pub enum Recipe {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CraftError {
     Catalogue,
+    Rules,
     Grid,
     NoRecipe,
     OutputOverlap,
@@ -52,6 +53,34 @@ pub struct MatchedRecipe {
     pub consumed: [bool; 9],
 }
 
+/// Trusted caller policy, not native registry/tool defaults. A caller-selected
+/// finite ceiling is checked once; recipe matching cannot infer native values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecipeRules {
+    wooden_durability: u32,
+    stone_durability: u32,
+}
+impl RecipeRules {
+    pub fn new(
+        wooden_durability: u32,
+        stone_durability: u32,
+        maximum_durability: u32,
+    ) -> Result<Self, CraftError> {
+        if maximum_durability == 0
+            || wooden_durability == 0
+            || stone_durability == 0
+            || wooden_durability > maximum_durability
+            || stone_durability > maximum_durability
+        {
+            return Err(CraftError::Rules);
+        }
+        Ok(Self {
+            wooden_durability,
+            stone_durability,
+        })
+    }
+}
+
 impl SurvivalItems {
     pub fn validate(self) -> Result<Self, CraftError> {
         let ids = [
@@ -72,6 +101,21 @@ impl SurvivalItems {
     }
 
     pub fn match_grid(self, grid: Grid) -> Result<MatchedRecipe, CraftError> {
+        // Retained offline-core requirements only; native adapters must supply
+        // their own reviewed bindings through match_grid_with_rules.
+        self.match_grid_with_rules(
+            grid,
+            RecipeRules {
+                wooden_durability: 59,
+                stone_durability: 131,
+            },
+        )
+    }
+    pub fn match_grid_with_rules(
+        self,
+        grid: Grid,
+        rules: RecipeRules,
+    ) -> Result<MatchedRecipe, CraftError> {
         self.validate()?;
         if !matches!((grid.width, grid.height), (2, 2) | (3, 3))
             || grid.cells[grid.width * grid.height..]
@@ -135,9 +179,17 @@ impl SurvivalItems {
             && is(at(1, 2), self.stick)
         {
             let material = if (0..3).all(|x| is(at(x, 0), self.planks)) {
-                Some((Recipe::WoodenPickaxe, self.wooden_pickaxe, 59))
+                Some((
+                    Recipe::WoodenPickaxe,
+                    self.wooden_pickaxe,
+                    rules.wooden_durability,
+                ))
             } else if (0..3).all(|x| is(at(x, 0), self.cobblestone)) {
-                Some((Recipe::StonePickaxe, self.stone_pickaxe, 131))
+                Some((
+                    Recipe::StonePickaxe,
+                    self.stone_pickaxe,
+                    rules.stone_durability,
+                ))
             } else {
                 None
             };
@@ -172,6 +224,14 @@ pub struct GridSlots {
     pub width: usize,
     pub height: usize,
     pub slots: [Option<usize>; 9],
+}
+
+/// Server-selected recipe/grid/rule bindings, never a peer prediction or grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecipeTakeSpec {
+    pub grid: GridSlots,
+    pub items: SurvivalItems,
+    pub rules: RecipeRules,
 }
 impl GridSlots {
     pub fn read(self, inventory: &Inventory) -> Result<Grid, CraftError> {
