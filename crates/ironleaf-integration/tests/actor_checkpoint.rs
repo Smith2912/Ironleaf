@@ -51,6 +51,7 @@ fn stored(revision: u64, generation: u64) -> StoredActors {
                     Some(StoredStack {
                         item: u32::MAX,
                         count: 6,
+                        wear: None,
                     }),
                     None,
                 ],
@@ -248,7 +249,11 @@ fn restore_policy_and_shape_failures_preserve_borrowed_input() -> Result<(), Str
     ));
     assert_eq!(invalid.generation, 0);
     let mut invalid_count = stored(0, 1);
-    invalid_count.record.entries[0].inventory[0] = Some(StoredStack { item: 7, count: 0 });
+    invalid_count.record.entries[0].inventory[0] = Some(StoredStack {
+        item: 7,
+        count: 0,
+        wear: None,
+    });
     let before = invalid_count.clone();
     assert!(matches!(
         Actors::from_stored(&invalid_count, OWNER, RECORD),

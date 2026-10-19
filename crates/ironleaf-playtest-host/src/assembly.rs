@@ -546,7 +546,11 @@ mod tests {
         record.actors.entries[0].inventory.fill(None);
         for (slot, count) in [(0, 2), (36, 1), (39, 1), (40, 2), (41, 2)] {
             record.actors.entries[0].inventory[slot] =
-                Some(ironleaf_storage::actors::StoredStack { item: 23, count });
+                Some(ironleaf_storage::actors::StoredStack {
+                    item: 23,
+                    count,
+                    wear: None,
+                });
         }
         let anchor = record.actors.entries[0].position;
         let snapshot = MotionSnapshot {

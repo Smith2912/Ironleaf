@@ -95,7 +95,14 @@ impl Root {
                     revision: 4,
                     position: POSITION,
                     maximum_stack_count: 10,
-                    inventory: vec![Some(StoredStack { item: 43, count: 2 }), None],
+                    inventory: vec![
+                        Some(StoredStack {
+                            item: 43,
+                            count: 2,
+                            wear: None,
+                        }),
+                        None,
+                    ],
                 }],
             },
             identities: vec![IdentityEntry {

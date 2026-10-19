@@ -45,8 +45,16 @@ fn record(owner: &PlayerMotionState) -> PlayableRecord {
                 },
                 maximum_stack_count: 8,
                 inventory: vec![
-                    Some(StoredStack { item: 23, count: 3 }),
-                    Some(StoredStack { item: 23, count: 5 }),
+                    Some(StoredStack {
+                        item: 23,
+                        count: 3,
+                        wear: None,
+                    }),
+                    Some(StoredStack {
+                        item: 23,
+                        count: 5,
+                        wear: None,
+                    }),
                 ],
             }],
         },

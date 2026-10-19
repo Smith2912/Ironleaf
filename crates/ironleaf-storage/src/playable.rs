@@ -383,7 +383,7 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
     // Fixed stack staging only; no heap allocation during cross-reference checks.
     let mut actor_keys = [None; MAXIMUM_PLAYABLE_IDENTITIES];
     let mut actor_reader = Reader::new(actors);
-    actor_reader.take(5, 5)?;
+    let actor_version = actor_reader.take(5, 5)?[4];
     let actor_count =
         usize::try_from(u32_field(&mut actor_reader)?).map_err(|_| PlayableError::SizeOverflow)?;
     if count != actor_count {
@@ -403,13 +403,12 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
         if chunk_position(actor_position) != position {
             return Err(PlayableError::ActorOutsideWorld);
         }
-        u32_field(&mut actor_reader)?;
+        let maximum_stack_count = u32_field(&mut actor_reader)?;
         let slots = usize::try_from(u32_field(&mut actor_reader)?)
             .map_err(|_| PlayableError::SizeOverflow)?;
         for _ in 0..slots {
-            if actor_reader.take(1, 1)?[0] == 1 {
-                actor_reader.take(8, 8)?;
-            }
+            crate::actors::read_stored_stack(&mut actor_reader, maximum_stack_count, actor_version)
+                .map_err(PlayableError::Actors)?;
         }
         *target = Some((slot, revision, actor_position));
     }

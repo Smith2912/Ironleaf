@@ -3,7 +3,8 @@ use ironleaf_model::BlockPos;
 use ironleaf_wire::{WireError, primitive::Reader};
 
 const MAGIC: &[u8; 4] = b"ILAR";
-const VERSION: u8 = 1;
+const LEGACY_VERSION: u8 = 1;
+const TOOL_VERSION: u8 = 2;
 const HEADER: usize = 9;
 const ACTOR_BYTES: usize = 32;
 
@@ -18,6 +19,12 @@ pub struct ActorRecordLimits {
 pub struct StoredStack {
     pub item: u32,
     pub count: u32,
+    pub wear: Option<StoredToolWear>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredToolWear {
+    pub damage: u32,
+    pub maximum: u32,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredActor {
@@ -47,6 +54,10 @@ pub enum ActorRecordError {
     InvalidMaximumCount,
     InvalidCount,
     InvalidPresence(u8),
+    InvalidWearPresence(u8),
+    InvalidToolWear,
+    InvalidToolCount,
+    NonCanonicalToolVersion,
     TrailingData,
 }
 impl From<WireError> for ActorRecordError {
@@ -76,6 +87,30 @@ fn count(count: u32, maximum: u32) -> Result<(), ActorRecordError> {
         return Err(ActorRecordError::InvalidCount);
     }
     Ok(())
+}
+fn tool_wear(stack: StoredStack) -> Result<(), ActorRecordError> {
+    if let Some(wear) = stack.wear {
+        if wear.maximum == 0 || wear.damage >= wear.maximum {
+            return Err(ActorRecordError::InvalidToolWear);
+        }
+        if stack.count != 1 {
+            return Err(ActorRecordError::InvalidToolCount);
+        }
+    }
+    Ok(())
+}
+fn version(record: &ActorRecord) -> u8 {
+    if record.entries.iter().any(|actor| {
+        actor
+            .inventory
+            .iter()
+            .flatten()
+            .any(|stack| stack.wear.is_some())
+    }) {
+        TOOL_VERSION
+    } else {
+        LEGACY_VERSION
+    }
 }
 fn slots(
     length: usize,
@@ -112,12 +147,21 @@ pub fn validate_actor_record(
         }
         u32::try_from(actor.inventory.len()).map_err(|_| ActorRecordError::SizeOverflow)?;
         slots(actor.inventory.len(), &mut total_slots, limits)?;
+    }
+    // Shape bounds precede any complete inventory scan, including the canonical
+    // version prepass. No allocation occurs until all size/value checks pass.
+    let version = version(record);
+    for actor in &record.entries {
         size = add(size, ACTOR_BYTES)?;
         for stack in &actor.inventory {
             size = add(size, 1)?;
             if let Some(stack) = stack {
                 count(stack.count, actor.maximum_stack_count)?;
+                tool_wear(*stack)?;
                 size = add(size, 8)?;
+                if version == TOOL_VERSION {
+                    size = add(size, 1 + if stack.wear.is_some() { 8 } else { 0 })?;
+                }
             }
         }
     }
@@ -137,7 +181,8 @@ pub fn encode_actor_record(
         .try_reserve_exact(size)
         .map_err(|_| ActorRecordError::AllocationCapacity)?;
     output.extend_from_slice(MAGIC);
-    output.push(VERSION);
+    let version = version(record);
+    output.push(version);
     output.extend_from_slice(&(record.entries.len() as u32).to_be_bytes());
     for actor in &record.entries {
         output.extend_from_slice(&actor.slot.to_be_bytes());
@@ -154,6 +199,16 @@ pub fn encode_actor_record(
                     output.push(1);
                     output.extend_from_slice(&stack.item.to_be_bytes());
                     output.extend_from_slice(&stack.count.to_be_bytes());
+                    if version == TOOL_VERSION {
+                        match stack.wear {
+                            None => output.push(0),
+                            Some(wear) => {
+                                output.push(1);
+                                output.extend_from_slice(&wear.damage.to_be_bytes());
+                                output.extend_from_slice(&wear.maximum.to_be_bytes());
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -164,12 +219,15 @@ pub fn encode_actor_record(
 fn u32_field(reader: &mut Reader<'_>) -> Result<u32, ActorRecordError> {
     Ok(reader.i32_be()? as u32)
 }
-fn header(reader: &mut Reader<'_>, limits: ActorRecordLimits) -> Result<usize, ActorRecordError> {
+fn header(
+    reader: &mut Reader<'_>,
+    limits: ActorRecordLimits,
+) -> Result<(u8, usize), ActorRecordError> {
     if reader.take(4, 4)? != MAGIC {
         return Err(ActorRecordError::InvalidMagic);
     }
     let version = reader.take(1, 1)?[0];
-    if version != VERSION {
+    if version != LEGACY_VERSION && version != TOOL_VERSION {
         return Err(ActorRecordError::UnsupportedVersion(version));
     }
     let count = usize::try_from(u32_field(reader)?).map_err(|_| ActorRecordError::SizeOverflow)?;
@@ -182,7 +240,7 @@ fn header(reader: &mut Reader<'_>, limits: ActorRecordLimits) -> Result<usize, A
     if minimum > reader.remaining().len() {
         return Err(ActorRecordError::Wire(WireError::Incomplete));
     }
-    Ok(count)
+    Ok((version, count))
 }
 fn actor_fields(
     reader: &mut Reader<'_>,
@@ -201,17 +259,36 @@ fn actor_fields(
     let length = usize::try_from(u32_field(reader)?).map_err(|_| ActorRecordError::SizeOverflow)?;
     Ok((slot, revision, position, maximum, length))
 }
-fn stack(reader: &mut Reader<'_>, maximum: u32) -> Result<Option<StoredStack>, ActorRecordError> {
+pub(crate) fn read_stored_stack(
+    reader: &mut Reader<'_>,
+    maximum: u32,
+    version: u8,
+) -> Result<Option<StoredStack>, ActorRecordError> {
     match reader.take(1, 1)?[0] {
         0 => Ok(None),
         1 => {
             let item = u32_field(reader)?;
             let count_value = u32_field(reader)?;
             count(count_value, maximum)?;
-            Ok(Some(StoredStack {
+            let wear = if version == TOOL_VERSION {
+                match reader.take(1, 1)?[0] {
+                    0 => None,
+                    1 => Some(StoredToolWear {
+                        damage: u32_field(reader)?,
+                        maximum: u32_field(reader)?,
+                    }),
+                    other => return Err(ActorRecordError::InvalidWearPresence(other)),
+                }
+            } else {
+                None
+            };
+            let stack = StoredStack {
                 item,
                 count: count_value,
-            }))
+                wear,
+            };
+            tool_wear(stack)?;
+            Ok(Some(stack))
         }
         other => Err(ActorRecordError::InvalidPresence(other)),
     }
@@ -231,9 +308,10 @@ fn scan(input: &[u8], limits: ActorRecordLimits) -> Result<(), ActorRecordError>
         return Err(ActorRecordError::ByteLimit);
     }
     let mut reader = Reader::new(input);
-    let actor_count = header(&mut reader, limits)?;
+    let (version, actor_count) = header(&mut reader, limits)?;
     let mut total_slots = 0;
     let mut previous = None;
+    let mut has_wear = false;
     for _ in 0..actor_count {
         let (slot, _, _, maximum, length) = actor_fields(&mut reader)?;
         order(slot, previous)?;
@@ -243,11 +321,15 @@ fn scan(input: &[u8], limits: ActorRecordLimits) -> Result<(), ActorRecordError>
             return Err(ActorRecordError::Wire(WireError::Incomplete));
         }
         for _ in 0..length {
-            stack(&mut reader, maximum)?;
+            has_wear |= read_stored_stack(&mut reader, maximum, version)?
+                .is_some_and(|stack| stack.wear.is_some());
         }
     }
     if !reader.remaining().is_empty() {
         return Err(ActorRecordError::TrailingData);
+    }
+    if version == TOOL_VERSION && !has_wear {
+        return Err(ActorRecordError::NonCanonicalToolVersion);
     }
     Ok(())
 }
@@ -258,7 +340,7 @@ pub fn decode_actor_record(
 ) -> Result<ActorRecord, ActorRecordError> {
     scan(input, limits)?;
     let mut reader = Reader::new(input);
-    let actor_count = header(&mut reader, limits)?;
+    let (version, actor_count) = header(&mut reader, limits)?;
     let mut entries = Vec::new();
     entries
         .try_reserve_exact(actor_count)
@@ -270,7 +352,11 @@ pub fn decode_actor_record(
             .try_reserve_exact(length)
             .map_err(|_| ActorRecordError::AllocationCapacity)?;
         for _ in 0..length {
-            inventory.push(stack(&mut reader, maximum_stack_count)?);
+            inventory.push(read_stored_stack(
+                &mut reader,
+                maximum_stack_count,
+                version,
+            )?);
         }
         entries.push(StoredActor {
             slot,

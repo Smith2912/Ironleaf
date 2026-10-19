@@ -146,7 +146,7 @@ impl SessionCustody {
             .chain([self.cursor.cursor()])
         {
             if let Some(stack) = stack {
-                if stack.item() != ItemId(23) || stack.count() > 8 {
+                if stack.item() != ItemId(23) || stack.count() > 8 || stack.wear().is_some() {
                     return Err(CustodyError::ItemPolicy);
                 }
                 total = total
@@ -156,6 +156,7 @@ impl SessionCustody {
             inventory.push(stack.map(|stack| StoredStack {
                 item: stack.item().0,
                 count: stack.count(),
+                wear: None,
             }));
         }
         if total > 8 {
@@ -231,7 +232,11 @@ impl SessionCustody {
             let stack = match entry {
                 None => None,
                 Some(value) => {
-                    if value.item != 23 || value.count == 0 || value.count > 8 {
+                    if value.item != 23
+                        || value.count == 0
+                        || value.count > 8
+                        || value.wear.is_some()
+                    {
                         return Err(CustodyError::ItemPolicy);
                     }
                     total = total
@@ -321,6 +326,43 @@ mod tests {
         ))
     }
     #[test]
+    fn unprojectable_tool_wear_refuses_without_erasing_live_or_borrowed_custody()
+    -> Result<(), String> {
+        use ironleaf_sim::inventory::ToolWear;
+        use ironleaf_storage::actors::StoredToolWear;
+        let mut owner = fixture(false)?;
+        let tool = Stack::tool(
+            ItemId(23),
+            ToolWear::new(7, 10).map_err(|e| format!("{e:?}"))?,
+        );
+        owner
+            .actor
+            .inventory
+            .set_slot(0, Some(tool))
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(owner.record([4; 16]), Err(CustodyError::ItemPolicy));
+        assert_eq!(owner.actor.inventory.slots()[0], Some(tool));
+        let mut raw = fixture(false)?
+            .record([4; 16])
+            .map_err(|e| format!("{e:?}"))?;
+        raw.actors.entries[0].inventory[0] = Some(StoredStack {
+            item: 23,
+            count: 1,
+            wear: Some(StoredToolWear {
+                damage: 7,
+                maximum: 10,
+            }),
+        });
+        validate_playable_record(&raw, LIMITS).map_err(|e| format!("{e:?}"))?;
+        let before = raw.clone();
+        assert!(matches!(
+            SessionCustody::from_record(&raw, 1),
+            Err(CustodyError::ItemPolicy)
+        ));
+        assert_eq!(raw, before);
+        Ok(())
+    }
+    #[test]
     fn existing_record_roundtrip_preserves_storage_cursor_identity_and_exhaustion()
     -> Result<(), String> {
         let owner = fixture(true)?;
@@ -371,7 +413,11 @@ mod tests {
             .record([4; 16])
             .map_err(|error| format!("{error:?}"))?;
         let mut bad = original.clone();
-        bad.actors.entries[0].inventory[1] = Some(StoredStack { item: 23, count: 1 });
+        bad.actors.entries[0].inventory[1] = Some(StoredStack {
+            item: 23,
+            count: 1,
+            wear: None,
+        });
         assert!(matches!(
             SessionCustody::from_record(&bad, 1),
             Err(CustodyError::ItemPolicy)
@@ -383,7 +429,11 @@ mod tests {
         bad.actors.entries[0].inventory.pop();
         assert!(SessionCustody::from_record(&bad, 1).is_err());
         let mut bad = original.clone();
-        bad.actors.entries[0].inventory[0] = Some(StoredStack { item: 24, count: 4 });
+        bad.actors.entries[0].inventory[0] = Some(StoredStack {
+            item: 24,
+            count: 4,
+            wear: None,
+        });
         assert!(SessionCustody::from_record(&bad, 1).is_err());
         assert!(SessionCustody::from_record(&original, 0).is_err());
         assert_eq!(owner.cursor.cursor().map(Stack::count), Some(4));
@@ -474,13 +524,21 @@ mod tests {
         }
         for slot in [36, 40, 41] {
             let mut minted = record.clone();
-            minted.actors.entries[0].inventory[slot] = Some(StoredStack { item: 23, count: 3 });
+            minted.actors.entries[0].inventory[slot] = Some(StoredStack {
+                item: 23,
+                count: 3,
+                wear: None,
+            });
             assert!(matches!(
                 SessionCustody::from_record(&minted, 2),
                 Err(CustodyError::ItemPolicy)
             ));
             let mut foreign = record.clone();
-            foreign.actors.entries[0].inventory[slot] = Some(StoredStack { item: 24, count: 1 });
+            foreign.actors.entries[0].inventory[slot] = Some(StoredStack {
+                item: 24,
+                count: 1,
+                wear: None,
+            });
             assert!(matches!(
                 SessionCustody::from_record(&foreign, 2),
                 Err(CustodyError::ItemPolicy)

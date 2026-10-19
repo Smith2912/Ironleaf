@@ -143,9 +143,11 @@ impl InventoryClickHistory {
             .any(|entry| entry.key == key)
     }
 }
-// Keep all 16 complete semantic entries as custody grows from 36 to 41 slots.
+// Keep all 16 complete semantic entries, including typed wear in each of 41 slots.
 // No hashing, eviction or weakened replay identity substitutes for this bound.
-const _: () = assert!(core::mem::size_of::<InventoryClickHistory>() <= 10240);
+// The explicit authored value-width budget grows from10 to20KiB; no queue count
+// or process/resource limit changes. This is not an allocator/stack peak bound.
+const _: () = assert!(core::mem::size_of::<InventoryClickHistory>() <= 20_480);
 
 /// Intent only. The cursor and every item remain in existing inventory custody
 /// until the final server-derived transaction and its output are prepared.
@@ -686,7 +688,11 @@ impl GameplaySlice {
         }
         match actor.inventory.slots()[usize::from(self.selected)] {
             None => Ok(0),
-            Some(stack) if stack.item() == self.mapping.item && stack.count() <= 8 => {
+            Some(stack)
+                if stack.item() == self.mapping.item
+                    && stack.count() <= 8
+                    && stack.wear().is_none() =>
+            {
                 Ok(stack.count() as u8)
             }
             _ => Err(GameplaySliceError::Mapping),
@@ -720,10 +726,12 @@ impl GameplaySlice {
     ) -> Result<Option<InventoryStack>, GameplaySliceError> {
         match stack {
             None => Ok(None),
-            Some(s) if s.item() == mapping.item && s.count() <= 8 => Ok(Some(InventoryStack {
-                count: s.count() as u8,
-                item_id: mapping.item_id,
-            })),
+            Some(s) if s.item() == mapping.item && s.count() <= 8 && s.wear().is_none() => {
+                Ok(Some(InventoryStack {
+                    count: s.count() as u8,
+                    item_id: mapping.item_id,
+                }))
+            }
             _ => Err(GameplaySliceError::Mapping),
         }
     }

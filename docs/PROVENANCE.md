@@ -723,3 +723,15 @@ were read or imported. No target-version numeric profile is selected and native
 entrypoints retain their legacy ground-only selection. See
 MOTION_NATIVE_CONFIGURATION_MILESTONE.md for the implemented boundary and remaining
 activation/client gates. Earlier exposure and notices remain unchanged.
+
+## Original typed tool-wear custody foundation
+
+Existing original inventory, actor revision and checkpoint owners were extended
+with typed count-one wear, staged consumption and canonical optional ILARv2
+metadata. Plain v1 records remain exact and current controlled/native projection
+refuses unsupported wear explicitly. Fixtures use original synthetic opaque item
+identities and durability values, not Minecraft numeric facts. No foreign source,
+item registry, implementation, archive, data, asset or dependency was read or
+imported for this work. TOOL_WEAR_CUSTODY_MILESTONE.md separates this implemented
+custody/effect primitive from unfinished timing, harvest, drops, pickup, wire and
+native/client integration. Earlier exposure and notices are preserved.

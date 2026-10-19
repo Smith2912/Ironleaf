@@ -567,7 +567,11 @@ mod tests {
         record.actors.entries[0].inventory.fill(None);
         for (slot, count) in [(0, 2), (36, 1), (39, 1), (40, 2), (41, 2)] {
             record.actors.entries[0].inventory[slot] =
-                Some(ironleaf_storage::actors::StoredStack { item: 23, count });
+                Some(ironleaf_storage::actors::StoredStack {
+                    item: 23,
+                    count,
+                    wear: None,
+                });
         }
         SessionCustody::from_record(&record, 1).map_err(|error| format!("{error:?}"))
     }

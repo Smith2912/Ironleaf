@@ -48,6 +48,7 @@ fn record() -> PlayableRecord {
                     Some(StoredStack {
                         item: 100,
                         count: 6,
+                        wear: None,
                     }),
                     None,
                 ],
@@ -488,6 +489,7 @@ fn malformed_nested_world_and_inventory_cannot_enter_combined_custody() -> Resul
     invalid.actors.entries[0].inventory[0] = Some(StoredStack {
         item: 100,
         count: 0,
+        wear: None,
     });
     assert!(matches!(
         encode_playable_record(&invalid, LIMITS),
@@ -628,6 +630,47 @@ fn motion(input: &PlayableRecord) -> MotionEntry {
         vertical_velocity_bits: (-0.75f64).to_bits(),
         flags: 0x1e,
     }
+}
+
+#[test]
+fn typed_tool_actor_payload_keeps_identity_and_motion_associations() -> Result<(), String> {
+    use ironleaf_storage::actors::StoredToolWear;
+    let mut input = record();
+    input.actors.entries[0].inventory[0] = Some(StoredStack {
+        item: 24,
+        count: 1,
+        wear: Some(StoredToolWear {
+            damage: 7,
+            maximum: 10,
+        }),
+    });
+    input.actors.entries[0].inventory[1] = Some(StoredStack {
+        item: 23,
+        count: 2,
+        wear: None,
+    });
+    input.motions.push(motion(&input));
+    let original = input.clone();
+    let bytes = encode_playable_record(&input, LIMITS).map_err(show)?;
+    validate_encoded_playable_record(&bytes, LIMITS).map_err(show)?;
+    assert_eq!(
+        decode_playable_record(&bytes, LIMITS).map_err(show)?,
+        original
+    );
+    for end in 0..bytes.len() {
+        assert!(
+            validate_encoded_playable_record(&bytes[..end], LIMITS).is_err(),
+            "end{end}"
+        );
+    }
+    let mut invalid = input.clone();
+    invalid.identities[0].revision += 1;
+    assert_eq!(
+        encode_playable_record(&invalid, LIMITS),
+        Err(PlayableError::StaleAssociation)
+    );
+    assert_eq!(input, original);
+    Ok(())
 }
 fn raw_motion(entry: MotionEntry) -> Vec<u8> {
     let mut bytes = Vec::new();

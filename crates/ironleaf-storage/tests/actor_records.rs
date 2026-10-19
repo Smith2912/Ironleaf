@@ -46,6 +46,7 @@ fn record() -> ActorRecord {
                 Some(StoredStack {
                     item: u32::MAX,
                     count: u32::MAX,
+                    wear: None,
                 }),
             ],
         }],
@@ -160,7 +161,7 @@ fn independent_caps_noncanonical_records_and_hostile_fields_are_rejected()
     }
     for (offset, value, error) in [
         (0, b'X', ActorRecordError::InvalidMagic),
-        (4, 2, ActorRecordError::UnsupportedVersion(2)),
+        (4, 3, ActorRecordError::UnsupportedVersion(3)),
         (42, 2, ActorRecordError::InvalidPresence(2)),
     ] {
         let mut input = LITERAL;

@@ -45,6 +45,7 @@ fn owner() -> Result<Actors, String> {
                     inventory: vec![Some(StoredStack {
                         item: 123,
                         count: 6,
+                        wear: None,
                     })],
                 }],
             },

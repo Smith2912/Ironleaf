@@ -609,7 +609,7 @@ impl FractionalSurvival {
             .chain([inventory_session.cursor()])
             .flatten()
         {
-            if stack.item() != item || stack.count() > 8 {
+            if stack.item() != item || stack.count() > 8 || stack.wear().is_some() {
                 return Err(FractionalError::InvalidStarter);
             }
             total = total

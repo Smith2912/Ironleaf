@@ -4,7 +4,7 @@ use crate::{movement::move_session_point, session::WorldSession};
 use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::inventory::{
     InventoryAction, InventoryLayout, InventorySession, InventoryTransactionError, ItemId,
-    PreparedInventoryTransaction, Stack,
+    PreparedInventoryTransaction, Stack, ToolWear,
 };
 use ironleaf_sim::{
     inventory::{Inventory, InventoryError, TransferEvent},
@@ -12,7 +12,7 @@ use ironleaf_sim::{
 };
 use ironleaf_storage::{
     actors::{
-        ActorRecord, ActorRecordError, ActorRecordLimits, StoredActor, StoredStack,
+        ActorRecord, ActorRecordError, ActorRecordLimits, StoredActor, StoredStack, StoredToolWear,
         validate_actor_record,
     },
     host::StoredActors,
@@ -135,6 +135,7 @@ impl PreparedActorPosition<'_> {
     }
 }
 const _: () = assert!(core::mem::size_of::<PreparedActorPosition<'static>>() <= 512);
+const _: () = assert!(core::mem::size_of::<PreparedActorToolWear<'static>>() <= 512);
 const _: () = assert!(core::mem::size_of::<ActorPositionReport>() <= 128);
 
 /// Independent staging policy for one complete inventory candidate.
@@ -165,6 +166,53 @@ pub struct ActorDebitReport {
     pub count: u32,
     pub before: Stack,
     pub after: Option<Stack>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActorToolWearError {
+    Actor(ActorError),
+    Inventory(InventoryError),
+    InvalidStagingLimit,
+    StagedSlotLimit,
+    StackChanged,
+    NotTool,
+    ZeroDamage,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorToolWearReport {
+    pub handle: ActorHandle,
+    pub revision: u64,
+    pub change_revision: u64,
+    pub slot: usize,
+    pub before: Stack,
+    pub after: Option<Stack>,
+    pub spent: u32,
+}
+/// Trusted wear effect only; this guard does not authorize mining or create drops.
+/// Encode and reserve the full preview before infallible publication.
+#[must_use = "admit output before committing tool wear, or drop unchanged"]
+#[derive(Debug)]
+pub struct PreparedActorToolWear<'a> {
+    actor: &'a mut ResidentActor,
+    change_revision: &'a mut u64,
+    dirty: &'a mut bool,
+    candidate: Inventory,
+    report: ActorToolWearReport,
+}
+impl PreparedActorToolWear<'_> {
+    pub fn preview_inventory(&self) -> &Inventory {
+        &self.candidate
+    }
+    pub fn report(&self) -> ActorToolWearReport {
+        self.report
+    }
+    pub fn commit(self) -> ActorToolWearReport {
+        self.actor.state.inventory = self.candidate;
+        self.actor.revision = self.report.revision;
+        *self.change_revision = self.report.change_revision;
+        *self.dirty = true;
+        self.report
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -697,9 +745,17 @@ impl Actors {
             .map_err(|error| ActorCheckpointError::Actor(ActorError::Inventory(error)))?;
             for (index, stack) in entry.inventory.iter().enumerate() {
                 let stack = match stack {
-                    Some(stack) => Some(Stack::new(ItemId(stack.item), stack.count).map_err(
-                        |error| ActorCheckpointError::Actor(ActorError::Inventory(error)),
-                    )?),
+                    Some(stack) => {
+                        let restored = match stack.wear {
+                            None => Stack::new(ItemId(stack.item), stack.count),
+                            Some(wear) => ToolWear::new(wear.damage, wear.maximum)
+                                .map(|wear| Stack::tool(ItemId(stack.item), wear)),
+                        }
+                        .map_err(|error| {
+                            ActorCheckpointError::Actor(ActorError::Inventory(error))
+                        })?;
+                        Some(restored)
+                    }
                     None => None,
                 };
                 inventory
@@ -735,34 +791,60 @@ impl Actors {
         u32::try_from(self.count)
             .map_err(|_| ActorCheckpointError::Record(ActorRecordError::SizeOverflow))?;
         let mut total_slots = 0usize;
-        let mut bytes = 9usize;
         for (index, slot) in self.slots.iter().enumerate() {
             if let Some(actor) = &slot.actor {
                 u32::try_from(index)
                     .map_err(|_| ActorCheckpointError::Record(ActorRecordError::SizeOverflow))?;
-                let slots = actor.state.inventory.slots();
-                if slots.len() > limits.maximum_slots_per_actor {
+                let length = actor.state.inventory.slots().len();
+                if length > limits.maximum_slots_per_actor {
                     return Err(ActorCheckpointError::Record(ActorRecordError::SlotLimit));
                 }
-                u32::try_from(slots.len())
+                u32::try_from(length)
                     .map_err(|_| ActorCheckpointError::Record(ActorRecordError::SizeOverflow))?;
                 total_slots = total_slots
-                    .checked_add(slots.len())
+                    .checked_add(length)
                     .ok_or(ActorCheckpointError::Record(ActorRecordError::SizeOverflow))?;
+                if total_slots > limits.maximum_total_slots {
+                    return Err(ActorCheckpointError::Record(
+                        ActorRecordError::TotalSlotLimit,
+                    ));
+                }
+            }
+        }
+        // ILAR's version belongs to the whole record. A tool in any actor adds
+        // a wear-presence byte to every occupied stack, including plain stacks.
+        let tool_version = self
+            .slots
+            .iter()
+            .filter_map(|slot| slot.actor.as_ref())
+            .any(|actor| {
+                actor
+                    .state
+                    .inventory
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .any(|stack| stack.wear().is_some())
+            });
+        let mut bytes = 9usize;
+        for slot in &self.slots {
+            if let Some(actor) = &slot.actor {
+                let slots = actor.state.inventory.slots();
                 bytes = bytes
                     .checked_add(32)
                     .ok_or(ActorCheckpointError::Record(ActorRecordError::SizeOverflow))?;
                 for stack in slots {
                     bytes = bytes
-                        .checked_add(if stack.is_some() { 9 } else { 1 })
+                        .checked_add(match stack {
+                            None => 1,
+                            Some(stack) => {
+                                9 + usize::from(tool_version)
+                                    + if stack.wear().is_some() { 8 } else { 0 }
+                            }
+                        })
                         .ok_or(ActorCheckpointError::Record(ActorRecordError::SizeOverflow))?;
                 }
             }
-        }
-        if total_slots > limits.maximum_total_slots {
-            return Err(ActorCheckpointError::Record(
-                ActorRecordError::TotalSlotLimit,
-            ));
         }
         if bytes > limits.maximum_bytes {
             return Err(ActorCheckpointError::Record(ActorRecordError::ByteLimit));
@@ -785,6 +867,10 @@ impl Actors {
                     inventory.push(stack.map(|stack| StoredStack {
                         item: stack.item().0,
                         count: stack.count(),
+                        wear: stack.wear().map(|wear| StoredToolWear {
+                            damage: wear.damage(),
+                            maximum: wear.maximum(),
+                        }),
                     }));
                 }
                 entries.push(StoredActor {
@@ -1133,6 +1219,90 @@ impl Actors {
         })
     }
 
+    /// Apply a trusted positive durability cost to the exact captured tool.
+    /// Stale handle/revision/stack, overflow and allocation errors publish nothing.
+    /// Final use removes the tool once. This grants no harvest or clock authority.
+    pub fn prepare_tool_wear(
+        &mut self,
+        handle: ActorHandle,
+        expected_revision: u64,
+        slot: usize,
+        expected_stack: Stack,
+        damage: u32,
+        maximum_staged_slots: usize,
+    ) -> Result<PreparedActorToolWear<'_>, ActorToolWearError> {
+        let index = self.index(handle).map_err(ActorToolWearError::Actor)?;
+        let revision = self
+            .next_revision(index, expected_revision)
+            .map_err(ActorToolWearError::Actor)?;
+        let change_revision = self
+            .next_change_revision()
+            .map_err(ActorToolWearError::Actor)?;
+        if maximum_staged_slots > MAXIMUM_STAGED_ACTOR_SLOTS {
+            return Err(ActorToolWearError::InvalidStagingLimit);
+        }
+        let actor = self.slots[index]
+            .actor
+            .as_ref()
+            .ok_or(ActorToolWearError::Actor(ActorError::InvalidHandle))?;
+        let slots = actor.state.inventory.slots();
+        if slots.len() > maximum_staged_slots {
+            return Err(ActorToolWearError::StagedSlotLimit);
+        }
+        if slots.get(slot).copied().flatten() != Some(expected_stack) {
+            return Err(ActorToolWearError::StackChanged);
+        }
+        let wear = expected_stack.wear().ok_or(ActorToolWearError::NotTool)?;
+        if damage == 0 {
+            return Err(ActorToolWearError::ZeroDamage);
+        }
+        let remaining = wear.maximum() - wear.damage();
+        let spent = damage.min(remaining);
+        let after = if spent == remaining {
+            None
+        } else {
+            Some(Stack::tool(
+                expected_stack.item(),
+                ToolWear::new(wear.damage() + spent, wear.maximum())
+                    .map_err(ActorToolWearError::Inventory)?,
+            ))
+        };
+        let mut candidate = Inventory::new(
+            slots.len(),
+            maximum_staged_slots,
+            actor.state.inventory.max_count(),
+        )
+        .map_err(ActorToolWearError::Inventory)?;
+        for (index, &stack) in slots.iter().enumerate() {
+            candidate
+                .set_slot(index, stack)
+                .map_err(ActorToolWearError::Inventory)?;
+        }
+        candidate
+            .set_slot(slot, after)
+            .map_err(ActorToolWearError::Inventory)?;
+        let report = ActorToolWearReport {
+            handle,
+            revision,
+            change_revision,
+            slot,
+            before: expected_stack,
+            after,
+            spent,
+        };
+        let actor = self.slots[index]
+            .actor
+            .as_mut()
+            .ok_or(ActorToolWearError::Actor(ActorError::InvalidHandle))?;
+        Ok(PreparedActorToolWear {
+            actor,
+            change_revision: &mut self.change_revision,
+            dirty: &mut self.dirty,
+            candidate,
+            report,
+        })
+    }
+
     /// Prepare a complete private candidate before changing any live slot or
     /// revision. Exact expected stack is a stale-value guard, never an item rule.
     #[allow(clippy::too_many_arguments)]
@@ -1192,7 +1362,11 @@ impl Actors {
         let after = if remaining == 0 {
             None
         } else {
-            Some(Stack::new(item, remaining).map_err(ActorDebitError::Inventory)?)
+            Some(
+                expected_stack
+                    .with_count(remaining)
+                    .map_err(ActorDebitError::Inventory)?,
+            )
         };
         let mut candidate = Inventory::new(
             slots.len(),

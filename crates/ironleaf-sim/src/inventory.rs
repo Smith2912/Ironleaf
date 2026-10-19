@@ -4,10 +4,34 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemId(pub u32);
 
+/// Original bounded wear custody, not an item catalogue or a wire component.
+/// Exhausted tools are absent; no valid retained state has damage == maximum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolWear {
+    damage: u32,
+    maximum: u32,
+}
+
+impl ToolWear {
+    pub fn new(damage: u32, maximum: u32) -> Result<Self, InventoryError> {
+        if maximum == 0 || damage >= maximum {
+            return Err(InventoryError::InvalidToolWear);
+        }
+        Ok(Self { damage, maximum })
+    }
+    pub fn damage(self) -> u32 {
+        self.damage
+    }
+    pub fn maximum(self) -> u32 {
+        self.maximum
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stack {
     item: ItemId,
     count: u32,
+    wear: Option<ToolWear>,
 }
 
 impl Stack {
@@ -15,13 +39,43 @@ impl Stack {
         if count == 0 {
             return Err(InventoryError::ZeroCount);
         }
-        Ok(Self { item, count })
+        Ok(Self {
+            item,
+            count,
+            wear: None,
+        })
+    }
+    pub fn tool(item: ItemId, wear: ToolWear) -> Self {
+        Self {
+            item,
+            count: 1,
+            wear: Some(wear),
+        }
     }
     pub fn item(self) -> ItemId {
         self.item
     }
     pub fn count(self) -> u32 {
         self.count
+    }
+    pub fn wear(self) -> Option<ToolWear> {
+        self.wear
+    }
+    pub fn with_count(self, count: u32) -> Result<Self, InventoryError> {
+        if count == 0 {
+            return Err(InventoryError::ZeroCount);
+        }
+        if self.wear.is_some() && count != 1 {
+            return Err(InventoryError::ToolCountCapacity);
+        }
+        Ok(Self { count, ..self })
+    }
+    /// Complete merge compatibility; equal tools still have capacity one.
+    pub fn same_item(self, other: Self) -> bool {
+        self.item == other.item && self.wear == other.wear
+    }
+    pub fn effective_max_count(self, global: u32) -> u32 {
+        if self.wear.is_some() { 1 } else { global }
     }
 }
 
@@ -38,6 +92,8 @@ pub enum InventoryError {
     ItemMismatch,
     CountOverflow,
     CountCapacity,
+    InvalidToolWear,
+    ToolCountCapacity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,8 +150,15 @@ impl Inventory {
             .slots
             .get_mut(slot)
             .ok_or(InventoryError::SlotOutOfBounds)?;
-        if stack.is_some_and(|value| value.count > self.max_count) {
-            return Err(InventoryError::CountCapacity);
+        match stack {
+            Some(value) if value.count > value.effective_max_count(self.max_count) => {
+                return Err(if value.wear.is_some() {
+                    InventoryError::ToolCountCapacity
+                } else {
+                    InventoryError::CountCapacity
+                });
+            }
+            _ => {}
         }
         Ok(std::mem::replace(target, stack))
     }
@@ -129,7 +192,7 @@ impl Inventory {
             .ok_or(InventoryError::InsufficientCount)?;
         let destination_count = match destination_stack {
             Some(stack) => {
-                if stack.item != source_stack.item {
+                if !stack.same_item(source_stack) {
                     return Err(InventoryError::ItemMismatch);
                 }
                 stack
@@ -139,21 +202,19 @@ impl Inventory {
             }
             None => count,
         };
-        if destination_count > self.max_count {
-            return Err(InventoryError::CountCapacity);
+        if destination_count > source_stack.effective_max_count(self.max_count) {
+            return Err(if source_stack.wear.is_some() {
+                InventoryError::ToolCountCapacity
+            } else {
+                InventoryError::CountCapacity
+            });
         }
         let source_after = if remaining == 0 {
             None
         } else {
-            Some(Stack {
-                item: source_stack.item,
-                count: remaining,
-            })
+            Some(source_stack.with_count(remaining)?)
         };
-        let destination_after = Stack {
-            item: source_stack.item,
-            count: destination_count,
-        };
+        let destination_after = source_stack.with_count(destination_count)?;
         self.slots[source] = source_after;
         self.slots[destination] = Some(destination_after);
         Ok(TransferEvent {
@@ -534,7 +595,7 @@ impl InventorySession {
         }
         if self
             .cursor
-            .is_some_and(|stack| stack.count > inventory.max_count)
+            .is_some_and(|stack| stack.count > stack.effective_max_count(inventory.max_count))
         {
             return Err(InventoryTransactionError::CursorCountCapacity);
         }
@@ -700,17 +761,19 @@ fn quick_move(
                 }
                 let existing = inventory.slots[destination];
                 let count = match existing {
-                    Some(stack) if merge && stack.item == moving.item => stack.count,
+                    Some(stack) if merge && stack.same_item(moving) => stack.count,
                     None if !merge => 0,
                     _ => continue,
                 };
-                let transferred = moving.count.min(inventory.max_count - count);
+                let transferred = moving
+                    .count
+                    .min(moving.effective_max_count(inventory.max_count) - count);
                 if transferred == 0 {
                     continue;
                 }
                 inventory.slots[destination] = Some(Stack {
-                    item: moving.item,
                     count: count + transferred,
+                    ..moving
                 });
                 moving.count -= transferred;
             }
@@ -742,9 +805,10 @@ fn distribute(
         if !layout.admits(slot) {
             return Err(InventoryTransactionError::UnsupportedSlot);
         }
-        if inventory.slots[slot]
-            .is_some_and(|stack| stack.item != carried.item || stack.count >= inventory.max_count)
-        {
+        if inventory.slots[slot].is_some_and(|stack| {
+            !stack.same_item(carried)
+                || stack.count >= carried.effective_max_count(inventory.max_count)
+        }) {
             return Err(InventoryTransactionError::IneligibleDistributionTarget);
         }
     }
@@ -756,13 +820,13 @@ fn distribute(
     for slot in 0..inventory.slots.len() {
         if targets.contains(slot) {
             let existing = inventory.slots[slot].map_or(0, |stack| stack.count);
-            let placed = portion.min(inventory.max_count - existing);
+            let placed = portion.min(carried.effective_max_count(inventory.max_count) - existing);
             // portion * target_count <= initial carried count, so neither
             // clipping nor iteration order can overspend the cursor.
             left -= placed;
             inventory.slots[slot] = Some(Stack {
-                item: carried.item,
                 count: existing + placed,
+                ..carried
             });
         }
     }
@@ -803,13 +867,13 @@ fn click(
             inventory.slots[slot] = Some(Stack { count, ..carried });
             *cursor = remaining(carried, carried.count - count);
         }
-        (Some(carried), Some(stack)) if carried.item == stack.item => {
+        (Some(carried), Some(stack)) if carried.same_item(stack) => {
             let requested = if button == ClickButton::Left {
                 carried.count
             } else {
                 1
             };
-            let count = requested.min(inventory.max_count - stack.count);
+            let count = requested.min(stack.effective_max_count(inventory.max_count) - stack.count);
             inventory.slots[slot] = Some(Stack {
                 count: stack.count + count,
                 ..stack
@@ -857,7 +921,7 @@ fn return_to_storage(
         return_into(inventory, slot, carried);
     }
     for slot in layout.storage_start..layout.storage_end {
-        if inventory.slots[slot].is_some_and(|stack| stack.item == carried.item) {
+        if inventory.slots[slot].is_some_and(|stack| stack.same_item(*carried)) {
             return_into(inventory, slot, carried);
         }
     }
@@ -877,8 +941,10 @@ fn return_into(inventory: &mut Inventory, slot: usize, carried: &mut Stack) {
             inventory.slots[slot] = Some(*carried);
             carried.count = 0;
         }
-        Some(stack) if stack.item == carried.item => {
-            let count = carried.count.min(inventory.max_count - stack.count);
+        Some(stack) if stack.same_item(*carried) => {
+            let count = carried
+                .count
+                .min(stack.effective_max_count(inventory.max_count) - stack.count);
             inventory.slots[slot] = Some(Stack {
                 count: stack.count + count,
                 ..stack
