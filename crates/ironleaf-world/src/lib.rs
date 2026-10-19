@@ -6,6 +6,7 @@
 pub mod flat;
 pub mod generation;
 pub mod java_numeric;
+pub mod perlin_noise;
 pub mod snapshot;
 pub mod xoroshiro;
 

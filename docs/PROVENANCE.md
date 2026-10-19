@@ -969,3 +969,36 @@ generation/defaults remain unchanged. No reference execution or worldgen stream,
 noise/terrain/biome/feature parity follows; omitted hashing/Gaussian routes remain
 unqualified. Earlier body exposure/notices remain, without legal clean-room,
 copyrightability or rights-clearance guarantees.
+
+## Original scalar noise and partial comparison integration
+
+The non-default foundations candidate adds the separately authored original
+explicit-state scalar Perlin sampler and partial-observation diagnostic tool.
+It retains the existing JavaRandom48 and original column generator; no seeded
+permutation, octave, normal-Overworld graph or gameplay generation route is
+selected. Original mathematical fixtures and synthetic observations do not
+constitute genuine vanilla saved-world fixtures or chunk comparisons.
+
+The noise reader's outside-product admission record preserves the initial
+bounded body exposure of GradientNoise, Noise, PerlinNoise, SmearedPerlinNoise
+and selected Mth helpers before the fresh private identity/ref preflight. Later
+exact blob/size/raw-hash matching does not retroactively repair that ordering.
+The corrective gradient-table reread followed fresh exact metadata checks.
+Finite facts v2, 9058 bytes, SHA256
+e44ca15e7ec0ba11afdd8f4b9ad0e972fdd6634a0b6ef8024cc97e6cab6e434f,
+records the exact table after the corrective bounded reread. Additive v3,
+988 bytes, SHA256
+fc59db55ab481ebd3f74a7fac891a5470ff8cf6645f391c1a0d743c00e25c15f,
+restores the previously observed low-four-bit selection without a new read.
+The earlier finite relays and exposure evidence remain unchanged. Only the
+qualified scalar arithmetic is implemented; all broader routes remain excluded.
+
+An independent specialist derived exact rational and staged-float-sensitive
+fixtures without reading the worker's sampler. Those selected cases do not
+distinguish fused lerps. The partial comparator reuses the existing original
+fixture helper with raw and LF-normalized source identity checks, and does not
+infer complete states, packing widths, settings or unavailable samples.
+No foreign implementation body, generated registry dataset, asset, archive or
+reference executable is imported into the active product/build/runtime graph.
+Existing exposure and notices remain, without legal clean-room, copyrightability,
+rights-clearance, actual reference execution or world-generation parity claims.

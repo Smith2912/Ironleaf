@@ -1,0 +1,75 @@
+# Original world-generation foundations
+
+This candidate brings the original deterministic random owner and explicit-state
+scalar noise sampler into the existing world crate. It also retains a separate
+offline partial-observation comparison tool. It changes no default world
+generation settings or gameplay world. The authored digging yard is still a test
+fixture, not a vanilla-generated chunk.
+
+## Implemented contracts
+
+`xoroshiro::Xoroshiro128PlusPlus` owns explicit low/high words, signed seed-bit
+expansion, primitive draws, bounded unsigned rejection and direct forks. Invalid
+or exhausted bounded draws preserve the complete caller state. The finite draw
+budget is original policy. Existing JavaRandom48 and its callers remain intact.
+See ORIGINAL_XOROSHIRO_FOUNDATION.md for the exact arithmetic and omissions.
+
+`perlin_noise::PerlinNoise` accepts a supplied permutation bijection and offsets.
+It implements the qualified normal scalar float arithmetic and X/Z entry point,
+with original finite-coordinate and negative-zero-offset admission rules. It
+does not allocate a seeded permutation, select a random stream or create octaves.
+See ORIGINAL_PERLIN_NOISE.md for rounding, wrapping, source facts and limits.
+
+The partial comparator under `scratch/vanilla-observation-compare/` requires an
+explicit domain, effective identity, semantic qualification and phase relation.
+Missing or unqualified samples remain unavailable; they never become air or a
+default biome. Its measured mismatch count and digest are diagnostic results,
+not proof of a reference run or universal generation parity.
+
+## Evidence boundary
+
+Numeric tests use original mathematical fixtures. A separate reviewer derived
+exact rational examples and cases that distinguish staged float rounding from a
+single-rounded polynomial. Those selected cases do not distinguish fused lerps.
+Debug and optimized numeric checks, source review and final integrated checks
+must be recorded against their exact immutable source. Earlier component passes
+do not qualify later edits or automatically qualify this combined candidate.
+
+The comparison tests use synthetic observations. Genuine official saved fixtures
+and paired original/vanilla generated-chunk comparisons remain zero. Exact
+generation mismatches are unmeasured, rather than zero.
+
+## First genuine comparison and remaining generation work
+
+The intended first reference sample is the pinned official Minecraft 26.3 server,
+seed 0, normal Overworld, under the separately bounded run proposal. The earlier
+approved attempt stopped before reference startup. A fresh specific approval is
+required for the corrected one-attempt runner; this candidate does not execute,
+rearm or retry it.
+
+A saved-state observation must retain the exact artifact, settings and pack
+identity, raw source hashes, ordinary save/stop and writer-quiescence evidence.
+Its selected storage and complete semantic block states must be qualified before
+comparison. Generation snapshots and later saved state remain different phases.
+Unknown effective settings or opaque numeric IDs cannot be silently converted
+into a normal-Overworld claim.
+
+Seeded permutation allocation, random-stream routing, octave scheduling, density
+and interpolation, terrain, biomes, surfaces, caves, aquifers, structures,
+features and neighboring-chunk behavior remain unfinished or unverified. The
+existing original column generator is not the normal vanilla generation graph.
+No sample result can establish coverage beyond the measured domain and phase.
+
+## Authorship and preservation
+
+Original Rust and Python work was authored from the existing original owners,
+approved requirements and pinned finite mathematical relays. No foreign source
+body, generated registry dataset, asset, archive or reference executable enters
+the active product or build/runtime graph. The noise fact reader's initial
+preflight-ordering deviation remains documented; later matching does not erase
+it. Existing exposure and notices are preserved, without a legal clean-room,
+copyrightability or clearance guarantee.
+
+All work stays on a non-default integration branch. Existing frozen branches,
+main, live test-service settings and save data remain separate. This candidate
+does not merge, deploy, replace a live save or activate a new gameplay policy.
