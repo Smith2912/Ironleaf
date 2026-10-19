@@ -12,7 +12,8 @@ into 41 owned slots: hotbar0..9, remaining ordinary storage9..36, four crafting
 inputs36..40, offhand40. They map respectively to menu36..44,9..35,1..4,45.
 Result0, armor5..8 and outside/drop targets remain unsupported. Crafting inputs
 hold items only: no recipe lookup, result creation or consumption is implemented.
-Offhand custody does not imply hand1 placement, use effects or outside-menu swap.
+Offhand custody does not imply hand1 placement or use effects. The later
+`HAND_SWAP_CONTROLLED_MILESTONE.md` connects the ordinary outside-menu swap.
 
 Pickup/place, split/merge, left/right dragging and number-key hotbar swaps admit
 the new owned roles. Menu mode2 button40 swaps the source with the owned offhand

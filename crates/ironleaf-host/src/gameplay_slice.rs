@@ -1970,6 +1970,31 @@ impl GameplaySlice {
         &mut self,
         value: gameplay::PlayerAction,
     ) -> Result<GameplayReport, GameplaySliceError> {
+        let layout = self.host.inventory_layout();
+        if value.action == 7
+            && layout.offhand_slot().is_some()
+            && self.teleport.pending().is_none()
+            && !self.close_pending
+        {
+            // The selected index and both stacks belong to the server. The
+            // action's block target cannot select a slot or authorize a swap.
+            let slot = layout
+                .hotbar_slot(usize::from(self.selected))
+                .map_err(|error| {
+                    GameplaySliceError::InventoryTransaction(FractionalError::InventoryTransaction(
+                        error,
+                    ))
+                })?;
+            // This original inventory owner prepares the conserved swap and
+            // encodes its complete snapshot before committing any custody.
+            self.transact_inventory(InventoryAction::SwapOffhand { slot })?;
+            self.sequence.cancel_mining();
+            self.inventory_clicks = InventoryClickHistory::EMPTY;
+            return Ok(GameplayReport::Action {
+                sequence: 0,
+                result: Ok(None),
+            });
+        }
         let p = packed_position::unpack(value.packed_position);
         let target = BlockPos {
             x: p.x,

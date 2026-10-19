@@ -1,6 +1,8 @@
 //! Original full resource-yard simulations. The scripted transport starts at
 //! the trusted post-login boundary; it does not authenticate a real account.
 use super::*;
+#[path = "hand_swap_resource_yard_tests.rs"]
+mod hand_swap_resource_yard_tests;
 #[path = "resource_delayed_yard_tests.rs"]
 mod resource_delayed_yard_tests;
 #[path = "resource_stack_capacity_yard_tests.rs"]

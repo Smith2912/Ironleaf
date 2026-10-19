@@ -31,6 +31,14 @@ impl ActionTracking {
             Self::Resource(value) => value.invalidate_world(revision),
         }
     }
+    /// A committed held-item custody change invalidates mining, while keeping
+    /// the last prediction and its pending acknowledgement intact.
+    pub(super) fn cancel_mining(&mut self) {
+        match self {
+            Self::Legacy(value) => value.cancel_attempt(),
+            Self::Resource(value) => value.cancel(),
+        }
+    }
     pub(super) fn stage_action(
         &mut self,
         sequence: i32,

@@ -2,6 +2,8 @@
 //! Payload custody and v3 codec round trips are not a client, socket, native
 //! authentication, filesystem durability, or vanilla physics observation.
 use super::*;
+#[path = "hand_swap_tests.rs"]
+mod hand_swap_tests;
 #[path = "resource_delayed_controller_tests.rs"]
 mod resource_delayed_controller_tests;
 #[path = "resource_stack_capacity_tests.rs"]
