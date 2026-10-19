@@ -628,3 +628,14 @@ close policy and exact37/42-entry persistence migration are original explicit
 policies with finite tests; they do not establish full vanilla menu behavior.
 No new dependency, archive, registry dataset, asset or reference runner enters
 the product graph. See INVENTORY_SLOT_CUSTODY_MILESTONE.md for unproved gates.
+
+## Original fractional full-block contact resolver
+
+The original ground-locomotion and integer body-sweep/motion owners were reviewed
+before extending ground_locomotion with fractional Y-X-Z full-cube clipping.
+The new implementation and synthetic fixtures use original geometric reasoning
+and the existing player-body dimensions. No further foreign source, physics
+handler, dataset or dependencies were read or imported for this package.
+FULL_BLOCK_MOTION_MILESTONE.md separates the tested geometry from unfinished
+server-tick jump/gravity/correction and terminal motion-custody integration.
+No live jump-support or vanilla physics/world-generation parity claim is made.
