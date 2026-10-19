@@ -1143,10 +1143,27 @@ reference implementation, generated dataset or executable enters the active
 product. This is not a genuine vanilla result or a runtime equivalence proof.
 
 No default world generation, target-stream reduction, power recipe or complete
-normalization is selected by these exports. The separately allocated factor
-component remains outside this milestone. The playable yard, authentication,
+normalization from parameter records is selected by these exports. The supplied-
+target factor is accounted for below. The playable yard, authentication,
 inventory, save formats and root policies remain on their retained paths.
 Full terrain/biomes/surfaces/caves/aquifers/structures/features/neighbors and exact
 vanilla parity remain unfinished; genuine fixtures and paired comparisons are0.
 Independent component review and standalone tests precede this integration;
 final integrated Cargo/lint/build review is separately required.
+
+The same isolated milestone additionally reuses the original supplied-target
+factor frozen as96fa8bae86f94be0ce27256fbabaa614d635ae9c, independently reviewed
+before import. Its production module and historical document retain exact bytes;
+ROOT changes only test imports, adds the public export, and connects the three
+metadata stages in a second original public-boundary regression. The separate
+factor worksheet74575120d6947519cab300491f879ed35fcd7fd4deb09c85c7fb8c8af7cc4db7
+uses exact rational rounding and midpoint square-root controls, not production
+outputs. Its author did not read the factor implementation or any foreign body
+for that worksheet assignment; earlier original deviation review is retained and
+no whole-history clean-room separation is implied.
+
+The factor preserves target-finiteness admission, literal positive-zero shortcut,
+separate square-root denominator and decimal numerator products, then division.
+Finite signed targets and final overflow refusal are explicit original policies.
+It receives a supplied target amplitude and does not implement the still missing
+actual target-stream reduction, optional power recipe or full constructor.
