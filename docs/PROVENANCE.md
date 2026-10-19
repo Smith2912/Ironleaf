@@ -1206,3 +1206,38 @@ checks must qualify the exact source; standalone component tests are narrower.
 Genuine vanilla fixtures and paired comparisons remain zero, and exact terrain,
 biomes, surfaces, caves, aquifers, structures, features and neighbors remain
 unverified. No merge, deployment, live-save change or reference run is included.
+
+## Original bounded unadjusted-parameter integration
+
+The same combined source milestone reuses the independently reviewed original
+three-path component e69d572b87ef2df8d1b5c5fac9ccecabb67546f8. Its production
+wrapper and historical component document retain exact committed bytes. ROOT
+changes its test imports to public APIs, exports it and adds one public-boundary
+regression connecting the bounded parameter plan, existing amplitude records,
+deviation estimate, explicitly supplied ordered total and factor metadata.
+The original amplitude model and all prior production components remain intact.
+
+The wrapper's original base subset is inclusive minus32 through zero. Base
+admission precedes all delegated errors, including for empty input. It builds
+the exact positive-normal power-of-two frequency for this bounded subset, then
+delegates unchanged to AmplitudePlan::from_unadjusted and wraps its exact error.
+It does not implement optional amplitude adjustment or claim the full parameter
+domain of a particular game constructor. Its versioned finite integral-power
+API facts, exposure and limits are retained in ORIGINAL_UNADJUSTED_PARAMETERS.md.
+
+All thirty-three frequency literals come from the independently prepared original
+exact-rational receipt945126eac3daea3a2f69ce56ff1a2d794f9891ada79cee00393008ced7f37cdf,
+sealed before implementation; no implementation-derived expected formula or
+foreign dataset is added to tests. Assignment-specific independent review occurs
+after that fixture freeze, with earlier history/exposure retained. No foreign
+body, executable, asset, source archive or registry dataset is imported, and no
+legal clean-room, compiled-source equivalence or rights-clearance claim follows.
+
+Component standalone15debug/15optimized passes are narrower than final public
+workspace/lint/build and cross-platform checks, which must bind the combined
+commit. The prior compensation-only43ff source checks remain separate evidence.
+No default world or normalization recipe is selected. Actual target mapping and
+encounter order, optional half-power adjustment, complete constructor, terrain
+stages and neighboring-chunk parity remain unfinished. Genuine vanilla fixtures
+and paired comparisons remain zero; exact generation mismatches are unmeasured.
+Neither pending release/save-transfer nor reference-run approval is changed.

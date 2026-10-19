@@ -1,6 +1,7 @@
 //! Public boundary between the supplied record plan and scalar deviation.
 use ironleaf_world::compensated_sum::CompensatedSum;
 use ironleaf_world::normal_factor::{FactorError, SuppliedTargetFactor};
+use ironleaf_world::unadjusted_parameters::from_bounded_base_octave;
 use ironleaf_world::{amplitude_plan::AmplitudePlan, normal_deviation::DeviationEstimate};
 
 #[test]
@@ -102,5 +103,41 @@ fn sum_overflow_still_hits_factor_finiteness_before_zero_deviation() -> Result<(
     }
     assert_eq!(estimate.amplitude_count(), 0);
     assert_eq!(estimate.deviation().to_bits(), 0);
+    Ok(())
+}
+
+#[test]
+fn bounded_parameters_feed_the_supplied_numeric_pipeline() -> Result<(), String> {
+    let modifiers = [1.0, 0.0, 8.0, 24.0];
+    let plan =
+        from_bounded_base_octave(1.0, -3, 4, &modifiers).map_err(|error| format!("{error:?}"))?;
+    let records = [
+        plan.record(0).ok_or("missing first supplied record")?,
+        plan.record(1).ok_or("missing second supplied record")?,
+        plan.record(2).ok_or("missing third supplied record")?,
+    ];
+    assert_eq!(plan.original_count(), 4);
+    assert_eq!(records.map(|record| record.source_index()), [0, 2, 3]);
+    // Independent frequency receipt945126ea, source base-3.
+    assert_eq!(records[0].coefficients().0.to_bits(), 0x3fc0_0000_0000_0000);
+    let amplitudes = records.map(|record| record.coefficients().1);
+    assert_eq!(amplitudes, [1.0, 2.0, 3.0]);
+    let estimate =
+        DeviationEstimate::from_amplitudes(&amplitudes).map_err(|error| format!("{error:?}"))?;
+    assert_eq!(estimate.deviation().to_bits(), 0x3ff0_2d6b_318c_f493);
+    // Caller-supplied synthetic values, independent sum receiptb3d70649.
+    // This selects no vanilla target transform or encounter-order recipe.
+    let total = CompensatedSum::from_values(&[
+        1.0,
+        f64::from_bits(0x3ca0_0000_0000_0000),
+        f64::from_bits(0x3ca0_0000_0000_0000),
+    ])
+    .map_err(|error| format!("{error:?}"))?;
+    let factor = SuppliedTargetFactor::from_estimate(&estimate, total.value())
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(factor.target_amplitude().to_bits(), 0x3ff0_0000_0000_0001);
+    assert_eq!(factor.input_deviation().to_bits(), 0x3ff0_2d6b_318c_f493);
+    assert!(factor.factor().is_finite());
+    assert_eq!(modifiers, [1.0, 0.0, 8.0, 24.0]);
     Ok(())
 }
