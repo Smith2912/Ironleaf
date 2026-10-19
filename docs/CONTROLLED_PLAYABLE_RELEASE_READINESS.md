@@ -4,6 +4,24 @@ This is the readiness contract for the next integration branch. Each candidate
 needs an external receipt bound to its exact commit; a checklist is not evidence
 that a check ran. The release owner retains main, Railway and live-save custody.
 
+## Readiness at a glance
+
+| Candidate / data | Evidence and remaining gate |
+| --- | --- |
+| Live `3b18f63e` | Save-preserving deployment and corrected tool tooltip verified; real-client flat movement and double-break acceptance failed |
+| Next code snapshot `54052401` | Five independent public host tests: four pass, one consecutive-mining/pickup failure; not deployed |
+| Survival core | Nine integrated offline model tests pass; native menu, mapping and durable profile wiring remain open |
+| Worldgen tools | Corrected matrix20 and exporter16 synthetic tests pass; genuine comparisons0, parity unverified |
+| Newer save | Generation4 backup8172 bytes, SHA-256 `2094afe5e663384d93e7e6a437526f283f3b447167822bd0beb0fa73e212d30b`; future restore/deploy needs a fresh check and approval |
+
+- [x] Preserve release ownership, frozen3b and the newer generation4 backup.
+- [x] Independently review and integrate completed placement/model/worldgen tools.
+- [x] Reproduce lost motion interval and verify clock15/16 after its repair.
+- [ ] Repair the separately reproduced pickup/mining proof interaction.
+- [ ] Pass final exact-candidate Windows/Linux, feature, release and recovery checks.
+- [ ] Bind a fresh current save to an approved rollout and pass real-client retest.
+- [ ] Complete native gather/craft/mine/collect/build/reconnect integration.
+
 ## Ownership
 
 | Responsibility | Sole owner / boundary |
@@ -112,12 +130,25 @@ mine, pickup, build and in-memory snapshot reopen. Full workspace strict lint
 and formatting passed at `6c0ab27d`. Native menus, the new46-slot profile,
 versioned mappings/timings and durable save wiring remain unimplemented.
 
-The combined branch is **not release-qualified or deployed**. A separate owner
-is repairing trusted motion-tick composition against the preserved independent
-failure. Full final-candidate workspace, feature, release and Linux checks must
-run after that reviewed component is integrated. Do not call model-only crafting
-playable or add these changes to the frozen pickaxe release. Preserve provenance
-and record every conflict resolution for independent review.
+Accepted motion continuation: source
+`1adbb305e34bfcc2c8f0cc7bca5b05a5374e15be`, integrated as `435e3294`. All ten
+changed paths were independently reviewed, including the explicit fallible
+continuation and existing test-driver adoption. Direct callers now drain the
+owned output and service that same token, without granting another ordinary
+tick. At exact `54052401`, clock15/16 and the prior three placement/refusal tests
+pass. A new fifth independent test fails: automatic pickup of an earlier drop
+invalidates the next attempt's actor revision despite an unchanged tool and
+target. The second block remains solid rather than mining once. No blanket
+revision bypass or test restart is accepted; a separate typed pickup transition
+is under repair. The actual client double-break cause is still unproved.
+
+The combined branch is **not release-qualified or deployed**. The pre-motion
+workspace at exact `ef412d40` recorded1565 passed, one failed, one ignored; its
+only failure was the now-repaired independent clock test. That result does not
+qualify the later pickup repair. Full final-candidate workspace, feature,
+release and Linux checks must run on the eventual exact candidate. Do not call
+model-only crafting playable or add these changes to the frozen pickaxe release.
+Preserve provenance and record every conflict resolution for independent review.
 
 ## Qualification gates for every combined candidate
 
