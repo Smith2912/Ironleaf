@@ -1,5 +1,7 @@
 //! Original bounded framed capacity checks; no actual account/client or filesystem.
 use super::*;
+#[path = "collect_cursor_resource_yard_tests.rs"]
+mod collect_cursor_resource_yard_tests;
 
 fn material_click(
     state: i32,

@@ -424,6 +424,13 @@ pub enum DistributionPolicy {
     OneEach,
 }
 
+/// Direction through the original logical player-menu collection order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionDirection {
+    Forward,
+    Reverse,
+}
+
 /// Unique internal destinations, bounded independently of any wire slot format.
 /// All bits are validated against the admitted storage layout during prepare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,6 +496,12 @@ pub enum InventoryAction {
     Distribute {
         targets: DistributionTargets,
         policy: DistributionPolicy,
+    },
+    /// Collect compatible owned stacks into an existing cursor. Owned inputs
+    /// and offhand are plain custody here: no recipe or equipment callbacks.
+    CollectToCursor {
+        slot: usize,
+        direction: CollectionDirection,
     },
     /// Also used on disconnect. Failure retains the live cursor and inventory.
     Close,
@@ -681,6 +694,12 @@ impl InventorySession {
                     policy,
                 )?;
             }
+            InventoryAction::CollectToCursor { slot, direction } => {
+                if !layout.admits(slot) {
+                    return Err(InventoryTransactionError::UnsupportedSlot);
+                }
+                collect_to_cursor(&mut candidate, &mut cursor, layout, slot, direction);
+            }
             InventoryAction::Close => {
                 return_cursor(&mut candidate, &mut cursor, &mut origin, layout)?;
                 for slot in layout.crafting_inputs() {
@@ -754,6 +773,68 @@ fn remaining(stack: Stack, count: u32) -> Option<Stack> {
     } else {
         Some(Stack { count, ..stack })
     }
+}
+
+fn collect_to_cursor(
+    inventory: &mut Inventory,
+    cursor: &mut Option<Stack>,
+    layout: InventoryLayout,
+    trigger: usize,
+    direction: CollectionDirection,
+) {
+    let Some(mut carried) = *cursor else {
+        return;
+    };
+    let maximum = carried.effective_max_count(inventory.max_count);
+    // Every admitted owned role permits pickup in this original model. An
+    // occupied trigger therefore does not collect, even if its item differs.
+    if carried.count == maximum || inventory.slots[trigger].is_some() {
+        return;
+    }
+    // These disjoint validated roles contain at most256 slots. This fixed
+    // buffer adds no allocation, and does not mistake internal hotbar indices
+    // for their later position in the player menu. No result/armor role exists.
+    let mut order = [0usize; MAXIMUM_TRANSACTION_SLOTS];
+    let mut length = 0;
+    for slot in layout
+        .crafting_inputs()
+        .chain(
+            layout
+                .ordinary_storage()
+                .filter(|slot| !(layout.hotbar_start..layout.hotbar_end).contains(slot)),
+        )
+        .chain(layout.hotbar_start..layout.hotbar_end)
+        .chain(layout.offhand)
+    {
+        order[length] = slot;
+        length += 1;
+    }
+    // Original controlled role policy: partial compatible sources precede full
+    // sources. Arbitrary foreign slot/menu callbacks are not implemented.
+    for full_sources in [false, true] {
+        for index in 0..length {
+            if carried.count == maximum {
+                break;
+            }
+            let index = match direction {
+                CollectionDirection::Forward => index,
+                CollectionDirection::Reverse => length - 1 - index,
+            };
+            let slot = order[index];
+            let Some(source) = inventory.slots[slot] else {
+                continue;
+            };
+            if !source.same_item(carried)
+                || (source.count == source.effective_max_count(inventory.max_count)) != full_sources
+            {
+                continue;
+            }
+            let moved = source.count.min(maximum - carried.count);
+            carried.count += moved;
+            inventory.slots[slot] = remaining(source, source.count - moved);
+        }
+    }
+    *cursor = Some(carried);
 }
 
 fn quick_move(

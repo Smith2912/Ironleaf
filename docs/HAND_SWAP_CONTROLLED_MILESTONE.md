@@ -33,5 +33,6 @@ The live ba5 build and its temporary physical save remain untouched for the
 deferred client test; source qualification alone does not approve a rollout or
 preserve those bytes through container replacement.
 
-Double-click collect-to-cursor, drop controls4/5, release-use6, stab8, armor,
-crafting recipes and offhand item use/placement effects remain unfinished.
+The later `COLLECT_TO_CURSOR_MILESTONE.md` connects bounded double-click
+collection. Drop controls4/5, release-use6, stab8, armor, crafting recipes and
+offhand item use/placement effects remain unfinished.

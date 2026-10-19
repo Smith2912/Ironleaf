@@ -889,3 +889,24 @@ environment changed. CONTROLLED_YARD_COMPATIBILITY.md records the preserved
 eight-item limitation and separate future release/save decision. No new foreign
 source read, archive/dataset import or reference execution is involved; all
 prior exposure, notices, authorship and qualification limits remain preserved.
+
+## Original bounded collect-to-cursor
+
+The preceding F-key swap reused retained action7/sequence0 facts and the
+existing original guarded inventory transaction, without a new foreign read.
+The next isolated collection milestone adds an original bounded multi-slot
+candidate and connects mode6 through existing prediction/output authority.
+One read-only specialist verified the private26.3 repository identity and exact
+pin70d6596173e53d4191e0b815ccc6f1af45bda098, then matched four selected local
+files to the retained Git blob metadata before reading finite control facts.
+The outside-product relay collect-cursor-control-facts-70d65961.json has SHA256
+df92e2523708919dd1b96eddf886d71ef1041fd245159fdf700238e077b67932.
+It retains source anchors/hashes and conditional slot/callback limits. ROOT and
+an isolated worker authored original Rust from those bounded requirements and
+existing original owners, without reading/importing the implementation bodies.
+The admitted role policy remains original: owned custody allows pickup/place;
+armor, results, recipes and arbitrary foreign callbacks are unfinished.
+No foreign body, generated dataset, asset or archive enters the active product
+or build/runtime. No reference execution, client acceptance, universal parity,
+legal clean-room or clearance guarantee follows. Existing notices and prior
+exposure remain unchanged. COLLECT_TO_CURSOR_MILESTONE.md records the scope.

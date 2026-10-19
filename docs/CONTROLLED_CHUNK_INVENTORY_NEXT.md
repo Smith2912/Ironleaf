@@ -172,6 +172,12 @@ Crafting, creative clone, collect-all/double-click, throw/drop entities, offhand
 armor and nondefault menus stay explicitly refused until their own rules and
 milestones exist. Parsing their mode enumeration is not functional support.
 
+Later scoped milestones are recorded in INVENTORY_SLOT_CUSTODY_MILESTONE.md,
+HAND_SWAP_CONTROLLED_MILESTONE.md and COLLECT_TO_CURSOR_MILESTONE.md. Those add
+owned crafting-input/offhand custody, F-key swapping and bounded collection;
+recipes, armor, creative modes, arbitrary menus and item-use effects remain
+unfinished. Their simulated evidence is separate from client acceptance.
+
 The integration acceptance suite must pass the entire configuration/loading/Play
 flow, select/pickup/split/merge/swap/place/close sequence and server-output decode,
 with every request fragmented and with coalesced requests. Include malicious

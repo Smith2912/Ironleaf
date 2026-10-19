@@ -22,8 +22,8 @@ use ironleaf_java::{
 use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::ground_locomotion::{GroundControls, GroundMotionError, GroundMotionState};
 use ironleaf_sim::inventory::{
-    ClickButton, DistributionPolicy, DistributionTargets, Inventory, InventoryAction,
-    InventoryLayout, ItemId, Stack,
+    ClickButton, CollectionDirection, DistributionPolicy, DistributionTargets, Inventory,
+    InventoryAction, InventoryLayout, ItemId, Stack,
 };
 #[path = "resource_gameplay.rs"]
 mod resources;
@@ -931,6 +931,14 @@ impl GameplaySlice {
             (2, 40, Some(slot)) if self.host.inventory_layout().offhand_slot().is_some() => {
                 Some(InventoryAction::SwapOffhand { slot })
             }
+            (6, button @ 0..=1, Some(slot)) => Some(InventoryAction::CollectToCursor {
+                slot,
+                direction: if button == 0 {
+                    CollectionDirection::Forward
+                } else {
+                    CollectionDirection::Reverse
+                },
+            }),
             _ => None,
         };
         let Some(action) = action else {
@@ -949,11 +957,16 @@ impl GameplaySlice {
         if let Some(reason) = self.inventory_base_refusal(request.state_id) {
             return self.refuse_inventory(reason);
         }
+        // A non-drag input interrupts an active gesture without collecting on
+        // that same input. Correction preflight still precedes interruption.
+        if request.mode == 6 && self.inventory_drag.is_some() {
+            return self.refuse_inventory(InventoryRefusal::DragInterrupted);
+        }
         self.transact_click(
             action,
             &request,
             request.state_id == self.inventory_state,
-            request.mode == 1 || matches!(action, InventoryAction::SwapOffhand { .. }),
+            matches!(request.mode, 1 | 6) || matches!(action, InventoryAction::SwapOffhand { .. }),
         )
     }
     fn inventory_base_refusal(&self, state: i32) -> Option<InventoryRefusal> {
