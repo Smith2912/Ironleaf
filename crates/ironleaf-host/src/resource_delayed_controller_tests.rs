@@ -70,7 +70,7 @@ fn one_early_finish_completes_once_at_full_time_and_uses_the_whole_harvest_plan(
     assert!(send(&mut owner, action(3, 2)?).is_err());
     let packets = tick(&mut owner)?;
     assert_eq!(packet_ids(&packets), [0, 8, 0x12, 1, 0x65, 0]);
-    assert_eq!(owner.ground_tick(), 4);
+    assert_eq!(owner.ground_tick(), 5);
     assert_eq!(selected_wear(&owner)?, Some(4));
     assert_eq!(pending(&owner)?, None);
     assert_eq!(progress(&owner)?.last_sequence(), Some(2));
@@ -216,7 +216,7 @@ fn no_finish_packet_never_harvests_and_hand_delayed_finish_creates_no_drop() -> 
     advance(&mut hand, 6)?;
     let packets = tick(&mut hand)?;
     assert_eq!(packet_ids(&packets), [8]);
-    assert_eq!(hand.ground_tick(), 6);
+    assert_eq!(hand.ground_tick(), 7);
     assert!(hand.host().ground_items().is_empty());
     assert_eq!(ledger(&hand)?.ledger.destroyed_material, 1);
     Ok(())
@@ -259,7 +259,7 @@ fn correction_ack_and_deferred_close_preserve_close_first_failure_semantics() ->
     let packets = tick(&mut owner)?;
     assert_eq!(packet_ids(&packets), [0x12]);
     assert!(!owner.close_pending);
-    assert_eq!(owner.ground_tick(), 4);
+    assert_eq!(owner.ground_tick(), 5);
     assert_eq!(selected_wear(&owner)?, Some(3));
     assert!(owner.host().ground_items().is_empty());
     tick(&mut owner)?;

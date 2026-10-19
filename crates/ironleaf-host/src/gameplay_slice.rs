@@ -737,6 +737,11 @@ impl GameplaySlice {
     pub fn queued_outputs(&self) -> usize {
         self.queued
     }
+    /// An already reserved trusted interval still owes its physics portion.
+    /// This flag is not loading, network receipt or an additional elapsed tick.
+    pub fn tick_pending(&self) -> bool {
+        matches!(&self.locomotion, Locomotion::Motion(ingress) if ingress.owed_tick().is_some())
+    }
     pub fn last_movement_refusal(&self) -> Option<MovementRefusal> {
         self.last_movement_refusal
     }
@@ -1432,10 +1437,17 @@ impl GameplaySlice {
         }
         let stamp = self.owned_motion_stamp()?;
         if self.close_pending {
+            let next = stamp
+                .tick
+                .checked_add(1)
+                .ok_or(GameplaySliceError::CounterOverflow)?;
             // Deferred close is its own complete inventory/output transaction.
             // A backpressured close grants no physics interval or catch-up.
             self.transact_inventory(InventoryAction::Close)?;
             self.close_pending = false;
+            if let Locomotion::Motion(ingress) = &mut self.locomotion {
+                ingress.owe_tick(next);
+            }
             return Ok(true);
         }
         let requested = match &self.locomotion {
@@ -1536,16 +1548,37 @@ impl GameplaySlice {
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
+        // A new scheduler call cannot turn an unfinished interval into another
+        // grant. Resume the same token; ordinary input never invokes this path.
+        if self.tick_pending() {
+            return self.continue_tick();
+        }
+        let next = match &self.locomotion {
+            Locomotion::Motion(ingress) => Some(
+                ingress
+                    .stamp()
+                    .tick
+                    .checked_add(1)
+                    .ok_or(GameplaySliceError::CounterOverflow)?,
+            ),
+            Locomotion::Ground(_) => None,
+        };
         if !self.close_pending
             && self.teleport.pending().is_none()
             && self.resource_mining_tick()?
         {
+            if let (Locomotion::Motion(ingress), Some(next)) = (&mut self.locomotion, next) {
+                ingress.owe_tick(next);
+            }
             return Ok(true);
         }
         if self.tool.is_some()
             && self.teleport.pending().is_none()
             && self.resource_entities_tick()?
         {
+            if let (Locomotion::Motion(ingress), Some(next)) = (&mut self.locomotion, next) {
+                ingress.owe_tick(next);
+            }
             return Ok(true);
         }
         if matches!(self.locomotion, Locomotion::Motion(_)) {
@@ -1583,6 +1616,35 @@ impl GameplaySlice {
         self.sequence.take_tick_ack();
         self.install(&[packet]);
         Ok(true)
+    }
+    /// Finish only the ONE interval previously reserved by trusted tick().
+    /// Resource output must be drained first. All motion/correction/ACK work is
+    /// preencoded by the existing motion transaction against the committed world.
+    /// Refusal keeps the token and motion unchanged; success consumes it once.
+    pub fn continue_tick(&mut self) -> Result<bool, GameplaySliceError> {
+        let owed = match &self.locomotion {
+            Locomotion::Motion(ingress) => ingress.owed_tick(),
+            Locomotion::Ground(_) => None,
+        };
+        let Some(owed) = owed else {
+            return Ok(false);
+        };
+        if self.queued != 0 {
+            return Err(GameplaySliceError::OutputPending);
+        }
+        let current = self.owned_motion_stamp()?;
+        if current.tick.checked_add(1) != Some(owed) {
+            return Err(GameplaySliceError::Unsupported);
+        }
+        let output = self.motion_tick()?;
+        // A legitimate policy correction can leave the model interval owed.
+        // Its actual ACK must precede retry; issuing that correction is not time.
+        if self.host.motion_tick() == Some(owed) {
+            if let Locomotion::Motion(ingress) = &mut self.locomotion {
+                ingress.complete_tick();
+            }
+        }
+        Ok(output)
     }
     /// Queue the current authoritative position as an absolute correction. This
     /// is caller-owned payload custody, not proof of delivery or login admission.
@@ -2383,6 +2445,11 @@ impl GameplaySlice {
         payload: &[u8],
     ) -> Result<GameplayReport, GameplaySliceError> {
         if self.queued != 0 {
+            return Err(GameplaySliceError::OutputPending);
+        }
+        // Existing correction ACKs must remain serviceable if continuation
+        // produced a bounded speed/collision correction without advancing time.
+        if self.tick_pending() && self.teleport.pending().is_none() {
             return Err(GameplaySliceError::OutputPending);
         }
         if self.inputs >= self.host.policy().model_inputs() {

@@ -51,7 +51,7 @@ fn fragmented_one_early_stop_trusted_full_boundary_pickup_place_and_resume() -> 
         assert!(c.bootstrap().gameplay().host().ground_items().is_empty());
     }
     step(&mut c)?;
-    assert_eq!(c.bootstrap().gameplay().host().motion_tick(), Some(14));
+    assert_eq!(c.bootstrap().gameplay().host().motion_tick(), Some(15));
     assert_eq!(tool_damage(&c)?, Some(1));
     assert_eq!(c.bootstrap().gameplay().host().ground_items().len(), 1);
     for _ in 0..11 {

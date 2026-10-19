@@ -194,7 +194,10 @@ fn progress(owner: &GameplaySlice) -> Result<&MiningProgress, String> {
 }
 fn tick(owner: &mut GameplaySlice) -> Result<Vec<OutputPacket>, String> {
     owner.tick().map_err(show)?;
-    Ok(drain(owner))
+    let mut packets = drain(owner);
+    owner.continue_tick().map_err(show)?;
+    packets.extend(drain(owner));
+    Ok(packets)
 }
 fn placement(sequence: i32) -> Result<ServerboundGameplay, String> {
     Ok(ServerboundGameplay::UseItemOn(gameplay::UseItemOn {

@@ -568,6 +568,22 @@ impl CandidateBootstrap {
         self.health_ready = self.health.is_some();
         Ok(output || self.health_ready)
     }
+    /// Service only an interval already reserved by trusted tick(). This does
+    /// not grant time, schedule health, bypass loading or acknowledge correction.
+    pub fn continue_tick(&mut self) -> Result<bool, BootstrapError> {
+        if !self.gameplay.tick_pending() {
+            return Ok(false);
+        }
+        if !self.packets.is_empty() || self.health_ready {
+            return Err(BootstrapError::OutputPending);
+        }
+        if !self.ready_for_actions() {
+            return Err(BootstrapError::LoadingPending);
+        }
+        self.gameplay
+            .continue_tick()
+            .map_err(BootstrapError::Gameplay)
+    }
     pub fn trusted_payload(
         &mut self,
         id: i32,

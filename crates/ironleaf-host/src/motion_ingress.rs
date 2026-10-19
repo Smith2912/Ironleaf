@@ -21,6 +21,9 @@ pub(crate) struct MotionIngress {
     next_height: u8,
     pending_horizontal: Option<[f64; 2]>,
     deferred_controls: Option<GroundControls>,
+    // Minted only by GameplaySlice::tick after its resource output commits.
+    // This is a single reserved server interval, never accumulated peer credit.
+    owed_tick: Option<u64>,
 }
 
 impl MotionIngress {
@@ -35,11 +38,24 @@ impl MotionIngress {
             next_height: 1,
             pending_horizontal: None,
             deferred_controls: None,
+            owed_tick: None,
         }
     }
 
     pub(crate) fn stamp(&self) -> MotionStamp {
         self.last
+    }
+
+    pub(crate) fn owed_tick(&self) -> Option<u64> {
+        self.owed_tick
+    }
+
+    pub(crate) fn owe_tick(&mut self, next: u64) {
+        self.owed_tick = Some(next);
+    }
+
+    pub(crate) fn complete_tick(&mut self) {
+        self.owed_tick = None;
     }
 
     /// Remember only an already committed server stamp. This supplies no time.

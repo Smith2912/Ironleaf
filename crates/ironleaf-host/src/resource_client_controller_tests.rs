@@ -213,7 +213,7 @@ fn tool_harvest_delay_then_full_pickup_admits_inventory_collect_remove_bundle() 
     assert_eq!(packets[2].as_bytes(), [17, 1, 1]);
     assert_eq!(packets[3].as_bytes(), [1, 17]);
     assert!(owner.host().ground_items().is_empty());
-    assert_eq!(owner.ground_tick(), 4); // Pickup is a separate admitted transaction.
+    assert_eq!(owner.ground_tick(), 5); // Pickup and physics share one trusted interval.
     assert_eq!(total(&owner)?, total_before + 1);
     assert_eq!(
         full_inventory(&packets)?.slots[37].map(|s| s.count),
@@ -235,9 +235,9 @@ fn initially_saved_drop_pairs_once_and_full_inventory_does_not_stall_clock_or_mi
     let inventory = owner.host().actor().map_err(show)?.inventory.clone();
     let packets = tick(&mut owner)?;
     assert_eq!(packet_ids(&packets), [0, 1, 0x65, 0]);
-    assert_eq!(owner.ground_tick(), 0);
+    assert_eq!(owner.ground_tick(), 1);
     assert_eq!(owner.visible_count, 1);
-    for next in 1..=3 {
+    for next in 2..=4 {
         let packets = tick(&mut owner)?;
         assert!(
             !packets
@@ -271,7 +271,7 @@ fn partial_pickup_updates_same_entity_stack_and_preserves_exact_remainder() -> R
     assert_eq!(total(&owner)?, count + 1);
     assert_eq!(owner.host().ground_items()[0].id, 1);
     assert_eq!(owner.host().ground_items()[0].stack.count(), 2);
-    assert_eq!(owner.ground_tick(), 0);
+    assert_eq!(owner.ground_tick(), 2);
     assert_eq!(owner.visible_count, 1);
     assert_eq!(
         ledger(&owner)?.ledger.material_budget,
@@ -286,7 +286,7 @@ fn partial_pickup_updates_same_entity_stack_and_preserves_exact_remainder() -> R
             .any(|p| matches!(p.id, 0x12 | 0x65 | 0x7f | 0x4e))
     );
     assert_eq!(owner.host().ground_items(), ground);
-    assert_eq!(owner.ground_tick(), 1);
+    assert_eq!(owner.ground_tick(), 3);
     assert_eq!(total(&owner)?, count + 1);
     Ok(())
 }
@@ -426,7 +426,9 @@ fn v3_codec_restore_preserves_wear_pending_drop_and_clock_but_requires_fresh_tim
     assert_eq!(progress(&owner)?.last_sequence(), None);
     let packets = tick(&mut owner)?;
     assert_eq!(packet_ids(&packets), [0, 1, 0x65, 0]);
-    assert_eq!(ledger(&owner)?, before);
+    let mut after_pairing = before.clone();
+    after_pairing.ground.tick += 1;
+    assert_eq!(ledger(&owner)?, after_pairing);
     rejected(send(&mut owner, at(3, 1)?).map_err(show)?)?;
     drain(&mut owner);
     assert_eq!(owner.host().ground_items(), before.ground.entries);

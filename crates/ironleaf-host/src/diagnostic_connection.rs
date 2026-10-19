@@ -660,6 +660,19 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
         {
             return Ok(());
         }
+        // Finish the physics portion of an ALREADY reserved server interval
+        // after its complete resource/health output has drained, before reading
+        // or dispatching any later peer action. This mints no scheduler credit.
+        // Correction ACK remains gated by the original pending-teleport path.
+        if self.bootstrap.gameplay().tick_pending()
+            && self.bootstrap.gameplay().pending_teleport().is_none()
+            && self.bootstrap.queued_bootstrap() == 0
+            && self.bootstrap.gameplay().queued_outputs() == 0
+        {
+            self.bootstrap
+                .continue_tick()
+                .map_err(DiagnosticError::Bootstrap)?;
+        }
         if let Some(packet) = self.bootstrap.pop_output() {
             let (id, id_len) = encode_varint(packet.id());
             let body = packet
