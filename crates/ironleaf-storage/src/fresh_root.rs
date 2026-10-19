@@ -242,31 +242,47 @@ mod tests {
 
     #[test]
     fn pumpkin_and_invalid_paths_are_refused_without_access() {
-        for path in ["/pumpkin", "/pumpkin/new", "/nonexistent/Pumpkin/new"] {
+        // All expected lexical refusals must begin with a genuinely absolute
+        // path; a root-relative Windows path is rejected even earlier.
+        let absolute_root = Path::new(if cfg!(windows) { r"C:\" } else { "/" });
+        assert!(absolute_root.is_absolute());
+        for path in ["pumpkin", "pumpkin/new", "nonexistent/Pumpkin/new"] {
+            let path = absolute_root.join(path);
             assert!(matches!(
-                validate_fresh_root(Path::new(path), &[]),
+                validate_fresh_root(&path, &[]),
                 Err(FreshRootError::PumpkinPath)
             ));
         }
-        for path in ["relative", "/safe/../pumpkin"] {
+        for path in [
+            PathBuf::from("relative"),
+            absolute_root.join("safe/../pumpkin"),
+        ] {
+            assert!(matches!(
+                validate_fresh_root(&path, &[]),
+                Err(FreshRootError::InvalidPath)
+            ));
+        }
+        #[cfg(windows)]
+        for path in [r"\pumpkin", "/pumpkin", r"C:pumpkin"] {
             assert!(matches!(
                 validate_fresh_root(Path::new(path), &[]),
                 Err(FreshRootError::InvalidPath)
             ));
         }
-        let too_long = format!("/{}", "x".repeat(MAXIMUM_PATH_BYTES));
+        let too_long = absolute_root.join("x".repeat(MAXIMUM_PATH_BYTES));
         assert!(matches!(
-            validate_fresh_root(Path::new(&too_long), &[]),
+            validate_fresh_root(&too_long, &[]),
             Err(FreshRootError::PathLimit)
         ));
-        let too_deep = format!("/{}", "x/".repeat(MAXIMUM_COMPONENTS));
+        let too_deep = absolute_root.join("x/".repeat(MAXIMUM_COMPONENTS));
         assert!(matches!(
-            validate_fresh_root(Path::new(&too_deep), &[]),
+            validate_fresh_root(&too_deep, &[]),
             Err(FreshRootError::PathLimit)
         ));
-        let roots = [Path::new("/synthetic"); MAXIMUM_PROTECTED_ROOTS + 1];
+        let protected = absolute_root.join("synthetic");
+        let roots = [protected.as_path(); MAXIMUM_PROTECTED_ROOTS + 1];
         assert!(matches!(
-            validate_fresh_root(Path::new("/unused"), &roots),
+            validate_fresh_root(&absolute_root.join("unused"), &roots),
             Err(FreshRootError::ProtectedRootLimit)
         ));
     }

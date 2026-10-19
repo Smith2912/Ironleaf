@@ -170,10 +170,24 @@ mod tests {
             Err(ResumeRootError::Root(FreshRootError::ProtectedOverlap))
         ));
         assert!(!child.exists());
+        let pumpkin = root.0.join("Pumpkin").join("not-created");
+        assert!(matches!(
+            validate_resume_root(&pumpkin, &[]),
+            Err(ResumeRootError::Root(FreshRootError::PumpkinPath))
+        ));
+        assert!(!root.0.join("Pumpkin").exists());
+        #[cfg(unix)]
         assert!(matches!(
             validate_resume_root(Path::new("/pumpkin"), &[]),
             Err(ResumeRootError::Root(FreshRootError::PumpkinPath))
         ));
+        #[cfg(windows)]
+        for path in [r"\pumpkin", "/pumpkin", r"C:pumpkin"] {
+            assert!(matches!(
+                validate_resume_root(Path::new(path), &[]),
+                Err(ResumeRootError::Root(FreshRootError::InvalidPath))
+            ));
+        }
         Ok(())
     }
 

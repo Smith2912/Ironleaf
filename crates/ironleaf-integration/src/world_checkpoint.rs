@@ -429,6 +429,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn changed_world_roundtrips_without_session_records() -> Result<(), String> {
         let root = Root::new()?;
@@ -458,6 +459,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn blocked_finish_preserves_dirty_owner_and_lock() -> Result<(), String> {
         let root = Root::new()?;
@@ -472,6 +474,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn retained_temp_freezes_save_mutation_and_finish() -> Result<(), String> {
         let root = Root::new()?;
@@ -575,6 +578,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn simulated_uncertain_and_unconfirmed_outcomes_block_reuse() -> Result<(), String> {
         let root = Root::new()?;
@@ -653,6 +657,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn terminal_epoch_is_readable_but_refuses_mutation_and_save() -> Result<(), String> {
         let root = Root::new()?;
@@ -731,6 +736,115 @@ mod tests {
             before
         );
         assert!(!root.0.join("playable.ilpf.tmp").exists());
+        Ok(())
+    }
+    /// Actual publication is visible, but Windows has no directory durability
+    /// confirmation. Neither its epoch nor bytes authorize clean handback.
+    #[cfg(windows)]
+    #[test]
+    fn windows_published_unconfirmed_checkpoint_retains_dirty_frozen_world_and_writer()
+    -> Result<(), String> {
+        let root = Root::new()?;
+        let mut owner = root.owner()?;
+        owner.apply_changed(command(1)).map_err(show)?;
+        let snapshot = owner
+            .editor()
+            .prepare_checkpoint()
+            .map_err(show)?
+            .snapshot()
+            .clone();
+        let revision = owner.editor().revision();
+        let lock = fs::read(root.0.join(".ironleaf-writer.lock")).map_err(show)?;
+        let blocked = owner.finish().err().ok_or("unsaved finish allowed")?;
+        assert!(matches!(blocked.error, WorldCheckpointError::Unconfirmed));
+        let mut owner = blocked.owner;
+        let receipt = owner.checkpoint().map_err(show)?;
+        assert_eq!(receipt.generation(), 1);
+        assert_eq!(receipt.durability(), Durability::DirectoryUnconfirmed);
+        assert_eq!(owner.generation(), Some(1));
+        assert_eq!(owner.editor().persisted_generation(), Some(1));
+        assert!(owner.editor().is_dirty());
+        assert!(owner.is_frozen());
+        assert!(!owner.is_confirmed());
+        assert_eq!(owner.editor().revision(), revision);
+        assert_eq!(
+            owner
+                .editor()
+                .prepare_checkpoint()
+                .map_err(show)?
+                .snapshot(),
+            &snapshot
+        );
+        let bytes = fs::read(root.0.join("playable.ilpf")).map_err(show)?;
+        let visible = owner
+            .store
+            .probe_playable(LIMITS)
+            .map_err(show)?
+            .ok_or("published checkpoint missing")?;
+        assert_eq!(visible.world_id(), [3; 16]);
+        assert_eq!(visible.generation(), 1);
+        assert!(!root.0.join("playable.ilpf.tmp").exists());
+        assert!(matches!(
+            HostStore::open(
+                &root.0,
+                RecordLimits {
+                    maximum_bytes: 256,
+                    maximum_entries: 4
+                }
+            ),
+            Err(HostError::AlreadyLocked)
+        ));
+        assert!(matches!(
+            owner.apply_changed(command(2)),
+            Err(WorldCheckpointError::Frozen)
+        ));
+        assert!(matches!(
+            owner.checkpoint(),
+            Err(WorldCheckpointError::Frozen)
+        ));
+        let blocked = owner
+            .finish()
+            .err()
+            .ok_or("unconfirmed published finish allowed")?;
+        assert!(matches!(blocked.error, WorldCheckpointError::Frozen));
+        assert_eq!(
+            blocked
+                .owner
+                .editor()
+                .prepare_checkpoint()
+                .map_err(show)?
+                .snapshot(),
+            &snapshot
+        );
+        assert_eq!(fs::read(root.0.join("playable.ilpf")).map_err(show)?, bytes);
+        assert_eq!(
+            fs::read(root.0.join(".ironleaf-writer.lock")).map_err(show)?,
+            lock
+        );
+        // Explicit release supplies no durability. A fresh strict load must
+        // refuse and return its newly owned store, without regenerating data.
+        drop(blocked);
+        let mut failed = WorldCheckpointOwner::load(root.store()?, [3; 16], 1, POSITION, LIMITS)
+            .err()
+            .ok_or("unconfirmed strict load allowed")?;
+        assert!(matches!(
+            failed.error,
+            WorldCheckpointError::Host(PlayableHostError::DirectoryUnconfirmed)
+        ));
+        let visible = failed
+            .store
+            .probe_playable(LIMITS)
+            .map_err(show)?
+            .ok_or("published checkpoint lost")?;
+        assert_eq!(visible.world_id(), [3; 16]);
+        assert_eq!(visible.generation(), 1);
+        assert!(root.store().is_err());
+        assert_eq!(fs::read(root.0.join("playable.ilpf")).map_err(show)?, bytes);
+        failed.store.retain_reconciliation_marker();
+        drop(failed);
+        assert!(root.0.join(".ironleaf-writer.lock").exists());
+        assert!(root.store().is_err());
+        assert_eq!(fs::read(root.0.join("playable.ilpf")).map_err(show)?, bytes);
         Ok(())
     }
 }
