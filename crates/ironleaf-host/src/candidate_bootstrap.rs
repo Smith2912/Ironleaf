@@ -138,6 +138,27 @@ impl CandidateBootstrap {
         limits: BootstrapLimits,
         credits: &mut ProjectionCredits,
     ) -> Result<Self, BootstrapError> {
+        Self::build(host, mapping, spec, limits, credits, false)
+    }
+    /// Explicit original motion mode; caller supplies the already configured
+    /// host. No production profile or authenticated/native activation is implied.
+    pub fn new_motion(
+        host: SliceHost,
+        mapping: GameplayMapping,
+        spec: BootstrapSpec,
+        limits: BootstrapLimits,
+        credits: &mut ProjectionCredits,
+    ) -> Result<Self, BootstrapError> {
+        Self::build(host, mapping, spec, limits, credits, true)
+    }
+    fn build(
+        host: SliceHost,
+        mapping: GameplayMapping,
+        spec: BootstrapSpec,
+        limits: BootstrapLimits,
+        credits: &mut ProjectionCredits,
+        motion: bool,
+    ) -> Result<Self, BootstrapError> {
         if limits.maximum_bytes > MAXIMUM_BOOTSTRAP_BYTES {
             return Err(BootstrapError::InvalidLimits);
         }
@@ -292,8 +313,12 @@ impl CandidateBootstrap {
             },
         )
         .map_err(BootstrapError::Join)?;
-        let mut gameplay =
-            GameplaySlice::new(host, mapping, limits.gameplay).map_err(BootstrapError::Gameplay)?;
+        let mut gameplay = if motion {
+            GameplaySlice::new_motion(host, mapping, limits.gameplay)
+        } else {
+            GameplaySlice::new(host, mapping, limits.gameplay)
+        }
+        .map_err(BootstrapError::Gameplay)?;
         let inventory = gameplay.pop_output().ok_or(BootstrapError::Mapping)?;
         let selected = gameplay.pop_output().ok_or(BootstrapError::Mapping)?;
         if inventory.id != 0x12 || selected.id != 0x6b || gameplay.queued_outputs() != 0 {

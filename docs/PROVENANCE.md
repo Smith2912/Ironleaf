@@ -692,3 +692,23 @@ they establish no production Minecraft profile. No further foreign source,
 numeric facts, data, archives, assets or dependencies were read or imported.
 The active controller remains unchanged pending complete ingress/scheduler and
 authenticated projection integration. Prior exposure and notices remain.
+
+## Original explicit motion controller and private saved projection
+
+The checked original motion, collision, teleport, inventory and action owners
+were connected with a bounded coalescing intent/history controller and explicit
+motion constructors. No foreign movement handler or physics implementation was
+read or translated. Fixtures reuse the existing original binary-fraction profile
+and original codecs; they do not select a production numeric profile. The native
+default and sealed authentication path remain unchanged. See
+MOTION_CONTROLLER_MILESTONE.md for exact policy and remaining runtime/client gates.
+
+After c4845699 was frozen and before this controller work, a built-in web search
+showed attribute-table and unrelated mod/CI listing snippets. The primary
+NeoForged Attributes page (https://docs.neoforged.net/docs/entities/attributes/)
+was opened; it explicitly identified version 26.1 and exposed attribute defaults
+and attribute registration/query examples. It did not qualify a target26.3
+player profile, numeric conversion, drag or trajectory. Those observed defaults
+were not selected or imported. No movement body, game archive, generated registry
+dataset, asset or dependency entered the product graph. The finite research
+record remains outside the product; prior exposure and notices are preserved.

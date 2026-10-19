@@ -1,10 +1,14 @@
 //! Original trusted-host payload/model bridge. This is not network admission.
 //! Fixed payload handoff is not framing, socket delivery or authenticated send authority.
 use crate::slice::{NetworkRefusal, OperatorIntent, SliceHost, SliceOutcome};
+use crate::{
+    motion_ingress::MotionIngress,
+    motion_transaction::{CurrentCorrection, MotionTransactionError, prepare_current_correction},
+};
 use ironleaf_integration::{
     action_sequence::{ActionDecision, ActionSequence, SequenceError},
     fractional_survival::{FractionalError, FractionalFailure},
-    teleport_pending::{PendingTeleport, TeleportPending, TeleportPendingError},
+    teleport_pending::{MotionStamp, PendingTeleport, TeleportPending, TeleportPendingError},
 };
 use ironleaf_java::{
     gameplay::{self, ClientboundGameplay, GameplayLimits, ServerboundGameplay},
@@ -21,6 +25,17 @@ use ironleaf_sim::inventory::{
     ClickButton, DistributionPolicy, DistributionTargets, Inventory, InventoryAction,
     InventoryLayout, ItemId, Stack,
 };
+
+fn motion_transaction_error(error: MotionTransactionError) -> GameplaySliceError {
+    match error {
+        MotionTransactionError::Model(error) => GameplaySliceError::Motion(error),
+        MotionTransactionError::Pending(error) => GameplaySliceError::Pending(error),
+        MotionTransactionError::Output(error) => error,
+        MotionTransactionError::AckPosition | MotionTransactionError::AckRotation => {
+            GameplaySliceError::Unsupported
+        }
+    }
+}
 
 pub const MAXIMUM_INPUTS: u16 = 256;
 pub const OUTBOX_SLOTS: usize = 4;
@@ -176,6 +191,7 @@ pub enum GameplaySliceError {
     InventoryTransaction(FractionalError),
     Control(ironleaf_java::play_controls::ControlError),
     GroundMotion(GroundMotionError),
+    Motion(FractionalError),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MovementDeferral {
@@ -207,6 +223,14 @@ impl MovementRefusal {
 }
 #[derive(Debug)]
 pub enum GameplayReport {
+    /// Position intent is bounded and retained for one trusted server step.
+    /// This packet did not advance physics or publish a client-provided Y.
+    MotionQueued {
+        target: [f64; 3],
+    },
+    MotionAcknowledged {
+        id: i32,
+    },
     /// Valid envelope consumed without accepting any movement metadata or model
     /// effect. Loading/ACK custody remains unchanged; this is not a credit refund.
     DeferredMovement {
@@ -347,7 +371,7 @@ pub struct GameplaySlice {
     // need not identify the most recent frame or a later terminal error.
     last_movement_refusal: Option<MovementRefusal>,
     host: SliceHost,
-    ground: GroundMotionState,
+    locomotion: Locomotion,
     mapping: GameplayMapping,
     limits: GameplaySliceLimits,
     sequence: ActionSequence,
@@ -365,6 +389,31 @@ pub struct GameplaySlice {
     inputs: u16,
     outbox: [OutputPacket; OUTBOX_SLOTS],
     queued: usize,
+}
+#[derive(Debug)]
+enum Locomotion {
+    Ground(GroundMotionState),
+    Motion(MotionIngress),
+}
+impl Locomotion {
+    fn tick(&self) -> u64 {
+        match self {
+            Self::Ground(owner) => owner.tick(),
+            Self::Motion(owner) => owner.stamp().tick,
+        }
+    }
+    fn controls(&self) -> GroundControls {
+        match self {
+            Self::Ground(owner) => owner.controls(),
+            Self::Motion(owner) => owner.stamp().snapshot.controls,
+        }
+    }
+    fn ground_mut(&mut self) -> Result<&mut GroundMotionState, GameplaySliceError> {
+        match self {
+            Self::Ground(owner) => Ok(owner),
+            Self::Motion(_) => Err(GameplaySliceError::Unsupported),
+        }
+    }
 }
 impl GameplaySlice {
     #[allow(clippy::result_large_err)]
@@ -385,30 +434,46 @@ impl GameplaySlice {
         mapping: GameplayMapping,
         limits: GameplaySliceLimits,
     ) -> Result<Self, GameplaySliceError> {
-        // This packet controller still owns the legacy ground-only path. Refuse
-        // an explicitly motion-enabled host until its scheduler, correction and
-        // terminal consumers retain that mode; do not silently downgrade it.
+        // Explicit constructors keep legacy and motion modes from downgrading.
         if host.motion_snapshot().is_some() {
             return Err(GameplaySliceError::Unsupported);
         }
-        if mapping.default_state != host.editor().default_state()
-            || mapping.fill_state != host.fill_state()
-            || mapping.item != host.starter_item()
-            || mapping.default_id < 0
-            || mapping.fill_id < 0
-            || mapping.item_id < 0
-            || mapping.default_id == mapping.fill_id
-        {
-            return Err(GameplaySliceError::Mapping);
-        }
+        Self::validate_mapping(&host, mapping)?;
         let ground =
             GroundMotionState::new(host.position(), 0).map_err(GameplaySliceError::GroundMotion)?;
         ground
             .validate_body(|cell| host.editor().block(cell) != Ok(mapping.default_state))
             .map_err(GameplaySliceError::GroundMotion)?;
+        Self::build(host, mapping, limits, Locomotion::Ground(ground))
+    }
+    /// Trusted explicit mode only. The host must already own a validated motion
+    /// model/profile; this constructor selects no profile or native activation.
+    pub fn new_motion(
+        host: SliceHost,
+        mapping: GameplayMapping,
+        limits: GameplaySliceLimits,
+    ) -> Result<Self, GameplaySliceError> {
+        let snapshot = host
+            .motion_snapshot()
+            .ok_or(GameplaySliceError::Unsupported)?;
+        let tick = host.motion_tick().ok_or(GameplaySliceError::Unsupported)?;
+        Self::build(
+            host,
+            mapping,
+            limits,
+            Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
+        )
+    }
+    fn build(
+        host: SliceHost,
+        mapping: GameplayMapping,
+        limits: GameplaySliceLimits,
+        locomotion: Locomotion,
+    ) -> Result<Self, GameplaySliceError> {
+        Self::validate_mapping(&host, mapping)?;
         let owner = Self {
             host,
-            ground,
+            locomotion,
             mapping,
             limits,
             sequence: ActionSequence::new(),
@@ -431,11 +496,26 @@ impl GameplaySlice {
         let count = owner.count()?;
         let snapshot = owner.snapshot(0, count)?;
         let selected = OutputPacket::inventory(&InventoryPayload::Selected(0), limits.inventory)?;
-        // Validate the outbound gameplay policy now, without fabricating a receipt.
         OutputPacket::gameplay(ClientboundGameplay::Acknowledgement(0), limits.gameplay)?;
         let mut owner = owner;
         owner.install(&[snapshot, selected]);
         Ok(owner)
+    }
+    fn validate_mapping(
+        host: &SliceHost,
+        mapping: GameplayMapping,
+    ) -> Result<(), GameplaySliceError> {
+        if mapping.default_state != host.editor().default_state()
+            || mapping.fill_state != host.fill_state()
+            || mapping.item != host.starter_item()
+            || mapping.default_id < 0
+            || mapping.fill_id < 0
+            || mapping.item_id < 0
+            || mapping.default_id == mapping.fill_id
+        {
+            return Err(GameplaySliceError::Mapping);
+        }
+        Ok(())
     }
     pub fn mapping(&self) -> GameplayMapping {
         self.mapping
@@ -444,10 +524,10 @@ impl GameplaySlice {
         &self.host
     }
     pub fn ground_controls(&self) -> GroundControls {
-        self.ground.controls()
+        self.locomotion.controls()
     }
     pub fn ground_tick(&self) -> u64 {
-        self.ground.tick()
+        self.locomotion.tick()
     }
     pub(crate) fn trusted_ground_input(&mut self, flags: u8) -> Result<(), GameplaySliceError> {
         if self.queued != 0 {
@@ -464,12 +544,7 @@ impl GameplaySlice {
             sprinting: flags & 64 != 0,
             jump_requested: flags & 16 != 0,
         };
-        self.ground
-            .validate_controls(controls, |cell| {
-                self.host.editor().block(cell) != Ok(self.mapping.default_state)
-            })
-            .map_err(GameplaySliceError::GroundMotion)?;
-        self.ground.set_controls(controls);
+        self.accept_controls(controls)?;
         self.inputs += 1;
         Ok(())
     }
@@ -480,16 +555,67 @@ impl GameplaySlice {
         if self.inputs >= self.host.policy().model_inputs() {
             return Err(GameplaySliceError::InputLimit);
         }
-        let mut controls = self.ground.controls();
+        let mut controls = match &self.locomotion {
+            Locomotion::Motion(owner) => owner
+                .deferred_controls()
+                .unwrap_or(owner.stamp().snapshot.controls),
+            Locomotion::Ground(owner) => owner.controls(),
+        };
         controls.sprinting = active;
-        self.ground
-            .validate_controls(controls, |cell| {
-                self.host.editor().block(cell) != Ok(self.mapping.default_state)
-            })
-            .map_err(GameplaySliceError::GroundMotion)?;
-        self.ground.set_controls(controls);
+        self.accept_controls(controls)?;
         self.inputs += 1;
         Ok(())
+    }
+    fn accept_controls(&mut self, controls: GroundControls) -> Result<(), GameplaySliceError> {
+        if matches!(self.locomotion, Locomotion::Motion(_)) {
+            self.owned_motion_stamp()?;
+        }
+        match &mut self.locomotion {
+            Locomotion::Ground(owner) => {
+                owner
+                    .validate_controls(controls, |cell| {
+                        self.host.editor().block(cell) != Ok(self.mapping.default_state)
+                    })
+                    .map_err(GameplaySliceError::GroundMotion)?;
+                owner.set_controls(controls);
+            }
+            Locomotion::Motion(owner) => {
+                // The correction stamp must remain exact until its ACK. Keep
+                // only the latest input intent; it grants no impulse or time.
+                if self.teleport.pending().is_some() {
+                    owner.defer_controls(controls);
+                } else {
+                    let report = self
+                        .host
+                        .prepare_motion_controls(controls)
+                        .map_err(GameplaySliceError::Motion)?
+                        .commit();
+                    owner.remember(MotionStamp {
+                        snapshot: report.snapshot,
+                        tick: report.tick,
+                    });
+                    owner.clear_deferred_controls();
+                }
+            }
+        }
+        Ok(())
+    }
+    fn owned_motion_stamp(&self) -> Result<MotionStamp, GameplaySliceError> {
+        let snapshot = self
+            .host
+            .motion_snapshot()
+            .ok_or(GameplaySliceError::Unsupported)?;
+        let tick = self
+            .host
+            .motion_tick()
+            .ok_or(GameplaySliceError::Unsupported)?;
+        let Locomotion::Motion(ingress) = &self.locomotion else {
+            return Err(GameplaySliceError::Unsupported);
+        };
+        if ingress.stamp().tick != tick || ingress.stamp().snapshot.controls != snapshot.controls {
+            return Err(GameplaySliceError::Unsupported);
+        }
+        Ok(MotionStamp { snapshot, tick })
     }
     pub fn rotation(&self) -> [f32; 2] {
         self.rotation
@@ -781,7 +907,7 @@ impl GameplaySlice {
                 inventory_revision: self.host.inventory_session_revision(),
                 wire_state: self.inventory_state,
                 cursor,
-                started_tick: self.ground.tick(),
+                started_tick: self.locomotion.tick(),
             });
             return Ok(GameplayReport::InventoryDragCollected { targets: 0 });
         }
@@ -792,7 +918,8 @@ impl GameplaySlice {
             || drag.inventory_revision != self.host.inventory_session_revision()
             || drag.wire_state != self.inventory_state
             || drag.cursor != cursor
-            || self.ground.tick().saturating_sub(drag.started_tick) > MAXIMUM_INVENTORY_DRAG_TICKS
+            || self.locomotion.tick().saturating_sub(drag.started_tick)
+                > MAXIMUM_INVENTORY_DRAG_TICKS
         {
             return self.refuse_inventory(InventoryRefusal::DragInterrupted);
         }
@@ -975,25 +1102,293 @@ impl GameplaySlice {
     }
     /// Explicit listener tick only: a maximum receipt sequence, never success.
     /// Preencode before consuming the pending receipt.
+    fn current_motion_correction(
+        &mut self,
+        intent: CurrentCorrection,
+    ) -> Result<i32, GameplaySliceError> {
+        self.owned_motion_stamp()?;
+        let (packet, pending) =
+            prepare_current_correction(&self.host, &mut self.teleport, self.rotation, intent)
+                .map_err(motion_transaction_error)?
+                .commit();
+        if let Locomotion::Motion(ingress) = &mut self.locomotion {
+            ingress.clear_horizontal();
+        }
+        self.install(&[packet]);
+        Ok(pending.id())
+    }
+    fn motion_acknowledge(
+        &mut self,
+        value: TeleportAccept,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let stamp = self.owned_motion_stamp()?;
+        let ar = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?
+            .revision;
+        let wr = self.host.editor().revision();
+        let deferred = match &self.locomotion {
+            Locomotion::Motion(ingress) => ingress.deferred_controls(),
+            Locomotion::Ground(_) => None,
+        };
+        let result: Result<_, GameplaySliceError> = (|| {
+            if value.position.map(f64::to_bits) != stamp.snapshot.position.map(f64::to_bits)
+                || !value.yaw.is_finite()
+                || !value.pitch.is_finite()
+            {
+                return Err(GameplaySliceError::Unsupported);
+            }
+            let ack = self
+                .teleport
+                .stage_motion_ack(value.id, ar, wr, stamp)
+                .map_err(GameplaySliceError::Pending)?;
+            let controls = deferred
+                .map(|controls| self.host.prepare_motion_controls(controls))
+                .transpose()
+                .map_err(GameplaySliceError::Motion)?;
+            // Both the exact ACK and retained input are staged before either
+            // publishes. Failed stance validation leaves all owners unchanged.
+            let report = controls.map(|candidate| candidate.commit());
+            ack.commit();
+            Ok(report)
+        })();
+        match result {
+            Ok(report) => {
+                if let Locomotion::Motion(ingress) = &mut self.locomotion {
+                    if let Some(report) = report {
+                        ingress.remember(MotionStamp {
+                            snapshot: report.snapshot,
+                            tick: report.tick,
+                        });
+                    }
+                    ingress.clear_deferred_controls();
+                }
+                self.rotation = [value.yaw, value.pitch.clamp(-90.0, 90.0)];
+                Ok(GameplayReport::MotionAcknowledged { id: value.id })
+            }
+            Err(_) => {
+                let id = self.current_motion_correction(CurrentCorrection::Replacement)?;
+                Ok(GameplayReport::Teleport {
+                    result: Err(FractionalFailure {
+                        error: FractionalError::Unsupported,
+                        correction: self.host.position(),
+                    }),
+                    pending_id: Some(id),
+                })
+            }
+        }
+    }
+    fn motion_movement(
+        &mut self,
+        value: gameplay::Movement,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let stamp = self.owned_motion_stamp()?;
+        let Some(target) = value.position else {
+            if let Some(rotation) = value.rotation {
+                self.rotation = [rotation[0], rotation[1].clamp(-90.0, 90.0)];
+            }
+            self.flags = value.flags;
+            return Ok(GameplayReport::Movement {
+                result: Ok(None),
+                position: self.host.position(),
+                rotation: self.rotation,
+                flags: self.flags,
+            });
+        };
+        let ar = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?
+            .revision;
+        let wr = self.host.editor().revision();
+        let next_tick = stamp
+            .tick
+            .checked_add(1)
+            .ok_or(GameplaySliceError::CounterOverflow)?;
+        // Read-only prediction: dropping this prepared model grants no physics
+        // time, actor change or jump consumption, even under packet flooding.
+        let predicted = self
+            .host
+            .prepare_motion_step(
+                ar,
+                wr,
+                next_tick,
+                [
+                    target[0] - stamp.snapshot.position[0],
+                    target[2] - stamp.snapshot.position[2],
+                ],
+                256,
+            )
+            .map(|prepared| prepared.preview());
+        let refusal = match predicted {
+            Err(_) => Some(MovementRefusal::StepLimit),
+            Ok(report) => {
+                let position = report.motion.snapshot.position;
+                let horizontal_matches = (target[0] - position[0]).abs() <= 1e-7
+                    && (target[2] - position[2]).abs() <= 1e-7;
+                let vertical_matches = match &self.locomotion {
+                    Locomotion::Motion(ingress) => ingress.accepts_vertical(target[1], position[1]),
+                    Locomotion::Ground(_) => false,
+                };
+                if !horizontal_matches {
+                    Some(MovementRefusal::Collision)
+                } else if !vertical_matches {
+                    Some(MovementRefusal::GroundHeight)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(reason) = refusal {
+            self.last_movement_refusal = Some(reason);
+            self.current_motion_correction(CurrentCorrection::Initial)?;
+            return Ok(GameplayReport::Movement {
+                result: Err(FractionalFailure {
+                    error: FractionalError::Unsupported,
+                    correction: self.host.position(),
+                }),
+                position: self.host.position(),
+                rotation: self.rotation,
+                flags: self.flags,
+            });
+        }
+        if let Locomotion::Motion(ingress) = &mut self.locomotion {
+            ingress.queue_horizontal([target[0], target[2]]);
+        }
+        if let Some(rotation) = value.rotation {
+            self.rotation = [rotation[0], rotation[1].clamp(-90.0, 90.0)];
+        }
+        self.flags = value.flags;
+        Ok(GameplayReport::MotionQueued { target })
+    }
+    fn motion_tick(&mut self) -> Result<bool, GameplaySliceError> {
+        // These checks precede every model/control change. Loading remains gated
+        // by CandidateBootstrap; direct callers also cannot tick through ACK.
+        if self.teleport.pending().is_some() {
+            return Err(GameplaySliceError::PendingPosition);
+        }
+        let stamp = self.owned_motion_stamp()?;
+        if self.close_pending {
+            // Deferred close is its own complete inventory/output transaction.
+            // A backpressured close grants no physics interval or catch-up.
+            self.transact_inventory(InventoryAction::Close)?;
+            self.close_pending = false;
+            return Ok(true);
+        }
+        let requested = match &self.locomotion {
+            Locomotion::Motion(ingress) => ingress.pending_horizontal(),
+            Locomotion::Ground(_) => None,
+        };
+        let horizontal = requested.map_or([0.0; 2], |p| {
+            [
+                p[0] - stamp.snapshot.position[0],
+                p[1] - stamp.snapshot.position[2],
+            ]
+        });
+        if horizontal[0].hypot(horizontal[1]) > stamp.snapshot.controls.distance_per_tick() {
+            self.last_movement_refusal = Some(MovementRefusal::StepLimit);
+            self.current_motion_correction(CurrentCorrection::Initial)?;
+            return Ok(true);
+        }
+        let receipt = self.sequence.pending_ack();
+        let acknowledgement = receipt
+            .map(|sequence| {
+                OutputPacket::gameplay(
+                    ClientboundGameplay::Acknowledgement(sequence),
+                    self.limits.gameplay,
+                )
+            })
+            .transpose()?;
+        let ar = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?
+            .revision;
+        let wr = self.host.editor().revision();
+        let next_tick = stamp
+            .tick
+            .checked_add(1)
+            .ok_or(GameplaySliceError::CounterOverflow)?;
+        let movement = self
+            .host
+            .prepare_motion_step(ar, wr, next_tick, horizontal, 256)
+            .map_err(GameplaySliceError::Motion)?;
+        let report = movement.preview();
+        let p = report.motion.snapshot.position;
+        let clipped = requested.is_some_and(|target| {
+            (p[0] - target[0]).abs() > 1e-7 || (p[2] - target[1]).abs() > 1e-7
+        });
+        let correction = if clipped {
+            let candidate = self
+                .teleport
+                .stage_motion_new(
+                    MotionStamp {
+                        snapshot: report.motion.snapshot,
+                        tick: report.motion.tick,
+                    },
+                    self.rotation,
+                    report.actor_revision,
+                    report.world_revision,
+                )
+                .map_err(GameplaySliceError::Pending)?;
+            let packet = OutputPacket::correction(candidate.pending())?;
+            Some((candidate, packet))
+        } else {
+            None
+        };
+        // Everything fallible is complete. The fixed outbox has room for these
+        // two packets, and every prepared owner is exclusively borrowed.
+        movement.commit();
+        let mut packets = [OutputPacket::EMPTY; 2];
+        let mut count = 0;
+        if let Some(packet) = acknowledgement {
+            packets[count] = packet;
+            count += 1;
+            self.sequence.take_tick_ack();
+        }
+        if let Some((candidate, packet)) = correction {
+            candidate.commit();
+            packets[count] = packet;
+            count += 1;
+            self.last_movement_refusal = Some(MovementRefusal::Collision);
+        }
+        if let Locomotion::Motion(ingress) = &mut self.locomotion {
+            ingress.remember(MotionStamp {
+                snapshot: report.motion.snapshot,
+                tick: report.motion.tick,
+            });
+            ingress.clear_horizontal();
+        }
+        if count != 0 {
+            self.install(&packets[..count]);
+        }
+        Ok(count != 0)
+    }
     pub fn tick(&mut self) -> Result<bool, GameplaySliceError> {
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
+        if matches!(self.locomotion, Locomotion::Motion(_)) {
+            return self.motion_tick();
+        }
         let next_tick = self
-            .ground
+            .locomotion
             .tick()
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         if self.close_pending && self.teleport.pending().is_none() {
             self.transact_inventory(InventoryAction::Close)?;
             self.close_pending = false;
-            self.ground
+            self.locomotion
+                .ground_mut()?
                 .advance_server_tick(next_tick)
                 .map_err(GameplaySliceError::GroundMotion)?;
             return Ok(true);
         }
         let Some(sequence) = self.sequence.pending_ack() else {
-            self.ground
+            self.locomotion
+                .ground_mut()?
                 .advance_server_tick(next_tick)
                 .map_err(GameplaySliceError::GroundMotion)?;
             return Ok(false);
@@ -1002,7 +1397,8 @@ impl GameplaySlice {
             ClientboundGameplay::Acknowledgement(sequence),
             self.limits.gameplay,
         )?;
-        self.ground
+        self.locomotion
+            .ground_mut()?
             .advance_server_tick(next_tick)
             .map_err(GameplaySliceError::GroundMotion)?;
         self.sequence.take_tick_ack();
@@ -1014,6 +1410,9 @@ impl GameplaySlice {
     pub fn queue_initial_position(&mut self) -> Result<i32, GameplaySliceError> {
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
+        }
+        if matches!(self.locomotion, Locomotion::Motion(_)) {
+            return self.current_motion_correction(CurrentCorrection::Initial);
         }
         let revision = self
             .host
@@ -1062,7 +1461,7 @@ impl GameplaySlice {
     fn body_overlaps(&self, target: BlockPos) -> bool {
         let p = self.host.position();
         self.footprint_overlaps(target)
-            && f64::from(target.y) < p[1] + self.ground.controls().body_height()
+            && f64::from(target.y) < p[1] + self.locomotion.controls().body_height()
             && f64::from(target.y) + 1.0 > p[1]
     }
     fn block_id(&self, target: BlockPos) -> Option<i32> {
@@ -1095,6 +1494,9 @@ impl GameplaySlice {
         &mut self,
         value: gameplay::Movement,
     ) -> Result<GameplayReport, GameplaySliceError> {
+        if matches!(self.locomotion, Locomotion::Motion(_)) {
+            return self.motion_movement(value);
+        }
         let revision = self
             .host
             .actor()
@@ -1114,11 +1516,12 @@ impl GameplaySlice {
         let correction = OutputPacket::correction(pending)?;
         let result = match value.position {
             Some(position) => {
-                let tick = self.ground.tick();
+                let tick = self.locomotion.tick();
                 let editor = self.host.editor();
                 let default = self.mapping.default_state;
                 let staged = self
-                    .ground
+                    .locomotion
+                    .ground_mut()?
                     .stage_move(tick, position, |cell| editor.block(cell) != Ok(default));
                 match staged {
                     Ok(prepared) => {
@@ -1181,6 +1584,9 @@ impl GameplaySlice {
         })
     }
     fn acknowledge(&mut self, value: TeleportAccept) -> Result<GameplayReport, GameplaySliceError> {
+        if matches!(self.locomotion, Locomotion::Motion(_)) {
+            return self.motion_acknowledge(value);
+        }
         let actor_revision = self
             .host
             .actor()
@@ -1198,20 +1604,22 @@ impl GameplaySlice {
                 ))?;
         let position = self.host.position();
         let rotation = self.rotation;
-        // This controller still refuses motion mode at construction; the legacy
-        // replacement carries zero velocity. Motion ACK routing is unfinished.
+        // The separate legacy route always carries zero velocity.
         let correction =
             OutputPacket::correction_state(replacement_id, position, rotation, [0.0; 3])?;
         let candidate = self
             .teleport
             .stage_ack(value.id, actor_revision, world_revision)
             .map_err(GameplaySliceError::Pending)?;
-        let tick = self.ground.tick();
+        let tick = self.locomotion.tick();
         let editor = self.host.editor();
         let default = self.mapping.default_state;
-        let staged = self.ground.stage_move(tick, value.position, |cell| {
-            editor.block(cell) != Ok(default)
-        });
+        let staged = self
+            .locomotion
+            .ground_mut()?
+            .stage_move(tick, value.position, |cell| {
+                editor.block(cell) != Ok(default)
+            });
         let result = match staged {
             Ok(prepared) => {
                 let result = self.host.handle(OperatorIntent::Move {
@@ -1378,7 +1786,11 @@ impl GameplaySlice {
             )
             .map_err(GameplaySliceError::Sequence)?;
         let result = match candidate.decision() {
-            ActionDecision::Break(_) if removes_support => Err(ActionRefusal::PlayerBody),
+            ActionDecision::Break(_)
+                if removes_support && matches!(self.locomotion, Locomotion::Ground(_)) =>
+            {
+                Err(ActionRefusal::PlayerBody)
+            }
             ActionDecision::Break(_) => self
                 .host
                 .handle(OperatorIntent::Break {
@@ -1748,3 +2160,7 @@ impl GameplaySlice {
         Ok(report)
     }
 }
+
+#[cfg(test)]
+#[path = "motion_controller_tests.rs"]
+mod motion_controller_tests;

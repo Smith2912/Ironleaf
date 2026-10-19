@@ -46,10 +46,30 @@ pub fn bootstrap_from_session(
     saved: &ironleaf_host::session_custody::SessionCustody,
     policy: ironleaf_session_policy::SessionPolicy,
 ) -> Result<CandidateBootstrap, String> {
+    bootstrap_from_session_inner(saved, policy, None)
+}
+
+/// Explicit trusted motion projection. A caller must use the same profile and
+/// trusted clock for reservation and sealed-identity projection. This does not
+/// select a production profile or change the native service's ground-only path.
+pub fn bootstrap_from_motion_session(
+    saved: &ironleaf_host::session_custody::SessionCustody,
+    policy: ironleaf_session_policy::SessionPolicy,
+    profile: ironleaf_sim::player_motion::MotionProfile,
+    trusted_tick: u64,
+) -> Result<CandidateBootstrap, String> {
+    bootstrap_from_session_inner(saved, policy, Some((profile, trusted_tick)))
+}
+
+fn bootstrap_from_session_inner(
+    saved: &ironleaf_host::session_custody::SessionCustody,
+    policy: ironleaf_session_policy::SessionPolicy,
+    motion: Option<(ironleaf_sim::player_motion::MotionProfile, u64)>,
+) -> Result<CandidateBootstrap, String> {
     // Exact motion is retained by custody, but the active bootstrap has not yet
     // selected a qualified profile or motion controller. Preserve the borrowed
     // saved owner and refuse projection rather than centering/grounding it.
-    if saved.motion_snapshot().is_some() {
+    if saved.motion_snapshot().is_some() && motion.is_none() {
         return Err("motion bootstrap is not configured".into());
     }
     use ironleaf_integration::{actors::ActorState, edit_owner::ChunkEditor};
@@ -77,28 +97,41 @@ pub fn bootstrap_from_session(
     for (index, stack) in saved.actor().inventory.slots().iter().copied().enumerate() {
         inventory.set_slot(index, stack).map_err(show)?;
     }
-    let host = SliceHost::restore(
-        (
-            editor,
-            ActorState {
-                position: saved.actor().position,
-                inventory,
-            },
-            saved.cursor().clone(),
-        ),
-        FlatContext {
-            dimension_id: 0,
-            biome_id: 0,
-            minimum_y: -64,
-            maximum_y: 319,
+    let parts = ironleaf_integration::fractional_survival::FractionalSessionParts {
+        editor,
+        actor: ActorState {
+            position: saved.actor().position,
+            inventory,
         },
-        BlockState(9),
-        ItemId(23),
-    )
+        cursor: saved.cursor().clone(),
+        motion: saved.motion_snapshot(),
+    };
+    let context = FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    };
+    let host = match motion {
+        Some((profile, tick)) => {
+            SliceHost::restore_with_motion(parts, context, BlockState(9), ItemId(23), profile, tick)
+        }
+        None => SliceHost::restore(
+            (parts.editor, parts.actor, parts.cursor),
+            context,
+            BlockState(9),
+            ItemId(23),
+        ),
+    }
     .map_err(show)?
     .with_policy(policy)
     .map_err(show)?;
-    CandidateBootstrap::new(
+    let build = if motion.is_some() {
+        CandidateBootstrap::new_motion
+    } else {
+        CandidateBootstrap::new
+    };
+    build(
         host,
         mapping(),
         BootstrapSpec {
@@ -449,6 +482,122 @@ pub fn supported_spawn(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_motion_projection_preserves_midair_bits_and_loading_ack_freeze()
+    -> Result<(), String> {
+        use super::*;
+        use ironleaf_host::{motion_checkpoint::capture_snapshot, session_custody::SessionCustody};
+        use ironleaf_sim::{
+            ground_locomotion::GroundControls,
+            player_motion::{MotionProfile, MotionSnapshot},
+        };
+        let (_, original) = assemble()?;
+        let parts = original.into_session_parts().map_err(show)?;
+        let custody = SessionCustody::from_motion_parts(parts, [7; 16]);
+        let mut record = custody.record([4; 16]).map_err(show)?;
+        // Every role and the cursor accompany motion through projection; no
+        // separate cursor file or starter refill can mask a missing slot.
+        record.actors.entries[0].inventory.fill(None);
+        for (slot, count) in [(0, 2), (36, 1), (39, 1), (40, 2), (41, 2)] {
+            record.actors.entries[0].inventory[slot] =
+                Some(ironleaf_storage::actors::StoredStack { item: 23, count });
+        }
+        let anchor = record.actors.entries[0].position;
+        let snapshot = MotionSnapshot {
+            position: [
+                f64::from(anchor.x) + 0.5,
+                f64::from(anchor.y) + 0.5,
+                f64::from(anchor.z) + 0.5,
+            ],
+            vertical_velocity: -0.125,
+            grounded: false,
+            jump_held: true,
+            controls: GroundControls {
+                crouching: true,
+                sprinting: false,
+                jump_requested: false,
+            },
+        };
+        record.motions.push(capture_snapshot(0, 0, snapshot));
+        let saved = SessionCustody::from_record(&record, 1).map_err(show)?;
+        let before = saved.record([4; 16]).map_err(show)?;
+        assert!(
+            bootstrap_from_session(&saved, ironleaf_session_policy::SessionPolicy::Diagnostic)
+                .is_err()
+        );
+        let profile = MotionProfile::new(0.5, 0.125, 1.0, 4.0).map_err(show)?;
+        let mut projected = bootstrap_from_motion_session(
+            &saved,
+            ironleaf_session_policy::SessionPolicy::Diagnostic,
+            profile,
+            100,
+        )?;
+        assert_eq!(
+            projected.gameplay().host().motion_snapshot(),
+            Some(snapshot)
+        );
+        assert_eq!(projected.gameplay().ground_tick(), 100);
+        assert_eq!(
+            projected.gameplay().host().actor().map_err(show)?.inventory,
+            &saved.actor().inventory
+        );
+        assert_eq!(
+            projected.gameplay().host().cursor(),
+            saved.cursor().cursor()
+        );
+        assert!(projected.tick().is_err()); // Bootstrap output is still retained.
+        while projected.pop_output().is_some() {}
+        let movement =
+            ironleaf_java::gameplay::ServerboundGameplay::Move(ironleaf_java::gameplay::Movement {
+                position: Some(snapshot.position),
+                rotation: None,
+                flags: 0,
+            });
+        let bytes =
+            ironleaf_java::gameplay::encode_serverbound(&movement, limits().gameplay.gameplay)
+                .map_err(show)?;
+        assert!(matches!(
+            projected
+                .trusted_payload(movement.id(), bytes.as_bytes())
+                .map_err(show)?,
+            BootstrapReport::Gameplay(GameplayReport::DeferredMovement {
+                reason: MovementDeferral::Loading
+            })
+        ));
+        assert!(projected.tick().is_err());
+        projected
+            .trusted_payload(0x0b, &1.0f32.to_be_bytes())
+            .map_err(show)?;
+        projected.trusted_payload(0x2c, &[]).map_err(show)?;
+        assert!(projected.tick().is_err()); // Initial correction remains pending.
+        let pending = projected
+            .gameplay()
+            .pending_teleport()
+            .ok_or("initialpending")?;
+        let ack = ironleaf_java::teleport::encode_accept(
+            ironleaf_java::teleport::TeleportAccept {
+                id: pending.id(),
+                position: snapshot.position,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            ironleaf_java::teleport::TeleportLimits {
+                maximum_payload_bytes: 80,
+            },
+        )
+        .map_err(show)?;
+        projected.trusted_payload(0, ack.as_bytes()).map_err(show)?;
+        assert_eq!(projected.gameplay().ground_tick(), 100);
+        projected.tick().map_err(show)?;
+        assert_eq!(projected.gameplay().ground_tick(), 101);
+        assert_eq!(
+            projected.gameplay().host().position()[1],
+            snapshot.position[1] - 0.125
+        );
+        assert_eq!(saved.record([4; 16]).map_err(show)?, before);
+        assert_eq!(saved.item_count(), 8);
+        Ok(())
+    }
     use super::*;
     use ironleaf_java::configuration::{
         self, ClientboundConfiguration, KnownPacks, ServerboundConfiguration,
