@@ -223,11 +223,21 @@ impl GameplaySlice {
                         if candidate.report().drop.is_some() || candidate.report().tool.is_some() {
                             return Err(GameplaySliceError::Mapping);
                         }
+                        let report = candidate.report();
+                        let remaining_items = candidate.inventory().slots()
+                            [usize::from(self.selected)]
+                        .map_or(0, Stack::count);
                         replacement_motion = candidate.motion();
                         candidate.commit();
                         changed = true;
                         success = Some(packet);
-                        Ok(None)
+                        Ok(Some(SliceOutcome::Broken(
+                            ironleaf_integration::fractional_survival::FractionalAction {
+                                world: report.block,
+                                actor_revision: ar,
+                                remaining_items,
+                            },
+                        )))
                     }
                     Err(error) => Err(ActionRefusal::Model(FractionalFailure {
                         error,

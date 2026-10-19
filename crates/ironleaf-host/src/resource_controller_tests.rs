@@ -352,10 +352,22 @@ fn hand_finish_receipts_clock_placement_and_terminal_budget_use_actual_codecs() 
     ));
     assert_eq!(owner.ground_tick(), 0);
     assert_eq!(resource_tick(&owner)?, 0);
-    success(act(&mut owner, 0, 1)?)?;
+    assert!(matches!(
+        act(&mut owner, 0, 1)?,
+        GameplayReport::Action {
+            result: Ok(None),
+            ..
+        }
+    ));
     drain(&mut owner);
     for _ in 0..20 {
-        success(act(&mut owner, 1, 0)?)?;
+        assert!(matches!(
+            act(&mut owner, 1, 0)?,
+            GameplayReport::Action {
+                result: Ok(None),
+                ..
+            }
+        ));
         drain(&mut owner);
     }
     assert_eq!(progress(&owner)?.last_sequence(), Some(1));
@@ -381,7 +393,38 @@ fn hand_finish_receipts_clock_placement_and_terminal_budget_use_actual_codecs() 
     let before = state(&owner)?;
     assert!(send(&mut owner, action(3, 2)?).is_err());
     assert_eq!(state(&owner)?, before);
-    success(act(&mut owner, 3, 3)?)?;
+    let completed = act(&mut owner, 3, 3)?;
+    let GameplayReport::Action {
+        sequence: 3,
+        result: Ok(Some(SliceOutcome::Broken(broken))),
+    } = completed
+    else {
+        return Err(format!(
+            "committed resource finish did not report Broken: {completed:?}"
+        ));
+    };
+    assert_eq!(
+        broken.world,
+        ironleaf_sim::BlockEvent {
+            tick: 1,
+            command_index: 0,
+            position: TARGET,
+            outcome: ironleaf_sim::BlockOutcome::Applied {
+                previous: BlockState(9),
+                current: BlockState(2)
+            },
+        }
+    );
+    assert_eq!(broken.actor_revision, before.actor_revision);
+    assert_eq!(
+        broken.actor_revision,
+        owner.host().actor().map_err(show)?.revision
+    );
+    assert_eq!(broken.remaining_items, 4);
+    assert_eq!(
+        broken.remaining_items,
+        owner.host().actor().map_err(show)?.inventory.slots()[0].map_or(0, Stack::count)
+    );
     drain(&mut owner);
     assert_eq!(
         owner.host().editor().block(TARGET).map_err(show)?,
@@ -449,7 +492,13 @@ fn zero_cancel_selection_and_cursor_actor_revision_invalidate_only_the_attempt()
     let mut owner = owner()?;
     success(act(&mut owner, 0, 1)?)?;
     drain(&mut owner);
-    success(act(&mut owner, 2, 0)?)?;
+    assert!(matches!(
+        act(&mut owner, 2, 0)?,
+        GameplayReport::Action {
+            result: Ok(None),
+            ..
+        }
+    ));
     drain(&mut owner);
     assert_eq!(progress(&owner)?.last_sequence(), Some(1));
     assert!(progress(&owner)?.attempt().is_none());
