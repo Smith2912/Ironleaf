@@ -403,7 +403,14 @@ mod tests {
         let before = owner.editor().prepare_checkpoint().map_err(show)?;
         let (_, bootstrap, store, epoch) = stage_resume(owner).map_err(show)?;
         assert_eq!(epoch, 2);
-        assert_eq!(bootstrap.gameplay().host().position(), [0.0, 1.0, 0.0]);
+        assert_eq!(bootstrap.gameplay().host().position(), [1.0, 1.0, 1.0]);
+        ironleaf_sim::ground_locomotion::GroundMotionState::new(
+            bootstrap.gameplay().host().position(),
+            0,
+        )
+        .map_err(show)?
+        .validate_body(|cell| bootstrap.gameplay().host().editor().block(cell) != Ok(BlockState(2)))
+        .map_err(show)?;
         assert_eq!(
             bootstrap
                 .gameplay()

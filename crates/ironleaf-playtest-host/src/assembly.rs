@@ -373,17 +373,25 @@ pub fn assemble_from_world(
     Ok((exchange()?, bootstrap))
 }
 /// Original fixed-height ground policy: center first, then row-major scan of
-/// all256 cells. Never moves blocks or searches another chunk/dimension/height.
+/// all256 cells. Validate the same full standing body/support as bootstrap, with
+/// exact air/fill states and at most12 queries per candidate. Never moves blocks
+/// or searches another chunk/dimension/height.
 pub fn supported_spawn(
     editor: &ironleaf_integration::edit_owner::ChunkEditor,
 ) -> Result<ironleaf_model::BlockPos, String> {
     use ironleaf_model::BlockPos;
+    use ironleaf_sim::ground_locomotion::GroundMotionState;
     let supported = |x, z| -> Result<bool, String> {
-        Ok(
-            editor.block(BlockPos { x, y: 0, z }).map_err(show)? == BlockState(9)
-                && editor.block(BlockPos { x, y: 1, z }).map_err(show)? == BlockState(2)
-                && editor.block(BlockPos { x, y: 2, z }).map_err(show)? == BlockState(2),
-        )
+        let ground = GroundMotionState::new([f64::from(x), 1.0, f64::from(z)], 0).map_err(show)?;
+        Ok(ground
+            .validate_body(|cell| {
+                if cell.y == 0 {
+                    editor.block(cell) == Ok(BlockState(9))
+                } else {
+                    editor.block(cell) != Ok(BlockState(2))
+                }
+            })
+            .is_ok())
     };
     if supported(8, 8)? {
         return Ok(BlockPos { x: 8, y: 1, z: 8 });
@@ -405,6 +413,97 @@ mod tests {
         self, ClientboundConfiguration, KnownPacks, ServerboundConfiguration,
     };
     use ironleaf_wire::frame::{decode_uncompressed, encode_uncompressed};
+
+    #[test]
+    fn supported_spawn_checks_adjacent_head_and_support_without_editing_world() -> Result<(), String>
+    {
+        use ironleaf_model::BlockPos;
+        use ironleaf_sim::{BlockCommand, ground_locomotion::GroundMotionState};
+        let (_, bootstrap) = assemble()?;
+        let mut editor = bootstrap.into_world_editor();
+        assert_eq!(supported_spawn(&editor)?, BlockPos { x: 8, y: 1, z: 8 });
+        editor
+            .apply(BlockCommand {
+                position: BlockPos { x: 7, y: 2, z: 8 },
+                expected: BlockState(2),
+                replacement: BlockState(9),
+            })
+            .map_err(show)?;
+        let before = editor.prepare_checkpoint().map_err(show)?;
+        let spawn = supported_spawn(&editor)?;
+        assert_eq!(spawn, BlockPos { x: 1, y: 1, z: 1 });
+        GroundMotionState::new([1.0, 1.0, 1.0], 0)
+            .map_err(show)?
+            .validate_body(|cell| editor.block(cell) != Ok(BlockState(2)))
+            .map_err(show)?;
+        assert_eq!(editor.prepare_checkpoint().map_err(show)?, before);
+        editor
+            .apply(BlockCommand {
+                position: BlockPos { x: 0, y: 0, z: 1 },
+                expected: BlockState(9),
+                replacement: BlockState(2),
+            })
+            .map_err(show)?;
+        let before = editor.prepare_checkpoint().map_err(show)?;
+        assert_eq!(supported_spawn(&editor)?, BlockPos { x: 2, y: 1, z: 1 });
+        assert_eq!(editor.prepare_checkpoint().map_err(show)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn supported_spawn_refuses_missing_or_unknown_footprint_support() -> Result<(), String> {
+        use ironleaf_integration::edit_owner::ChunkEditor;
+        use ironleaf_world::{ChunkSnapshot, LocalBlockPos};
+        for state in [BlockState(2), BlockState(99)] {
+            let mut entries = vec![
+                (LocalBlockPos { x: 0, y: 0, z: 1 }, BlockState(9)),
+                (LocalBlockPos { x: 1, y: 0, z: 0 }, BlockState(9)),
+                (LocalBlockPos { x: 1, y: 0, z: 1 }, BlockState(9)),
+            ];
+            if state != BlockState(2) {
+                entries.insert(0, (LocalBlockPos { x: 0, y: 0, z: 0 }, state));
+            }
+            let editor = ChunkEditor::new(
+                ChunkSnapshot {
+                    position: ChunkPos { x: 0, z: 0 },
+                    default_state: BlockState(2),
+                    entries,
+                },
+                264,
+            )
+            .map_err(show)?;
+            let before = editor.prepare_checkpoint().map_err(show)?;
+            assert!(supported_spawn(&editor).is_err());
+            assert_eq!(editor.prepare_checkpoint().map_err(show)?, before);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn supported_spawn_keeps_valid_far_edge_candidate() -> Result<(), String> {
+        use ironleaf_integration::edit_owner::ChunkEditor;
+        use ironleaf_model::BlockPos;
+        use ironleaf_world::{ChunkSnapshot, LocalBlockPos};
+        let mut entries = Vec::new();
+        for x in 14..=15 {
+            for z in 14..=15 {
+                entries.push((LocalBlockPos { x, y: 0, z }, BlockState(9)));
+            }
+        }
+        let editor = ChunkEditor::new(
+            ChunkSnapshot {
+                position: ChunkPos { x: 0, z: 0 },
+                default_state: BlockState(2),
+                entries,
+            },
+            264,
+        )
+        .map_err(show)?;
+        let before = editor.prepare_checkpoint().map_err(show)?;
+        assert_eq!(supported_spawn(&editor)?, BlockPos { x: 15, y: 1, z: 15 });
+        assert_eq!(editor.prepare_checkpoint().map_err(show)?, before);
+        Ok(())
+    }
 
     #[cfg(feature = "native-http")]
     #[test]
