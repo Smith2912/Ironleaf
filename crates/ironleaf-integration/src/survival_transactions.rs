@@ -139,6 +139,46 @@ pub struct ControlledSessionParts {
     pub motion: Option<MotionSnapshot>,
 }
 
+/// O(1) shared view of the actual live controlled owner. Construction neither
+/// captures/clones data nor retires an actor. The source stays immutably borrowed
+/// while consumers perform their own bounded private conversion or encoding.
+/// This observes current custody, not identity, protected-world history or a
+/// store generation receipt. It grants no mutation, save or send permission.
+#[must_use = "retain the shared source through conversion; dropping the view changes nothing"]
+pub struct ControlledSnapshot<'a> {
+    source: &'a FractionalSurvival,
+    state: &'a ControlledState,
+    actor: ActorView<'a>,
+}
+impl<'a> ControlledSnapshot<'a> {
+    pub fn world(&self) -> &'a ChunkEditor {
+        &self.source.editor
+    }
+    pub fn actor(&self) -> ActorView<'a> {
+        ActorView {
+            position: self.actor.position,
+            revision: self.actor.revision,
+            inventory: self.actor.inventory,
+        }
+    }
+    pub fn menu(&self) -> &'a InventorySession {
+        &self.source.inventory_session
+    }
+    pub fn table(&self) -> &'a OwnedTableInputs {
+        &self.state.table
+    }
+    pub fn ground(&self) -> &'a GroundItems {
+        &self.state.ground
+    }
+    pub fn resources(&self) -> SurvivalResourceSnapshot {
+        self.state.resources.snapshot()
+    }
+    pub fn motion(&self) -> Option<MotionSnapshot> {
+        self.source.motion_snapshot()
+    }
+}
+const _: () = assert!(core::mem::size_of::<ControlledSnapshot<'static>>() <= 128);
+
 #[must_use = "admit all player/table/cursor/result output before committing, or discard unchanged"]
 pub struct PreparedControlledInventory<'a> {
     actor: crate::actors::PreparedActorReplacement<'a>,
@@ -382,6 +422,18 @@ fn withdrawal_only(before: &OwnedTableInputs, after: &OwnedTableInputs) -> bool 
         })
 }
 impl FractionalSurvival {
+    pub fn borrow_controlled_snapshot(&self) -> Result<ControlledSnapshot<'_>, ControlledError> {
+        let state = &self.controlled.as_ref().ok_or(ControlledError::Mode)?.state;
+        let actor = self
+            .actors
+            .view(self.handle)
+            .map_err(ControlledError::ActorOwner)?;
+        Ok(ControlledSnapshot {
+            source: self,
+            state,
+            actor,
+        })
+    }
     /// Explicit fresh private staging only: player, cursor, table and ground are
     /// empty. Resource source is captured from the authored world, never refilled.
     pub fn new_controlled(

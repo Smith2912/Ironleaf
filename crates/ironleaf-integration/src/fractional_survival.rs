@@ -37,7 +37,7 @@ mod controlled;
 pub(crate) use controlled::ControlledPickupCapability;
 pub use controlled::{
     ControlledAction, ControlledError, ControlledMenuContext, ControlledMiningRules,
-    ControlledRequest, ControlledSessionParts, ControlledSurvivalConfig,
+    ControlledRequest, ControlledSessionParts, ControlledSnapshot, ControlledSurvivalConfig,
     PreparedControlledInventory,
 };
 
