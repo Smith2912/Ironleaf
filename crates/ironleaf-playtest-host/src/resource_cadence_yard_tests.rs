@@ -64,6 +64,10 @@ fn legacy_ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), Str
     inject(&mut connection, &trace, 0, ack.as_bytes(), true)?;
     assert!(connection.bootstrap().ready_for_actions());
     assert_eq!(
+        connection.bootstrap().gameplay().host().position(),
+        [8.5, 1.0, 8.5]
+    );
+    assert_eq!(
         connection.bootstrap().gameplay().host().motion_tick(),
         Some(0)
     );
@@ -72,7 +76,7 @@ fn legacy_ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), Str
 }
 fn movement(x: f64) -> ServerboundGameplay {
     ServerboundGameplay::Move(gameplay::Movement {
-        position: Some([x, 1.0, 8.0]),
+        position: Some([x, 1.0, 8.5]),
         rotation: None,
         flags: 0,
     })
@@ -146,7 +150,7 @@ fn due_interval_survives_actual_transport_backpressure_and_readiness_refusal() -
 fn two_framed_normal_walk_segments_in_one_burst_use_two_trusted_intervals() -> Result<(), String> {
     let (mut connection, trace) = legacy_ready()?;
     let mut burst = Vec::new();
-    for x in [8.2, 8.4] {
+    for x in [8.7, 8.9] {
         let packet = movement(x);
         let body = gameplay::encode_serverbound(
             &packet,
@@ -181,7 +185,7 @@ fn two_framed_normal_walk_segments_in_one_burst_use_two_trusted_intervals() -> R
             .motion_snapshot()
             .ok_or("motion")?
             .position,
-        [8.2, 1.0, 8.0]
+        [8.7, 1.0, 8.5]
     );
     step(&mut connection)?;
     assert_eq!(
@@ -192,7 +196,7 @@ fn two_framed_normal_walk_segments_in_one_burst_use_two_trusted_intervals() -> R
             .motion_snapshot()
             .ok_or("motion")?
             .position,
-        [8.4, 1.0, 8.0]
+        [8.9, 1.0, 8.5]
     );
     Ok(())
 }
@@ -206,7 +210,7 @@ fn within_reach_validated_cell_crossing_keeps_original_mining_deadline_and_singl
         &trace,
         ServerboundGameplay::SelectedSlot(1),
     )?;
-    for x in [8.2, 8.4, 8.6, 8.8, 8.9] {
+    for x in [8.7, 8.9] {
         send(&mut connection, &trace, movement(x))?;
         step(&mut connection)?;
     }
@@ -219,7 +223,7 @@ fn within_reach_validated_cell_crossing_keeps_original_mining_deadline_and_singl
         .revision;
     assert_eq!(
         connection.bootstrap().gameplay().host().motion_tick(),
-        Some(5)
+        Some(2)
     );
     send(&mut connection, &trace, dig(0, 1)?)?;
     send(&mut connection, &trace, movement(9.1))?;
@@ -239,7 +243,7 @@ fn within_reach_validated_cell_crossing_keeps_original_mining_deadline_and_singl
     }
     assert_eq!(
         connection.bootstrap().gameplay().host().motion_tick(),
-        Some(15)
+        Some(12)
     );
     send(&mut connection, &trace, dig(3, 2)?)?;
     let host = connection.bootstrap().gameplay().host();
@@ -255,7 +259,7 @@ fn within_reach_validated_cell_crossing_keeps_original_mining_deadline_and_singl
         host.editor()
             .block(ironleaf_model::BlockPos { x: 10, y: 0, z: 8 })
             .map_err(show)?,
-        ironleaf_model::BlockState(0)
+        ironleaf_model::BlockState(2)
     );
     Ok(())
 }
