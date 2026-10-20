@@ -12,6 +12,7 @@ pub mod bound_actor_frame;
 pub mod bound_actor_intents;
 pub mod bound_block_intents;
 pub mod checkpoint;
+pub mod chunk_output_projection;
 pub mod controlled_survival;
 pub mod coordinated_checkpoint;
 pub mod edit_owner;
