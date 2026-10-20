@@ -32,7 +32,8 @@ pub struct SessionTickDriver {
     observed: u64,
     model_tick: u64,
     lease: bool,
-    oldest_due: u64,
+    due_at: [u64; 4],
+    expired: bool,
     counters: SessionTickCounters,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -57,7 +58,8 @@ impl SessionTickDriver {
             observed: start,
             model_tick: 0,
             lease: false,
-            oldest_due: start,
+            due_at: [0; 4],
+            expired: false,
             counters: SessionTickCounters::default(),
         })
     }
@@ -77,7 +79,9 @@ impl SessionTickDriver {
         if now < self.observed {
             return Err(ScheduleError::TimestampRegressed);
         }
-        if now >= self.scheduler.deadline {
+        if self.expired || now >= self.scheduler.deadline {
+            self.observed = now;
+            self.expired = true;
             return Ok(TickDecision::Expired);
         }
         if !self.armed {
@@ -102,6 +106,8 @@ impl SessionTickDriver {
             if !self.lease || self.model_tick.checked_add(1) != Some(model_tick) {
                 return Err(ScheduleError::ModelTick);
             }
+            let before = usize::from(self.counters.pending);
+            self.due_at.copy_within(1..before, 0);
             self.counters.pending = self
                 .counters
                 .pending
@@ -112,7 +118,7 @@ impl SessionTickDriver {
                 .committed
                 .checked_add(1)
                 .ok_or(ScheduleError::CounterOverflow)?;
-            self.oldest_due = self.oldest_due.saturating_add(self.scheduler.period);
+            self.due_at[usize::from(self.counters.pending)] = 0;
             self.model_tick = model_tick;
             self.lease = false;
         }
@@ -131,8 +137,11 @@ impl SessionTickDriver {
                 .ticks
                 .min(u32::from(Self::MAXIMUM_PENDING - self.counters.pending))
                 as u8;
-            if self.counters.pending == 0 && retained != 0 {
-                self.oldest_due = batch.first_tick_at_ns;
+            for index in 0..retained {
+                let actual_due = u128::from(batch.first_tick_at_ns)
+                    + u128::from(index) * u128::from(batch.period_ns);
+                self.due_at[usize::from(self.counters.pending + index)] =
+                    u64::try_from(actual_due).map_err(|_| ScheduleError::CounterOverflow)?;
             }
             self.counters.pending += retained;
             discarded = due - u64::from(retained);
@@ -145,7 +154,7 @@ impl SessionTickDriver {
         if self.counters.pending != 0 && ready {
             self.lease = true;
             return Ok(TickDecision::Ready(TickBatch {
-                first_tick_at_ns: self.oldest_due,
+                first_tick_at_ns: self.due_at[0],
                 period_ns: self.scheduler.period,
                 ticks: 1,
                 skipped_ticks: discarded,
@@ -257,6 +266,53 @@ mod session_driver_tests {
         assert_eq!(driver.counters().committed, 4);
         assert_eq!(driver.poll(1_000, true, 104)?, TickDecision::Expired);
         assert_eq!(driver.counters().committed, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn expiry_is_terminal_and_later_regressed_timestamp_never_reopens_credit()
+    -> Result<(), ScheduleError> {
+        let mut driver = SessionTickDriver::new(0, 100, 10)?;
+        driver.poll(0, true, 0)?;
+        assert_eq!(driver.poll(100, true, 0)?, TickDecision::Expired);
+        assert_eq!(
+            driver.poll(10, true, 0),
+            Err(ScheduleError::TimestampRegressed)
+        );
+        assert_eq!(driver.poll(101, true, 0)?, TickDecision::Expired);
+        assert_eq!(driver.counters(), SessionTickCounters::default());
+        Ok(())
+    }
+
+    #[test]
+    fn retained_intervals_keep_actual_due_timestamps_across_discarded_gaps()
+    -> Result<(), ScheduleError> {
+        fn due(decision: TickDecision) -> u64 {
+            match decision {
+                TickDecision::Ready(batch) => batch.first_tick_at_ns,
+                other => panic!("expected actual lease, got {other:?}"),
+            }
+        }
+        let mut driver = SessionTickDriver::new(0, 1_000, 10)?;
+        driver.poll(0, true, 100)?;
+        driver.poll(100, false, 100)?;
+        assert_eq!(driver.counters().discarded, 6);
+        assert_eq!(due(driver.poll(101, true, 100)?), 10);
+        assert_eq!(due(driver.poll(101, true, 101)?), 20);
+        assert_eq!(due(driver.poll(101, true, 102)?), 30);
+        // Original30/40 remain; newly earned110 follows the discarded50..100.
+        driver.poll(110, false, 102)?;
+        assert_eq!(due(driver.poll(110, true, 102)?), 30);
+        assert_eq!(due(driver.poll(110, true, 103)?), 40);
+        assert_eq!(due(driver.poll(110, true, 104)?), 110);
+        assert!(matches!(
+            driver.poll(110, true, 105)?,
+            TickDecision::Wait { wake_at_ns: 120 }
+        ));
+        assert_eq!(driver.counters().elapsed, 11);
+        assert_eq!(driver.counters().committed, 5);
+        assert_eq!(driver.counters().pending, 0);
+        assert_eq!(driver.counters().discarded, 6);
         Ok(())
     }
 }
