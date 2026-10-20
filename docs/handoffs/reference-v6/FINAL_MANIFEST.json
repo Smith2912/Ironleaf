@@ -1,0 +1,65 @@
+{
+  "schema": "ironleaf-V6-final-small-source-artifacts-v1",
+  "status": "FROZEN_V2_METADATA_CORRECTED_NO_RUNTIME_OR_REARM",
+  "pid": 829340,
+  "files": [
+    {
+      "name": "SCOPE_BINDINGS.json",
+      "bytes": 2892,
+      "sha256": "4c6b998137c5f3ea8074b680a9765e6226ce21f384f88c6f0d7238073158a845"
+    },
+    {
+      "name": "RESERVATION-V6.json",
+      "bytes": 1094,
+      "sha256": "4f42fa98a9ff39539fe303a81d3dc3e142eacc7ab1e1167a350f7109530b7c49"
+    },
+    {
+      "name": "REARM-V6.json",
+      "bytes": 6118,
+      "sha256": "468dfd52ac96bad46eae1553d7265b875e82b0028cfab14ceda00ae1dee5a6f0"
+    },
+    {
+      "name": "RUN_PROPOSAL-V6.json",
+      "bytes": 4973,
+      "sha256": "e7e54ab38f8a32a2a6bbe310599b13b88407cf745d1598d7d34c5bc6761ff187"
+    }
+  ],
+  "source_scope_sha256": "5ae3a51013fdca93e28bd2992f7993e020ce658d45119d9fc8cd390fbdf088ca",
+  "preparation_before": 259826,
+  "registered_roots": [
+    {
+      "path": "/tmp/ironleaf-reference-v5-actual-20261020",
+      "unique_bytes": 28696,
+      "ordinary_files": 5
+    },
+    {
+      "path": "/tmp/ironleaf-reference-v5b-preparation-20261020-root01",
+      "unique_bytes": 34142,
+      "ordinary_files": 5
+    },
+    {
+      "path": "/tmp/ironleaf-reference-v5c-preparation-20261020-root01",
+      "unique_bytes": 45108,
+      "ordinary_files": 7
+    },
+    {
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01",
+      "unique_bytes": 151880,
+      "ordinary_files": 29
+    }
+  ],
+  "added_final_artifact_bytes_max": 24576,
+  "cap_current_unmodified": 294912,
+  "candidate_full_bytes_written": 0,
+  "children": 0,
+  "runtime_calls": 0,
+  "reserve_changes": 0,
+  "archive_writes": 0,
+  "artifact_bytes_including_manifest": 17268,
+  "v1_preserved_provenance": {
+    "manifest_bytes": 1715,
+    "manifest_sha256": "d39beb9a0aacf5534aa3f4a378d1cf98d177d27c6acff83df78ebd0c07c55471",
+    "backup": "ROOT Windows V6_FROZEN_SOURCE_PROPOSAL-20261020; all five v1 raw artifacts verified and preserved there before this correction",
+    "correction": "Future reservation reserved_control_bytes7991296->7794688; combined debit32768->196608; only dependent hashes propagated; source scope unchanged."
+  }
+}

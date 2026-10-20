@@ -1,0 +1,86 @@
+{
+  "schema": "ironleaf-V6-final-single-attempt-run-proposal-v1",
+  "status": "PROPOSED_NOT_RUNTIME_AUTHORIZED",
+  "reference_first": "Canonical private index and selected 26.3 access verified previously. This patch concerns original runtime controls, not game implementation. No additional foreign source needed.",
+  "V5": "One approved attempt consumed; strict console refusal after thread creation EAGAIN; retained OOMKilled false. No retained pids/memory event counters; cause UNCONFIRMED.",
+  "changes": [
+    "Aggregate cgroup pids/thread cap16->64, guarded exact create and actual inspect plus derivative ready validation; baseline runner stays immutable.",
+    "Own PID1 private-cgroup diagnostic snapshots at admission and terminal failure only; four fixed ordinary files,512B each, no writes; non-atomic/unavailable explicitly represented.",
+    "Two stderr-only records capped4096B each, no added stdout events; diagnostic failure cannot override strict refusal.",
+    "Preserve V5 failure as fourth deterministic archive before any later separately authorized rearm; proposed metadata/control repartition keeps whole512MiB."
+  ],
+  "candidate_sources": [
+    {
+      "name": "standard_server_profile.py",
+      "parent_path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/standard_server_profile-v5c2.py",
+      "parent_bytes": 32503,
+      "parent_sha256": "764adb296a986a3097bb5120265e016a7e32d82c9289587735d8aafc1f29c70f",
+      "candidate_bytes": 33505,
+      "candidate_sha256": "c25a19c0225237e9418f2f5c5e81e70530000d409da3a17845dfebfb7d47bb4a"
+    },
+    {
+      "name": "runtime_probe_v5.py",
+      "parent_path": "/workspace/ironleaf-vanilla-reference-26-3-20261019/standard-server-source-v5/runtime_probe_v5.py",
+      "parent_bytes": 11502,
+      "parent_sha256": "19d026065646f91d1739ec4734d7e95156b3b581d47ca280eaeb6e77a3734213",
+      "candidate_bytes": 12734,
+      "candidate_sha256": "89531f5809225a6e6336be7f558bf9b8381601877444d3b125de7d8e5d0137b6"
+    },
+    {
+      "name": "inner_console.py",
+      "parent_path": "/workspace/ironleaf-vanilla-reference-26-3-20261019/standard-server-source-v5/inner_console.py",
+      "parent_bytes": 18273,
+      "parent_sha256": "2b371a5f4e52bff5c0dd695ff9f05b8e566dfad7cabf4d3640dc288038d1694e",
+      "candidate_bytes": 19234,
+      "candidate_sha256": "9014a35c67f28ed02d1c12633b385535d23389de7eaf7e776cba263ca45da3af"
+    }
+  ],
+  "runtime_limits": {
+    "pids_and_threads": 64,
+    "cpu": 2,
+    "memory_and_swap_bytes": 2415919104,
+    "fd": 128,
+    "total_seconds": 300,
+    "work_seconds": 280,
+    "cleanup_seconds": 20,
+    "whole_temporary_bytes": 536870912,
+    "world_bytes": 234881024,
+    "native_tmp_bytes": 16777216,
+    "exports_bytes": 134217728,
+    "network": "none",
+    "ports": [],
+    "players": 0,
+    "retries": 0
+  },
+  "unchanged": [
+    "official26.3 JAR and Java25 pins",
+    "seed0 normal Overworld /world/seed0-origin-001",
+    "strict console-semantic error classification",
+    "exact owned nonforce cleanup/absence",
+    "read-only artifact mounts and fixed commands",
+    "all prior failure artifacts"
+  ],
+  "approval_question_draft": "Approve exactly ONE V6 attempt and reviewed rearm using the frozen source scope 5ae3a51013fdca93e28bd2992f7993e020ce658d45119d9fc8cd390fbdf088ca, with aggregate process-and-thread cap64 (previously16), four bounded own-cgroup diagnostics, and same-total512MiB repartition preparation458752/capture131072/control7794688? CPU2/RAM2304MiB/300s/no external network/ports/players remain fixed; no automatic retry.",
+  "gates": [
+    "ROOT and independent exact source/diff/mock/accounting review",
+    "fresh specific human approval; prior V5 consent cannot be reused",
+    "freeze final full sources/scope/reservation/rearm/proposal pins before execution",
+    "fresh same-host custody, artifact/image/resource/archive/collision gates and typed consent",
+    "validate effective settings/coverage/ticks before genuine fixture/comparison claims"
+  ],
+  "genuine_fixtures": 0,
+  "paired_comparisons": 0,
+  "parity": false,
+  "source_scope_sha256": "5ae3a51013fdca93e28bd2992f7993e020ce658d45119d9fc8cd390fbdf088ca",
+  "candidate_directory": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-candidate-20261020-root01",
+  "final_binding_sha256": "4c6b998137c5f3ea8074b680a9765e6226ce21f384f88c6f0d7238073158a845",
+  "reservation_sha256": "4f42fa98a9ff39539fe303a81d3dc3e142eacc7ab1e1167a350f7109530b7c49",
+  "rearm_sha256": "468dfd52ac96bad46eae1553d7265b875e82b0028cfab14ceda00ae1dee5a6f0",
+  "diagnostic_precision": "One513-byte sentinel read per counter; retain at most512 bytes. Four fixed counter paths; namespace membership at most64 bytes.",
+  "mock_precision": "12 pure selected-function/text-binding tests passed; no full wrapper, real cgroup, Docker or JVM execution.",
+  "proposed_fixed_pool_partition": {
+    "preparation": 458752,
+    "capture_metadata": 131072,
+    "control_reserve": 7794688
+  }
+}

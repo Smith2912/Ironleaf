@@ -1,0 +1,49 @@
+{
+  "schema": "ironleaf-V6-final-source-bindings-v1",
+  "status": "SOURCE_ONLY_FOR_REVIEW_AND_HUMAN_APPROVAL",
+  "candidate_directory": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-candidate-20261020-root01",
+  "candidate_directory_created": false,
+  "source_scope_sha256": "5ae3a51013fdca93e28bd2992f7993e020ce658d45119d9fc8cd390fbdf088ca",
+  "canonical_scope_payload": {
+    "purpose": "minecraft26.3-seed0-origin-partial-poststop-v1",
+    "sources": {
+      "acceptance.py": "a727c2f9558b74320cac3f3e1c1834d467d3b2a629ecb9cb9992663209fd178f",
+      "capture_protocol.py": "b2c688b88373a9972fa78ffc11d3c38169d6d032880f874e0d71407262e49f57",
+      "inner_console.py": "9014a35c67f28ed02d1c12633b385535d23389de7eaf7e776cba263ca45da3af",
+      "standard_server_profile.py": "c25a19c0225237e9418f2f5c5e81e70530000d409da3a17845dfebfb7d47bb4a",
+      "runtime_probe_v5.py": "89531f5809225a6e6336be7f558bf9b8381601877444d3b125de7d8e5d0137b6"
+    },
+    "frozen_sources": {
+      "probe.py": "773c94c85f399cefd280f860f9b5c879e7f68dbd6b1d44753aa2d4d8115886c0",
+      "runner.py": "cd558cfaec46fa52edb725a79f1f0a2715a16e39e8029238cff652b01f7abce8",
+      "java-version-compatibility/jdk_tree.py": "63eb425b3dadf7cb8c11737c20d8b198d4b8a2595d24f2941bede09c71cef5b4"
+    }
+  },
+  "candidate_files": [
+    {
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-candidate-20261020-root01/standard_server_profile.py",
+      "bytes": 33505,
+      "sha256": "c25a19c0225237e9418f2f5c5e81e70530000d409da3a17845dfebfb7d47bb4a"
+    },
+    {
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-candidate-20261020-root01/runtime_probe_v5.py",
+      "bytes": 12734,
+      "sha256": "89531f5809225a6e6336be7f558bf9b8381601877444d3b125de7d8e5d0137b6"
+    },
+    {
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-candidate-20261020-root01/inner_console.py",
+      "bytes": 19234,
+      "sha256": "9014a35c67f28ed02d1c12633b385535d23389de7eaf7e776cba263ca45da3af"
+    }
+  ],
+  "unchanged_helper_paths": {
+    "acceptance.py": "/workspace/ironleaf-vanilla-reference-26-3-20261019/standard-server-source-v5/acceptance.py",
+    "capture_protocol.py": "/workspace/ironleaf-vanilla-reference-26-3-20261019/standard-server-source-v5/capture_protocol.py"
+  },
+  "parent_packet_manifest_sha256": "55244749fe14e2d9390e8643c11b9bbb40f5a84d3601e562af647277f9bbf959",
+  "reservation_sha256": "4f42fa98a9ff39539fe303a81d3dc3e142eacc7ab1e1167a350f7109530b7c49",
+  "sentinel_precision": "One513-byte sentinel read per counter; retain at most512 bytes. Four fixed counter paths; namespace membership at most64 bytes.",
+  "mock_precision": "12 pure selected-function/text-binding tests passed; no full wrapper, real cgroup, Docker or JVM execution.",
+  "historical_V5_approval_consumed": true,
+  "fresh_V6_human_runtime_approval_required": true
+}

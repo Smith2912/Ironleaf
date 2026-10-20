@@ -1,0 +1,14 @@
+{
+  "schema": "ironleaf-V6-direct-human-approval-record-v1",
+  "source": "Direct human reply in ROOT chat to request_user_input_async call_3b05f3ba8c9d4970a57870f5d651dc75 item0",
+  "answer": "Approve one V6 attempt and reviewed rearm",
+  "scope_sha256": "5ae3a51013fdca93e28bd2992f7993e020ce658d45119d9fc8cd390fbdf088ca",
+  "final_manifest_sha256": "7b65e67ea523c25da22463dec763f3e6e5a1a5bea585d107661a21c190e8218c",
+  "approved_question": "Approve exactly ONE V6 vanilla-reference attempt and the [reviewed rearm plan](C:/Users/theso/Documents/ChatGPT/Ironleaf/V6_CORRECTED_FINAL_V2-20261020/REARM-V6.json), using the [pinned proposal](C:/Users/theso/Documents/ChatGPT/Ironleaf/V6_CORRECTED_FINAL_V2-20261020/RUN_PROPOSAL-V6.json)? It uses the existing official Minecraft 26.3 server/Java 25, seed 0, normal Overworld, /world/seed0-origin-001. Limits: 5 minutes, CPU 2, RAM 2.25 GiB, total temporary storage 512 MiB, 128 file descriptors; aggregate processes/threads increases from 16 to 64. No external network, ports, players, added resources or automatic retry. The reviewed same-total storage repartition preserves earlier evidence; diagnostics retain at most 512 bytes per counter. Existing EULA acceptance is retained. Fresh artifact, resource and custody checks must pass before execution. Source scope 5ae3…88ca; final manifest 7b65…18c.",
+  "question_record_precision": "Exact displayed question and direct human answer are retained here; full scope and corrected manifest hashes separately bind the linked artifacts.",
+  "attempts_authorized": 1,
+  "execution_owner": "01a147c1-3317-70d3-9f21-a543e42e801c",
+  "execution_release": "ROOT delivered the exact one-attempt release successfully; fresh gates then approved rearm/invocation, no retry. Admission/process/outcome not inferred from release.",
+  "new_EULA_acceptance_inferred": false,
+  "prior_explicit_EULA_acceptance_retained": true
+}

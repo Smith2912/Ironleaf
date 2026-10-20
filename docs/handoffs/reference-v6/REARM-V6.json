@@ -1,0 +1,124 @@
+{
+  "schema": "ironleaf-V6-final-proposed-rearm-v1",
+  "status": "SOURCE_ONLY_NO_MUTATION",
+  "v5_failure_archive": {
+    "name": "prior-attempt-df7fd30b.tar.gz",
+    "bytes": 26827,
+    "sha256": "bd16b638be6f7699cd37069743dd44f96e58260af645d81d601415347b8394a5",
+    "raw_member_bytes": 100184,
+    "created_on_disk": false,
+    "members": [
+      {
+        "name": "receipt.json",
+        "bytes": 1972,
+        "sha256": "dbfd9dbcae3ca0f83f335370008fb98fe36feb376e4c25dfb2313ee782774921"
+      },
+      {
+        "name": "pending-receipt.json",
+        "bytes": 1160,
+        "sha256": "3f72db111ba2782548d8f3627fc481355ab8be97e2a0e4d3632b8193ad7cc532"
+      },
+      {
+        "name": "container.cid",
+        "bytes": 64,
+        "sha256": "2ccc1be9d43bb8861062727f340cd4f442e967359c4c1f01eea8cc96d3e8b92c"
+      },
+      {
+        "name": "run.log",
+        "bytes": 94422,
+        "sha256": "e3d00943a402e0a8695b53d0a717eb0ce5e9f2ccc04fad58fe664066e6099cb4"
+      },
+      {
+        "name": "RESERVATION.json",
+        "bytes": 1092,
+        "sha256": "33e89e31f56f82f79cbca4713b5ca0c9055242ec7f7439cda6c9a28d200026e1"
+      },
+      {
+        "name": "CONSENT-v5c2.json",
+        "bytes": 749,
+        "sha256": "ae2719d2a05f91a84e77343a6862209042adcaaf99604ce240257572f3741246"
+      },
+      {
+        "name": "FINAL_EXECUTION_GATE-v5c2.json",
+        "bytes": 371,
+        "sha256": "09745f4f074501e7a41d1e29692bce71110f446db1edb23f0148cb0ce8a3c12f"
+      },
+      {
+        "name": "ACTUAL_STOP-v5c2.json",
+        "bytes": 354,
+        "sha256": "4fdc739fa60d7b03522ddaa1556cd634fd92f4666999dc76d35d2d8e0620ea95"
+      }
+    ]
+  },
+  "preserve_existing_archive_bytes": 76025,
+  "steps": [
+    "Before mutation: recheck exact final source/scope/JAR/JDK/image pins, same-host ownership, prior archive identities, all eight V5 failure members and retained zero-export/custody identities. Build proposed archive in memory and verify every member; any drift refuses.",
+    "Only after separate explicit V6 runtime/rearm release and fresh gates: transition the SAME registered metadata/control pool to preparation458752/capture131072/control7794688 by shrinking only the exact owned control.reserve inode from7991296. This196608-byte debit precedes publishing archive or full candidate derivatives; whole512MiB remains fixed. No historical evidence is truncated.",
+    "Publish exact deterministic V5 archive exclusively, verify archive hash plus lossless readback of all eight members BEFORE removing exact old pending-receipt.json/receipt.json/container.cid or replacing old reservation. Preserve all three prior archives and source evidence.",
+    "Materialize only the three exact candidate files at the frozen literal candidate directory; reuse unchanged helpers by pinned paths. These future full-source bytes are charged to the existing77824-byte ledger line, not exempt inputs or duplicated copies.",
+    "After archival proof, replace only the archived reservation with the final source-scope-bound reservation; reset the exact retained run.log inode and preserve zero export inode. Verify all final bounds, allocation/custody/bookends and ready directory names.",
+    "Create fresh typed canonical one-attempt V6 consent bound to the fresh specific human approval/EULA, scope and token with300..3600 seconds remaining. Invoke the exact reviewed candidate once under300/280/20 budget. Failure or unknown outcome stops; exact owned cleanup only; no retry."
+  ],
+  "fixed_pool_bytes": 8384512,
+  "proposed_partition": {
+    "preparation": 458752,
+    "capture_metadata": 131072,
+    "control_reserve": 7794688
+  },
+  "current_unmodified_partition": {
+    "preparation": 294912,
+    "capture_metadata": 98304,
+    "control_reserve": 7991296
+  },
+  "whole_bytes": 536870912,
+  "other_fixed_bytes": 528486400,
+  "preparation_ledger": {
+    "new_bundle_max": 32768,
+    "future_three_full_derivatives_max": 77824,
+    "future_reservation_max": 2048,
+    "future_rearm_max": 12288,
+    "future_runproposal_max": 8192,
+    "future_binding_pins_max": 8192,
+    "future_two_CLI_receipts_max": 73728,
+    "future_finalreceipt_max": 16384,
+    "worst_case_total": 442328,
+    "actual_current_root_before_new_bundle": 102958,
+    "retained_aggregate_before_new_bundle": 210904,
+    "aggregate_basis": "Retained full preparation accounting210904; current-root-only fresh measurement102958 is a component, not an aggregate exemption. Require fresh all-registered-root reconciliation before any future runtime release.",
+    "final_small_artifacts_accounting": "This final artifact set occupies the ALREADY RESERVED future_reservation2048 + future_rearm12288 + future_runproposal8192 + future_binding_pins8192 lines; it is not another24576-byte addition to442328. No duplicate later copies permitted."
+  },
+  "capture_ledger": {
+    "four_archives": 102852,
+    "reservation_max": 2048,
+    "pending_and_final_max": 16384,
+    "other_control_max": 8192,
+    "maximum": 129476
+  },
+  "enforcement": "Proposed candidate validates both reservation partitions; controls calculated by same fixed-pool subtraction. No partition/reserve changed during source preparation.",
+  "source_scope_sha256": "5ae3a51013fdca93e28bd2992f7993e020ce658d45119d9fc8cd390fbdf088ca",
+  "candidate_directory": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-candidate-20261020-root01",
+  "reservation_sha256": "4f42fa98a9ff39539fe303a81d3dc3e142eacc7ab1e1167a350f7109530b7c49",
+  "fresh_registered_preparation_roots": [
+    {
+      "path": "/tmp/ironleaf-reference-v5-actual-20261020",
+      "unique_bytes": 28696,
+      "ordinary_files": 5
+    },
+    {
+      "path": "/tmp/ironleaf-reference-v5b-preparation-20261020-root01",
+      "unique_bytes": 34142,
+      "ordinary_files": 5
+    },
+    {
+      "path": "/tmp/ironleaf-reference-v5c-preparation-20261020-root01",
+      "unique_bytes": 45108,
+      "ordinary_files": 7
+    },
+    {
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01",
+      "unique_bytes": 135089,
+      "ordinary_files": 24
+    }
+  ],
+  "fresh_preparation_bytes_before_final": 243035
+}
