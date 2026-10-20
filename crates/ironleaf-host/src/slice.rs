@@ -5,9 +5,10 @@ use ironleaf_integration::{
     edit_owner::ChunkEditor,
     flat_initialization::FlatContext,
     fractional_survival::{
-        FractionalAction, FractionalError, FractionalFailure, FractionalMove,
+        ControlledAction, ControlledError, ControlledRequest, ControlledSessionParts,
+        ControlledSnapshot, FractionalAction, FractionalError, FractionalFailure, FractionalMove,
         FractionalRetirementFailure, FractionalSessionParts, FractionalSurvival,
-        PreparedSurvivalInventory, PreparedSurvivalMotion,
+        PreparedControlledInventory, PreparedSurvivalInventory, PreparedSurvivalMotion,
     },
 };
 use ironleaf_model::{BlockPos, BlockState};
@@ -71,6 +72,50 @@ pub struct SliceHost {
 }
 
 impl SliceHost {
+    /// Adopt the already validated controlled owner without replacing its actor,
+    /// connection, source budget or custody. Wrong-mode refusal returns it whole.
+    #[allow(clippy::result_large_err)]
+    pub fn from_controlled_owner(owner: FractionalSurvival) -> Result<Self, FractionalSurvival> {
+        if owner.borrow_controlled_snapshot().is_err() {
+            return Err(owner);
+        }
+        Ok(Self { owner })
+    }
+
+    /// Retain this same live owner through fallible bounded checkpoint work.
+    pub fn borrow_controlled_snapshot(&self) -> Result<ControlledSnapshot<'_>, ControlledError> {
+        self.owner.borrow_controlled_snapshot()
+    }
+
+    pub fn controlled_request(&self) -> Result<ControlledRequest, ControlledError> {
+        self.owner.controlled_request()
+    }
+
+    /// Derived preview only; taking it requires the original prepared guard.
+    pub fn controlled_recipe_preview(
+        &self,
+    ) -> Result<Option<ironleaf_sim::crafting::MatchedRecipe>, ControlledError> {
+        self.owner.controlled_recipe_preview()
+    }
+
+    /// The returned integration guard borrows this owner. Admit required output
+    /// before its original commit(self); dropping it publishes no candidate state.
+    pub fn prepare_controlled_inventory(
+        &mut self,
+        request: ControlledRequest,
+        action: ControlledAction,
+    ) -> Result<PreparedControlledInventory<'_>, ControlledError> {
+        self.owner.prepare_controlled_inventory(request, action)
+    }
+
+    /// Complete terminal handback; refusal retains the same usable wrapper.
+    #[allow(clippy::result_large_err)]
+    pub fn into_controlled_parts(self) -> Result<ControlledSessionParts, Self> {
+        self.owner
+            .into_controlled_parts()
+            .map_err(|owner| Self { owner })
+    }
+
     pub fn restore_resource_mode(
         parts: FractionalSessionParts,
         context: FlatContext,
