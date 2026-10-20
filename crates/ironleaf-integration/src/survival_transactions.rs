@@ -450,7 +450,10 @@ fn preview_recipe(
         },
         _ => return Ok(None),
     };
-    match profile.items().match_grid_with_rules(input, profile.rules()) {
+    match profile
+        .items()
+        .match_grid_with_rules(input, profile.rules())
+    {
         Ok(matched) => Ok(Some(matched)),
         Err(ironleaf_sim::crafting::CraftError::NoRecipe) => Ok(None),
         Err(_) => Err(ControlledError::Shape),
