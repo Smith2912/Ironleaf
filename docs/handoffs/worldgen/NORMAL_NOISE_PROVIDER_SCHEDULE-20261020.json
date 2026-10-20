@@ -1,0 +1,120 @@
+{
+  "schema": "ironleaf-normalnoise-provider-schedule-finite-facts-v1",
+  "status": "CALL_SITE_SCHEDULE_VERIFIED_DELEGATE_IMPLEMENTATIONS_OPEN",
+  "authority": "Integration assigned bounded read-only NormalNoise construction investigation; no compiler or implementation activation",
+  "guidance_commit": "d6f9e6215f13c33ccc7f6d81c1ca5135aa65eca4",
+  "reference": {
+    "repository": "Smith2912/minecraft-server-reference",
+    "repository_id": 1414713690,
+    "private": true,
+    "commit": "70d6596173e53d4191e0b815ccc6f1af45bda098",
+    "path": "reference/26.3/src/net/minecraft/world/level/levelgen/synth/NormalNoise.java",
+    "bytes": 17979,
+    "sha256": "882fe80e15247ff9b7314212ee3a4b3b93800c3a99f99f8acfb5aad0dba42d1c",
+    "git_blob": "82070f88768d48e1038251f06b28e99ee2a532a8",
+    "verification": "fresh private pinned-file connector read, full raw SHA256 and Git blob SHA1 checked in memory before projection; fresh repository metadata private ID verified",
+    "version": "26.3",
+    "protocol": 777,
+    "world_version": 5023
+  },
+  "projection": {
+    "first_line": 183,
+    "last_line": 201,
+    "lines": 19,
+    "bytes": 949,
+    "sha256": "b90acc1420fdc1250e75a3b4dbdeb4745e0fdf8e3c6ee63f2de48ebaf4015580",
+    "span_convention": "complete numbered method, original indentation and each original terminating newline included",
+    "self_imposed_projection_cap_bytes": 1024,
+    "whole_file_opaque_identity_bytes": 17979,
+    "reference_files_written": 0,
+    "reference_bodies_in_this_packet": false,
+    "delegates_followed": false
+  },
+  "facts": [
+    {
+      "id": "P1",
+      "lines": [
+        183,
+        185
+      ],
+      "fact": "The method accepts a RandomSource parameter. It calls that parameter positional-factory fork twice consecutively, storing first and second factories in that order, before constructing the stack or entering octave iteration. The concrete RandomSource implementation is not selected by this method."
+    },
+    {
+      "id": "P2",
+      "lines": [
+        186,
+        190
+      ],
+      "fact": "After both factory acquisitions, the method creates a stack builder, obtains an iterator from the stored octave list, and visits records through that iterator. This identifies visible loop order, not the concrete collection encounter implementation."
+    },
+    {
+      "id": "P3",
+      "lines": [
+        191,
+        193
+      ],
+      "fact": "Each iteration obtains a seed label from the current octave. It requests a child provider from the FIRST stored positional factory using that label and completes construction of the first Perlin object. It then requests a child provider from the SECOND factory using the same label and constructs the second Perlin object. The source does not pass the shared caller RandomSource directly into either Perlin constructor."
+    },
+    {
+      "id": "P4",
+      "lines": [
+        194,
+        197
+      ],
+      "fact": "Only after the two Perlin constructions does the visible method form the float layer weight and insert first then second layers. This agrees with the existing layer-order facts but does not equate parent and child draw sequences."
+    },
+    {
+      "id": "P5",
+      "lines": [
+        184,
+        193
+      ],
+      "fact": "There is no visible record-count guard before the two positional-factory calls, and no visible amplitude/weight filter before either Perlin construction in a visited iteration. Empty octave iteration therefore does not remove those preceding calls. Exact underlying draw consumption and exception behavior remain delegate-dependent."
+    },
+    {
+      "id": "P6",
+      "lines": [
+        198,
+        201
+      ],
+      "fact": "After iteration ends, the method returns the built stack. No transaction/rollback or shared finite-credit policy is visible in this method. Original Rust transactional failure policy must remain explicitly original."
+    }
+  ],
+  "reused_existing_facts": [
+    {
+      "topic": "octave seed label",
+      "locator": "constructor packet F3, NormalNoise349..356",
+      "fact": "Existing received facts identify the octave_ prefix and octave index. This method reads the record seed; accessor body was not reread."
+    },
+    {
+      "topic": "concrete Xoroshiro positional forks",
+      "locator": "docs/ORIGINAL_POSITIONAL_RANDOM.md and docs/ORIGINAL_XOROSHIRO_FOUNDATION.md",
+      "receipt": "xoroshiro-facts-70d65961.json",
+      "bytes": 23817,
+      "sha256": "4e32893d1e4a19b85fe7189159d35169d156db25c76ea2e0a9ec37b04592f519",
+      "prior_admitted_spans": "XoroshiroRandomSource.java36..44,116..144",
+      "limit": "These original documents report retained fork/storage/direct-seed facts; packet body not newly received/hash-verified here. Do not duplicate those delegate reads."
+    }
+  ],
+  "implementation_consequence": "A sequential first-then-second Perlin-construction loop consuming one shared parent RNG is NOT the native route supported by this call site. Native-route work must preserve two preceding positional factories and per-record, per-factory hashed child-provider assignment. Existing direct-provider Perlin constructor and explicit-pair sampler remain reusable only after child providers are established.",
+  "unresolved": [
+    "concrete caller-selected RandomSource type and corresponding positional-factory implementation for the explicitly admitted route",
+    "fromHashOf label-to-child derivation, byte/string/hash conventions, factory mutation/aliasing behavior and provider state initialization; existing Rust positional helper has no string-hash API",
+    "actual child Perlin default-constructor linkage, reusing existing finite constructor/hierarchy facts before any new body read",
+    "concrete stored-collection iterator/encounter behavior and broader G1 stream/binary linkage",
+    "native core draw totals, cross-provider accounting and failure effects; a shared Rust budget/rollback rule would be original policy"
+  ],
+  "next_smallest_step": "Obtain the already retained 23817-byte Xoroshiro finite-fact packet and the existing Perlin constructor/caller/hierarchy receipts through ROOT. Then allocate only any still-missing exact fromHashOf/label-to-child definitions for the admitted concrete provider, with pinned file/span hashes. No broad search, new implementation scaffold, shared-parent shuffle substitution or new runtime is allocated by this receipt.",
+  "scope": {
+    "source_base": "088e00c1ffae54a1e4e2438c65c90545cb69be08",
+    "new_product_code": false,
+    "compiler_jobs": 0,
+    "compiler_slot": "NOT_ACTIVATED",
+    "Java_or_reference_runtime": false,
+    "new_JDK_study": false,
+    "G1_closed": false,
+    "genuine_fixtures": 0,
+    "paired_comparisons": 0,
+    "live_release_save_actions": false
+  }
+}
