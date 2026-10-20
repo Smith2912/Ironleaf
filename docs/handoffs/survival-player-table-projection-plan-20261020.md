@@ -1,16 +1,106 @@
 # Borrowed player/table projection plan
 
-Status: UNCOMPILED SOURCE CHECKPOINT for the narrow menu-preview accessor slice.
-The design baseline was `42dfa4d51070f0f1d2147d486e7ce371cc1baf84`, following reviewed
-`82792b7dcd1992b08109ff57f9c7b3e368a5cd70`, on private non-default branch
-`codex/survival-cloud-receipt-20261020`. Integration subsequently allocated only
-`survival_transactions.rs`, new `controlled_menu_preview.rs` and this status note.
-Compiler allocation remains ZERO. Native codec/controller and durable wiring are
-unimplemented; no compilation, tests, lint or formatter was run for this slice.
+Status: BOUNDED PREVIEW COMPONENT CHECKS PASSED; successor independent review
+pending. Reviewed source `cec9970a77060a6c2d1c8503c69da5cf1b7b6323` has formatting-only
+Rust successor `e92efc38f63e31a652bf22a4bf4d04c55a94f979`. The allocated three paths
+remain the only changed paths. Native codec/controller/durable wiring remain
+unimplemented. Compiler allocation returns to ZERO at this handoff.
+
 The integration owner reported zero blockers for82792b7d, verifying remote head,
 two-path scope, test hash and original unchanged prefix without rerunning tests.
 
-## Source checkpoint status — not a passing qualification
+## Current preview-component validation receipt
+
+Integration reported independent source review0blockers on exactcec9970a; that
+review did not run checks. Under the subsequent one-slot allocation, all requested
+checks below reached terminal exit0. No semantic failure or fix occurred.
+Both Rust files equal the exact output of installed rustfmt edition2024 applied
+to the reviewedcec9970a bytes (`09-format-equivalence.json`). The same two source
+SHA256 values remained constant across debug/release, regression, lint and check
+bookends. New immutable formatted source successor is
+`e92efc38f63e31a652bf22a4bf4d04c55a94f979`.
+
+| Rust file | SHA256 | Git blob |
+|---|---|---|
+| `survival_transactions.rs` |`5540efc0c443587521be3d52b0b5235e61a41ab45530cc8c6329e7c8e8a62116`|`58fddd2663a6dabc91d78edbcfbecbe9bd2df5a5`|
+| `controlled_menu_preview.rs` |`4e85fb9461fa8ccb596173372888b8fa6bad15d2f57019c0075d11130b28cb79`|`7ddbeca646d299078494a76e2c837e97da80f2c0`|
+
+Results: five focused tests pass in debug AND release; integration suite453 passed,
+0failed,0ignored; host suite303 passed,0failed,1pre-existing ignored. The focused
+five are included in the integration suite, not extra distinct tests. The ignored
+host test is the separately gated bounded60-second diagnostic qualification.
+Strict all-target clippy and check covered both ironleaf-integration and
+ironleaf-host. Clippy used `-- -D warnings`; check used per-command
+`RUSTFLAGS=-D warnings`. Final scoped fmt and diff checks passed.
+No failed check output exists for this milestone; all raw outputs are preserved.
+
+All Cargo commands used `--locked --offline -j1`; tests used
+`-- --test-threads=1`; release additionally used `--release`. Each check had a
+1200-second timeout and ran sequentially. Explicit existing Rust/Cargo1.99.0
+binaries came from
+`/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/`.
+Per-command selection: `RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu`,
+`RUSTUP_AUTO_INSTALL=0`, explicit CARGO/RUSTC/RUSTDOC, selected bin first in PATH.
+Verified binary paths/lengths/hashes are retained in `00-custody.json`.
+Cache: `/workspace/tooling/cargo`; owned reused target:
+`/workspace/c3d-validation-20261020/target`; owned temp/receipts:
+`/workspace/c3d-menu-preview-validation-20261020/`.
+No install, fetch, component update, settings change or toolchain rollback occurred.
+
+| Check | Real PID | Exit | Seconds |
+|---|---:|---:|---:|
+| `01-format` | 7394 | 0 | 0.064 |
+| `02-focused-debug` | 7396 | 0 | 2.68 |
+| `03-focused-release` | 7715 | 0 | 12.548 |
+| `04-integration-regressions` | 7877 | 0 | 30.476 |
+| `05-host-regressions` | 13951 | 0 | 51.949 |
+| `06-strict-clippy` | 16880 | 0 | 12.531 |
+| `07-strict-check` | 17182 | 0 | 15.901 |
+| `08-final-fmt` | 17619 | 0 | 0.064 |
+
+The initial authored-source comment in the test file and initial unrun statuses
+below describe creation atcec9970a. These current receipts supersede those statuses;
+no earlier303-test pass was substituted for the actual regression run on this delta.
+All owned check processes are stopped, and the allocated ONE Rust slot is
+explicitly released. The final push/release receipt will bind the final note head.
+
+These checks qualify the original Rust preview component only. Native table
+backing order, container/codec/numeric bindings, composed output reservation,
+controller activation, C5 durability and real client acceptance are still absent.
+No reference/Java/game runtime, qualifier-path edit, merge, deployment or live-save
+access occurred. Independent review of the final successor remains required.
+
+Raw receipt manifest: `/workspace/c3d-menu-preview-validation-20261020/raw-receipt-manifest.json`,
+3693 bytes, SHA256 `ec44bbb671a4787b69ecbba34004e72822845e1bb5aaf9992073b1ecd3d4b8cc`.
+Individual source-bookend/process/output receipt hashes:
+
+| Receipt | Bytes | SHA256 |
+|---|---:|---|
+| `00-custody.json` | 1764 | `bc79dc4249ccf4684373e0197869c01a450384556b25ed31999ae83a2573069d` |
+| `01-format.json` | 961 | `f70829669f2e9c6d9347ccae7f0c17d93b9e454e474197b17e6bab6c5b9381d2` |
+| `01-format.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `02-focused-debug.json` | 970 | `f97ca09a7286af7e251bed26f87155557ad4d1dff068ef6e3eeecc4b615ac878` |
+| `02-focused-debug.log` | 849 | `3c4852e9423aadf4eef14dde7f2865338abaa12cf6289dee1efbe71b9b6a5adf` |
+| `03-focused-release.json` | 989 | `9b12379693f332776c05ecfec6c44f276f23501699e4890fe56c34142697478f` |
+| `03-focused-release.log` | 1469 | `e0814782b123e34211100b160bf522e3308dfd58b6420ce6bafd9d0cd9e587b7` |
+| `04-integration-regressions.json` | 927 | `8c2b74b6f45e2c19f2c992e41e13494e2d8cd2dfbfe4ea1e9bc0654da6b4d5f5` |
+| `04-integration-regressions.log` | 55839 | `f18a519d3176c8ada54e409cb296e5aec8944b3b9c324563e0256aea0f3a16ec` |
+| `05-host-regressions.json` | 921 | `5378917c4c838af9fd35f5ac46a9af020dbead6ef0913ceb2421eeae34004925` |
+| `05-host-regressions.log` | 41343 | `999dc62bd48b7e40396daf8ba43f74a4d67d7c994671a16df309b50ec53171f4` |
+| `06-strict-clippy.json` | 984 | `4c8ecd8c0d6df8905c3da93038372243d71862da1c43ab1e50ad5bc077f48a85` |
+| `06-strict-clippy.log` | 259 | `526db115ba509ef4ba4b64cc2e7e00b5a0d497de7c84419843f9810a867c0d75` |
+| `07-strict-check.json` | 947 | `1437955fbddb80d2096bb667df8b9e4b14fc6f7d4b8f8e6ca8638b1e49efb601` |
+| `07-strict-check.log` | 973 | `db53529f2cedf758d6da5844017b32eb368d6b921b6c67bedb1f021cd2307c58` |
+| `08-final-fmt.json` | 977 | `ee497bd3e2328afa79154c7f7a4c1a18ac352a02cd99801d6aff069b9fc29741` |
+| `08-final-fmt.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `09-format-equivalence.json` | 559 | `ea568536e73180baefb808d89c3346d0e60a2713d6e6347fc41fdb758309791a` |
+| `10-integration-counts.json` | 74 | `90637e1455597995ee7d197dfc68f1141a97f9492e924ab7a59535e7970555e8` |
+| `11-final-validation.json` | 671 | `054240af0a6f5b0cdebb4345071b7928da17a6bae472ac411cdaf83fa23fc4b6` |
+| `12-diff-check.json` | 31 | `36ac9792d3cfad075c1abe4af160c641cce0f80491e4bd2e56176885914af1f5` |
+| `12-diff-check.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `run_check.py` | 1824 | `9440cc0b74a4e44ecfd81c646d75f0c936c3a82e0f897dd4410bcb28611833a7` |
+
+## Initial source checkpoint status — historical, superseded by validation above
 
 Original Rust/test source checkpoint:
 `28e44b76adb26173164dff56042a679f41cab652`, based exactly on42dfa4d5.
@@ -276,7 +366,9 @@ and helpers remain unchanged. Follow-up covers twelve direct semantic placement
 cases (six faces/both hands, supported negative chunk-edge targets), real C1
 inventory-output quota discard/retry, earned capacity/result/close refusal,
 nonempty IN-MEMORY typed handback, stale requests and cancellation/replay.
-Those results are inherited; this documentation allocation reran no checks.
+Those results were inherited by the initial source-only plan allocation. The
+later allocated preview-component checks are recorded in the current validation
+section above; no earlier result alone validates the production accessor delta.
 
 Not tested/implemented here: distinct native table codec/OpenScreen, candidate
 result view, verified native menu routing, complete combined output reservation,
