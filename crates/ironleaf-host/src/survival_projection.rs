@@ -1,5 +1,6 @@
 //! Inactive original finite projection. Complete caller declarations confer no
 //! native registry/material-property, transport, mutation or session authority.
+use crate::controlled_menu_binding::{ControlledMenuPublication, PreparedMenuPublication};
 use ironleaf_integration::{
     fractional_survival::{ControlledMenuContext, ControlledSnapshot, PreparedControlledInventory},
     section_projection::{MapLimits, ProjectionError, StateMapping, StateRegistryMap},
@@ -35,6 +36,8 @@ pub enum SurvivalProjectionError {
     ProfileMismatch,
     MenuContext,
     Preview,
+    PublicationStamp,
+    PublicationKind,
     State,
     Allocation,
     Stack(SurvivalResourceError),
@@ -299,6 +302,47 @@ impl FiniteSurvivalBindings {
             state_id,
             limits,
         )
+    }
+    /// Stage only after matching the supplied private stamp to the actual
+    /// publication guard and its kind to this owner's current semantic view.
+    /// Guard construction checked publication expectations under an exclusive
+    /// binding borrow. Actual connection attachment/replay/send remain external.
+    pub fn stage_bound_current_menu_content(
+        &self,
+        view: &ControlledSnapshot<'_>,
+        publication: &PreparedMenuPublication<'_>,
+        stamp: ControlledMenuPublication,
+        limits: InventoryLimits,
+    ) -> Result<Vec<u8>, SurvivalProjectionError> {
+        if stamp != publication.publication() {
+            return Err(SurvivalProjectionError::PublicationStamp);
+        }
+        Self::stage_bound_projection(self.project_current(view)?, stamp, limits)
+    }
+    /// Borrow BOTH candidates without committing either. Content encoding is
+    /// not complete model/history/output admission; discard/retry stays with
+    /// the caller, and no independent commit or send is performed here.
+    pub fn stage_bound_prepared_menu_content(
+        &self,
+        candidate: &PreparedControlledInventory<'_>,
+        publication: &PreparedMenuPublication<'_>,
+        stamp: ControlledMenuPublication,
+        limits: InventoryLimits,
+    ) -> Result<Vec<u8>, SurvivalProjectionError> {
+        if stamp != publication.publication() {
+            return Err(SurvivalProjectionError::PublicationStamp);
+        }
+        Self::stage_bound_projection(self.project_prepared(candidate)?, stamp, limits)
+    }
+    fn stage_bound_projection(
+        projection: ControlledMenuProjection,
+        stamp: ControlledMenuPublication,
+        limits: InventoryLimits,
+    ) -> Result<Vec<u8>, SurvivalProjectionError> {
+        if projection.kind() != stamp.kind() {
+            return Err(SurvivalProjectionError::PublicationKind);
+        }
+        Self::stage_menu_content(projection, stamp.container_id(), stamp.state_id(), limits)
     }
     fn stage_menu_content(
         projection: ControlledMenuProjection,
