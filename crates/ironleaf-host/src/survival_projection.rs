@@ -1,6 +1,7 @@
 //! Inactive original finite projection. Complete caller declarations confer no
 //! native registry/material-property, transport, mutation or session authority.
 use ironleaf_integration::{
+    fractional_survival::{ControlledMenuContext, ControlledSnapshot, PreparedControlledInventory},
     section_projection::{MapLimits, ProjectionError, StateMapping, StateRegistryMap},
     survival_resources::{SurvivalResourceError, SurvivalResourceProfile},
 };
@@ -15,7 +16,11 @@ use ironleaf_java::{
     section_wire::{FiniteBlockCatalogue, SectionError},
 };
 use ironleaf_model::{BlockPos, BlockState};
-use ironleaf_sim::inventory::{Inventory, InventoryLayout, Stack};
+use ironleaf_sim::{
+    crafting::MatchedRecipe,
+    crafting_grid::OwnedTableInputs,
+    inventory::{Inventory, InventoryLayout, Stack},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurvivalProjectionError {
@@ -27,6 +32,9 @@ pub enum SurvivalProjectionError {
     UnknownItem,
     UnknownState,
     InventoryShape,
+    ProfileMismatch,
+    MenuContext,
+    Preview,
     State,
     Allocation,
     Stack(SurvivalResourceError),
@@ -36,6 +44,58 @@ pub enum SurvivalProjectionError {
     Gameplay(GameplayError),
     Entity(EntityCodecError),
     Position(PackedPositionError),
+}
+/// Semantic layout only. It carries no native menu number or send authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlledMenuKind {
+    Player,
+    Table,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlledMenuRole {
+    Result,
+    PlayerInput(usize),
+    TableInput(usize),
+    UnsupportedArmor(usize),
+    Storage(usize),
+    Hotbar(usize),
+    Offhand,
+}
+/// Read-only projection values, not custody. No container/state identity or
+/// encoder conversion is provided; the existing player encoder stays separate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlledMenuProjection {
+    kind: ControlledMenuKind,
+    slots: [Option<InventoryStack>; 46],
+    cursor: Option<InventoryStack>,
+}
+impl ControlledMenuProjection {
+    pub fn kind(&self) -> ControlledMenuKind {
+        self.kind
+    }
+    pub fn slots(&self) -> &[Option<InventoryStack>; 46] {
+        &self.slots
+    }
+    pub fn cursor(&self) -> Option<InventoryStack> {
+        self.cursor
+    }
+    /// Indices in Storage/Hotbar identify original player backing slots;
+    /// input indices identify the corresponding row-major grid cell.
+    pub fn role(&self, slot: usize) -> Option<ControlledMenuRole> {
+        use ControlledMenuRole as R;
+        match (self.kind, slot) {
+            (_, 0) => Some(R::Result),
+            (ControlledMenuKind::Player, 1..=4) => Some(R::PlayerInput(slot - 1)),
+            (ControlledMenuKind::Player, 5..=8) => Some(R::UnsupportedArmor(slot - 5)),
+            (ControlledMenuKind::Player, 9..=35) => Some(R::Storage(slot)),
+            (ControlledMenuKind::Player, 36..=44) => Some(R::Hotbar(slot - 36)),
+            (ControlledMenuKind::Player, 45) => Some(R::Offhand),
+            (ControlledMenuKind::Table, 1..=9) => Some(R::TableInput(slot - 1)),
+            (ControlledMenuKind::Table, 10..=36) => Some(R::Storage(slot - 1)),
+            (ControlledMenuKind::Table, 37..=45) => Some(R::Hotbar(slot - 37)),
+            _ => None,
+        }
+    }
 }
 #[derive(Debug)]
 pub struct FiniteSurvivalBindings {
@@ -169,6 +229,102 @@ impl FiniteSurvivalBindings {
                 .map_err(|_| SurvivalProjectionError::InventoryShape)?,
             item_id: self.items[index],
             damage,
+        })
+    }
+    /// Borrow the current authoritative owner. Result display is derived by
+    /// its preview accessor, never supplied by the caller or counted as custody.
+    pub fn project_current(
+        &self,
+        view: &ControlledSnapshot<'_>,
+    ) -> Result<ControlledMenuProjection, SurvivalProjectionError> {
+        if view.config().profile() != self.profile {
+            return Err(SurvivalProjectionError::ProfileMismatch);
+        }
+        self.project_menu(
+            view.actor().inventory,
+            view.menu().cursor(),
+            view.table(),
+            view.context(),
+            view.recipe_preview()
+                .map_err(|_| SurvivalProjectionError::Preview)?,
+        )
+    }
+    /// Borrow the actual prepared candidate through encoding/admission. The
+    /// guard's consumed-recipe report is deliberately not a result preview.
+    pub fn project_prepared(
+        &self,
+        candidate: &PreparedControlledInventory<'_>,
+    ) -> Result<ControlledMenuProjection, SurvivalProjectionError> {
+        // This existing immutable snapshot supplies the rendering profile;
+        // policy/transaction authority remains with the complete owner guard.
+        if candidate.resource_snapshot().profile != self.profile {
+            return Err(SurvivalProjectionError::ProfileMismatch);
+        }
+        self.project_menu(
+            candidate.inventory(),
+            candidate.cursor(),
+            candidate.table(),
+            candidate.context(),
+            candidate
+                .recipe_preview()
+                .map_err(|_| SurvivalProjectionError::Preview)?,
+        )
+    }
+    fn project_menu(
+        &self,
+        inventory: &Inventory,
+        cursor: Option<Stack>,
+        table: &OwnedTableInputs,
+        context: ControlledMenuContext,
+        result: Option<MatchedRecipe>,
+    ) -> Result<ControlledMenuProjection, SurvivalProjectionError> {
+        if inventory.slots().len() != 41 || inventory.max_count() != self.profile.stack_limit() {
+            return Err(SurvivalProjectionError::InventoryShape);
+        }
+        let mut slots = [None; 46];
+        let kind = match context {
+            ControlledMenuContext::Player => {
+                if !table.is_empty() {
+                    return Err(SurvivalProjectionError::InventoryShape);
+                }
+                for (backing, stack) in inventory.slots().iter().copied().enumerate() {
+                    let menu = InventoryLayout::player_custody_menu_index(backing)
+                        .map_err(|_| SurvivalProjectionError::InventoryShape)?;
+                    let menu = usize::try_from(menu)
+                        .map_err(|_| SurvivalProjectionError::InventoryShape)?;
+                    slots[menu] = stack.map(|s| self.stack(s)).transpose()?;
+                }
+                ControlledMenuKind::Player
+            }
+            ControlledMenuContext::Table(_) => {
+                if inventory.slots()[36..40].iter().any(Option::is_some) {
+                    return Err(SurvivalProjectionError::InventoryShape);
+                }
+                for (cell, stack) in table.cells().iter().copied().enumerate() {
+                    slots[cell + 1] = stack.map(|s| self.stack(s)).transpose()?;
+                }
+                for backing in 9..36 {
+                    slots[backing + 1] = inventory.slots()[backing]
+                        .map(|s| self.stack(s))
+                        .transpose()?;
+                }
+                for backing in 0..9 {
+                    slots[backing + 37] = inventory.slots()[backing]
+                        .map(|s| self.stack(s))
+                        .transpose()?;
+                }
+                // The owner's offhand is retained, but has no table wire slot.
+                ControlledMenuKind::Table
+            }
+            ControlledMenuContext::RetainedTable => {
+                return Err(SurvivalProjectionError::MenuContext);
+            }
+        };
+        slots[0] = result.map(|m| self.stack(m.output)).transpose()?;
+        Ok(ControlledMenuProjection {
+            kind,
+            slots,
+            cursor: cursor.map(|s| self.stack(s)).transpose()?,
         })
     }
     /// Existing player mapping only. Result/equipment cells are left empty;
