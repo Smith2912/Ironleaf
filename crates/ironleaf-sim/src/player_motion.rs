@@ -225,6 +225,77 @@ impl PlayerMotionState {
         })
     }
 
+    /// Stage one originally received control intent, one earned step and the
+    /// owner's later accepted controls as one transaction. The complete live
+    /// owner stays unchanged until the original guard commits. The fixed-size
+    /// private draft preserves all motion fields; no restore or clock rebase.
+    /// Every phase shares the caller's ONE bounded occupancy-query allowance.
+    pub fn prepare_ordered_step(
+        &mut self,
+        next_tick: u64,
+        horizontal: [f64; 2],
+        queued_controls: GroundControls,
+        maximum_queries: usize,
+        mut occupied: impl FnMut(BlockPos) -> Option<bool>,
+    ) -> Result<PreparedMotionChange<'_>, MotionError> {
+        let expected = self.tick.checked_add(1).ok_or(MotionError::TickOverflow)?;
+        if next_tick != expected {
+            return Err(MotionError::UnexpectedTick {
+                expected,
+                supplied: next_tick,
+            });
+        }
+        if maximum_queries == 0 || maximum_queries > MAXIMUM_FULL_BLOCK_QUERIES {
+            return Err(MotionError::Geometry(GroundMotionError::InvalidQueryLimit));
+        }
+        let latest_controls = self.snapshot.controls;
+        let mut candidate = Self {
+            profile: self.profile,
+            snapshot: self.snapshot,
+            tick: self.tick,
+        };
+        let mut queries = 0;
+        let mut exhausted = false;
+        let result = {
+            let mut limited = |cell| {
+                if queries == maximum_queries {
+                    exhausted = true;
+                    return None;
+                }
+                queries += 1;
+                occupied(cell)
+            };
+            (|| {
+                candidate
+                    .prepare_controls(queued_controls, &mut limited)?
+                    .commit();
+                let step = candidate
+                    .prepare_step(next_tick, horizontal, maximum_queries, &mut limited)?
+                    .commit();
+                // Recheck the later accepted stance at the NEW position. It
+                // cannot leave a standing body inside a low ceiling merely
+                // because the earlier crouched movement fitted there.
+                candidate
+                    .prepare_controls(latest_controls, &mut limited)?
+                    .commit();
+                Ok::<_, MotionError>(MotionChangeReport {
+                    snapshot: candidate.snapshot,
+                    tick: candidate.tick,
+                    ..step
+                })
+            })()
+        };
+        if exhausted {
+            return Err(MotionError::Geometry(GroundMotionError::QueryLimit));
+        }
+        let mut report = result?;
+        report.queries = queries;
+        Ok(PreparedMotionChange {
+            owner: self,
+            report,
+        })
+    }
+
     /// Exactly one admitted trusted-server tick. Equal, skipped and regressed
     /// tick IDs refuse rather than granting catch-up or idle credit. Horizontal
     /// intent shares the original stance allowance; no client grounding input.
@@ -326,5 +397,145 @@ impl PreparedMotionChange<'_> {
         self.owner.snapshot = self.report.snapshot;
         self.owner.tick = self.report.tick;
         self.report
+    }
+}
+
+#[cfg(test)]
+mod ordered_step_tests {
+    use super::*;
+    fn profile() -> MotionProfile {
+        MotionProfile::new(0.42, 0.08, 0.98, 1.2).expect("finite fixture")
+    }
+    fn floor(cell: BlockPos) -> Option<bool> {
+        Some(cell.y < 0)
+    }
+    fn fresh() -> PlayerMotionState {
+        PlayerMotionState::new(profile(), [0.5, 0.0, 0.5], 7, floor).expect("supported fixture")
+    }
+    fn sprint() -> GroundControls {
+        GroundControls {
+            sprinting: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn prior_sprint_step_retains_later_walk_and_discard_preserves_complete_owner()
+    -> Result<(), MotionError> {
+        let mut owner = fresh();
+        let before = fresh();
+        let mut calls = 0;
+        let candidate = owner.prepare_ordered_step(8, [0.4, 0.0], sprint(), 256, |cell| {
+            calls += 1;
+            floor(cell)
+        })?;
+        let preview = candidate.preview();
+        assert_eq!(preview.snapshot.position, [0.9, 0.0, 0.5]);
+        assert_eq!(preview.snapshot.controls, GroundControls::default());
+        assert_eq!(preview.tick, 8);
+        assert_eq!(preview.queries, calls);
+        assert!(calls <= 256);
+        drop(candidate);
+        assert_eq!(owner, before);
+        let report = owner
+            .prepare_ordered_step(8, [0.4, 0.0], sprint(), 256, floor)?
+            .commit();
+        assert_eq!(report.snapshot, preview.snapshot);
+        assert_eq!(owner.tick(), 8);
+        Ok(())
+    }
+
+    #[test]
+    fn aggregate_quotas_refuse_without_exceeding_queries_or_publishing_any_phase()
+    -> Result<(), MotionError> {
+        let mut oracle = fresh();
+        let required = oracle
+            .prepare_ordered_step(8, [0.4, 0.0], sprint(), 256, floor)?
+            .preview()
+            .queries;
+        assert!(required > 0 && required <= 256);
+        for quota in 0..required {
+            let mut owner = fresh();
+            let before = fresh();
+            let mut calls = 0;
+            let result = owner.prepare_ordered_step(8, [0.4, 0.0], sprint(), quota, |cell| {
+                calls += 1;
+                floor(cell)
+            });
+            assert!(
+                matches!(
+                    result,
+                    Err(MotionError::Geometry(
+                        GroundMotionError::QueryLimit | GroundMotionError::InvalidQueryLimit
+                    ))
+                ),
+                "quota{quota}"
+            );
+            drop(result);
+            assert!(calls <= quota, "quota{quota}, calls{calls}");
+            assert_eq!(owner, before);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn final_standing_pose_cannot_intersect_ceiling_after_a_valid_crouched_step()
+    -> Result<(), MotionError> {
+        fn ceiling(cell: BlockPos) -> Option<bool> {
+            Some(cell.y < 0 || (cell.x == 1 && cell.y == 2))
+        }
+        let mut owner = PlayerMotionState::new(profile(), [0.7, 0.4, 0.5], 7, ceiling)?;
+        let before = PlayerMotionState::new(profile(), [0.7, 0.4, 0.5], 7, ceiling)?;
+        let crouch = GroundControls {
+            crouching: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            owner.prepare_ordered_step(8, [0.1, 0.0], crouch, 256, ceiling),
+            Err(MotionError::Geometry(GroundMotionError::BodyCollision))
+        ));
+        assert_eq!(owner, before);
+        // The same real geometry permits the step when the later accepted
+        // controls also remain crouched; no test-only collision bypass.
+        owner.prepare_controls(crouch, ceiling)?.commit();
+        let report = owner
+            .prepare_ordered_step(8, [0.1, 0.0], crouch, 256, ceiling)?
+            .commit();
+        assert_eq!(report.snapshot.controls, crouch);
+        assert!((report.snapshot.position[0] - 0.8).abs() < 1e-12);
+        Ok(())
+    }
+
+    #[test]
+    fn discarded_prior_jump_grants_no_impulse_and_committed_jump_cannot_repeat_in_air()
+    -> Result<(), MotionError> {
+        let mut owner = fresh();
+        let before = fresh();
+        let jump = GroundControls {
+            jump_requested: true,
+            ..Default::default()
+        };
+        let candidate = owner.prepare_ordered_step(8, [0.0; 2], jump, 256, floor)?;
+        assert!(candidate.preview().jumped);
+        assert!(candidate.preview().snapshot.jump_held);
+        assert!(!candidate.preview().snapshot.controls.jump_requested);
+        drop(candidate);
+        assert_eq!(owner, before);
+        owner
+            .prepare_ordered_step(8, [0.0; 2], jump, 256, floor)?
+            .commit();
+        let report = owner
+            .prepare_ordered_step(9, [0.0; 2], jump, 256, floor)?
+            .commit();
+        assert!(!report.jumped);
+        assert_eq!(owner.tick(), 9);
+        assert!(matches!(
+            owner.prepare_ordered_step(9, [0.0; 2], jump, 256, floor),
+            Err(MotionError::UnexpectedTick {
+                expected: 10,
+                supplied: 9
+            })
+        ));
+        Ok(())
     }
 }
