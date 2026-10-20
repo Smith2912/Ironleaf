@@ -4,6 +4,7 @@
 //! compatibility with a particular game release or persisted world format.
 
 pub mod amplitude_plan;
+pub mod chunk_output;
 pub mod compensated_sum;
 pub mod flat;
 pub mod generation;
