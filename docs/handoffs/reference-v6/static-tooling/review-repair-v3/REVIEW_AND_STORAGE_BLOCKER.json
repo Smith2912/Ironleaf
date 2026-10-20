@@ -1,0 +1,62 @@
+{
+  "schema": "ironleaf-authlib-static-review-corrections-v1",
+  "status": "SYNTHETIC_PASS_SOURCE_SUBDIVISION_BLOCKED_NO_STAGING_OR_ANALYSIS",
+  "base_commit": "e6d6d635b15997595b8302366d69abfaa8266bd3",
+  "candidate": {
+    "kind": "IN_MEMORY_CANDIDATE_NO_STAGING",
+    "pid": 830488,
+    "source_bytes": 23869,
+    "source_sha256": "40c3e52353de0672c08fd028523f012f29c62b3110923c780c846ed7144a7ab2",
+    "tests_bytes": 11817,
+    "tests_sha256": "6d9437986e82d878c4d4d6ba2f8edf049cdcf5ce7af6c6533e4ea81e7e603998",
+    "packed_tests_bytes": 4345,
+    "packed_tests_sha256": "84e6d79691f6e858183711837bf4c85b9fbfda50d87b1ab410b9122ac46da868",
+    "combined_source_bytes": 28214,
+    "cap": 24576,
+    "gap": 3638
+  },
+  "changes": [
+    "Container create explicitly clears JVM options/classpath and preload variables; configuration inspection requires exactly one expected value for every controlled variable.",
+    "Engine refuses to invoke capture after phase deadline; source-free NOT_LAUNCHED evidence is retained.",
+    "Terminal routine returns bounded source-free failure evidence when deadline, receipt cap, or receipt write fails; projection is suppressed on refusal.",
+    "Pinned original capture function receives one asserted AST expression replacement enforcing stderr4096 and combined262144 retention limits with a one-byte over-cap probe.",
+    "Mocked success covers image identity, command/configuration/environment admission, three selected outputs, terminal state, exact-owned nonforce removal and absence."
+  ],
+  "controls": {
+    "source_cap": 24576,
+    "required_source_bytes": 28214,
+    "source_gap": 3638,
+    "existing_registered_storage": 383431,
+    "registered_storage_cap": 458752,
+    "local_sources_unchanged": true,
+    "correction_staged": false,
+    "actual_analysis": false,
+    "actual_extraction": false,
+    "actual_Docker": false,
+    "actual_Java": false,
+    "test_execution": "Pure original in-RAM source and invented buffers; actual subprocess.Popen patched to forbid real children.",
+    "test_methods": 10,
+    "test_exit": 0,
+    "test_pid": 830488,
+    "test_output": "a27425",
+    "preserved_failed_source_preparation": {
+      "pid": 830480,
+      "exit": 1,
+      "tool_output": "2f00e7",
+      "reason": "Synthetic test source indentation error; no staging, no foreign data."
+    },
+    "capture_dependency": {
+      "file": "actual_preflight-v5c2.py",
+      "bytes": 14559,
+      "sha256": "6f876c467b24223bd9cbe796d57bd1415962bad9d0e27a17dbf662e287798334",
+      "execution": "Only selected definitions AST-compiled; never execute original top-level."
+    }
+  },
+  "limits": [
+    "Not a real Docker/JVM/filesystem-deadline validation.",
+    "Returning RAM-only terminal evidence does not prove a failed filesystem receipt was persisted.",
+    "Budget report does not authorize expanding the source subdivision or replacing frozen local files.",
+    "Preserving both full local source versions plus future49152B classes would exceed458752 before further receipts; no duplicate staging performed.",
+    "Review must confirm corrected delta and revise exact source-subdivision/retention plan before any staging or future analysis allocation."
+  ]
+}
