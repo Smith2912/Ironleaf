@@ -1,6 +1,7 @@
 //! Original immutable one-chunk candidate payload, never a send/authentication grant.
 //! Fixed omitted-core Overworld geometry (-64,384), plains biome0, and an explicit
-//! caller mapping of editor default/fill to air0 and stone1 or cobblestone14.
+//! legacy caller mapping of editor default/fill to air0 and stone1/cobblestone14.
+//! A separate inactive finite entry admits complete caller-declared solid states.
 //! The legacy renderer retains stone1. Sky15/block0 everywhere
 //! is an original light model, not physical lighting or client acceptance proof.
 use ironleaf_integration::{
@@ -27,6 +28,7 @@ use ironleaf_world::SnapshotCaptureError;
 pub const MAXIMUM_CHUNK_BYTES: usize = 131_072;
 pub const CHUNK_CELLS: usize = 98_304;
 pub const CHUNK_COMPARISONS: usize = 196_608;
+pub const FINITE_CHUNK_COMPARISONS: usize = CHUNK_CELLS * 14;
 // Air/one finite solid indirect4 plus singleton biome0; all24 sections present.
 const MAXIMUM_SECTION_BYTES: usize = 2058;
 const HEIGHTMAP_BYTES: usize = 895;
@@ -43,6 +45,13 @@ pub struct CandidateChunkContext {
 }
 #[derive(Debug, Clone, Copy)]
 pub struct CandidateChunkLimits {
+    pub maximum_output_bytes: usize,
+    pub maximum_cells: usize,
+    pub maximum_comparisons: usize,
+}
+/// Separate finite-catalogue ceiling; legacy two-state quotas are unchanged.
+#[derive(Debug, Clone, Copy)]
+pub struct FiniteCandidateChunkLimits {
     pub maximum_output_bytes: usize,
     pub maximum_cells: usize,
     pub maximum_comparisons: usize,
@@ -261,6 +270,179 @@ pub fn render_candidate_chunk_with_fill_id(
         .map_err(CandidateChunkError::Section)?;
         sections.extend_from_slice(&encoded);
     }
+    assemble_candidate_chunk(
+        editor,
+        context,
+        limits.maximum_output_bytes,
+        credits,
+        StagedChunk {
+            sections,
+            heights,
+            light,
+            credits: staged_credits,
+        },
+    )
+}
+
+struct StagedChunk {
+    sections: Vec<u8>,
+    heights: [u16; 256],
+    light: Vec<u8>,
+    credits: ProjectionCredits,
+}
+
+/// Inactive finite full-solid/nonfluid/no-leaf projection. Bindings are caller
+/// declarations, not native material/lighting facts. Context.fill_state must be
+/// the declared natural-stone state; it is a compatibility context marker, not
+/// the only allowed solid. Initial, correction and resumed output must share
+/// the same bindings. Every failure preserves caller projection credits.
+pub fn render_candidate_chunk_with_catalogue(
+    editor: &ChunkEditor,
+    context: CandidateChunkContext,
+    bindings: &crate::survival_projection::FiniteSurvivalBindings,
+    limits: FiniteCandidateChunkLimits,
+    credits: &mut ProjectionCredits,
+) -> Result<CandidateChunk, CandidateChunkError> {
+    use ironleaf_java::section_wire::{
+        MAXIMUM_FINITE_SECTION_BYTES, encode_section_with_catalogue,
+    };
+    if limits.maximum_output_bytes > MAXIMUM_CHUNK_BYTES
+        || limits.maximum_cells > CHUNK_CELLS
+        || limits.maximum_comparisons > FINITE_CHUNK_COMPARISONS
+    {
+        return Err(CandidateChunkError::InvalidLimits);
+    }
+    let required = CHUNK_CELLS * bindings.map().len();
+    if limits.maximum_cells < CHUNK_CELLS
+        || limits.maximum_comparisons < required
+        || credits.cells < CHUNK_CELLS
+        || credits.comparisons < required
+    {
+        return Err(CandidateChunkError::WorkLimit);
+    }
+    if limits.maximum_output_bytes < MINIMUM_OUTPUT_BYTES {
+        return Err(CandidateChunkError::OutputLimit);
+    }
+    let profile = CandidateCoreProfile::new().map_err(CandidateChunkError::Profile)?;
+    if context.minimum_y != -64
+        || context.height != 384
+        || profile
+            .resolve_for("minecraft:dimension_type", context.dimension)
+            .map_err(CandidateChunkError::Profile)?
+            != "minecraft:overworld"
+        || profile
+            .resolve_for("minecraft:worldgen/biome", context.biome)
+            .map_err(CandidateChunkError::Profile)?
+            != "minecraft:plains"
+        || context.dimension.wire_id() != 0
+        || context.biome.wire_id() != 0
+    {
+        return Err(CandidateChunkError::Context);
+    }
+    if editor.default_state() != bindings.profile().states()[0]
+        || context.fill_state != bindings.profile().states()[2]
+    {
+        return Err(CandidateChunkError::Mapping);
+    }
+    for axis in [editor.position().x, editor.position().z] {
+        axis.checked_mul(16)
+            .and_then(|base| base.checked_add(15))
+            .ok_or(CandidateChunkError::CoordinateOverflow)?;
+    }
+    let source = editor
+        .capture_projection_source(MAXIMUM_STAGED_WORLD_ENTRIES)
+        .map_err(CandidateChunkError::Source)?;
+    for (pos, state) in &source.entries {
+        if !(-64..320).contains(&pos.y) {
+            return Err(CandidateChunkError::SourceOutsideDimension);
+        }
+        bindings
+            .block_id(*state)
+            .map_err(|_| CandidateChunkError::UnmappedState(*state))?;
+    }
+    let geometry = ChunkGeometry::new(-64, 384).map_err(CandidateChunkError::Semantic)?;
+    let light = encode_uniform_light(
+        geometry,
+        SemanticLimits {
+            maximum_bytes: MAXIMUM_CHUNK_BYTES,
+        },
+    )
+    .map_err(CandidateChunkError::Semantic)?;
+    let mut sections = Vec::new();
+    sections
+        .try_reserve_exact(24 * MAXIMUM_FINITE_SECTION_BYTES)
+        .map_err(|_| CandidateChunkError::AllocationCapacity)?;
+    let mut staged_credits = *credits;
+    let mut heights = [0_u16; 256];
+    let biomes = [0_i32; 64];
+    for section in 0..24 {
+        let projected = project_editor_section(
+            editor,
+            bindings.map(),
+            -64 + section as i32 * 16,
+            ProjectionLimits {
+                maximum_cells: 4096,
+                maximum_comparisons: 4096 * bindings.map().len(),
+            },
+            &mut staged_credits,
+        )
+        .map_err(CandidateChunkError::Projection)?;
+        let mut blocks = [0_i32; 4096];
+        for (index, state) in projected.cells().iter().enumerate() {
+            blocks[index] = state.value();
+            if state.value() != bindings.section_catalogue().air() {
+                heights[index % 256] = (section * 16 + index / 256 + 1) as u16;
+            }
+        }
+        let encoded = encode_section_with_catalogue(
+            SectionInput {
+                blocks: &blocks,
+                biomes: &biomes,
+            },
+            bindings.section_catalogue(),
+            SectionLimits {
+                maximum_bytes: MAXIMUM_FINITE_SECTION_BYTES,
+                maximum_cells: 4160,
+                maximum_comparisons: bindings.section_catalogue().comparison_ceiling(),
+            },
+        )
+        .map_err(CandidateChunkError::Section)?;
+        if encoded.len() > MAXIMUM_FINITE_SECTION_BYTES {
+            return Err(CandidateChunkError::OutputLimit);
+        }
+        sections.extend_from_slice(&encoded);
+    }
+    assemble_candidate_chunk(
+        editor,
+        context,
+        limits.maximum_output_bytes,
+        credits,
+        StagedChunk {
+            sections,
+            heights,
+            light,
+            credits: staged_credits,
+        },
+    )
+}
+fn assemble_candidate_chunk(
+    editor: &ChunkEditor,
+    context: CandidateChunkContext,
+    maximum_output_bytes: usize,
+    credits: &mut ProjectionCredits,
+    staged: StagedChunk,
+) -> Result<CandidateChunk, CandidateChunkError> {
+    let StagedChunk {
+        sections,
+        heights,
+        light,
+        credits: staged_credits,
+    } = staged;
+    let chunk = editor.position();
+    let geometry = ChunkGeometry::new(-64, 384).map_err(CandidateChunkError::Semantic)?;
+    let semantic_limits = SemanticLimits {
+        maximum_bytes: MAXIMUM_CHUNK_BYTES,
+    };
     // For this air/solid-only original model all three no-fluid/no-leaves maps
     // share the same first-available solid height, normalized against minY.
     let maps = [1, 4, 5].map(|kind| pack_heightmap(kind, &heights, geometry));
@@ -277,7 +459,7 @@ pub fn render_candidate_chunk_with_fill_id(
     .map_err(CandidateChunkError::Semantic)?;
     let bytes =
         8 + heightmaps.len() + varint_length(sections.len()) + sections.len() + 1 + light.len();
-    if bytes > limits.maximum_output_bytes {
+    if bytes > maximum_output_bytes {
         return Err(CandidateChunkError::OutputLimit);
     }
     let mut payload = Vec::new();

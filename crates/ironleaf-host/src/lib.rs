@@ -12,6 +12,7 @@ mod resource_checkpoint;
 pub mod runner;
 pub mod session_custody;
 pub mod slice;
+pub mod survival_projection;
 use ironleaf_integration::lifecycle::{LifecycleError, UnloadPolicy, UnloadReport};
 use ironleaf_model::{BlockState, ChunkPos};
 use ironleaf_sim::{BlockCommand, BlockEvent};
