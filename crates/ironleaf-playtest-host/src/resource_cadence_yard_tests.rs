@@ -4,6 +4,12 @@ use super::*;
 use ironleaf_host::tick_scheduler::{SessionTickDriver, TickDecision};
 
 fn legacy_ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    legacy_ready_with_initial_input(&[])
+}
+
+fn legacy_ready_with_initial_input(
+    inputs: &[u8],
+) -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
     let (exchange, bootstrap) = crate::assembly::assemble_gameplay(
         SessionPolicy::Railway60,
         crate::gameplay_mode::GameplayMode::ResourceYardLegacy8 {
@@ -44,6 +50,19 @@ fn legacy_ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), Str
     inject(&mut connection, &trace, 3, &[], true)?;
     inject(&mut connection, &trace, 0x0b, &1f32.to_be_bytes(), true)?;
     inject(&mut connection, &trace, 0x2c, &[], true)?;
+    for &flags in inputs {
+        inject(
+            &mut connection,
+            &trace,
+            ironleaf_java::play_player_input::PACKET_ID,
+            &[flags],
+            true,
+        )?;
+        assert!(!connection.observation().play_started);
+        assert!(!connection.bootstrap().ready_for_actions());
+        assert_eq!(connection.bootstrap().gameplay().host().motion_tick(), Some(0));
+        assert_eq!(connection.bootstrap().gameplay().host().position(), [8.5, 1.0, 8.5]);
+    }
     let pending = connection
         .bootstrap()
         .gameplay()
@@ -81,6 +100,27 @@ fn legacy_ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), Str
     );
     trace.borrow_mut().cap = 4096;
     Ok((connection, trace))
+}
+
+#[test]
+fn initial_held_jump_survives_loading_ack_without_granting_early_motion() -> Result<(), String> {
+    let (mut connection, trace) = legacy_ready_with_initial_input(&[0x10])?;
+    assert!(connection.bootstrap().gameplay().ground_controls().jump_requested);
+    connection.tick().map_err(show)?;
+    pump(&mut connection)?;
+    let motion = connection.bootstrap().gameplay().host().motion_snapshot().ok_or("motion")?;
+    assert!(motion.position[1] > 1.0, "first admitted tick must use retained held jump");
+    assert!(!motion.grounded);
+    assert!(trace.borrow().input.is_empty());
+    Ok(())
+}
+
+#[test]
+fn released_initial_jump_does_not_create_a_phantom_impulse() -> Result<(), String> {
+    let (mut connection, _) = legacy_ready_with_initial_input(&[0x10, 0])?;
+    connection.tick().map_err(show)?;
+    assert_eq!(connection.bootstrap().gameplay().host().position(), [8.5, 1.0, 8.5]);
+    Ok(())
 }
 fn movement(x: f64) -> ServerboundGameplay {
     ServerboundGameplay::Move(gameplay::Movement {

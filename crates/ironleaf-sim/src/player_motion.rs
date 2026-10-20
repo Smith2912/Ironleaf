@@ -412,6 +412,40 @@ mod ordered_step_tests {
     fn fresh() -> Result<PlayerMotionState, MotionError> {
         PlayerMotionState::new(profile()?, [0.5, 0.0, 0.5], 7, floor)
     }
+
+    #[test]
+    fn held_jump_repeats_after_landing_without_a_new_key_edge() -> Result<(), MotionError> {
+        let mut owner = fresh()?;
+        owner.prepare_controls(GroundControls { jump_requested: true, ..Default::default() }, floor)?.commit();
+        let mut jumps = 0;
+        for tick in 8..48 {
+            let step = owner.prepare_step(tick, [0.0; 2], 256, floor)?.commit();
+            jumps += usize::from(step.jumped);
+        }
+        assert!(jumps >= 2, "held jumping must resume after authoritative landing");
+        Ok(())
+    }
+
+    #[test]
+    fn low_ceiling_held_jump_uses_ten_tick_delay_and_discard_is_atomic() -> Result<(), MotionError> {
+        fn low_ceiling(cell: BlockPos) -> Option<bool> { Some(cell.y < 0 || cell.y == 2) }
+        let mut owner = PlayerMotionState::new(profile()?, [0.5, 0.0, 0.5], 7, low_ceiling)?;
+        owner.prepare_controls(GroundControls { jump_requested: true, ..Default::default() }, low_ceiling)?.commit();
+        let mut jumped_at = Vec::new();
+        for tick in 8..29 {
+            let before = owner.snapshot();
+            let preview = owner.prepare_step(tick, [0.0; 2], 256, low_ceiling)?;
+            let expected = preview.preview();
+            drop(preview);
+            assert_eq!(owner.snapshot(), before);
+            assert_eq!(owner.tick(), tick - 1);
+            let actual = owner.prepare_step(tick, [0.0; 2], 256, low_ceiling)?.commit();
+            assert_eq!(actual, expected);
+            if actual.jumped { jumped_at.push(tick); }
+        }
+        assert_eq!(jumped_at, [8, 18, 28]);
+        Ok(())
+    }
     fn sprint() -> GroundControls {
         GroundControls {
             sprinting: true,
