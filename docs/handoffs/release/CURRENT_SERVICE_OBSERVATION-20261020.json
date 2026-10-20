@@ -1,0 +1,49 @@
+{
+  "schema": "ironleaf-release-readonly-service-observation-v1",
+  "observed_utc": "2026-10-20T03:06:00Z",
+  "observation_time_precision": "Time is approximate minute; actual tool read occurred during current ROOT handoff preparation.",
+  "projectId": "1b356c1f-9ae3-4808-a6c1-1ae35a36d812",
+  "environment": {
+    "id": "32097378-36b9-45c6-8ecc-ef9d3244a4dd",
+    "name": "staging"
+  },
+  "service": {
+    "id": "0da3f945-d423-467c-8936-863013def4dc",
+    "name": "ironleaf-test-configured",
+    "state": "live"
+  },
+  "latestDeployment": {
+    "id": "cb194edb-9299-4fe1-8f94-dc1d3478c140",
+    "status": "SUCCESS",
+    "createdAt": "2026-10-20T01:28:26.226Z",
+    "url": null
+  },
+  "source": {
+    "repo": "Smith2912/Ironleaf",
+    "branch": "codex/controlled-playable-integration-20261019",
+    "commitSha": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a"
+  },
+  "tcpProxies": [
+    {
+      "id": "908053d3-7d55-4bad-96b3-179f06ef8f6c",
+      "endpoint": "zephyr.proxy.rlwy.net:59815",
+      "domain": "zephyr.proxy.rlwy.net",
+      "proxyPort": 59815,
+      "applicationPort": 25565,
+      "syncStatus": "ACTIVE"
+    }
+  ],
+  "volumes": [
+    {
+      "id": "413f650e-7c32-4fba-af5c-b344d1b7cd9b",
+      "name": "ironleaf-test-world",
+      "mountPath": "/pumpkin",
+      "sizeMB": 5000,
+      "region": "us-east4-eqdc4a",
+      "state": "live"
+    }
+  ],
+  "staged": null,
+  "credentials_or_variable_values": false,
+  "mutation": false
+}
