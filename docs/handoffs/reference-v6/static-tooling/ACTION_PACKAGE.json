@@ -1,0 +1,184 @@
+{
+  "schema": "ironleaf-authlib-static-consolidated-action-package-v1",
+  "status": "PROPOSED_FOR_FINAL_REVIEW_ONLY_NO_REPLACEMENT_OR_ANALYSIS_AUTHORITY",
+  "owner": "01a147c1-3317-70d3-9f21-a543e42e801c",
+  "existing_host": "9862c0a60817",
+  "uid": 1000,
+  "source_checkpoint": {
+    "repository": "Smith2912/Ironleaf",
+    "private": true,
+    "branch": "codex/reference-v6-result-7b57ff96-20261020",
+    "old_plaintext_commit": "e6d6d635b15997595b8302366d69abfaa8266bd3",
+    "old_path_prefix": "docs/handoffs/reference-v6/static-tooling/",
+    "candidate_commit": "e3b52cd332f7e290d7e9d7a9f926f4baa1c8d66d",
+    "candidate_path_prefix": "docs/handoffs/reference-v6/static-tooling/review-repair-v3/",
+    "old_pair_exact_gzip_bytes": "Included as old_gzip_base64 in replacement manifest, preserving exact compressed bytes in addition to prior plaintext checkpoint.",
+    "candidate_pair": [
+      {
+        "name": "supervisor.py",
+        "bytes": 23869,
+        "sha256": "40c3e52353de0672c08fd028523f012f29c62b3110923c780c846ed7144a7ab2"
+      },
+      {
+        "name": "test_static.py.gz",
+        "bytes": 4345,
+        "sha256": "84e6d79691f6e858183711837bf4c85b9fbfda50d87b1ab410b9122ac46da868",
+        "decoded_bytes": 11817,
+        "decoded_sha256": "6d9437986e82d878c4d4d6ba2f8edf049cdcf5ce7af6c6533e4ea81e7e603998",
+        "encoding": "gzip9-mtime0; exact opaque bytes included as candidate_gzip_base64"
+      }
+    ],
+    "dependency": {
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/actual_preflight-v5c2.py",
+      "bytes": 14559,
+      "sha256": "6f876c467b24223bd9cbe796d57bd1415962bad9d0e27a17dbf662e287798334",
+      "review_copy": "pinned-original-actual_preflight-v5c2.py",
+      "AST_delta": "One asserted capture remaining-expression replacement: minimum of aggregate remaining and stderr4096 remaining; no classifier edit."
+    },
+    "mock_proof": {
+      "file": "MOCK_PROOF.json",
+      "bytes": 1454,
+      "sha256": "6e1ebcaffcab945c9b979d3bf193e9c95d8b0e4e38ecad6df0c4ec14d6feeeb7",
+      "pid": 830488,
+      "exit": 0,
+      "methods": 10,
+      "failures": 0,
+      "errors": 0,
+      "actual_children": 0,
+      "actual_foreign_reads": 0
+    },
+    "failed_evidence": "Keep all existing local MOCK_PROOF.json/MOCK_PROOF-v2.json/TOOLING_MANIFEST.json and immutable failed tool outputs; do not replace or delete these."
+  },
+  "replacement_only_after_explicit_approval": [
+    "Fresh same-host/UID, actual root0700/no ancestor links, ordinary single-link mode0400 target identities/whole hashes exactly as replacement manifest; verify both before the first write. Fresh registered-root ledger must match383431 or stop for revised review.",
+    "Verify old immutable private checkpoint by exact hashes, including raw compressed-test checkpoint. Decode only ORIGINAL candidate test transport in RAM; check both candidate hashes/lengths before writes. No foreign payload.",
+    "Use exactly one bounded original Python source-staging process, maximum30s, no children. Prefix is Python -I -E -B; assert ignore_environment==1 and optimize==0. Never -O/-OO or PYTHONOPTIMIZE.",
+    "Replace supervisor.py first on the exact verified owned inode, then test_static.py.gz. Temporarily permit owner write, open O_NOFOLLOW, recheck fstat identity before truncation, write bounded literal approved bytes, fsync, restore0400, verify exact readback and stable identity excluding atime. Direct replacement only: no duplicate on-disk candidate, temp copies, archive, deletion, unrelated file or reserve change.",
+    "Partial-write or readback failure means STOP/source unqualified, preserving the private checkpoint and returned failure evidence. No automatic retry, rollback, analysis or source substitution.",
+    "Final pair28214B, registered roots387081B; test source remains compressed on disk and RAM-decoded with EOF/no-tail/length/hash gate. No re-run of mocks is implied by staging.",
+    "Only a distinct explicit analysis release may proceed past replacement. Its trusted allocation must bind exact candidate source, tool/input pins, fresh token/expiry and disclosure below. Any drift/unknown/cap failure stops."
+  ],
+  "budget": {
+    "source_allowance_current": 24576,
+    "source_allowance_proposed": 28214,
+    "allowance_delta": 3638,
+    "actual_old_pair": 24564,
+    "actual_candidate_pair": 28214,
+    "actual_growth": 3650,
+    "ledger_current": 383431,
+    "ledger_after_replacement": 387081,
+    "future_class_bytes_max": 49152,
+    "future_source_free_receipts_max": 8192,
+    "future_custody_stop_max": 4096,
+    "total_reserved_after_replacement": 448521,
+    "unchanged_cap": 458752,
+    "remaining_margin": 10231,
+    "both_local_versions_reserved": 473085,
+    "both_versions_overage": 14333,
+    "rule": "Only replacing the exact old pair fits. Final package/checkpoint remain in private original-code handoff, not an additional local disk copy; if local copies are later needed they must fit a fresh ledger before writes. Whole temporary ceiling536870912 and all existing reservations stay unchanged."
+  },
+  "inspection_scope": {
+    "parent": {
+      "path": "/workspace/ironleaf-vanilla-reference-26-3-20261019/server.jar",
+      "bytes": 62294556,
+      "sha256": "d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64"
+    },
+    "nested_entry": "META-INF/libraries/com/mojang/authlib/10.0.77/authlib-10.0.77.jar",
+    "compressed_bytes": 133844,
+    "decoded_bytes": 152645,
+    "compressed_sha256": "27b5f26078a4ed80f41fe64dca108b6519e229dfd095238a9e663e9ce113eec2",
+    "crc32": "d708da67",
+    "classes": [
+      "com/mojang/authlib/services/MinecraftServicesDiscoveryService.class",
+      "com/mojang/authlib/services/RetryableFetch$1.class"
+    ],
+    "class_caps": {
+      "each": 32768,
+      "combined": 49152
+    },
+    "raw_library_disk_copies": 0,
+    "methods": [
+      [
+        "com.mojang.authlib.services.MinecraftServicesDiscoveryService",
+        "createDiscoverySupplier"
+      ],
+      [
+        "com.mojang.authlib.services.MinecraftServicesDiscoveryService",
+        "lambda$createDiscoverySupplier$1"
+      ],
+      [
+        "com.mojang.authlib.services.RetryableFetch$1",
+        "run"
+      ]
+    ],
+    "method_descriptors": null,
+    "unique_selected_methods_max": 3,
+    "private_projection_bytes_max": 16384,
+    "disclosure": "javap internally processes BOTH WHOLE classes and may generate all their methods into bounded private RAM. Only the three named unique methods may be semantically inspected/projected, including headers/descriptors/instructions/exception and line tables within16KiB. Unselected bodies are not displayed, persisted or relayed. No callee following. Target classes are classfile data; none are executed or initialized.",
+    "unknowns": "Raw nested-library hash, class hashes/sizes, actual descriptors and fallback facts remain unknown until an explicitly approved bounded inspection; missing/ambiguous/oversize selectors produce finite gaps/refusal, not wider lookup.",
+    "rights": "Binary-derived reference facts only; no product import/publication, matching-source claim, legal clearance, startup success or parity claim."
+  },
+  "unchanged_limits": {
+    "analysis_invocations_max": 1,
+    "analysis_seconds": 30,
+    "work_seconds": 24,
+    "cleanup_seconds": 6,
+    "CPU": 2,
+    "RAM_plus_swap_bytes": 2415919104,
+    "pids_and_threads": 64,
+    "FDs": 128,
+    "whole_temp_bytes": 536870912,
+    "analysis_tmpfs_bytes": 16777216,
+    "network": "none",
+    "ports": [],
+    "players": 0,
+    "installs": 0,
+    "downloads": 0,
+    "automatic_retries": 0,
+    "Minecraft_attempts": 0,
+    "opaque_combined_RAM_output": 262144,
+    "stderr_retained_bytes": 4096,
+    "overflow_rule": "One sentinel byte can be read beyond the applicable retention limit; retained prefix/hashes/error preserved and never PASS.",
+    "image_id": "sha256:ce3ff9524414289fc922d9d5dc1de87abc77a39ff2ff5007435839f2af1d7569",
+    "image_digest": "python@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f",
+    "JDK_tree": "9ddec1e587fccfc8dd5c483ad7000956a5fcd68caab1ead710ae3c5b7f91536c",
+    "javap_sha256": "7c9adcc28e3bd319cfcb51a23d3e30d7167cd571ae655be4a250800d29a04590",
+    "mounts": "Only pinned JDK and exact two-class directory, read-only/private; no server.jar/world/save/socket/credentials mounts.",
+    "JVM_argv": [
+      "-J-Xms16m",
+      "-J-Xmx128m",
+      "-J-XX:ActiveProcessorCount=2",
+      "-J-XX:+UseSerialGC",
+      "-J-XX:CompressedClassSpaceSize=64m",
+      "-J-XX:ReservedCodeCacheSize=64m",
+      "-p",
+      "-c",
+      "-s",
+      "-l",
+      "/inspect/classes/MinecraftServicesDiscoveryService.class",
+      "/inspect/classes/RetryableFetch$1.class"
+    ],
+    "parent_Python_prefix": [
+      "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+      "-I",
+      "-E",
+      "-B"
+    ],
+    "parent_guard": "Assert sys.flags.ignore_environment==1 and sys.flags.optimize==0; no -O/-OO. Existing supervisor API analyze(allocation_bytes, trusted_external_allocation_sha256), exact source verified before import. Import/default main are not execution authority.",
+    "environment": "Create explicitly clears JAVA_TOOL_OPTIONS/_JAVA_OPTIONS/JDK_JAVA_OPTIONS/JDK_JAVAC_OPTIONS/CLASSPATH/JAVA_OPTS/JAVAP_OPTS/JAVAC_OPTS/LD_PRELOAD/LD_AUDIT/LD_LIBRARY_PATH/GLIBC_TUNABLES; JAVA_HOME and JDK_HOME set/reference-jdk. Inspect exactly one matching value for every controlled variable.",
+    "cleanup": "Exact-owned label/name/CID only; bounded terminal inspection, nonforce removal and strict absence; unknown cleanup stays REFUSED. No new launch after phase deadline.",
+    "classifier": "UNCHANGED strict console rule; no Minecraft retry or network-policy change."
+  },
+  "approval_question_draft": "Approve exactly this original-tooling pair replacement under the28214B source allowance and448521/458752B total reservation, followed by ONE bounded STATIC authlib inspection using the pinned Java25 javap and retained authlib10.0.77 bytes: two whole classes processed internally in private RAM, at most three unique methods/16KiB semantically inspected, one network-none analysis JVM/container under unchanged limits, exact-owned cleanup and no automatic retry? No Minecraft attempt, classifier change, network widening or new resources is included. Execution requires the trusted final allocation and fresh gates; this package itself grants nothing.",
+  "preparation_observation": {
+    "PID": 830564,
+    "exit": 0,
+    "tool_output": "b0da25",
+    "local_writes": 0,
+    "foreign_processing": 0,
+    "replacement_performed": false,
+    "analysis_invoked": false
+  }
+,
+  "replacement_manifest": {"actual_growth": 3650, "after_replace": 387081, "allowance_increase": 3638, "both_versions_overage": 14333, "both_versions_total": 473085, "candidate_gzip_base64": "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", "candidate_pair": 28214, "cap": 458752, "classes_reserve": 49152, "current_pair": 24564, "custody_reserve": 4096, "host": "9862c0a60817", "ledger_current": 383431, "margin": 10231, "no_writes": true, "old_gzip_base64": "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", "pid": 830564, "python_flags": {"ignore_environment": 1, "no_bytecode": true, "optimize": 0}, "receipts_reserve": 8192, "registered_roots": ["/tmp/ironleaf-reference-v5-actual-20261020", "/tmp/ironleaf-reference-v5b-preparation-20261020-root01", "/tmp/ironleaf-reference-v5c-preparation-20261020-root01", "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01"], "schema": "ironleaf-original-tooling-replacement-metadata-v1", "source_allowance_old": 24576, "source_allowance_proposed": 28214, "targets": [{"bytes": 21472, "identity": [33, 952299, 33024, 1, 1000, 21472, 1792469788882330205, 1792469788882330205], "mode": "0o400", "name": "supervisor.py", "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/authlib-static-tooling-20261020-root01/supervisor.py", "sha256": "5e6f8cba1294dea33c976dbaebbde8239b52bcd05d74d5d93bcf719d6944c3ed"}, {"bytes": 3092, "identity": [33, 952300, 33024, 1, 1000, 3092, 1792469814043830848, 1792469814043830848], "mode": "0o400", "name": "test_static.py.gz", "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/authlib-static-tooling-20261020-root01/test_static.py.gz", "sha256": "6eb2389a33231ed3699269f390d8eae36434042ef7148cb52382f8d1cde11a8f"}], "total_reservation": 448521, "uid": 1000}
+}
