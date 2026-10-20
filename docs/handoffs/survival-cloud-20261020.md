@@ -112,13 +112,16 @@ MENU registry codec, then trusted component title. Actual numeric menu/packet ID
 primitive codec internals and full click-handler/input-consumption semantics are
 still unproved by this finite study; never infer IDs from declaration order.
 
-The migration coordinator needs supported PRIVATE Library transfer IDs for
-essential local receipts. This local tool catalog has no standalone general
-Library uploader; Page attachment requires an actual writable Page and host file
-reference, neither supplied. No Page or substitute upload was created and no ID
-invented. The parent must supply the supported route. Local originals and exact
-allowlisted byte/hash manifest remain preserved. Proprietary reference, caches,
-credentials and saves are excluded from any original-source handoff archive.
+The original finite-facts packet is included beside this note as
+`native-menu-finite-facts-70d65961-20261020.json`; its byte/hash pin above is
+unchanged. It contains only original fact summaries and provenance, no source
+bodies. The parent approved this minimal private-branch text fallback. There is
+no essential nonreconstructible binary required to continue: the Rust source,
+this note and finite facts are committed; prior bulky evidence and exact raw
+freeze archives remain local and may be transferred later through a supported
+private route. This local catalog has no general Library uploader, but that does
+not block this source/text handoff. No Library IDs were invented. Credentials,
+live saves, proprietary reference source/JARs and caches are excluded.
 
 ## Real-client checklist after integration and approval
 

@@ -1,0 +1,236 @@
+{
+  "schema": "ironleaf-native-crafting-menu-finite-facts-v1",
+  "status": "COMPLETED_SOURCE_ONLY_FINITE_FACTS_NOT_NATIVE_CONTROLLER_OR_RUNTIME_QUALIFICATION",
+  "utc": "2026-10-20T02:55:46.034593+00:00",
+  "owner_chat": "01a15653-771a-72b1-9678-51b6a0d5d079",
+  "allocation": "ROOT01a15207 bounded direct message: six exact FQN files; each <=128KiB, total <=768KiB, cumulative displayed body <=16384B; no imports/following dependencies/product edits/runtime/compiler/source persistence.",
+  "guidance": {
+    "worktree": "reference-first-guidance-candidate",
+    "commit": "55331382113787f95046f3745ded44bb0dbe9192",
+    "index_read": true,
+    "manifest_read": true,
+    "source_root": "C:\\Users\\theso\\Documents\\Codex\\2026-10-03\\task\\references\\private\\minecraft-java-26.3\\server-26.3",
+    "retained_repository": "Smith2912/minecraft-server-reference",
+    "retained_commit": "70d6596173e53d4191e0b815ccc6f1af45bda098",
+    "retained_prefix": "reference/26.3/src/",
+    "version": {
+      "name": "26.3",
+      "protocol": 777,
+      "world_data": 5023,
+      "java": 25,
+      "version_json_bytes": 422,
+      "version_json_sha256": "70444a856374443fbd57e4b23e9acfdd50309b25906ced3e3cf658abf25dd3ae"
+    }
+  },
+  "input_metadata": {
+    "path": "reference-tree-metadata-70d65961.json",
+    "sha256": "d3f39e84af693f14dc8b3032f2b11f3b9aabdeecb54463127c5185f6ba2e77b2",
+    "selection": "exact six paths only from retained metadata; no recursive enumeration/fetch"
+  },
+  "files": [
+    {
+      "path": "net/minecraft/world/inventory/InventoryMenu.java",
+      "bytes": 7693,
+      "sha256": "1985b0ee4d4a01fdea9f3bb13c5ec4c22adcd33a7cfe97254c1019a9cd814520",
+      "git_blob": "9d0501f3b85e4e3fe982a50ada3370638d389fb3",
+      "projected_line_spans": [
+        [
+          20,
+          34
+        ],
+        [
+          44,
+          105
+        ],
+        [
+          173,
+          199
+        ]
+      ]
+    },
+    {
+      "path": "net/minecraft/world/inventory/CraftingMenu.java",
+      "bytes": 6742,
+      "sha256": "28eb57129344b4672b2967424df97d4514f1802dca24c779a824a368db367294",
+      "git_blob": "7e369923719a91a07dcad4daedcc202c4d4e21c0",
+      "projected_line_spans": [
+        [
+          21,
+          110
+        ],
+        [
+          161,
+          183
+        ]
+      ]
+    },
+    {
+      "path": "net/minecraft/world/inventory/MenuType.java",
+      "bytes": 4375,
+      "sha256": "0864e654b4bf91d328256e3ace4dcd113a2a513c8680b8e1280750adde9cd193",
+      "git_blob": "05a20b691229e0403af3e393713fcd168ce06394",
+      "projected_line_spans": [
+        [
+          25,
+          25
+        ],
+        [
+          40,
+          69
+        ]
+      ]
+    },
+    {
+      "path": "net/minecraft/network/protocol/game/ClientboundOpenScreenPacket.java",
+      "bytes": 1761,
+      "sha256": "bc34ebeb8a0c1cfecd0c9e54c320adb2dabb96f8bc084f4f32104940fcc1f00f",
+      "git_blob": "125d0c054c580bbe5f6ec0116aa81de152cad8f0",
+      "projected_line_spans": [
+        [
+          1,
+          46
+        ]
+      ]
+    },
+    {
+      "path": "net/minecraft/network/protocol/game/ClientboundContainerSetContentPacket.java",
+      "bytes": 1309,
+      "sha256": "e32d037dcf22974198517dc06b2028531eecf4c38a9c53b2b05d269fe5f8f8ab",
+      "git_blob": "a7973e538450a4fd254793cc3262006cf0dd2ab8",
+      "projected_line_spans": [
+        [
+          1,
+          23
+        ]
+      ]
+    },
+    {
+      "path": "net/minecraft/network/protocol/game/ServerboundContainerClickPacket.java",
+      "bytes": 2594,
+      "sha256": "9289c866dd85636e86d96f8640fa8a685f555e205e461ad65b1b10ee0042ad38",
+      "git_blob": "c34c3be100d65f2cbdf3c7c81fdeb2d976eb99df",
+      "projected_line_spans": [
+        [
+          1,
+          39
+        ]
+      ]
+    }
+  ],
+  "exposure": {
+    "unique_file_bytes": 24474,
+    "maximum_selected_file_bytes": 7693,
+    "transient_source_bytes_read_over_three_passes": 67758,
+    "cumulative_projected_raw_body_utf8_bytes": 14582,
+    "projection_limit": 16384,
+    "initial_access": "Ordinary files and non-reparse ancestry checked; metadata size/raw SHA256/Git blob computed before body projection; every subsequent selected read rechecked exact Git blob. First pass buffered six whole files to locate method line numbers; only marker names/line numbers emitted. Next two passes projected listed bounded spans after whole-batch byte gate.",
+    "source_bodies_persisted_to_files": false,
+    "source_or_jar_uploaded": false,
+    "imports_followed": false,
+    "foreign_code_copied_into_product": false,
+    "java_or_reference_execution": false,
+    "rust_compilers": 0,
+    "product_edits": 0,
+    "live_access_or_changes": 0,
+    "licensing": "Existing proprietary retained-reference provenance and exposure rules preserved. This is an original compatibility fact summary, not a source distribution or clean-room/legal clearance claim."
+  },
+  "reused": [
+    {
+      "evidence": "native-N2-cached-metadata-result-20261019.json",
+      "scope": "61 inventory-file metadata locators only; no body/native-value evidence inherited"
+    },
+    {
+      "evidence": "inventory-drag-protocol-facts-20261019.md",
+      "scope": "Original earlier external-source research already identified cursor ownership and hashed click predictions, but did not qualify exact26.3. Its256-cap statement was explicitly another parser policy, superseded here only for retained reference declaration by128."
+    },
+    {
+      "evidence": "C1 commit382e6b363c19ceffb8765e995c821c27ed7da779 inherited in frozen C3d base08b4b4b9, survival_projection.rs175-210",
+      "scope": "Existing finite projection requires41 borrowed player custody slots and emits46 player-menu positions with cursor separate; table inputs/derived output are not additional custody. Read original Ironleaf projection only, no edits. Native bindings remain caller-supplied and not newly qualified."
+    },
+    {
+      "evidence": "A2/B/C2/C3b/C5 reviewed original logical components",
+      "scope": "Reuse custody, recipe transactions, conservation, mining policy, replay and checkpoint owners later. They are not native menu slot layouts or actual authenticated-controller activation."
+    }
+  ],
+  "new_native_facts": [
+    {
+      "id": "player-menu-layout",
+      "source": "InventoryMenu.java20-33,44-59,177-183",
+      "fact": "Player menu uses container0, a2x2 crafting grid, derived result0, crafting input slots1..4, armor5..8, main storage9..35, hotbar36..44 and offhand45. Constants use exclusive end bounds5,9,36,45. Constructor binds offhand to player inventory backing index40; armor backing indices39-i. Result getter0; grid sublist1..5 exclusive. Standard storage helper internals were not followed."
+    },
+    {
+      "id": "table-menu-layout",
+      "source": "CraftingMenu.java22-46,165-171",
+      "fact": "Table menu is MenuType.CRAFTING with caller containerId and3x3 grid. Result0, grid1..9, main storage10..36, hotbar37..45 (exclusive ends10,37,46). Constructor appends standard player inventory only, with no armor/offhand slot added in this class. Result getter0; input sublist1..10 exclusive. Mapping individual backing inventory indices/order inside inherited standard helper is not newly source-qualified."
+    },
+    {
+      "id": "table-slot45-hazard",
+      "source": "CraftingMenu.java28-31 versus InventoryMenu.java29-33,59",
+      "fact": "Wire slot45 denotes final table hotbar position versus player-menu offhand. A future adapter must use menu-specific mapping; applying existing player offhand mapping to a table is incorrect. This implication follows the two observed layout constants, not client runtime observation."
+    },
+    {
+      "id": "derived-result-authority",
+      "source": "CraftingMenu.java49-70,74-94; InventoryMenu.java82-86",
+      "fact": "Result begins empty, comes from server recipe-manager matching against crafting input, recipe-use eligibility, assembly and feature-enabled result checks. Server sets result slot0 and remote slot0, then sends container-slot update with incremented menu stateId. Player2x2 changes delegate to same server crafting-grid routine. Recipe-placement flag suppresses intermediate recalculation and finish recalculates. No native recipe contents, input-consumption algorithm or handler validation was followed."
+    },
+    {
+      "id": "menu-close-and-validity-seams",
+      "source": "CraftingMenu.java97-107; InventoryMenu.java92-102",
+      "fact": "Table removal delegates base removal then clearContainer on grid through level access; table validity uses crafting-table block helper. Player removal clears result and server-side clearContainer on grid; player menu stillValid returns true. clearContainer/base behavior and distance checks were not followed, so return/drop/full-inventory semantics remain unproved by these files."
+    },
+    {
+      "id": "crafting-menu-identity",
+      "source": "MenuType.java25,43-48; CraftingMenu.java41",
+      "fact": "CRAFTING registers the literal crafting in built-in MENU registry with CraftingMenu factory. Numeric menu registry ID, runtime registration mapping, and serialized integer are NOT derived from declaration order. Runtime table title is also unqualified."
+    },
+    {
+      "id": "open-screen-shape",
+      "source": "ClientboundOpenScreenPacket.java13-28",
+      "fact": "Composite codec field order: containerId via CONTAINER_ID; menu type via registry codec for Registries.MENU; title via TRUSTED_STREAM_CODEC component. Packet type symbol is CLIENTBOUND_OPEN_SCREEN. Primitive codec representation and numeric packet/menu IDs were not followed."
+    },
+    {
+      "id": "content-and-cursor-shape",
+      "source": "ClientboundContainerSetContentPacket.java11-17",
+      "fact": "Composite order: containerId via CONTAINER_ID; stateId via VAR_INT; items via optional ItemStack list codec; carriedItem via optional ItemStack codec. Cursor is a separate field, not an appended menu slot. Packet type symbol CLIENTBOUND_CONTAINER_SET_CONTENT. Item components/primitive codecs/numeric ID not newly proved."
+    },
+    {
+      "id": "click-request-and-predictions",
+      "source": "ServerboundContainerClickPacket.java14-28,31-37",
+      "fact": "Order: containerId CONTAINER_ID; stateId VAR_INT; slotNum SHORT; buttonNum BYTE; ContainerInput codec; changedSlots map keyed SHORT to HashedStack codec with cap128; carriedItem HashedStack codec. Record types signed short and byte; changed map wrapped unmodifiable. Packet type SERVERBOUND_CONTAINER_CLICK dispatches handleContainerClick. No full ItemStack list supplied by these client predictions. HashedStack internals, action enum values, state validation/replay handling and accept/resync behavior were not followed."
+    }
+  ],
+  "unknown_native_values": {
+    "numeric_crafting_menu_registry_id": null,
+    "numeric_open_screen_packet_id": null,
+    "numeric_table_title_encoding": null,
+    "CONTAINER_ID_primitive_representation": null,
+    "HashedStack_encoding": null,
+    "ContainerInput_values": null,
+    "standard_inventory_helper_backing_index_order": null,
+    "native_item_and_block_catalogue": null
+  },
+  "future_native_controller_contract": [
+    "Use current authoritative inventory, table-input custody, cursor and replay/prepare/commit owners; derive recipe result from server matching. Result display is not a second owned output stack and taking it must atomically consume matched inputs and credit output once.",
+    "Define distinct player and table slot routing. Player2x2 grid and table3x3 grid are different UI capacities; table content has no offhand position. Do not treat logical41+9 custody as a50-entry native menu.",
+    "Qualify numeric menu/packet bindings and primitive codecs from permitted exact existing evidence before implementing OpenScreen/nonzero container content/click routing. No numeric values inferred here.",
+    "Reuse existing output reservation/encode-before-commit transaction boundary. Client predicted hashes never replace server-owned stacks. Bind containerId/stateId/menu/slot/cursor claims to current connection authority; preserve replay/stale refusal and authoritative resync without losing legitimate state.",
+    "Explicitly define unsupported native features/actions and recovery behavior; retain inputs/cursor when full inventory prevents safe closure. The selected clearContainer call alone does not prove detailed native full-inventory behavior.",
+    "Before activation, test2x2 and3x3 recipes, valid shift/offset matching and rejects, derived result updates, exact consumption/output counts, repeated/stale/result clicks, full inventory, cancellation, menu switch/close, offhand/hotbar routing, reconnect/checkpoint and codec/output refusal; then actual26.3 client acceptance."
+  ],
+  "limits": [
+    "Source-only facts; no complete native UI/controller, protocol replay or real-client validation.",
+    "Source bodies are not included in this packet. Selected six-file study does not prove dependencies or all native behavior.",
+    "Existing live405 rubberband/double-break/slow-mining failure remains open under qualifier sole repair ownership.",
+    "C3d source remains hash-exact frozen, uncommitted and unvalidated, slot0; no movement/mining-dispatcher audit duplicated.",
+    "Save generation5/live authentication/security rules and deployment ownership untouched."
+  ],
+  "current_c3d_checkpoint": {
+    "worktree": "native-survival-host-actions-candidate",
+    "branch": "codex/native-survival-host-actions-20261020",
+    "head": "08b4b4b97c5f210743093e8409f292c45b76e8c2",
+    "slice_blob": "a469e602ed3179fa0a690ffdb741d63fdfcd005f",
+    "untracked_test_blob": "8eb965b1b0be6623deb4d843fc744a14b9a760c6",
+    "compiler_allocation": 0,
+    "new_commits": 0
+  }
+}
