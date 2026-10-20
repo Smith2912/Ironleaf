@@ -1,0 +1,451 @@
+{
+  "EAGAIN_in_captured_console": false,
+  "actual_chunk_coverage": "unknown",
+  "actual_outer_exit": 1,
+  "actual_tool_terminal_output": "c6e041",
+  "admission_files": [
+    {
+      "bytes": 1727,
+      "identity": [
+        33,
+        951705,
+        33024,
+        1,
+        1000,
+        1727,
+        1792466679635628472,
+        1792466679635628472
+      ],
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-admission-20261020-root01/image-response-V6.json",
+      "sha256": "65ef304e875c48018c9a6646ce29281c1a4337c2aad995fbd7ed8ea95fdb335f"
+    },
+    {
+      "bytes": 1331,
+      "identity": [
+        33,
+        951706,
+        33024,
+        1,
+        1000,
+        1331,
+        1792466679636173228,
+        1792466679636173228
+      ],
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-admission-20261020-root01/name-response-V6.json",
+      "sha256": "ca0b661dc0730e46e3b673bddc52db4511f6424cdf6f013eee61e7a240a0c91f"
+    },
+    {
+      "bytes": 6403,
+      "identity": [
+        33,
+        951707,
+        33024,
+        1,
+        1000,
+        6403,
+        1792466679636936814,
+        1792466679636936814
+      ],
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-admission-20261020-root01/PREFLIGHT-V6.json",
+      "sha256": "cf937b521c0acc41165e1879cef4162ee4cefac0a00a01e8cfafcf057c8788cf"
+    },
+    {
+      "bytes": 1314,
+      "identity": [
+        33,
+        951728,
+        33024,
+        1,
+        1000,
+        1314,
+        1792466816570145128,
+        1792466816570145128
+      ],
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-admission-20261020-root01/HUMAN_APPROVAL-V6.json",
+      "sha256": "39e3ae9264b082efbafbacc5c3af9efa68d9ca61abae66f57d9b01ae41864ba2"
+    },
+    {
+      "bytes": 749,
+      "identity": [
+        33,
+        951735,
+        33152,
+        1,
+        1000,
+        749,
+        1792466816613303222,
+        1792466816613303222
+      ],
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-admission-20261020-root01/CONSENT-V6.json",
+      "sha256": "1ee691cf2decd06346bb9df25d45363d71b8685b32bcc5ab97662b319bff8cb6"
+    },
+    {
+      "bytes": 2125,
+      "identity": [
+        33,
+        951736,
+        33024,
+        1,
+        1000,
+        2125,
+        1792466816615451779,
+        1792466816615451779
+      ],
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-admission-20261020-root01/REARM_RESULT-V6.json",
+      "sha256": "afe05c1a940a4e35b7eecb1ce5690066fd652ba443861a8b131dbfa42b2d9b94"
+    },
+    {
+      "bytes": 1117,
+      "identity": [
+        33,
+        951737,
+        33024,
+        1,
+        1000,
+        1117,
+        1792466816616136779,
+        1792466816616136779
+      ],
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-admission-20261020-root01/INVOCATION-V6.json",
+      "sha256": "cf9d4105d9bfa698a12ce8b4dbd113d75ba5bd146143062e95522f56c3a9dccd"
+    }
+  ],
+  "approved_seconds": 300,
+  "automatic_retry": false,
+  "capture_files": [
+    {
+      "bytes": 1160,
+      "identity": [
+        33,
+        951738,
+        33152,
+        1,
+        1000,
+        1160,
+        1792466816695187356,
+        1792466816695187356
+      ],
+      "path": "/tmp/ironleaf-reference-capture-20261019/pending-receipt.json",
+      "sha256": "96e3beb22b02c1ca6bfaacd701544a65de66d419b78be1d67492e968896cab16"
+    },
+    {
+      "bytes": 64,
+      "identity": [
+        33,
+        951739,
+        33152,
+        1,
+        1000,
+        64,
+        1792466818754053846,
+        1792466818754053846
+      ],
+      "path": "/tmp/ironleaf-reference-capture-20261019/container.cid",
+      "sha256": "71eb06e071eb60509c8d0a8c489fa061437455c2a7e43a7f7cd047baaf0826e9"
+    },
+    {
+      "bytes": 1094,
+      "identity": [
+        33,
+        951734,
+        33152,
+        1,
+        1000,
+        1094,
+        1792466816574133797,
+        1792466816574133797
+      ],
+      "path": "/tmp/ironleaf-reference-capture-20261019/RESERVATION.json",
+      "sha256": "4f42fa98a9ff39539fe303a81d3dc3e142eacc7ab1e1167a350f7109530b7c49"
+    },
+    {
+      "bytes": 19851,
+      "identity": [
+        33,
+        162706,
+        33024,
+        1,
+        1000,
+        19851,
+        1792390073001322226,
+        1792390073001322226
+      ],
+      "path": "/tmp/ironleaf-reference-capture-20261019/prior-attempt-46fd6e13.tar.gz",
+      "sha256": "429208df9a9c5e68fc5ec6c5c429203f1e24252df3c01381c1c8226b4254605d"
+    },
+    {
+      "bytes": 27661,
+      "identity": [
+        33,
+        896870,
+        33024,
+        1,
+        1000,
+        27661,
+        1792449283294107492,
+        1792449283294107492
+      ],
+      "path": "/tmp/ironleaf-reference-capture-20261019/prior-attempt-4d7122a1.tar.gz",
+      "sha256": "5432692ebb2bff6d275794aed69be6f0d2812c713c4388e5a0d0373fc4fedfec"
+    },
+    {
+      "bytes": 28513,
+      "identity": [
+        33,
+        951037,
+        33024,
+        1,
+        1000,
+        28513,
+        1792462816316101555,
+        1792462816316101555
+      ],
+      "path": "/tmp/ironleaf-reference-capture-20261019/prior-attempt-bf4cbacb.tar.gz",
+      "sha256": "09f6a6424c52c151aad6a3401be73aa6e950f933d9813bdf0cfb96dfdabe79c5"
+    },
+    {
+      "bytes": 26827,
+      "identity": [
+        33,
+        951729,
+        33024,
+        1,
+        1000,
+        26827,
+        1792466816570360209,
+        1792466816570360209
+      ],
+      "path": "/tmp/ironleaf-reference-capture-20261019/prior-attempt-df7fd30b.tar.gz",
+      "sha256": "bd16b638be6f7699cd37069743dd44f96e58260af645d81d601415347b8394a5"
+    },
+    {
+      "bytes": 7794688,
+      "identity": [
+        33,
+        142461,
+        33152,
+        1,
+        1000,
+        7794688,
+        1792466816570145128,
+        1792466816570145128
+      ],
+      "path": "/tmp/ironleaf-reference-capture-20261019/control.reserve",
+      "sha256": "1d68c75500b7b87c58e7c2b1ba78374a1aae8a93f0be661e9b117436e1fbfbd1"
+    },
+    {
+      "bytes": 134217728,
+      "identity": [
+        33,
+        142459,
+        33152,
+        1,
+        1000,
+        134217728,
+        1792387487483019309,
+        1792387487483019309
+      ],
+      "path": "/tmp/ironleaf-reference-capture-20261019/capture.tar.partial",
+      "sha256": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917"
+    }
+  ],
+  "cleanup": {
+    "absence_verified": true,
+    "actions": [
+      "stop_exact_owned_cid"
+    ],
+    "cid": "eeefcb44d6b8886b6c8496f4d120d454d609a28ffeea0b8faf86fdc1148300b6",
+    "never_started_no_process": false,
+    "removed": true,
+    "terminal_state_before_removal": "exited"
+  },
+  "cleanup_seconds": 20,
+  "console_output_records": {
+    "complete_records_preserved_in_raw_log": true,
+    "count": 116,
+    "decoded_total_bytes": 12339,
+    "first_sequence": 1,
+    "last_sequence": 116
+  },
+  "container_states_from_retained_log": [
+    {
+      "Dead": false,
+      "Error": "",
+      "ExitCode": 0,
+      "FinishedAt": "0001-01-01T00:00:00Z",
+      "OOMKilled": false,
+      "Paused": false,
+      "Pid": 0,
+      "Restarting": false,
+      "Running": false,
+      "StartedAt": "0001-01-01T00:00:00Z",
+      "Status": "created"
+    },
+    {
+      "Dead": false,
+      "Error": "",
+      "ExitCode": 0,
+      "FinishedAt": "0001-01-01T00:00:00Z",
+      "OOMKilled": false,
+      "Paused": false,
+      "Pid": 829594,
+      "Restarting": false,
+      "Running": true,
+      "StartedAt": "2026-10-20T03:26:58.951961788Z",
+      "Status": "running"
+    },
+    {
+      "Dead": false,
+      "Error": "",
+      "ExitCode": 0,
+      "FinishedAt": "0001-01-01T00:00:00Z",
+      "OOMKilled": false,
+      "Paused": false,
+      "Pid": 829594,
+      "Restarting": false,
+      "Running": true,
+      "StartedAt": "2026-10-20T03:26:58.951961788Z",
+      "Status": "running"
+    },
+    {
+      "Dead": false,
+      "Error": "",
+      "ExitCode": 78,
+      "FinishedAt": "2026-10-20T03:27:55.571480838Z",
+      "OOMKilled": false,
+      "Paused": false,
+      "Pid": 0,
+      "Restarting": false,
+      "Running": false,
+      "StartedAt": "2026-10-20T03:26:58.951961788Z",
+      "Status": "exited"
+    },
+    {
+      "Dead": false,
+      "Error": "",
+      "ExitCode": 78,
+      "FinishedAt": "2026-10-20T03:27:55.571480838Z",
+      "OOMKilled": false,
+      "Paused": false,
+      "Pid": 0,
+      "Restarting": false,
+      "Running": false,
+      "StartedAt": "2026-10-20T03:26:58.951961788Z",
+      "Status": "exited"
+    }
+  ],
+  "diagnostic_limit": "Each snapshot non-atomic; one513-byte sentinel read per fixed counter retains at most512. No claim of complete thread/memory event history.",
+  "effective_partition": {
+    "capture_metadata": 131072,
+    "control_reserve": 7794688,
+    "preparation": 458752
+  },
+  "effective_saved_world_identity": "not qualified; no export",
+  "elapsed_seconds": 59.328274970001075,
+  "error_console_record": {
+    "decoded_bytes": 3068,
+    "decoded_sha256": "6d4f48b51179f0dc0826eb97b7f26c8f8e3cfb7bd15c0b87fbcc2a9cd0b49a23",
+    "sequence": 116
+  },
+  "exact_mismatches": null,
+  "genuine_reference_fixtures": 0,
+  "known_owned_pid_fresh_absence": {
+    "829487": true,
+    "829488": true,
+    "829497": true,
+    "829513": true,
+    "829594": true,
+    "829638": true,
+    "829647": true,
+    "829745": true,
+    "829753": true,
+    "829810": true
+  },
+  "log": {
+    "bytes": 104307,
+    "identity": [
+      33,
+      142460,
+      33152,
+      1,
+      1000,
+      104307,
+      1792466876018721399,
+      1792466876018721399
+    ],
+    "path": "/tmp/ironleaf-reference-capture-20261019/run.log",
+    "sha256": "d92d17f151eb69b8989d47fc4650a9e3669b3963be8951caee9323d788f23646"
+  },
+  "new_JVM_Docker_queries_or_signals_after_cleanup": 0,
+  "paired_comparisons": 0,
+  "parity": false,
+  "preparation_bytes_before_seal": 340542,
+  "preserved_postseal_failure": {
+    "exit": 1,
+    "output": "2b7382",
+    "reason": "draft result exceeded16384-byte receipt cap before any write; no runtime retry"
+  },
+  "prior_attempts_preserved": true,
+  "receipt": {
+    "bytes": 1973,
+    "identity": [
+      33,
+      951756,
+      33152,
+      1,
+      1000,
+      1973,
+      1792466876025417499,
+      1792466876025417499
+    ],
+    "path": "/tmp/ironleaf-reference-capture-20261019/receipt.json",
+    "sha256": "8d04981d92d704af40f832a8b9b162c32d5d14d58813a32e88c2c2718884dd76"
+  },
+  "reference_runtime_invocations": 1,
+  "retained_refusal": "Refusal:supervisor_refused_or_unknown_event",
+  "retained_service_discovery_failure": [
+    "[03:27:55] [Minecraft Services Discovery/WARN]: Failed to connect",
+    "com.mojang.authlib.exceptions.MinecraftClientException: Failed to read from https://discovery.minecraftservices.com/minecraft/client due to discovery.minecraftservices.com",
+    "Caused by: java.net.UnknownHostException: discovery.minecraftservices.com"
+  ],
+  "run_id": "7b57ff964d9f4e6fb303b8d984a2a7e1",
+  "runtime_diagnostics": [
+    {
+      "runtime_diagnostics": "admission",
+      "values": {
+        "atomic_snapshot": false,
+        "counters": {
+          "memory.events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0",
+          "pids.current": "1",
+          "pids.events": "max 0",
+          "pids.max": "64"
+        },
+        "status": "observed"
+      }
+    },
+    {
+      "runtime_diagnostics": "terminal_failure",
+      "values": {
+        "atomic_snapshot": false,
+        "counters": {
+          "memory.events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0",
+          "pids.current": "1",
+          "pids.events": "max 0",
+          "pids.max": "64"
+        },
+        "status": "observed"
+      }
+    }
+  ],
+  "schema": "ironleaf-V6-consumed-attempt-actual-result-and-stop-v1",
+  "scope": "5ae3a51013fdca93e28bd2992f7993e020ce658d45119d9fc8cd390fbdf088ca",
+  "seal_pid": 829856,
+  "session": 58625,
+  "status": "REFUSED_ONE_APPROVED_ATTEMPT_CONSUMED_NO_RETRY",
+  "strict_console_refusal": "Refusal:console_semantic_error",
+  "watchdog_pid": 829513,
+  "whole_temporary_budget_bytes": 536870912,
+  "work_seconds": 280,
+  "wrapper_child_and_runtime_Docker_CLI_PIDs": "Not recorded as actual host PIDs by frozen wrapper; do not invent exact identities. Outer terminal and owned container terminal/removal/absence are retained.",
+  "zero_export_reservation_retained": true
+}
