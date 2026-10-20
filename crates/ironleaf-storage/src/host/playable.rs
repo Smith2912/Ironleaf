@@ -7,7 +7,7 @@ use crate::playable::{
 };
 #[cfg(test)]
 use std::fs;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 use std::io::Write;
 use std::{fs::File, io};
 #[cfg(test)]
