@@ -36,8 +36,10 @@ pub use drops::{PreparedResourceDrop, ResourceDropIntent, ResourceDropReport};
 mod controlled;
 pub(crate) use controlled::ControlledPickupCapability;
 pub use controlled::{
-    ControlledAction, ControlledError, ControlledMenuContext, ControlledMiningRules,
-    ControlledRequest, ControlledSessionParts, ControlledSnapshot, ControlledSurvivalConfig,
+    ControlledAction, ControlledBreakability, ControlledError, ControlledHeldClass,
+    ControlledMenuContext, ControlledMiningCell, ControlledMiningPolicy,
+    ControlledMiningPolicyError, ControlledMiningRules, ControlledMiningState, ControlledRequest,
+    ControlledSessionParts, ControlledSnapshot, ControlledSurvivalConfig,
     PreparedControlledInventory,
 };
 

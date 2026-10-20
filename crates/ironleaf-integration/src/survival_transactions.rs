@@ -19,10 +19,18 @@ use ironleaf_sim::{
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_MENU: AtomicU64 = AtomicU64::new(1);
 
+#[path = "controlled_mining_policy.rs"]
+mod mining_policy;
+pub use mining_policy::{
+    ControlledBreakability, ControlledHeldClass, ControlledMiningCell, ControlledMiningPolicy,
+    ControlledMiningPolicyError, ControlledMiningState,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlledSurvivalConfig {
     profile: SurvivalResourceProfile,
     mining: Option<ControlledMiningRules>,
+    policy: Option<ControlledMiningPolicy>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlledMiningRules {
@@ -36,15 +44,38 @@ impl ControlledSurvivalConfig {
         Self {
             profile,
             mining: None,
+            policy: None,
         }
     }
     pub fn with_mining(mut self, rules: ControlledMiningRules) -> Self {
         self.mining = Some(rules);
+        self.policy = None;
         self
+    }
+    /// Explicit immutable selection only; no native/default policy is inferred.
+    pub fn with_mining_policy(
+        mut self,
+        policy: ControlledMiningPolicy,
+    ) -> Result<Self, ControlledError> {
+        if policy.profile() != self.profile {
+            return Err(ControlledError::MiningPolicy(
+                ControlledMiningPolicyError::Profile,
+            ));
+        }
+        self.policy = Some(policy);
+        self.mining = None;
+        Ok(self)
     }
     pub fn profile(self) -> SurvivalResourceProfile {
         self.profile
     }
+}
+struct ControlledMiningBinding {
+    profile: MiningResourceProfile,
+    timing: MiningTiming,
+    collectible: Option<bool>,
+    wear_cost: u32,
+    deadlines: Option<(u32, u32)>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlledMenuContext {
@@ -81,6 +112,7 @@ pub enum ControlledError {
     Ground(ironleaf_sim::ground_items::GroundItemError),
     Sequence(SequenceError),
     Mining(MiningRefusal),
+    MiningPolicy(ControlledMiningPolicyError),
     Target,
     Tool,
     Edit(StagedEditError),
@@ -915,10 +947,12 @@ impl FractionalSurvival {
         &self,
         target: BlockPos,
         held: Option<Stack>,
-    ) -> Result<(MiningResourceProfile, MiningTiming), ControlledError> {
+    ) -> Result<ControlledMiningBinding, ControlledError> {
         let value = self.controlled.as_ref().ok_or(ControlledError::Mode)?;
         let profile = value.state.config.profile;
-        let rules = value.state.config.mining.ok_or(ControlledError::Mode)?;
+        if value.state.config.policy.is_none() && value.state.config.mining.is_none() {
+            return Err(ControlledError::Mode);
+        }
         if let Some(stack) = held {
             profile
                 .stack_units(stack)
@@ -936,33 +970,75 @@ impl FractionalSurvival {
         } else {
             (items.stone_pickaxe, profile.rules().stone_durability())
         };
-        let (resource, timing) = if state == states[1] {
-            (items.log, rules.log)
+        let resource = if state == states[1] {
+            items.log
         } else if state == states[4] {
-            (items.planks, rules.log)
+            items.planks
         } else if state == states[5] {
-            (items.table, rules.log)
+            items.table
         } else if state == states[2] || state == states[3] {
-            (
-                items.cobblestone,
-                if wooden {
-                    rules.wooden_stone
-                } else {
-                    rules.stone_stone
-                },
-            )
+            items.cobblestone
         } else {
             return Err(ControlledError::Target);
         };
+        let (timing, collectible, wear_cost, deadlines) =
+            if let Some(policy) = value.state.config.policy {
+                let cell = policy
+                    .resolve(state, held)
+                    .map_err(ControlledError::MiningPolicy)?;
+                if cell.breakability() == ControlledBreakability::Refuse {
+                    return Err(ControlledError::Target);
+                }
+                (
+                    cell.timing().map_err(ControlledError::MiningPolicy)?,
+                    Some(cell.collectible()),
+                    cell.wear_cost(),
+                    Some((cell.stop_ticks(), cell.full_ticks())),
+                )
+            } else {
+                let rules = value.state.config.mining.ok_or(ControlledError::Mode)?;
+                let timing = if state == states[2] || state == states[3] {
+                    if wooden {
+                        rules.wooden_stone
+                    } else {
+                        rules.stone_stone
+                    }
+                } else {
+                    rules.log
+                };
+                (timing, None, 1, None)
+            };
         let binding =
             MiningResourceProfile::new(state, resource, profile.stack_limit(), tool, durability)
                 .map_err(|_| ControlledError::Tool)?;
-        Ok((binding, timing))
+        Ok(ControlledMiningBinding {
+            profile: binding,
+            timing,
+            collectible,
+            wear_cost,
+            deadlines,
+        })
     }
     pub fn controlled_mining_progress(&self) -> Result<MiningProgress, ControlledError> {
         let value = self.controlled.as_ref().ok_or(ControlledError::Mode)?;
         let profile = value.state.config.profile;
-        let rules = value.state.config.mining.ok_or(ControlledError::Mode)?;
+        let timing = match value.state.config.policy {
+            Some(policy) => policy
+                .cell(
+                    ControlledMiningState::NaturalStone,
+                    ControlledHeldClass::StonePickaxe,
+                )
+                .timing()
+                .map_err(ControlledError::MiningPolicy)?,
+            None => {
+                value
+                    .state
+                    .config
+                    .mining
+                    .ok_or(ControlledError::Mode)?
+                    .stone_stone
+            }
+        };
         let base = MiningResourceProfile::new(
             profile.states()[2],
             profile.items().cobblestone,
@@ -971,7 +1047,7 @@ impl FractionalSurvival {
             profile.rules().stone_durability(),
         )
         .map_err(|_| ControlledError::Tool)?;
-        Ok(MiningProgress::new(base, rules.stone_stone))
+        Ok(MiningProgress::new(base, timing))
     }
     fn check_controlled_progress(&self, progress: &MiningProgress) -> Result<(), ControlledError> {
         let expected = self.controlled_mining_progress()?;
@@ -996,7 +1072,7 @@ impl FractionalSurvival {
             .get(usize::from(progress.selected_slot()))
             .copied()
             .ok_or(ControlledError::Tool)?;
-        let (binding, timing) = self.controlled_binding(target, held)?;
+        let binding = self.controlled_binding(target, held)?;
         let state = &self.controlled.as_ref().ok_or(ControlledError::Mode)?.state;
         progress
             .prepare_bound_start(
@@ -1007,8 +1083,8 @@ impl FractionalSurvival {
                 &self.editor,
                 &state.ground,
                 self.context,
-                binding,
-                timing,
+                binding.profile,
+                binding.timing,
                 true,
             )
             .map_err(ControlledError::Sequence)
@@ -1082,7 +1158,16 @@ impl FractionalSurvival {
         let value = self.controlled.as_ref().ok_or(ControlledError::Mode)?;
         let mut candidate = value.state.staged()?;
         let profile = candidate.config.profile;
-        let rules = candidate.config.mining.ok_or(ControlledError::Mode)?;
+        let pickup_delay = match candidate.config.policy {
+            Some(policy) => policy.pickup_delay(),
+            None => {
+                candidate
+                    .config
+                    .mining
+                    .ok_or(ControlledError::Mode)?
+                    .pickup_delay
+            }
+        };
         let mut inventory = self
             .actor()
             .map_err(ControlledError::ActorOwner)?
@@ -1111,16 +1196,34 @@ impl FractionalSurvival {
             return Err(ControlledError::Target);
         }
         let held = proof.attempt().held();
-        let (binding, _) = self.controlled_binding(target, held)?;
-        if proof.profile() != binding {
+        let binding = self.controlled_binding(target, held)?;
+        if proof.profile() != binding.profile {
             return Err(ControlledError::Tool);
+        }
+        if let Some((stop, full)) = binding.deadlines {
+            let started = proof.attempt().started_at();
+            let ready = started
+                .checked_add(u64::from(stop))
+                .ok_or(ControlledError::Overflow)?;
+            let completion = started
+                .checked_add(u64::from(full))
+                .ok_or(ControlledError::Overflow)?;
+            if proof.attempt().ready_at() != ready
+                || proof.attempt().completion_at() != Some(completion)
+            {
+                return Err(ControlledError::MiningPolicy(
+                    ControlledMiningPolicyError::Timing,
+                ));
+            }
         }
         let state = self
             .editor
             .block(target)
             .map_err(|_| ControlledError::Target)?;
         let stone = state == profile.states()[2] || state == profile.states()[3];
-        let drop = !stone || proof.attempt().suitable_tool();
+        let drop = binding
+            .collectible
+            .unwrap_or(!stone || proof.attempt().suitable_tool());
         let mut lost = if drop {
             MaterialUnits::default()
         } else {
@@ -1129,13 +1232,18 @@ impl FractionalSurvival {
         let mut tool_use = None;
         if let Some(stack) = held.filter(|stack| stack.wear().is_some()) {
             let wear = stack.wear().ok_or(ControlledError::Tool)?;
-            let broke = wear.damage() + 1 == wear.maximum();
+            let remaining = wear
+                .maximum()
+                .checked_sub(wear.damage())
+                .ok_or(ControlledError::Tool)?;
+            let spent = binding.wear_cost.min(remaining);
+            let broke = spent > 0 && spent == remaining;
             tool_use = Some((
                 usize::from(stack.item() == profile.items().stone_pickaxe),
-                1,
+                spent,
                 broke,
             ));
-            let after = if wear.damage() + 1 == wear.maximum() {
+            let after = if broke {
                 lost = material_sum(
                     lost,
                     profile
@@ -1146,8 +1254,13 @@ impl FractionalSurvival {
             } else {
                 Some(Stack::tool(
                     stack.item(),
-                    ironleaf_sim::inventory::ToolWear::new(wear.damage() + 1, wear.maximum())
-                        .map_err(ControlledError::Inventory)?,
+                    ironleaf_sim::inventory::ToolWear::new(
+                        wear.damage()
+                            .checked_add(spent)
+                            .ok_or(ControlledError::Overflow)?,
+                        wear.maximum(),
+                    )
+                    .map_err(ControlledError::Inventory)?,
                 ))
             };
             inventory
@@ -1156,14 +1269,14 @@ impl FractionalSurvival {
         }
         if drop {
             let drop_stack =
-                Stack::new(binding.resource(), 1).map_err(ControlledError::Inventory)?;
+                Stack::new(binding.profile.resource(), 1).map_err(ControlledError::Inventory)?;
             candidate
                 .ground
                 .prepare_spawn(
                     candidate.ground.revision(),
                     target,
                     drop_stack,
-                    rules.pickup_delay,
+                    pickup_delay,
                 )
                 .map_err(ControlledError::Ground)?
                 .commit();
