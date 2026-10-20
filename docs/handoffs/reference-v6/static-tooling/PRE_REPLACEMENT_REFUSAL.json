@@ -1,0 +1,53 @@
+{
+  "schema": "ironleaf-approved-static-inspection-pre-replacement-refusal-v1",
+  "status": "STOPPED_FRESH_GATE_FAILURE_NO_RETRY",
+  "approved_package_commit": "5be2b0e11cd169a7dc494dc7264f069c88dc3a06",
+  "approved_package_sha256": "4a8b54ca1704a0b057c01526bc18a2f17143bd69a105bfcccef478b6b48eff95",
+  "trusted_approval": {
+    "relay": "01a156b3-14bb-751b-854e-887bdb9330e7",
+    "assistant_utc": "2026-10-20 04:38:14 UTC",
+    "human_utc": "2026-10-20 04:39:01 UTC",
+    "human_words": "Go ahead I'm not at the computer. I'm going to bed"
+  },
+  "actual": {
+    "host": "9862c0a60817",
+    "uid": 1000,
+    "pid": 830644,
+    "exit": 1,
+    "tool_output_id": "8c4f4b",
+    "terminal": true,
+    "live_handle": null,
+    "stdout_stderr": "SOURCE_REPLACEMENT_PID 830644\nTraceback (most recent call last):\n  File \"<stdin>\", line 27, in <module>\n  File \"/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/authlib-static-tooling-20261020-root01/supervisor.py\", line 77, in ordinary\n    data = ns['read'](path, pin, cap)[0]\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<pinned-original-IO-functions>\", line 21, in read\nAssertionError: /usr/local/bin/docker\n"
+  },
+  "failed_gate": {
+    "path": "/usr/local/bin/docker",
+    "source": "pinned original read() first lstat assertion",
+    "predicate": "S_ISREG(st_mode) and st_nlink==1 and st_uid==1000 and st_size<=134217728",
+    "specific_condition_failed": null,
+    "limit": "The guard reports only the path. No new stat/probe was performed to infer the exact failed component."
+  },
+  "last_passed": {
+    "private_old_checkpoint_exact": true,
+    "host_uid_and_python_flags": true,
+    "root0700_and_ancestors": true,
+    "registered_root_ledger": 383431,
+    "exact_old_pair_identities_and_hashes": true,
+    "approved_candidate_source_and_compressed_tests": true,
+    "old_compressed_checkpoint": true,
+    "analysis_directory_absent": true
+  },
+  "effects": {
+    "replacement_performed": false,
+    "old_pair_unchanged": "Failure occurred before the first chmod/open/write in the replacement loop.",
+    "disk_writes": 0,
+    "allocation_file_written": false,
+    "analysis_container_invocations": 0,
+    "Docker_CLI_invocations": 0,
+    "JVM_invocations": 0,
+    "foreign_decompression_or_class_reads": 0,
+    "classifier_changes": 0,
+    "network_changes": 0,
+    "automatic_retries": 0
+  },
+  "remaining": "The approved single static analysis has not been invoked. Sequence remains stopped pending coordinator review of this concrete file-custody gate; no permission is inferred to loosen it, retry replacement, or run analysis."
+}
