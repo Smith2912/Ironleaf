@@ -207,6 +207,7 @@ pub enum GameplaySliceError {
     Mapping,
     OutputPending,
     InputLimit,
+    MotionQueueFull,
     CounterOverflow,
     ActorUnavailable,
     Unsupported,
@@ -1369,41 +1370,70 @@ impl GameplaySlice {
             .map_err(|_| GameplaySliceError::ActorUnavailable)?
             .revision;
         let wr = self.host.editor().revision();
+        let queued_origin = match &self.locomotion {
+            Locomotion::Motion(ingress) => ingress.last_position(),
+            Locomotion::Ground(_) => None,
+        };
+        if let Some(origin) = queued_origin {
+            // Validate the finite segment against the preceding retained intent.
+            // It grants no physics. Actual geometry/Y is checked by the earned
+            // core step when this position reaches the front of the window.
+            let distance = (target[0] - origin[0]).hypot(target[2] - origin[2]);
+            if distance > stamp.snapshot.controls.distance_per_tick() {
+                self.last_movement_refusal = Some(MovementRefusal::StepLimit);
+                self.current_motion_correction(CurrentCorrection::Initial)?;
+                return Ok(GameplayReport::Movement {
+                    result: Err(FractionalFailure {
+                        error: FractionalError::Unsupported,
+                        correction: self.host.position(),
+                    }),
+                    position: self.host.position(),
+                    rotation: self.rotation,
+                    flags: self.flags,
+                });
+            }
+        }
         let next_tick = stamp
             .tick
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         // Read-only prediction: dropping this prepared model grants no physics
         // time, actor change or jump consumption, even under packet flooding.
-        let predicted = self
-            .host
-            .prepare_motion_step(
-                ar,
-                wr,
-                next_tick,
-                [
-                    target[0] - stamp.snapshot.position[0],
-                    target[2] - stamp.snapshot.position[2],
-                ],
-                256,
-            )
-            .map(|prepared| prepared.preview());
-        let refusal = match predicted {
-            Err(_) => Some(MovementRefusal::StepLimit),
-            Ok(report) => {
-                let position = report.motion.snapshot.position;
-                let horizontal_matches = (target[0] - position[0]).abs() <= 1e-7
-                    && (target[2] - position[2]).abs() <= 1e-7;
-                let vertical_matches = match &self.locomotion {
-                    Locomotion::Motion(ingress) => ingress.accepts_vertical(target[1], position[1]),
-                    Locomotion::Ground(_) => false,
-                };
-                if !horizontal_matches {
-                    Some(MovementRefusal::Collision)
-                } else if !vertical_matches {
-                    Some(MovementRefusal::GroundHeight)
-                } else {
-                    None
+        let refusal = if queued_origin.is_some() {
+            None
+        } else {
+            let predicted = self
+                .host
+                .prepare_motion_step(
+                    ar,
+                    wr,
+                    next_tick,
+                    [
+                        target[0] - stamp.snapshot.position[0],
+                        target[2] - stamp.snapshot.position[2],
+                    ],
+                    256,
+                )
+                .map(|prepared| prepared.preview());
+            match predicted {
+                Err(_) => Some(MovementRefusal::StepLimit),
+                Ok(report) => {
+                    let position = report.motion.snapshot.position;
+                    let horizontal_matches = (target[0] - position[0]).abs() <= 1e-7
+                        && (target[2] - position[2]).abs() <= 1e-7;
+                    let vertical_matches = match &self.locomotion {
+                        Locomotion::Motion(ingress) => {
+                            ingress.accepts_vertical(target[1], position[1])
+                        }
+                        Locomotion::Ground(_) => false,
+                    };
+                    if !horizontal_matches {
+                        Some(MovementRefusal::Collision)
+                    } else if !vertical_matches {
+                        Some(MovementRefusal::GroundHeight)
+                    } else {
+                        None
+                    }
                 }
             }
         };
@@ -1421,7 +1451,9 @@ impl GameplaySlice {
             });
         }
         if let Locomotion::Motion(ingress) = &mut self.locomotion {
-            ingress.queue_horizontal([target[0], target[2]]);
+            if !ingress.queue_position(target) {
+                return Err(GameplaySliceError::MotionQueueFull);
+            }
         }
         if let Some(rotation) = value.rotation {
             self.rotation = [rotation[0], rotation[1].clamp(-90.0, 90.0)];
@@ -1451,13 +1483,13 @@ impl GameplaySlice {
             return Ok(true);
         }
         let requested = match &self.locomotion {
-            Locomotion::Motion(ingress) => ingress.pending_horizontal(),
+            Locomotion::Motion(ingress) => ingress.pending_position(),
             Locomotion::Ground(_) => None,
         };
         let horizontal = requested.map_or([0.0; 2], |p| {
             [
                 p[0] - stamp.snapshot.position[0],
-                p[1] - stamp.snapshot.position[2],
+                p[2] - stamp.snapshot.position[2],
             ]
         });
         if horizontal[0].hypot(horizontal[1]) > stamp.snapshot.controls.distance_per_tick() {
@@ -1489,9 +1521,21 @@ impl GameplaySlice {
             .prepare_motion_step(ar, wr, next_tick, horizontal, 256)
             .map_err(GameplaySliceError::Motion)?;
         let report = movement.preview();
+        let vertical_matches = requested.is_none_or(|target| match &self.locomotion {
+            Locomotion::Motion(ingress) => {
+                ingress.accepts_vertical(target[1], report.motion.snapshot.position[1])
+            }
+            Locomotion::Ground(_) => false,
+        });
+        if !vertical_matches {
+            drop(movement);
+            self.last_movement_refusal = Some(MovementRefusal::GroundHeight);
+            self.current_motion_correction(CurrentCorrection::Initial)?;
+            return Ok(true);
+        }
         let p = report.motion.snapshot.position;
         let clipped = requested.is_some_and(|target| {
-            (p[0] - target[0]).abs() > 1e-7 || (p[2] - target[1]).abs() > 1e-7
+            (p[0] - target[0]).abs() > 1e-7 || (p[2] - target[2]).abs() > 1e-7
         });
         let correction = if clipped {
             let candidate = self
@@ -1526,6 +1570,7 @@ impl GameplaySlice {
             count += 1;
             self.sequence.take_tick_ack();
         }
+        let corrected = correction.is_some();
         if let Some((candidate, packet)) = correction {
             candidate.commit();
             packets[count] = packet;
@@ -1537,7 +1582,11 @@ impl GameplaySlice {
                 snapshot: report.motion.snapshot,
                 tick: report.motion.tick,
             });
-            ingress.clear_horizontal();
+            if corrected {
+                ingress.clear_horizontal();
+            } else if requested.is_some() {
+                ingress.pop_position();
+            }
         }
         if count != 0 {
             self.install(&packets[..count]);

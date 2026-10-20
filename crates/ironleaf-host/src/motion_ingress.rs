@@ -1,11 +1,14 @@
 //! Bounded ingress metadata, never movement authority or a source of clock credit.
 //!
 //! Callers supply only trusted, committed stamps and validate host revisions,
-//! geometry and incoming intent before queueing it here. The recent-height window
+//! finite per-segment bounds before queueing intent here. Geometry and reported
+//! height are checked by the actual prepared trusted step before publication.
+//! The recent-height window
 //! tolerates asynchronous reports; accepting a height never adopts that report as
-//! the owned position. Coalescing keeps the latest absolute X/Z target and controls
-//! for one server step, not one step or allowance per received packet. Callers
-//! commit the corresponding transaction before clearing queued intent.
+//! the owned position. Four ordered positions preserve ordinary delivery bursts;
+//! they grant neither a server interval nor an allowance. Callers commit the
+//! corresponding transaction before removing one position. Correction discards
+//! pending intent only, preserving the current authoritative stamp and history.
 
 use ironleaf_integration::teleport_pending::MotionStamp;
 use ironleaf_sim::ground_locomotion::GroundControls;
@@ -19,7 +22,8 @@ pub(crate) struct MotionIngress {
     heights: [f64; RECENT_HEIGHTS],
     height_count: u8,
     next_height: u8,
-    pending_horizontal: Option<[f64; 2]>,
+    positions: [[f64; 3]; 4],
+    position_count: u8,
     deferred_controls: Option<GroundControls>,
     // Minted only by GameplaySlice::tick after its resource output commits.
     // This is a single reserved server interval, never accumulated peer credit.
@@ -36,7 +40,8 @@ impl MotionIngress {
             heights,
             height_count: 1,
             next_height: 1,
-            pending_horizontal: None,
+            positions: [[0.0; 3]; 4],
+            position_count: 0,
             deferred_controls: None,
             owed_tick: None,
         }
@@ -90,17 +95,44 @@ impl MotionIngress {
                 .any(matches)
     }
 
-    /// Coalesce a caller-validated absolute X/Z target, without advancing physics.
-    pub(crate) fn queue_horizontal(&mut self, target: [f64; 2]) {
-        self.pending_horizontal = Some(target);
+    /// Retain finite ordered intent without changing physics or overwriting a
+    /// previous packet on capacity refusal. Exact duplicates add no queue entry.
+    pub(crate) fn queue_position(&mut self, target: [f64; 3]) -> bool {
+        if target.iter().any(|value| !value.is_finite()) {
+            return false;
+        }
+        if self.last_position() == Some(target) {
+            return true;
+        }
+        let index = usize::from(self.position_count);
+        if index == self.positions.len() {
+            return false;
+        }
+        self.positions[index] = target;
+        self.position_count += 1;
+        true
     }
 
-    pub(crate) fn pending_horizontal(&self) -> Option<[f64; 2]> {
-        self.pending_horizontal
+    pub(crate) fn pending_position(&self) -> Option<[f64; 3]> {
+        (self.position_count != 0).then_some(self.positions[0])
+    }
+    pub(crate) fn last_position(&self) -> Option<[f64; 3]> {
+        self.position_count
+            .checked_sub(1)
+            .map(|index| self.positions[usize::from(index)])
+    }
+    pub(crate) fn pop_position(&mut self) {
+        if self.position_count != 0 {
+            self.positions
+                .copy_within(1..usize::from(self.position_count), 0);
+            self.position_count -= 1;
+            self.positions[usize::from(self.position_count)] = [0.0; 3];
+        }
     }
 
     pub(crate) fn clear_horizontal(&mut self) {
-        self.pending_horizontal = None;
+        self.positions = [[0.0; 3]; 4];
+        self.position_count = 0;
     }
 
     pub(crate) fn defer_controls(&mut self, controls: GroundControls) {
@@ -186,7 +218,7 @@ mod tests {
         for tick in 1..=7 {
             assert!(ingress.remember(stamp(tick as f64, tick)));
         }
-        ingress.queue_horizontal([10.0, 11.0]);
+        assert!(ingress.queue_position([10.0, 7.0, 11.0]));
         ingress.defer_controls(GroundControls::default());
         let mut current = stamp(7.0, 7);
         for index in 0..32 {
@@ -203,7 +235,7 @@ mod tests {
             (ingress.heights, ingress.height_count, ingress.next_height),
             before
         );
-        assert_eq!(ingress.pending_horizontal(), Some([10.0, 11.0]));
+        assert_eq!(ingress.pending_position(), Some([10.0, 7.0, 11.0]));
         assert_eq!(ingress.deferred_controls(), Some(GroundControls::default()));
         assert!(!ingress.accepts_vertical(-10.0, 100.0));
         assert!(ingress.remember(stamp(8.0, 8)));
@@ -212,33 +244,60 @@ mod tests {
     }
 
     #[test]
-    fn latest_intent_and_controls_coalesce_without_time_or_history_credit() {
+    fn ordered_intent_and_latest_controls_keep_time_and_history_unchanged() {
         let original = stamp(5.0, 42);
         let mut ingress = MotionIngress::new(original);
-        assert_eq!(ingress.pending_horizontal(), None);
+        assert_eq!(ingress.pending_position(), None);
         assert_eq!(ingress.deferred_controls(), None);
         let controls = GroundControls {
             crouching: true,
             sprinting: false,
             jump_requested: true,
         };
-        ingress.queue_horizontal([4.0, 6.0]);
+        assert!(ingress.queue_position([4.0, 5.0, 6.0]));
         ingress.defer_controls(GroundControls::default());
-        ingress.queue_horizontal([7.0, 9.0]);
+        assert!(ingress.queue_position([7.0, 6.0, 9.0]));
         ingress.defer_controls(controls);
-        assert_eq!(ingress.pending_horizontal(), Some([7.0, 9.0]));
+        assert_eq!(ingress.pending_position(), Some([4.0, 5.0, 6.0]));
+        assert_eq!(ingress.last_position(), Some([7.0, 6.0, 9.0]));
         assert_eq!(ingress.deferred_controls(), Some(controls));
         assert_eq!(ingress.stamp(), original);
         assert!(!ingress.accepts_vertical(6.0, 100.0));
         ingress.remember(stamp(5.25, 43));
-        assert_eq!(ingress.pending_horizontal(), Some([7.0, 9.0]));
+        assert_eq!(ingress.pending_position(), Some([4.0, 5.0, 6.0]));
+        ingress.pop_position();
+        assert_eq!(ingress.pending_position(), Some([7.0, 6.0, 9.0]));
         assert_eq!(ingress.deferred_controls(), Some(controls));
         ingress.clear_horizontal();
-        assert_eq!(ingress.pending_horizontal(), None);
+        assert_eq!(ingress.pending_position(), None);
         assert_eq!(ingress.deferred_controls(), Some(controls));
         ingress.clear_deferred_controls();
         assert_eq!(ingress.deferred_controls(), None);
         assert_eq!(ingress.stamp(), stamp(5.25, 43));
         assert!(ingress.accepts_vertical(5.0, 100.0));
+    }
+
+    #[test]
+    fn full_or_nonfinite_position_refuses_without_overwriting_any_retained_intent() {
+        let original = stamp(5.0, 42);
+        let mut ingress = MotionIngress::new(original);
+        for index in 0..4 {
+            assert!(ingress.queue_position([f64::from(index), 5.0, 3.0]));
+        }
+        let before = (ingress.positions, ingress.position_count);
+        assert!(ingress.queue_position([3.0, 5.0, 3.0])); // Exact duplicate.
+        assert!(!ingress.queue_position([4.0, 5.0, 3.0]));
+        assert!(!ingress.queue_position([f64::NAN, 5.0, 3.0]));
+        assert_eq!((ingress.positions, ingress.position_count), before);
+        assert_eq!(ingress.stamp(), original);
+        for index in 0..4 {
+            assert_eq!(
+                ingress.pending_position(),
+                Some([f64::from(index), 5.0, 3.0])
+            );
+            ingress.pop_position();
+        }
+        assert!(ingress.pending_position().is_none());
+        assert_eq!(ingress.stamp(), original);
     }
 }
