@@ -10,6 +10,7 @@ use ironleaf_integration::{
         FractionalRetirementFailure, FractionalSessionParts, FractionalSurvival,
         PreparedControlledInventory, PreparedSurvivalInventory, PreparedSurvivalMotion,
     },
+    mining_progress::{MiningProgress, PreparedMiningChange},
 };
 use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::inventory::{InventoryAction, InventoryLayout, InventorySession, ItemId, Stack};
@@ -114,6 +115,73 @@ impl SliceHost {
         self.owner
             .into_controlled_parts()
             .map_err(|owner| Self { owner })
+    }
+
+    /// Trusted connection initialization only. Retain the same progress across
+    /// actions; recreating it per packet would discard sequence/deadline state.
+    pub fn controlled_mining_progress(&self) -> Result<MiningProgress, ControlledError> {
+        self.owner.controlled_mining_progress()
+    }
+
+    pub fn prepare_controlled_start<'a>(
+        &self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<PreparedMiningChange<'a>, ControlledError> {
+        self.owner.prepare_controlled_start(progress, sequence, target)
+    }
+
+    pub fn prepare_controlled_pending_finish<'a>(
+        &self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<PreparedMiningChange<'a>, ControlledError> {
+        self.owner.prepare_controlled_pending_finish(progress, sequence, target)
+    }
+
+    pub fn prepare_controlled_cancel<'a>(
+        &self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<PreparedMiningChange<'a>, ControlledError> {
+        self.owner.prepare_controlled_cancel(progress, sequence, target)
+    }
+
+    /// Original combined custody/sequence guard; reserve all required output
+    /// before its commit(self), or drop it without publishing candidate state.
+    pub fn prepare_controlled_harvest<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        request: ControlledRequest,
+        sequence: Option<i32>,
+        target: BlockPos,
+    ) -> Result<PreparedControlledInventory<'a>, ControlledError> {
+        self.owner.prepare_controlled_harvest(progress, request, sequence, target)
+    }
+
+    pub fn prepare_controlled_pickup<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        request: ControlledRequest,
+        id: u64,
+    ) -> Result<PreparedControlledInventory<'a>, ControlledError> {
+        self.owner.prepare_controlled_pickup(progress, request, id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_controlled_placement<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        request: ControlledRequest,
+        sequence: i32,
+        support: BlockPos,
+        face: u8,
+        offhand: bool,
+    ) -> Result<PreparedControlledInventory<'a>, ControlledError> {
+        self.owner.prepare_controlled_placement(progress, request, sequence, support, face, offhand)
     }
 
     pub fn restore_resource_mode(
