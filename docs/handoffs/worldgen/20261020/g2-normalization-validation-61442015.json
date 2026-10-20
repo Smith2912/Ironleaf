@@ -1,0 +1,412 @@
+{
+  "schema": "original-g2-normalization-validation-v1",
+  "sealed_utc": "2026-10-20T03:36:22.2256130Z",
+  "branch": "codex/g2-unadjusted-normalization-20261020",
+  "dependency_base": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "source_ready_commit": "2fd22bc37ec3bb6e325baa462426a0730e2924e4",
+  "final_commit": "61442015ab83d82e3a34df51364a4e9ebee38459",
+  "clean_worktree": true,
+  "old_e69_ref": "e69d572b87ef2df8d1b5c5fac9ccecabb67546f8",
+  "contract_commit": "34fc1d5a9de5792cca73f88027fd62e455664792",
+  "contract_sha256": "1645ee4f1967bc091556074552091cd243187f72f55ae4724d62a79052a30416",
+  "matrix_sha256": "b4c15ffe2eec74f80457af2fb832e62f6ebeb5a50e3e050c1ee7062c0fd280ba",
+  "sources": [
+    {
+      "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\ironleaf-worldgen\\crates\\ironleaf-world\\src\\unadjusted_normalization.rs",
+      "bytes": 4924,
+      "raw_sha256": "b2093db64f45c6896139be784f0394f04dd0b98408951e27125248ec95e75798",
+      "lf_bytes": 4924,
+      "lf_sha256": "b2093db64f45c6896139be784f0394f04dd0b98408951e27125248ec95e75798",
+      "mtime_utc": "2026-10-20T03:33:51.5789509Z",
+      "relative_path": "crates/ironleaf-world/src/unadjusted_normalization.rs",
+      "git_blob": "6c6c8aabf640eeef7f61bc8d91d78674ced47ce5",
+      "unchanged_from_405": false
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\ironleaf-worldgen\\crates\\ironleaf-world\\tests\\unadjusted_normalization.rs",
+      "bytes": 14230,
+      "raw_sha256": "e8decdc3012c5430a6388e018888959a6b15d2eb067189bd5d6df19d7890cb24",
+      "lf_bytes": 14230,
+      "lf_sha256": "e8decdc3012c5430a6388e018888959a6b15d2eb067189bd5d6df19d7890cb24",
+      "mtime_utc": "2026-10-20T03:33:51.5864663Z",
+      "relative_path": "crates/ironleaf-world/tests/unadjusted_normalization.rs",
+      "git_blob": "fec9821a83ff0a372c006eeeb2d1c53d5a62acfb",
+      "unchanged_from_405": false
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\ironleaf-worldgen\\crates\\ironleaf-world\\src\\lib.rs",
+      "bytes": 9224,
+      "raw_sha256": "dd1a06577fb12119d9f0c819f574c7af23a24aa6b0e15cd0f05bdfa8370e4dd8",
+      "lf_bytes": 8962,
+      "lf_sha256": "b54ca48e4202a2c20079f96857439e4a13110697324daaecfa533527eb4958b0",
+      "mtime_utc": "2026-10-20T03:22:31.9070883Z",
+      "relative_path": "crates/ironleaf-world/src/lib.rs",
+      "git_blob": "26c0823bb012f5fafe1b95fb538525aa7198c770",
+      "unchanged_from_405": false
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\ironleaf-worldgen\\crates\\ironleaf-world\\src\\unadjusted_parameters.rs",
+      "bytes": 1182,
+      "raw_sha256": "0b2a2e1967254d0dc5c4396f47f2d1e782aacf69e76856ca1bc0b90d692881b5",
+      "lf_bytes": 1182,
+      "lf_sha256": "0b2a2e1967254d0dc5c4396f47f2d1e782aacf69e76856ca1bc0b90d692881b5",
+      "mtime_utc": "2026-10-19T22:15:02.6633242Z",
+      "relative_path": "crates/ironleaf-world/src/unadjusted_parameters.rs",
+      "git_blob": "5af92b50b38082fff9734a6462ef6197f88e4eb0",
+      "unchanged_from_405": true
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\ironleaf-worldgen\\crates\\ironleaf-world\\src\\amplitude_plan.rs",
+      "bytes": 4763,
+      "raw_sha256": "d8ca43e5fe30ca419e7660bf0c0093b6f8503646169142bdf20f7ad1b218110d",
+      "lf_bytes": 4763,
+      "lf_sha256": "d8ca43e5fe30ca419e7660bf0c0093b6f8503646169142bdf20f7ad1b218110d",
+      "mtime_utc": "2026-10-19T20:27:43.2701448Z",
+      "relative_path": "crates/ironleaf-world/src/amplitude_plan.rs",
+      "git_blob": "0f2f1c9c195dfc2a9116d0505503d96c36c3cb0f",
+      "unchanged_from_405": true
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\ironleaf-worldgen\\crates\\ironleaf-world\\src\\compensated_sum.rs",
+      "bytes": 2370,
+      "raw_sha256": "484ce8f26108a9bdd63a1d984c353a604edcf0f12125857ffeaf2057f4e9485a",
+      "lf_bytes": 2291,
+      "lf_sha256": "9d169794a9e2f4046e1da1dbf4b4fdec9933c932b45731b6d6556b15e660834f",
+      "mtime_utc": "2026-10-20T03:21:35.0418160Z",
+      "relative_path": "crates/ironleaf-world/src/compensated_sum.rs",
+      "git_blob": "21b7cbb155c061ff99beabec7f22c9ae8ce7f106",
+      "unchanged_from_405": true
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\ironleaf-worldgen\\crates\\ironleaf-world\\src\\normal_deviation.rs",
+      "bytes": 2641,
+      "raw_sha256": "90d5be68fff15ab80e38bc87ea36a7c4f9061469668c66a2a9eca120cf8cf6e9",
+      "lf_bytes": 2641,
+      "lf_sha256": "90d5be68fff15ab80e38bc87ea36a7c4f9061469668c66a2a9eca120cf8cf6e9",
+      "mtime_utc": "2026-10-19T20:45:38.3121901Z",
+      "relative_path": "crates/ironleaf-world/src/normal_deviation.rs",
+      "git_blob": "a564e13890fe86a27f4d0c8d1e677c7032fcc3e2",
+      "unchanged_from_405": true
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\ironleaf-worldgen\\crates\\ironleaf-world\\src\\normal_factor.rs",
+      "bytes": 1865,
+      "raw_sha256": "fc6b4efc48d6fbe4f84b8cc8af820cc8e7e5c06e0d05ca46fa2dac13d6ad3abb",
+      "lf_bytes": 1865,
+      "lf_sha256": "fc6b4efc48d6fbe4f84b8cc8af820cc8e7e5c06e0d05ca46fa2dac13d6ad3abb",
+      "mtime_utc": "2026-10-19T21:15:28.8006094Z",
+      "relative_path": "crates/ironleaf-world/src/normal_factor.rs",
+      "git_blob": "a3624e998aea6e1da2c44aee5b4345ddb736637e",
+      "unchanged_from_405": true
+    }
+  ],
+  "checks": {
+    "debug_passed": 22,
+    "debug_failed": 0,
+    "release_passed": 22,
+    "release_failed": 0,
+    "module_compile_fail_passed": 2,
+    "strict_world_all_target_clippy": "PASS",
+    "scoped_rustfmt_check": "PASS",
+    "missing_record_case": "G2-25 source invariant only; no safe malformed-plan injection",
+    "signed_reducer_case": "G2-26 retained existing helper test; not a mapped-target cancellation claim"
+  },
+  "process_receipts": [
+    {
+      "receipt": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-clippy-v2.process.json",
+        "bytes": 5310,
+        "raw_sha256": "89e2e51b4f69059d71f84aead24cd5f84939199fb920c80e1dd0b9f58aa84f3a",
+        "lf_bytes": 5175,
+        "lf_sha256": "0fde084c0f38d16b4df9d79afd36f8608000757cc16280de7ff861a1ec1ba077",
+        "mtime_utc": "2026-10-20T03:35:18.3487547Z"
+      },
+      "stage": "clippy",
+      "pid": 25192,
+      "exit_code": 0,
+      "stopped": true,
+      "pid_absent": true,
+      "timed_out": false,
+      "stdout": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-clippy-v2.stdout.log",
+        "bytes": 0,
+        "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "lf_bytes": 0,
+        "lf_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "mtime_utc": "2026-10-20T03:35:18.3086407Z"
+      },
+      "stderr": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-clippy-v2.stderr.log",
+        "bytes": 30007,
+        "raw_sha256": "99bfaab0426b08429de8689c62604d44fa38e13b13411f90b20d350e22290445",
+        "lf_bytes": 30007,
+        "lf_sha256": "99bfaab0426b08429de8689c62604d44fa38e13b13411f90b20d350e22290445",
+        "mtime_utc": "2026-10-20T03:35:18.3096402Z"
+      }
+    },
+    {
+      "receipt": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-debug-v1.process.json",
+        "bytes": 5330,
+        "raw_sha256": "45122511ce383a2d5e8f1498d253e6f79ae1c2c5958373a3b737e30245fe6cc4",
+        "lf_bytes": 5195,
+        "lf_sha256": "26fdabdb12033cbaad929c012c6f35ab2061267841776a2015c344f2fb528995",
+        "mtime_utc": "2026-10-20T03:33:59.3677488Z"
+      },
+      "stage": "debug",
+      "pid": 46328,
+      "exit_code": 101,
+      "stopped": true,
+      "pid_absent": true,
+      "timed_out": false,
+      "stdout": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-debug-v1.stdout.log",
+        "bytes": 0,
+        "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "lf_bytes": 0,
+        "lf_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "mtime_utc": "2026-10-20T03:33:59.2980256Z"
+      },
+      "stderr": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-debug-v1.stderr.log",
+        "bytes": 479,
+        "raw_sha256": "2e1d33168df433540406bf3a43e06e424a63897eb6e2d9aa76165ec24a491c75",
+        "lf_bytes": 479,
+        "lf_sha256": "2e1d33168df433540406bf3a43e06e424a63897eb6e2d9aa76165ec24a491c75",
+        "mtime_utc": "2026-10-20T03:33:59.2990259Z"
+      }
+    },
+    {
+      "receipt": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-debug-v2.process.json",
+        "bytes": 5328,
+        "raw_sha256": "e48a8280d1414e7251de8a1e85c7c156598cb546ce9c3386b9854b8985ad1c0a",
+        "lf_bytes": 5193,
+        "lf_sha256": "5544c47bc567c8a97dd994014c91db6e05843aa4b601ace6cf5c87ee81df7e0e",
+        "mtime_utc": "2026-10-20T03:34:34.8699176Z"
+      },
+      "stage": "debug",
+      "pid": 14720,
+      "exit_code": 0,
+      "stopped": true,
+      "pid_absent": true,
+      "timed_out": false,
+      "stdout": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-debug-v2.stdout.log",
+        "bytes": 1707,
+        "raw_sha256": "25c460e387d463b90702b9e860f3c16871d7567c12021392d8f02f32c0ddbda6",
+        "lf_bytes": 1707,
+        "lf_sha256": "25c460e387d463b90702b9e860f3c16871d7567c12021392d8f02f32c0ddbda6",
+        "mtime_utc": "2026-10-20T03:34:34.8225797Z"
+      },
+      "stderr": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-debug-v2.stderr.log",
+        "bytes": 2894,
+        "raw_sha256": "d5790b49e77d573daaa06936a5c19dc2c60c1579b84a1416a709420012c37ae2",
+        "lf_bytes": 2894,
+        "lf_sha256": "d5790b49e77d573daaa06936a5c19dc2c60c1579b84a1416a709420012c37ae2",
+        "mtime_utc": "2026-10-20T03:34:34.8225797Z"
+      }
+    },
+    {
+      "receipt": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-docs-v2.process.json",
+        "bytes": 5324,
+        "raw_sha256": "fc66feb66910d093b0f217060ce9ec1891e1e230eba1a7a67736f683d9903551",
+        "lf_bytes": 5189,
+        "lf_sha256": "21a735a3b0202dfd656d9b09cbe22b1bfa4fdf48b6223fc2d7976d26ac1946cb",
+        "mtime_utc": "2026-10-20T03:35:03.7470784Z"
+      },
+      "stage": "docs",
+      "pid": 11984,
+      "exit_code": 0,
+      "stopped": true,
+      "pid_absent": true,
+      "timed_out": false,
+      "stdout": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-docs-v2.stdout.log",
+        "bytes": 349,
+        "raw_sha256": "fd733eac15bc5baab4569876f288811341fc31b87710ba5cea50a754bcba0549",
+        "lf_bytes": 349,
+        "lf_sha256": "fd733eac15bc5baab4569876f288811341fc31b87710ba5cea50a754bcba0549",
+        "mtime_utc": "2026-10-20T03:35:03.7048261Z"
+      },
+      "stderr": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-docs-v2.stderr.log",
+        "bytes": 1303,
+        "raw_sha256": "ea097314ec423d3fa851141ed1005de292bd356df9c85a973b9186160daf40e2",
+        "lf_bytes": 1303,
+        "lf_sha256": "ea097314ec423d3fa851141ed1005de292bd356df9c85a973b9186160daf40e2",
+        "mtime_utc": "2026-10-20T03:35:03.7058261Z"
+      }
+    },
+    {
+      "receipt": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-fmt-check-v2.process.json",
+        "bytes": 5204,
+        "raw_sha256": "4cb60ad9a02033a74bb0cd171048ab541d12a36472525d5c35505a2189d64ad0",
+        "lf_bytes": 5074,
+        "lf_sha256": "d0b1abf24b1ea11fd8dccc1e0d348ff36ab1cffa03a53aedae102c13a4f791d4",
+        "mtime_utc": "2026-10-20T03:35:24.8226914Z"
+      },
+      "stage": "fmt-check",
+      "pid": 13052,
+      "exit_code": 0,
+      "stopped": true,
+      "pid_absent": true,
+      "timed_out": false,
+      "stdout": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-fmt-check-v2.stdout.log",
+        "bytes": 0,
+        "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "lf_bytes": 0,
+        "lf_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "mtime_utc": "2026-10-20T03:35:24.8065893Z"
+      },
+      "stderr": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-fmt-check-v2.stderr.log",
+        "bytes": 0,
+        "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "lf_bytes": 0,
+        "lf_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "mtime_utc": "2026-10-20T03:35:24.8076923Z"
+      }
+    },
+    {
+      "receipt": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-format-v1.process.json",
+        "bytes": 5179,
+        "raw_sha256": "9b3543896fd421ba0c38a556ae4fe410698486a0d63ced3044dffbb5f57a8f26",
+        "lf_bytes": 5050,
+        "lf_sha256": "35c1bb0b878000126e9fa31d187baa7ab4f5fd95b1abe8a3602523ffa3baa816",
+        "mtime_utc": "2026-10-20T03:33:51.6837496Z"
+      },
+      "stage": "format",
+      "pid": 28224,
+      "exit_code": 0,
+      "stopped": true,
+      "pid_absent": true,
+      "timed_out": false,
+      "stdout": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-format-v1.stdout.log",
+        "bytes": 0,
+        "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "lf_bytes": 0,
+        "lf_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "mtime_utc": "2026-10-20T03:33:51.6348577Z"
+      },
+      "stderr": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-format-v1.stderr.log",
+        "bytes": 0,
+        "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "lf_bytes": 0,
+        "lf_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "mtime_utc": "2026-10-20T03:33:51.6358562Z"
+      }
+    },
+    {
+      "receipt": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-release-v2.process.json",
+        "bytes": 5352,
+        "raw_sha256": "d20ef7108bc1f1b85ba6a800130cf7e10c00a3c9f208e17db61653919f1926e3",
+        "lf_bytes": 5216,
+        "lf_sha256": "8fa96da6893dcd65640b5807e6be2dd65c4bbd4aa3545a3c7d17e493832a0d32",
+        "mtime_utc": "2026-10-20T03:34:50.9054733Z"
+      },
+      "stage": "release",
+      "pid": 23380,
+      "exit_code": 0,
+      "stopped": true,
+      "pid_absent": true,
+      "timed_out": false,
+      "stdout": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-release-v2.stdout.log",
+        "bytes": 1707,
+        "raw_sha256": "25c460e387d463b90702b9e860f3c16871d7567c12021392d8f02f32c0ddbda6",
+        "lf_bytes": 1707,
+        "lf_sha256": "25c460e387d463b90702b9e860f3c16871d7567c12021392d8f02f32c0ddbda6",
+        "mtime_utc": "2026-10-20T03:34:50.8610107Z"
+      },
+      "stderr": {
+        "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-normalization-release-v2.stderr.log",
+        "bytes": 2713,
+        "raw_sha256": "8484a8cef1883dd8ef3d7e9cbcad4b2e59581c55add467f66dad643e1ccb733f",
+        "lf_bytes": 2713,
+        "lf_sha256": "8484a8cef1883dd8ef3d7e9cbcad4b2e59581c55add467f66dad643e1ccb733f",
+        "mtime_utc": "2026-10-20T03:34:50.8620107Z"
+      }
+    }
+  ],
+  "target_artifacts": [
+    {
+      "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\resource-client-loop-candidate\\target\\debug\\deps\\unadjusted_normalization-fb5909f8f98cccdb.exe",
+      "bytes": 816128,
+      "sha256": "609f211d29ed9dd357d1513030ecc6c115c9136aa4ce108f02de6edcd2053832"
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\resource-client-loop-candidate\\target\\release\\deps\\unadjusted_normalization-04920ad7a4f9e966.exe",
+      "bytes": 747008,
+      "sha256": "723a9f652a7fa06b97e94e2f9ba9cef0f35c1863c5aa1288443b8639d1c10df3"
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\resource-client-loop-candidate\\target\\debug\\deps\\libironleaf_world-65d9bd0b26ffba8a.rlib",
+      "bytes": 6394754,
+      "sha256": "7fab728c80afd602913a0bffda7df673af3025f43df0448d7350eae92fc0ac39"
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\resource-client-loop-candidate\\target\\release\\deps\\libironleaf_world-e9beeb022527879b.rlib",
+      "bytes": 603776,
+      "sha256": "81e188230cf28d8dd3010b367347b0b66e7325c387360cce45db25e96a9e5547"
+    }
+  ],
+  "runners": [
+    {
+      "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\run_g2_normalization_check_v1.ps1",
+      "bytes": 5802,
+      "raw_sha256": "a25f1795a8a5ef78d87af5a6574cbcb35cc0fcadda1586ba151808f6c9e28ae3",
+      "lf_bytes": 5802,
+      "lf_sha256": "a25f1795a8a5ef78d87af5a6574cbcb35cc0fcadda1586ba151808f6c9e28ae3",
+      "mtime_utc": "2026-10-20T03:33:50.4084928Z"
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\run_g2_normalization_check_v2.ps1",
+      "bytes": 5802,
+      "raw_sha256": "28383757ac59a3b4ab0379873682bdecbe64c81624c28d5e64d909bc1175ef6f",
+      "lf_bytes": 5802,
+      "lf_sha256": "28383757ac59a3b4ab0379873682bdecbe64c81624c28d5e64d909bc1175ef6f",
+      "mtime_utc": "2026-10-20T03:34:22.7380935Z"
+    }
+  ],
+  "readiness": {
+    "path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-19\\task-2\\evidence\\g2-unadjusted-normalization-source-readiness-20261020.json",
+    "bytes": 5872,
+    "raw_sha256": "d326f6a8eb1b84cb93c01d9e778a5a048646d02db939df8dedb323f47d8e64d5",
+    "lf_bytes": 5756,
+    "lf_sha256": "17a67ad1414a7642d727dd9feee3ab5423e9f66932c059a7bc9bbc2710cb2db5",
+    "mtime_utc": "2026-10-20T03:28:13.0280330Z"
+  },
+  "current_source_evidence": [
+    "debug-v2 stderr records Dirty ironleaf-world, Compiling ironleaf-world and rustc current worktree src/lib.rs before 22 passing cases",
+    "release-v2 stderr records Dirty ironleaf-world, Compiling ironleaf-world and optimized rustc current worktree src/lib.rs before 22 passing cases",
+    "scoped formatter did not change lib.rs bytes or its 03:22:31.9070883Z mtime; no unchanged-byte refresh occurred"
+  ],
+  "deviations": [
+    "CIM process inventory unavailable in restricted context; Get-Process fallback found zero compiler processes before cache use",
+    "debug-v1 Cargo exit101 before compile: read-only global cache DB warning and reserved target .cargo-build-lock access denied; retained. Same bounded route with per-command filesystem escalation passed in debug-v2"
+  ],
+  "all_owned_jobs_stopped": true,
+  "all_owned_jobs_timed_out": false,
+  "compiler_process_count_at_seal": 0,
+  "compiler_slot_and_target_release": "All G2 jobs stopped; slot one and exclusive existing target reservation released with this receipt, no more compilation authorized",
+  "gaps": [
+    "G1 concrete collection/Head/map/encounter-order and source-to-binary links remain open",
+    "Unproved compound target/deviation/factor bits left unasserted per 26-case matrix; no constructor-output-generated expected oracle",
+    "No legacy or adjusted-modern normalization, arbitrary mode/caller target/external plan, range, sampler, seed routing or terrain",
+    "No fresh foreign body/docs lookup, worksheet, native/game/JVM/reference execution, push or deployment"
+  ],
+  "genuine_vanilla_fixtures": 0,
+  "paired_generated_chunk_comparisons": 0,
+  "genuine_mismatch_count": null,
+  "independent_source_review": "Pending owner-routed review of final exact three paths",
+  "full_workspace_or_linux_qualification": "Not run by this worker; integration owner retains those checks"
+}

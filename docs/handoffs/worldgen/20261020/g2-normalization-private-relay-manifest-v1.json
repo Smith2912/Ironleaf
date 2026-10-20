@@ -1,0 +1,18 @@
+{
+  "schema": "ironleaf-original-g2-normalization-private-relay-v1",
+  "repository": "Smith2912/Ironleaf",
+  "repository_id": 1403846530,
+  "private": true,
+  "checked_source_commit": "61442015ab83d82e3a34df51364a4e9ebee38459",
+  "source_branch": "codex/g2-unadjusted-normalization-20261020",
+  "dependency_base": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "seal": {
+    "path": "docs/handoffs/worldgen/20261020/g2-normalization-validation-61442015.json",
+    "bytes": 20718,
+    "sha256": "2a48fe4dbc0054b63fbb07922a4933e0b747be6731337e7164703ea88e8e12b3",
+    "preservation": "Original UTF-8 bytes including CRLF retained without Git text filters"
+  },
+  "contents": "Original source-free validation seal and this minimal manifest only. Original seven process receipts, failed first attempt, raw logs and runners remain in the original Windows task evidence directory; their identities are cataloged in the seal.",
+  "execution": "No compilation, formatter, worksheet, foreign-source read, game/JVM/reference run, merge or deployment performed for this relay. Compiler reservation remains released.",
+  "limits": "Owner-reported G2 Windows composition qualification; independent integration/source review remains pending. G1 stream/source-to-binary and genuine vanilla chunk comparison gaps remain open."
+}
