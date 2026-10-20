@@ -8,8 +8,8 @@ use ironleaf_integration::{
 use ironleaf_java::{
     gameplay::{self, ClientboundGameplay, GameplayError, GameplayLimits, GameplayPayload},
     gameplay_inventory::{
-        self, ContainerContent, InventoryCodecError, InventoryLimits, InventoryPayload,
-        InventoryStack,
+        self, ContainerContent, ContainerContentEnvelope, InventoryCodecError, InventoryLimits,
+        InventoryPayload, InventoryStack,
     },
     item_entities::{self, EntityCodecError, ItemEntityPacket},
     packed_position::{self, PackedPositionError},
@@ -61,8 +61,9 @@ pub enum ControlledMenuRole {
     Hotbar(usize),
     Offhand,
 }
-/// Read-only projection values, not custody. No container/state identity or
-/// encoder conversion is provided; the existing player encoder stays separate.
+/// Read-only projection values, not custody. The values carry no container/state
+/// identity; explicit staging below uses caller-bound metadata and a separate
+/// codec. The existing player encoder stays separate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlledMenuProjection {
     kind: ControlledMenuKind,
@@ -269,6 +270,54 @@ impl FiniteSurvivalBindings {
                 .recipe_preview()
                 .map_err(|_| SurvivalProjectionError::Preview)?,
         )
+    }
+    /// Stage a content BODY from the current owner and caller-bound codec
+    /// metadata. This does not validate an active container/state lifecycle or
+    /// grant send authority. It reserves no other transaction outputs.
+    pub fn stage_current_menu_content(
+        &self,
+        view: &ControlledSnapshot<'_>,
+        container_id: i32,
+        state_id: i32,
+        limits: InventoryLimits,
+    ) -> Result<Vec<u8>, SurvivalProjectionError> {
+        Self::stage_menu_content(self.project_current(view)?, container_id, state_id, limits)
+    }
+    /// Borrow the same prepared candidate through projection and bounded
+    /// encoding. Failure leaves the guard available for discard/retry; success
+    /// returns only staged bytes and neither commits nor publishes the action.
+    pub fn stage_prepared_menu_content(
+        &self,
+        candidate: &PreparedControlledInventory<'_>,
+        container_id: i32,
+        state_id: i32,
+        limits: InventoryLimits,
+    ) -> Result<Vec<u8>, SurvivalProjectionError> {
+        Self::stage_menu_content(
+            self.project_prepared(candidate)?,
+            container_id,
+            state_id,
+            limits,
+        )
+    }
+    fn stage_menu_content(
+        projection: ControlledMenuProjection,
+        container_id: i32,
+        state_id: i32,
+        limits: InventoryLimits,
+    ) -> Result<Vec<u8>, SurvivalProjectionError> {
+        gameplay_inventory::encode_container_content(
+            &ContainerContentEnvelope {
+                container_id,
+                content: ContainerContent {
+                    state_id,
+                    slots: projection.slots,
+                    carried: projection.cursor,
+                },
+            },
+            limits,
+        )
+        .map_err(SurvivalProjectionError::Inventory)
     }
     fn project_menu(
         &self,
