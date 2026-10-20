@@ -1,0 +1,127 @@
+{
+  "process_result": {"pid": 737498, "exit_code": 0, "elapsed_seconds": 0.050296026, "stopped": true, "absence_checked": true, "source_reader_invocations": 1},
+  "receipt_correction_history": {"prior_v1_sha256": "43ab53a030f52e74b19de558d61718359c0c552c99fc2195f7ed4f3eba153915", "correction": "Central entry count report variable was shadowed by lexical lookahead; corrected to15227 from retained same-archive-hash central metadata. No archive reread or expanded source exposure. Prior receipts preserved.", "prior_v2_sha256": "24c8186205890bed3a7f5d8bf183f53896ffc74a6a847fdb86e5049fa0350ace", "prior_v2_header_correction": "Actual v2 size5262, not manually printed5260; body/hash unchanged."},
+  "status": "PASSED_FINITE_SUM_METHOD_FACTS_ONLY",
+  "observed_utc": "2026-10-19T21:33:47.630304+00:00",
+  "owned_pid": 737498,
+  "scope": "Pinned unique sum method only; no implementation body returned or saved, no delegate/helper/other source entry inspected. Lexical brace scan accounts for comments, escaped strings and chars; Unicode escape ambiguity fails closed.",
+  "release": {
+    "sha256": "44be64b383baa18668afefbe9a780ae3a9d730a066eaaa92500f77bd1e4b934c",
+    "stable": true
+  },
+  "archive": {
+    "path": "/workspace/tooling/temurin25/lib/src.zip",
+    "bytes": 53031373,
+    "sha256": "657dc2b53da098d8053f28284eb275a4394e05849fda89ea90ef8adc3a2b87a8",
+    "before": {
+      "device": 27,
+      "inode": 9223372036856031467,
+      "mode": "0o600",
+      "uid": 1000,
+      "gid": 1000,
+      "bytes": 53031373,
+      "mtime_ns": 1787086035000000000,
+      "ctime_ns": 1787086035000000000
+    },
+    "after": {
+      "device": 27,
+      "inode": 9223372036856031467,
+      "mode": "0o600",
+      "uid": 1000,
+      "gid": 1000,
+      "bytes": 53031373,
+      "mtime_ns": 1787086035000000000,
+      "ctime_ns": 1787086035000000000
+    },
+    "stable": true,
+    "ordinary_literal_ancestry_no_symlinks": true,
+    "central_directory_bytes": 1562658,
+    "central_entry_count": 15227,
+    "no_zip64_encryption_duplicates": true
+  },
+  "entry": {
+    "path": "java.base/java/util/stream/DoublePipeline.java",
+    "compressed_bytes": 4665,
+    "uncompressed_bytes": 25061,
+    "crc32": "d8450d17",
+    "local_header_offset": 6870191,
+    "sha256": "b2712fc83b352d95a89083b302d8134369332a7ab2571b0de683fefc846dc173",
+    "local_header_crc_sizes_and_eof_verified": true
+  },
+  "admitted_method": {
+    "signature": "public final double sum() {",
+    "first_line": 444,
+    "last_line": 466,
+    "lines": 23,
+    "utf8_bytes": 1104,
+    "sha256": "b4c6e11e10fb3c859cc60a0a1fd64951ac00cf95670c08561c178c0a6305d9fe",
+    "span_convention": "Starts at public keyword on declaration line, ends immediately after balanced closing brace; excludes leading indentation and trailing newline.",
+    "body_exported_or_saved": false
+  },
+  "finite_facts": {
+    "accumulator": "One freshly allocated three-element primitive double array per reduction supplier; Java array initialization supplies positive-zero values. No input-count or value filter is written in this method.",
+    "field_roles_observable_here": {
+      "0": "Right partial value supplied first to the compensation delegate during combination; exact delegate-maintained meaning remains outside this admission.",
+      "1": "Right partial correction supplied with unary negation to the same delegate second; exact maintenance algorithm unresolved.",
+      "2": "Separately accumulates each stream value by addition; combination adds the right partial field2 into left field2."
+    },
+    "element_operation_order": [
+      "Call Collectors.sumWithCompensation with the owned accumulator and incoming double.",
+      "Then add that same incoming double into accumulator field2."
+    ],
+    "partial_combination_order": [
+      "Call compensation delegate with left accumulator and right field0.",
+      "Call it again with left accumulator and negated right field1.",
+      "Then add right field2 into left field2."
+    ],
+    "completion": "Pass the collected array to Collectors.computeFinalSum and return its result.",
+    "zero_and_specials": "No explicit zero, signed-zero, NaN or infinity test/branch/fallback appears in this method. Empty-stream final value and nonfinite/signed-zero behavior require the unresolved finalization and compensation delegates; positive-zero supplier storage alone does not establish final returned semantics.",
+    "parallel_order_limit": "The method supplies these reduction callbacks; partition/traversal/scheduling and cross-partition reproducibility are not established by inspecting this method alone."
+  },
+  "unresolved_named_delegates": [
+    {
+      "name": "collect",
+      "status": "Enclosing stream reduction machinery; not followed."
+    },
+    {
+      "name": "Collectors.sumWithCompensation",
+      "status": "Three lexical call sites, maintenance/arithmetic body not admitted or inspected."
+    },
+    {
+      "name": "Collectors.computeFinalSum",
+      "status": "One call site; final zero/nonfinite handling body not admitted or inspected."
+    }
+  ],
+  "exposure": {
+    "entry_decompressed_opaque_for_hash": true,
+    "entry_utf8_decoded_for_bounded_selector": true,
+    "semantic_span_only": "sum declaration and balanced method",
+    "retained_initial_license_lines": [
+      1,
+      24
+    ],
+    "retained_license": "GPL version2 only with Classpath exception notice; no clean-room, equivalence, rights-clearance or vanilla parity claim.",
+    "other_entry_bodies_read": 0,
+    "method_body_not_persisted": true
+  },
+  "limits": {
+    "outer_timeout_seconds": 30,
+    "internal_seconds": 27,
+    "method_lines": 64,
+    "method_utf8_bytes": 8192,
+    "opaque_entry_cap": 32768,
+    "central_bytes": 8388608,
+    "central_entries": 50000
+  },
+  "not_performed": [
+    "compiler",
+    "JVM",
+    "Docker",
+    "network",
+    "game",
+    "reference_capture",
+    "rearm",
+    "operator_consent",
+    "product_JDK_or_capture_mutation"
+  ]
+}

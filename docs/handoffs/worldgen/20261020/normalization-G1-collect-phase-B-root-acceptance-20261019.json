@@ -1,0 +1,180 @@
+{
+  "schema": "ironleaf-G1-phase-B-root-acceptance-v1",
+  "utc": "2026-10-19T23:25:49.012102+00:00",
+  "status": "ACCEPTED_ONE_METHOD_PREPARED_SOURCE_FACTS_ONLY",
+  "receipt": {
+    "path": "normalization-G1-collect-phase-B-final.json",
+    "bytes": 15465,
+    "sha256": "4983f7e3dfe135cfebe2ee256f6f3568c337cda358439f4c0d3bdaf5a1a3fc94"
+  },
+  "raw_leaf_big_integers_preserved": true,
+  "method": {
+    "bytes": 449,
+    "end_convention": "Matching closing brace included; trailing whitespace excluded.",
+    "end_line_one_based": 545,
+    "end_utf8_byte_exclusive": 19731,
+    "lines_including_header": 11,
+    "sha256": "defe929f057f0bba77aac114c839ea8ff5334819399b7c4d00545ae5b89d14a9",
+    "start_line_one_based": 535,
+    "start_utf8_byte_zero_based": 19282
+  },
+  "reader_pid": 781124,
+  "stopped": true,
+  "finite_facts": {
+    "CB1": {
+      "delegated_checks": "Factory/evaluator checks, allocation and callback behavior remain unresolved; no callee followed.",
+      "direct_guard": {
+        "anchor": {
+          "end_utf8_byte_exclusive": 19500,
+          "line_one_based": 539,
+          "source_identifier": "Objects.requireNonNull",
+          "start_utf8_byte_zero_based": 19478
+        },
+        "argument": "combiner",
+        "identifier": "Objects.requireNonNull"
+      },
+      "formal_source_roles": [
+        {
+          "name": "supplier",
+          "role": "supplied state/container creation callback; invocation details delegated and unfollowed",
+          "source_type": "Supplier<R>"
+        },
+        {
+          "name": "accumulator",
+          "role": "supplied state/value accumulation callback; invocation details delegated and unfollowed",
+          "source_type": "ObjDoubleConsumer<R>"
+        },
+        {
+          "name": "combiner",
+          "role": "supplied two-state combination callback used by visible adapter",
+          "source_type": "BiConsumer<R, R>"
+        }
+      ],
+      "returned_source_type": "R (method generic source type; JVMdescriptor not inferred)",
+      "supplier_accumulator_direct_checks_visible": false,
+      "visible_order": [
+        "Direct null guard on supplied combiner",
+        "Create a two-operand callback adapter",
+        "Build a double-reduction terminal expression from supplier, accumulator and adapter, then pass that expression to the unqualified evaluator and return its result"
+      ]
+    },
+    "CB2": {
+      "adapter_invoked_directly_by_outer_method": false,
+      "adapter_source_type": "BinaryOperator<R>",
+      "callback_anchor": {
+        "end_utf8_byte_exclusive": 19595,
+        "line_one_based": 541,
+        "source_identifier": "combiner.accept",
+        "start_utf8_byte_zero_based": 19580
+      },
+      "callback_before_return": true,
+      "callback_member": "accept",
+      "callback_operand_order": [
+        "left",
+        "right"
+      ],
+      "formal_operands_in_order": [
+        "left",
+        "right"
+      ],
+      "local_adapter_identifier": "operator",
+      "mutation_and_alias_limit": "The visible callback receives both operands; whether either is mutated, null, identical or otherwise aliased is not established here. Returning the first operand does not prove its mutation or distinctness.",
+      "returned_alias": "The first adapter operand is returned after the supplied callback invocation. No fresh result is constructed visibly in the adapter.",
+      "supplied_callback_identifier": "combiner"
+    },
+    "CB3": {
+      "delegation_order": "The nested factory expression supplies the single evaluator argument; evaluator/factory implementations are not inspected.",
+      "evaluator": {
+        "JVM_descriptor": null,
+        "anchor": {
+          "end_utf8_byte_exclusive": 19669,
+          "line_one_based": 544,
+          "source_identifier": "evaluate",
+          "start_utf8_byte_zero_based": 19661
+        },
+        "concrete_receiver": null,
+        "declaring_class": null,
+        "explicit_receiver_spelling": null,
+        "resolved_overload": null,
+        "source_argument": "the factory-call result",
+        "source_identifier": "evaluate"
+      },
+      "factory": {
+        "JVM_descriptor": null,
+        "anchor": {
+          "end_utf8_byte_exclusive": 19690,
+          "line_one_based": 544,
+          "source_identifier": "ReduceOps.makeDouble",
+          "start_utf8_byte_zero_based": 19670
+        },
+        "declaring_class": null,
+        "resolved_overload": null,
+        "source_argument_order": [
+          "supplier",
+          "accumulator",
+          "operator"
+        ],
+        "source_identifier": "ReduceOps.makeDouble"
+      },
+      "outer_return": "Returns the evaluator result with source return type R; no identity or allocation guarantee about that terminal result is established."
+    },
+    "CB4": {
+      "combination_site": "The supplied combiner invocation appears inside the locally constructed callback adapter. The outer method passes this adapter to a factory; whether/when/how it is invoked is delegated.",
+      "mode_traversal_evaluator_work": "Unresolved; absence of direct branches/traversal here does not select sequential or parallel execution.",
+      "reduction_tree_or_cross_partition_order": null,
+      "sequential_execution_proved": false,
+      "visible_direct_outer_combination_invocation": false,
+      "visible_element_traversal": false,
+      "visible_encounter_order_establishment": false,
+      "visible_execution_mode_test": false,
+      "visible_input_partitioning": false
+    },
+    "CB5": {
+      "G1_route_closed": false,
+      "G2_constructor_contract_closed": false,
+      "new_delegate_follows": 0,
+      "no_new_selector_or_span_invented": true,
+      "unresolved_before_constructor_equivalence": [
+        "Actual constructor stream creation and concrete source receiver",
+        "Actual mapToDouble mapping and concrete receiver",
+        "Spliterator/encounter order and source traversal",
+        "Terminal factory/evaluator resolved ownership, overloads and behavior",
+        "Execution-mode selection, partitioning and combination/reduction tree",
+        "Prepared JDK source-to-binary/runtime linkage",
+        "Actual constructor target expression/order versus Ironleaf caller-ordered sum"
+      ]
+    }
+  },
+  "accurate_exposure": {
+    "full_pinned_entry_decompressed_in_memory": true,
+    "method_body_rendered": false,
+    "method_body_semantically_analyzed": true,
+    "phase_B_authority": "one measured collect method CB1-CB5 only",
+    "plaintext_bytes_processed_in_memory": 25061,
+    "plaintext_persisted": false,
+    "selected_method_semantic_bytes": 449,
+    "selected_method_semantic_lines": 11,
+    "selected_methods": 1,
+    "whole_entry_lexical_structural_scan": true
+  },
+  "license_provenance": {
+    "Classpath_exception_marker_observed": true,
+    "GPLv2_only_marker_observed": true,
+    "copyright_holder_identifier_observed": "Oracle",
+    "copyright_years_observed": [
+      "2013",
+      "2025"
+    ],
+    "initial_comment_span": {
+      "bytes": 1212,
+      "end_line_one_based": 24,
+      "end_utf8_byte_exclusive": 1212,
+      "sha256": "7bd3b0256351cf591401365ba8d7a6c9f1d73d7b90725f342630f8834f55609d",
+      "start_line_one_based": 1,
+      "start_utf8_byte_zero_based": 0
+    },
+    "verbatim_license_exported": false
+  },
+  "remaining": "Actual constructor stream origin/mode, concrete dispatch, traversal/reduction order and runtime linkage remain unresolved. Separate bounded proposal required before following any source. No constructor implementation or parity claim.",
+  "v5": "Direct human approval still pending; no rearm/runtime authority."
+}

@@ -1,0 +1,78 @@
+{
+  "schema": "ironleaf-original-generation-route-inventory-v1",
+  "status": "READ_ONLY_IMMUTABLE_SOURCE_INVENTORY_NOT_VANILLA_PARITY",
+  "source_commit": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "read_worktree": "C:/Users/theso/Documents/ChatGPT/Ironleaf/candidate-observation-export-candidate",
+  "read_worktree_branch": "codex/candidate-observation-export-20261019",
+  "scope": "One bounded inventory of original Git source at the immutable commit, reusing earlier route findings. No foreign bodies, new agent, build, test, implementation or live change.",
+  "routes": [
+    {
+      "entry": "crates/ironleaf-playtest-host/src/assembly.rs:50 assemble_gameplay",
+      "path": [
+        "ResourceYard -> resource_yard.rs:81 assemble_resource_yard_with_policy",
+        "assembly.rs:438 host",
+        "ironleaf-integration/src/survival_slice.rs:70 initialize_survival_slice",
+        "ironleaf-integration/src/flat_initialization.rs:62 initialize_mapped_flat_chunk",
+        "ironleaf-world/src/flat.rs:47 initialize_flat_chunk"
+      ],
+      "behavior": "Fresh authored yard. FlatSpec contains position/base_y/height/default/fill and no seed or generator settings. Current host builds a three-layer y=-2..0 slab and explicit wall. Restore uses saved state rather than this fresh constructor.",
+      "identity": "FlatContext dimension_id=0, biome_id=0, minimum_y=-64, maximum_y=319. Later BootstrapSpec seed=0/sea_level=63 does not derive terrain."
+    },
+    {
+      "entry": "crates/ironleaf-world/src/generation.rs:52 generate_chunk",
+      "integration": [
+        "crates/ironleaf-integration/src/generation.rs:25 generate_editor",
+        "crates/ironleaf-integration/src/generation.rs:56 generate_session_chunk"
+      ],
+      "behavior": "Separate bounded random-column prototype: custom column_seed mix, JavaRandom48 and 256 random heights. Explicitly not Java world-seed derivation. Current playable assembly does not select it."
+    }
+  ],
+  "implemented_components": [
+    "JavaRandom48 and Java numeric helpers; xoroshiro engine; coordinate seeding and positional factories.",
+    "Injected/seeded Perlin states, supplied ordered octave layers and supplied modern pair assembly.",
+    "Unadjusted parameters, amplitude plan, compensated sum, deviation estimate and supplied-target factor components.",
+    "Sparse block storage/snapshots, negative coordinate partitioning, staging/editor/session adapters and protocol projection.",
+    "Complete-fixture validator/matrix runner plus partial saved-observation comparator and original candidate snapshot adapter."
+  ],
+  "implementation_limits": [
+    "perlin_construction.rs explicitly does not choose world seed, dimension, positional stream or octave recipe.",
+    "positional_random.rs explicitly lacks name/string hashing and world-stream selection.",
+    "normal_noise.rs requires both Perlin states and normalization factor supplied by caller; normal_factor.rs does not derive target stream reduction.",
+    "ChunkSnapshot carries position/default_state/numeric entries; it contains no complete generation biome, heightmap, feature/structure or neighbor history.",
+    "candidate_chunk.rs:229 projects fixed biome ID0 for wire sections. This is not an independently generated native-quart biome sampler.",
+    "Numeric/source/unit qualification is narrower than genuine generated-chunk parity."
+  ],
+  "missing_normal_pipeline": [
+    "Qualified effective normal-Overworld settings and world/dimension/named-stream routing.",
+    "G1 actual ordered target fold and G2 full constructor normalization assembly.",
+    "Integrated density router, climate/biome sampling, terrain filling and surfaces.",
+    "Caves/carvers, aquifers, ores, vegetation, configured/placed features and structures.",
+    "Generation statuses/operation order, generated metadata and actual neighbor dependency coverage.",
+    "Remaining dimension generation and full candidate all-domain export."
+  ],
+  "next_milestone": {
+    "ownership": "Existing integration owner allocates shared exports/compiler/capture. Existing worldgen worker retains G1/G2 implementation; do not duplicate.",
+    "immediate": "Close qualified G1 actual constructor/encounter-order facts, then compose the existing worker's G2 normalization section across the five already verified modules. Preserve IEEE behavior, errors and stage order; no caller-supplied-target workaround.",
+    "boundary": "That constructor milestone alone is not a normal terrain generator. A later coherent settings/density/biome/terrain path must enter the actual generation owner before normal-Overworld candidate identity can be qualified."
+  },
+  "comparison_contract": {
+    "rust_adapter": "crates/ironleaf-world/examples/export_snapshot_observation.rs reads original ILCS snapshot bytes and produces an original JSON view; it does not generate a world.",
+    "partial_adapter": "scratch/candidate-observation-export/export_observation.py. Requires qualified raw/view linkage, actual source/configuration/export provenance, complete semantic mapping, explicit vertical scope and exact effective identity. Emits generation-snapshot; biomes remain unmeasured when unsupported.",
+    "comparator": "scratch/vanilla-observation-compare/compare_observations.py. Frozen ironleaf-partial-domain-v1 identity and sample domain; exact identity/phase admission. Saved reference remains post-stop-saved-state.",
+    "prohibition": "Do not stamp minecraft:noise/normal settings onto FlatSpec or custom random columns to pass identity admission.",
+    "full_matrix": "scratch/worldgen-parity-matrix reuses complete fixture-v1 validation. Requires complete blocks/native-quart biomes/heightmaps/seven metadata domains/neighbor links and qualified frozen-before-ticks scope.",
+    "current_candidate_commits": {
+      "snapshot_export": "9f81d4e5e03658d3e940a0de4264011d5f466311",
+      "matrix": "50e1ebc3d67af9e4a738f16dc3a2c2a372367804"
+    }
+  },
+  "evidence": {
+    "git_object_verified": true,
+    "new_candidate_or_reference_program_runs": 0,
+    "genuine_fixtures": 0,
+    "paired_comparisons": 0,
+    "generation_mismatches": null,
+    "worldgen_parity": false
+  },
+  "next_capture_step": "Prioritize actual sole-owner result. ROOT separately allocates raw-bundle reads/semantic qualification under the existing postcapture proposal. No extra capture, decoder, source lookup or resource grant follows from this inventory."
+}

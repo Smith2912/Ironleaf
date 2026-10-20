@@ -1,0 +1,65 @@
+{
+  "schema": "ironleaf-worldgen-cloud-handoff-evidence-v1",
+  "source_base": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "guidance_source": "55331382113787f95046f3745ded44bb0dbe9192",
+  "files": [
+    {
+      "path": "normalization-G1-local-reference-facts-20261020.json",
+      "bytes": 8132,
+      "sha256": "e20e8f855765ee0968847b60144298bfa8ebbb10e2bec93a25460a4164642e39",
+      "origin": "Original source-free receipt; exact local original preserved"
+    },
+    {
+      "path": "jdk25-sum-method-facts-final.json",
+      "bytes": 5958,
+      "sha256": "f4760a98deab91ddbfbe21b893408a276965df7b1795a0d80f9450a06c3bba61",
+      "origin": "Original source-free receipt; exact local original preserved"
+    },
+    {
+      "path": "jdk25-collectors-two-helper-facts-final.json",
+      "bytes": 6990,
+      "sha256": "aa7f82c2d4550a066ead4ab7eab79b5c48c30bd5c23cd4f95f4b67bb02e6b5fb",
+      "origin": "Original source-free receipt; exact local original preserved"
+    },
+    {
+      "path": "normalization-G1-collect-phase-B-root-acceptance-20261019.json",
+      "bytes": 7792,
+      "sha256": "4324538e7373c7d3d9705ff54080db291a5e93186ba1ddca85aa59114cb8e17e",
+      "origin": "Original source-free receipt; exact local original preserved"
+    },
+    {
+      "path": "normalization-G1-collect-phase-B-final.json",
+      "bytes": 15465,
+      "sha256": "4983f7e3dfe135cfebe2ee256f6f3568c337cda358439f4c0d3bdaf5a1a3fc94",
+      "origin": "Original source-free receipt; exact local original preserved"
+    },
+    {
+      "path": "original-worldgen-route-inventory-405-20261020.json",
+      "bytes": 6426,
+      "sha256": "a0aafff6c48d1460d2e858d47fefc7ce4e279fe7d9965c9a6122e122ff612c2c",
+      "origin": "Original source-free receipt; exact local original preserved"
+    },
+    {
+      "path": "reference-v5-retained-failure-review-20261020.json",
+      "bytes": 3519,
+      "sha256": "0776223fb9d1cc20ed021d01708564225a7d745d29189e47acf0850e690a00bd",
+      "origin": "Original source-free receipt; exact local original preserved"
+    },
+    {
+      "path": "normalization-parameters-final-qualification-bcaa2262.json",
+      "bytes": 5129,
+      "sha256": "f4642364dfcd97c3143103086f54b84e78fe44fd4040b043b8a42b4f00aaff65",
+      "origin": "Original source-free receipt; exact local original preserved"
+    }
+  ],
+  "raw_receipt_integers": "Copied byte-for-byte; never JSON-reserialized",
+  "credentials_or_live_saves": false,
+  "foreign_implementation_bodies": false,
+  "mandatory_nonreconstructible_binaries": [],
+  "library_transfer_ids": [],
+  "large_history": "Preserved locally in ROOT custody; not essential to first continuation",
+  "genuine_fixtures": 0,
+  "paired_chunk_comparisons": 0,
+  "mismatch_count": null,
+  "parity": false
+}

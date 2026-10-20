@@ -1,0 +1,63 @@
+{
+  "schema": "ironleaf-existing-reference-finite-facts-v1",
+  "status": "ACTUAL_LOCAL_READ_ONLY_FACT_HANDOFF_NOT_RUNTIME_OR_PARITY_PROOF",
+  "authority": "Direct human standing reference-first instruction; ROOT explicitly assigned bounded actual local NormalNoise study. Historical one-file parser execution allocations are not a prerequisite for ordinary relevant read-only study.",
+  "guidance_source": "55331382113787f95046f3745ded44bb0dbe9192",
+  "reference": {
+    "repository": "Smith2912/minecraft-server-reference",
+    "private": true,
+    "repository_id": 1414713690,
+    "commit": "70d6596173e53d4191e0b815ccc6f1af45bda098",
+    "repository_path": "reference/26.3/src/net/minecraft/world/level/levelgen/synth/NormalNoise.java",
+    "local_path": "C:/Users/theso/Documents/Codex/2026-10-03/task/references/private/minecraft-java-26.3/server-26.3/net/minecraft/world/level/levelgen/synth/NormalNoise.java",
+    "bytes": 17979,
+    "sha256": "882fe80e15247ff9b7314212ee3a4b3b93800c3a99f99f8acfb5aad0dba42d1c",
+    "git_blob_sha1": "82070f88768d48e1038251f06b28e99ee2a532a8",
+    "identity_verification": "Fresh local ordinary-file metadata, full raw SHA256 and Git blob digest independently computed and matched before semantic projection. No new fetch, decompilation, upload, source copy or source persistence.",
+    "version": "26.3",
+    "protocol": 777,
+    "world_data_version": 5023,
+    "java_major": 25
+  },
+  "projection": {
+    "displayed_source_line_spans_inclusive": [[26, 58], [59, 60], [62, 75], [92, 115], [349, 357]],
+    "displayed_source_utf8_bytes_with_lf_between_lines_within_each_span": 4030,
+    "displayed_source_budget_bytes": 4096,
+    "metadata_only_search": "Line locations and per-line lengths for class, constructor, stream, mapping, normalization, octave and amplitude identifiers; source lines were not emitted by that search.",
+    "retained_in_this_packet": "Finite semantic facts and provenance only; no source-body excerpts. Tool transcript contains only the bounded selected source projection.",
+    "historical_parser_result": "Unchanged. Prior GN_D parser failure and mock-suite failure are not retroactively passed by this direct study. No parser, AST, Java, compiler or test execution occurred."
+  },
+  "facts": [
+    {"id": "F1", "lines": [40, 48], "fact": "The private constructor accepts Parameters, stores them, and builds its own octave list from base octave, base amplitude, octave count, a normalization flag and amplitude modifiers. The flag is true exactly when the mode is not DISABLED. The target is derived from this actual list rather than supplied by a caller."},
+    {"id": "F2", "lines": [48, 49], "fact": "The actual target derivation invokes stream() on the octave list, maps each element through OctaveInfo.absAmplitude, and invokes DoubleStream.sum(). It then passes the result and the same list to computeNormalizationFactor. The constructor has no explicit parallel(), unordered(), sorted() or reduction combiner call. This records the invoked route, not a claim that a generic hand-written left fold reproduces its numerical behavior."},
+    {"id": "F3", "lines": [349, 356], "fact": "OctaveInfo stores octave index, frequency and amplitude. Its absAmplitude accessor applies Math.abs to its stored double amplitude. Its seed label is the octave_ prefix followed by the octave index."},
+    {"id": "F4", "lines": [92, 102], "fact": "Normalization first obtains estimateDeviation for the list. A deviation equal to zero returns positive zero. Otherwise the denominator is formed by multiplying deviation by sqrt(2.0), the numerator by multiplying target amplitude by the double one-third constant 0.3333333333333333, and the numerator is divided by the denominator. Preserve this operation order and double precision."},
+    {"id": "F5", "lines": [51, 58], "fact": "Only LEGACY mode with a computed normalization factor unequal to zero takes the parity branch. It computes the parity factor from base amplitude, octave count and amplitude modifiers, multiplies the target by the parity-to-current-factor quotient, then replaces the stored normalization factor with the parity factor. Equality-to-zero covers both signs of zero; no extra finite-value guard appears in this branch."},
+    {"id": "F6", "lines": [58, 59], "fact": "After that branch the factor is stored. The symmetric range argument is the float conversion of the double expression formed by target amplitude times the one-third constant times 6.0, in that written order."},
+    {"id": "F7", "lines": [62, 75], "fact": "Octave construction starts with frequency pow(2.0, base octave) and amplitude base amplitude. When normalization is enabled it applies the explicit pow(0.5, ...) quotient before list construction. The list builder is an ImmutableList builder sized by octave count, and the visible loop starts at index zero and advances while below octave count, fetching the indexed amplitude modifier and testing it against zero. The insertion and update lines after 75 were not projected in this allocation."},
+    {"id": "F8", "lines": [105, 115], "fact": "The visible deviation loop uses the octave list's iterator, forms each layer deviation from the fixed 0.2702247831245211 double coefficient times absAmplitude, and adds Mth.square of that layer deviation to its running double. The method's remaining return lines were not projected; retain the previously verified helper evidence rather than inventing a return recipe from this partial span."}
+  ],
+  "remaining_precise_material": [
+    {"topic": "Java stream numerical behavior", "material": "Existing Java25 implementation/specification of Collection.stream/List stream mode, DoublePipeline.sum and its compensated-sum accumulator/finalization. The direct constructor route is now identified; this packet alone does not certify Java25 sum bits, parallel splitting or numerical edge cases. Reuse the accepted original compensated-sum helper only to the extent its existing evidence covers the actual sequential stream route."},
+    {"topic": "Octave materialization", "material": "NormalNoise.java lines76-90, if not already covered by the numeric owner's verified record/materialization work. Reuse that work first. No ordering, insertion or update fact beyond the projected span is invented here."},
+    {"topic": "Existing scalar and mode helpers", "material": "Reuse the numeric owner's qualified parameters, octave records, deviation, supplied-target normalization and legacy helper evidence. The computed-target constructor must consume the actual derived target; a newly supplied target is not a substitute for G1 closure."}
+  ],
+  "handoff": {
+    "integration_owner_thread": "01a15207-287d-7dc1-87f3-59ede6a8aa72",
+    "existing_numeric_owner_thread": "01a1558d-c6f4-70d6-a955-fd5638842036",
+    "existing_numeric_worktree": "C:/Users/theso/Documents/Codex/2026-10-19/task-2/ironleaf-worldgen",
+    "last_frozen_numeric_commit": "e69d572b87ef2df8d1b5c5fac9ccecabb67546f8",
+    "ownership": "Existing owner retains G1/G2 original Rust ownership. This fact reader owns no Rust edits or compiler slot. ROOT must freeze any next coherent constructor integration package and checks with that owner.",
+    "delivery_state": "Direct numeric-owner messaging attempted with durable and default host routes; both returned invalid turn/start params: AbsolutePathBuf deserialized without a base path. ROOT is coordinating a supported existing-owner relay. No successful new assignment delivery is claimed."
+  },
+  "capture": {
+    "V5": "Consumed failure; Java pthread_create EAGAIN and no raw chunk fixture. Resource cause not proved. No retry allocated by this packet.",
+    "genuine_fixtures": 0,
+    "paired_chunk_comparisons": 0,
+    "unexplained_mismatches": null,
+    "parity": false,
+    "normal_overworld_actual_chunk_path_integrated": false
+  },
+  "new_source_commit": null,
+  "checks_run": ["Canonical existing index and manifest read first", "Actual local metadata, rawSHA256 and Git blob identity matched", "Cumulative displayed source span budget4030 of4096 bytes", "No runtime, capture, compiler or parser execution"]
+}

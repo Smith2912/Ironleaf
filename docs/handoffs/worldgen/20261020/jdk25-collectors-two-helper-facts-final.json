@@ -1,0 +1,138 @@
+{
+  "process_result": {"pid": 758688, "exit_code": 0, "elapsed_seconds": 0.07991312, "stopped": true, "pid_absent_after_exit": true, "reader_invocations": 1},
+  "preserved_prior_declaration_failure_sha256": "d84ec0a93ee4a3c0fee4e7810b02459e982084215fde9e6668a57681bc481253",
+  "pre_exit_receipt": {"bytes": 6581, "sha256": "0a4a85d8f193ee1e15381de0493fa1de80498977f8c6fdb35de8d6db0ccc0e7b", "preserved": true},
+  "status": "PASSED_TWO_HELPER_FINITE_FACTS_ONLY",
+  "observed_utc": "2026-10-19T21:55:38.805009+00:00",
+  "owned_pid": 758688,
+  "prefix_helper_sha256": "d1ae90dfb5317418b1582f628a42aa4800030b4f232dd85a2dbb88f5576f8e44",
+  "release": {
+    "sha256": "44be64b383baa18668afefbe9a780ae3a9d730a066eaaa92500f77bd1e4b934c",
+    "stable": true
+  },
+  "archive": {
+    "path": "/workspace/tooling/temurin25/lib/src.zip",
+    "bytes": 53031373,
+    "sha256": "657dc2b53da098d8053f28284eb275a4394e05849fda89ea90ef8adc3a2b87a8",
+    "before": {
+      "device": 27,
+      "inode": 9223372036856031467,
+      "mode": "0o600",
+      "uid": 1000,
+      "gid": 1000,
+      "bytes": 53031373,
+      "mtime_ns": 1787086035000000000,
+      "ctime_ns": 1787086035000000000
+    },
+    "after": {
+      "device": 27,
+      "inode": 9223372036856031467,
+      "mode": "0o600",
+      "uid": 1000,
+      "gid": 1000,
+      "bytes": 53031373,
+      "mtime_ns": 1787086035000000000,
+      "ctime_ns": 1787086035000000000
+    },
+    "stable": true,
+    "ordinary_literal_ancestry_no_symlinks": true,
+    "central_directory_bytes": 1562658,
+    "central_entry_count": 15227,
+    "no_zip64_encryption_duplicates": true
+  },
+  "entry": {
+    "path": "java.base/java/util/stream/Collectors.java",
+    "sha256": "72b8996a818ad9f29113160db1fde9ffffb869455bbf1b9922333f65635651dd",
+    "compressed_bytes": 13599,
+    "uncompressed_bytes": 95423,
+    "crc32": "f8c8cd83",
+    "local_header_offset": 6854251,
+    "flags": 2056,
+    "local_header_name_flags_crc_sizes_match": true,
+    "opaque_hash_precedes_utf8": true,
+    "raw_deflate_exact_length_crc_eof_no_tail": true
+  },
+  "method_spans": {
+    "compensation": {
+      "signature": "static double[] sumWithCompensation(double[] intermediateSum, double value) {",
+      "first_line": 720,
+      "last_line": 727,
+      "lines": 8,
+      "utf8_bytes": 361,
+      "sha256": "80a094675d4fe221310a994308c54aa43f82ea3ec23640c44527ef4206221eb9",
+      "body_exported_or_saved": false
+    },
+    "finalization": {
+      "signature": "static double computeFinalSum(double[] summands) {",
+      "first_line": 734,
+      "last_line": 742,
+      "lines": 9,
+      "utf8_bytes": 379,
+      "sha256": "dcbcd3df1cbda1813ad6894b7464481814533abbcf5e4155b059d0e24088f1bd",
+      "body_exported_or_saved": false
+    },
+    "combined_lines": 17,
+    "combined_utf8_bytes": 740,
+    "span_convention": "From declaration keyword static to balanced closing brace, excluding leading indentation and trailing newline."
+  },
+  "finite_facts": {
+    "compensation": {
+      "roles": "Array field0 is the running high sum; field1 is a subtractive rounding correction. This helper never reads or writes field2 or the last-field simple sum.",
+      "ordered_grouping": "First read field1 to subtract its stored correction from the incoming value. Separately retain old field0, then add the adjusted incoming value to that retained high sum. The correction is formed by subtracting old high from the rounded combined result, and then subtracting the adjusted incoming value; those two subtractions remain left-associated.",
+      "write_and_alias_order": "Write the newly formed residual into field1 first, then write the rounded combined high value into field0. Return the very same input array reference; no new array or copy is created here.",
+      "zero_nonfinite_bounds": "No conditional, clamp, zero skip or explicit finite/NaN/infinity validation appears in this helper. The ordered floating operations are applied to supplied values and retained fields. Particular signed-zero/nonfinite results and whole-stream behavior are not established by source inspection alone."
+    },
+    "finalization": {
+      "read_and_grouping_order": "First form the corrected candidate by subtracting array field1 from field0. Then read the last array element as the separately tracked simple sum; this is length-relative, not a literal field2 access. Prior three-slot caller construction binds that last position to field2 separately.",
+      "conditional_and_fallback_order": "Evaluate Double.isNaN on the corrected candidate first. Logical AND short-circuits: Double.isInfinite on the simple sum is evaluated only if the first predicate returns true. If both predicates return true, return the stored simple sum; otherwise return the already computed corrected candidate.",
+      "mutation_and_alias": "No array writes or array return occur in finalization; it returns a double value selected from the two local values.",
+      "zero_nonfinite_bounds": "There is no separate zero or signed-zero branch. The sole fallback condition tests corrected-candidate NaN and simple-sum infinity through the named unresolved Double predicates. No fallback is selected merely because a simple sum is NaN, or because the corrected candidate is infinite. No input-array shape validation is written here."
+    }
+  },
+  "unresolved_named_delegates": [
+    {
+      "name": "Double.isNaN",
+      "status": "Named predicate only; body not followed."
+    },
+    {
+      "name": "Double.isInfinite",
+      "status": "Named predicate only; body not followed."
+    },
+    {
+      "name": "collect / stream traversal / partition and parallel reduction machinery",
+      "status": "Not followed; two helpers alone do not establish complete stream execution order."
+    }
+  ],
+  "exposure": {
+    "initial_license_retained": "Collectors lines1..24, GPLv2-only with Classpath exception; prior declaration receipt preserved.",
+    "semantic_admission_only": "Two exact unique declarations and their bounded balanced methods; no neighboring method bodies or helper/delegate follow.",
+    "opaque_entry_decompressed_for_hash": true,
+    "source_implementation_body_exported_or_saved": false,
+    "other_entry_bodies_read": 0,
+    "qualification_limit": "Prepared source identity is not compiled-binary linkage or executed-route proof. No clean-room, equivalence, whole-stream/all-input or vanilla parity claim."
+  },
+  "limits": {
+    "python_processes": 1,
+    "outer_seconds": 30,
+    "internal_seconds": 27,
+    "opaque_entry_bytes": 131072,
+    "central_bytes": 8388608,
+    "central_entries": 50000,
+    "each_method_lines": 64,
+    "each_method_utf8_bytes": 8192,
+    "combined_lines": 128,
+    "combined_utf8_bytes": 16384,
+    "receipt_bytes": 16384
+  },
+  "not_performed": [
+    "Double_predicate_or_collect_or_Math_follow",
+    "source_import_or_product_implementation",
+    "compiler",
+    "JVM",
+    "Docker",
+    "network",
+    "reference_or_game_execution",
+    "rearm",
+    "live_save_or_consent_change"
+  ]
+}

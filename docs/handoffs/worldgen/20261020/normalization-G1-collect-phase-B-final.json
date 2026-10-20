@@ -1,0 +1,406 @@
+{
+  "schema": "ironleaf-G1-collect-phase-B-final-receipt",
+  "reader_result": {
+  "accepted_class_scope": "java.util.stream.DoublePipeline",
+  "accepted_header_identity": {
+    "bytes": 187,
+    "end_line_one_based": 538,
+    "end_utf8_byte_exclusive": 19469,
+    "sha256": "fc1b2189c3e4cc4f9792c2f745f6a731ef29281c9bbcc06b9e3d04d2d3c4a4fe",
+    "start_line_one_based": 535,
+    "start_utf8_byte_zero_based": 19282
+  },
+  "allocation_metadata_only": {
+    "bytes": 7290,
+    "sha256": "885c3f40aebccc2213edb2d87d950aea975185088e3ac78fb097c046bed739b1"
+  },
+  "argv": [
+    "/tmp/normalization-G1-collect-phase-B-20261019/read_collect_phase_B.py"
+  ],
+  "artifacts": {
+    "archive": {
+      "after": {
+        "bytes": 53031373,
+        "ctime_ns": 1787086035000000000,
+        "device": 27,
+        "gid": 1000,
+        "inode": 9223372036856031467,
+        "links": 1,
+        "mode": "0o600",
+        "mtime_ns": 1787086035000000000,
+        "uid": 1000
+      },
+      "after_hash_phase": "after_selected_operation",
+      "ancestors": [
+        {
+          "device": 27,
+          "inode": 786433,
+          "mode": "0o755",
+          "path": "/"
+        },
+        {
+          "device": 27,
+          "inode": 9223372036854775907,
+          "mode": "0o755",
+          "path": "/workspace"
+        },
+        {
+          "device": 27,
+          "inode": 9223372036855951292,
+          "mode": "0o700",
+          "path": "/workspace/tooling"
+        },
+        {
+          "device": 27,
+          "inode": 9223372036855962592,
+          "mode": "0o700",
+          "path": "/workspace/tooling/temurin25"
+        },
+        {
+          "device": 27,
+          "inode": 9223372036856029824,
+          "mode": "0o700",
+          "path": "/workspace/tooling/temurin25/lib"
+        }
+      ],
+      "before": {
+        "bytes": 53031373,
+        "ctime_ns": 1787086035000000000,
+        "device": 27,
+        "gid": 1000,
+        "inode": 9223372036856031467,
+        "links": 1,
+        "mode": "0o600",
+        "mtime_ns": 1787086035000000000,
+        "uid": 1000
+      },
+      "hash_after": {
+        "bytes": 53031373,
+        "sha256": "657dc2b53da098d8053f28284eb275a4394e05849fda89ea90ef8adc3a2b87a8"
+      },
+      "hash_before": {
+        "bytes": 53031373,
+        "sha256": "657dc2b53da098d8053f28284eb275a4394e05849fda89ea90ef8adc3a2b87a8"
+      },
+      "path": "/workspace/tooling/temurin25/lib/src.zip",
+      "stable_before_after": true
+    },
+    "release": {
+      "after": {
+        "bytes": 1615,
+        "ctime_ns": 1787086465000000000,
+        "device": 27,
+        "gid": 1000,
+        "inode": 9223372036856029693,
+        "links": 1,
+        "mode": "0o600",
+        "mtime_ns": 1787086465000000000,
+        "uid": 1000
+      },
+      "after_hash_phase": "after_selected_operation",
+      "ancestors": [
+        {
+          "device": 27,
+          "inode": 786433,
+          "mode": "0o755",
+          "path": "/"
+        },
+        {
+          "device": 27,
+          "inode": 9223372036854775907,
+          "mode": "0o755",
+          "path": "/workspace"
+        },
+        {
+          "device": 27,
+          "inode": 9223372036855951292,
+          "mode": "0o700",
+          "path": "/workspace/tooling"
+        },
+        {
+          "device": 27,
+          "inode": 9223372036855962592,
+          "mode": "0o700",
+          "path": "/workspace/tooling/temurin25"
+        }
+      ],
+      "before": {
+        "bytes": 1615,
+        "ctime_ns": 1787086465000000000,
+        "device": 27,
+        "gid": 1000,
+        "inode": 9223372036856029693,
+        "links": 1,
+        "mode": "0o600",
+        "mtime_ns": 1787086465000000000,
+        "uid": 1000
+      },
+      "hash_after": {
+        "bytes": 1615,
+        "sha256": "44be64b383baa18668afefbe9a780ae3a9d730a066eaaa92500f77bd1e4b934c"
+      },
+      "hash_before": {
+        "bytes": 1615,
+        "sha256": "44be64b383baa18668afefbe9a780ae3a9d730a066eaaa92500f77bd1e4b934c"
+      },
+      "path": "/workspace/tooling/temurin25/release",
+      "stable_before_after": true
+    }
+  },
+  "caps": {
+    "archive_max_bytes": 134217728,
+    "central_directory_max_bytes": 8388608,
+    "central_entries_max": 50000,
+    "decompressed_bytes": 32768,
+    "header_bytes": 2048,
+    "header_candidates": 4,
+    "header_lines": 8,
+    "internal_seconds": 27,
+    "license_bytes": 4096,
+    "license_lines": 32,
+    "literal_entries": 1,
+    "method_bytes_including_header": 8192,
+    "method_lines_including_header": 64,
+    "outer_seconds": 30,
+    "receipt_bytes": 16384,
+    "selected_methods": 1
+  },
+  "central_directory": {
+    "ZIP64": false,
+    "bytes": 1562658,
+    "entries": 15227,
+    "literal_entry_matches": 1,
+    "offset": 51468693
+  },
+  "elapsed_seconds": 0.1617087070044363,
+  "exit_code": 0,
+  "exposure": {
+    "full_pinned_entry_decompressed_in_memory": true,
+    "method_body_rendered": false,
+    "method_body_semantically_analyzed": true,
+    "phase_B_authority": "one measured collect method CB1-CB5 only",
+    "plaintext_bytes_processed_in_memory": 25061,
+    "plaintext_persisted": false,
+    "selected_method_semantic_bytes": 449,
+    "selected_method_semantic_lines": 11,
+    "selected_methods": 1,
+    "whole_entry_lexical_structural_scan": true
+  },
+  "finite_facts": {
+    "CB1": {
+      "delegated_checks": "Factory/evaluator checks, allocation and callback behavior remain unresolved; no callee followed.",
+      "direct_guard": {
+        "anchor": {
+          "end_utf8_byte_exclusive": 19500,
+          "line_one_based": 539,
+          "source_identifier": "Objects.requireNonNull",
+          "start_utf8_byte_zero_based": 19478
+        },
+        "argument": "combiner",
+        "identifier": "Objects.requireNonNull"
+      },
+      "formal_source_roles": [
+        {
+          "name": "supplier",
+          "role": "supplied state/container creation callback; invocation details delegated and unfollowed",
+          "source_type": "Supplier<R>"
+        },
+        {
+          "name": "accumulator",
+          "role": "supplied state/value accumulation callback; invocation details delegated and unfollowed",
+          "source_type": "ObjDoubleConsumer<R>"
+        },
+        {
+          "name": "combiner",
+          "role": "supplied two-state combination callback used by visible adapter",
+          "source_type": "BiConsumer<R, R>"
+        }
+      ],
+      "returned_source_type": "R (method generic source type; JVMdescriptor not inferred)",
+      "supplier_accumulator_direct_checks_visible": false,
+      "visible_order": [
+        "Direct null guard on supplied combiner",
+        "Create a two-operand callback adapter",
+        "Build a double-reduction terminal expression from supplier, accumulator and adapter, then pass that expression to the unqualified evaluator and return its result"
+      ]
+    },
+    "CB2": {
+      "adapter_invoked_directly_by_outer_method": false,
+      "adapter_source_type": "BinaryOperator<R>",
+      "callback_anchor": {
+        "end_utf8_byte_exclusive": 19595,
+        "line_one_based": 541,
+        "source_identifier": "combiner.accept",
+        "start_utf8_byte_zero_based": 19580
+      },
+      "callback_before_return": true,
+      "callback_member": "accept",
+      "callback_operand_order": [
+        "left",
+        "right"
+      ],
+      "formal_operands_in_order": [
+        "left",
+        "right"
+      ],
+      "local_adapter_identifier": "operator",
+      "mutation_and_alias_limit": "The visible callback receives both operands; whether either is mutated, null, identical or otherwise aliased is not established here. Returning the first operand does not prove its mutation or distinctness.",
+      "returned_alias": "The first adapter operand is returned after the supplied callback invocation. No fresh result is constructed visibly in the adapter.",
+      "supplied_callback_identifier": "combiner"
+    },
+    "CB3": {
+      "delegation_order": "The nested factory expression supplies the single evaluator argument; evaluator/factory implementations are not inspected.",
+      "evaluator": {
+        "JVM_descriptor": null,
+        "anchor": {
+          "end_utf8_byte_exclusive": 19669,
+          "line_one_based": 544,
+          "source_identifier": "evaluate",
+          "start_utf8_byte_zero_based": 19661
+        },
+        "concrete_receiver": null,
+        "declaring_class": null,
+        "explicit_receiver_spelling": null,
+        "resolved_overload": null,
+        "source_argument": "the factory-call result",
+        "source_identifier": "evaluate"
+      },
+      "factory": {
+        "JVM_descriptor": null,
+        "anchor": {
+          "end_utf8_byte_exclusive": 19690,
+          "line_one_based": 544,
+          "source_identifier": "ReduceOps.makeDouble",
+          "start_utf8_byte_zero_based": 19670
+        },
+        "declaring_class": null,
+        "resolved_overload": null,
+        "source_argument_order": [
+          "supplier",
+          "accumulator",
+          "operator"
+        ],
+        "source_identifier": "ReduceOps.makeDouble"
+      },
+      "outer_return": "Returns the evaluator result with source return type R; no identity or allocation guarantee about that terminal result is established."
+    },
+    "CB4": {
+      "combination_site": "The supplied combiner invocation appears inside the locally constructed callback adapter. The outer method passes this adapter to a factory; whether/when/how it is invoked is delegated.",
+      "mode_traversal_evaluator_work": "Unresolved; absence of direct branches/traversal here does not select sequential or parallel execution.",
+      "reduction_tree_or_cross_partition_order": null,
+      "sequential_execution_proved": false,
+      "visible_direct_outer_combination_invocation": false,
+      "visible_element_traversal": false,
+      "visible_encounter_order_establishment": false,
+      "visible_execution_mode_test": false,
+      "visible_input_partitioning": false
+    },
+    "CB5": {
+      "G1_route_closed": false,
+      "G2_constructor_contract_closed": false,
+      "new_delegate_follows": 0,
+      "no_new_selector_or_span_invented": true,
+      "unresolved_before_constructor_equivalence": [
+        "Actual constructor stream creation and concrete source receiver",
+        "Actual mapToDouble mapping and concrete receiver",
+        "Spliterator/encounter order and source traversal",
+        "Terminal factory/evaluator resolved ownership, overloads and behavior",
+        "Execution-mode selection, partitioning and combination/reduction tree",
+        "Prepared JDK source-to-binary/runtime linkage",
+        "Actual constructor target expression/order versus Ironleaf caller-ordered sum"
+      ]
+    }
+  },
+  "interpreter": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+  "license_provenance": {
+    "Classpath_exception_marker_observed": true,
+    "GPLv2_only_marker_observed": true,
+    "copyright_holder_identifier_observed": "Oracle",
+    "copyright_years_observed": [
+      "2013",
+      "2025"
+    ],
+    "initial_comment_span": {
+      "bytes": 1212,
+      "end_line_one_based": 24,
+      "end_utf8_byte_exclusive": 1212,
+      "sha256": "7bd3b0256351cf591401365ba8d7a6c9f1d73d7b90725f342630f8834f55609d",
+      "start_line_one_based": 1,
+      "start_utf8_byte_zero_based": 0
+    },
+    "verbatim_license_exported": false
+  },
+  "limits": "PhaseB CB1-CB5 only for one measured pinned outer collect method. Full25061B entry transiently decompressed/structurally scanned; one bounded method semantically inspected privately. No method body text/implementation statements persisted or exported, newcallee follow, descriptor/constructor/stream-order/source-binary equivalence, cleanroom/legal clearance or parity claim. Next prerequisite requires separate allocation. V5 run/rearm/consent still unapproved in latest relay.",
+  "operations": {
+    "JVM_Docker_compiler_native_game_reference_execution": 0,
+    "callee_follows": 0,
+    "class_bytecode_or_hierarchy_reads": 0,
+    "consent_rearm_capture": 0,
+    "network_fetch_discovery": 0,
+    "other_entry_payload_reads": 0,
+    "product_edits": 0
+  },
+  "pid": 781124,
+  "proposal_metadata_only": {
+    "bytes": 13910,
+    "sha256": "5cc4b6fd25150ec80cc9f51cc9be5f41b4f757c973548e896e9433e1f8bd7abd"
+  },
+  "schema": "ironleaf-G1-collect-phase-B-finite-facts-result",
+  "selected_entry_metadata": {
+    "compressed_bytes": 4665,
+    "compression_method": 8,
+    "crc32": "d8450d17",
+    "flags": 2056,
+    "local_header_offset": 6870191,
+    "path": "java.base/java/util/stream/DoublePipeline.java",
+    "uncompressed_bytes": 25061,
+    "unix_mode": "0o100644",
+    "version_needed": 20
+  },
+  "selected_method_measured_before_facts": {
+    "bytes": 449,
+    "end_convention": "Matching closing brace included; trailing whitespace excluded.",
+    "end_line_one_based": 545,
+    "end_utf8_byte_exclusive": 19731,
+    "lines_including_header": 11,
+    "sha256": "defe929f057f0bba77aac114c839ea8ff5334819399b7c4d00545ae5b89d14a9",
+    "start_line_one_based": 535,
+    "start_utf8_byte_zero_based": 19282
+  },
+  "selected_payload_validation": {
+    "SHA_verified_before_UTF8_or_projection": true,
+    "compressed_bytes_read": 4665,
+    "data_descriptor_bytes": 16,
+    "deflate_eof": true,
+    "descriptor_validated": true,
+    "local_header_validated": true,
+    "source_bytes": 25061,
+    "source_sha256": "b2712fc83b352d95a89083b302d8134369332a7ab2571b0de683fefc846dc173",
+    "unused_or_unconsumed_tail": false
+  },
+  "started_utc": "2026-10-19T23:17:16Z",
+  "status": "PHASE_B_SINGLE_MEASURED_METHOD_FINITE_FACTS_OBSERVED_NO_FOLLOW",
+  "unique_outer_member_declaration": true,
+  "unresolved": {
+    "JVM_descriptor": null,
+    "callee_bodies_or_constructor_recipe": null,
+    "concrete_source_binary_stream_dispatch": null,
+    "implementation_export": null,
+    "stream_traversal_or_reduction_order": null
+  }
+}
+,
+  "execution": {
+    "exact_argv": ["/usr/bin/timeout", "--signal=KILL", "30s", "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python", "-B", "/tmp/normalization-G1-collect-phase-B-20261019/read_collect_phase_B.py"],
+    "reader_pid": 781124, "watchdog_pid": null,
+    "watchdog_pid_note": "Foreground shell did not expose watchdog PID; actual Python reader PID recorded.",
+    "reader_exit_code": 0, "outer_exit_code": 0, "outer_timeout_fired": false,
+    "owned_source_readers": 1, "retry_or_duplicate_reader": false,
+    "reader_source_sha256": "fea2336ce22073ca80aa1a4516687759b3c18139a41ca97cb919f96e4be0480d",
+    "stdout": {"bytes": 13799, "sha256": "ec1063862e737a2680a81ecf86228c09d58c52163173c48ac5cff9e2b2755f04", "internal_cap_bytes": 16384},
+    "stderr": {"bytes": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+    "stopped_proof": {"observed_utc": "2026-10-19T23:17:38Z", "pid": 781124, "process_absent": true, "prior_phase_A_reader_780974_completed_before_this_allocation": true}
+  },
+  "receipt_integrity": "Raw Python JSON embedded directly without JavaScript numeric parsing. All large integer identity tokens preserved exactly. No implementation body or whole extracted source persisted/exported.",
+  "scope_end": "CB1-CB5 complete for the one measured collect span only. No delegate/class/descriptor/source-binary/stream-order/constructor follow or implementation allocation. G1 route/G2 contract remain open. V5 runtime approval pending in latest relay; no consent/rearm/capture/JVM/container operations."
+}

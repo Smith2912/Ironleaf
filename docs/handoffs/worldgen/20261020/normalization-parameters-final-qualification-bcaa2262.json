@@ -1,0 +1,115 @@
+{
+  "schema": "ironleaf-original-numeric-final-qualification-v1",
+  "utc": "2026-10-19T22:40:06.138779+00:00",
+  "status": "QUALIFIED_SOURCE_MILESTONE_NOT_GOAL_COMPLETION",
+  "source_sha": "bcaa2262d0f532fc833557f0162990be2cc2c796",
+  "branch": "codex/normalization-parameters-20261019",
+  "reviewed_aggregate_paths": 110,
+  "reviewed_delta_paths": 9,
+  "inherited_identical_paths": 101,
+  "all110_git_blobs_root_verified": true,
+  "Windows_workspace": {
+    "passed": 1549,
+    "failed": 0,
+    "ignored": 1,
+    "groups": 200
+  },
+  "Linux_workspace": {
+    "passed": 1574,
+    "failed": 0,
+    "ignored": 1
+  },
+  "Linux_checks_passed": 12,
+  "optimized_numeric_cases": 146,
+  "new_public_numeric_cases": 81,
+  "blocking_review_findings": 0,
+  "ignored_case": "diagnostic_connection::railway60_tests::railway_real_sixty_seconds_supported_actions_and_graceful_deadline remains unrun in these suites; no real client proof",
+  "evidence": [
+    {
+      "path": "normalization-parameters-committed-source-20261019.json",
+      "bytes": 29746,
+      "sha256": "b32214e0a40f22ac704fcbfad1d05db90862d0aa8505cd2abd78ff3c755e0fb1"
+    },
+    {
+      "path": "normalization-parameters-Windows-validation-bcaa2262.json",
+      "bytes": 12127,
+      "sha256": "12e0ea9ce0501b21bcaa34b25045e8f13ace8914412bb97d364175ec5714fbc6"
+    },
+    {
+      "path": "normalization-parameters-linux-validation-bcaa2262.json",
+      "bytes": 49120,
+      "sha256": "5936e77cfb4cc39caf54c4abcbe1f158591f120ce5f7f27140d4c1cdcdd5e012"
+    },
+    {
+      "path": "normalization-parameters-independent-review-bcaa2262.json",
+      "bytes": 32384,
+      "sha256": "d19f3459774627ec81bf0165d338cde1c10929e8da3a00aaa906f3744e4944af"
+    },
+    {
+      "path": "normalization-parameters-Linux-source-manifest-bcaa2262.json",
+      "bytes": 20304,
+      "sha256": "7e7bf45bb5beab312d7bc5d8a4f981eea0d556c804d152f703fee56e5d1aae10"
+    },
+    {
+      "path": "normalization-parameters-process-stop-bcaa2262.json",
+      "bytes": 1804,
+      "sha256": "3e494358f19185072ad6e05e79b68189240cd936492b4f66f8aefe3f7f885b4c"
+    },
+    {
+      "path": "bcaa-v4-complete-export-root-verification-20261019.json",
+      "bytes": 3463,
+      "sha256": "09a8938bf4248990c03008744c19e13d5da2676ed68b783c99aaa16bbf69c666"
+    }
+  ],
+  "artifact": {
+    "source_sha": "bcaa2262d0f532fc833557f0162990be2cc2c796",
+    "binary": "/tmp/normalization-parameters-validation-bcaa2262/ironleaf-railway-playtest",
+    "binary_bytes": 8276864,
+    "binary_sha256": "7fae5d0f8cb3ce4cae4e750465a5866244a7715902f619d636424b212992d38a",
+    "binary_executed": false,
+    "binary_target": "x86_64-unknown-linux-gnu",
+    "embedded_uri_offset": 545009,
+    "embedded_uri_bytes": 8478,
+    "embedded_uri_sha256": "3e49ef6052462b458c4976e66ca18f6c64614b99d60bf6aab30e738b7fbc5979",
+    "recovered_png_bytes": 6340,
+    "recovered_png_sha256": "dfc67bc0701a742554e7201cc4331bb28108b7b829206eaa882671073696109e",
+    "decoded_size": [
+      64,
+      64
+    ],
+    "decoded_mode": "RGBA",
+    "source_logo_sha256": "fd942396a5fb75a9fdc9a3a1562b4fa511b23e265d9860a319724097bf2e41ae",
+    "docker_asset_allowlist": "required exact assets admitted; statically reviewed rules",
+    "docker_final_copy": "COPY --from=build /build/target/x86_64-unknown-linux-gnu/release/ironleaf-railway-playtest /usr/local/bin/ironleaf-railway-playtest",
+    "container_built_or_executed": false,
+    "openssl_library": "/workspace/tooling/openssl-3.5.9/lib/libcrypto.so.3",
+    "openssl_library_sha256": "9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906"
+  },
+  "source_only_scope": "Original bounded scalar arithmetic and parameter factory; caller-supplied normalization target, actual target fold/constructor recipe and default terrain integration unfinished. No genuine generation parity or universal claim.",
+  "reference_v4": {
+    "status": "REFUSED_NO_VALIDATED_RAW_CAPTURE",
+    "attempts": 1,
+    "elapsed_seconds": 12.732351911996375,
+    "actual_errors": [
+      "WARNING: JNA Warning: IOException removing temporary files",
+      "java.io.IOException: JNA temporary directory '/tmp' is not writable"
+    ],
+    "genuine_fixtures": 0,
+    "comparisons": 0,
+    "exact_mismatches": null,
+    "cleanup_verified": true,
+    "lossless_log_verified": {
+      "path": "reference-v4-bf4cbacb-run.lossless.log",
+      "bytes": 89535,
+      "sha256": "ac00e45db6cc4ac999450a8f3baa44528255580e17f44e74eddf5b1cd18f62c8"
+    },
+    "result": {
+      "path": "reference-v4-bf4cbacb-ACTUAL_RUN_RESULT-v4-bf4cbacb.json",
+      "bytes": 11243,
+      "sha256": "a9efc5f569b3a5955f6c9780a30e852480e4c540b7c772865ac9c52e78b2945d"
+    },
+    "no_retry": true
+  },
+  "release_scope": "Math feature remains private non-default; separately approved 3b main promotion and staged save-preserving live rollout are not this feature release.",
+  "process_scope": "Source qualification processes stopped; later source/mock-only reference repair and separate placement candidate are distinct allocations."
+}

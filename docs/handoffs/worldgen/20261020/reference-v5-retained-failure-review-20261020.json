@@ -1,0 +1,55 @@
+{
+  "schema": "ironleaf-v5-retained-failure-review-v1",
+  "status": "FAILED_ATTEMPT_CONFIRMED_CAUSAL_RESOURCE_LIMIT_UNRESOLVED",
+  "input": {
+    "root_lossless_seal": "reference-v5-consumed-ROOT-lossless-export-verification-20261020.json",
+    "root_lossless_seal_sha256": "a706747fa74480ec51340e06eb854489723d6fde97fc00bbf7b3f9a22dfdafc9",
+    "retained_log": "ACTUAL_V5_RESULT_V5-df7fd30b-run.log.gz.base64",
+    "retained_encoded_log_bytes": 32596,
+    "retained_encoded_log_sha256": "13112c3798027d609a13a828d7e52a8ae6f7a1ebb2e4f163d5950c07f007c44a",
+    "raw_log_bytes": 94422,
+    "raw_log_sha256": "e3d00943a402e0a8695b53d0a717eb0ce5e9f2ccc04fad58fe664066e6099cb4",
+    "verification": "Retained compressed log decoded transiently; exact raw byte length and SHA256 matched ROOT's lossless seal. No runtime, retry, host probe, container action or raw-log rewrite."
+  },
+  "observed": {
+    "created_container_log_line": 9,
+    "actual_pids_limit": 16,
+    "actual_memory_bytes": 2415919104,
+    "actual_memory_swap_bytes": 2415919104,
+    "actual_nano_cpus": 2000000000,
+    "runtime_output_journal_bytes": 9433,
+    "runtime_output_journal_lines_including_final_empty": 56,
+    "native_warning_journal_line": 55,
+    "native_warning_elapsed_seconds": 65.633,
+    "native_warning": "Java failed to start Unknown thread; pthread_create EAGAIN; requested stack1024k/guard0k/detached.",
+    "supervisor_refusal_raw_log_line": 103,
+    "supervisor_reason": "Refusal:console_semantic_error",
+    "outer_reason": "Refusal:supervisor_refused_or_unknown_event",
+    "attempt_elapsed_seconds": 69.31610886199633,
+    "terminal_container_log_lines": [107, 112, 114],
+    "terminal_container_state": "exited",
+    "terminal_container_init_pid": 0,
+    "terminal_container_exit": 78,
+    "terminal_container_oom_killed": false,
+    "cleanup": "Exact owned container removed and absence verified in the retained final receipt. No cleanup action performed by this reviewer."
+  },
+  "limits_of_conclusion": [
+    "A PID/thread ceiling of16 was configured, but no observed pids.current/pids.events rejection counter establishes that this particular warning exhausted it.",
+    "OOMKilled=false does not exclude memory pressure or a native thread allocation failure; it reports the container was not recorded as OOM-killed.",
+    "No independently observed JVM live-thread count, RLIMIT rejection or cgroup memory event counter resolves EAGAIN's cause.",
+    "The full C2 preflight14290B and image1726B/name1329B raw receipt handoff is still missing after the original host transport disconnected.",
+    "No new host, resource limit, JVM option, semantic-error exception or official run is approved by this review."
+  ],
+  "source_only_next_attempt_review_needs": [
+    "Existing sole runtime owner prepares a new exact source proposal with a justified finite process/thread ceiling and bounded retained resource evidence sufficient to diagnose another refusal.",
+    "Preserve strict console semantic-error refusal, ownership and cleanup checks, source/runtime identity bindings, network isolation and finite resource budgets.",
+    "Independently review the changed source and approval scope before a fresh official invocation. Recover the existing host/evidence route first; do not repeat V5 unchanged."
+  ],
+  "official_V5_attempts_consumed": 1,
+  "new_official_attempts": 0,
+  "genuine_exported_chunk_fixtures": 0,
+  "paired_chunk_comparisons": 0,
+  "mismatch_count": null,
+  "parity": false,
+  "new_product_commit": null
+}
