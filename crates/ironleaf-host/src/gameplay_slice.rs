@@ -1370,9 +1370,14 @@ impl GameplaySlice {
             .map_err(|_| GameplaySliceError::ActorUnavailable)?
             .revision;
         let wr = self.host.editor().revision();
-        let queued_origin = match &self.locomotion {
-            Locomotion::Motion(ingress) => ingress.last_position(),
-            Locomotion::Ground(_) => None,
+        let ordered = self.host.resource_config().is_some();
+        let queued_origin = if ordered {
+            match &self.locomotion {
+                Locomotion::Motion(ingress) => ingress.last_position(),
+                Locomotion::Ground(_) => None,
+            }
+        } else {
+            None
         };
         if let Some(origin) = queued_origin {
             // Validate the finite segment against the preceding retained intent.
@@ -1451,7 +1456,12 @@ impl GameplaySlice {
             });
         }
         if let Locomotion::Motion(ingress) = &mut self.locomotion {
-            if !ingress.queue_position(target) {
+            let accepted = if ordered {
+                ingress.queue_position(target)
+            } else {
+                ingress.coalesce_position(target)
+            };
+            if !accepted {
                 return Err(GameplaySliceError::MotionQueueFull);
             }
         }

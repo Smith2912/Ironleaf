@@ -116,6 +116,17 @@ impl MotionIngress {
     pub(crate) fn pending_position(&self) -> Option<[f64; 3]> {
         (self.position_count != 0).then_some(self.positions[0])
     }
+    /// Preserve the explicit generic non-resource motion contract. It keeps one
+    /// latest intent and still supplies no interval or model permission.
+    pub(crate) fn coalesce_position(&mut self, target: [f64; 3]) -> bool {
+        if target.iter().any(|value| !value.is_finite()) {
+            return false;
+        }
+        self.positions = [[0.0; 3]; 4];
+        self.positions[0] = target;
+        self.position_count = 1;
+        true
+    }
     pub(crate) fn last_position(&self) -> Option<[f64; 3]> {
         self.position_count
             .checked_sub(1)
@@ -299,5 +310,20 @@ mod tests {
         }
         assert!(ingress.pending_position().is_none());
         assert_eq!(ingress.stamp(), original);
+    }
+
+    #[test]
+    fn explicit_generic_motion_coalesces_one_intent_without_flood_clock_credit() {
+        let original = stamp(5.0, 42);
+        let mut ingress = MotionIngress::new(original);
+        for index in 0..100 {
+            assert!(ingress.coalesce_position([f64::from(index), 5.0, 3.0]));
+            assert_eq!(ingress.position_count, 1);
+        }
+        assert_eq!(ingress.pending_position(), Some([99.0, 5.0, 3.0]));
+        assert_eq!(ingress.stamp(), original);
+        let before = (ingress.positions, ingress.position_count);
+        assert!(!ingress.coalesce_position([f64::INFINITY, 5.0, 3.0]));
+        assert_eq!((ingress.positions, ingress.position_count), before);
     }
 }
