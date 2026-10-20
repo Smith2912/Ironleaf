@@ -1,0 +1,56 @@
+{
+  "schema": "ironleaf-cloud-integration-coordination-handoff-v1",
+  "status": "READY_FOR_PARENT_ACCEPTANCE_COORDINATION_ONLY",
+  "cloud_readiness_task": "01a1574a-0583-75a5-bb0c-fde803d9e004",
+  "local_save_release_executor": "01a15207-287d-7dc1-87f3-59ede6a8aa72",
+  "live_source": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "live_deployment": "cb194edb-9299-4fe1-8f94-dc1d3478c140",
+  "live_client_acceptance": "FAILED: flat walking/sprinting corrections and yard/placed cobblestone rollback; source repair not deployed",
+  "source_milestone": {
+    "code": "1569d91c75b0b429f03c3657b17bca56c4a3215f",
+    "branch": "codex/live405-cadence-repair-20261020",
+    "Windows_owner_report": "1599 passed,0 failed,1 existing ignored;205 groups;strict workspace all-target lint/check/fmt/diff0;all processes terminal;slot released",
+    "independent_incremental_reviews": "0 blockers on e8b9..92cc,92cc..c2d76,c2d76..1569; no checks rerun by reviewers",
+    "private_handoff_successor": "5fcd73d88af055870abf0a5451fbb272926bddc6; ROOT fetched exact private remote, owner explicitly frozen/clean/process0/compiler0. Documentation-only successors preserve checked source tree; full raw receipt verification underway",
+    "remaining": "Final Linux profiles/release/explicit ignored60s and actual client acceptance; extended diagnostics and full gather-craft loop unfinished"
+  },
+  "owners": {
+    "cloud_survival": "01a15741-04e2-7113-937b-74c1013b9014",
+    "cloud_worldgen_coordination": "01a1573f-76c8-74be-bf54-b2cb5d01003a",
+    "numeric_G1_G2": "01a1558d-c6f4-70d6-a955-fd5638842036",
+    "Linux_reference_JDK_V6": "01a147c1-3317-70d3-9f21-a543e42e801c",
+    "local_qualifier_until_accepted_replacement": "01a15653-fa88-7f51-81df-787d02871412"
+  },
+  "survival": {
+    "private_branch": "codex/survival-cloud-receipt-20261020",
+    "head": "7415fce12fb428ceac252780538e0fd96583289b",
+    "component_checks": "Four authored passes included in host299/0/1;corrective no-install strict lint and targetedfmt/diff pass;independent source review0",
+    "active_scope": "controlled_actions.rs plus follow-up note only: six-face/edge placement/discard/retry, full-inventory result/close and nonempty typed handback conservation; no production edits",
+    "limits": "No complete native table/controller output coupling or durable/client reconnect claim",
+    "toolchain_incident": "Unexpected named toolchain install preserved; existing original binary hashes matched; corrected run uses existing stable and automatic install disabled; no further install or rollback"
+  },
+  "worldgen": {
+    "handoff": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+    "active_scope": "G2 constructor contract and at least12-case matrix documents; existing numeric owner retains implementation",
+    "complete_JDK_fact_packet": "docs/handoffs/shared/normalization-G1-retained-JDK-stream-facts-20261020.json",
+    "JDK_bytes": 7787,
+    "JDK_sha256": "9fd8d4e9b08fde9151191002f292ef5686885b90910e7c0797469344fc3d6626",
+    "G1": "Concrete collection/Head/map/encounter route and binary linkage open",
+    "genuine_fixtures": 0,
+    "paired_comparisons": 0,
+    "mismatches": null,
+    "normal_generation_route": "UNFINISHED; current yard is authored flat test environment"
+  },
+  "V6": {
+    "reviewed_source_scope": "5ae3a51013fdca93e28bd2992f7993e020ce658d45119d9fc8cd390fbdf088ca",
+    "source_review": "12 pure mocks and two independent source/accounting reviews0; three full source hashes reconstructed independently",
+    "final_metadata": "Future reservation control/debit fields being corrected; require final exact pins and review before asking human",
+    "proposed_limits": "One attempt,pids64,CPU2,RAM2304MiB,total512MiB,300s,networknone,noports/players/retries",
+    "runtime_or_rearm_authorized": false
+  },
+  "global_Rust_slots_max": 2,
+  "Rust_slots_current": "Cloud survival1;qualifier released after final Windows checks;ROOT/originalLinux0. Refresh actual allocation before new job.",
+  "save_custody_transferred": false,
+  "new_credentials_or_live_saves_in_package": false,
+  "release_or_runtime_permission_from_handoff": false
+}
