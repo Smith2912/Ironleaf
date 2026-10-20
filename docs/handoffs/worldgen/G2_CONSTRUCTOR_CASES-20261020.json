@@ -1,0 +1,854 @@
+{
+  "schema": "ironleaf-g2-constructor-test-contract-v1",
+  "status": "PROPOSED_NOT_IMPLEMENTATION_ALLOCATION",
+  "source_base": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+  "numeric_owner_checkpoint": "e69d572b87ef2df8d1b5c5fac9ccecabb67546f8",
+  "combined_baseline_review": "PENDING_ROOT_AND_NUMERIC_OWNER",
+  "packets": [
+    {
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "path": "docs/handoffs/worldgen/20261020/normalization-G1-local-reference-facts-20261020.json",
+      "bytes": 8132,
+      "sha256": "e20e8f855765ee0968847b60144298bfa8ebbb10e2bec93a25460a4164642e39"
+    },
+    {
+      "commit": "d6f9e6215f13c33ccc7f6d81c1ca5135aa65eca4",
+      "path": "docs/handoffs/shared/normalization-G1-retained-JDK-stream-facts-20261020.json",
+      "bytes": 7787,
+      "sha256": "9fd8d4e9b08fde9151191002f292ef5686885b90910e7c0797469344fc3d6626"
+    }
+  ],
+  "source_pins": [
+    {
+      "path": "crates/ironleaf-world/src/unadjusted_parameters.rs",
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "blob": "5af92b50b38082fff9734a6462ef6197f88e4eb0",
+      "bytes": 1182,
+      "sha256": "0b2a2e1967254d0dc5c4396f47f2d1e782aacf69e76856ca1bc0b90d692881b5"
+    },
+    {
+      "path": "crates/ironleaf-world/src/amplitude_plan.rs",
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "blob": "0f2f1c9c195dfc2a9116d0505503d96c36c3cb0f",
+      "bytes": 4763,
+      "sha256": "d8ca43e5fe30ca419e7660bf0c0093b6f8503646169142bdf20f7ad1b218110d"
+    },
+    {
+      "path": "crates/ironleaf-world/src/compensated_sum.rs",
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "blob": "21b7cbb155c061ff99beabec7f22c9ae8ce7f106",
+      "bytes": 2291,
+      "sha256": "9d169794a9e2f4046e1da1dbf4b4fdec9933c932b45731b6d6556b15e660834f"
+    },
+    {
+      "path": "crates/ironleaf-world/src/normal_deviation.rs",
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "blob": "a564e13890fe86a27f4d0c8d1e677c7032fcc3e2",
+      "bytes": 2641,
+      "sha256": "90d5be68fff15ab80e38bc87ea36a7c4f9061469668c66a2a9eca120cf8cf6e9"
+    },
+    {
+      "path": "crates/ironleaf-world/src/normal_factor.rs",
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "blob": "a3624e998aea6e1da2c44aee5b4345ddb736637e",
+      "bytes": 1865,
+      "sha256": "fc6b4efc48d6fbe4f84b8cc8af820cc8e7e5c06e0d05ca46fa2dac13d6ad3abb"
+    },
+    {
+      "path": "crates/ironleaf-world/tests/unadjusted_parameters.rs",
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "blob": "c51c5687df337e411413a8a017970f9f6a321d9c",
+      "bytes": 8181,
+      "sha256": "ca7247b3197150da0a6ff54caaafb9f475ae45d2c345349e15b331637a1721a5"
+    },
+    {
+      "path": "crates/ironleaf-world/tests/compensated_sum.rs",
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "blob": "2e2d81a00d3fbe75d7357dd4c26e81010ba8ae9d",
+      "bytes": 9532,
+      "sha256": "372098c6041368a9cdbb5824c7cc21f23b56b557b4fcfdb4333308fd6873f95a"
+    },
+    {
+      "path": "crates/ironleaf-world/tests/normal_deviation.rs",
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "blob": "85d22ef1aadf5754c5ea2acc393fd195ae0dfc3f",
+      "bytes": 6547,
+      "sha256": "d3c05e0c00884d367663eaa6660505932a2614262fbaef1829bd99ff336a4520"
+    },
+    {
+      "path": "crates/ironleaf-world/tests/normal_factor.rs",
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "blob": "b82fe5acf84f89f0e260f6a9d4b31eff9657bb85",
+      "bytes": 6886,
+      "sha256": "5ca4cbfd7d037453e688ce140d91904cb93502eb5bb497824d443744ef026a65"
+    },
+    {
+      "path": "crates/ironleaf-world/tests/normalization_foundations.rs",
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "blob": "c8acf5cb196bb45620a10aa01d98aca724edba0f",
+      "bytes": 6681,
+      "sha256": "4e75eebb555986828f86c45f34981b59cde41f7614b6003e0f9f28e22fd5cc97"
+    }
+  ],
+  "float_encoding": "Strings only: decimal, C99 hexadecimal, bits:0x plus 16 hex digits, signed zero, NaN/Infinity/f64::MAX. No JSON floating numbers. No new arithmetic oracle evaluated.",
+  "expected_scope": "Original bounded composition proposal. Existing qualified-source literals reused with exact named tests; source expectations are not receiving runtime results or vanilla constructor evidence. Other bit claims marked unproved.",
+  "proposed_product_paths": [
+    "crates/ironleaf-world/src/unadjusted_normalization.rs",
+    "crates/ironleaf-world/tests/unadjusted_normalization.rs",
+    "crates/ironleaf-world/src/lib.rs"
+  ],
+  "supported_mode": "fixed unadjusted construction only; maps to DISABLED octave-pre-adjustment branch; factor still computed",
+  "cases": [
+    {
+      "id": "G2-01",
+      "topic": "empty plan",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "-0",
+        "base_octave": -32,
+        "original_count": 0,
+        "modifiers": []
+      },
+      "expected": {
+        "original_count": 0,
+        "retained_indices": [],
+        "target_bits": "0x0000000000000000",
+        "deviation_bits": "0x0000000000000000",
+        "factor_bits": "0x0000000000000000"
+      },
+      "basis": [
+        "unadjusted_parameters::admitted_empty_plans_still_delegate_input_admission",
+        "compensated_sum::empty_input_publishes_positive_zero_metadata",
+        "normal_deviation::empty_estimate_has_positive_zero_metadata",
+        "normal_factor::zero_deviation_returns_positive_zero_and_retains_supplied_target_bits"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-02",
+      "topic": "omitted signed-zero modifiers",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "8",
+        "base_octave": -2,
+        "original_count": 4,
+        "modifiers": [
+          "+0",
+          "1",
+          "-0",
+          "-2"
+        ]
+      },
+      "expected": {
+        "retained_indices": [
+          1,
+          3
+        ],
+        "octave_indices": [
+          -1,
+          1
+        ],
+        "frequencies": [
+          "0.5",
+          "2"
+        ],
+        "amplitudes": [
+          "4",
+          "-2"
+        ],
+        "target": "6"
+      },
+      "basis": [
+        "unadjusted_parameters::sparse_records_keep_original_positions_and_progression",
+        "constructor F2/F3"
+      ],
+      "unproved": [
+        "compound deviation/factor bits",
+        "concrete Java encounter route"
+      ],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-03",
+      "topic": "retained signed-zero amplitudes",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "-0",
+        "base_octave": 0,
+        "original_count": 2,
+        "modifiers": [
+          "1",
+          "-1"
+        ]
+      },
+      "expected": {
+        "retained_indices": [
+          0,
+          1
+        ],
+        "amplitude_bits": [
+          "0x8000000000000000",
+          "0x0000000000000000"
+        ],
+        "target_bits": "0x0000000000000000",
+        "deviation_bits": "0x0000000000000000",
+        "factor_bits": "0x0000000000000000"
+      },
+      "basis": [
+        "unadjusted_parameters::signed_zero_amplitude_records_are_retained_with_their_product_signs",
+        "compensated_sum::signed_zero_inputs_count_without_changing_positive_zero_metadata",
+        "normal_deviation::signed_zero_slots_are_counted_and_produce_positive_zero",
+        "normal_factor::zero_deviation_returns_positive_zero_and_retains_supplied_target_bits"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-04",
+      "topic": "default modifiers and negative base amplitude",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "-8",
+        "base_octave": -3,
+        "original_count": 3,
+        "modifiers": []
+      },
+      "expected": {
+        "amplitudes": [
+          "-8",
+          "-4",
+          "-2"
+        ],
+        "target": "14",
+        "retained_indices": [
+          0,
+          1,
+          2
+        ]
+      },
+      "basis": [
+        "unadjusted_parameters::default_modifiers_preserve_the_unadjusted_amplitude",
+        "constructor F2/F3"
+      ],
+      "unproved": [
+        "compound deviation/factor bits"
+      ],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-05",
+      "topic": "explicit unit modifiers agree with defaults",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "-8",
+        "base_octave": -3,
+        "original_count": 3,
+        "modifiers": [
+          "1",
+          "1",
+          "1"
+        ]
+      },
+      "expected": {
+        "relation": "all completed fields equal G2-04 bitwise"
+      },
+      "basis": [
+        "unadjusted_parameters::default_modifiers_preserve_the_unadjusted_amplitude"
+      ],
+      "unproved": [
+        "standalone compound factor literal"
+      ],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-06",
+      "topic": "valid retained modifier adjustments",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "1",
+        "base_octave": -3,
+        "original_count": 4,
+        "modifiers": [
+          "1",
+          "0",
+          "8",
+          "24"
+        ]
+      },
+      "expected": {
+        "retained_indices": [
+          0,
+          2,
+          3
+        ],
+        "amplitudes": [
+          "1",
+          "2",
+          "3"
+        ],
+        "target": "6",
+        "squared_layer_sum_bits": "0x3ff05b5750dec95d",
+        "deviation_bits": "0x3ff02d6b318cf493"
+      },
+      "basis": [
+        "normalization_foundations::bounded_parameters_feed_the_supplied_numeric_pipeline",
+        "normal_deviation::three_distinct_magnitudes_match_independent_square_and_sqrt"
+      ],
+      "unproved": [
+        "factor bits for actual target 6; supplied-target 1 or 10 vectors cannot substitute"
+      ],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-07",
+      "topic": "rounding-sensitive positive target",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "1",
+        "base_octave": 0,
+        "original_count": 3,
+        "modifiers": [
+          "1",
+          "0x1p-52",
+          "0x1p-51"
+        ]
+      },
+      "expected": {
+        "amplitudes": [
+          "1",
+          "0x1p-53",
+          "0x1p-53"
+        ],
+        "target_bits": "0x3ff0000000000001",
+        "simple_sum_bits": "0x3ff0000000000000"
+      },
+      "basis": [
+        "compensated_sum::separate_residual_grouping_recovers_repeated_small_contributions",
+        "normalization_foundations::caller_supplied_ordered_sum_reaches_the_existing_factor_boundary"
+      ],
+      "unproved": [
+        "compound deviation/factor bits",
+        "Java actual constructor traversal"
+      ],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-08",
+      "topic": "signed cancellation trap before magnitude mapping",
+      "kind": "future_constructor_metamorphic_test",
+      "inputs": {
+        "initial_amplitude": "1",
+        "base_octave": 0,
+        "original_count": 3,
+        "modifiers": [
+          "1",
+          "-0x1p-52",
+          "-0x1p-51"
+        ]
+      },
+      "expected": {
+        "amplitudes": [
+          "1",
+          "-0x1p-53",
+          "-0x1p-53"
+        ],
+        "relation": "target/deviation/factor equal G2-07; signed amplitudes remain distinct",
+        "target_bits": "0x3ff0000000000001"
+      },
+      "basis": [
+        "constructor F2/F3",
+        "G2-07 exact magnitude vector"
+      ],
+      "unproved": [
+        "compound factor literal"
+      ],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-09",
+      "topic": "unit pipeline established literals",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "-1",
+        "base_octave": 0,
+        "original_count": 1,
+        "modifiers": []
+      },
+      "expected": {
+        "target_bits": "0x3ff0000000000000",
+        "deviation_bits": "0x3fd14b5ce385aa29",
+        "factor_bits": "0x3febe96eb0ed53af"
+      },
+      "basis": [
+        "normal_deviation::unit_magnitudes_preserve_the_independent_coefficient_bits",
+        "normal_factor::unit_estimates_and_signed_targets_match_independent_factor_bits"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-10",
+      "topic": "all 32 original slots omitted",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "1",
+        "base_octave": 0,
+        "original_count": 32,
+        "modifiers": [
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0",
+          "+0",
+          "-0"
+        ]
+      },
+      "expected": {
+        "original_count": 32,
+        "retained_indices": [],
+        "target_bits": "0x0000000000000000",
+        "deviation_bits": "0x0000000000000000",
+        "factor_bits": "0x0000000000000000"
+      },
+      "basis": [
+        "unadjusted_parameters::full_capacity_visits_both_omitted_and_retained_original_slots",
+        "G2-01 zero helper contracts"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-11",
+      "topic": "32 retained records and octave upper boundary",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "1",
+        "base_octave": 0,
+        "original_count": 32,
+        "modifiers": []
+      },
+      "expected": {
+        "original_count": 32,
+        "record_count": 32,
+        "last_source_index": 31,
+        "last_octave_index": 31,
+        "last_frequency": "2147483648",
+        "last_amplitude_bits": "0x3e00000000000000",
+        "outcome": "success under proposed bounded composition"
+      },
+      "basis": [
+        "unadjusted_parameters::full_capacity_visits_both_omitted_and_retained_original_slots"
+      ],
+      "unproved": [
+        "target/deviation/factor literal bits"
+      ],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-12",
+      "topic": "base validation precedes all delegated errors",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "NaN",
+        "base_octave": 1,
+        "original_count": 33,
+        "modifiers": [
+          "NaN"
+        ]
+      },
+      "expected": {
+        "error": "Parameters(BaseOctaveRange)"
+      },
+      "basis": [
+        "unadjusted_parameters::base_domain_refusal_precedes_empty_and_other_invalid_inputs"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-13",
+      "topic": "amplitude admission precedes count and modifiers",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "+Infinity",
+        "base_octave": 0,
+        "original_count": 33,
+        "modifiers": [
+          "NaN"
+        ]
+      },
+      "expected": {
+        "error": "Parameters(Plan(InvalidInitialAmplitude))"
+      },
+      "basis": [
+        "unadjusted_parameters::amplitude_refusal_precedes_delegated_count_and_modifier_checks"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-14",
+      "topic": "count cap precedes modifier length",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "1",
+        "base_octave": -32,
+        "original_count": 33,
+        "modifiers": [
+          "NaN"
+        ]
+      },
+      "expected": {
+        "error": "Parameters(Plan(OriginalCountLimit))"
+      },
+      "basis": [
+        "unadjusted_parameters::delegated_count_limit_precedes_modifier_length"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-15",
+      "topic": "modifier length precedes value validation",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "1",
+        "base_octave": -1,
+        "original_count": 2,
+        "modifiers": [
+          "NaN"
+        ]
+      },
+      "expected": {
+        "error": "Parameters(Plan(ModifierLength))"
+      },
+      "basis": [
+        "unadjusted_parameters::modifier_length_refusal_precedes_a_nonfinite_modifier"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-16",
+      "topic": "first invalid modifier keeps original sparse index",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "1",
+        "base_octave": -2,
+        "original_count": 3,
+        "modifiers": [
+          "0",
+          "1",
+          "NaN"
+        ]
+      },
+      "expected": {
+        "error": "Parameters(Plan(InvalidModifier { source_index: 2 }))"
+      },
+      "basis": [
+        "unadjusted_parameters::invalid_modifier_error_keeps_the_original_sparse_index"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-17",
+      "topic": "modified amplitude overflow precedes later NaN",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "f64::MAX",
+        "base_octave": 0,
+        "original_count": 2,
+        "modifiers": [
+          "2",
+          "NaN"
+        ]
+      },
+      "expected": {
+        "error": "Parameters(Plan(NonFiniteModifiedAmplitude { source_index: 0 }))"
+      },
+      "basis": [
+        "unadjusted_parameters::earlier_modified_amplitude_overflow_precedes_later_modifier_validation"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-18",
+      "topic": "complete plan admission precedes deviation arithmetic",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "f64::MAX",
+        "base_octave": 0,
+        "original_count": 2,
+        "modifiers": [
+          "1",
+          "NaN"
+        ]
+      },
+      "expected": {
+        "error": "Parameters(Plan(InvalidModifier { source_index: 1 }))",
+        "forbidden": "report earlier-record deviation overflow before plan admission finishes"
+      },
+      "basis": [
+        "amplitude_plan::from_unadjusted complete immutable publication",
+        "proposed stage order"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-19",
+      "topic": "deviation index is retained position",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "f64::MAX",
+        "base_octave": 0,
+        "original_count": 2,
+        "modifiers": [
+          "0",
+          "1"
+        ]
+      },
+      "expected": {
+        "error": "Deviation(NonFiniteSquare { source_index: 0 })",
+        "index_mapping": {
+          "retained_index": 0,
+          "original_source_index": 1
+        }
+      },
+      "basis": [
+        "normal_deviation::from_amplitudes enumerates supplied retained slice",
+        "amplitude_plan::record source_index"
+      ],
+      "unproved": [
+        "constructor wrapper not implemented; preserve this nested error verbatim"
+      ],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-20",
+      "topic": "nonfinite target diagnostics do not bypass deviation",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "f64::MAX",
+        "base_octave": 0,
+        "original_count": 2,
+        "modifiers": [
+          "1",
+          "2"
+        ]
+      },
+      "expected": {
+        "target_class_before_deviation": "positive infinity",
+        "error": "Deviation(NonFiniteSquare { source_index: 0 })",
+        "forbidden": "early Factor(NonFiniteTargetAmplitude) before deviation"
+      },
+      "basis": [
+        "compensated_sum::overflow_fallback_preserves_the_simple_infinity_sign",
+        "normal_deviation::from_amplitudes",
+        "proposed target then deviation then factor order"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-21",
+      "topic": "subnormal underflow retains both records",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "initial_amplitude": "bits:0x8000000000000001",
+        "base_octave": -32,
+        "original_count": 2,
+        "modifiers": []
+      },
+      "expected": {
+        "record_count": 2,
+        "amplitude_bits": [
+          "0x8000000000000001",
+          "0x8000000000000000"
+        ],
+        "target_bits": null,
+        "deviation_bits": "0x0000000000000000",
+        "factor_bits": "0x0000000000000000"
+      },
+      "basis": [
+        "unadjusted_parameters::amplitude_underflow_retains_records_in_the_existing_plan",
+        "normal_deviation::underflow_at_product_or_square_is_admitted",
+        "compensated_sum::subnormal_slots_and_normal_boundary_preserve_literal_bits"
+      ],
+      "unproved": [
+        "candidate target bits 0x0000000000000001 follow exact binary arithmetic but lack a separately qualified constructor/vector receipt; do not assert before independent evidence acceptance"
+      ],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-22",
+      "topic": "failure atomicity with prior completed plan",
+      "kind": "future_constructor_test",
+      "inputs": {
+        "prior_success_case": "G2-09",
+        "failing_case": "G2-17",
+        "preserve_modifier_bits": true
+      },
+      "expected": {
+        "error": "same as G2-17",
+        "postcondition": "caller modifier bits and every getter of prior completed plan unchanged; no partial new result"
+      },
+      "basis": [
+        "unadjusted_parameters::refusal_preserves_modifier_bits_and_existing_plan",
+        "compensated_sum::refusal_preserves_caller_bits_and_an_earlier_record",
+        "proposed pure by-value publication"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-23",
+      "topic": "unsupported LEGACY cannot enter fixed API",
+      "kind": "future_module_compile_fail_doctest",
+      "inputs": {
+        "base_parameters_case": "G2-09",
+        "extra_fifth_argument": "LEGACY"
+      },
+      "expected": {
+        "outcome": "compile failure: fixed four-argument API has no mode argument",
+        "no_runtime_error_variant": "UnsupportedMode must not be invented"
+      },
+      "basis": [
+        "numeric owner fixed unadjusted proposal",
+        "proposed four-argument API"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-24",
+      "topic": "unsupported MODERN_ADJUSTED cannot enter fixed API",
+      "kind": "future_module_compile_fail_doctest",
+      "inputs": {
+        "base_parameters_case": "G2-09",
+        "extra_fifth_argument": "MODERN_ADJUSTED"
+      },
+      "expected": {
+        "outcome": "compile failure: fixed four-argument API has no mode argument",
+        "no_runtime_error_variant": "UnsupportedMode must not be invented"
+      },
+      "basis": [
+        "numeric owner fixed unadjusted proposal",
+        "proposed four-argument API"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-25",
+      "topic": "missing record invariant must fail explicitly",
+      "kind": "source_review_obligation",
+      "inputs": {
+        "condition": "record(i) is None for i below record_count; unreachable through current public immutable plan"
+      },
+      "expected": {
+        "error": "MissingRecord { retained_index: i }",
+        "forbidden": [
+          "default zero",
+          "skip record",
+          "panic",
+          "unwrap",
+          "public malformed-plan injection API"
+        ]
+      },
+      "basis": [
+        "amplitude_plan::record contract",
+        "numeric owner invariant requirement"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    },
+    {
+      "id": "G2-26",
+      "topic": "signed reducer cancellation vector remains helper-only",
+      "kind": "existing_helper_regression_reference",
+      "inputs": {
+        "ordered_helper_values": [
+          "0x1p53",
+          "1",
+          "-0x1p53"
+        ]
+      },
+      "expected": {
+        "sum_bits": "0x3ff0000000000000",
+        "simple_sum_bits": "0x0000000000000000",
+        "constructor_admission": "not a legal mapped target vector: target magnitudes are nonnegative"
+      },
+      "basis": [
+        "compensated_sum::cancellation_is_compensated_but_not_an_exact_real_sum"
+      ],
+      "unproved": [],
+      "execution": "NOT_RUN_CONTRACT_ONLY",
+      "vanilla_parity": false
+    }
+  ],
+  "case_count": 26,
+  "execution": {
+    "rust": false,
+    "java": false,
+    "reference": false,
+    "compilers_allocated": 0,
+    "genuine_fixtures": 0,
+    "paired_comparisons": 0,
+    "mismatch_count": null
+  }
+}
