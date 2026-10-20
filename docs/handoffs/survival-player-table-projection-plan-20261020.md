@@ -1,16 +1,196 @@
 # Borrowed player/table projection plan
 
-Status: OWNER-VIEW CONTENT STAGING CHECKS PASSED; successor review pending.
-Base `6a7ca91530080f7669a3fc0e7f5314e7008c14ce`; Rust source checkpoint
-`ce24e3b4f0d8614f9d6ba8cc583a60e5e0100c08`. Current/prepared projections now compose
-with the reviewed content encoder to return staged BODY bytes only. No native
-send/controller/lifecycle, complete output reservation or persistence is added.
+Status: INACTIVE PUBLICATION METADATA CHECKS PASSED; successor review pending.
+Base `3eec80e627a8e41b9f507667e0b7a40564056a4b`; Rust source checkpoint
+`02f946dfa55385d73cab5af8e6556071701582b5`. Private connection-local identities,
+checked lifecycle/publication advancement and discardable metadata guards are
+implemented. Client-click replay, custody, native activation/send and complete
+transaction/output admission remain with their existing/separate owners.
 Compiler allocation returns to ZERO at handoff.
 
 The integration owner reported zero blockers for82792b7d, verifying remote head,
 two-path scope, test hash and original unchanged prefix without rerunning tests.
 
-## Current owner-view content staging implementation and validation
+## Current inactive connection/publication metadata implementation
+
+Integration reported3eec80e6 reviewed0blockers before allocation. New scope is
+`crates/ironleaf-host/src/controlled_menu_binding.rs`, its new integration test,
+one `pub mod controlled_menu_binding` export in host lib.rs, and this note.
+All existing replay/custody, projection, codec and live/qualifier paths remain
+unchanged. No reset, deployment, save access or newer-live-state change occurred.
+
+### Existing owners and reference-first findings
+
+Existing `GameplaySlice::inventory_state` already advances checked publication
+state, while its private `InventoryClickHistory` tracks complete semantic click
+keys/history. Its `transact_click` preencodes/stages history before committing and
+publishing. The new module stores no click keys, hashes, actions, sequences,
+predictions, inventory or clock, and never clears/replaces that history.
+The owner-level controlled request/custody kernel likewise remains untouched.
+Existing modules were checked before adding this separately inactive metadata API.
+
+Read the existing guidance index/manifest and retained facts first. Authenticated
+pinned read at70d6596173e53d4191e0b815ccc6f1af45bda098:
+`reference/26.3/src/net/minecraft/world/inventory/AbstractContainerMenu.java:960..988`,
+blob `70762a6a857c34470b08ba621932a0bb0696bec5`. The relevant
+`incrementStateId` method at983..986 wraps via mask32767. This implementation
+uses an ORIGINAL FAIL-BEFORE-WRAP policy, with maximum state at most32767. It does
+not claim the native wrap/reuse algorithm is integrated, nor that the new
+monotonic table allocator reproduces the native container-counter lifecycle.
+No further native allocation/handler study, imported source body, new download,
+decompilation or reference/runtime execution occurred.
+
+### Private identity, lifecycle and publication contract
+
+`ControlledMenuBinding` is a non-Clone metadata owner constructed ONCE per trusted
+connection; no restore/reset/per-packet reinitialization API exists. A private
+process-local monotonic binding key distinguishes instances/reconnects, including
+otherwise identical player0/state0 values. It is not an account/authentication
+identity, semantic-owner replacement, clock or replay log. Allocation refuses
+u64 exhaustion rather than wrapping/reusing an instance key.
+
+`ControlledContainerIdentity` has private binding/lifecycle/container/kind fields.
+`ControlledMenuPublication` has private identity/state fields and read-only getters.
+Neither has a raw-field constructor, deserializer or public mutation. Copies are
+observational codec metadata, not send/crafting/authentication capabilities.
+`ControlledMenuKind` is reused from the reviewed semantic projection module.
+
+Initial metadata is Player/container0/state0. `prepare_publication` stages checked
+state+1 within the same identity. `prepare_open_table` requires current Player,
+stages a fresh positive local table ID, a new private lifecycle generation and
+checked state+1. `prepare_close_table` requires Table and stages Player/container0
+with a NEW private lifecycle generation and checked state+1. Thus returning to
+numeric0 does not revive a previous player identity. Table IDs are never reused
+within this finite metadata lifetime. All counters are checked against their
+configured bounds; error changes none of them. These are bounded original
+publication policies, not native lifecycle-equivalence claims.
+
+`check_publication` validates this binding origin, active identity and EXACT
+current publication state. Wrong-instance, stale identity, stale expectation,
+wrong menu operation, closed owner and counter exhaustion refuse explicitly.
+This is a compare-and-publish expectation, NOT a rule rejecting old CLIENT clicks:
+the existing click-history owner may admit an older client base under its policy,
+then the composer must obtain the fresh server publication stamp here. There is
+no second client replay/custody kernel in this module.
+
+Each prepare returns one borrowing `PreparedMenuPublication`. It exposes candidate
+metadata for existing staging APIs and consumes itself on commit. Merely viewing
+or encoding a proposed stamp publishes nothing; an uncommitted stamp fails
+current-publication validation. Dropping the guard leaves all metadata unchanged,
+and retry proposes the same state/identity. A successful commit updates only the
+metadata owner, exactly once; a duplicate old expectation then fails. Rust's
+exclusive mutable borrow prevents another publication/teardown while a guard is
+live. Terminal `close_connection` is infallible/idempotent and remains possible
+after exhaustion; the closed metadata cannot reopen. It does not close/discard
+actual model custody or perform a network operation.
+
+Future connection integration must jointly validate semantic menu context,
+existing replay admission, actual owner request, all required output/history
+reservations and metadata before composing model/history/publication commits.
+Committing this metadata guard alone is NOT such a complete admission or a send
+permit. Metadata Table does not grant the semantic owner Table permission; a
+regression explicitly proves the actual owner stays Player and unchanged.
+
+### Tests, warning correction and final results
+
+Six external tests cover foreign connection instances with identical numeric
+values; stale/future unpublished expectations; closed/previous identities;
+wrong menu operations; discard/retry/commit-once; returning to player0; distinct
+reopened table IDs; configured table/state/lifecycle exhaustion; terminal teardown
+after exhaustion; and actual advancement through32767 refusing wrap to0.
+They also use an actual controlled owner and reviewed content staging to prove
+that proposed/committed publication metadata changes no inventory/cursor/table,
+request, resource, world, ground, action count or semantic context.
+A private unit test exercises real u64 identity-allocation exhaustion and actual
+u64 lifecycle/i32 container arithmetic overflow without exposing production
+counter-seeding/reset interfaces or mutating the shared global allocator.
+
+The first focused run passed6tests but emitted a Rust1.99 deprecation warning
+for AtomicU64::fetch_update. The exact output and warning-source snapshot are
+retained. That call was replaced with a checked compare-exchange loop using the
+older stable API, retaining the workspace's Rust1.85 compatibility rather than
+requiring the newly renamed method. No lint suppression or test assertion changed.
+Final focused tests were rerun after this actual warning fix.
+
+Final6focused tests pass in debug/release. Full host:320passed,0failed,
+1pre-existing ignored. The six external and one private new tests are included
+in320, not additional distinct tests. The ignored bounded60-second diagnostic
+qualification remains separate. Strict host all-target clippy (`-D warnings`),
+check (per-command `RUSTFLAGS=-D warnings`), final scoped fmt and diff pass.
+Every check reached terminal exit0; the initial warning receipt is not omitted.
+Final module/test source hashes stayed constant across the post-fix checks.
+`10-preservation.json` proves only one lib export and byte-identical existing
+GameplaySlice replay code and projection implementation.
+
+| Check | PID | Exit | Seconds |
+|---|---:|---:|---:|
+| `01-format` | 32863 | 0 | 0.032 |
+| `02-focused-debug` | 32865 | 0 | 1.775 |
+| `03-format` | 33206 | 0 | 0.032 |
+| `04-focused-debug` | 33209 | 0 | 0.868 |
+| `05-focused-release` | 33539 | 0 | 3.727 |
+| `06-host-regressions` | 33616 | 0 | 53.957 |
+| `07-strict-clippy` | 36583 | 0 | 5.69 |
+| `08-strict-check` | 36678 | 0 | 4.698 |
+| `09-final-fmt` | 36797 | 0 | 0.016 |
+
+Sequential checks used installed explicit stable Rust/Cargo1.99.0, one compiler
+job, one test thread, `--locked --offline -j1`,1200-second per-check bound,
+`RUSTUP_AUTO_INSTALL=0` and explicit per-command stable selection. Owned cache
+`/workspace/tooling/cargo`, target `/workspace/c3d-validation-20261020/target`,
+new temp/receipts `/workspace/c3d-menu-binding-validation-20261020/` were used.
+No install/fetch, settings/component change or rollback occurred. No Java/game/
+reference runtime, native activation, send, live/save/release or deployment work
+occurred. All owned processes are terminal and ONE Rust slot is released at handoff.
+
+Rust source checkpoint: `02f946dfa55385d73cab5af8e6556071701582b5`.
+
+| Source | Bytes | SHA256 | Git blob |
+|---|---:|---|---|
+| `crates/ironleaf-host/src/controlled_menu_binding.rs` | 10586 | `e596c2792cc86d9f8c465cd64adaa1b6449082e1d8762d88a72ef700879f0812` | `01fb75e799b1fcddec30fe749c0ee572944b3e40` |
+| `crates/ironleaf-host/tests/controlled_menu_binding.rs` | 13315 | `bd94eb717128e0654e2194da6969314088a0f4c06951cd11e9be6464a719c3cb` | `03f03c279e8eb35c24c2e46ea9db7e8e2bba4289` |
+| `crates/ironleaf-host/src/lib.rs` | 2220 | `4f5dc07af1c054811a461da5ef9e2dcb81c55552b69c6991d8500fa2b9d3ea19` | `dcc22b472bc981873cf55e2b8990022f04e321ed` |
+
+Raw receipt manifest:
+`/workspace/c3d-menu-binding-validation-20261020/raw-receipt-manifest.json`,
+3938 bytes, SHA256 `a1022a3271939ec76a3ccb7c9782f9328ef1356d9a3287c84e71e46085bc1462`.
+
+| Receipt | Bytes | SHA256 |
+|---|---:|---|
+| `00-custody.json` | 406 | `5972e6ac5b589626178b4cd398ff930042d5d5ee801f3a3829f84a56a95983a7` |
+| `01-format.json` | 926 | `8676a0287b0dbdbde0490dc4fe0e6930d1a912cba1890ad2aec6aeb94fa2147b` |
+| `01-format.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `02-focused-debug.json` | 941 | `a7105e78b945b8ad1c2e5b6b9fcfadd4a068eacd84281eac2668cb2f7d2fced0` |
+| `02-focused-debug.log` | 1599 | `28d8d9c1596bae6d1d63e8ec432665ae4efad03aa4dccb9eafd65c81f6c7c725` |
+| `02-warning-source.rs` | 10390 | `92807db8416816783108058451101d21dc17f888e045f33823dd39da328bfbbc` |
+| `03-format.json` | 926 | `681fdbd2dc5effce38dd9fe9f30e77bbd0fc363dc180b09d1fe695355f21d637` |
+| `03-format.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `04-focused-debug.json` | 941 | `89aadc7afea5d30059f42f72c4b32e8619267a11f5c5b49de4e6013f51a49bba` |
+| `04-focused-debug.log` | 932 | `a31c8fc64c440117ce01b028c5c873f26ef5efcb506c8b2184be245694003e1b` |
+| `05-focused-release.json` | 958 | `7ee040c46424fdc2ca4025be1963fb1be4f1816f3bb17780bb974e16fc8dc2cd` |
+| `05-focused-release.log` | 923 | `8cf1e79fd256903c2356585aa16c88e4d567c3fb766c77b1287a22045f114dc9` |
+| `06-host-regressions.json` | 897 | `cd1cfba2b7844d2162ec2a409dbf57f475d22e393def06838ef0a85e5054348b` |
+| `06-host-regressions.log` | 43648 | `eeae01471f6e5be6bdc386a8688e6371dfdb287b9fe86d675a14c9f64c10a359` |
+| `07-strict-clippy.json` | 920 | `23a6c64b0274b7ddfefa34f0b655797adb5a2ff528a680da48d7d933f52d48e8` |
+| `07-strict-clippy.log` | 158 | `57455f01b00674fcd88ea6effe8e8d536df7a3bc54884fc7e6424e9c6ad1fe60` |
+| `08-strict-check.json` | 884 | `050c5061b6e32d2731ae1c5a78aaf625ff422ffe07c6b3ae5f3e342c03352cb8` |
+| `08-strict-check.log` | 158 | `6a6a0c50ea62a4cca83b3123dd16497af6a9908243df863000643de153ccde2e` |
+| `09-final-fmt.json` | 941 | `97d669d66f7e9039f2318deb6923822326b07ed7f162b2639b9f206f6924418e` |
+| `09-final-fmt.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `10-preservation.json` | 134 | `b1ad3add901d1d87c34e3b727534ac3ba5ea20decfc9470e368e730700919545` |
+| `11-host-counts.json` | 51 | `59acd714faf4e6f8a52f63f8655ebc260429f8a937930c0a5658eb7ba5f4c39b` |
+| `12-diff-check.json` | 31 | `3a5f76758fcdf64e8e08968732aadd6047bc05ecb08b42be1d398e4b3332b89b` |
+| `12-diff-check.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `run_check.py` | 1800 | `3e85bdd83594f2cee2ffbce7a2b274b23e8bf05195fcfbd965149e55b2d967e3` |
+
+Remaining gates: independent successor review; actual connection/semantic-context
+attachment and existing replay-owner composition; complete model/history/output
+reservation admission; native OpenScreen/registry/item/packet binding; controller
+activation; C5 durability and separately approved real-client acceptance. New
+metadata and staged content do not complete those gates or supersede live-state
+custody and prior acceptance failures.
+
+## Prior owner-view content staging implementation and validation
 
 Integration reported6a7ca915 independently reviewed0static blockers, exact hashes,
 three-path scope and legacy-prefix preservation. Before this new slice, conflict
