@@ -284,9 +284,7 @@ pub(crate) async fn run(
             }
             let elapsed_ns = u64::try_from(started.elapsed().as_nanos())
                 .map_err(|_| LaunchError::Runtime("scheduler timestamp overflow"))?;
-            let ready = connection.bootstrap().ready_for_actions()
-                && connection.bootstrap().queued_bootstrap() == 0
-                && connection.bootstrap().gameplay().queued_outputs() == 0;
+            let ready = connection.scheduling_ready();
             let decision = scheduler
                 .poll(elapsed_ns, ready)
                 .map_err(|_| LaunchError::Runtime("scheduler timestamp regressed"))?;

@@ -523,6 +523,14 @@ impl<T: BoundedTransport> BoundedConnection<T> {
     pub fn bootstrap(&self) -> &CandidateBootstrap {
         self.inner.bootstrap()
     }
+    /// Exact deployed session-loop gate, shared with framed cadence tests.
+    /// This extraction intentionally does not yet include retained transport
+    /// output; the existing tick operation still refuses that output itself.
+    pub fn scheduling_ready(&self) -> bool {
+        self.bootstrap().ready_for_actions()
+            && self.bootstrap().queued_bootstrap() == 0
+            && self.bootstrap().gameplay().queued_outputs() == 0
+    }
     pub fn configuration_phase(&self) -> ExchangePhase {
         self.inner.configuration_phase()
     }

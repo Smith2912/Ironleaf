@@ -63,6 +63,14 @@ fn legacy_ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), Str
     .map_err(show)?;
     inject(&mut connection, &trace, 0, ack.as_bytes(), true)?;
     assert!(connection.bootstrap().ready_for_actions());
+    assert!(connection.scheduling_ready());
+    assert!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .pending_teleport()
+            .is_none()
+    );
     assert_eq!(
         connection.bootstrap().gameplay().host().position(),
         [8.5, 1.0, 8.5]
@@ -91,8 +99,7 @@ fn dig(action: u8, sequence: i32) -> Result<ServerboundGameplay, String> {
 }
 
 #[test]
-fn due_interval_survives_actual_transport_backpressure_and_readiness_refusal() -> Result<(), String>
-{
+fn due_interval_survives_actual_transport_backpressure() -> Result<(), String> {
     let (mut connection, trace) = legacy_ready()?;
     // One explicit setup interval stages the original health output. No client
     // packet is treated as time; the following clock starts from this model.
@@ -103,10 +110,13 @@ fn due_interval_survives_actual_transport_backpressure_and_readiness_refusal() -
         DiagnosticProgress::Pending
     ));
     assert!(connection.observation().pending_output_bytes > 0);
+    assert!(connection.scheduling_ready()); // The real native-loop predicate.
     let before = connection.bootstrap().gameplay().host().motion_tick();
     let mut driver = SessionTickDriver::new(0, 1_000_000_000, 50_000_000).map_err(show)?;
     assert!(matches!(
-        driver.poll(50_000_000, true).map_err(show)?,
+        driver
+            .poll(50_000_000, connection.scheduling_ready())
+            .map_err(show)?,
         TickDecision::Ready(_)
     ));
     // Actual BoundedConnection, not a fake tick callback, refuses the write.
@@ -126,19 +136,53 @@ fn due_interval_survives_actual_transport_backpressure_and_readiness_refusal() -
     pump(&mut connection)?;
     assert!(
         matches!(
-            driver.poll(51_000_000, true).map_err(show)?,
+            driver
+                .poll(51_000_000, connection.scheduling_ready())
+                .map_err(show)?,
             TickDecision::Ready(_)
         ),
         "a real deferred step must retain its already-due server interval"
     );
+    Ok(())
+}
+
+#[test]
+fn due_interval_survives_actual_correction_ack_readiness_gate() -> Result<(), String> {
+    let (mut connection, trace) = legacy_ready()?;
+    // Intentionally excessive motion requires the existing correction protocol.
+    send(&mut connection, &trace, movement(9.5))?;
+    assert!(!connection.scheduling_ready());
+    let pending = connection
+        .bootstrap()
+        .gameplay()
+        .pending_teleport()
+        .ok_or("correction")?;
     let mut gated = SessionTickDriver::new(0, 1_000_000_000, 50_000_000).map_err(show)?;
     assert!(matches!(
-        gated.poll(50_000_000, false).map_err(show)?,
+        gated
+            .poll(50_000_000, connection.scheduling_ready())
+            .map_err(show)?,
         TickDecision::Wait { .. }
     ));
+    let ack = teleport::encode_accept(
+        TeleportAccept {
+            id: pending.id(),
+            position: pending.position(),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    inject(&mut connection, &trace, 0, ack.as_bytes(), true)?;
+    assert!(connection.scheduling_ready());
     assert!(
         matches!(
-            gated.poll(51_000_000, true).map_err(show)?,
+            gated
+                .poll(51_000_000, connection.scheduling_ready())
+                .map_err(show)?,
             TickDecision::Ready(_)
         ),
         "readiness must not consume an uncommitted interval"
