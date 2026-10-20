@@ -1,0 +1,200 @@
+{
+  "schema": "ironleaf-authlib10.0.77-bounded-static-inspection-proposal-v1",
+  "status": "PROPOSAL_ONLY_EXTRACTION_DISASSEMBLY_ANALYSIS_JVM_CONTAINER_NOT_AUTHORIZED",
+  "purpose": "Determine from the retained matching authlib binary whether the observed discovery fetch has an offline fallback/retry path, without running authlib or Minecraft code or changing the console rule. Static bytecode facts may leave delegated behavior unresolved.",
+  "current_authority": "Prepare this proposal and verify the existing installed tool's opaque identity only. No extraction, decompression of the nested library, disassembly, javap execution, new container, reference attempt, download, network widening or classifier edit has occurred.",
+  "prior_results": {
+    "V6_consumed": true,
+    "scope": "5ae3a51013fdca93e28bd2992f7993e020ce658d45119d9fc8cd390fbdf088ca",
+    "actual_result_sha256": "ab459d87bbb2a09adc919c3f35f674478799599f10dd0f4b5c64f3260453dc0e",
+    "locator_gap_receipt_sha256": "c375bd99162bbd39d66bd74844f29a017444b669c1298b82cbd5bdfd7ded17b4",
+    "binary_metadata_receipt_sha256": "923291fc5ee7d71d13222624bcc88a593065a721ef0525694cae0257c6f6254b",
+    "fallback_established": false,
+    "strict_console_failure": "Failed to connect in the retained discovery WARN triggers original whole-line failed matching; no relaxation authorized."
+  },
+  "existing_tool": {
+    "kind": "Java25 javap static classfile disassembler, not a Java-source reconstruction decompiler",
+    "path": "/workspace/tooling/temurin25/bin/javap",
+    "bytes": 16328,
+    "sha256": "7c9adcc28e3bd319cfcb51a23d3e30d7167cd571ae655be4a250800d29a04590",
+    "java_launcher": {
+      "path": "/workspace/tooling/temurin25/bin/java",
+      "bytes": 16264,
+      "sha256": "7380ce48ed5013735d2c8414db54adb8f981e7933ff594bd36f3baccddaafba3"
+    },
+    "release": {
+      "path": "/workspace/tooling/temurin25/release",
+      "bytes": 1615,
+      "sha256": "44be64b383baa18668afefbe9a780ae3a9d730a066eaaa92500f77bd1e4b934c"
+    },
+    "full_existing_JDK": {
+      "entries": 486,
+      "logical_bytes": 316527943,
+      "tree_sha256": "9ddec1e587fccfc8dd5c483ad7000956a5fcd68caab1ead710ae3c5b7f91536c"
+    },
+    "identity_observation": {
+      "pid": 830200,
+      "exit": 0,
+      "output": "56c311",
+      "tool_executions": 0,
+      "children": 0
+    },
+    "dependency_limit": "Launcher hash alone is not the whole javap implementation. Any later run must freshly verify the pinned full JDK tree, which also binds tool modules/native dependencies. No install or alternate analyzer is proposed."
+  },
+  "pinned_input": {
+    "parent": {
+      "path": "/workspace/ironleaf-vanilla-reference-26-3-20261019/server.jar",
+      "bytes": 62294556,
+      "sha256": "d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64"
+    },
+    "nested_entry": {
+      "path": "META-INF/libraries/com/mojang/authlib/10.0.77/authlib-10.0.77.jar",
+      "compressed_bytes": 133844,
+      "uncompressed_bytes": 152645,
+      "method": 8,
+      "flags": 2048,
+      "crc32": "d708da67",
+      "local_header_offset": 5552180,
+      "payload_offset": 5552275,
+      "compressed_payload_sha256": "27b5f26078a4ed80f41fe64dca108b6519e229dfd095238a9e663e9ce113eec2"
+    },
+    "raw_library_sha256": null,
+    "identity_rule": "The exact pinned parent, unique selected entry, local header and stored compressed-payload hash jointly bind input before any later decode. An approved later decode must enforce raw-deflate EOF/no tail, exact152645 output bytes and CRCd708da67, then compute raw-library SHA256 BEFORE parsing nested ZIP/class metadata. That raw SHA has not been computed now.",
+    "no_source_claim": "The retained reference source prefix has no authlib subtree. This proposes binary-derived facts with recorded exposure, not matching source text, source-binary equivalence, rights clearance or clean-room provenance."
+  },
+  "selection": {
+    "classes": [
+      "com/mojang/authlib/services/MinecraftServicesDiscoveryService.class",
+      "com/mojang/authlib/services/RetryableFetch$1.class"
+    ],
+    "methods_max": 3,
+    "methods": [
+      {
+        "class": "com.mojang.authlib.services.MinecraftServicesDiscoveryService",
+        "name": "createDiscoverySupplier",
+        "descriptor": null,
+        "basis": "Structural candidate inferred from the actual synthetic lambda name; its declaration/overload is not yet verified."
+      },
+      {
+        "class": "com.mojang.authlib.services.MinecraftServicesDiscoveryService",
+        "name": "lambda$createDiscoverySupplier$1",
+        "descriptor": null,
+        "basis": "Exact retained runtime stack symbol, line76."
+      },
+      {
+        "class": "com.mojang.authlib.services.RetryableFetch$1",
+        "name": "run",
+        "descriptor": null,
+        "basis": "Exact retained runtime stack symbol, line42."
+      }
+    ],
+    "projection_max_UTF8_bytes": 16384,
+    "projection_includes": "Selected method headers/descriptors, instructions, exception tables and relevant line tables count together toward16KiB; at most3 unique method bodies. No class field-value/constant-pool dump, other-method semantic selection or callee following.",
+    "selector_rule": "Observe actual headers/descriptors first. Accept only a unique actual header per named candidate. Absent/ambiguous candidates remain finite gaps; do not guess a descriptor, substitute a helper or expand the class set. Report other proved selected facts within the same limits.",
+    "finite_questions": [
+      "What does the actual discovery supplier visibly use as initial/default return state, and does it visibly retain/update a previous value?",
+      "What visible exception/failure handling and retry scheduling exists in the selected supplier lambda/run method? Distinguish direct behavior from delegated calls.",
+      "Does this finite binary evidence establish any fallback after the exact observed fetch failure, or does a delegate/field initialization/configuration gap remain? Do not infer startup, world generation or save completion."
+    ]
+  },
+  "tool_capability_and_exposure": {
+    "analysis_JVM_required": true,
+    "foreign_target_classes_executed": false,
+    "class_wide_transient_disassembly": true,
+    "unselected_disassembly_may_be_generated": true,
+    "disclosure": "javap has no method-only command selector. It reads the two selected classfiles and can generate class-wide disassembly into a bounded private RAM capture. Only the three named method blocks may be semantically inspected/projected. Unselected body text is not displayed, persisted, relayed or uploaded.",
+    "strict_interpretation_gate": "If the approving coordinator requires at most3 TOTAL methods ever disassembled internally rather than at most3 semantically selected/projected methods, this installed javap route does not satisfy that stricter rule. Do not silently relax it or run another tool; return that capability gap for a separately reviewed method-selective static-reader proposal.",
+    "rights_boundary": "Binary/class/disassembly remain foreign reference material in the sole operator's private analysis context or owned excluded reference staging. No raw class/library bytes or body text enters product code, build inputs, GitHub handoffs or other workers. Handoff artifacts contain original descriptive facts and hashes/anchors only."
+  },
+  "future_workflow_if_explicitly_approved": [
+    "Fresh same-host9862c0a60817/UID1000, tool/JDK/parent/nested payload identities, all registered-root byte ledger, exclusive staging/name and no overlapping reference/compiler checks. Any drift or resource failure stops without retry.",
+    "One original bounded preparation process may decode only the pinned nested authlib payload into RAM under the exact output/CRC/EOF constraints above. Inspect its bounded central directory, refusing duplicate/encrypted/ZIP64/link/escaping names. Select only the two literal class entries; each at most32768B and combined49152B. Hash class raw bytes before any class projection.",
+    "Exclusively stage only those two class files under the named owned preparation subdirectory, ordinary single-link mode0400; never write the full authlib JAR. Keep all V5/V6 files and reservations unchanged. Preserve exact class/JAR hashes for custody.",
+    "After a separately frozen original supervisor/validator has independent source review and source-free mock proof, invoke existing javap EXACTLY ONCE in one owned network-none static-analysis container using the already cached image and pinned read-only JDK/classes mounts. This is an analysis JVM, not a Minecraft/server attempt; the target classes are classfile data and are never loaded or initialized.",
+    "Capture bounded tool stdout/stderr in RAM, parse actual method boundaries/descriptors, measure the selected projection before exposing it, and return original finite facts/bytecode anchors or a bounded refusal. No additional class or method follow.",
+    "Require actual owned exit/cleanup/nonforce removal/absence and raw capture hashes. Preserve class inputs and source-free receipts within budget; no automatic analysis retry or reference run."
+  ],
+  "proposed_command": {
+    "container_entrypoint": "/reference-jdk/bin/javap",
+    "argv": [
+      "-J-Xms16m",
+      "-J-Xmx128m",
+      "-J-XX:ActiveProcessorCount=2",
+      "-J-XX:+UseSerialGC",
+      "-J-XX:CompressedClassSpaceSize=64m",
+      "-J-XX:ReservedCodeCacheSize=64m",
+      "-p",
+      "-c",
+      "-s",
+      "-l",
+      "/inspect/classes/MinecraftServicesDiscoveryService.class",
+      "/inspect/classes/RetryableFetch$1.class"
+    ],
+    "environment": "Existing reviewed clean environment; clear JVM injection variables; no external CLASSPATH/agent/native preload. No shell expansion of the dollar-sign filename.",
+    "image": {
+      "id": "sha256:ce3ff9524414289fc922d9d5dc1de87abc77a39ff2ff5007435839f2af1d7569",
+      "repo_digest": "python@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f"
+    },
+    "mounts": "Only pinned JDK and the exact two-class staging directory, both read-only/private propagation. Do not mount server.jar, world, saves, credentials, host network or Docker socket into the analysis container.",
+    "readiness": "Command/interface plan only. Original analysis-supervisor source, exact source hash and mock proof are NOT yet prepared; they must be frozen/reviewed before execution release. The game capture wrapper is not silently repurposed."
+  },
+  "unchanged_resource_and_storage_bounds": {
+    "same_existing_host_only": true,
+    "new_installs_or_downloads": 0,
+    "CPU_max": 2,
+    "RAM_plus_swap_max_bytes": 2415919104,
+    "pids_and_threads_max": 64,
+    "FD_max": 128,
+    "whole_temporary_max_bytes": 536870912,
+    "network": "none",
+    "ports": [],
+    "players": 0,
+    "proposed_analysis_outer_seconds": 30,
+    "ordinary_seconds": 24,
+    "owned_cleanup_reserve_seconds": 6,
+    "native_tmpfs_max_bytes": 16777216,
+    "resource_source": "Use the existing cached image/JDK and existing16MiB native tmp allowance; no increase to any reference/resource ceiling or cloud allocation. No world or export tmpfs is created for this analysis. Explicit approval is required for the single analysis JVM/container.",
+    "raw_tool_stdout_stderr_combined_RAM_max_bytes": 262144,
+    "raw_tool_stderr_max_bytes": 4096,
+    "raw_library_RAM_max_bytes": 152645,
+    "nested_directory_max_bytes": 131072,
+    "nested_entries_max": 5000,
+    "staging_directory": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/authlib-static-inspection-20261020-root01",
+    "current_registered_preparation_cap": 458752,
+    "last_measured_preparation_bytes": 352935,
+    "last_measured_available_bytes": 105817,
+    "new_class_files_max_bytes": 49152,
+    "new_original_driver_and_mock_source_max_bytes": 24576,
+    "new_source_free_fact_receipt_max_bytes": 8192,
+    "new_custody_stop_records_max_bytes": 4096,
+    "total_proposed_new_disk_bytes_max": 86016,
+    "projected_preparation_max_bytes": 438951,
+    "projected_headroom_bytes": 19801,
+    "ledger_rule": "All additions are counted in the existing registered preparation root; fresh full ledger before every future write. No exemptions, deletion/archive cleanup or reserve repartition is part of this proposal."
+  },
+  "expected_artifacts": [
+    "Source-only original analysis supervisor/validator and synthetic tests, frozen hashes and independent review BEFORE any analysis grant; these are not authored by this proposal.",
+    "Opaque raw nested-library SHA and selected class metadata/hashes established only by an explicitly approved bounded decode; no full library disk copy.",
+    "At most16KiB selected method projection in the sole operator's private context; no method-body relay or persistence.",
+    "At most8KiB source-free finite-fact receipt linking exact input/tool hashes, method descriptors and bytecode offsets, direct fallback facts and unresolved delegates.",
+    "At most4KiB source-free lifecycle/custody receipt with actual argv, PID/container identity, deadlines/output caps/exit/reaping/nonforce cleanup/absence and all storage accounting."
+  ],
+  "risks_and_limits": [
+    "Extraction and an analysis JVM/container are new operations requiring explicit approval; this proposal performs none.",
+    "javap internally emits more than the three selected methods unless the approver accepts the disclosed opaque class-wide processing. That exposure must not be concealed.",
+    "Selected names/descriptors, class sizes and output size are not yet verified; an absent/ambiguous/over-cap result may remain partial or refuse. No broader lookup or tool fallback is automatic.",
+    "Static bytecode interpretation can show branches/catches/calls but not all delegated library semantics or eventual scheduler/runtime behavior. No official source reconstruction, startup/save success or vanilla parity follows.",
+    "Changing or ignoring the strict-console failure, enabling network, adding a cache/endpoint override or making another Minecraft attempt is outside this proposal and needs separate reviewed authorization."
+  ],
+  "approval_question_draft": "Approve one bounded STATIC authlib inspection plan using the pinned installed Java25 javap tool and pinned nested authlib10.0.77 input, including RAM-only library decoding, at most2 retained classfiles/49152B, one network-none analysis JVM/container within unchanged resource/storage ceilings, and disclosed opaque class-wide disassembly with at most3 semantically selected methods/16KiB private projection? Execution remains held until the exact original analysis supervisor and source-free mock proof are frozen and independently reviewed. No Minecraft/server attempt, classifier edit, network widening, acquisition or automatic retry is included.",
+  "actual_operations_this_preparation": {
+    "opaque_installed_tool_metadata_hashes_only": true,
+    "tool_or_JVM_execution": 0,
+    "foreign_extraction_or_decompression": 0,
+    "foreign_method_bodies_read": 0,
+    "new_container": 0,
+    "classifier_edits": 0,
+    "network_policy_changes": 0,
+    "V6_retry": 0
+  }
+}
