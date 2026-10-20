@@ -1383,3 +1383,164 @@ fn table_sticks_and_wood_pick(
     );
     Ok(())
 }
+
+#[test]
+fn noncollectible_stone_break_exhausts_only_remaining_stone_wear_and_destroys_both_materials()
+-> Result<(), String> {
+    // Synthetic already-owned boundary custody; acquisition is proved above.
+    let mut cells = progression_cells()?;
+    cells[1][3] = cell(false, 3, 5, 5)?;
+    let cfg = selected(cells, 100, 0)?;
+    let owner = boundary(BlockState(11), Held::StonePickaxe, 17, cfg)?;
+    let mut parts = owner.into_controlled_parts().map_err(|_| "parts")?;
+    let wood = Stack::tool(items().wooden_pickaxe, ToolWear::new(6, 11).map_err(show)?);
+    parts
+        .actor
+        .inventory
+        .set_slot(1, Some(wood))
+        .map_err(show)?;
+    parts.resources.source.wood += 8;
+    parts.resources.tools[0] = ToolBudget {
+        issued: 1,
+        broken: 0,
+        issued_wear: 11,
+        spent_wear: 6,
+    };
+    let mut owner = FractionalSurvival::restore_controlled(parts, context(), cfg).map_err(show)?;
+    let mut progress = owner.controlled_mining_progress().map_err(show)?;
+    owner
+        .prepare_controlled_start(&mut progress, 1, pos(7, 1, 8))
+        .map_err(show)?
+        .commit()
+        .map_err(show)?;
+    ticks(&mut owner, 3)?;
+    let before = seen(&owner)?;
+    assert_eq!(
+        before.resources.source,
+        MaterialUnits { wood: 10, stone: 4 }
+    );
+    assert_eq!(before.resources.destroyed, MaterialUnits::default());
+    assert_eq!(
+        before.resources.tools[1],
+        ToolBudget {
+            issued: 1,
+            broken: 0,
+            issued_wear: 19,
+            spent_wear: 17
+        }
+    );
+    let history = (
+        progress.attempt(),
+        progress.pending_finish(),
+        progress.last_sequence(),
+        progress.pending_ack(),
+    );
+    {
+        let staged = owner
+            .prepare_controlled_harvest(&mut progress, before.request, Some(2), pos(7, 1, 8))
+            .map_err(show)?;
+        assert_eq!(staged.inventory().slots()[0], None);
+        assert_eq!(staged.inventory().slots()[1], Some(wood));
+        assert!(staged.ground().is_empty());
+        assert_eq!(
+            staged.resource_snapshot().destroyed,
+            MaterialUnits { wood: 2, stone: 4 }
+        );
+        assert_eq!(
+            staged.resource_snapshot().tools[1],
+            ToolBudget {
+                issued: 1,
+                broken: 1,
+                issued_wear: 19,
+                spent_wear: 19
+            }
+        );
+        assert_eq!(
+            staged.resource_snapshot().tools[0],
+            before.resources.tools[0]
+        );
+        drop(staged);
+    }
+    assert_eq!(seen(&owner)?, before);
+    assert_eq!(
+        (
+            progress.attempt(),
+            progress.pending_finish(),
+            progress.last_sequence(),
+            progress.pending_ack()
+        ),
+        history
+    );
+    owner
+        .prepare_controlled_harvest(&mut progress, before.request, Some(2), pos(7, 1, 8))
+        .map_err(show)?
+        .commit();
+    let after = seen(&owner)?;
+    assert_eq!(after.resources.source, MaterialUnits { wood: 10, stone: 4 });
+    assert_eq!(
+        after.resources.destroyed,
+        MaterialUnits { wood: 2, stone: 4 }
+    );
+    assert_eq!(
+        after.resources.tools[1],
+        ToolBudget {
+            issued: 1,
+            broken: 1,
+            issued_wear: 19,
+            spent_wear: 19
+        }
+    );
+    assert_eq!(
+        after.resources.tools[1].spent_wear - before.resources.tools[1].spent_wear,
+        2
+    );
+    assert_eq!(after.resources.tools[0], before.resources.tools[0]);
+    assert_eq!(after.inventory.slots()[0], None);
+    assert_eq!(after.inventory.slots()[1], Some(wood));
+    assert_eq!(after.inventory.slots().iter().flatten().count(), 1);
+    assert_eq!(after.ground, before.ground); // No entity, ID or availability was minted.
+    assert!(after.ground.entries.is_empty());
+    assert_eq!(after.world_revision, before.world_revision + 1);
+    assert_eq!(
+        owner.editor().block(pos(7, 1, 8)).map_err(show)?,
+        BlockState(0)
+    );
+    assert_eq!(
+        owner.editor().block(pos(7, 0, 8)).map_err(show)?,
+        BlockState(99)
+    );
+    let mut remaining_world = before.world.entries.clone();
+    remaining_world.retain(|(position, _)| *position != LocalBlockPos { x: 7, y: 1, z: 8 });
+    assert_eq!(after.world.entries, remaining_world);
+    assert_eq!(after.world.default_state, before.world.default_state);
+    // Only the unchanged wooden tool's8 wood units remain physically owned.
+    assert_eq!(
+        MaterialUnits {
+            wood: after.resources.destroyed.wood + 8,
+            stone: after.resources.destroyed.stone
+        },
+        after.resources.source
+    );
+    assert!(
+        owner
+            .prepare_controlled_harvest(&mut progress, after.request, Some(2), pos(7, 1, 8))
+            .is_err()
+    );
+    assert_eq!(seen(&owner)?, after);
+    assert_eq!(after.resources.revision, 1);
+    click(&mut owner, 1, ClickButton::Left)?;
+    assert_eq!(owner.cursor(), Some(wood));
+    assert!(
+        owner
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()
+            .iter()
+            .all(Option::is_none)
+    );
+    let mut conserved = after.resources;
+    conserved.revision = 2;
+    assert_eq!(owner.controlled_resources().map_err(show)?, conserved);
+    Ok(())
+}
