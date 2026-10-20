@@ -88,7 +88,10 @@ fn g2_03_zero_products_are_retained_and_magnitudes_are_positive_zero() -> Result
     assert_eq!(plan.amplitude_plan().record_count(), 2);
     assert_eq!(record(&plan, 0)?.source_index(), 0);
     assert_eq!(record(&plan, 1)?.source_index(), 1);
-    assert_eq!(record(&plan, 0)?.coefficients().1.to_bits(), 0x8000_0000_0000_0000);
+    assert_eq!(
+        record(&plan, 0)?.coefficients().1.to_bits(),
+        0x8000_0000_0000_0000
+    );
     assert_eq!(record(&plan, 1)?.coefficients().1.to_bits(), 0);
     assert_zero_scalars(&plan);
     Ok(())
@@ -112,8 +115,14 @@ fn g2_05_explicit_units_and_defaults_have_identical_completed_metadata() -> Resu
     let default = build(-8.0, -3, 3, &[])?;
     let explicit = build(-8.0, -3, 3, &[1.0, 1.0, 1.0])?;
     assert_eq!(scalar_bits(&default), scalar_bits(&explicit));
-    assert_eq!(default.amplitude_plan().original_count(), explicit.amplitude_plan().original_count());
-    assert_eq!(default.amplitude_plan().record_count(), explicit.amplitude_plan().record_count());
+    assert_eq!(
+        default.amplitude_plan().original_count(),
+        explicit.amplitude_plan().original_count()
+    );
+    assert_eq!(
+        default.amplitude_plan().record_count(),
+        explicit.amplitude_plan().record_count()
+    );
     for index in 0..default.amplitude_plan().record_count() {
         let a = record(&default, index)?;
         let b = record(&explicit, index)?;
@@ -133,8 +142,14 @@ fn g2_06_retained_modifier_adjustments_reuse_established_deviation_bits() -> Res
         assert_eq!(record(&plan, retained)?.coefficients().1, amplitude);
     }
     assert_eq!(plan.target_sum().value(), 6.0);
-    assert_eq!(plan.deviation_estimate().squared_layer_sum().to_bits(), 0x3ff0_5b57_50de_c95d);
-    assert_eq!(plan.deviation_estimate().deviation().to_bits(), 0x3ff0_2d6b_318c_f493);
+    assert_eq!(
+        plan.deviation_estimate().squared_layer_sum().to_bits(),
+        0x3ff0_5b57_50de_c95d
+    );
+    assert_eq!(
+        plan.deviation_estimate().deviation().to_bits(),
+        0x3ff0_2d6b_318c_f493
+    );
     assert_bindings(&plan);
     // Target6 factor bits are unproved; supplied-target1/10 are not substitutes.
     Ok(())
@@ -146,37 +161,64 @@ fn g2_07_small_positive_magnitudes_preserve_compensated_target() -> Result<(), S
         1.0,
         0,
         3,
-        &[1.0, f64::from_bits(0x3cb0_0000_0000_0000), f64::from_bits(0x3cc0_0000_0000_0000)],
+        &[
+            1.0,
+            f64::from_bits(0x3cb0_0000_0000_0000),
+            f64::from_bits(0x3cc0_0000_0000_0000),
+        ],
     )?;
-    assert_eq!(record(&plan, 1)?.coefficients().1.to_bits(), 0x3ca0_0000_0000_0000);
-    assert_eq!(record(&plan, 2)?.coefficients().1.to_bits(), 0x3ca0_0000_0000_0000);
+    assert_eq!(
+        record(&plan, 1)?.coefficients().1.to_bits(),
+        0x3ca0_0000_0000_0000
+    );
+    assert_eq!(
+        record(&plan, 2)?.coefficients().1.to_bits(),
+        0x3ca0_0000_0000_0000
+    );
     assert_eq!(plan.target_sum().value().to_bits(), 0x3ff0_0000_0000_0001);
-    assert_eq!(plan.target_sum().simple_sum().to_bits(), 0x3ff0_0000_0000_0000);
+    assert_eq!(
+        plan.target_sum().simple_sum().to_bits(),
+        0x3ff0_0000_0000_0000
+    );
     assert_bindings(&plan);
     // Compound deviation/factor bits are not inferred from the constructor.
     Ok(())
 }
 
 #[test]
-fn g2_08_magnitude_mapping_precedes_reduction_without_changing_signed_records() -> Result<(), String> {
+fn g2_08_magnitude_mapping_precedes_reduction_without_changing_signed_records() -> Result<(), String>
+{
     let small = f64::from_bits(0x3cb0_0000_0000_0000);
     let next = f64::from_bits(0x3cc0_0000_0000_0000);
     let positive = build(1.0, 0, 3, &[1.0, small, next])?;
     let signed = build(1.0, 0, 3, &[1.0, -small, -next])?;
     assert_eq!(scalar_bits(&signed), scalar_bits(&positive));
-    assert_eq!(record(&signed, 1)?.coefficients().1.to_bits(), 0xbca0_0000_0000_0000);
-    assert_eq!(record(&signed, 2)?.coefficients().1.to_bits(), 0xbca0_0000_0000_0000);
+    assert_eq!(
+        record(&signed, 1)?.coefficients().1.to_bits(),
+        0xbca0_0000_0000_0000
+    );
+    assert_eq!(
+        record(&signed, 2)?.coefficients().1.to_bits(),
+        0xbca0_0000_0000_0000
+    );
     assert_eq!(signed.target_sum().value().to_bits(), 0x3ff0_0000_0000_0001);
     Ok(())
 }
 
 #[test]
-fn g2_09_unit_pipeline_uses_the_independent_target_deviation_and_factor_literals() -> Result<(), String> {
+fn g2_09_unit_pipeline_uses_the_independent_target_deviation_and_factor_literals()
+-> Result<(), String> {
     let plan = build(-1.0, 0, 1, &[])?;
     assert_eq!(record(&plan, 0)?.coefficients().1, -1.0);
     assert_eq!(plan.target_sum().value().to_bits(), 0x3ff0_0000_0000_0000);
-    assert_eq!(plan.deviation_estimate().deviation().to_bits(), 0x3fd1_4b5c_e385_aa29);
-    assert_eq!(plan.normalization_factor().factor().to_bits(), 0x3feb_e96e_b0ed_53af);
+    assert_eq!(
+        plan.deviation_estimate().deviation().to_bits(),
+        0x3fd1_4b5c_e385_aa29
+    );
+    assert_eq!(
+        plan.normalization_factor().factor().to_bits(),
+        0x3feb_e96e_b0ed_53af
+    );
     assert_bindings(&plan);
     Ok(())
 }
@@ -217,7 +259,9 @@ fn g2_12_base_range_precedes_all_delegated_errors() {
 fn g2_13_initial_amplitude_admission_precedes_count_and_modifiers() {
     assert_eq!(
         Plan::from_bounded_parameters(f64::INFINITY, 0, 33, &[f64::NAN]).err(),
-        Some(Error::Parameters(ParameterPlanError::Plan(AmplitudePlanError::InvalidInitialAmplitude))),
+        Some(Error::Parameters(ParameterPlanError::Plan(
+            AmplitudePlanError::InvalidInitialAmplitude
+        ))),
     );
 }
 
@@ -225,7 +269,9 @@ fn g2_13_initial_amplitude_admission_precedes_count_and_modifiers() {
 fn g2_14_count_cap_precedes_modifier_length() {
     assert_eq!(
         Plan::from_bounded_parameters(1.0, -32, 33, &[f64::NAN]).err(),
-        Some(Error::Parameters(ParameterPlanError::Plan(AmplitudePlanError::OriginalCountLimit))),
+        Some(Error::Parameters(ParameterPlanError::Plan(
+            AmplitudePlanError::OriginalCountLimit
+        ))),
     );
 }
 
@@ -233,7 +279,9 @@ fn g2_14_count_cap_precedes_modifier_length() {
 fn g2_15_modifier_length_precedes_modifier_value() {
     assert_eq!(
         Plan::from_bounded_parameters(1.0, -1, 2, &[f64::NAN]).err(),
-        Some(Error::Parameters(ParameterPlanError::Plan(AmplitudePlanError::ModifierLength))),
+        Some(Error::Parameters(ParameterPlanError::Plan(
+            AmplitudePlanError::ModifierLength
+        ))),
     );
 }
 
@@ -241,7 +289,9 @@ fn g2_15_modifier_length_precedes_modifier_value() {
 fn g2_16_invalid_modifier_keeps_its_original_sparse_source_index() {
     assert_eq!(
         Plan::from_bounded_parameters(1.0, -2, 3, &[0.0, 1.0, f64::NAN]).err(),
-        Some(Error::Parameters(ParameterPlanError::Plan(AmplitudePlanError::InvalidModifier { source_index: 2 }))),
+        Some(Error::Parameters(ParameterPlanError::Plan(
+            AmplitudePlanError::InvalidModifier { source_index: 2 }
+        ))),
     );
 }
 
@@ -249,7 +299,9 @@ fn g2_16_invalid_modifier_keeps_its_original_sparse_source_index() {
 fn g2_17_modified_amplitude_overflow_precedes_later_nan() {
     assert_eq!(
         Plan::from_bounded_parameters(f64::MAX, 0, 2, &[2.0, f64::NAN]).err(),
-        Some(Error::Parameters(ParameterPlanError::Plan(AmplitudePlanError::NonFiniteModifiedAmplitude { source_index: 0 }))),
+        Some(Error::Parameters(ParameterPlanError::Plan(
+            AmplitudePlanError::NonFiniteModifiedAmplitude { source_index: 0 }
+        ))),
     );
 }
 
@@ -257,7 +309,9 @@ fn g2_17_modified_amplitude_overflow_precedes_later_nan() {
 fn g2_18_complete_parameter_admission_precedes_deviation_arithmetic() {
     assert_eq!(
         Plan::from_bounded_parameters(f64::MAX, 0, 2, &[1.0, f64::NAN]).err(),
-        Some(Error::Parameters(ParameterPlanError::Plan(AmplitudePlanError::InvalidModifier { source_index: 1 }))),
+        Some(Error::Parameters(ParameterPlanError::Plan(
+            AmplitudePlanError::InvalidModifier { source_index: 1 }
+        ))),
     );
 }
 
@@ -266,7 +320,9 @@ fn g2_19_nested_deviation_index_is_retained_position_not_original_slot() {
     // Retained0 is original source1. Preserve the helper's retained0 verbatim.
     assert_eq!(
         Plan::from_bounded_parameters(f64::MAX, 0, 2, &[0.0, 1.0]).err(),
-        Some(Error::Deviation(DeviationError::NonFiniteSquare { source_index: 0 })),
+        Some(Error::Deviation(DeviationError::NonFiniteSquare {
+            source_index: 0
+        })),
     );
 }
 
@@ -276,7 +332,9 @@ fn g2_20_nonfinite_target_diagnostics_do_not_hoist_factor_admission() {
     // helper overflow witness covers its infinity; no partial object is exposed.
     assert_eq!(
         Plan::from_bounded_parameters(f64::MAX, 0, 2, &[1.0, 2.0]).err(),
-        Some(Error::Deviation(DeviationError::NonFiniteSquare { source_index: 0 })),
+        Some(Error::Deviation(DeviationError::NonFiniteSquare {
+            source_index: 0
+        })),
     );
 }
 
@@ -284,8 +342,14 @@ fn g2_20_nonfinite_target_diagnostics_do_not_hoist_factor_admission() {
 fn g2_21_subnormal_underflow_keeps_both_signed_records() -> Result<(), String> {
     let plan = build(f64::from_bits(0x8000_0000_0000_0001), -32, 2, &[])?;
     assert_eq!(plan.amplitude_plan().record_count(), 2);
-    assert_eq!(record(&plan, 0)?.coefficients().1.to_bits(), 0x8000_0000_0000_0001);
-    assert_eq!(record(&plan, 1)?.coefficients().1.to_bits(), 0x8000_0000_0000_0000);
+    assert_eq!(
+        record(&plan, 0)?.coefficients().1.to_bits(),
+        0x8000_0000_0000_0001
+    );
+    assert_eq!(
+        record(&plan, 1)?.coefficients().1.to_bits(),
+        0x8000_0000_0000_0000
+    );
     assert_eq!(plan.deviation_estimate().deviation().to_bits(), 0);
     assert_eq!(plan.normalization_factor().factor().to_bits(), 0);
     assert_bindings(&plan);
@@ -302,7 +366,9 @@ fn g2_22_refusal_preserves_caller_bits_and_every_previous_getter() -> Result<(),
     let before_modifiers = modifiers.map(f64::to_bits);
     assert_eq!(
         Plan::from_bounded_parameters(f64::MAX, 0, 2, &modifiers).err(),
-        Some(Error::Parameters(ParameterPlanError::Plan(AmplitudePlanError::NonFiniteModifiedAmplitude { source_index: 0 }))),
+        Some(Error::Parameters(ParameterPlanError::Plan(
+            AmplitudePlanError::NonFiniteModifiedAmplitude { source_index: 0 }
+        ))),
     );
     assert_eq!(modifiers.map(f64::to_bits), before_modifiers);
     assert_eq!(scalar_bits(&prior), before_scalars);
@@ -311,7 +377,13 @@ fn g2_22_refusal_preserves_caller_bits_and_every_previous_getter() -> Result<(),
     let after_record = record(&prior, 0)?;
     assert_eq!(after_record.source_index(), before_record.source_index());
     assert_eq!(after_record.octave_index(), before_record.octave_index());
-    assert_eq!(after_record.coefficients().0.to_bits(), before_record.coefficients().0.to_bits());
-    assert_eq!(after_record.coefficients().1.to_bits(), before_record.coefficients().1.to_bits());
+    assert_eq!(
+        after_record.coefficients().0.to_bits(),
+        before_record.coefficients().0.to_bits()
+    );
+    assert_eq!(
+        after_record.coefficients().1.to_bits(),
+        before_record.coefficients().1.to_bits()
+    );
     Ok(())
 }

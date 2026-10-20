@@ -37,9 +37,7 @@
 
 use crate::amplitude_plan::{AmplitudePlan, MAX_AMPLITUDE_SLOTS};
 use crate::compensated_sum::{CompensatedSum, CompensatedSumError, MAX_VALUES};
-use crate::normal_deviation::{
-    DeviationError, DeviationEstimate, MAX_DEVIATION_AMPLITUDES,
-};
+use crate::normal_deviation::{DeviationError, DeviationEstimate, MAX_DEVIATION_AMPLITUDES};
 use crate::normal_factor::{FactorError, SuppliedTargetFactor};
 use crate::unadjusted_parameters::{ParameterPlanError, from_bounded_base_octave};
 
@@ -74,21 +72,17 @@ impl UnadjustedNormalizationPlan {
         original_count: usize,
         modifiers: &[f64],
     ) -> Result<Self, UnadjustedNormalizationError> {
-        let plan = from_bounded_base_octave(
-            initial_amplitude,
-            base_octave,
-            original_count,
-            modifiers,
-        )
-        .map_err(UnadjustedNormalizationError::Parameters)?;
+        let plan =
+            from_bounded_base_octave(initial_amplitude, base_octave, original_count, modifiers)
+                .map_err(UnadjustedNormalizationError::Parameters)?;
 
         let retained_count = plan.record_count();
         let mut amplitudes = [0.0_f64; MAX_AMPLITUDE_SLOTS];
         let mut magnitudes = [0.0_f64; MAX_AMPLITUDE_SLOTS];
         for retained_index in 0..retained_count {
-            let record = plan.record(retained_index).ok_or(
-                UnadjustedNormalizationError::MissingRecord { retained_index },
-            )?;
+            let record = plan
+                .record(retained_index)
+                .ok_or(UnadjustedNormalizationError::MissingRecord { retained_index })?;
             let amplitude = record.coefficients().1;
             amplitudes[retained_index] = amplitude;
             magnitudes[retained_index] = if amplitude == 0.0 {
