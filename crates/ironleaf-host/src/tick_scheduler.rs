@@ -21,6 +21,27 @@ pub enum TickDecision {
     Ready(TickBatch),
     Expired,
 }
+/// Shared accepted-session decision path. This first extraction preserves the
+/// deployed driver's order exactly, including consumption before readiness.
+/// It lets actual framed regressions expose that ordering before it is repaired.
+pub struct SessionTickDriver {
+    scheduler: TickScheduler,
+}
+impl SessionTickDriver {
+    pub fn new(start: u64, deadline: u64, period: u64) -> Result<Self, ScheduleError> {
+        Ok(Self {
+            scheduler: TickScheduler::new(start, deadline, period, 1)?,
+        })
+    }
+    pub fn poll(&mut self, now: u64, ready: bool) -> Result<TickDecision, ScheduleError> {
+        match self.scheduler.poll(now)? {
+            TickDecision::Ready(batch) if !ready => Ok(TickDecision::Wait {
+                wake_at_ns: batch.wake_at_ns,
+            }),
+            decision => Ok(decision),
+        }
+    }
+}
 pub struct TickScheduler {
     period: u64,
     maximum: u32,

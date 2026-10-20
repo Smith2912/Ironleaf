@@ -10,7 +10,7 @@ use ironleaf_auth_admission_candidate::{HelloStep, ListenerSessionOwner, Pending
 use ironleaf_host::{
     candidate_bootstrap::{BootstrapError, CandidateBootstrap},
     diagnostic_connection::{DiagnosticError, DiagnosticProgress},
-    tick_scheduler::{TickDecision, TickScheduler},
+    tick_scheduler::{SessionTickDriver, TickDecision},
     uuid_allowlist::UuidAllowlist,
 };
 use ironleaf_java::configuration_exchange::ConfigurationExchange;
@@ -210,7 +210,7 @@ pub(crate) async fn run(
     let failure_witness = transport.failure_witness();
     let deadline_ns = u64::try_from(whole_deadline.duration_since(started).as_nanos())
         .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;
-    let mut scheduler = TickScheduler::new(0, deadline_ns, 50_000_000, 1)
+    let mut scheduler = SessionTickDriver::new(0, deadline_ns, 50_000_000)
         .map_err(|_| LaunchError::Runtime("finite scheduler rejected"))?;
     eprintln!(
         "{}",
@@ -284,8 +284,11 @@ pub(crate) async fn run(
             }
             let elapsed_ns = u64::try_from(started.elapsed().as_nanos())
                 .map_err(|_| LaunchError::Runtime("scheduler timestamp overflow"))?;
+            let ready = connection.bootstrap().ready_for_actions()
+                && connection.bootstrap().queued_bootstrap() == 0
+                && connection.bootstrap().gameplay().queued_outputs() == 0;
             let decision = scheduler
-                .poll(elapsed_ns)
+                .poll(elapsed_ns, ready)
                 .map_err(|_| LaunchError::Runtime("scheduler timestamp regressed"))?;
             if decision == TickDecision::Expired {
                 return Err(LaunchError::Runtime("original deadline expired"));

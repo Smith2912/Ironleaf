@@ -1,0 +1,261 @@
+//! Original finite RED reproductions through deployed-policy framed paths.
+//! Synthetic delivery schedules are not captured client/network timing.
+use super::*;
+use ironleaf_host::tick_scheduler::{SessionTickDriver, TickDecision};
+
+fn legacy_ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    let (exchange, bootstrap) = crate::assembly::assemble_gameplay(
+        SessionPolicy::Railway60,
+        crate::gameplay_mode::GameplayMode::ResourceYardLegacy8 {
+            profile: crate::assembly::resource_yard_motion_profile()?,
+        },
+    )?;
+    assert_eq!(bootstrap.gameplay().mapping().fill_id, 14);
+    assert_eq!(bootstrap.gameplay().mapping().item_id, 62);
+    assert_eq!(
+        bootstrap
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .max_count(),
+        8
+    );
+    let trace = Rc::new(RefCell::new(Trace {
+        cap: 127,
+        ..Trace::default()
+    }));
+    let mut connection = BoundedConnection::new_bounded(
+        Script(trace.clone()),
+        exchange,
+        bootstrap,
+        Instant::now() + Duration::from_secs(77),
+    )
+    .map_err(show)?;
+    pump(&mut connection)?;
+    inject(
+        &mut connection,
+        &trace,
+        7,
+        b"\x01\x09minecraft\x04core\x0426.3",
+        true,
+    )?;
+    inject(&mut connection, &trace, 3, &[], true)?;
+    inject(&mut connection, &trace, 0x0b, &1f32.to_be_bytes(), true)?;
+    inject(&mut connection, &trace, 0x2c, &[], true)?;
+    let pending = connection
+        .bootstrap()
+        .gameplay()
+        .pending_teleport()
+        .ok_or("initial")?;
+    let ack = teleport::encode_accept(
+        TeleportAccept {
+            id: pending.id(),
+            position: pending.position(),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    inject(&mut connection, &trace, 0, ack.as_bytes(), true)?;
+    assert!(connection.bootstrap().ready_for_actions());
+    assert_eq!(
+        connection.bootstrap().gameplay().host().motion_tick(),
+        Some(0)
+    );
+    trace.borrow_mut().cap = 4096;
+    Ok((connection, trace))
+}
+fn movement(x: f64) -> ServerboundGameplay {
+    ServerboundGameplay::Move(gameplay::Movement {
+        position: Some([x, 1.0, 8.0]),
+        rotation: None,
+        flags: 0,
+    })
+}
+fn dig(action: u8, sequence: i32) -> Result<ServerboundGameplay, String> {
+    Ok(ServerboundGameplay::Action(gameplay::PlayerAction {
+        action,
+        sequence,
+        packed_position: ironleaf_java::packed_position::pack(10, 0, 8).map_err(show)?,
+        face: 1,
+    }))
+}
+
+#[test]
+fn due_interval_survives_actual_transport_backpressure_and_readiness_refusal() -> Result<(), String>
+{
+    let (mut connection, trace) = legacy_ready()?;
+    // One explicit setup interval stages the original health output. No client
+    // packet is treated as time; the following clock starts from this model.
+    connection.tick().map_err(show)?;
+    trace.borrow_mut().cap = 0;
+    assert!(matches!(
+        connection.poll().map_err(show)?,
+        DiagnosticProgress::Pending
+    ));
+    assert!(connection.observation().pending_output_bytes > 0);
+    let before = connection.bootstrap().gameplay().host().motion_tick();
+    let mut driver = SessionTickDriver::new(0, 1_000_000_000, 50_000_000).map_err(show)?;
+    assert!(matches!(
+        driver.poll(50_000_000, true).map_err(show)?,
+        TickDecision::Ready(_)
+    ));
+    // Actual BoundedConnection, not a fake tick callback, refuses the write.
+    assert!(matches!(
+        connection.tick(),
+        Err(
+            ironleaf_host::diagnostic_connection::DiagnosticError::Bootstrap(
+                ironleaf_host::candidate_bootstrap::BootstrapError::OutputPending
+            )
+        )
+    ));
+    assert_eq!(
+        connection.bootstrap().gameplay().host().motion_tick(),
+        before
+    );
+    trace.borrow_mut().cap = 1;
+    pump(&mut connection)?;
+    assert!(
+        matches!(
+            driver.poll(51_000_000, true).map_err(show)?,
+            TickDecision::Ready(_)
+        ),
+        "a real deferred step must retain its already-due server interval"
+    );
+    let mut gated = SessionTickDriver::new(0, 1_000_000_000, 50_000_000).map_err(show)?;
+    assert!(matches!(
+        gated.poll(50_000_000, false).map_err(show)?,
+        TickDecision::Wait { .. }
+    ));
+    assert!(
+        matches!(
+            gated.poll(51_000_000, true).map_err(show)?,
+            TickDecision::Ready(_)
+        ),
+        "readiness must not consume an uncommitted interval"
+    );
+    Ok(())
+}
+
+#[test]
+fn two_framed_normal_walk_segments_in_one_burst_use_two_trusted_intervals() -> Result<(), String> {
+    let (mut connection, trace) = legacy_ready()?;
+    let mut burst = Vec::new();
+    for x in [8.2, 8.4] {
+        let packet = movement(x);
+        let body = gameplay::encode_serverbound(
+            &packet,
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
+        burst.extend(frame(packet.id(), body.as_bytes())?);
+    }
+    trace.borrow_mut().input.push_back(burst);
+    pump(&mut connection)?;
+    assert_eq!(
+        connection.bootstrap().gameplay().host().motion_tick(),
+        Some(0),
+        "packets alone grant no server time"
+    );
+    assert!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .pending_teleport()
+            .is_none(),
+        "two individually valid walking segments must queue without a false correction"
+    );
+    step(&mut connection)?;
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .motion_snapshot()
+            .ok_or("motion")?
+            .position,
+        [8.2, 1.0, 8.0]
+    );
+    step(&mut connection)?;
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .motion_snapshot()
+            .ok_or("motion")?
+            .position,
+        [8.4, 1.0, 8.0]
+    );
+    Ok(())
+}
+
+#[test]
+fn within_reach_validated_cell_crossing_keeps_original_mining_deadline_and_single_effect()
+-> Result<(), String> {
+    let (mut connection, trace) = legacy_ready()?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(1),
+    )?;
+    for x in [8.2, 8.4, 8.6, 8.8, 8.9] {
+        send(&mut connection, &trace, movement(x))?;
+        step(&mut connection)?;
+    }
+    let original = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .actor()
+        .map_err(show)?
+        .revision;
+    assert_eq!(
+        connection.bootstrap().gameplay().host().motion_tick(),
+        Some(5)
+    );
+    send(&mut connection, &trace, dig(0, 1)?)?;
+    send(&mut connection, &trace, movement(9.1))?;
+    step(&mut connection)?;
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .revision,
+        original + 1
+    );
+    for _ in 0..9 {
+        step(&mut connection)?;
+    }
+    assert_eq!(
+        connection.bootstrap().gameplay().host().motion_tick(),
+        Some(15)
+    );
+    send(&mut connection, &trace, dig(3, 2)?)?;
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(
+        host.actor().map_err(show)?.inventory.slots()[1]
+            .and_then(|stack| stack.wear())
+            .map(|wear| wear.damage()),
+        Some(1),
+        "the same validated within-reach walk must not restart a legitimate mining attempt"
+    );
+    assert_eq!(host.ground_items().len(), 1);
+    assert_eq!(
+        host.editor()
+            .block(ironleaf_model::BlockPos { x: 10, y: 0, z: 8 })
+            .map_err(show)?,
+        ironleaf_model::BlockState(0)
+    );
+    Ok(())
+}
