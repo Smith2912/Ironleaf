@@ -1,0 +1,2 @@
+# Keep original receipt bytes and their recorded hashes across Windows/Linux.
+*.json -text
