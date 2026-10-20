@@ -1,0 +1,139 @@
+{
+  "schema": "ironleaf-named-rng-external-contract-inventory-v1",
+  "status": "DEPENDENCY_DEFINITIONS_ABSENT_CONTRACT_OPEN",
+  "scope": "Integration-assigned retained inventory/version and missing hashString/UTF8/Longs definitions only; no extraction, runtime, compiler or new upstream source acquisition.",
+  "reference": {
+    "repository": "Smith2912/minecraft-server-reference",
+    "commit": "70d6596173e53d4191e0b815ccc6f1af45bda098",
+    "version": "26.3",
+    "protocol": 777,
+    "world_version": 5023,
+    "java_major": 25,
+    "guidance_read_first": "0ee7f84c0defb033ceee0012c32b5d65d3d986fb:docs/SERVER_REFERENCE_INDEX.md and docs/SERVER_REFERENCE_MANIFEST.json",
+    "metadata": [
+      {
+        "path": "INDEX.md",
+        "bytes": 1608,
+        "sha256": "5fa0662331f89ef5604510d039362bc75a50c22c0da460743512cae623ef097d",
+        "git_blob": "2fcf0d27cfb666cbbbf01620fb9813239b7c47d7"
+      },
+      {
+        "path": "PROVENANCE.json",
+        "bytes": 1814,
+        "sha256": "84e8cdb1e2010f7c6905886887e410e4436f956f457e6cc234fec281c1de346e",
+        "git_blob": "6823819250f08d7e6813c3edac5d70b65d6a099b"
+      },
+      {
+        "path": "SOURCE-INVENTORY.csv",
+        "bytes": 774348,
+        "sha256": "542bff2ee1ee3761573b83ae08c9d57e7674388538cb852f4a07a38fcba036ff",
+        "git_blob": "e4e6053233f4cafc5328111f54cdcab795114928"
+      },
+      {
+        "path": "reference/26.3/bundler-libraries.list",
+        "bytes": 6639,
+        "sha256": "bb3b75f3921910b0f4035032bab1d42c652800643ab715761117651429f4d855",
+        "git_blob": "4cf84282c425ff7c645ac302d23f1803f0bef08c"
+      }
+    ]
+  },
+  "reused_packets": [
+    {
+      "commit": "b9503104250a07a8bbc233dabf2226d48e16ba53",
+      "path": "docs/handoffs/shared/xoroshiro-facts-70d65961.json",
+      "bytes": 23817,
+      "sha256": "4e32893d1e4a19b85fe7189159d35169d156db25c76ea2e0a9ec37b04592f519",
+      "git_blob": "caf2b852c5573f1295c66913f0a22ed85d869cd8",
+      "facts": [
+        "string_hash_delegation",
+        "positional_from_hash_delegation",
+        "wrapper_fork",
+        "positional_factory_storage",
+        "wrapper_constructors"
+      ]
+    },
+    {
+      "commit": "76bf16959fc508d96348ce31a610e6bf6bf968a8",
+      "path": "docs/handoffs/worldgen/20261020/normalization-G1-local-reference-facts-20261020.json",
+      "bytes": 8132,
+      "sha256": "e20e8f855765ee0968847b60144298bfa8ebbb10e2bec93a25460a4164642e39",
+      "facts": [
+        "F3"
+      ]
+    },
+    {
+      "commit": "5c043c88c874071d61307deb594b0972ae8eebb9",
+      "path": "docs/handoffs/worldgen/NORMAL_NOISE_PROVIDER_SCHEDULE-20261020.json",
+      "bytes": 6749,
+      "sha256": "fb19709554f735fd6c29a2054f9bef48b9ed4c8362d3cfa18d5e87208448e420"
+    }
+  ],
+  "inventory_findings": {
+    "included_java_files": 5037,
+    "net_minecraft": 5027,
+    "com_mojang_math": 10,
+    "com_google": 0,
+    "java_lang": 0,
+    "sun_security": 0,
+    "provenance": "INDEX explicitly excludes third-party dependency binaries and sources; PROVENANCE excludes dependencies/binaries. Inventory covers included Java sources, not external library semantics."
+  },
+  "dependency_identity": {
+    "coordinate": "com.google.guava:guava:33.6.0-jre",
+    "bundler_artifact_path": "com/google/guava/guava/33.6.0-jre/guava-33.6.0-jre.jar",
+    "bundler_declared_sha256": "dc573e1fca4fd5454f4a5fd3d7da2df03002876a4175bafc14a95980dd7713b3",
+    "qualification": "Declared identity from pinned server bundler metadata; actual Guava JAR/source not opened or verified.",
+    "additional_local_version_metadata": {
+      "path": "/workspace/ironleaf-reference-inputs/26.3.json",
+      "bytes": 44992,
+      "sha256": "5998ba33a2f9d2424b4b0c78ea3f46759ba3f411ff9b92191ff6b8f679ccfd54",
+      "coordinate_matches": true,
+      "declared_artifact_bytes": 3064793,
+      "declared_sha1": "c376b13067cc99a5774403530953f7b05a91e218",
+      "limit": "Client/version metadata corroboration; server dependency identity comes from pinned bundler list."
+    }
+  },
+  "label_domains": {
+    "generated_octave_labels": {
+      "evidence": "Existing constructor F3, NormalNoise349..356; octave_ prefix followed by octave integer index.",
+      "bounded_inference": "The generated label domain uses ASCII prefix, decimal digits and possible minus sign; malformed UTF-16 and non-ASCII inputs are outside this generated domain. This narrows required inputs, but does not prove actual hashString UTF-8 path or digest conversion."
+    },
+    "arbitrary_strings": "Not admitted by this generated-label scope. Unicode supplementary characters, isolated UTF-16 surrogates, replacement behavior and arbitrary-string hashing remain unqualified."
+  },
+  "remaining_exact_material": [
+    {
+      "owner": "Guava33.6.0-jre",
+      "definition": "Concrete MD5 HashFunction selected by Hashing.md5 and its hashString(CharSequence, Charset) dispatch",
+      "needed": "Exact input-byte path for generated ASCII labels; digest identity and digest byte output order. Interface declaration alone is insufficient."
+    },
+    {
+      "owner": "Guava33.6.0-jre",
+      "definition": "com.google.common.primitives.Longs.fromBytes",
+      "needed": "Exact positional byte-to-long mapping, unsigned-byte interpretation and resulting bit pattern."
+    },
+    {
+      "owner": "Guava/JDK chain selected by actual dispatch",
+      "definition": "UTF-8 string encoding delegation and any reached JDK/provider definitions",
+      "needed": "Only the ASCII path is needed for the proposed generated-label scope. Malformed-text semantics are separate and remain excluded. Determine actual reached definitions before allocating any JDK body read."
+    }
+  ],
+  "next_smallest_permitted_step": "Parent obtains an already retained, exact-version hash-bound dependency-source/fact locator for the listed Guava definitions, if one exists, then allocates only those definitions and reached ASCII delegates. No guessed byte order, JAR extraction/decompilation, network source acquisition, or runtime follows from missing material. Reuse existing Perlin constructor/caller/hierarchy receipts separately.",
+  "diagnostics": {
+    "metadata_path_404": "reference/26.3/META-INF/libraries.list was not found; INDEX-named retained reference/26.3/bundler-libraries.list was subsequently read successfully. No denied read retried.",
+    "ancillary_scan": "A filename scan encountered permission denial on /tmp/codex-daemon-1000; no contents read or retry, and no completeness claim depends on that path.",
+    "jdk": "Existing /workspace/tooling/temurin25/lib/src.zip filename observed only; unopened, no extraction or delegated body study."
+  },
+  "limits": {
+    "dependency_definitions_read": 0,
+    "new_foreign_source_body_projection": false,
+    "foreign_source_written": false,
+    "original_metadata_only": true,
+    "product_code_changes": false,
+    "compiler_jobs": 0,
+    "compiler_slot": "NOT_ACTIVATED",
+    "runtime_or_reference_execution": false,
+    "G1_closed": false,
+    "fromHashOf_qualified": false,
+    "genuine_fixtures": 0,
+    "paired_comparisons": 0
+  }
+}
