@@ -1,0 +1,32 @@
+{
+  "stage": "locked-fetch",
+  "command": [
+    "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+    "fetch",
+    "--locked",
+    "--target",
+    "x86_64-unknown-linux-gnu"
+  ],
+  "cwd": "/workspace/Ironleaf-g2-qualification",
+  "pid": 1924,
+  "started_utc": "2026-10-20T03:46:27.795681+00:00",
+  "elapsed_seconds": 2.272152900695801,
+  "exit_code": 0,
+  "timed_out": false,
+  "stopped": true,
+  "pid_absent": true,
+  "network_allowed": true,
+  "compiler_jobs": 0,
+  "logs": [
+    {
+      "path": "/workspace/g2-qualification-61442015/locked-fetch.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "/workspace/g2-qualification-61442015/locked-fetch.stderr.log",
+      "bytes": 3667,
+      "sha256": "c6c1d3d42539839baf5b27c7ef499daec0eaf301a21160e8c9215270aff12879"
+    }
+  ]
+}

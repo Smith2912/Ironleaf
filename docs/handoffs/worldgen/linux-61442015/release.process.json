@@ -1,0 +1,40 @@
+{
+  "stage": "release",
+  "command": [
+    "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+    "test",
+    "-p",
+    "ironleaf-world",
+    "--locked",
+    "--offline",
+    "-j1",
+    "--target-dir",
+    "/workspace/g2-qualification-61442015/target",
+    "-v",
+    "--release",
+    "--test",
+    "unadjusted_normalization"
+  ],
+  "cwd": "/workspace/Ironleaf-g2-qualification",
+  "pid": 2133,
+  "started_utc": "2026-10-20T03:46:31.393632+00:00",
+  "elapsed_seconds": 1.4771568775177002,
+  "exit_code": 0,
+  "timed_out": false,
+  "stopped": true,
+  "pid_absent": true,
+  "network_allowed": false,
+  "compiler_jobs": 1,
+  "logs": [
+    {
+      "path": "/workspace/g2-qualification-61442015/release.stdout.log",
+      "bytes": 1707,
+      "sha256": "80536a4e1365ee4bf9a8cd51fcbba7ff80b63ccdde332db135a773b4173faf97"
+    },
+    {
+      "path": "/workspace/g2-qualification-61442015/release.stderr.log",
+      "bytes": 2978,
+      "sha256": "997e4b84cfac1ae926628fa8891ee8e86643cebba3f178875f123f5d1e6b1133"
+    }
+  ]
+}

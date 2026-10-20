@@ -1,0 +1,112 @@
+{
+  "schema": "ironleaf-g2-linux-qualification-v1",
+  "source_commit": "61442015ab83d82e3a34df51364a4e9ebee38459",
+  "dependency_base": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "source_branch": "codex/g2-unadjusted-normalization-20261020",
+  "evidence_commit": "3ac6a2ba711b41ed7d346f18ca9c51b2fd450959",
+  "received_windows_seal": {
+    "path": "docs/handoffs/worldgen/20261020/g2-normalization-validation-61442015.json",
+    "bytes": 20718,
+    "sha256": "2a48fe4dbc0054b63fbb07922a4933e0b747be6731337e7164703ea88e8e12b3",
+    "actual_bytes_verified": true
+  },
+  "receiving_identity_checks": "exact source/evidence remote refs, exact three source Git/LF identities, lib.rs raw CRLF versus Git LF distinguished, five helpers unchanged, evidence sole-parent and exact two-path metadata delta verified",
+  "independent_review": {
+    "blocking_findings": 0,
+    "receipt": "source-review.json",
+    "source_scope": "three changed paths and five unchanged helpers; original bounded G2 contract only"
+  },
+  "tools": {
+    "rustc": {
+      "path": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc",
+      "bytes": 647376,
+      "sha256": "f3834d26669b03f6855fa54bd2381443123e860167bc0c7a8dd137e5cf6e5e4f"
+    },
+    "cargo": {
+      "path": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+      "bytes": 36160240,
+      "sha256": "e951141cc55a6cd7b9876d187bd30a3720e6086b99413af95e3b8de1cdd72f14"
+    },
+    "rustdoc": {
+      "path": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustdoc",
+      "bytes": 12568360,
+      "sha256": "a1321a60578a6b2e3e0ff428201b8618bbd9a9fbcd475c0d0f151bbf17cb0a9e"
+    },
+    "rustfmt": {
+      "path": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustfmt",
+      "bytes": 5255360,
+      "sha256": "a3ab6c445b26eda8d7bcfd5cc3f4b068dd7136af96822fd21378fc6fe8c2f2a3"
+    },
+    "clippy-driver": {
+      "path": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/clippy-driver",
+      "bytes": 16256512,
+      "sha256": "ecf6d74d4e13728405acd3749bff486db899e793b5e3cd179ab663f7fe9d6fe6"
+    }
+  },
+  "checks": {
+    "focused_debug": {
+      "state": "BLOCKED_BEFORE_COMPILATION",
+      "cargo_exit": 101,
+      "cause": "offline workspace resolution lacks getrandom required by ironleaf-playtest-host",
+      "tests_executed": 0
+    },
+    "focused_release": {
+      "state": "NOT_RUN_SAME_OFFLINE_RESOLUTION_BLOCKER"
+    },
+    "two_module_doctests": {
+      "state": "NOT_RUN_SAME_OFFLINE_RESOLUTION_BLOCKER"
+    },
+    "strict_world_all_targets_clippy": {
+      "state": "NOT_RUN_SAME_OFFLINE_RESOLUTION_BLOCKER"
+    },
+    "scoped_format_check": {
+      "state": "PASS",
+      "exit": 0,
+      "scope": "three changed Rust files, skip_children=true"
+    }
+  },
+  "offline_boundary_preserved": true,
+  "install_or_dependency_fetch_attempts": 0,
+  "source_or_helper_edits": false,
+  "source_hashes_and_mtimes_unchanged_after_checks": true,
+  "compiled_artifacts": [],
+  "all_owned_processes_stopped_and_pids_absent": true,
+  "owned_check_pids": [
+    1863,
+    1869
+  ],
+  "compiler_slot_one": "RELEASED; zero owned jobs; resumed checks require integration cache route and fresh slot activation",
+  "not_denied_by_approval_review": "failure is missing offline dependency, not an approval denial",
+  "next_action": "Integration supplies/approves an existing locked dependency cache route; do not install, switch online, alter workspace graph or compile a substituted standalone project. Reallocate slot before retry.",
+  "coverage_limits": {
+    "full_linux_qualification": false,
+    "windows_results": "received sealed report; raw Windows logs remain with original custodian",
+    "G1_closed": false,
+    "compound_literal_gaps_closed": false,
+    "genuine_fixtures": 0,
+    "paired_generated_comparisons": 0,
+    "mismatch_count": null
+  },
+  "logs": [
+    {
+      "path": "/workspace/g2-qualification-61442015/source-review.json",
+      "bytes": 3427,
+      "sha256": "c31d2cfdfef5eadc1700c7eef62a5e945fdee9dd7e59cf680647269d445dceb7"
+    },
+    {
+      "path": "/workspace/g2-qualification-61442015/debug.process.json",
+      "bytes": 1792,
+      "sha256": "1911006b34899cfe0f860e7d164be066a75a5d262e647f6139dfb7c56cf9cbfa"
+    },
+    {
+      "path": "/workspace/g2-qualification-61442015/format.process.json",
+      "bytes": 1830,
+      "sha256": "45668419849ce35c0c93d352a0e0b1250142624d871ea415d4919802f5e8006d"
+    },
+    {
+      "path": "/workspace/g2-qualification-61442015/run_checks.py",
+      "bytes": 2246,
+      "sha256": "b7135ec0042cfb4dc9e5c6a0dfb295ba2d2c2caecf0302737382869ff6233b29"
+    }
+  ]
+}

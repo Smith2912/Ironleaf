@@ -1,0 +1,285 @@
+{
+  "schema": "ironleaf-g2-linux-final-qualification-v1",
+  "source_commit": "61442015ab83d82e3a34df51364a4e9ebee38459",
+  "dependency_base": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "source_branch": "codex/g2-unadjusted-normalization-20261020",
+  "windows_evidence_commit": "3ac6a2ba711b41ed7d346f18ca9c51b2fd450959",
+  "windows_seal": {
+    "bytes": 20718,
+    "sha256": "2a48fe4dbc0054b63fbb07922a4933e0b747be6731337e7164703ea88e8e12b3",
+    "actual_windows_logs_locally_verified": false
+  },
+  "source_receipt_and_independent_review": "source-review.json",
+  "independent_review_blocking_findings": 0,
+  "checks": {
+    "focused_debug": {
+      "passed": 22,
+      "failed": 0
+    },
+    "focused_release": {
+      "passed": 22,
+      "failed": 0
+    },
+    "module_compile_fail_doctests": {
+      "passed": 2,
+      "failed": 0
+    },
+    "strict_world_all_targets_clippy": "PASS -D warnings",
+    "scoped_rustfmt": "PASS skip_children=true on three changed paths"
+  },
+  "dependency_preparation": {
+    "authority": "integration explicitly confirmed bounded locked dependency-fetch preparation; all subsequent Cargo checks locked/offline",
+    "command_stage": "locked-fetch",
+    "exit": 0,
+    "cargo_lock_sha256": "0ca57ca7411d152f91746b5b10df0336a0c0329fc4e7041d027b36b4205cf532",
+    "lock_unchanged": true,
+    "toolchain_installs": 0,
+    "dependency_version_changes": 0,
+    "registry_cache": "/workspace/tooling/cargo/registry",
+    "no_compiler_during_fetch": true
+  },
+  "execution_scope": {
+    "compiler_jobs": 1,
+    "per_check_timeout_seconds": 1200,
+    "fetch_timeout_seconds": 300,
+    "target_directory": "/workspace/g2-qualification-61442015/target",
+    "target_initially_fresh": true,
+    "source_hashes_and_mtimes_unchanged": true,
+    "persistent_environment_or_toolchain_settings_changed": false,
+    "process_local_tool_selection": {
+      "CARGO_HOME": "/workspace/tooling/cargo",
+      "RUSTC": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc",
+      "RUSTDOC": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustdoc",
+      "clippy_retry_RUSTUP_HOME": "/workspace/tooling/rustup",
+      "clippy_retry_RUSTUP_TOOLCHAIN": "stable-x86_64-unknown-linux-gnu",
+      "clippy_retry_RUSTUP_AUTO_INSTALL": "0"
+    }
+  },
+  "first_failures_preserved": [
+    {
+      "stage": "debug",
+      "exit": 101,
+      "cause": "offline resolution missing getrandom before compilation",
+      "resolution": "explicitly authorized bounded cargo fetch --locked --target x86_64-unknown-linux-gnu"
+    },
+    {
+      "stage": "clippy",
+      "exit": 1,
+      "cause": "launcher attempted read-only /home/agent/.rustup",
+      "resolution": "verified existing /workspace/tooling/rustup selected via process-local variables, auto-install disabled; no escalation/install/settings mutation"
+    }
+  ],
+  "source_freshness": "debug and release verbose logs show Compiling ironleaf-world and current worktree src/lib.rs compiler command into fresh owned target; source bytes/mtime unchanged after all checks",
+  "compiled_artifacts": [
+    {
+      "path": "/workspace/g2-qualification-61442015/target/debug/deps/libironleaf_world-71f8e7c5591b4a6b.rlib",
+      "bytes": 4628708,
+      "sha256": "c57227840ca4b075878fe5f9dca176704c2e6130a02382601064e7da9496da9a",
+      "mtime_ns": 1792467991006557926
+    },
+    {
+      "path": "/workspace/g2-qualification-61442015/target/debug/deps/unadjusted_normalization-55c86cbe86dfaf2c",
+      "bytes": 9109304,
+      "sha256": "8f54a3f131fdffdd063424cc9cec27f004fcb54a2ebdc1dcae75dfdfd4ad43ec",
+      "mtime_ns": 1792467991346557540
+    },
+    {
+      "path": "/workspace/g2-qualification-61442015/target/release/deps/libironleaf_world-a18de7c2e94d82ba.rlib",
+      "bytes": 571086,
+      "sha256": "752091ebee66f9d1fbb9e60bd7c0f39fda4ae28fb12899886d43c8af66c826d6",
+      "mtime_ns": 1792467992522556201
+    },
+    {
+      "path": "/workspace/g2-qualification-61442015/target/release/deps/unadjusted_normalization-3a3fc8733fd4ceea",
+      "bytes": 1122288,
+      "sha256": "9a940be1dbedfa8ec052cdf0e5ea6490fb2426859efd2d01c6a13ea70990f8a8",
+      "mtime_ns": 1792467992842555844
+    }
+  ],
+  "all_owned_processes_stopped_and_pids_absent": true,
+  "owned_check_pids": [
+    1863,
+    1869,
+    1924,
+    1937,
+    2133,
+    2202,
+    2215,
+    2242,
+    2326
+  ],
+  "compiler_slot_one": "RELEASED; zero owned jobs; any subsequent checks require fresh allocation",
+  "limits": {
+    "full_workspace_tests_run": false,
+    "G1_concrete_stream_or_binary_linkage_closed": false,
+    "compound_literal_gaps_closed": false,
+    "normal_terrain_integrated": false,
+    "genuine_fixtures": 0,
+    "paired_generated_comparisons": 0,
+    "mismatch_count": null,
+    "game_JVM_reference_capture_deployment_save_actions": false
+  },
+  "artifacts": [
+    {
+      "path": "clippy-v2.process.json",
+      "bytes": 1046,
+      "sha256": "a80335ec6af0537e3fd832aa0c88ef512fd3b44c9a4bbd62cb96327fd6fe2301"
+    },
+    {
+      "path": "clippy-v2.stderr.log",
+      "bytes": 26762,
+      "sha256": "eb00dabc566a9855403c28f522e4e6f3808e0819611bca947d46de6335246183"
+    },
+    {
+      "path": "clippy-v2.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "clippy.process.json",
+      "bytes": 1037,
+      "sha256": "57ecbc5b97f63cbc637f02d178c02168d788a0910d7d3644da92f76402ddfc47"
+    },
+    {
+      "path": "clippy.stderr.log",
+      "bytes": 114,
+      "sha256": "d2dbbece780e2f7dbff778adb240428dbc08f2cb28f5f250318a10d2a89efc73"
+    },
+    {
+      "path": "clippy.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "debug-v2.process.json",
+      "bytes": 1033,
+      "sha256": "df01a04157a08dc844493d1b080979f342707c00f19886e7151dab511aa1688b"
+    },
+    {
+      "path": "debug-v2.stderr.log",
+      "bytes": 3143,
+      "sha256": "f208678ce26f9c9a6a71d945a844bf8565f8297074755cd79221b7d6e3ef9511"
+    },
+    {
+      "path": "debug-v2.stdout.log",
+      "bytes": 1707,
+      "sha256": "446d9cf6f87833034593522723cfbfd93b624959c09808ee21b33f48f3b4fa97"
+    },
+    {
+      "path": "debug.process.json",
+      "bytes": 1792,
+      "sha256": "1911006b34899cfe0f860e7d164be066a75a5d262e647f6139dfb7c56cf9cbfa"
+    },
+    {
+      "path": "debug.stderr.log",
+      "bytes": 374,
+      "sha256": "a365cdf446a09cece349bb543b9a28e3eac76e987efe2af22a349542fa396666"
+    },
+    {
+      "path": "debug.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "doctests.process.json",
+      "bytes": 1032,
+      "sha256": "df071949e824ee4616c69e42f37027a3e8e951f3779745d74af61053b961da01"
+    },
+    {
+      "path": "doctests.stderr.log",
+      "bytes": 1159,
+      "sha256": "01c75b86a58d9af0f281e63aa1a5bf5c309562bf731fb251b3708e6146fce0a4"
+    },
+    {
+      "path": "doctests.stdout.log",
+      "bytes": 349,
+      "sha256": "cc13afc62812019428a0cf825b05e9072e01c9e18b0d01240fa98603fcdd253c"
+    },
+    {
+      "path": "fetch_and_qualify.py",
+      "bytes": 2809,
+      "sha256": "3853a18bb964e98961862e09fea9ec25e62721d8f6912ed235544ff8592401bc"
+    },
+    {
+      "path": "final_checks.py",
+      "bytes": 2533,
+      "sha256": "366d54d46d4c7986792720c9a8b830f300794526764e07ddb5f690ef29f377ac"
+    },
+    {
+      "path": "format-v2.process.json",
+      "bytes": 1069,
+      "sha256": "11527daad069d66bb1bd70409b5dd7b4e99ac1da07a7179dda364b96b783e0d5"
+    },
+    {
+      "path": "format-v2.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "format-v2.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "format.process.json",
+      "bytes": 1830,
+      "sha256": "45668419849ce35c0c93d352a0e0b1250142624d871ea415d4919802f5e8006d"
+    },
+    {
+      "path": "format.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "format.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "locked-fetch.process.json",
+      "bytes": 902,
+      "sha256": "706360c3f77cd91d50b914f04092138b7ce9c84618994896f7a71fbd0ca78324"
+    },
+    {
+      "path": "locked-fetch.stderr.log",
+      "bytes": 3667,
+      "sha256": "c6c1d3d42539839baf5b27c7ef499daec0eaf301a21160e8c9215270aff12879"
+    },
+    {
+      "path": "locked-fetch.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "qualification-summary.json",
+      "bytes": 4697,
+      "sha256": "9acc7b87b0a6d690c70c142c0f6c337886168792364c24866ce3e91df393f0ae"
+    },
+    {
+      "path": "release.process.json",
+      "bytes": 1047,
+      "sha256": "3ae64e0854129f4b0c8444489cc8781665facce7132ef4a92d50cea32f1f7051"
+    },
+    {
+      "path": "release.stderr.log",
+      "bytes": 2978,
+      "sha256": "997e4b84cfac1ae926628fa8891ee8e86643cebba3f178875f123f5d1e6b1133"
+    },
+    {
+      "path": "release.stdout.log",
+      "bytes": 1707,
+      "sha256": "80536a4e1365ee4bf9a8cd51fcbba7ff80b63ccdde332db135a773b4173faf97"
+    },
+    {
+      "path": "run_checks.py",
+      "bytes": 2246,
+      "sha256": "b7135ec0042cfb4dc9e5c6a0dfb295ba2d2c2caecf0302737382869ff6233b29"
+    },
+    {
+      "path": "source-review.json",
+      "bytes": 3427,
+      "sha256": "c31d2cfdfef5eadc1700c7eef62a5e945fdee9dd7e59cf680647269d445dceb7"
+    }
+  ],
+  "supersedes": "qualification-summary.json is the retained intermediate offline-blocked state; this final receipt records authorized recovery and passing checks."
+}

@@ -1,0 +1,40 @@
+{
+  "stage": "format",
+  "command": [
+    "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustfmt",
+    "--edition",
+    "2024",
+    "--check",
+    "--config",
+    "skip_children=true",
+    "crates/ironleaf-world/src/unadjusted_normalization.rs",
+    "crates/ironleaf-world/tests/unadjusted_normalization.rs",
+    "crates/ironleaf-world/src/lib.rs"
+  ],
+  "cwd": "/workspace/Ironleaf-g2-qualification",
+  "pid": 1869,
+  "started_utc": "2026-10-20T03:45:15.626791+00:00",
+  "elapsed_seconds": 0.032570600509643555,
+  "exit_code": 0,
+  "timed_out": false,
+  "stopped": true,
+  "pid_absent": true,
+  "per_process_environment_overrides": {
+    "CARGO_HOME": "/workspace/tooling/cargo",
+    "RUSTC": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc",
+    "RUSTDOC": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustdoc",
+    "PATH": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback"
+  },
+  "logs": [
+    {
+      "path": "/workspace/g2-qualification-61442015/format.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "/workspace/g2-qualification-61442015/format.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "schema": "ironleaf-g2-independent-source-review-v1",
+  "source_commit": "61442015ab83d82e3a34df51364a4e9ebee38459",
+  "dependency_base": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "scope": "exact three changed paths; unchanged five helpers checked against base",
+  "sources": [
+    {
+      "path": "crates/ironleaf-world/src/lib.rs",
+      "bytes": 8962,
+      "sha256": "b54ca48e4202a2c20079f96857439e4a13110697324daaecfa533527eb4958b0",
+      "mtime_ns": 1792467879014776630
+    },
+    {
+      "path": "crates/ironleaf-world/src/unadjusted_normalization.rs",
+      "bytes": 4924,
+      "sha256": "b2093db64f45c6896139be784f0394f04dd0b98408951e27125248ec95e75798",
+      "mtime_ns": 1792467879014776630
+    },
+    {
+      "path": "crates/ironleaf-world/src/unadjusted_parameters.rs",
+      "bytes": 1182,
+      "sha256": "0b2a2e1967254d0dc5c4396f47f2d1e782aacf69e76856ca1bc0b90d692881b5",
+      "mtime_ns": 1792467879014776630
+    },
+    {
+      "path": "crates/ironleaf-world/src/amplitude_plan.rs",
+      "bytes": 4763,
+      "sha256": "d8ca43e5fe30ca419e7660bf0c0093b6f8503646169142bdf20f7ad1b218110d",
+      "mtime_ns": 1792467879014241046
+    },
+    {
+      "path": "crates/ironleaf-world/src/compensated_sum.rs",
+      "bytes": 2291,
+      "sha256": "9d169794a9e2f4046e1da1dbf4b4fdec9933c932b45731b6d6556b15e660834f",
+      "mtime_ns": 1792467879014776630
+    },
+    {
+      "path": "crates/ironleaf-world/src/normal_deviation.rs",
+      "bytes": 2641,
+      "sha256": "90d5be68fff15ab80e38bc87ea36a7c4f9061469668c66a2a9eca120cf8cf6e9",
+      "mtime_ns": 1792467879014776630
+    },
+    {
+      "path": "crates/ironleaf-world/src/normal_factor.rs",
+      "bytes": 1865,
+      "sha256": "fc6b4efc48d6fbe4f84b8cc8af820cc8e7e5c06e0d05ca46fa2dac13d6ad3abb",
+      "mtime_ns": 1792467879014776630
+    },
+    {
+      "path": "crates/ironleaf-world/tests/unadjusted_normalization.rs",
+      "bytes": 14230,
+      "sha256": "e8decdc3012c5430a6388e018888959a6b15d2eb067189bd5d6df19d7890cb24",
+      "mtime_ns": 1792467879018680721
+    }
+  ],
+  "findings": [],
+  "blocking_findings": 0,
+  "reviewed_contracts": [
+    "fixed four-argument API; no supplied target, mode, mutable destination or external plan",
+    "fixed32 buffers and compile-time equality of existing caps; retained_count bounded by immutable admitted plan",
+    "complete parameter admission before buffers; explicit MissingRecord; preserve original and retained index meanings",
+    "preserve signed stored amplitudes; map finite magnitudes including negative zero to positive zero",
+    "delegate unchanged compensated sum then deviation then factor; no early finite-target guard",
+    "owned immutable completed result and readonly existing typed metadata getters",
+    "22 public cases match matrix distinctions; two E0061 compile-fail examples; no invented compound literals",
+    "minimal lib.rs export; helpers/dependencies/settings unchanged"
+  ],
+  "source_review_limit": "G2 original bounded composition only, not G1 Java linkage or native/parity review",
+  "windows_seal": {
+    "bytes": 20718,
+    "sha256": "2a48fe4dbc0054b63fbb07922a4933e0b747be6731337e7164703ea88e8e12b3",
+    "actual_windows_logs_locally_verified": false
+  },
+  "gaps": [
+    "G1 concrete collection/Head/map/traversal and binary linkage",
+    "unproved compound numeric literals",
+    "normal terrain integration",
+    "genuine fixtures and paired comparisons zero"
+  ]
+}

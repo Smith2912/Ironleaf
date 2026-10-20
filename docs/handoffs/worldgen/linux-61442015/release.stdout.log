@@ -1,0 +1,27 @@
+
+running 22 tests
+test g2_01_empty_unadjusted_plan_has_positive_zero_outputs ... ok
+test g2_02_sparse_records_derive_target_from_modified_amplitudes ... ok
+test g2_03_zero_products_are_retained_and_magnitudes_are_positive_zero ... ok
+test g2_04_negative_default_amplitudes_are_not_rewritten_as_magnitudes ... ok
+test g2_05_explicit_units_and_defaults_have_identical_completed_metadata ... ok
+test g2_06_retained_modifier_adjustments_reuse_established_deviation_bits ... ok
+test g2_07_small_positive_magnitudes_preserve_compensated_target ... ok
+test g2_08_magnitude_mapping_precedes_reduction_without_changing_signed_records ... ok
+test g2_09_unit_pipeline_uses_the_independent_target_deviation_and_factor_literals ... ok
+test g2_10_all_zero_modifiers_omit_all_original_slots ... ok
+test g2_11_full_capacity_keeps_the_original_upper_slot_metadata ... ok
+test g2_13_initial_amplitude_admission_precedes_count_and_modifiers ... ok
+test g2_12_base_range_precedes_all_delegated_errors ... ok
+test g2_14_count_cap_precedes_modifier_length ... ok
+test g2_15_modifier_length_precedes_modifier_value ... ok
+test g2_16_invalid_modifier_keeps_its_original_sparse_source_index ... ok
+test g2_17_modified_amplitude_overflow_precedes_later_nan ... ok
+test g2_18_complete_parameter_admission_precedes_deviation_arithmetic ... ok
+test g2_19_nested_deviation_index_is_retained_position_not_original_slot ... ok
+test g2_20_nonfinite_target_diagnostics_do_not_hoist_factor_admission ... ok
+test g2_21_subnormal_underflow_keeps_both_signed_records ... ok
+test g2_22_refusal_preserves_caller_bits_and_every_previous_getter ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

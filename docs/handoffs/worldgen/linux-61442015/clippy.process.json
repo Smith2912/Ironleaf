@@ -1,0 +1,41 @@
+{
+  "stage": "clippy",
+  "command": [
+    "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+    "clippy",
+    "-p",
+    "ironleaf-world",
+    "--locked",
+    "--offline",
+    "-j1",
+    "--target-dir",
+    "/workspace/g2-qualification-61442015/target",
+    "-v",
+    "--all-targets",
+    "--",
+    "-D",
+    "warnings"
+  ],
+  "cwd": "/workspace/Ironleaf-g2-qualification",
+  "pid": 2215,
+  "started_utc": "2026-10-20T03:46:32.986046+00:00",
+  "elapsed_seconds": 0.03197073936462402,
+  "exit_code": 1,
+  "timed_out": false,
+  "stopped": true,
+  "pid_absent": true,
+  "network_allowed": false,
+  "compiler_jobs": 1,
+  "logs": [
+    {
+      "path": "/workspace/g2-qualification-61442015/clippy.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "/workspace/g2-qualification-61442015/clippy.stderr.log",
+      "bytes": 114,
+      "sha256": "d2dbbece780e2f7dbff778adb240428dbc08f2cb28f5f250318a10d2a89efc73"
+    }
+  ]
+}

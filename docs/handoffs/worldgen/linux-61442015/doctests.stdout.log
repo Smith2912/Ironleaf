@@ -1,0 +1,7 @@
+
+running 2 tests
+test crates/ironleaf-world/src/unadjusted_normalization.rs - unadjusted_normalization (line 30) - compile fail ... ok
+test crates/ironleaf-world/src/unadjusted_normalization.rs - unadjusted_normalization (line 20) - compile fail ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
