@@ -998,11 +998,39 @@ fn framed_jump_dig_and_early_stop_complete_once_after_landing() -> Result<(), St
         "accepted"
     );
     inject(&mut connection, &trace, 0x2b, &[0], true)?;
-    // The completion service observes the already committed full threshold;
-    // its output transaction then owes the next interval, never a client tick.
-    for _ in 0..15 {
-        step(&mut connection)?;
+    // No effect at early STOP, nor on any interval before the committed
+    // full threshold is serviced. Final-only conservation cannot prove this.
+    for index in 0..=14 {
+        let host = connection.bootstrap().gameplay().host();
+        assert_eq!(
+            host.editor()
+                .block(BlockPos { x: 10, y: 0, z: 8 })
+                .map_err(show)?,
+            BlockState(9),
+            "premature block mutation at index{index}"
+        );
+        assert!(
+            host.ground_items().is_empty(),
+            "premature drop at index{index}"
+        );
+        assert_eq!(
+            host.actor().map_err(show)?.inventory.slots()[1]
+                .and_then(|s| s.wear())
+                .map(|w| w.damage()),
+            Some(0),
+            "premature wear at index{index}"
+        );
+        if index != 14 {
+            step(&mut connection)?;
+        }
     }
+    assert_eq!(
+        connection.bootstrap().gameplay().host().motion_tick(),
+        Some(15)
+    );
+    // Completion observes the already committed full threshold, then owes the
+    // next interval. Neither early STOP nor publishing the effect supplies time.
+    step(&mut connection)?;
     let host = connection.bootstrap().gameplay().host();
     assert_eq!(
         host.editor()
@@ -1017,5 +1045,94 @@ fn framed_jump_dig_and_early_stop_complete_once_after_landing() -> Result<(), St
         Some(1)
     );
     assert_eq!(host.ground_items().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn released_after_loading_ack_before_first_earned_interval_does_not_jump() -> Result<(), String> {
+    let (mut connection, trace) = legacy_ready_with_initial_input(&[0x10])?;
+    inject(&mut connection, &trace, 0x2b, &[0], true)?;
+    assert_eq!(
+        connection.bootstrap().gameplay().host().motion_tick(),
+        Some(0)
+    );
+    step(&mut connection)?;
+    assert_eq!(
+        connection.bootstrap().gameplay().host().position(),
+        [8.5, 1.0, 8.5]
+    );
+    assert!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .motion_snapshot()
+            .ok_or("motion")?
+            .grounded
+    );
+    Ok(())
+}
+
+#[test]
+fn framed_held_jump_repeats_across_landings_without_packet_time_credit() -> Result<(), String> {
+    let (mut connection, trace) = legacy_ready_with_initial_input(&[0x10])?;
+    let mut driver = SessionTickDriver::new(0, 5_000_000_000, 50_000_000).map_err(show)?;
+    let mut now = 0;
+    let mut previous_grounded = true;
+    let mut launches = 0;
+    for tick in 1..=40 {
+        let before = connection.bootstrap().gameplay().host().motion_snapshot();
+        // Repeated held advisories introduce no new rising edge or interval.
+        for _ in 0..2 {
+            inject(&mut connection, &trace, 0x2b, &[0x10], true)?;
+        }
+        assert_eq!(
+            connection.bootstrap().gameplay().host().motion_snapshot(),
+            before
+        );
+        assert_eq!(
+            connection.bootstrap().gameplay().host().motion_tick(),
+            Some(tick - 1)
+        );
+        driven_interval(&mut connection, &mut driver, &mut now)?;
+        let current = connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .motion_snapshot()
+            .ok_or("motion")?;
+        if previous_grounded && !current.grounded {
+            launches += 1;
+        }
+        previous_grounded = current.grounded;
+        assert!(
+            connection
+                .bootstrap()
+                .gameplay()
+                .pending_teleport()
+                .is_none()
+        );
+        assert_eq!(
+            connection.bootstrap().gameplay().host().motion_tick(),
+            Some(tick)
+        );
+    }
+    assert!(
+        launches >= 2,
+        "framed held input must launch again after authoritative landing"
+    );
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()[1]
+            .and_then(|s| s.wear())
+            .map(|w| w.damage()),
+        Some(0)
+    );
     Ok(())
 }

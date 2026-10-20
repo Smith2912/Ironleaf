@@ -1917,6 +1917,12 @@ fn player_input_is_nonprogressing_during_loading_and_fragmented_play() -> Result
             c.poll().map_err(show)?;
         }
         assert!(c.observation().ready_for_actions);
+        // The initial retained advisory is admitted only now, after the real
+        // loading/ACK gates. It spends one input but supplies no movement/time.
+        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 2);
+        assert_eq!(c.observation().actions, 0);
+        assert!(c.bootstrap().gameplay().ground_controls().crouching);
+        assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
         let before = t.borrow().writes.len();
         if split != 0 {
             t.borrow_mut().injected.push_back(packet[..split].to_vec());
@@ -1930,7 +1936,7 @@ fn player_input_is_nonprogressing_during_loading_and_fragmented_play() -> Result
         assert_eq!(c.observation().actions, 1);
         assert_eq!(t.borrow().actions, 1);
         assert_eq!(t.borrow().writes.len(), before);
-        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 2);
+        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 3);
         assert!(c.bootstrap().gameplay().ground_controls().crouching);
         assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
         c.close();

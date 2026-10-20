@@ -278,7 +278,6 @@ pub fn cobblestone_rate(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -289,18 +288,22 @@ mod tests {
         }
     }
 
-    fn rate(hardness: f32, speed: f32, harvest: HarvestEligibility) -> MiningRate {
+    fn rate(
+        hardness: f32,
+        speed: f32,
+        harvest: HarvestEligibility,
+    ) -> Result<MiningRate, MiningRateError> {
         ordinary_mining_rate(
             OrdinaryHardness::Timed(hardness),
             harvest,
-            ResolvedToolSpeed::new(speed).unwrap(),
+            ResolvedToolSpeed::new(speed)?,
             MiningModifiers::default(),
         )
-        .unwrap()
     }
 
     #[test]
-    fn sixteen_selected_stock_baselines_preserve_full_and_stop_intervals() {
+    fn sixteen_selected_stock_baselines_preserve_full_and_stop_intervals()
+    -> Result<(), MiningRateError> {
         // HAND, wood, stone, copper, iron, diamond, gold, netherite.
         let speeds = [1.0, 2.0, 4.0, 5.0, 6.0, 8.0, 12.0, 9.0];
         let cases = [
@@ -322,47 +325,46 @@ mod tests {
                 } else {
                     HarvestEligibility::Eligible
                 };
-                let result = rate(hardness, speed, harvest).intervals(1000).unwrap();
+                let result = rate(hardness, speed, harvest)?.intervals(1000)?;
                 assert_eq!(result.full, reached(full[index]));
                 assert_eq!(result.stop_acceptance, reached(stop[index]));
             }
         }
+        Ok(())
     }
 
     #[test]
-    fn stock_air_and_water_penalties_stack_without_changing_harvest() {
+    fn stock_air_and_water_penalties_stack_without_changing_harvest() -> Result<(), MiningRateError>
+    {
         assert_eq!(
-            cobblestone_rate(CobblestoneTool::StonePickaxe, false)
-                .unwrap()
-                .intervals(1000)
-                .unwrap()
+            cobblestone_rate(CobblestoneTool::StonePickaxe, false)?
+                .intervals(1000)?
                 .full,
             reached(75)
         );
         assert_eq!(
-            cobblestone_rate(CobblestoneTool::Hand, false)
-                .unwrap()
-                .intervals(1000)
-                .unwrap()
+            cobblestone_rate(CobblestoneTool::Hand, false)?
+                .intervals(1000)?
                 .full,
             reached(1000)
         );
         let submerged_air = ordinary_mining_rate(
             OrdinaryHardness::Timed(2.0),
             HarvestEligibility::Eligible,
-            ResolvedToolSpeed::new(4.0).unwrap(),
+            ResolvedToolSpeed::new(4.0)?,
             MiningModifiers {
                 eyes_in_water: true,
                 grounded: false,
                 ..MiningModifiers::default()
             },
-        )
-        .unwrap();
-        assert_eq!(submerged_air.intervals(1000).unwrap().full, reached(375));
+        )?;
+        assert_eq!(submerged_air.intervals(1000)?.full, reached(375));
+        Ok(())
     }
 
     #[test]
-    fn efficiency_requires_effective_tool_speed_and_effects_use_maximum() {
+    fn efficiency_requires_effective_tool_speed_and_effects_use_maximum()
+    -> Result<(), MiningRateError> {
         let modifiers = MiningModifiers {
             efficiency: 26.0,
             haste_amplifier: Some(0),
@@ -373,40 +375,40 @@ mod tests {
             ordinary_mining_rate(
                 OrdinaryHardness::Timed(2.0),
                 HarvestEligibility::Eligible,
-                ResolvedToolSpeed::new(speed).unwrap(),
+                ResolvedToolSpeed::new(speed)?,
                 context,
             )
-            .unwrap()
         };
         assert_eq!(
-            calculate(1.0, modifiers),
+            calculate(1.0, modifiers)?,
             calculate(
                 1.0,
                 MiningModifiers {
                     efficiency: 0.0,
                     ..modifiers
                 }
-            )
+            )?
         );
         assert_eq!(
-            calculate(2.0, modifiers),
+            calculate(2.0, modifiers)?,
             calculate(
                 2.0,
                 MiningModifiers {
                     haste_amplifier: None,
                     ..modifiers
                 }
-            )
+            )?
         );
-        assert!(calculate(2.0, modifiers).per_tick_progress() > 0.7);
+        assert!(calculate(2.0, modifiers)?.per_tick_progress() > 0.7);
+        Ok(())
     }
 
     #[test]
-    fn modifier_stage_order_and_fatigue_power_are_observable() {
+    fn modifier_stage_order_and_fatigue_power_are_observable() -> Result<(), MiningRateError> {
         let actual = ordinary_mining_rate(
             OrdinaryHardness::Timed(2.0),
             HarvestEligibility::Eligible,
-            ResolvedToolSpeed::new(2.0).unwrap(),
+            ResolvedToolSpeed::new(2.0)?,
             MiningModifiers {
                 efficiency: 26.0,
                 haste_amplifier: Some(0),
@@ -417,8 +419,7 @@ mod tests {
                 grounded: false,
                 ..MiningModifiers::default()
             },
-        )
-        .unwrap();
+        )?;
         assert_eq!(
             actual.per_tick_progress().to_bits(),
             0.013_440_002_f32.to_bits()
@@ -426,38 +427,37 @@ mod tests {
         let fatigue_four = ordinary_mining_rate(
             OrdinaryHardness::Timed(2.0),
             HarvestEligibility::Eligible,
-            ResolvedToolSpeed::new(4.0).unwrap(),
+            ResolvedToolSpeed::new(4.0)?,
             MiningModifiers {
                 fatigue_amplifier: Some(3),
                 ..MiningModifiers::default()
             },
-        )
-        .unwrap();
+        )?;
         assert!((fatigue_four.per_tick_progress() - 0.000_54).abs() < 0.000_000_001);
+        Ok(())
     }
 
     #[test]
-    fn binary32_threshold_products_avoid_reciprocal_rounding_delay() {
+    fn binary32_threshold_products_avoid_reciprocal_rounding_delay() -> Result<(), MiningRateError>
+    {
         let edge = MiningRate::Progress(0.01);
-        assert_eq!(edge.intervals(100).unwrap().full, reached(100));
-        assert_eq!(edge.intervals(100).unwrap().stop_acceptance, reached(70));
+        assert_eq!(edge.intervals(100)?.full, reached(100));
+        assert_eq!(edge.intervals(100)?.stop_acceptance, reached(70));
         // This smaller adjacent float genuinely needs a further full credit.
         let below = MiningRate::Progress(f32::from_bits(0.01_f32.to_bits() - 1));
-        assert_eq!(below.intervals(101).unwrap().full, reached(101));
+        assert_eq!(below.intervals(101)?.full, reached(101));
         assert_eq!(
-            edge.intervals(99).unwrap().full,
+            edge.intervals(99)?.full,
             MiningInterval::BeyondBound {
                 max_credited_ticks: 99
             }
         );
-        assert_eq!(
-            MiningRate::Progress(2.0).intervals(1).unwrap().full,
-            reached(1)
-        );
+        assert_eq!(MiningRate::Progress(2.0).intervals(1)?.full, reached(1));
+        Ok(())
     }
 
     #[test]
-    fn exceptional_inputs_are_classified_and_search_stays_bounded() {
+    fn exceptional_inputs_are_classified_and_search_stays_bounded() -> Result<(), MiningRateError> {
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert_eq!(
                 ResolvedToolSpeed::new(invalid),
@@ -472,7 +472,7 @@ mod tests {
             ordinary_mining_rate(
                 hardness,
                 HarvestEligibility::Eligible,
-                ResolvedToolSpeed::new(speed).unwrap(),
+                ResolvedToolSpeed::new(speed)?,
                 modifiers,
             )
         };
@@ -481,18 +481,14 @@ mod tests {
                 OrdinaryHardness::Unbreakable,
                 1.0,
                 MiningModifiers::default()
-            )
-            .unwrap()
-            .intervals(1)
-            .unwrap()
+            )?
+            .intervals(1)?
             .full,
             MiningInterval::Never
         );
         assert_eq!(
-            calculate(OrdinaryHardness::Instant, 1.0, MiningModifiers::default())
-                .unwrap()
-                .intervals(1)
-                .unwrap()
+            calculate(OrdinaryHardness::Instant, 1.0, MiningModifiers::default())?
+                .intervals(1)?
                 .full,
             reached(1)
         );
@@ -545,12 +541,12 @@ mod tests {
         );
         assert_eq!(
             MiningRate::Progress(f32::MIN_POSITIVE)
-                .intervals(MAX_CREDITED_TICKS)
-                .unwrap()
+                .intervals(MAX_CREDITED_TICKS)?
                 .full,
             MiningInterval::BeyondBound {
                 max_credited_ticks: MAX_CREDITED_TICKS
             }
         );
+        Ok(())
     }
 }
