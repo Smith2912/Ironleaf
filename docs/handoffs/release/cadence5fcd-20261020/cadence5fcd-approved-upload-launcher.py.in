@@ -1,0 +1,113 @@
+"""One guarded upload of the reviewed snapshot; no automatic retry or cleanup."""
+from pathlib import Path
+import datetime
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import threading
+import time
+
+root = Path(__file__).resolve().parent
+assert len(sys.argv) == 3, 'Exact new deployment and replica UUIDs required'
+deployment, replica = sys.argv[1:]
+uuid = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+assert uuid.fullmatch(deployment) and uuid.fullmatch(replica)
+assert deployment != 'cb194edb-9299-4fe1-8f94-dc1d3478c140'
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+assert digest(root / 'approved-cadence5fcd-exact-transfer-20261019.json') == '__DIRECT_CADENCE5FCD_APPROVAL_RECORD_SHA256__'
+catalog_path = root / 'cadence5fcd-preservation-command-catalog.json'
+assert digest(catalog_path) == 'c761de4bc337b3efaf630e6ae816af4c61f969d2cf3e54ffe45a6ea4d841c17c'
+catalog = json.loads(catalog_path.read_text())
+snapshot = root / 'checkpoint-cb194edb-20261020T033816Z-committed.ilpf'
+payload = snapshot.read_bytes()
+assert len(payload) == 8172 and hashlib.sha256(payload).hexdigest() == '3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603'
+admission_path = root / ('cadence5fcd-held-deployment-admission-' + deployment + '.json')
+admission_bytes = admission_path.read_bytes()
+admission_sha256 = hashlib.sha256(admission_bytes).hexdigest()
+admission = json.loads(admission_bytes)
+assert admission['deployment_id'] == deployment and admission['replica_id'] == replica
+assert admission['source_sha'] == '5fcd73d88af055870abf0a5451fbb272926bddc6'
+assert admission['platform_ready'] and admission['hold_verified'] and admission['empty_app_verified']
+age = (datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(admission['utc'])).total_seconds()
+assert 0 <= age <= 60, 'Fresh new held-container identity required'
+output = root / ('cadence5fcd-upload-result-' + deployment + '.json')
+assert not output.exists(), 'One attempt only; preserve prior result'
+template = catalog['remote_upload_command_template']
+assert template.count('__CHECKED_NEW_DEPLOYMENT_ID__') == 2
+bound = template.replace('__CHECKED_NEW_DEPLOYMENT_ID__', deployment)
+assert '__CHECKED_NEW_DEPLOYMENT_ID__' not in bound
+# Extra guard is outside the byte-retained reviewed command, before stdin reads.
+command = '[ "${RAILWAY_REPLICA_ID-}" = "' + replica + '" ] && ' + bound
+args = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes',
+        '-i', r'C:\Users\theso\.ssh\ironleaf_railway_whitelist_20261011_ed25519',
+        '5242ad13-8951-400d-9f57-971d934ade12@ssh.railway.com', command]
+started = datetime.datetime.now(datetime.timezone.utc).isoformat()
+attempt_path = root / ('cadence5fcd-upload-attempt-' + deployment + '.json')
+with attempt_path.open('x', encoding='ascii') as stream:
+    json.dump({'deployment': deployment, 'replica': replica, 'utc': started,
+               'admission_sha256': admission_sha256, 'attempts': 1,
+               'status': 'RESERVED_BEFORE_SSH_NO_AUTOMATIC_RETRY'}, stream, indent=2)
+monotonic = time.monotonic()
+process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+timed_out = threading.Event()
+overflow = threading.Event()
+streams = {}
+def stop_on_deadline():
+    timed_out.set()
+    if process.poll() is None:
+        process.kill()
+def read_bounded(name, stream):
+    chunks = bytearray()
+    while len(chunks) < 4097:
+        block = stream.read(4097 - len(chunks))
+        if not block:
+            break
+        chunks.extend(block)
+    streams[name] = bytes(chunks)
+    if len(chunks) > 4096:
+        overflow.set()
+        if process.poll() is None:
+            process.kill()
+timer = threading.Timer(40, stop_on_deadline)
+timer.daemon = True
+readers = [threading.Thread(target=read_bounded, args=(name, stream), daemon=True)
+           for name, stream in [('stdout', process.stdout), ('stderr', process.stderr)]]
+timer.start()
+for reader in readers:
+    reader.start()
+write_error = None
+try:
+    process.stdin.write(payload)
+    process.stdin.close()
+except (BrokenPipeError, OSError) as error:
+    write_error = type(error).__name__
+process.wait()
+timer.cancel()
+for reader in readers:
+    reader.join(timeout=2)
+stdout = streams.get('stdout', b'')
+stderr = streams.get('stderr', b'')
+complete = not any(reader.is_alive() for reader in readers)
+success = process.returncode == 0 and not timed_out.is_set() and not overflow.is_set() and complete and write_error is None and stdout.decode(errors='replace').strip() == 'Exact generation5 snapshot and release marker published; original startup verification pending.'
+receipt = {'schema': 'ironleaf-approved-one-use-save-upload-result-v1', 'utc': started,
+           'deployment_id': deployment, 'replica_id': replica, 'source_sha': admission['source_sha'],
+           'local_snapshot_bytes': len(payload), 'local_snapshot_sha256': hashlib.sha256(payload).hexdigest(),
+           'catalog_sha256': digest(catalog_path), 'admission_sha256': admission_sha256,
+           'attempt_reservation_sha256': digest(attempt_path),
+           'remote_bound_command_sha256': hashlib.sha256(bound.encode()).hexdigest(),
+           'replica_guard_outside_reviewed_command': True, 'pid': process.pid,
+           'exit_code': process.returncode, 'stopped': process.poll() is not None,
+           'maximum_ssh_seconds': 40, 'elapsed_seconds': time.monotonic() - monotonic,
+           'remote_timeout_seconds': 30, 'timed_out': timed_out.is_set(), 'output_overflow': overflow.is_set(),
+           'reader_threads_complete': complete, 'stdin_write_error': write_error,
+           'stdout_bytes_seen': len(stdout), 'stderr_bytes_seen': len(stderr),
+           'stdout': stdout[:4096].decode(errors='replace'), 'stderr': stderr[:4096].decode(errors='replace'),
+           'transfer_publication_confirmed': success, 'startup_acceptance': 'NOT_YET_VERIFIED',
+           'attempts': 1, 'automatic_retry_or_cleanup': False, 'pumpkin_access': False}
+with output.open('x', encoding='ascii') as stream:
+    json.dump(receipt, stream, indent=2)
+print(json.dumps(receipt))
+assert success, 'STOP: preserve held/partial state; no automatic retry or cleanup'

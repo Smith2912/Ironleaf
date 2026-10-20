@@ -1,0 +1,136 @@
+{
+  "schema": "ironleaf-cadence-exact-save-preserving-release-plan-v1",
+  "status": "DRAFT_PENDING_INDEPENDENT_SEAL_AND_PLAN_REVIEW_NO_EXECUTION",
+  "observed_utc": "2026-10-20T03:39:07.849853+00:00",
+  "sole_coordinator": "01a1574a-0583-75a5-bb0c-fde803d9e004",
+  "local_executor": "01a15207-287d-7dc1-87f3-59ede6a8aa72",
+  "source": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "checked_code": "1569d91c75b0b429f03c3657b17bca56c4a3215f",
+  "branch": "codex/live405-cadence-repair-20261020",
+  "current_main_and_live": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "project": "1b356c1f-9ae3-4808-a6c1-1ae35a36d812",
+  "environment": "32097378-36b9-45c6-8ecc-ef9d3244a4dd",
+  "service": "0da3f945-d423-467c-8936-863013def4dc",
+  "current_deployment": "cb194edb-9299-4fe1-8f94-dc1d3478c140",
+  "current_replica": "4ecdf2af-fd17-4bc7-ab75-ae7754742d5a",
+  "snapshot": {
+    "path": "checkpoint-cb194edb-20261020T033816Z-committed.ilpf",
+    "bytes": 8172,
+    "sha256": "3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603"
+  },
+  "generation": 5,
+  "current_save_evidence": {
+    "path": "checkpoint-backup-20261020T033816Z.json",
+    "bytes": 1742,
+    "sha256": "a098cca63ba0f4b70d3063708af69c8de99214634e0c8a2c41a64d43634fb4a2"
+  },
+  "platform_bookend": {
+    "path": "cadence-release-platform-bookend-5fcd73d8.json",
+    "bytes": 65877,
+    "sha256": "7e2c6f2b58a6854133a061e8a9851fc8c9566abc8d740ba821b6be4b7043a769"
+  },
+  "current_observations": {
+    "live_success": true,
+    "staged": false,
+    "replicas_running": 1,
+    "tcp25565_established_before_after": 0,
+    "tcp25565_listeners_before_after": 1,
+    "remote_reads_pid": 48928,
+    "remote_reads_exit": 0,
+    "remote_reads_stopped": true,
+    "native_checkpoint_log": "2026-10-20T02:03:19.380211753Z generation=5",
+    "root": "/app",
+    "startup_config_epoch": 4,
+    "replacement_startup_epoch": 5,
+    "yard": "legacy8",
+    "uid": 0,
+    "mode": "600",
+    "bytes": 8172,
+    "newer_than_historical_g4": true,
+    "current_matches_prior_preserved_g5": true
+  },
+  "compatibility": {
+    "unchanged_git_paths": [
+      "crates/ironleaf-storage",
+      "crates/ironleaf-host/src/session_custody.rs",
+      "crates/ironleaf-playtest-host/src/assembly.rs",
+      "crates/ironleaf-playtest-host/src/yard_policy.rs",
+      "deploy/railway-original"
+    ],
+    "checked_code_objects_identical": [
+      "crates",
+      "scratch",
+      "Cargo.toml",
+      "Cargo.lock"
+    ],
+    "actual_save_decoded_against_candidate": false,
+    "limits": "Stable committed file with native successful checkpoint evidence and unchanged codec/custody/policy/deployment sources. Not a new independent logical decode, native startup or client acceptance."
+  },
+  "commands": {
+    "path": "cadence5fcd-preservation-command-catalog.json",
+    "bytes": 7749,
+    "sha256": "c761de4bc337b3efaf630e6ae816af4c61f969d2cf3e54ffe45a6ea4d841c17c"
+  },
+  "local_helpers": [
+    {
+      "baseline": {
+        "path": "rc405-admit-new-held-deployment-20261019.py",
+        "bytes": 6357,
+        "sha256": "d56a5799e07763e8da80856833f433c0c13bcbf74adc560cf1346ec65ce06b3c"
+      },
+      "draft": {
+        "path": "cadence5fcd-admit-new-held-deployment.py",
+        "bytes": 6363,
+        "sha256": "9ba0e7851b85aecea34e3562acea564161d699183c09ce8c79f745105d5e205a"
+      }
+    },
+    {
+      "baseline": {
+        "path": "rc405-approved-upload-launcher-20261019.py.in",
+        "bytes": 6273,
+        "sha256": "76530b37d4d6aad4e294ce59119ba21d5b9ad35190d1fadc7e9820e4863841a3"
+      },
+      "draft": {
+        "path": "cadence5fcd-approved-upload-launcher.py.in",
+        "bytes": 6300,
+        "sha256": "d9da9e000315645f36d3481b18c109ce5647a6f7275e8708ccd4fc4c4c9fcd2c"
+      }
+    }
+  ],
+  "release_steps_after_required_authorization": [
+    "Cloud coordinator completes independent immutable Linux seal and exact plan/script review; no test rerun by local executor.",
+    "Human remains disconnected throughout the handover; recheck current platform/ref/source, no staged patch, exact current file/stat/hash and zero established25565 sockets immediately before release. This does not freeze the server. Any new login, changed checkpoint or unknown outcome stops this exact G5 procedure and preserves newer data.",
+    "After exact merge/deploy/transfer authority, normally fast-forward main to qualified5fcd73d8 only; no unrelated changes.",
+    "Stage ONLY source branch/commit, SESSION_EPOCH=5 and exact reviewed startup hold on existing service. Existing /app, legacy8, auth/allowlist, UID, one replica, CPU1/memory2e9, restartNEVER, networking and /pumpkin unchanged.",
+    "Respect separate Railway accept-deploy action-time confirmation. If cancelled, leave exact staged patch, request human app application; no retry or alternate route.",
+    "Admit exact NEW deployment/replica, empty /app, expected held UID, no worker/listener, waiting marker age<=240s. Bind fresh exact human approval record hash into exclusive launcher; reserve one attempt BEFORE SSH. Existing key and host checking only.",
+    "Upload exactly pinned8172 bytes to new held container only. Hash, same-filesystem exclusive checkpoint publication, sync file/directory, marker-last atomic publication within270s; outer40s/remote30s. No overwrite or fallback.",
+    "Original startup must validate generation5, namespace, writer fence and coherent world/player/resource record. Read back exact save before any login, verify actual deployed source/build artifact, online/authentication/config and actual status PNG64x64 SHA dfc67bc0701a742554e7201cc4331bb28108b7b829206eaa882671073696109e.",
+    "Only then request real Minecraft26.3 client flat walking/sprinting, repeated mining/pickup with Stone Pickaxe, placement/selected-slot/count/wear and reconnect testing. Retain60-second profile; distinguish actual client outcome from simulated tests."
+  ],
+  "failure": "No automatic retry, blind rollback, reset/refill, migration, process cleanup, auth relaxation, new access/resources/volume/Pumpkin changes. Current newer save always wins. If old container state becomes unavailable or latestness uncertain, preserve all backups/partial new files and keep replacement unreleased pending coordinator recovery review. Startup hold timeout leaves worker stopped. /app is ephemeral and future container replacement with stale one-use binding fails closed. No universal durability or worldgen parity claim.",
+  "approval_assessment": {
+    "existing_scope": "Original user authorizes reversible checks and controlled-test development; current explicit assignment authorizes read-only backup and plan preparation only.",
+    "historical405_approval": "Recorded full approval was bound to source405/G4 and its reviewed plan; it does not itself establish approval for exact5fcd/G5.",
+    "required_next": "Coordinator should check any newer direct human authorization. If none names or clearly covers this qualified followup and exact save-preserving procedure, request ONE bundled merge/deploy/latest-save-transfer approval after reviews. Do not ask again if such direct authorization is established.",
+    "railway_separate_gate": "Platform action-time approval remains applicable regardless of conversational authorization; cancellation cannot be bypassed."
+  },
+  "pending": [
+    "Independent Linux qualification seal outcome, owner-reported12checks1624pass/0fail/1ignored not independently audited here",
+    "Independent exact plan/command/helper review",
+    "Coordinator confirmation of applicable direct human release authority or one bundled approval",
+    "Fresh execution-time current save/platform/ref/connection gates",
+    "Actual replacement native startup/source/world/inventory verification",
+    "Real-client acceptance"
+  ],
+  "actions_performed": {
+    "remote_mutations": 0,
+    "merge": false,
+    "staging": false,
+    "deployment": false,
+    "transfer": false,
+    "compiler_jobs": 0,
+    "credentials_copied": false,
+    "pumpkin_access": false
+  }
+}

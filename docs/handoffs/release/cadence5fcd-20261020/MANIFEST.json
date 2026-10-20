@@ -1,0 +1,79 @@
+{
+  "schema": "ironleaf-exact-nonsecret-release-review-checkpoint-v1",
+  "utc": "2026-10-20T03:42:01.763211+00:00",
+  "base_candidate": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "checked_code": "1569d91c75b0b429f03c3657b17bca56c4a3215f",
+  "branch": "codex/cadence5fcd-release-review-20261020",
+  "repository": {
+    "full_name": "Smith2912/Ironleaf",
+    "id": 1403846530,
+    "private": true
+  },
+  "records": [
+    {
+      "path": "docs/handoffs/release/cadence5fcd-20261020/cadence5fcd-release-plan.json",
+      "original_local_name": "cadence5fcd-release-plan.json",
+      "bytes": 8005,
+      "sha256": "3da06788ac610d7f8a47ad840d9ab0e9c2f1777fa1fac5209062414a862ef7a6"
+    },
+    {
+      "path": "docs/handoffs/release/cadence5fcd-20261020/cadence5fcd-preservation-command-catalog.json",
+      "original_local_name": "cadence5fcd-preservation-command-catalog.json",
+      "bytes": 7749,
+      "sha256": "c761de4bc337b3efaf630e6ae816af4c61f969d2cf3e54ffe45a6ea4d841c17c"
+    },
+    {
+      "path": "docs/handoffs/release/cadence5fcd-20261020/cadence5fcd-preservation-start-hold.sh",
+      "original_local_name": "cadence5fcd-preservation-start-hold.sh",
+      "bytes": 1957,
+      "sha256": "c2438d4ed6aee5b406304f15c24974f33fa4d3039617bfcad20954672939e299"
+    },
+    {
+      "path": "docs/handoffs/release/cadence5fcd-20261020/cadence5fcd-preservation-upload.sh.in",
+      "original_local_name": "cadence5fcd-preservation-upload.sh.in",
+      "bytes": 3435,
+      "sha256": "97e1fddaedf280663f747927acd683503851b4440bb70dfb1e6d98b4c9ce501b"
+    },
+    {
+      "path": "docs/handoffs/release/cadence5fcd-20261020/cadence5fcd-admit-new-held-deployment.py",
+      "original_local_name": "cadence5fcd-admit-new-held-deployment.py",
+      "bytes": 6363,
+      "sha256": "9ba0e7851b85aecea34e3562acea564161d699183c09ce8c79f745105d5e205a"
+    },
+    {
+      "path": "docs/handoffs/release/cadence5fcd-20261020/cadence5fcd-approved-upload-launcher.py.in",
+      "original_local_name": "cadence5fcd-approved-upload-launcher.py.in",
+      "bytes": 6300,
+      "sha256": "d9da9e000315645f36d3481b18c109ce5647a6f7275e8708ccd4fc4c4c9fcd2c"
+    },
+    {
+      "path": "docs/handoffs/release/cadence5fcd-20261020/cadence5fcd-readonly-preparation-receipt.json",
+      "original_local_name": "cadence5fcd-readonly-preparation-receipt.json",
+      "bytes": 2923,
+      "sha256": "a6d2ffba35f435d2f0a138d9e7768234b89adbaa3ee989ddecec35e172a913fe"
+    }
+  ],
+  "exact_file_count": 7,
+  "exact_file_total_bytes": 36732,
+  "byte_preservation": "Original local raw bytes copied unchanged; directory-local * -text retains Git blob bytes. Original local references in the exact plan/receipt intentionally remain unchanged.",
+  "scope": "Original Ironleaf utility procedures and metadata only; PREPARED_NOT_APPROVED_NOT_EXECUTED. Scripts in docs are review material, not wired into product/build/runtime.",
+  "content_check": {
+    "explicit_filename_allowlist": true,
+    "UTF8_text_only_no_NUL": true,
+    "raw_source_and_sealed_hashes_matched": true,
+    "private_key_or_certificate_bodies": false,
+    "credential_token_or_password_literals": false,
+    "foreign_decompiled_source_or_proprietary_reference_bodies": false,
+    "save_payload_or_binary": false,
+    "SSH_key_and_connection_locator_strings": "Existing local file/endpoint locator strings in original helper templates are nonsecret metadata, not key material or an access grant.",
+    "excluded_local_only": "All .ilpf checkpoints, keys/credentials, raw platform/log/save receipts referenced by path, proprietary reference bodies/JARs/assets, and build caches remain local."
+  },
+  "observed_snapshot": {
+    "generation": 5,
+    "bytes": 8172,
+    "sha256": "3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603",
+    "limit": "POINT-IN-TIME evidence only; not proof of unchanged future state, current authority, freeze, candidate decode, native startup or client acceptance."
+  },
+  "pending": "Independent review of exact immutable checkpoint; coordinator reconciliation of direct human authority and one bundled approval if uncovered; separate Railway platform confirmation; fresh execution-time state gates. No merge/main/deploy/transfer/helper execution authorized by this checkpoint.",
+  "line_ending_review": "Exact original receipt retains CRLF. Initial default diff whitespace check returned2 for CR characters; narrow receipt-only cr-at-eol attribute documents those bytes rather than normalizing the evidence. All seven original file hashes remain unchanged."
+}

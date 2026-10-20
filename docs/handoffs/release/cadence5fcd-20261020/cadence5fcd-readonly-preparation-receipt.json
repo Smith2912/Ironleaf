@@ -1,0 +1,81 @@
+{
+  "schema": "ironleaf-local-readonly-release-preparation-v1",
+  "utc": "2026-10-20T03:39:40.380433+00:00",
+  "candidate": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "live": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "deployment": "cb194edb-9299-4fe1-8f94-dc1d3478c140",
+  "platform_full_structured_bookends_identical": true,
+  "snapshot_generation": 5,
+  "snapshot_bytes": 8172,
+  "snapshot_sha256": "3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603",
+  "backup_ssh_pids": [
+    24284,
+    48928
+  ],
+  "all_backup_processes_stopped_exit0": true,
+  "parser_exit0": true,
+  "python_AST_only": true,
+  "independent_review": "PENDING_COORDINATOR",
+  "compiler_jobs": 0,
+  "remote_mutations": 0,
+  "merges": 0,
+  "staging": 0,
+  "deployments": 0,
+  "save_transfers": 0,
+  "new_keys": 0,
+  "credentials_transferred": false,
+  "pumpkin_access": false,
+  "records": [
+    {
+      "path": "cadence5fcd-release-plan.json",
+      "bytes": 8005,
+      "sha256": "3da06788ac610d7f8a47ad840d9ab0e9c2f1777fa1fac5209062414a862ef7a6"
+    },
+    {
+      "path": "cadence5fcd-preservation-command-catalog.json",
+      "bytes": 7749,
+      "sha256": "c761de4bc337b3efaf630e6ae816af4c61f969d2cf3e54ffe45a6ea4d841c17c"
+    },
+    {
+      "path": "cadence5fcd-preservation-start-hold.sh",
+      "bytes": 1957,
+      "sha256": "c2438d4ed6aee5b406304f15c24974f33fa4d3039617bfcad20954672939e299"
+    },
+    {
+      "path": "cadence5fcd-preservation-upload.sh.in",
+      "bytes": 3435,
+      "sha256": "97e1fddaedf280663f747927acd683503851b4440bb70dfb1e6d98b4c9ce501b"
+    },
+    {
+      "path": "cadence5fcd-admit-new-held-deployment.py",
+      "bytes": 6363,
+      "sha256": "9ba0e7851b85aecea34e3562acea564161d699183c09ce8c79f745105d5e205a"
+    },
+    {
+      "path": "cadence5fcd-approved-upload-launcher.py.in",
+      "bytes": 6300,
+      "sha256": "d9da9e000315645f36d3481b18c109ce5647a6f7275e8708ccd4fc4c4c9fcd2c"
+    },
+    {
+      "path": "cadence-release-platform-bookend-5fcd73d8.json",
+      "bytes": 65877,
+      "sha256": "7e2c6f2b58a6854133a061e8a9851fc8c9566abc8d740ba821b6be4b7043a769"
+    },
+    {
+      "path": "cadence5fcd-final-platform-readonly-bookend.json",
+      "bytes": 4345,
+      "sha256": "337fade8cae14a82bb35bf195c883987fd58feec98271c55bab26d5368cdf607"
+    },
+    {
+      "path": "checkpoint-backup-20261020T033745Z.json",
+      "bytes": 1612,
+      "sha256": "c7576566c771ea9c7fb084a45735d559191a8bd4985484ef736ad5b35a969629"
+    },
+    {
+      "path": "checkpoint-backup-20261020T033816Z.json",
+      "bytes": 1742,
+      "sha256": "a098cca63ba0f4b70d3063708af69c8de99214634e0c8a2c41a64d43634fb4a2"
+    }
+  ],
+  "limits": "Point-in-time stable native-committed file only; no freeze, new logical decode, replacement startup or real-client acceptance asserted. Fresh gates required before any later execution."
+}

@@ -1,0 +1,54 @@
+#!/bin/sh
+# Proposed one-use transfer; __CHECKED_NEW_DEPLOYMENT_ID__ is bound only after approval.
+set -eu
+[ "${RAILWAY_PROJECT_ID-}" = 1b356c1f-9ae3-4808-a6c1-1ae35a36d812 ] || exit 78
+[ "${RAILWAY_ENVIRONMENT_ID-}" = 32097378-36b9-45c6-8ecc-ef9d3244a4dd ] || exit 78
+[ "${RAILWAY_SERVICE_ID-}" = 0da3f945-d423-467c-8936-863013def4dc ] || exit 78
+[ "${RAILWAY_DEPLOYMENT_ID-}" = __CHECKED_NEW_DEPLOYMENT_ID__ ] || exit 78
+[ "${IRONLEAF_SESSION_ROOT-}" = /app ] || exit 78
+[ "${IRONLEAF_SESSION_EPOCH-}" = 5 ] || exit 78
+[ "${IRONLEAF_YARD_PROFILE-legacy8}" = legacy8 ] || exit 78
+[ "$(id -u)" = 0 ] || exit 78
+hold=/tmp/ironleaf-restore-5fcd73d8
+[ -d "$hold" ] && [ ! -L "$hold" ] || exit 78
+hold_uid=$(stat -c %u "$hold")
+case "$hold_uid" in 0|2626) ;; *) exit 78 ;; esac
+[ "$(stat -c %a "$hold")" = 700 ] || exit 78
+[ -f "$hold/waiting" ] && [ ! -L "$hold/waiting" ] || exit 78
+[ "$(stat -c %h:%s "$hold/waiting")" = 1:37 ] || exit 78
+[ "$(stat -c %u "$hold/waiting")" = "$hold_uid" ] || exit 78
+[ "$(cat "$hold/waiting")" = "$RAILWAY_DEPLOYMENT_ID" ] || exit 78
+[ "$(($(date +%s) - $(stat -c %Y "$hold/waiting")))" -ge 0 ] || exit 78
+[ "$(($(date +%s) - $(stat -c %Y "$hold/waiting")))" -le 240 ] || exit 78
+[ ! -e "$hold/release" ] && [ ! -L "$hold/release" ] || exit 78
+[ ! -e "$hold/release.tmp" ] && [ ! -L "$hold/release.tmp" ] || exit 78
+[ ! -e "$hold/payload.ilpf" ] && [ ! -L "$hold/payload.ilpf" ] || exit 78
+[ -d /app ] && [ ! -L /app ] || exit 78
+[ -z "$(find /app -mindepth 1 -maxdepth 1 -print -quit)" ] || exit 78
+[ "$(stat -c %d "$hold")" = "$(stat -c %d /app)" ] || exit 78
+umask 077
+# At most8173 input bytes, and the trusted local launcher sends exactly8172.
+( set -C; dd bs=8173 count=1 iflag=fullblock status=none > "$hold/payload.ilpf" )
+[ -f "$hold/payload.ilpf" ] && [ ! -L "$hold/payload.ilpf" ] || exit 78
+[ "$(stat -c %h:%s:%u:%a "$hold/payload.ilpf")" = 1:8172:0:600 ] || exit 78
+[ "$(sha256sum "$hold/payload.ilpf" | cut -d ' ' -f 1)" = 3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603 ] || exit 78
+# Set metadata on this new verified payload only, matching the held process.
+chown "$hold_uid:$hold_uid" "$hold/payload.ilpf"
+# Exclusive publication; never replace an existing checkpoint or writer marker.
+ln "$hold/payload.ilpf" /app/playable.ilpf
+[ "$(stat -c %h /app/playable.ilpf)" = 2 ] || exit 78
+rm -- "$hold/payload.ilpf"
+[ "$(stat -c %h:%s:%u:%a /app/playable.ilpf)" = "1:8172:$hold_uid:600" ] || exit 78
+[ "$(sha256sum /app/playable.ilpf | cut -d ' ' -f 1)" = 3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603 ] || exit 78
+sync -f /app/playable.ilpf
+sync -f /app
+[ "$(($(date +%s) - $(stat -c %Y "$hold/waiting")))" -ge 0 ] || exit 78
+[ "$(($(date +%s) - $(stat -c %Y "$hold/waiting")))" -le 270 ] || exit 78
+# Complete marker outside/app before atomic publication, so the hold cannot
+# observe a partially written marker. -n preserves an unexpected existing name.
+( set -C; printf '%s\n' 5fcd73d88af055870abf0a5451fbb272926bddc6:5:3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603 > "$hold/release.tmp" )
+[ "$(stat -c %h:%s "$hold/release.tmp")" = 1:108 ] || exit 78
+chown "$hold_uid:$hold_uid" "$hold/release.tmp"
+mv -T -n -- "$hold/release.tmp" "$hold/release"
+[ ! -e "$hold/release.tmp" ] && [ ! -L "$hold/release.tmp" ] || exit 78
+printf '%s\n' 'Exact generation5 snapshot and release marker published; original startup verification pending.'

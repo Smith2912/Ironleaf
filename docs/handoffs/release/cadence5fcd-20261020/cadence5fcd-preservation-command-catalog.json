@@ -1,0 +1,60 @@
+{
+  "schema": "ironleaf-cadence-save-preserving-command-catalog-v1",
+  "status": "PREPARED_ONLY_NO_APPROVAL_OR_EXECUTION",
+  "source_sha": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "code_sha": "1569d91c75b0b429f03c3657b17bca56c4a3215f",
+  "generation": 5,
+  "snapshot": {
+    "path": "checkpoint-cb194edb-20261020T033816Z-committed.ilpf",
+    "bytes": 8172,
+    "sha256": "3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603"
+  },
+  "hold_source": {
+    "path": "cadence5fcd-preservation-start-hold.sh",
+    "bytes": 1957,
+    "sha256": "c2438d4ed6aee5b406304f15c24974f33fa4d3039617bfcad20954672939e299"
+  },
+  "upload_source": {
+    "path": "cadence5fcd-preservation-upload.sh.in",
+    "bytes": 3435,
+    "sha256": "97e1fddaedf280663f747927acd683503851b4440bb70dfb1e6d98b4c9ce501b"
+  },
+  "startCommand": "/bin/sh -ec '#!/bin/sh\n# Proposed one-use test-container hold. NOT installed or executed.\nset -eu\n[ \"$#\" -eq 0 ] || exit 64\n[ \"${RAILWAY_PROJECT_ID-}\" = 1b356c1f-9ae3-4808-a6c1-1ae35a36d812 ] || exit 78\n[ \"${RAILWAY_ENVIRONMENT_ID-}\" = 32097378-36b9-45c6-8ecc-ef9d3244a4dd ] || exit 78\n[ \"${RAILWAY_SERVICE_ID-}\" = 0da3f945-d423-467c-8936-863013def4dc ] || exit 78\n[ -n \"${RAILWAY_DEPLOYMENT_ID-}\" ] || exit 78\n[ \"$RAILWAY_DEPLOYMENT_ID\" != cb194edb-9299-4fe1-8f94-dc1d3478c140 ] || exit 78\n[ \"${IRONLEAF_SESSION_ROOT-}\" = /app ] || exit 78\n[ \"${IRONLEAF_SESSION_EPOCH-}\" = 5 ] || exit 78\n[ \"${IRONLEAF_YARD_PROFILE-legacy8}\" = legacy8 ] || exit 78\nhold_uid=$(id -u)\ncase \"$hold_uid\" in 0|2626) ;; *) exit 78 ;; esac\n[ -d /app ] && [ ! -L /app ] || exit 78\n[ -z \"$(find /app -mindepth 1 -maxdepth 1 -print -quit)\" ] || exit 78\nhold=/tmp/ironleaf-restore-5fcd73d8\n[ ! -e \"$hold\" ] && [ ! -L \"$hold\" ] || exit 78\numask 077\nmkdir -m 700 \"$hold\"\nprintf '\"'\"'%s\\n'\"'\"' \"$RAILWAY_DEPLOYMENT_ID\" > \"$hold/waiting\"\nprintf '\"'\"'Original Ironleaf checked-save transfer hold uid=%s; no worker started.\\n'\"'\"' \"$hold_uid\"\nif /usr/bin/timeout --signal=TERM --kill-after=2s 300s /bin/sh -ec '\"'\"'\n  marker=/tmp/ironleaf-restore-5fcd73d8/release\n  while [ ! -e \"$marker\" ] && [ ! -L \"$marker\" ]; do sleep 1; done\n  [ -f \"$marker\" ] && [ ! -L \"$marker\" ]\n  [ \"$(stat -c %h \"$marker\")\" = 1 ]\n  [ \"$(stat -c %s \"$marker\")\" = 108 ]\n  [ \"$(cat \"$marker\")\" = 5fcd73d88af055870abf0a5451fbb272926bddc6:5:3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603 ]\n  checkpoint=/app/playable.ilpf\n  [ -f \"$checkpoint\" ] && [ ! -L \"$checkpoint\" ]\n  [ \"$(stat -c %h \"$checkpoint\")\" = 1 ]\n  [ \"$(stat -c %s \"$checkpoint\")\" = 8172 ]\n  [ \"$(sha256sum \"$checkpoint\" | cut -d \" \" -f 1)\" = 3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603 ]\n'\"'\"'; then\n  exec /usr/local/bin/ironleaf-railway-entrypoint\nelse\n  echo '\"'\"'Checked-save transfer not released; original worker remains stopped.'\"'\"' >&2\n  exit 78\nfi\n'",
+  "remote_upload_command_template": "/usr/bin/timeout --signal=TERM --kill-after=2s 30s /bin/sh -ec '#!/bin/sh\n# Proposed one-use transfer; __CHECKED_NEW_DEPLOYMENT_ID__ is bound only after approval.\nset -eu\n[ \"${RAILWAY_PROJECT_ID-}\" = 1b356c1f-9ae3-4808-a6c1-1ae35a36d812 ] || exit 78\n[ \"${RAILWAY_ENVIRONMENT_ID-}\" = 32097378-36b9-45c6-8ecc-ef9d3244a4dd ] || exit 78\n[ \"${RAILWAY_SERVICE_ID-}\" = 0da3f945-d423-467c-8936-863013def4dc ] || exit 78\n[ \"${RAILWAY_DEPLOYMENT_ID-}\" = __CHECKED_NEW_DEPLOYMENT_ID__ ] || exit 78\n[ \"${IRONLEAF_SESSION_ROOT-}\" = /app ] || exit 78\n[ \"${IRONLEAF_SESSION_EPOCH-}\" = 5 ] || exit 78\n[ \"${IRONLEAF_YARD_PROFILE-legacy8}\" = legacy8 ] || exit 78\n[ \"$(id -u)\" = 0 ] || exit 78\nhold=/tmp/ironleaf-restore-5fcd73d8\n[ -d \"$hold\" ] && [ ! -L \"$hold\" ] || exit 78\nhold_uid=$(stat -c %u \"$hold\")\ncase \"$hold_uid\" in 0|2626) ;; *) exit 78 ;; esac\n[ \"$(stat -c %a \"$hold\")\" = 700 ] || exit 78\n[ -f \"$hold/waiting\" ] && [ ! -L \"$hold/waiting\" ] || exit 78\n[ \"$(stat -c %h:%s \"$hold/waiting\")\" = 1:37 ] || exit 78\n[ \"$(stat -c %u \"$hold/waiting\")\" = \"$hold_uid\" ] || exit 78\n[ \"$(cat \"$hold/waiting\")\" = \"$RAILWAY_DEPLOYMENT_ID\" ] || exit 78\n[ \"$(($(date +%s) - $(stat -c %Y \"$hold/waiting\")))\" -ge 0 ] || exit 78\n[ \"$(($(date +%s) - $(stat -c %Y \"$hold/waiting\")))\" -le 240 ] || exit 78\n[ ! -e \"$hold/release\" ] && [ ! -L \"$hold/release\" ] || exit 78\n[ ! -e \"$hold/release.tmp\" ] && [ ! -L \"$hold/release.tmp\" ] || exit 78\n[ ! -e \"$hold/payload.ilpf\" ] && [ ! -L \"$hold/payload.ilpf\" ] || exit 78\n[ -d /app ] && [ ! -L /app ] || exit 78\n[ -z \"$(find /app -mindepth 1 -maxdepth 1 -print -quit)\" ] || exit 78\n[ \"$(stat -c %d \"$hold\")\" = \"$(stat -c %d /app)\" ] || exit 78\numask 077\n# At most8173 input bytes, and the trusted local launcher sends exactly8172.\n( set -C; dd bs=8173 count=1 iflag=fullblock status=none > \"$hold/payload.ilpf\" )\n[ -f \"$hold/payload.ilpf\" ] && [ ! -L \"$hold/payload.ilpf\" ] || exit 78\n[ \"$(stat -c %h:%s:%u:%a \"$hold/payload.ilpf\")\" = 1:8172:0:600 ] || exit 78\n[ \"$(sha256sum \"$hold/payload.ilpf\" | cut -d '\"'\"' '\"'\"' -f 1)\" = 3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603 ] || exit 78\n# Set metadata on this new verified payload only, matching the held process.\nchown \"$hold_uid:$hold_uid\" \"$hold/payload.ilpf\"\n# Exclusive publication; never replace an existing checkpoint or writer marker.\nln \"$hold/payload.ilpf\" /app/playable.ilpf\n[ \"$(stat -c %h /app/playable.ilpf)\" = 2 ] || exit 78\nrm -- \"$hold/payload.ilpf\"\n[ \"$(stat -c %h:%s:%u:%a /app/playable.ilpf)\" = \"1:8172:$hold_uid:600\" ] || exit 78\n[ \"$(sha256sum /app/playable.ilpf | cut -d '\"'\"' '\"'\"' -f 1)\" = 3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603 ] || exit 78\nsync -f /app/playable.ilpf\nsync -f /app\n[ \"$(($(date +%s) - $(stat -c %Y \"$hold/waiting\")))\" -ge 0 ] || exit 78\n[ \"$(($(date +%s) - $(stat -c %Y \"$hold/waiting\")))\" -le 270 ] || exit 78\n# Complete marker outside/app before atomic publication, so the hold cannot\n# observe a partially written marker. -n preserves an unexpected existing name.\n( set -C; printf '\"'\"'%s\\n'\"'\"' 5fcd73d88af055870abf0a5451fbb272926bddc6:5:3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603 > \"$hold/release.tmp\" )\n[ \"$(stat -c %h:%s \"$hold/release.tmp\")\" = 1:108 ] || exit 78\nchown \"$hold_uid:$hold_uid\" \"$hold/release.tmp\"\nmv -T -n -- \"$hold/release.tmp\" \"$hold/release\"\n[ ! -e \"$hold/release.tmp\" ] && [ ! -L \"$hold/release.tmp\" ] || exit 78\nprintf '\"'\"'%s\\n'\"'\"' '\"'\"'Exact generation5 snapshot and release marker published; original startup verification pending.'\"'\"'\n'",
+  "hold_seconds": 300,
+  "entry_age_max_seconds": 240,
+  "pre_marker_age_max_seconds": 270,
+  "local_upload_seconds": 40,
+  "maximum_stdout_stderr_bytes_each": 4096,
+  "literal_replacements": [
+    [
+      "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+      "5fcd73d88af055870abf0a5451fbb272926bddc6"
+    ],
+    [
+      "405f4c2c",
+      "5fcd73d8"
+    ],
+    [
+      "c88e512b-87d9-49f0-b702-f958e5e3078b",
+      "cb194edb-9299-4fe1-8f94-dc1d3478c140"
+    ],
+    [
+      "2094afe5e663384d93e7e6a437526f283f3b447167822bd0beb0fa73e212d30b",
+      "3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603"
+    ],
+    [
+      "${IRONLEAF_SESSION_EPOCH-}\" = 4",
+      "${IRONLEAF_SESSION_EPOCH-}\" = 5"
+    ],
+    [
+      ":4:",
+      ":5:"
+    ],
+    [
+      "generation4",
+      "generation5"
+    ]
+  ],
+  "failure": "No retry, overwrite, reset/refill, cleanup of unknown state or fallback to historical save. Preserve any newer current save; exact binding must be reviewed again if changed."
+}
