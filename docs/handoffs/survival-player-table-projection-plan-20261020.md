@@ -1,15 +1,190 @@
 # Borrowed player/table projection plan
 
-Status: BOUNDED PREVIEW COMPONENT CHECKS PASSED; successor independent review
-pending. Reviewed source `cec9970a77060a6c2d1c8503c69da5cf1b7b6323` has formatting-only
-Rust successor `e92efc38f63e31a652bf22a4bf4d04c55a94f979`. The allocated three paths
-remain the only changed paths. Native codec/controller/durable wiring remain
-unimplemented. Compiler allocation returns to ZERO at this handoff.
+Status: PURE ROLE PROJECTION CHECKS PASSED; independent successor review pending.
+Base `44ffc486f1221f283a6dbdf9e96a6f2a600da3f0`; Rust source successor
+`dc3d58a37338d29df95857dd899cb282d443b400`. Current/prepared player and table
+projections are implemented as pure data views. Table backing order is now
+verified through the retained helper. Native container/codec/controller/durable
+wiring remain unimplemented. Compiler allocation returns to ZERO at handoff.
 
 The integration owner reported zero blockers for82792b7d, verifying remote head,
 two-path scope, test hash and original unchanged prefix without rerunning tests.
 
-## Current preview-component validation receipt
+## Current pure role-projection implementation and validation
+
+Only `crates/ironleaf-host/src/survival_projection.rs`, the new
+`crates/ironleaf-host/tests/controlled_menu_projection.rs` and this note change.
+No integration edit was needed: the existing immutable
+`PreparedControlledInventory::resource_snapshot().profile` supplies the rendering
+profile. The entire `survival_transactions.rs` SHA256 remains
+`5540efc0c443587521be3d52b0b5235e61a41ab45530cc8c6329e7c8e8a62116`.
+Its complete policy/custody authority stays inside the original guard.
+Integration reported successor review0blockers for44ffc486 before this allocation.
+Independent review of this new role-projection successor remains pending.
+
+### Newly verified retained backing order
+
+Read the existing reference index/manifest and prior finite facts before this
+implementation. Authenticated pinned reads used only the existing private
+reference commit70d6596173e53d4191e0b815ccc6f1af45bda098:
+
+| Source under `reference/26.3/src/` | Projected span | Git blob |
+|---|---|---|
+| `net/minecraft/world/inventory/CraftingMenu.java` |21..46|`7e369923719a91a07dcad4daedcc202c4d4e21c0`|
+| `net/minecraft/world/inventory/AbstractContainerMenu.java` |85..107|`70762a6a857c34470b08ba621932a0bb0696bec5`|
+| `net/minecraft/world/inventory/AbstractCraftingMenu.java` |31..40|`656a92dd3177c4f9b8abbcaf2a08d1ef5de04796`|
+
+To locate exact methods, the two helper files were retrieved transiently in the
+tool isolate (39258 and3880 returned text characters). Only marker line numbers
+and the selected spans were displayed. No source body was stored on disk,
+cloned, imported into Rust, or used in a runtime. Blob identities bind the retained
+files; no freshly computed raw full-file SHA256 is claimed. This is a new bounded
+helper study, not an expansion of the historical six-file certificate's scope.
+
+Original finite facts from those spans: table appends its result, square3x3 grid,
+then standard inventory helper. That helper appends player backing indices9..35
+in row-major order, then0..8 for hotbar. The square crafting helper maps its grid
+cells row-major. Therefore table menu inputs1..9 map to table cells0..8; menu10..36
+map to player backing9..35; menu37..45 map to backing0..8. The selected constructors
+add no table offhand. Player menu45 remains logical offhand40. This closes the
+backing-order gap for these two square menus, not arbitrary rectangular grids or
+numeric native registry/packet/container encoding. The historical baseline table
+and gap list below should be read with this explicit updated fact.
+
+### Implemented pure interface
+
+`FiniteSurvivalBindings::project_current(&ControlledSnapshot)` and
+`project_prepared(&PreparedControlledInventory)` borrow the actual current or
+post-action owner view. Result0 comes only from its `recipe_preview()`, never the
+consumed `matched()` report or caller-supplied inputs/context. Binding profile
+must equal the owner's rendering profile before conversion. Existing item/wear
+conversion is reused. Shape, profile, preview or retained-context failure returns
+an explicit projection error without committing anything.
+
+`ControlledMenuProjection` privately holds layout kind,46 immutable projected
+positions, and a SEPARATE cursor; it exposes read-only `kind`, `slots`, `cursor`
+and `role` accessors. Its fields cannot be retagged by callers. Roles distinguish
+PlayerInput/TableInput, unsupported player armor, ordinary backing storage,
+hotbar and offhand. Unsupported role indices return None. There is no new native
+container/state/packet/menu identifier, encoder conversion, send permission,
+replay owner, inventory mutation, clock or custody owner.
+
+Player maps its existing41 custody positions and adds derived result0; unsupported
+armor remains empty. Table maps table9 cells, storage and hotbar in the newly
+verified order. It refuses nonempty hidden player inputs instead of silently
+omitting them. Table offhand stays in the owner and is absent from the projection.
+Table45 is backing hotbar8; it must never map to player offhand40. RetainedTable
+refuses projection as an active menu. An active but unreachable table can be
+projected for observation with inputs retained and result0 empty; that projection
+confers no result-taking/reopening permission.
+
+The existing `player_content`, `encode_player_content`, `block_update` and
+`entity_stack` source suffix is BYTE-IDENTICAL to44ffc486, as recorded by
+`10-legacy-preservation.json`. In particular, legacy player result0 remains empty
+and its encoder still writes its existing container0 behavior. The new projection
+cannot be passed directly into that encoder. Complete native envelope/codec and
+output reservation integration remain separately allocated work.
+
+### Literal tests, failures and results
+
+Five new tests check all46 role/value positions using complete literal arrays;
+player result/grid/armor/storage/hotbar/offhand/cursor separation; all table
+row-major grid positions and backing storage/hotbar order; table45 versus offhand;
+current/prepared profile refusal; retained-context refusal; unreachable result
+suppression; candidate recipe creation, remaining/exhausted input results,
+discard/retry/stale claims; and unchanged legacy encoding/owner custody.
+
+Rich fixtures are explicitly trusted already-owned typed recovery snapshots,
+validated by the existing resource/admission owner. They are not earned-gameplay
+evidence or a new production grant path. Player source is wood1359/stone5
+(storage666planks*2 + log2*8 + offhand3 + worldtable8); table fixture source is
+wood1305/stone5 (647planks*2 + offhand3 + worldtable8, cobble5 separately).
+Basic result fixtures retain two logs, three sticks and the world table: wood27.
+No projection consumes or credits the derived display as another owned stack.
+
+First compile succeeded; focused tests initially had4pass/1fail because the
+legacy-codec comparison fixture requested unsupported `maximum_payload_bytes=2048`.
+The real result was `Inventory(InvalidLimits)`. Only that fixture limit changed
+to the existing supported512; every role/result/cursor/count assertion remained.
+Failed log, source snapshot and source hashes are preserved. No production fix
+was needed after the first compilation.
+
+Final results:5focused passed in debug and release; full host308passed,0failed,
+1pre-existing ignored; focused integration preview regressions5passed. The new
+five are included in308, not extra distinct tests. The unchanged integration
+source's earlier453-suite result remains historical; it was not substituted for
+these new actual host/preview runs. Strict host all-target clippy (`-D warnings`),
+strict all-target check (per-command `RUSTFLAGS=-D warnings`), final scoped fmt
+and diff checks passed. All terminal bookends name constant final Rust hashes.
+
+| Check | PID | Exit | Seconds |
+|---|---:|---:|---:|
+| `01-format` | 17805 | 0 | 0.032 |
+| `02-focused-debug` | 17807 | 101 | 1.723 |
+| `03-focused-debug` | 18148 | 0 | 0.365 |
+| `04-focused-release` | 18273 | 0 | 7.543 |
+| `05-host-regressions` | 18388 | 0 | 52.923 |
+| `06-preview-regressions` | 21113 | 0 | 0.064 |
+| `07-strict-clippy` | 21124 | 0 | 5.037 |
+| `08-strict-check` | 21213 | 0 | 4.19 |
+| `09-final-fmt` | 21324 | 0 | 0.032 |
+
+Explicit existing Rust/Cargo1.99.0 stable directory, one compiler job, sequential
+checks,1200-second per-check limit, `--locked --offline -j1`, one test thread,
+`RUSTUP_AUTO_INSTALL=0` and explicit per-command stable selection were used.
+Cargo cache `/workspace/tooling/cargo`; owned target
+`/workspace/c3d-validation-20261020/target`; temp/receipts
+`/workspace/c3d-menu-projection-validation-20261020/`. No install/fetch, component
+update, settings change or rollback occurred. No qualifier/release/runtime/live,
+codec/controller/persistence path was edited or activated.
+
+Rust source checkpoint: `dc3d58a37338d29df95857dd899cb282d443b400`.
+
+| Source | Bytes | SHA256 | Git blob |
+|---|---:|---|---|
+| `crates/ironleaf-host/src/survival_projection.rs` | 15043 | `8d125122e1a878429310c2e80bc97ab1a1e1777addcba9f3bd66c8dded40258f` | `18601c8feef081da771a2517f82274167620c90d` |
+| `crates/ironleaf-host/tests/controlled_menu_projection.rs` | 23118 | `022f875c8b9da5b7f48e289574d44073a34eacc38fd96eefd228cc07f8c31c1f` | `dcfcd5ddf8cce5d8c9e71434e7c71de82bfec5ef` |
+
+All owned check processes are terminal; ONE Rust slot is released at final
+handoff. Raw receipt manifest at
+`/workspace/c3d-menu-projection-validation-20261020/raw-receipt-manifest.json`:
+3974 bytes, SHA256 `99096cdd9f735a4243230a7655a709da81c0f8bd2a3194c3054c78944013b0ba`.
+
+| Receipt | Bytes | SHA256 |
+|---|---:|---|
+| `00-custody.json` | 442 | `5595bda1e65df2517614b2c542d9c08bc00429a92e5fe034100772fb897d10ea` |
+| `01-format.json` | 923 | `16f446f0f47eda6f7489068aff172988d4b781166ab33743bfbd4e4862d4f595` |
+| `01-format.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `02-failed-source.rs` | 23119 | `3d23e2ad9bd923d45428b5b7257bcdc36384a922c7b528eaa030b4bca9619cd7` |
+| `02-focused-debug.json` | 944 | `bd5923974321c69193dad2170a20c35977f5c60f524c46b27fe4646f0156262d` |
+| `02-focused-debug.log` | 1196 | `f7f5968a8c952c166c582330645c9e4f5a19a029d5eb7efe914c990bf5a00cbd` |
+| `03-focused-debug.json` | 942 | `98140e50f7c08e12b17a0c3a511d0a37431243ee1c5fc99c0a05fd7afef73081` |
+| `03-focused-debug.log` | 864 | `ea2cbadd6d88da5baf3f998af30352b0ba0e3492ae50ca3daa396068f3d82c0d` |
+| `04-focused-release.json` | 959 | `e557c0af123e51239f183f5f6624ee5fe70888437379618df914513b6efd391d` |
+| `04-focused-release.log` | 941 | `6365d2b254f0015ce41f87161b0e24c49bd562cc13348f331b27287e5d84b8a9` |
+| `05-host-regressions.json` | 895 | `4612dc910a4f36a10859244111710a0ed244fd38644e5a788b31e53962278ef5` |
+| `05-host-regressions.log` | 42048 | `7e612803f73659e03b08966b966f39caa0b6567f7f92067f7e1a5810d0c4135a` |
+| `06-preview-regressions.json` | 946 | `0be17bac55f24c58c84247d1d76ee3c122bc638b79d68120cf85692ebce226c3` |
+| `06-preview-regressions.log` | 749 | `79d4c7c52453acbd384ce2d9301a0d532c776b852f3260d32c8a93b97c0b76ae` |
+| `07-strict-clippy.json` | 919 | `127da71ac3bd4d705d798af4f3f590a226b921c8ad03571eb875efe80a480dfa` |
+| `07-strict-clippy.log` | 158 | `fca2159eafa3641a7d6ceaded71cd91a55b50a207e0554be7323d5c2908404f2` |
+| `08-strict-check.json` | 881 | `205adf0361dbb704c68bc7d86da7d063cb30c3f754304c65cc571154e837d621` |
+| `08-strict-check.log` | 158 | `3c2cdf3291937b3894147077e801dd674326bace1fc71f9a467f97edf5f86d69` |
+| `09-final-fmt.json` | 938 | `b106181ed42d5fd4e269ba9197c5f774eed925e723974de4f2589f3522e29655` |
+| `09-final-fmt.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `10-legacy-preservation.json` | 109 | `f041feab9371d7d67951ef2d51369356b3fa19a1b51ce68513cbb04eddd86806` |
+| `11-final-counts.json` | 336 | `96a57806cfd9a0885dce619bad4e773ba73d4a9c7b099d39668b6f0729ae9e82` |
+| `12-diff-check.json` | 31 | `c994a5f8f6d1938f71c4556685fbce52b200b1afbdf48b85ba394bb6a507422d` |
+| `12-diff-check.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `run_check.py` | 1801 | `6abe5c16eda9acd44aa41d14795b4444ce0bfd9931a94ff9d1e0f5fab6ad2238` |
+
+Remaining gates: successor review; native container/primitive/item/registry
+bindings and codecs; complete output/history reservation; controller activation;
+C5 durable reconnect; separately approved real-client acceptance. This pure data
+projection does not resolve the prior live movement/mining acceptance failure or
+authorize changes to the isolated gameplay release.
+
+## Prior preview-component validation receipt
 
 Integration reported independent source review0blockers on exactcec9970a; that
 review did not run checks. Under the subsequent one-slot allocation, all requested
@@ -280,7 +455,7 @@ before changing context. RetainedTable after typed restoration holds actual
 inputs but grants no result/reopen permission. Recovery must obey the existing
 withdrawal/close policy; projection must not manufacture permission from custody.
 
-## Binding gaps that block native activation
+## Binding gaps that block native activation (baseline; table order now closed above)
 
 - Numeric crafting-menu registry ID and OpenScreen packet ID are unproved by the
   finite packet. Never infer registry IDs from declaration order.
