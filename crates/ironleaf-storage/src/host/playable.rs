@@ -1,22 +1,18 @@
 //! One combined original checkpoint namespace under the existing trusted-root lock.
 //! Sync acknowledgements establish no crash recovery, authentication or parity.
-use super::{
-    CommitReport, Durability, HostError, HostStore, IoStage, check_file_bound,
-    directory_durability, io_error,
-};
+use super::checkpoint_io::{self, CheckpointError, Fault, HEADER, Namespace};
+use super::{CommitReport, Durability, HostError, HostStore, directory_durability};
 use crate::playable::{
     PlayableError, PlayableLimits, PlayableRecord, decode_playable_record, encode_playable_record,
 };
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
-    path::Path,
-};
-
-const MAGIC: &[u8; 5] = b"ILPF\x01";
-const HEADER: usize = 13;
-const ATTEMPTS: usize = 128;
+#[cfg(test)]
+use std::fs;
+#[cfg(test)]
+use std::io::Write;
+use std::{fs::File, io};
+#[cfg(test)]
 const TARGET: &str = "playable.ilpf";
+#[cfg(test)]
 const TEMP: &str = "playable.ilpf.tmp";
 
 #[derive(Debug)]
@@ -93,26 +89,14 @@ impl VisiblePlayable {
     }
 }
 
-enum Fault {
-    None,
-    #[cfg(test)]
-    PartialTemp,
-    #[cfg(test)]
-    BeforeRename,
-    #[cfg(test)]
-    Unconfirmed,
-    #[cfg(test)]
-    RenameUncertain,
-}
-
-fn absent_temp(path: &Path) -> Result<(), PlayableHostError> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            Err(HostError::UnsafePath.into())
+impl From<CheckpointError> for PlayableHostError {
+    fn from(e: CheckpointError) -> Self {
+        match e {
+            CheckpointError::Host(e) => Self::Host(e),
+            CheckpointError::InvalidGeneration => Self::InvalidGeneration,
+            CheckpointError::AttemptLimit => Self::AttemptLimit,
+            CheckpointError::OutcomeUncertain(e) => Self::OutcomeUncertain(e),
         }
-        Ok(_) => Err(HostError::TempExists.into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_error(IoStage::TempMetadata, error).into()),
     }
 }
 fn bound(limits: PlayableLimits) -> Result<usize, PlayableHostError> {
@@ -125,57 +109,12 @@ fn bound(limits: PlayableLimits) -> Result<usize, PlayableHostError> {
         .and_then(|v| v.checked_add(1))
         .ok_or(HostError::LimitsOverflow.into())
 }
-fn read_opened(file: &mut File, maximum: usize) -> Result<Vec<u8>, PlayableHostError> {
-    check_file_bound(
-        &file
-            .metadata()
-            .map_err(|e| io_error(IoStage::OpenedMetadata, e))?,
-        maximum - 1,
-    )?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(maximum)
-        .map_err(|_| HostError::AllocationCapacity)?;
-    bytes.resize(maximum, 0);
-    let mut used = 0;
-    for _ in 0..ATTEMPTS {
-        match file.read(&mut bytes[used..]) {
-            Ok(0) => {
-                bytes.truncate(used);
-                return Ok(bytes);
-            }
-            Ok(count) => {
-                used += count;
-                if used == maximum {
-                    return Err(HostError::FileLimit.into());
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(io_error(IoStage::TargetRead, e).into()),
-        }
-    }
-    Err(PlayableHostError::AttemptLimit)
-}
 fn decode(
     bytes: &[u8],
     limits: PlayableLimits,
 ) -> Result<(u64, PlayableRecord), PlayableHostError> {
-    if bytes.len() < HEADER {
-        return Err(HostError::Envelope(super::EnvelopeError::Truncated).into());
-    }
-    if &bytes[..5] != MAGIC {
-        return Err(HostError::Envelope(super::EnvelopeError::InvalidMagic).into());
-    }
-    let mut epoch = [0; 8];
-    epoch.copy_from_slice(&bytes[5..HEADER]);
-    let generation = u64::from_be_bytes(epoch);
-    if generation == 0 {
-        return Err(PlayableHostError::InvalidGeneration);
-    }
-    Ok((
-        generation,
-        decode_playable_record(&bytes[HEADER..], limits)?,
-    ))
+    let (generation, body) = checkpoint_io::envelope(bytes, Namespace::Playable)?;
+    Ok((generation, decode_playable_record(body, limits)?))
 }
 
 impl HostStore {
@@ -211,24 +150,11 @@ impl HostStore {
         _for_sync: bool,
     ) -> Result<Option<(File, u64, PlayableRecord)>, PlayableHostError> {
         let maximum = bound(limits)?;
-        absent_temp(&self.root.join(TEMP))?;
-        let target = self.root.join(TARGET);
-        let metadata = match fs::symlink_metadata(&target) {
-            Ok(metadata) => metadata,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_error(IoStage::TargetMetadata, e).into()),
+        let Some((file, bytes)) =
+            checkpoint_io::open(&self.root, Namespace::Playable, maximum, _for_sync)?
+        else {
+            return Ok(None);
         };
-        check_file_bound(&metadata, maximum - 1)?;
-        // Windows regular-file sync requires write access. Probe and commit
-        // preflight remain read-only. Open once, never create/truncate/reopen.
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
-        options.write(_for_sync);
-        let mut file = options
-            .open(target)
-            .map_err(|e| io_error(IoStage::TargetOpen, e))?;
-        let bytes = read_opened(&mut file, maximum)?;
         let (generation, record) = decode(&bytes, limits)?;
         Ok(Some((file, generation, record)))
     }
@@ -305,90 +231,12 @@ impl HostStore {
             .checked_add(1)
             .ok_or(HostError::GenerationOverflow)?;
         let body = encode_playable_record(record, limits)?;
-        let mut output = Vec::new();
-        output
-            .try_reserve_exact(body.len() + HEADER)
-            .map_err(|_| HostError::AllocationCapacity)?;
-        output.extend_from_slice(MAGIC);
-        output.extend_from_slice(&generation.to_be_bytes());
-        output.extend_from_slice(&body);
-        let temporary = self.root.join(TEMP);
-        absent_temp(&temporary)?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|e| io_error(IoStage::TempCreate, e))?;
-        #[cfg(test)]
-        if matches!(fault, Fault::PartialTemp) {
-            file.write_all(&output[..5])
-                .map_err(|e| io_error(IoStage::TempWrite, e))?;
-            return Err(io_error(
-                IoStage::TempWrite,
-                io::Error::other("injected partial write"),
-            )
-            .into());
-        }
-        let mut written = 0;
-        for _ in 0..ATTEMPTS {
-            match file.write(&output[written..]) {
-                Ok(0) => {
-                    return Err(io_error(
-                        IoStage::TempWrite,
-                        io::Error::from(io::ErrorKind::WriteZero),
-                    )
-                    .into());
-                }
-                Ok(count) => {
-                    written += count;
-                    if written == output.len() {
-                        break;
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(io_error(IoStage::TempWrite, e).into()),
-            }
-        }
-        if written != output.len() {
-            return Err(PlayableHostError::AttemptLimit);
-        }
-        file.flush().map_err(|e| io_error(IoStage::TempFlush, e))?;
-        file.sync_all()
-            .map_err(|e| io_error(IoStage::TempSync, e))?;
-        drop(file);
-        #[cfg(test)]
-        if matches!(fault, Fault::BeforeRename) {
-            return Err(io_error(
-                IoStage::TempSync,
-                io::Error::other("injected before rename"),
-            )
-            .into());
-        }
-        // Private simulation of an indeterminate rename result. This injected
-        // path proves refusal and performs no rename or real FS ambiguity.
-        #[cfg(test)]
-        if matches!(fault, Fault::RenameUncertain) {
-            return Err(PlayableHostError::OutcomeUncertain(io::Error::other(
-                "simulated uncertain rename result",
-            )));
-        }
-        fs::rename(&temporary, self.root.join(TARGET))
-            .map_err(PlayableHostError::OutcomeUncertain)?;
-        let durability = directory_durability(&self.root);
-        #[cfg(test)]
-        let durability = if matches!(fault, Fault::Unconfirmed) {
-            Durability::DirectoryUnconfirmed
-        } else {
-            durability
-        };
-        #[cfg(not(test))]
-        let _ = fault;
+        let report =
+            checkpoint_io::publish(&self.root, Namespace::Playable, generation, &body, fault)?;
+
         Ok(PlayableReceipt {
             world_id: record.world_id,
-            report: CommitReport {
-                generation,
-                durability,
-            },
+            report,
         })
     }
 }

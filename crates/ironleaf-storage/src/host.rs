@@ -1,7 +1,9 @@
 //! Bounded persistence under an existing trusted directory; cooperating writers only.
 
+mod checkpoint_io;
 pub mod observation;
 pub mod playable;
+pub mod survival;
 
 use crate::actors::{
     ActorRecord, ActorRecordError, ActorRecordLimits, decode_actor_record, encode_actor_record,
