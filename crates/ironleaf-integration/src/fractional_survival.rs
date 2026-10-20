@@ -819,6 +819,48 @@ impl FractionalSurvival {
         horizontal: [f64; 2],
         maximum_queries: usize,
     ) -> Result<PreparedSurvivalMotion<'_>, FractionalError> {
+        self.prepare_motion_step_inner(
+            expected_actor,
+            expected_world,
+            next_tick,
+            horizontal,
+            maximum_queries,
+            None,
+        )
+    }
+    /// The controller supplies controls retained from its validated input stamp.
+    /// The actual motion owner atomically validates them, steps, and restores the
+    /// later accepted controls; no snapshot or tick reconstruction occurs.
+    pub fn prepare_ordered_motion_step(
+        &mut self,
+        expected_actor: u64,
+        expected_world: u64,
+        next_tick: u64,
+        horizontal: [f64; 2],
+        maximum_queries: usize,
+        controls: GroundControls,
+    ) -> Result<PreparedSurvivalMotion<'_>, FractionalError> {
+        if self.resources.is_none() {
+            return Err(FractionalError::ResourceModeRequired);
+        }
+        self.prepare_motion_step_inner(
+            expected_actor,
+            expected_world,
+            next_tick,
+            horizontal,
+            maximum_queries,
+            Some(controls),
+        )
+    }
+    fn prepare_motion_step_inner(
+        &mut self,
+        expected_actor: u64,
+        expected_world: u64,
+        next_tick: u64,
+        horizontal: [f64; 2],
+        maximum_queries: usize,
+        controls: Option<GroundControls>,
+    ) -> Result<PreparedSurvivalMotion<'_>, FractionalError> {
         self.revision(expected_actor)?;
         if self.editor.revision() != expected_world {
             return Err(FractionalError::StaleWorld);
@@ -828,11 +870,19 @@ impl FractionalSurvival {
         if motion.snapshot().position != self.position {
             return Err(FractionalError::Motion(MotionError::InvalidSnapshot));
         }
-        let prepared = motion
-            .prepare_step(next_tick, horizontal, maximum_queries, |cell| {
+        let prepared = match controls {
+            Some(controls) => motion.prepare_ordered_step(
+                next_tick,
+                horizontal,
+                controls,
+                maximum_queries,
+                |cell| motion_occupancy(&self.editor, self.context, self.fill, cell),
+            ),
+            None => motion.prepare_step(next_tick, horizontal, maximum_queries, |cell| {
                 motion_occupancy(&self.editor, self.context, self.fill, cell)
-            })
-            .map_err(FractionalError::Motion)?;
+            }),
+        }
+        .map_err(FractionalError::Motion)?;
         let motion_report = prepared.preview();
         let target = motion_cell(&self.editor, self.context, motion_report.snapshot.position)?;
         let actor = if start == target {

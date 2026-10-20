@@ -15,6 +15,27 @@ use ironleaf_sim::ground_locomotion::GroundControls;
 
 const RECENT_HEIGHTS: usize = 8;
 const VERTICAL_TOLERANCE: f64 = 1e-7;
+const EMPTY_CONTROLS: GroundControls = GroundControls {
+    crouching: false,
+    sprinting: false,
+    jump_requested: false,
+};
+
+/// Constructed only from this ingress's already committed server control stamp.
+/// Retained input is not a model, step credit, or externally minted owner.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QueuedMotion {
+    position: [f64; 3],
+    controls: GroundControls,
+}
+impl QueuedMotion {
+    pub(crate) fn position(self) -> [f64; 3] {
+        self.position
+    }
+    pub(crate) fn controls(self) -> GroundControls {
+        self.controls
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct MotionIngress {
@@ -23,6 +44,7 @@ pub(crate) struct MotionIngress {
     height_count: u8,
     next_height: u8,
     positions: [[f64; 3]; 4],
+    position_controls: [GroundControls; 4],
     position_count: u8,
     deferred_controls: Option<GroundControls>,
     // Minted only by GameplaySlice::tick after its resource output commits.
@@ -41,6 +63,7 @@ impl MotionIngress {
             height_count: 1,
             next_height: 1,
             positions: [[0.0; 3]; 4],
+            position_controls: [EMPTY_CONTROLS; 4],
             position_count: 0,
             deferred_controls: None,
             owed_tick: None,
@@ -101,7 +124,10 @@ impl MotionIngress {
         if target.iter().any(|value| !value.is_finite()) {
             return false;
         }
-        if self.last_position() == Some(target) {
+        if self.last_position() == Some(target)
+            && self.position_controls[usize::from(self.position_count - 1)]
+                == self.last.snapshot.controls
+        {
             return true;
         }
         let index = usize::from(self.position_count);
@@ -109,12 +135,19 @@ impl MotionIngress {
             return false;
         }
         self.positions[index] = target;
+        self.position_controls[index] = self.last.snapshot.controls;
         self.position_count += 1;
         true
     }
 
     pub(crate) fn pending_position(&self) -> Option<[f64; 3]> {
         (self.position_count != 0).then_some(self.positions[0])
+    }
+    pub(crate) fn pending_motion(&self) -> Option<QueuedMotion> {
+        self.pending_position().map(|position| QueuedMotion {
+            position,
+            controls: self.position_controls[0],
+        })
     }
     /// Preserve the explicit generic non-resource motion contract. It keeps one
     /// latest intent and still supplies no interval or model permission.
@@ -124,6 +157,8 @@ impl MotionIngress {
         }
         self.positions = [[0.0; 3]; 4];
         self.positions[0] = target;
+        self.position_controls = [EMPTY_CONTROLS; 4];
+        self.position_controls[0] = self.last.snapshot.controls;
         self.position_count = 1;
         true
     }
@@ -136,13 +171,17 @@ impl MotionIngress {
         if self.position_count != 0 {
             self.positions
                 .copy_within(1..usize::from(self.position_count), 0);
+            self.position_controls
+                .copy_within(1..usize::from(self.position_count), 0);
             self.position_count -= 1;
             self.positions[usize::from(self.position_count)] = [0.0; 3];
+            self.position_controls[usize::from(self.position_count)] = EMPTY_CONTROLS;
         }
     }
 
     pub(crate) fn clear_horizontal(&mut self) {
         self.positions = [[0.0; 3]; 4];
+        self.position_controls = [EMPTY_CONTROLS; 4];
         self.position_count = 0;
     }
 
@@ -325,5 +364,46 @@ mod tests {
         let before = (ingress.positions, ingress.position_count);
         assert!(!ingress.coalesce_position([f64::INFINITY, 5.0, 3.0]));
         assert_eq!((ingress.positions, ingress.position_count), before);
+    }
+
+    #[test]
+    fn queued_control_witness_keeps_prior_accepted_stamp_and_latest_intent_separate() {
+        let mut prior = stamp(5.0, 42);
+        prior.snapshot.controls.sprinting = true;
+        let mut ingress = MotionIngress::new(prior);
+        assert!(ingress.queue_position([2.2, 5.0, 3.0]));
+        let mut latest = prior;
+        latest.snapshot.controls.sprinting = false;
+        latest.snapshot.controls.crouching = true;
+        assert!(ingress.remember(latest));
+        assert_eq!(
+            ingress.pending_motion().expect("retained").controls(),
+            prior.snapshot.controls
+        );
+        // Identical coordinates with a different accepted control stamp are a
+        // distinct retained intent; they are not a duplicate of the old one.
+        assert!(ingress.queue_position([2.2, 5.0, 3.0]));
+        assert_eq!(ingress.position_count, 2);
+        ingress.pop_position();
+        assert_eq!(
+            ingress.pending_motion().expect("later").controls(),
+            latest.snapshot.controls
+        );
+        assert_eq!(ingress.stamp(), latest);
+        let before = (
+            ingress.positions,
+            ingress.position_controls,
+            ingress.position_count,
+        );
+        assert!(!ingress.remember(stamp(-100.0, 41)));
+        assert_eq!(
+            (
+                ingress.positions,
+                ingress.position_controls,
+                ingress.position_count
+            ),
+            before
+        );
+        assert_eq!(ingress.stamp(), latest);
     }
 }

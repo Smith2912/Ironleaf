@@ -268,6 +268,24 @@ impl SliceHost {
             maximum_queries,
         )
     }
+    pub fn prepare_ordered_motion_step(
+        &mut self,
+        expected_actor: u64,
+        expected_world: u64,
+        next_tick: u64,
+        horizontal: [f64; 2],
+        maximum_queries: usize,
+        controls: GroundControls,
+    ) -> Result<PreparedSurvivalMotion<'_>, FractionalError> {
+        self.owner.prepare_ordered_motion_step(
+            expected_actor,
+            expected_world,
+            next_tick,
+            horizontal,
+            maximum_queries,
+            controls,
+        )
+    }
     #[allow(clippy::result_large_err)]
     pub fn into_motion_session_parts(
         self,

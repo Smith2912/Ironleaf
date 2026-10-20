@@ -1492,9 +1492,15 @@ impl GameplaySlice {
             }
             return Ok(true);
         }
-        let requested = match &self.locomotion {
-            Locomotion::Motion(ingress) => ingress.pending_position(),
+        let intent = match &self.locomotion {
+            Locomotion::Motion(ingress) => ingress.pending_motion(),
             Locomotion::Ground(_) => None,
+        };
+        let requested = intent.map(|intent| intent.position());
+        let retained_controls = if self.host.resource_config().is_some() {
+            intent.map(|intent| intent.controls())
+        } else {
+            None
         };
         let horizontal = requested.map_or([0.0; 2], |p| {
             [
@@ -1502,7 +1508,11 @@ impl GameplaySlice {
                 p[2] - stamp.snapshot.position[2],
             ]
         });
-        if horizontal[0].hypot(horizontal[1]) > stamp.snapshot.controls.distance_per_tick() {
+        if horizontal[0].hypot(horizontal[1])
+            > retained_controls
+                .unwrap_or(stamp.snapshot.controls)
+                .distance_per_tick()
+        {
             self.last_movement_refusal = Some(MovementRefusal::StepLimit);
             self.current_motion_correction(CurrentCorrection::Initial)?;
             return Ok(true);
@@ -1526,10 +1536,15 @@ impl GameplaySlice {
             .tick
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
-        let movement = self
-            .host
-            .prepare_motion_step(ar, wr, next_tick, horizontal, 256)
-            .map_err(GameplaySliceError::Motion)?;
+        let movement = match retained_controls {
+            Some(controls) => self
+                .host
+                .prepare_ordered_motion_step(ar, wr, next_tick, horizontal, 256, controls),
+            None => self
+                .host
+                .prepare_motion_step(ar, wr, next_tick, horizontal, 256),
+        }
+        .map_err(GameplaySliceError::Motion)?;
         let report = movement.preview();
         let vertical_matches = requested.is_none_or(|target| match &self.locomotion {
             Locomotion::Motion(ingress) => {
