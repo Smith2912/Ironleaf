@@ -1,0 +1,11 @@
+{
+  "recorded_utc": "2026-10-20T03:26:52.959817+00:00",
+  "receipt_accepted_sha256": "ef359b49405ea355fda01483fea825b7ef15939caabf8b41b50a956f22dcf978",
+  "ownership": "cloud qualification accepted",
+  "integration_owner": "01a1574a-0583-75a5-bb0c-fde803d9e004",
+  "slot": 2,
+  "jobs": 1,
+  "execution": "recorded sequential plan only",
+  "local_qualifier": "frozen; no jobs",
+  "live_executor": "01a15207-287d-7dc1-87f3-59ede6a8aa72"
+}

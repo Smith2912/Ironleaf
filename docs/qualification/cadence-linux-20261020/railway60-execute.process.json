@@ -1,0 +1,49 @@
+{
+  "schema": "ironleaf-cloud-Linux-check-process-v1",
+  "name": "railway60-execute",
+  "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "command": [
+    "prlimit",
+    "--cpu=30:30",
+    "--as=1073741824:1073741824",
+    "--nofile=128:128",
+    "--core=0:0",
+    "--",
+    "/workspace/qualification-target/cadence-20261020/debug/deps/ironleaf_host-42eac68adfbf85ac",
+    "railway_real_sixty_seconds_supported_actions_and_graceful_deadline",
+    "--ignored",
+    "--test-threads=1"
+  ],
+  "cwd": "/workspace/Ironleaf-qualification",
+  "started_utc": "2026-10-20T03:33:30.498900+00:00",
+  "wall_bound_seconds": 72,
+  "jobs": 1,
+  "auto_install": false,
+  "timed_out": false,
+  "pid": 27760,
+  "exit_code": 0,
+  "resource_usage": {
+    "user_cpu_seconds": 0.201254,
+    "system_cpu_seconds": 0.016915999999999997,
+    "max_rss_kib": 10624
+  },
+  "ended_utc": "2026-10-20T03:34:30.570100+00:00",
+  "elapsed_seconds": 60.071,
+  "stopped": true,
+  "stdout.log": {
+    "path": "/workspace/qualification-evidence/cadence-20261020/railway60-execute.stdout.log",
+    "bytes": 234,
+    "sha256": "9b94b3bb6b364b694f6cbe49e83969aa114d22c8a0fd48a6bac45e46de9c83c0"
+  },
+  "stderr.log": {
+    "path": "/workspace/qualification-evidence/cadence-20261020/railway60-execute.stderr.log",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "test_counts": {
+    "groups": 1,
+    "passed": 1,
+    "failed": 0,
+    "ignored": 0
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "schema": "ironleaf-cloud-Linux-check-process-v1",
+  "name": "release-guarded",
+  "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "command": [
+    "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+    "build",
+    "--release",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "-p",
+    "ironleaf-playtest-host",
+    "--features",
+    "guarded-launch",
+    "--bin",
+    "ironleaf-playtest-host",
+    "--bin",
+    "ironleaf-playtest-supervisor",
+    "--offline",
+    "--locked",
+    "-j",
+    "1"
+  ],
+  "cwd": "/workspace/Ironleaf-qualification",
+  "started_utc": "2026-10-20T03:33:24.629719+00:00",
+  "wall_bound_seconds": 1200,
+  "jobs": 1,
+  "auto_install": false,
+  "timed_out": false,
+  "pid": 27639,
+  "exit_code": 0,
+  "resource_usage": {
+    "user_cpu_seconds": 5.316643,
+    "system_cpu_seconds": 0.396752,
+    "max_rss_kib": 213164
+  },
+  "ended_utc": "2026-10-20T03:33:30.377298+00:00",
+  "elapsed_seconds": 5.748,
+  "stopped": true,
+  "stdout.log": {
+    "path": "/workspace/qualification-evidence/cadence-20261020/release-guarded.stdout.log",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "stderr.log": {
+    "path": "/workspace/qualification-evidence/cadence-20261020/release-guarded.stderr.log",
+    "bytes": 201,
+    "sha256": "a7bf55ab52e8dc961cfe38e04b9d2bfec2da4352321690aa259ecfd452744c39"
+  }
+}

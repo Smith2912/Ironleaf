@@ -1,0 +1,43 @@
+{
+  "schema": "ironleaf-cloud-Linux-check-process-v1",
+  "name": "workspace-tests",
+  "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "command": [
+    "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+    "test",
+    "--workspace",
+    "--offline",
+    "--locked",
+    "-j",
+    "1",
+    "--",
+    "--test-threads=1"
+  ],
+  "cwd": "/workspace/Ironleaf-qualification",
+  "started_utc": "2026-10-20T03:26:06.698269+00:00",
+  "wall_bound_seconds": 1200,
+  "jobs": 1,
+  "auto_install": false,
+  "timed_out": false,
+  "pid": 1043,
+  "exit_code": 0,
+  "ended_utc": "2026-10-20T03:28:24.287447+00:00",
+  "elapsed_seconds": 137.589,
+  "stopped": true,
+  "stdout.log": {
+    "path": "/workspace/qualification-evidence/cadence-20261020/workspace-tests.stdout.log",
+    "bytes": 170509,
+    "sha256": "88fdf67f228768d3fbf7a9e68f5c22c325c7a0e5f413137765f8f6b920b5cdfc"
+  },
+  "stderr.log": {
+    "path": "/workspace/qualification-evidence/cadence-20261020/workspace-tests.stderr.log",
+    "bytes": 27148,
+    "sha256": "545f28d2c476ca168559fb16af2122a55d4e1681d4c068c2cb01693e44f8f586"
+  },
+  "test_counts": {
+    "groups": 205,
+    "passed": 1624,
+    "failed": 0,
+    "ignored": 1
+  }
+}

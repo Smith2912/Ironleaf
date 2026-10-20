@@ -1,0 +1,716 @@
+{
+  "schema": "ironleaf-cloud-Linux-cadence-qualification-seal-v1",
+  "sealed_utc": "2026-10-20T03:35:06.075833+00:00",
+  "result": "PASS_RECORDED_QUALIFICATION_SCOPE",
+  "handoff_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "checked_code_commit": "1569d91c75b0b429f03c3657b17bca56c4a3215f",
+  "branch": "codex/cloud-qualification-cadence-20261020",
+  "source_roots": {
+    "crates": {
+      "sealed": "d0bc85fb413108ba2c504b616179c55d89b42b86",
+      "actual": "d0bc85fb413108ba2c504b616179c55d89b42b86",
+      "verified": true
+    },
+    "scratch": {
+      "sealed": "f78d5e81b0c2ca74efa06ee2ae73bbdec28c413b",
+      "actual": "f78d5e81b0c2ca74efa06ee2ae73bbdec28c413b",
+      "verified": true
+    },
+    "Cargo.toml": {
+      "sealed": "121ab163d28f3f73feef256bde96d15883fd281a",
+      "actual": "121ab163d28f3f73feef256bde96d15883fd281a",
+      "verified": true
+    },
+    "Cargo.lock": {
+      "sealed": "8271f9536186e8ab174e763762edf080e6e5c76c",
+      "actual": "8271f9536186e8ab174e763762edf080e6e5c76c",
+      "verified": true
+    }
+  },
+  "worktree_clean": true,
+  "source_or_lock_changes": false,
+  "receiving_receipt": {
+    "path": "/workspace/qualification-evidence/cadence-20261020/RECEIVING_PREFLIGHT.json",
+    "bytes": 12575,
+    "sha256": "ef359b49405ea355fda01483fea825b7ef15939caabf8b41b50a956f22dcf978"
+  },
+  "checks": [
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "workspace-tests",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "test",
+        "--workspace",
+        "--offline",
+        "--locked",
+        "-j",
+        "1",
+        "--",
+        "--test-threads=1"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:26:06.698269+00:00",
+      "wall_bound_seconds": 1200,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 1043,
+      "exit_code": 0,
+      "ended_utc": "2026-10-20T03:28:24.287447+00:00",
+      "elapsed_seconds": 137.589,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/workspace-tests.stdout.log",
+        "bytes": 170509,
+        "sha256": "88fdf67f228768d3fbf7a9e68f5c22c325c7a0e5f413137765f8f6b920b5cdfc"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/workspace-tests.stderr.log",
+        "bytes": 27148,
+        "sha256": "545f28d2c476ca168559fb16af2122a55d4e1681d4c068c2cb01693e44f8f586"
+      },
+      "test_counts": {
+        "groups": 205,
+        "passed": 1624,
+        "failed": 0,
+        "ignored": 1
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/workspace-tests.process.json",
+        "bytes": 1224,
+        "sha256": "93fbb7db8e6035abea8bde0fc5082fa605d89ecd321c9c08742ab59dc78ac55a"
+      },
+      "verified_test_counts": {
+        "groups": 205,
+        "passed": 1624,
+        "failed": 0,
+        "ignored": 1
+      }
+    },
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "strict-lint",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--offline",
+        "--locked",
+        "-j",
+        "1",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:28:31.265722+00:00",
+      "wall_bound_seconds": 1200,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 18487,
+      "exit_code": 0,
+      "ended_utc": "2026-10-20T03:28:56.151349+00:00",
+      "elapsed_seconds": 24.886,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/strict-lint.stdout.log",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/strict-lint.stderr.log",
+        "bytes": 1237,
+        "sha256": "81adc2d5cd6d030798c3d390e52a2a97e2d88ef81de0db720b4cbde058c93ede"
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/strict-lint.process.json",
+        "bytes": 1134,
+        "sha256": "79450d7ecd9552c26b6d7b382616ed32ea1bf24f8c35d5dd01bfcea137814a6c"
+      }
+    },
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "all-target-check",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "check",
+        "--workspace",
+        "--all-targets",
+        "--offline",
+        "--locked",
+        "-j",
+        "1"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:28:56.180465+00:00",
+      "wall_bound_seconds": 1200,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 19164,
+      "exit_code": 0,
+      "ended_utc": "2026-10-20T03:29:18.184653+00:00",
+      "elapsed_seconds": 22.004,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/all-target-check.stdout.log",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/all-target-check.stderr.log",
+        "bytes": 1237,
+        "sha256": "368d15566ff76fde8411ed35ab50dc959a9b50a8577f762576886001374d0b73"
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/all-target-check.process.json",
+        "bytes": 1112,
+        "sha256": "32f5a90a3427a2168998be0f3efb788f2c3c6d1c220b02c9a6bb9613fc02a7be"
+      }
+    },
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "format",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:29:18.216706+00:00",
+      "wall_bound_seconds": 1200,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 20027,
+      "exit_code": 0,
+      "ended_utc": "2026-10-20T03:29:19.584444+00:00",
+      "elapsed_seconds": 1.368,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/format.stdout.log",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/format.stderr.log",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/format.process.json",
+        "bytes": 1022,
+        "sha256": "c3fa9771740a759bf4804ba2f38e721673f036b02b71a4b258b26542090a33d8"
+      }
+    },
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "railway-native-tests",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "test",
+        "-p",
+        "ironleaf-playtest-host",
+        "--features",
+        "railway-playtest",
+        "--offline",
+        "--locked",
+        "-j",
+        "1",
+        "--",
+        "--test-threads=1"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:29:26.145783+00:00",
+      "wall_bound_seconds": 1200,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 20060,
+      "exit_code": 0,
+      "ended_utc": "2026-10-20T03:30:49.448687+00:00",
+      "elapsed_seconds": 83.303,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/railway-native-tests.stdout.log",
+        "bytes": 19320,
+        "sha256": "a51ce98f752f18973495e5899383e24e1783b7d293fce22c3b5c67a80161e30c"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/railway-native-tests.stderr.log",
+        "bytes": 4900,
+        "sha256": "3e89c155b6e2ba1f57c7358bb0ac50e562a238aceec7451032e3c2737dcea429"
+      },
+      "test_counts": {
+        "groups": 6,
+        "passed": 145,
+        "failed": 0,
+        "ignored": 0
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/railway-native-tests.process.json",
+        "bytes": 1297,
+        "sha256": "221ae5170f18daebb1be5e9c701a55075e9a5e6f9ae16ec0aa282ec4c88ed0b6"
+      },
+      "verified_test_counts": {
+        "groups": 6,
+        "passed": 145,
+        "failed": 0,
+        "ignored": 0
+      }
+    },
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "native-isolated-tests",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "test",
+        "--manifest-path",
+        "scratch/native-offline-candidate/Cargo.toml",
+        "--features",
+        "native",
+        "--offline",
+        "--locked",
+        "-j",
+        "1",
+        "--",
+        "--test-threads=1"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:30:49.483080+00:00",
+      "wall_bound_seconds": 1200,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 23958,
+      "exit_code": 0,
+      "ended_utc": "2026-10-20T03:30:50.652422+00:00",
+      "elapsed_seconds": 1.169,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/native-isolated-tests.stdout.log",
+        "bytes": 2161,
+        "sha256": "b7393fb4c332bb38c61df324e0ce644674151fc9e37cc7e6bde9fe878dd9652f"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/native-isolated-tests.stderr.log",
+        "bytes": 501,
+        "sha256": "9baf6f5f746d5ac320a47234786c4447e2c58535215a934f8d6049155eb66a60"
+      },
+      "test_counts": {
+        "groups": 2,
+        "passed": 19,
+        "failed": 0,
+        "ignored": 1
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/native-isolated-tests.process.json",
+        "bytes": 1320,
+        "sha256": "1c720dd81b2acf0700f3ea8e80225425c3aa39ac33b21dc7e225b31382b2fa82"
+      },
+      "verified_test_counts": {
+        "groups": 2,
+        "passed": 19,
+        "failed": 0,
+        "ignored": 1
+      }
+    },
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "native-isolated-ignored",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "test",
+        "--manifest-path",
+        "scratch/native-offline-candidate/Cargo.toml",
+        "--features",
+        "native",
+        "railway_retained_native_cipher_original_workload",
+        "--offline",
+        "--locked",
+        "-j",
+        "1",
+        "--",
+        "--ignored",
+        "--test-threads=1"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:30:50.685700+00:00",
+      "wall_bound_seconds": 1200,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 24224,
+      "exit_code": 0,
+      "ended_utc": "2026-10-20T03:30:50.717930+00:00",
+      "elapsed_seconds": 0.032,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/native-isolated-ignored.stdout.log",
+        "bytes": 190,
+        "sha256": "465d10875b40f2324ecfa140fdbb1869e29cab8778e0eac8b20404bbd706a9c7"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/native-isolated-ignored.stderr.log",
+        "bytes": 220,
+        "sha256": "1808aec4271881f57559a33519406ea0882a65a5a68fdfe4c3e76c6963bf4f3f"
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/native-isolated-ignored.process.json",
+        "bytes": 1305,
+        "sha256": "b278613ef1bd537605dd318674a5f71cafbc9aa5934f93e15beead707ddf288a"
+      },
+      "verified_test_counts": {
+        "groups": 1,
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      }
+    },
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "release-workspace",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--workspace",
+        "--release",
+        "--offline",
+        "--locked",
+        "-j",
+        "1"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:31:01.939394+00:00",
+      "wall_bound_seconds": 1200,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 24240,
+      "exit_code": 0,
+      "ended_utc": "2026-10-20T03:31:19.192648+00:00",
+      "elapsed_seconds": 17.253,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/release-workspace.stdout.log",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/release-workspace.stderr.log",
+        "bytes": 1227,
+        "sha256": "a1e51b8f8c2b6476e03164af6f85a578337b53d8130867f3e6d2cd3d925dc5e4"
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/release-workspace.process.json",
+        "bytes": 1111,
+        "sha256": "dd0612a3186b61221e9b0f7161a898f27335cc394bd7956e0397b8be61ac3284"
+      }
+    },
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "release-railway",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--release",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-p",
+        "ironleaf-playtest-host",
+        "--features",
+        "railway-playtest",
+        "--bin",
+        "ironleaf-railway-playtest",
+        "--offline",
+        "--locked",
+        "-j",
+        "1"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:31:19.221997+00:00",
+      "wall_bound_seconds": 1200,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 24558,
+      "exit_code": 0,
+      "ended_utc": "2026-10-20T03:33:24.595785+00:00",
+      "elapsed_seconds": 125.374,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/release-railway.stdout.log",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/release-railway.stderr.log",
+        "bytes": 5059,
+        "sha256": "ee0a1eb68f0620cb31113c72ba144c12de27c800d8f1f010e3732cb57cd4fa48"
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/release-railway.process.json",
+        "bytes": 1263,
+        "sha256": "21615a3178db002b3ddcee09b6f9416d5555dd610b17d2c2c53c310008695f43"
+      }
+    },
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "release-guarded",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--release",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-p",
+        "ironleaf-playtest-host",
+        "--features",
+        "guarded-launch",
+        "--bin",
+        "ironleaf-playtest-host",
+        "--bin",
+        "ironleaf-playtest-supervisor",
+        "--offline",
+        "--locked",
+        "-j",
+        "1"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:33:24.629719+00:00",
+      "wall_bound_seconds": 1200,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 27639,
+      "exit_code": 0,
+      "resource_usage": {
+        "user_cpu_seconds": 5.316643,
+        "system_cpu_seconds": 0.396752,
+        "max_rss_kib": 213164
+      },
+      "ended_utc": "2026-10-20T03:33:30.377298+00:00",
+      "elapsed_seconds": 5.748,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/release-guarded.stdout.log",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/release-guarded.stderr.log",
+        "bytes": 201,
+        "sha256": "a7bf55ab52e8dc961cfe38e04b9d2bfec2da4352321690aa259ecfd452744c39"
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/release-guarded.process.json",
+        "bytes": 1427,
+        "sha256": "ea4f39c8aacca9cade5a4695212f94d36d7ab28fd12d05a8fc2c382ed9dd28e5"
+      }
+    },
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "railway60-compile",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "test",
+        "-p",
+        "ironleaf-host",
+        "--lib",
+        "--no-run",
+        "--message-format=json",
+        "--offline",
+        "--locked",
+        "-j",
+        "1"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:33:30.406075+00:00",
+      "wall_bound_seconds": 1200,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 27755,
+      "exit_code": 0,
+      "resource_usage": {
+        "user_cpu_seconds": 0.017019,
+        "system_cpu_seconds": 0.017095,
+        "max_rss_kib": 32140
+      },
+      "ended_utc": "2026-10-20T03:33:30.470145+00:00",
+      "elapsed_seconds": 0.064,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/railway60-compile.stdout.log",
+        "bytes": 7860,
+        "sha256": "5c728dac07f78233126b22c65b4def973101c50bafc8fde8aa988f24ce6fa9f4"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/railway60-compile.stderr.log",
+        "bytes": 73,
+        "sha256": "7684d1a819c7613020f243bddbc3045519cfac3b718e516cfaa8c0b15bb15584"
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/railway60-compile.process.json",
+        "bytes": 1285,
+        "sha256": "8c69f2535ed5b13f661d7ad54ac8e1d2ecb4dc431374b29501d67faf38b56f87"
+      }
+    },
+    {
+      "schema": "ironleaf-cloud-Linux-check-process-v1",
+      "name": "railway60-execute",
+      "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+      "command": [
+        "prlimit",
+        "--cpu=30:30",
+        "--as=1073741824:1073741824",
+        "--nofile=128:128",
+        "--core=0:0",
+        "--",
+        "/workspace/qualification-target/cadence-20261020/debug/deps/ironleaf_host-42eac68adfbf85ac",
+        "railway_real_sixty_seconds_supported_actions_and_graceful_deadline",
+        "--ignored",
+        "--test-threads=1"
+      ],
+      "cwd": "/workspace/Ironleaf-qualification",
+      "started_utc": "2026-10-20T03:33:30.498900+00:00",
+      "wall_bound_seconds": 72,
+      "jobs": 1,
+      "auto_install": false,
+      "timed_out": false,
+      "pid": 27760,
+      "exit_code": 0,
+      "resource_usage": {
+        "user_cpu_seconds": 0.201254,
+        "system_cpu_seconds": 0.016915999999999997,
+        "max_rss_kib": 10624
+      },
+      "ended_utc": "2026-10-20T03:34:30.570100+00:00",
+      "elapsed_seconds": 60.071,
+      "stopped": true,
+      "stdout.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/railway60-execute.stdout.log",
+        "bytes": 234,
+        "sha256": "9b94b3bb6b364b694f6cbe49e83969aa114d22c8a0fd48a6bac45e46de9c83c0"
+      },
+      "stderr.log": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/railway60-execute.stderr.log",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "test_counts": {
+        "groups": 1,
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "receipt_identity": {
+        "path": "/workspace/qualification-evidence/cadence-20261020/railway60-execute.process.json",
+        "bytes": 1480,
+        "sha256": "5982cdd7d3294abb8c6d723b0f52864005cca28862918d807995154a7b355908"
+      },
+      "verified_test_counts": {
+        "groups": 1,
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      }
+    }
+  ],
+  "diff_check": {
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "installed_toolchain_end_hashes": {
+    "cargo": {
+      "path": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+      "bytes": 36160240,
+      "sha256": "e951141cc55a6cd7b9876d187bd30a3720e6086b99413af95e3b8de1cdd72f14"
+    },
+    "rustc": {
+      "path": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc",
+      "bytes": 647376,
+      "sha256": "f3834d26669b03f6855fa54bd2381443123e860167bc0c7a8dd137e5cf6e5e4f"
+    },
+    "cargo-clippy": {
+      "path": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo-clippy",
+      "bytes": 1223088,
+      "sha256": "2d6d576cdd70e29c1c6b6ae8026b35f6295b6bd67e6845552697440d9c3edf15"
+    },
+    "clippy-driver": {
+      "path": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/clippy-driver",
+      "bytes": 16256512,
+      "sha256": "ecf6d74d4e13728405acd3749bff486db899e793b5e3cd179ab663f7fe9d6fe6"
+    },
+    "cargo-fmt": {
+      "path": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo-fmt",
+      "bytes": 2081504,
+      "sha256": "b0f75b88aa96033f3d26f11e8d49599e899dc9cfe305c31c50fd54a7f43feabc"
+    },
+    "rustfmt": {
+      "path": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustfmt",
+      "bytes": 5255360,
+      "sha256": "a3ab6c445b26eda8d7bcfd5cc3f4b068dd7136af96822fd21378fc6fe8c2f2a3"
+    }
+  },
+  "release_artifacts_compile_only": [
+    {
+      "path": "/workspace/qualification-target/cadence-20261020/x86_64-unknown-linux-gnu/release/ironleaf-railway-playtest",
+      "bytes": 8314416,
+      "sha256": "d4d3f65a8ba83749aeedb4693d7b84b514bc4bc41c99d254fa14f5cefe3b5c90"
+    },
+    {
+      "path": "/workspace/qualification-target/cadence-20261020/x86_64-unknown-linux-gnu/release/ironleaf-playtest-host",
+      "bytes": 8397456,
+      "sha256": "953ce38ecda2b0b49da62ac49818f922c4b92597595db2555ff49e7f7fb6f8c3"
+    },
+    {
+      "path": "/workspace/qualification-target/cadence-20261020/x86_64-unknown-linux-gnu/release/ironleaf-playtest-supervisor",
+      "bytes": 634888,
+      "sha256": "0b4f0912246cdd5caeb58498db7a58682967caa230768e39e470c1b0928d1048"
+    }
+  ],
+  "owned_active_processes": [],
+  "original_supervisor_sessions": [
+    43882,
+    61921,
+    13728,
+    52309
+  ],
+  "current_pid": null,
+  "all_original_processes_terminal": true,
+  "compiler_slot2": "finished; available for integration owner to reallocate",
+  "transport": "original handles all returned terminal success; no restart/duplicate",
+  "read_only_identity_denial": {
+    "action": "readlink /proc/23958/exe",
+    "outcome": "denied errno13; not retried",
+    "effect": "no qualification blocker; original process terminal receipt confirmed"
+  },
+  "limitations": [
+    "Actual client acceptance remains pending; failed live405 remains deployed.",
+    "No server/account/reference/JVM runtime, deployment, save mutation, merge, release, or public publication.",
+    "The60s test uses an original mock transport; no complete gather/craft survival-loop or normal Overworld generation claim.",
+    "Native and release checks qualify this Linux checkout and existing libraries; no container deployment acceptance claim.",
+    "No production repair was needed; no new independent patch review is claimed.",
+    "Windows1599/0/1 remains historical; actual Linux workspace count1624/0/1 is independently recorded."
+  ],
+  "next_owner": "01a1574a-0583-75a5-bb0c-fde803d9e004",
+  "live_executor": "01a15207-287d-7dc1-87f3-59ede6a8aa72"
+}

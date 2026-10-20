@@ -1,0 +1,96 @@
+{
+  "schema": "ironleaf-cloud-Linux-qualification-private-relay-manifest-v1",
+  "checked_handoff_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "checked_code_commit": "1569d91c75b0b429f03c3657b17bca56c4a3215f",
+  "seal_sha256": "6a2f7d8e65cd9a1275435dbdcaef796f81d1385a49f175378b3ae9335dba7f60",
+  "original_files": [
+    {
+      "path": "LINUX_QUALIFICATION_SEAL.json",
+      "bytes": 25583,
+      "sha256": "6a2f7d8e65cd9a1275435dbdcaef796f81d1385a49f175378b3ae9335dba7f60"
+    },
+    {
+      "path": "RECEIVING_PREFLIGHT.json",
+      "bytes": 12575,
+      "sha256": "ef359b49405ea355fda01483fea825b7ef15939caabf8b41b50a956f22dcf978"
+    },
+    {
+      "path": "OWNERSHIP_ACTIVATION.json",
+      "bytes": 437,
+      "sha256": "845ba94aa13f29448074716df1aa866f14ac04121b4885c8b52188d1836fe61e"
+    },
+    {
+      "path": "RAILWAY60_RUNNING_IDENTITY.json",
+      "bytes": 3495,
+      "sha256": "9aaa9ba272f379dc7b8be0865402f936715e139d49fbb390a2a1df6772b2bf22"
+    },
+    {
+      "path": "TRANSPORT_RECONCILIATION.json",
+      "bytes": 10207,
+      "sha256": "f6b1d7f8c2f3175ec05cf0fd5390f79cfe83316c319bcc674cabdc401a2c803f"
+    },
+    {
+      "path": "all-target-check.process.json",
+      "bytes": 1112,
+      "sha256": "32f5a90a3427a2168998be0f3efb788f2c3c6d1c220b02c9a6bb9613fc02a7be"
+    },
+    {
+      "path": "format.process.json",
+      "bytes": 1022,
+      "sha256": "c3fa9771740a759bf4804ba2f38e721673f036b02b71a4b258b26542090a33d8"
+    },
+    {
+      "path": "native-isolated-ignored.process.json",
+      "bytes": 1305,
+      "sha256": "b278613ef1bd537605dd318674a5f71cafbc9aa5934f93e15beead707ddf288a"
+    },
+    {
+      "path": "native-isolated-tests.process.json",
+      "bytes": 1320,
+      "sha256": "1c720dd81b2acf0700f3ea8e80225425c3aa39ac33b21dc7e225b31382b2fa82"
+    },
+    {
+      "path": "railway-native-tests.process.json",
+      "bytes": 1297,
+      "sha256": "221ae5170f18daebb1be5e9c701a55075e9a5e6f9ae16ec0aa282ec4c88ed0b6"
+    },
+    {
+      "path": "railway60-compile.process.json",
+      "bytes": 1285,
+      "sha256": "8c69f2535ed5b13f661d7ad54ac8e1d2ecb4dc431374b29501d67faf38b56f87"
+    },
+    {
+      "path": "railway60-execute.process.json",
+      "bytes": 1480,
+      "sha256": "5982cdd7d3294abb8c6d723b0f52864005cca28862918d807995154a7b355908"
+    },
+    {
+      "path": "release-guarded.process.json",
+      "bytes": 1427,
+      "sha256": "ea4f39c8aacca9cade5a4695212f94d36d7ab28fd12d05a8fc2c382ed9dd28e5"
+    },
+    {
+      "path": "release-railway.process.json",
+      "bytes": 1263,
+      "sha256": "21615a3178db002b3ddcee09b6f9416d5555dd610b17d2c2c53c310008695f43"
+    },
+    {
+      "path": "release-workspace.process.json",
+      "bytes": 1111,
+      "sha256": "dd0612a3186b61221e9b0f7161a898f27335cc394bd7956e0397b8be61ac3284"
+    },
+    {
+      "path": "strict-lint.process.json",
+      "bytes": 1134,
+      "sha256": "79450d7ecd9552c26b6d7b382616ed32ea1bf24f8c35d5dd01bfcea137814a6c"
+    },
+    {
+      "path": "workspace-tests.process.json",
+      "bytes": 1224,
+      "sha256": "93fbb7db8e6035abea8bde0fc5082fa605d89ecd321c9c08742ab59dc78ac55a"
+    }
+  ],
+  "contents": "Original unmodified seal,12 process receipts,and4 receiving/ownership/identity metadata files. No product or reference source bodies,binaries,raw logs,credentials,live data or caches copied.",
+  "raw_logs": "Retained in original execution environment; byte lengths/SHA256 cataloged by original process receipts and seal; not included in this relay.",
+  "execution": "No reruns or compilation; slot2 remains released; no release action."
+}

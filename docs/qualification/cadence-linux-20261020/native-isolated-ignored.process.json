@@ -1,0 +1,42 @@
+{
+  "schema": "ironleaf-cloud-Linux-check-process-v1",
+  "name": "native-isolated-ignored",
+  "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "command": [
+    "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+    "test",
+    "--manifest-path",
+    "scratch/native-offline-candidate/Cargo.toml",
+    "--features",
+    "native",
+    "railway_retained_native_cipher_original_workload",
+    "--offline",
+    "--locked",
+    "-j",
+    "1",
+    "--",
+    "--ignored",
+    "--test-threads=1"
+  ],
+  "cwd": "/workspace/Ironleaf-qualification",
+  "started_utc": "2026-10-20T03:30:50.685700+00:00",
+  "wall_bound_seconds": 1200,
+  "jobs": 1,
+  "auto_install": false,
+  "timed_out": false,
+  "pid": 24224,
+  "exit_code": 0,
+  "ended_utc": "2026-10-20T03:30:50.717930+00:00",
+  "elapsed_seconds": 0.032,
+  "stopped": true,
+  "stdout.log": {
+    "path": "/workspace/qualification-evidence/cadence-20261020/native-isolated-ignored.stdout.log",
+    "bytes": 190,
+    "sha256": "465d10875b40f2324ecfa140fdbb1869e29cab8778e0eac8b20404bbd706a9c7"
+  },
+  "stderr.log": {
+    "path": "/workspace/qualification-evidence/cadence-20261020/native-isolated-ignored.stderr.log",
+    "bytes": 220,
+    "sha256": "1808aec4271881f57559a33519406ea0882a65a5a68fdfe4c3e76c6963bf4f3f"
+  }
+}

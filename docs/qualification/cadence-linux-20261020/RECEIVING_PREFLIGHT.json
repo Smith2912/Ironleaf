@@ -1,0 +1,376 @@
+{
+  "schema": "ironleaf-cloud-qualification-receiving-preflight-v1",
+  "recorded_utc": "2026-10-20T03:24:35.114801+00:00",
+  "status": "READY_FOR_PARENT_RECEIPT_ACCEPTANCE_AND_SLOT2_ACTIVATION",
+  "worktree": "/workspace/Ironleaf-qualification",
+  "branch": "codex/cloud-qualification-cadence-20261020",
+  "handoff_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "code_commit": "1569d91c75b0b429f03c3657b17bca56c4a3215f",
+  "worktree_clean": true,
+  "private_repo_verified": {
+    "repository": "Smith2912/Ironleaf",
+    "id": 1403846530,
+    "visibility": "private"
+  },
+  "remote_branch_pin_verified": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "receipt_checks": [
+    {
+      "path": "live405-cadence-Windows-final-1569-20261020.json",
+      "bytes": 26560,
+      "sha256": "200557406ebde164cf254d23ad17ec5141c74921753d594ecac8bb99e763ba8c",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-92cc-independent-review-20261020.json",
+      "bytes": 1367,
+      "sha256": "461ed3a1804fe85c104dca6170699fc61f327be64be48a39d0bba94ec20ce678",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-c2d76-independent-review-20261020.json",
+      "bytes": 1093,
+      "sha256": "595a0059de96aa0cd42b9fd5e6c6078c76d79115a1ac082dee2d746fa9f6b3ce",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-1569-independent-review-20261020.json",
+      "bytes": 773,
+      "sha256": "7d2b78ea70bc1403e366681abd477e86422c72be96319e82d69291d6d9c2729b",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-1569-final-tests-20261020.process.json",
+      "bytes": 1182,
+      "sha256": "b9a3192174f22ce50f685a4790e1e965cd065fdc9f67263e3c4f07269a467daa",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-1569-final-lint-20261020.process.json",
+      "bytes": 1236,
+      "sha256": "6a592d5eefaedea03fb98adcb3bb19acbdb06a41a13167e92aba01304e83708a",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-1569-final-check-20261020.process.json",
+      "bytes": 1198,
+      "sha256": "cdbaf0f6e03927ec8ebcb4eda517975c844273e7958b6f6bb6711907981ecceb",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-1569-final-fmt-20261020.process.json",
+      "bytes": 887,
+      "sha256": "1577f838d616092f99cca7604ef557914210479abec22271795e0d6f8641cb00",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-1569-final-diff-20261020.process.json",
+      "bytes": 847,
+      "sha256": "42401784ee95c6e6f4ba573cea5c3cc7e73f9d38a48b935fe36c91ed3fcb34c0",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-repair-allocation-20261020.json",
+      "bytes": 3491,
+      "sha256": "9d1219a0fffad399e373b15a22502bd3c3d8dac899fa71db75d3778c3de3749a",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-repair-allocation-extension-20261020.json",
+      "bytes": 2130,
+      "sha256": "c24b620105de6a294c17a52c93040c526e3a44c044c65a139d00ea515138b5fb",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-repair-test-allocation-extension-20261020.json",
+      "bytes": 1198,
+      "sha256": "f195d31928f04d3ff135352083190e257222305569956978cd87ee2b81c306bb",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-four-RED-5473faad-20261020.json",
+      "bytes": 5964,
+      "sha256": "5a999ecd7c570787d9e732c933200a9396ab24e5fe8ec0e719d7f61b39cd6335",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-mining-final-tests-20261020.process.json",
+      "bytes": 1188,
+      "sha256": "c4dc8ff95d94bcdbf589f4ba4d6fe2b8e6ef9c403b2e82346ca830e1e804a0d6",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-mining-final-lint-20261020.process.json",
+      "bytes": 1244,
+      "sha256": "2c2fe21254d49adc95f6a6401540d42ac2f3b8de5f1cf28a7632e9d73666e9c0",
+      "verified": true
+    },
+    {
+      "path": "live405-cadence-c2d76-final-lint-20261020.process.json",
+      "bytes": 1241,
+      "sha256": "95e8d82bff5ffb420e5417f35c2a05f41e476813f75aa72a768f8c22c30730be",
+      "verified": true
+    }
+  ],
+  "changed_source_checks": [
+    {
+      "path": "crates/ironleaf-host/src/diagnostic_connection.rs",
+      "blob": "81bde23b966cf2c94b04b8afea59b6dcedfba3a5",
+      "sha256": "4e6ad4aa33779c6b14a8ca3929484625d07a926e7863a80748ed4317840ff04c",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-host/src/gameplay_slice.rs",
+      "blob": "458f14d4415b6b2030eb6cbb15932d3d8a0da51b",
+      "sha256": "c4daacd5615f32649252e5d977d260d330a6f844a9429b8faf3ad57a0269e82c",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-host/src/motion_ingress.rs",
+      "blob": "55a623d39458d56231b131f6b7044ef76f7fb438",
+      "sha256": "ce7d42f53ee5ea82b033511206d1d136abb40d5de108e95719219854824a9f75",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-host/src/slice.rs",
+      "blob": "dda7a3281aff89e94f7c6d1b2de66bcf492188ca",
+      "sha256": "d52e72621c275033af712ed179eb9110fce91fc4f544b44a000ccf36ce294c5c",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-host/src/tick_scheduler.rs",
+      "blob": "9d276a24d4cd238f673092ba1eaeb723e81c9c41",
+      "sha256": "255c3dcb721b75e615467c31e37d414963bdca1566b94fe23de3e8e0f4c25b19",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-host/tests/resource_motion_tick.rs",
+      "blob": "3f6ed8016c797b1541342c5028cca6d95e756563",
+      "sha256": "1a9a75d1bd5f2a2f0b5f20df39e788327742e7817623db0366242d5a9e9e2fd9",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-integration/src/action_sequence.rs",
+      "blob": "19cc90b80a6a6f177d453325ef5450cd79f0556e",
+      "sha256": "17bc81811e11f357fcd083c572f50c1b383a90d44e52619823b04b8905e8e287",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-integration/src/fractional_survival.rs",
+      "blob": "ce79b5fd646fd34236b7924b34cb0afe57eac6e6",
+      "sha256": "ff49ea93b09b02e3dfe897c9bbe8db2262d481089bb36c8b0581d45a607e496e",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-integration/src/mining_progress.rs",
+      "blob": "7763f5d8798073f7f5c335f438ca72ab155096f5",
+      "sha256": "f23fba9ac1dde6f24c0e22441fda277e061e3c7ee904c2be76d56858cf22c34c",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/resource_cadence_yard_tests.rs",
+      "blob": "3f3d3c63a1a6768f0fb35469345a8d3230253fb3",
+      "sha256": "af9392e9c46fe47067c7bbe30c7a5117aca0d32eb9e9b9fde4876310ec92d0a3",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/resource_yard_tests.rs",
+      "blob": "46bc3131bb58b9063d9dec1bc5a1c22cc09a1428",
+      "sha256": "2f9f0cf116c8eb30ad84bd7347e6d17dcb6e3a329acbf966d45cd2c60aa0116e",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/session_loop.rs",
+      "blob": "213845ed2b88c645b58f23237b51308c4ffee604",
+      "sha256": "bf26305ee5e94de7b0159e4fd310663448c571668de617a8f3e92b8052819085",
+      "verified": true
+    },
+    {
+      "path": "crates/ironleaf-sim/src/player_motion.rs",
+      "blob": "4a079f76b958579fe7826fc6e4cad758244f8a04",
+      "sha256": "e54616298ef105bd100621f3907ff82f1bf4135e7fe77b9e0368f624b533ac33",
+      "verified": true
+    },
+    {
+      "path": "docs/RC405_CADENCE_REPAIR.md",
+      "blob": "c41082a71fb26e131d3d4ae6bd863e027555fde2",
+      "sha256": "564ba7cdf23555c7cebfb5f78670f885a66e02e4a2b8cb3d7178945c8e0468b4",
+      "verified": true
+    }
+  ],
+  "source_roots": {
+    "crates": {
+      "actual": "d0bc85fb413108ba2c504b616179c55d89b42b86",
+      "sealed": "d0bc85fb413108ba2c504b616179c55d89b42b86",
+      "verified": true
+    },
+    "scratch": {
+      "actual": "f78d5e81b0c2ca74efa06ee2ae73bbdec28c413b",
+      "sealed": "f78d5e81b0c2ca74efa06ee2ae73bbdec28c413b",
+      "verified": true
+    },
+    "Cargo.toml": {
+      "actual": "121ab163d28f3f73feef256bde96d15883fd281a",
+      "sealed": "121ab163d28f3f73feef256bde96d15883fd281a",
+      "verified": true
+    },
+    "Cargo.lock": {
+      "actual": "8271f9536186e8ab174e763762edf080e6e5c76c",
+      "sealed": "8271f9536186e8ab174e763762edf080e6e5c76c",
+      "verified": true
+    }
+  },
+  "toolchain": {
+    "rustc": "1.99.0 b940084d7",
+    "cargo": "1.99.0 5f94df478",
+    "bin": "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin",
+    "automatic_install": false,
+    "selection": "stable-x86_64-unknown-linux-gnu"
+  },
+  "dependencies": {
+    "initial_offline_fetch": "exit101: getrandom missing",
+    "authorized_locked_network_fetch": "exit0; no source or lock change",
+    "subsequent_locked_offline_fetch": "exit0"
+  },
+  "reference": {
+    "repository": "Smith2912/minecraft-server-reference",
+    "pin": "70d6596173e53d4191e0b815ccc6f1af45bda098",
+    "route": "authenticated GitHub connector",
+    "read": [
+      "AGENTS.md",
+      "INDEX.md",
+      "PROVENANCE.json"
+    ],
+    "version": "26.3/protocol777/world5023/Java25",
+    "game_code_read": "No compatibility diagnosis or implementation performed during receiving preflight; bounded relevant code study precedes any such diagnosis."
+  },
+  "guidance_pin": "98fee01c40ad2b7b74161e56717e080cf4a07038",
+  "native_prefix": "/workspace/tooling/openssl-3.5.9",
+  "native_library_sha256": "9761787211f072a53ca6477f71a2d9ba9813456208b4f785983f74b82e8db906",
+  "check_plan": [
+    [
+      "workspace-tests",
+      "test",
+      "--workspace"
+    ],
+    [
+      "strict-lint",
+      "clippy",
+      "--workspace",
+      "--all-targets",
+      "--",
+      "-D",
+      "warnings"
+    ],
+    [
+      "all-target-check",
+      "check",
+      "--workspace",
+      "--all-targets"
+    ],
+    [
+      "format",
+      "fmt",
+      "--all",
+      "--",
+      "--check"
+    ],
+    [
+      "railway-native-tests",
+      "test",
+      "-p",
+      "ironleaf-playtest-host",
+      "--features",
+      "railway-playtest",
+      "--",
+      "--test-threads=1"
+    ],
+    [
+      "native-isolated-tests",
+      "test",
+      "--manifest-path",
+      "scratch/native-offline-candidate/Cargo.toml",
+      "--features",
+      "native",
+      "--",
+      "--test-threads=1"
+    ],
+    [
+      "native-isolated-ignored",
+      "test",
+      "--manifest-path",
+      "scratch/native-offline-candidate/Cargo.toml",
+      "--features",
+      "native",
+      "railway_retained_native_cipher_original_workload",
+      "--",
+      "--ignored",
+      "--test-threads=1"
+    ],
+    [
+      "release-workspace",
+      "build",
+      "--workspace",
+      "--release"
+    ],
+    [
+      "release-railway",
+      "build",
+      "--release",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-p",
+      "ironleaf-playtest-host",
+      "--features",
+      "railway-playtest",
+      "--bin",
+      "ironleaf-railway-playtest"
+    ],
+    [
+      "release-guarded",
+      "build",
+      "--release",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-p",
+      "ironleaf-playtest-host",
+      "--features",
+      "guarded-launch",
+      "--bin",
+      "ironleaf-playtest-host",
+      "--bin",
+      "ironleaf-playtest-supervisor"
+    ],
+    [
+      "railway60-compile",
+      "test",
+      "-p",
+      "ironleaf-host",
+      "--lib",
+      "--no-run",
+      "--message-format=json"
+    ],
+    [
+      "railway60-execute",
+      "<compiled-host-test-binary>",
+      "railway_real_sixty_seconds_supported_actions_and_graceful_deadline",
+      "--ignored",
+      "--test-threads=1"
+    ]
+  ],
+  "plan_rules": [
+    "No compiler before parent receipt acceptance activates conditional slot2.",
+    "Strictly sequential; Cargo commands except fmt receive --offline --locked -j1 before --.",
+    "Direct verified installed binaries; toolchain bin first PATH; RUSTUP_AUTO_INSTALL=0; explicit RUSTUP_TOOLCHAIN/RUSTC/RUSTDOC; CARGO_BUILD_JOBS=1.",
+    "Isolated target/temp/evidence roots; no reference/JVM/network runtime.",
+    "Each compiler check has maximum1200s wall; preserve actual terminal process/log/hash receipts.",
+    "Native features use explicit qualified prefix and LD_LIBRARY_PATH; do not use system3.5.7 fallback.",
+    "Explicit60s binary runs after compile under72s wall,30CPU seconds,1GiB address-space,128FD,zero-core.",
+    "Native ordinary and ignored tests use separate fresh processes; do not bypass one-init guard."
+  ],
+  "compiler_runs_started": 0,
+  "tests_executed": 0,
+  "ownership_cutover": "pending parent receipt acceptance",
+  "slot": "conditional slot2 from cloud integration; not activated",
+  "client_acceptance": "pending; prior live405 failed",
+  "live_actions": false
+}

@@ -1,0 +1,44 @@
+{
+  "schema": "ironleaf-cloud-Linux-check-process-v1",
+  "name": "railway60-compile",
+  "source_commit": "5fcd73d88af055870abf0a5451fbb272926bddc6",
+  "command": [
+    "/workspace/tooling/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+    "test",
+    "-p",
+    "ironleaf-host",
+    "--lib",
+    "--no-run",
+    "--message-format=json",
+    "--offline",
+    "--locked",
+    "-j",
+    "1"
+  ],
+  "cwd": "/workspace/Ironleaf-qualification",
+  "started_utc": "2026-10-20T03:33:30.406075+00:00",
+  "wall_bound_seconds": 1200,
+  "jobs": 1,
+  "auto_install": false,
+  "timed_out": false,
+  "pid": 27755,
+  "exit_code": 0,
+  "resource_usage": {
+    "user_cpu_seconds": 0.017019,
+    "system_cpu_seconds": 0.017095,
+    "max_rss_kib": 32140
+  },
+  "ended_utc": "2026-10-20T03:33:30.470145+00:00",
+  "elapsed_seconds": 0.064,
+  "stopped": true,
+  "stdout.log": {
+    "path": "/workspace/qualification-evidence/cadence-20261020/railway60-compile.stdout.log",
+    "bytes": 7860,
+    "sha256": "5c728dac07f78233126b22c65b4def973101c50bafc8fde8aa988f24ce6fa9f4"
+  },
+  "stderr.log": {
+    "path": "/workspace/qualification-evidence/cadence-20261020/railway60-compile.stderr.log",
+    "bytes": 73,
+    "sha256": "7684d1a819c7613020f243bddbc3045519cfac3b718e516cfaa8c0b15bb15584"
+  }
+}
