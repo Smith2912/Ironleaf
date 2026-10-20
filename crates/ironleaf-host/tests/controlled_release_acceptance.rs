@@ -385,7 +385,7 @@ fn record(owner: CandidateBootstrap) -> Result<SessionCustody, String> {
         SessionCustody::from_motion_parts(owner.into_session_parts().map_err(show)?, [7; 16]);
     let record = saved.record([3; 16]).map_err(show)?;
     let encoded = encode_playable_record(&record, LIMITS).map_err(show)?;
-    assert_eq!(encoded.get(4), Some(&3));
+    assert_eq!(encoded.get(4), Some(&5));
     let decoded = decode_playable_record(&encoded, LIMITS).map_err(show)?;
     assert_eq!(decoded, record);
     assert_eq!(

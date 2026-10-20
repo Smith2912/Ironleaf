@@ -319,7 +319,7 @@ fn cooldown_v5_and_legacy_v3_migration_preserve_resource_input_and_association_b
         assert_eq!(legacy.len() + 1, current.len());
         assert_eq!(&legacy[motion_start + 45..], &current[motion_start + 46..]);
         let mut expected = record.clone();
-        expected.motions[0].jump_delay = if flags & 0x12 == 0x12 { 10 } else { 0 };
+        expected.motions[0].jump_delay = if flags & 2 != 0 { 10 } else { 0 };
         let exact = PlayableLimits {
             maximum_bytes: legacy.len(),
             ..LIMITS

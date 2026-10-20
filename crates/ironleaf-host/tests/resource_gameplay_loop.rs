@@ -214,7 +214,7 @@ fn roundtrip(parts: FractionalSessionParts) -> Result<SessionCustody, String> {
     let custody = SessionCustody::from_motion_parts(parts, ID);
     let record = custody.record(WORLD).map_err(show)?;
     let bytes = encode_playable_record(&record, LIMITS).map_err(show)?;
-    assert_eq!(bytes.get(4), Some(&3));
+    assert_eq!(bytes.get(4), Some(&5));
     let decoded = decode_playable_record(&bytes, LIMITS).map_err(show)?;
     assert_eq!(decoded, record);
     assert_eq!(

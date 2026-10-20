@@ -459,3 +459,50 @@ fn malformed_motion_and_rotation_preserve_new_and_replacement_state()
     }
     Ok(())
 }
+
+#[test]
+fn correction_custody_includes_nonzero_jump_delay_and_rejects_invalid_delay()
+-> Result<(), TeleportPendingError> {
+    let mut exact = stamp();
+    exact.snapshot.jump_delay = 7;
+    let mut owner = TeleportPending::new();
+    let pending = owner.stage_motion_new(exact, ROTATION, 7, 9)?.commit();
+    for delay in [0, 6, 8, 10] {
+        let mut changed = exact;
+        changed.snapshot.jump_delay = delay;
+        assert_ne!(changed, exact);
+        assert_eq!(
+            owner.stage_motion_ack(1, 7, 9, changed).err(),
+            Some(TeleportPendingError::MotionMismatch)
+        );
+        assert_eq!(owner.pending(), Some(pending));
+        assert_eq!(owner.last_id(), 1);
+    }
+    for delay in [11, 255] {
+        let mut invalid = exact;
+        invalid.snapshot.jump_delay = delay;
+        assert_eq!(
+            owner.stage_motion_ack(1, 7, 9, invalid).err(),
+            Some(TeleportPendingError::InvalidMotion)
+        );
+        assert_eq!(
+            owner
+                .stage_motion_replacement(invalid, ROTATION, 7, 9)
+                .err(),
+            Some(TeleportPendingError::InvalidMotion)
+        );
+        assert_eq!(owner.pending(), Some(pending));
+        let mut empty = TeleportPending::new();
+        assert_eq!(
+            empty.stage_motion_new(invalid, ROTATION, 7, 9).err(),
+            Some(TeleportPendingError::InvalidMotion)
+        );
+        assert_eq!(empty.last_id(), 0);
+        assert_eq!(empty.pending(), None);
+    }
+    drop(owner.stage_motion_ack(1, 7, 9, exact)?);
+    assert_eq!(owner.pending(), Some(pending));
+    owner.stage_motion_ack(1, 7, 9, exact)?.commit();
+    assert_eq!(owner.pending(), None);
+    Ok(())
+}

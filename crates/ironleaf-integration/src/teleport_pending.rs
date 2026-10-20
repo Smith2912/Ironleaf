@@ -18,6 +18,7 @@ impl PartialEq for MotionStamp {
             && self.snapshot.vertical_velocity.to_bits()
                 == other.snapshot.vertical_velocity.to_bits()
             && self.snapshot.grounded == other.snapshot.grounded
+            && self.snapshot.jump_delay == other.snapshot.jump_delay
             && self.snapshot.jump_held == other.snapshot.jump_held
             && self.snapshot.controls == other.snapshot.controls
     }
@@ -26,7 +27,8 @@ impl Eq for MotionStamp {}
 impl MotionStamp {
     fn validate(self) -> Result<(), TeleportPendingError> {
         let snapshot = self.snapshot;
-        if snapshot.position.iter().any(|value| !value.is_finite())
+        if snapshot.jump_delay > 10
+            || snapshot.position.iter().any(|value| !value.is_finite())
             || !snapshot.vertical_velocity.is_finite()
             || snapshot.vertical_velocity.abs() > 4.0
             || snapshot.grounded

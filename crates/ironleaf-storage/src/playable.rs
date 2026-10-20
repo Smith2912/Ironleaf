@@ -392,11 +392,11 @@ fn raw_identity(input: &[u8]) -> Result<IdentityEntry, PlayableError> {
 fn raw_motion(input: &[u8], width: usize) -> Result<MotionEntry, PlayableError> {
     let flags = field::<1>(input, 44)?[0];
     // Old motion records retained input but had no timer. Its exact value is
-    // unrecoverable: conservatively prevent a held/requested jump from receiving
+    // unrecoverable: conservatively prevent a previously held jump from receiving
     // a fresh immediate jump. This does not reinterpret any reserved flag bit.
     let jump_delay = if width == MOTION_BYTES {
         field::<1>(input, 45)?[0]
-    } else if flags & 0x12 == 0x12 {
+    } else if flags & 2 != 0 {
         10
     } else {
         0

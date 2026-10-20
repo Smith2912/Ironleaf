@@ -278,3 +278,103 @@ fn retained_snapshot_is_exact_custody_without_profile_or_geometry_assertion() ->
     assert_eq!(saved, before);
     Ok(())
 }
+
+#[test]
+fn legacy_controls_only_release_then_repress_cannot_refill_jump_before_a_tick() -> Result<(), String>
+{
+    let snapshot = MotionSnapshot {
+        position: [0.5, 1.0, 0.5],
+        vertical_velocity: 0.0,
+        grounded: true,
+        jump_held: true,
+        jump_delay: 7,
+        controls: GroundControls::default(),
+    };
+    let mut continuous =
+        PlayerMotionState::restore(profile()?, snapshot, 0, floor).map_err(show)?;
+    let original = record(&continuous);
+    let mut legacy = encode_playable_record(&original, LIMITS).map_err(show)?;
+    assert_eq!(legacy[4], 4);
+    assert_eq!(legacy.pop(), Some(7)); // Exactly one appended cooldown byte.
+    legacy[4] = 2;
+    let decoded = decode_playable_record(&legacy, LIMITS).map_err(show)?;
+    assert_eq!(decoded.actors, original.actors);
+    assert_eq!(decoded.identities, original.identities);
+    assert_eq!(decoded.world, original.world);
+    let saved = retained_motion(&decoded, LIMITS, 0)
+        .map_err(show)?
+        .ok_or("motion")?;
+    assert!(saved.jump_held);
+    assert!(!saved.controls.jump_requested);
+    assert_eq!(saved.jump_delay, 10);
+    let mut resumed = restore_motion(&decoded, LIMITS, 0, profile()?, 100, floor)
+        .map_err(show)?
+        .ok_or("restored")?;
+    let held = GroundControls {
+        jump_requested: true,
+        ..GroundControls::default()
+    };
+    continuous
+        .prepare_controls(held, floor)
+        .map_err(show)?
+        .commit();
+    for _ in 0..20 {
+        resumed
+            .prepare_controls(held, floor)
+            .map_err(show)?
+            .commit();
+    }
+    assert_eq!(resumed.snapshot().jump_delay, 10);
+    assert_eq!(resumed.tick(), 100);
+    assert!(
+        !continuous
+            .prepare_step(1, [0.0; 2], 256, floor)
+            .map_err(show)?
+            .commit()
+            .jumped
+    );
+    assert!(
+        !resumed
+            .prepare_step(101, [0.0; 2], 256, floor)
+            .map_err(show)?
+            .commit()
+            .jumped
+    );
+    // An actual released step resets both eligibility states, so conservative
+    // migration cannot permanently suppress a later legitimate jump.
+    continuous
+        .prepare_controls(GroundControls::default(), floor)
+        .map_err(show)?
+        .commit();
+    resumed
+        .prepare_controls(GroundControls::default(), floor)
+        .map_err(show)?
+        .commit();
+    continuous
+        .prepare_step(2, [0.0; 2], 256, floor)
+        .map_err(show)?
+        .commit();
+    resumed
+        .prepare_step(102, [0.0; 2], 256, floor)
+        .map_err(show)?
+        .commit();
+    continuous
+        .prepare_controls(held, floor)
+        .map_err(show)?
+        .commit();
+    resumed
+        .prepare_controls(held, floor)
+        .map_err(show)?
+        .commit();
+    let a = continuous
+        .prepare_step(3, [0.0; 2], 256, floor)
+        .map_err(show)?
+        .commit();
+    let b = resumed
+        .prepare_step(103, [0.0; 2], 256, floor)
+        .map_err(show)?
+        .commit();
+    assert!(a.jumped && b.jumped);
+    assert_eq!(a.snapshot, b.snapshot);
+    Ok(())
+}

@@ -830,7 +830,7 @@ fn old_v2_preserves_all_input_bits_and_migrates_unknown_timer_without_refill() -
         let before = input.clone();
         let bytes = version_two(&input, &input.motions)?;
         let mut expected = input.clone();
-        expected.motions[0].jump_delay = if flags & 0x12 == 0x12 { 10 } else { 0 };
+        expected.motions[0].jump_delay = if flags & 2 != 0 { 10 } else { 0 };
         let exact = PlayableLimits {
             maximum_bytes: bytes.len(),
             ..LIMITS
