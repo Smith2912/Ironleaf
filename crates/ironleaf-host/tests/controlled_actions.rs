@@ -1086,3 +1086,599 @@ fn progression_from(mut owner: SliceHost) -> Result<(SliceHost, MiningProgress, 
     );
     Ok((owner, progress, seq))
 }
+
+// Follow-up fixtures remain original semantic, in-memory tests. Every item is
+// harvested/crafted through this one owner; no inventory/source budget is granted.
+fn followup_config() -> Result<Config, String> {
+    let profile = SurvivalResourceProfile::new(
+        items(),
+        [
+            BlockState(0),
+            BlockState(10),
+            BlockState(11),
+            BlockState(12),
+            BlockState(13),
+            BlockState(14),
+        ],
+        RecipeRules::new(11, 19, 23).map_err(show)?,
+        4,
+    )
+    .map_err(show)?
+    .with_protected_solid(BlockState(99))
+    .map_err(show)?;
+    let row = [
+        Cell::new(Breakability::Break, true, 2, 4, 0).map_err(show)?,
+        Cell::new(Breakability::Break, true, 2, 4, 0).map_err(show)?,
+        Cell::new(Breakability::Break, true, 2, 4, 2).map_err(show)?,
+        Cell::new(Breakability::Break, true, 2, 4, 3).map_err(show)?,
+    ];
+    Config::new(profile)
+        .with_mining_policy(Policy::new(profile, [row; 5], 100, 3).map_err(show)?)
+        .map_err(show)
+}
+fn followup_host(
+    entries: Vec<(LocalBlockPos, BlockState)>,
+    actor: BlockPos,
+    cfg: Config,
+) -> Result<SliceHost, String> {
+    let editor = ChunkEditor::new(
+        ChunkSnapshot {
+            position: ChunkPos { x: -1, z: -1 },
+            default_state: BlockState(0),
+            entries,
+        },
+        4096,
+    )
+    .map_err(show)?;
+    let owner = FractionalSurvival::new_controlled(
+        editor,
+        ActorState {
+            position: actor,
+            inventory: Inventory::new(41, 41, cfg.profile().stack_limit()).map_err(show)?,
+        },
+        context(),
+        cfg,
+    )
+    .map_err(show)?;
+    let mut host = SliceHost::from_controlled_owner(owner).map_err(|_| "followup adopt")?;
+    host.enable_motion(motion_profile()?).map_err(show)?;
+    assert!(
+        host.actor()
+            .map_err(show)?
+            .inventory
+            .slots()
+            .iter()
+            .all(Option::is_none)
+    );
+    Ok(host)
+}
+fn tracker_state(p: &MiningProgress) -> String {
+    // Equality witness only; literal sequence/item/world expectations are separate.
+    format!(
+        "{:?}/{:?}/{:?}/{:?}",
+        p.attempt(),
+        p.pending_finish(),
+        p.last_sequence(),
+        p.pending_ack()
+    )
+}
+#[test]
+fn followup_six_faces_both_hands_discard_retry_and_replay_at_negative_chunk_edges()
+-> Result<(), String> {
+    // face, support x/z, target x/y/z, actor x/z, earned-log x/z.
+    let cases = [
+        (0, 8, 8, 8, 1, 8, 8, 10, 7, 10),
+        (1, 8, 8, 8, 3, 8, 8, 10, 7, 10),
+        (2, 8, 1, 8, 2, 0, 8, 2, 7, 2),
+        (3, 8, 14, 8, 2, 15, 8, 12, 7, 12),
+        (4, 1, 8, 0, 2, 8, 2, 8, 2, 7),
+        (5, 14, 8, 15, 2, 8, 12, 8, 12, 7),
+    ];
+    for (face, sx, sz, tx, ty, tz, ax, az, lx, lz) in cases {
+        for offhand in [false, true] {
+            let mut entries = protected();
+            entries.push((LocalBlockPos { x: sx, y: 2, z: sz }, BlockState(99)));
+            entries.push((LocalBlockPos { x: lx, y: 1, z: lz }, BlockState(10)));
+            entries.push((LocalBlockPos { x: lx, y: 2, z: lz }, BlockState(10)));
+            entries.sort_by_key(|v| (v.0.x, v.0.y, v.0.z));
+            let mut host = followup_host(entries, pos(ax, 1, az), config()?)?;
+            let mut p = host.controlled_mining_progress().map_err(show)?;
+            let mut seq = 0;
+            harvest(
+                &mut host,
+                &mut p,
+                &mut seq,
+                pos(i32::from(lx), 1, i32::from(lz)),
+                2,
+            )?;
+            harvest(
+                &mut host,
+                &mut p,
+                &mut seq,
+                pos(i32::from(lx), 2, i32::from(lz)),
+                2,
+            )?;
+            assert_eq!(seq, 4);
+            assert_eq!(count(&host, items().log)?, 2);
+            if offhand {
+                action(
+                    &mut host,
+                    ControlledAction::Inventory(InventoryAction::SwapOffhand { slot: 0 }),
+                )?;
+            }
+            let before = seen(&host)?;
+            assert_eq!(
+                before.resources.source,
+                MaterialUnits { wood: 16, stone: 0 }
+            );
+            assert_eq!(before.resources.destroyed, MaterialUnits::default());
+            let history = tracker_state(&p);
+            let support = pos(i32::from(sx), 2, i32::from(sz));
+            let target = pos(i32::from(tx), ty, i32::from(tz));
+            assert_eq!(host.editor().block(target).map_err(show)?, BlockState(0));
+            {
+                let candidate = host
+                    .prepare_controlled_placement(&mut p, before.request, 5, support, face, offhand)
+                    .map_err(show)?;
+                assert_eq!(
+                    candidate.inventory().slots()[if offhand { 40 } else { 0 }].map(Stack::count),
+                    Some(1)
+                );
+                assert!(matches!(
+                    encoded(&candidate, 1),
+                    Err(SurvivalProjectionError::Inventory(
+                        InventoryCodecError::PayloadLimit
+                    ))
+                ));
+                drop(candidate);
+            }
+            assert_eq!(seen(&host)?, before);
+            assert_eq!(tracker_state(&p), history);
+            let candidate = host
+                .prepare_controlled_placement(&mut p, before.request, 5, support, face, offhand)
+                .map_err(show)?;
+            let wire = content(&encoded(&candidate, 512).map_err(show)?)?;
+            assert_eq!(
+                wire.slots[if offhand { 45 } else { 36 }].map(|s| (s.item_id, s.count)),
+                Some((501, 1))
+            );
+            assert_eq!(wire.slots.iter().flatten().count(), 1);
+            assert!(wire.carried.is_none());
+            candidate.commit();
+            let after = seen(&host)?;
+            assert_eq!(host.editor().block(target).map_err(show)?, BlockState(10));
+            assert_eq!(host.editor().block(support).map_err(show)?, BlockState(99));
+            let mut expected = protected();
+            expected.push((LocalBlockPos { x: sx, y: 2, z: sz }, BlockState(99)));
+            expected.push((
+                LocalBlockPos {
+                    x: tx,
+                    y: ty,
+                    z: tz,
+                },
+                BlockState(10),
+            ));
+            expected.sort_by_key(|v| (v.0.x, v.0.y, v.0.z));
+            assert_eq!(after.world.entries, expected);
+            assert_eq!(after.world_revision, before.world_revision + 1);
+            assert_eq!(after.actor_revision, before.actor_revision + 1);
+            assert_eq!(after.actions, before.actions + 1);
+            assert_eq!(count(&host, items().log)?, 1);
+            assert_eq!(after.inventory.slots().iter().flatten().count(), 1);
+            assert_eq!(
+                after.inventory.slots()[if offhand { 40 } else { 0 }]
+                    .map(|s| (s.item(), s.count())),
+                Some((items().log, 1))
+            );
+            assert_eq!(after.resources.source, MaterialUnits { wood: 16, stone: 0 });
+            assert_eq!(after.resources.destroyed, MaterialUnits::default());
+            assert_eq!(after.resources.tools, [ToolBudget::default(); 2]);
+            assert_eq!(after.ground, before.ground);
+            assert_eq!(p.last_sequence(), Some(5));
+            assert!(matches!(
+                host.prepare_controlled_placement(
+                    &mut p,
+                    before.request,
+                    3,
+                    support,
+                    face,
+                    offhand
+                ),
+                Err(ControlledError::Stale)
+            ));
+            assert!(
+                host.prepare_controlled_placement(&mut p, after.request, 5, support, face, offhand)
+                    .is_err()
+            );
+            let alternate_face = if face == 0 { 1 } else { 0 };
+            assert!(matches!(
+                host.prepare_controlled_placement(
+                    &mut p,
+                    after.request,
+                    5,
+                    support,
+                    alternate_face,
+                    offhand
+                ),
+                Err(ControlledError::Sequence(_))
+            ));
+            assert_eq!(seen(&host)?, after);
+            assert_eq!(p.last_sequence(), Some(5));
+        }
+    }
+    Ok(())
+}
+fn item_slot(host: &SliceHost, item: ItemId) -> Result<usize, String> {
+    host.actor().map_err(show)?.inventory.slots()[..36]
+        .iter()
+        .position(|s| s.is_some_and(|s| s.item() == item))
+        .ok_or("item missing".into())
+}
+fn full_earned_table() -> Result<SliceHost, String> {
+    let mut entries = protected();
+    entries.push((LocalBlockPos { x: 8, y: 1, z: 8 }, BlockState(99)));
+    let mut logs = Vec::new();
+    // Twenty original logs all lie inside the existing two-unit pickup sphere.
+    // Actor feet are at y2; the protected center supports the actor throughout.
+    for y in [1, 2, 3] {
+        for x in 7..=9 {
+            for z in 7..=9 {
+                if (x, z) == (8, 8) || (y == 3 && x != 8 && z != 8) {
+                    continue;
+                }
+                logs.push(pos(i32::from(x), y, i32::from(z)));
+                entries.push((LocalBlockPos { x, y, z }, BlockState(10)));
+            }
+        }
+    }
+    assert_eq!(logs.len(), 20);
+    entries.sort_by_key(|v| (v.0.x, v.0.y, v.0.z));
+    let mut host = followup_host(entries, pos(8, 2, 8), followup_config()?)?;
+    let mut p = host.controlled_mining_progress().map_err(show)?;
+    let mut sequence = 0;
+    for target in logs {
+        harvest(&mut host, &mut p, &mut sequence, target, 2)?;
+    }
+    assert_eq!(count(&host, items().log)?, 20);
+    // One earned log -> four planks -> one table, without creating an item.
+    let slot = item_slot(&host, items().log)?;
+    click(&mut host, slot, false)?;
+    click(&mut host, 36, true)?;
+    click(&mut host, slot, false)?;
+    action(&mut host, ControlledAction::TakeRecipe)?;
+    for cell in 36..40 {
+        click(&mut host, cell, true)?;
+    }
+    action(&mut host, ControlledAction::TakeRecipe)?;
+    click(&mut host, 40, false)?;
+    sequence += 1;
+    host.prepare_controlled_placement(
+        &mut p,
+        host.controlled_request().map_err(show)?,
+        sequence,
+        pos(8, 0, 9),
+        1,
+        true,
+    )
+    .map_err(show)?
+    .commit();
+    for _ in 0..19 {
+        if host.actor().map_err(show)?.inventory.slots()[36].is_none() {
+            let slot = item_slot(&host, items().log)?;
+            click(&mut host, slot, false)?;
+            click(&mut host, 36, false)?;
+        }
+        action(&mut host, ControlledAction::QuickTakeRecipe)?;
+    }
+    assert_eq!(count(&host, items().planks)?, 76);
+    action(&mut host, ControlledAction::OpenTable(pos(8, 1, 9)))?;
+    // Reserve four earned planks, then turn72 planks into144 storage sticks.
+    let slot = item_slot(&host, items().planks)?;
+    action(
+        &mut host,
+        ControlledAction::Inventory(InventoryAction::SwapOffhand { slot }),
+    )?;
+    for _ in 0..36 {
+        if host
+            .borrow_controlled_snapshot()
+            .map_err(show)?
+            .table()
+            .is_empty()
+        {
+            let slot = item_slot(&host, items().planks)?;
+            click(&mut host, slot, false)?;
+            for cell in [41, 41, 44, 44] {
+                click(&mut host, cell, true)?;
+            }
+        }
+        action(&mut host, ControlledAction::QuickTakeRecipe)?;
+    }
+    click(&mut host, 40, false)?;
+    for cell in [41, 41, 44, 44] {
+        click(&mut host, cell, true)?;
+    }
+    action(&mut host, ControlledAction::TakeRecipe)?;
+    assert_full_table(&host)?;
+    Ok(host)
+}
+fn assert_full_table(host: &SliceHost) -> Result<(), String> {
+    let s = seen(host)?;
+    assert!(
+        s.inventory.slots()[..36]
+            .iter()
+            .all(|v| v.is_some_and(|s| s.item() == items().stick && s.count() == 4))
+    );
+    assert!(s.inventory.slots()[36..].iter().all(Option::is_none));
+    assert_eq!(
+        s.menu.cursor().map(|s| (s.item(), s.count())),
+        Some((items().stick, 4))
+    );
+    assert_eq!(
+        s.table.cells()[0].map(|s| (s.item(), s.count())),
+        Some((items().planks, 1))
+    );
+    assert_eq!(
+        s.table.cells()[3].map(|s| (s.item(), s.count())),
+        Some((items().planks, 1))
+    );
+    for cell in [1, 2, 4, 5, 6, 7, 8] {
+        assert!(s.table.cells()[cell].is_none());
+    }
+    assert_eq!(count(host, items().stick)?, 148);
+    assert_eq!(count(host, items().planks)?, 0);
+    assert_eq!(
+        s.resources.source,
+        MaterialUnits {
+            wood: 160,
+            stone: 0
+        }
+    );
+    assert_eq!(s.resources.destroyed, MaterialUnits::default());
+    assert_eq!(s.resources.tools, [ToolBudget::default(); 2]);
+    assert!(s.ground.entries.is_empty());
+    assert_eq!((s.ground.tick, s.ground.next_id), (100, 21));
+    let mut expected = protected();
+    expected.push((LocalBlockPos { x: 8, y: 1, z: 8 }, BlockState(99)));
+    expected.push((LocalBlockPos { x: 8, y: 1, z: 9 }, BlockState(14)));
+    expected.sort_by_key(|v| (v.0.x, v.0.y, v.0.z));
+    assert_eq!(s.world.entries, expected);
+    // Literal budget: storage144 + cursor4 + table2*2 + placed table8 =160.
+    let custody_wood = s
+        .inventory
+        .slots()
+        .iter()
+        .flatten()
+        .chain(s.menu.cursor().iter())
+        .chain(s.table.cells().iter().flatten())
+        .try_fold(0_u64, |sum, stack| {
+            let units = if stack.item() == items().stick {
+                1
+            } else if stack.item() == items().planks {
+                2
+            } else {
+                return Err("unexpected capacity fixture item".to_string());
+            };
+            Ok(sum + u64::from(stack.count()) * units)
+        })?;
+    assert_eq!(custody_wood, 152);
+    assert_eq!(custody_wood + 8, 160);
+    Ok(())
+}
+#[test]
+fn followup_full_inventory_result_close_failure_and_stale_retry_conserve_earned_inputs()
+-> Result<(), String> {
+    use ironleaf_sim::inventory::{InventoryError, InventoryTransactionError, RecipeTakeError};
+    let mut host = full_earned_table()?;
+    let before = seen(&host)?;
+    for _ in 0..2 {
+        assert!(matches!(
+            host.prepare_controlled_inventory(before.request, ControlledAction::TakeRecipe),
+            Err(ControlledError::Recipe(RecipeTakeError::OutputCapacity))
+        ));
+        assert!(matches!(
+            host.prepare_controlled_inventory(before.request, ControlledAction::QuickTakeRecipe),
+            Err(ControlledError::Inventory(InventoryError::CountCapacity))
+        ));
+        assert!(matches!(
+            host.prepare_controlled_inventory(before.request, ControlledAction::Close),
+            Err(ControlledError::Transaction(
+                InventoryTransactionError::CursorReturnCapacity
+            ))
+        ));
+        assert_eq!(seen(&host)?, before);
+        assert_full_table(&host)?;
+    }
+    // Move cursor into auxiliary offhand through the same logical action owner.
+    click(&mut host, 40, false)?;
+    let ready = seen(&host)?;
+    assert!(matches!(
+        host.prepare_controlled_inventory(ready.request, ControlledAction::Close),
+        Err(ControlledError::Transaction(
+            InventoryTransactionError::CraftingReturnCapacity
+        ))
+    ));
+    assert_eq!(seen(&host)?, ready);
+    assert!(matches!(
+        host.prepare_controlled_inventory(before.request, ControlledAction::TakeRecipe),
+        Err(ControlledError::Stale)
+    ));
+    let candidate = host
+        .prepare_controlled_inventory(ready.request, ControlledAction::TakeRecipe)
+        .map_err(show)?;
+    assert_eq!(
+        candidate.cursor().map(|s| (s.item(), s.count())),
+        Some((items().stick, 4))
+    );
+    assert!(candidate.table().is_empty());
+    drop(candidate);
+    assert_eq!(seen(&host)?, ready);
+    host.prepare_controlled_inventory(ready.request, ControlledAction::TakeRecipe)
+        .map_err(show)?
+        .commit();
+    let after = seen(&host)?;
+    assert!(after.table.is_empty());
+    assert_eq!(count(&host, items().stick)?, 152);
+    assert_eq!(
+        after.resources.source,
+        MaterialUnits {
+            wood: 160,
+            stone: 0
+        }
+    );
+    assert_eq!(after.resources.destroyed, MaterialUnits::default());
+    assert!(matches!(
+        host.prepare_controlled_inventory(ready.request, ControlledAction::TakeRecipe),
+        Err(ControlledError::Stale)
+    ));
+    assert_eq!(seen(&host)?, after);
+    // Cursor now fits offhand only after swapping it out; closure is still unsafe.
+    assert!(
+        host.prepare_controlled_inventory(after.request, ControlledAction::Close)
+            .is_err()
+    );
+    assert_eq!(seen(&host)?, after);
+    Ok(())
+}
+#[test]
+fn followup_nonempty_typed_reopen_preserves_custody_without_restoring_menu_permission()
+-> Result<(), String> {
+    let mut host = full_earned_table()?;
+    let before = seen(&host)?;
+    let mut progress = host.controlled_mining_progress().map_err(show)?;
+    // A cancelled prepare does not release the retained inputs/cursor.
+    drop(
+        host.prepare_controlled_inventory(
+            before.request,
+            ControlledAction::Inventory(InventoryAction::Click {
+                slot: 40,
+                button: ClickButton::Left,
+            }),
+        )
+        .map_err(show)?,
+    );
+    assert_eq!(seen(&host)?, before);
+    let parts = host
+        .into_controlled_parts()
+        .map_err(|_| "nonempty typed handback")?;
+    let restored = FractionalSurvival::restore_controlled_with_motion(
+        parts,
+        context(),
+        followup_config()?,
+        motion_profile()?,
+    )
+    .map_err(show)?;
+    let mut host = SliceHost::from_controlled_owner(restored).map_err(|_| "nonempty re-adopt")?;
+    assert_full_table(&host)?;
+    let after = seen(&host)?;
+    assert_eq!(after.inventory, before.inventory);
+    assert_eq!(after.menu.cursor(), before.menu.cursor());
+    assert_eq!(after.table, before.table);
+    assert_eq!(after.resources, before.resources);
+    assert_eq!(after.ground, before.ground);
+    assert_eq!(after.world, before.world);
+    assert_eq!(after.motion, before.motion);
+    assert_eq!(after.motion_profile, before.motion_profile);
+    assert_ne!(after.request, before.request);
+    assert!(matches!(
+        host.prepare_controlled_inventory(before.request, ControlledAction::TakeRecipe),
+        Err(ControlledError::Stale)
+    ));
+    // Retained table custody does not grant result-taking or menu reopening.
+    assert!(matches!(
+        host.prepare_controlled_inventory(after.request, ControlledAction::TakeRecipe),
+        Err(ControlledError::Table)
+    ));
+    assert!(
+        host.prepare_controlled_inventory(after.request, ControlledAction::OpenTable(pos(8, 1, 9)))
+            .is_err()
+    );
+    assert!(
+        host.prepare_controlled_inventory(after.request, ControlledAction::Close)
+            .is_err()
+    );
+    assert_eq!(seen(&host)?, after);
+    assert!(progress.attempt().is_none());
+    // Cancel also admits idempotent cleanup without an active attempt. Its
+    // discarded guard must retain history; committed sequence cannot replay.
+    let history = tracker_state(&progress);
+    drop(
+        host.prepare_controlled_cancel(&mut progress, 1, pos(8, 1, 9))
+            .map_err(show)?,
+    );
+    assert_eq!(tracker_state(&progress), history);
+    assert_eq!(seen(&host)?, after);
+    host.prepare_controlled_cancel(&mut progress, 1, pos(8, 1, 9))
+        .map_err(show)?
+        .commit()
+        .map_err(show)?;
+    assert_eq!(progress.last_sequence(), Some(1));
+    assert!(
+        host.prepare_controlled_cancel(&mut progress, 1, pos(8, 1, 9))
+            .is_err()
+    );
+    assert_eq!(seen(&host)?, after);
+    Ok(())
+}
+
+#[test]
+fn followup_failed_harvest_output_can_cancel_then_restart_without_sequence_or_item_credit()
+-> Result<(), String> {
+    let mut host = fresh()?;
+    let mut p = host.controlled_mining_progress().map_err(show)?;
+    let target = pos(7, 1, 8);
+    host.prepare_controlled_start(&mut p, 1, target)
+        .map_err(show)?
+        .commit()
+        .map_err(show)?;
+    ticks(&mut host, 2)?;
+    let before = seen(&host)?;
+    let history = tracker_state(&p);
+    {
+        let candidate = host
+            .prepare_controlled_harvest(&mut p, before.request, Some(2), target)
+            .map_err(show)?;
+        assert!(matches!(
+            encoded(&candidate, 1),
+            Err(SurvivalProjectionError::Inventory(
+                InventoryCodecError::PayloadLimit
+            ))
+        ));
+        drop(candidate);
+    }
+    assert_eq!(seen(&host)?, before);
+    assert_eq!(tracker_state(&p), history);
+    drop(
+        host.prepare_controlled_cancel(&mut p, 2, target)
+            .map_err(show)?,
+    );
+    assert_eq!(tracker_state(&p), history);
+    host.prepare_controlled_cancel(&mut p, 2, target)
+        .map_err(show)?
+        .commit()
+        .map_err(show)?;
+    assert!(p.attempt().is_none() && p.pending_finish().is_none());
+    assert_eq!(p.last_sequence(), Some(2));
+    assert!(
+        host.prepare_controlled_harvest(&mut p, before.request, Some(2), target)
+            .is_err()
+    );
+    assert_eq!(seen(&host)?, before);
+    assert_eq!(count(&host, items().log)?, 0);
+    let mut sequence = 2;
+    harvest(&mut host, &mut p, &mut sequence, target, 2)?;
+    assert_eq!(sequence, 4);
+    assert_eq!(count(&host, items().log)?, 1);
+    let after = seen(&host)?;
+    assert_eq!((after.ground.tick, after.ground.next_id), (7, 2));
+    assert!(after.ground.entries.is_empty());
+    assert_eq!(after.resources.source, MaterialUnits { wood: 24, stone: 4 });
+    assert_eq!(after.resources.destroyed, MaterialUnits::default());
+    assert_eq!(host.editor().block(target).map_err(show)?, BlockState(0));
+    assert_eq!(after.world_revision, before.world_revision + 1);
+    assert!(
+        host.prepare_controlled_harvest(&mut p, after.request, Some(4), target)
+            .is_err()
+    );
+    assert_eq!(seen(&host)?, after);
+    Ok(())
+}
