@@ -1,16 +1,168 @@
 # Borrowed player/table projection plan
 
-Status: PURE ROLE PROJECTION CHECKS PASSED; independent successor review pending.
-Base `44ffc486f1221f283a6dbdf9e96a6f2a600da3f0`; Rust source successor
-`dc3d58a37338d29df95857dd899cb282d443b400`. Current/prepared player and table
-projections are implemented as pure data views. Table backing order is now
-verified through the retained helper. Native container/codec/controller/durable
-wiring remain unimplemented. Compiler allocation returns to ZERO at handoff.
+Status: BOUNDED CONTAINER CONTENT CODEC CHECKS PASSED; successor review pending.
+Base `39531dd50f3384f3a2f9ea8169892c8daff07b15`; Rust source checkpoint
+`36e609d2b5d98e00b6bcd93426fc931a95f53a32`. A separate container-aware content body
+is implemented without changing legacy bytes. Native lifecycle/send/controller,
+OpenScreen binding, complete output reservation and durable wiring remain open.
+Compiler allocation returns to ZERO at handoff.
 
 The integration owner reported zero blockers for82792b7d, verifying remote head,
 two-path scope, test hash and original unchanged prefix without rerunning tests.
 
-## Current pure role-projection implementation and validation
+## Current container-aware content body implementation and validation
+
+Integration reported39531dd5 independently reviewed0blockers. This subsequent
+slice changes only `crates/ironleaf-java/src/gameplay_inventory.rs`, new
+`crates/ironleaf-java/tests/container_content_identity.rs` and this note.
+No role-projection, integration, gameplay release, controller, save or live path
+changes. The source-only primitive gap described historically below is closed
+for this finite content envelope by the following retained evidence.
+
+### Reference-first container primitive and field order
+
+Read the existing index/manifest and prior finite facts before implementation.
+Authenticated read route: private Smith2912/minecraft-server-reference, exact
+commit70d6596173e53d4191e0b815ccc6f1af45bda098, source prefix
+`reference/26.3/src/`, Minecraft26.3/protocol777/world5023/Java25.
+
+| File under prefix | Projected span | Git blob |
+|---|---|---|
+| `net/minecraft/network/protocol/game/ClientboundContainerSetContentPacket.java` |11..23|`a7973e538450a4fd254793cc3262006cf0dd2ab8`|
+| `net/minecraft/network/codec/ByteBufCodecs.java` |111..119,220..236|`fe6d82fa48f23ecb6997228cc2b752de16298cd8`|
+| `net/minecraft/network/FriendlyByteBuf.java` |584..598|`583f45cc536636cd0b7b95a099b44e48758e1867`|
+
+ByteBufCodecs.CONTAINER_ID delegates to FriendlyByteBuf's container helpers;
+those helpers delegate to VarInt read/write. The state field uses VAR_INT, which
+also delegates to VarInt. Content declaration field order is container ID, state
+ID, optional ItemStack list, separate optional carried ItemStack. This verifies
+the container primitive and field order, not client/server handler authority.
+
+The two primitive/helper files were transiently retrieved in the tool isolate to
+locate their exact methods (33480/40905 returned text characters), then the listed
+spans were projected. Blob identities bind those retained files; no new raw
+full-file SHA256 is claimed. No source bodies were stored on disk or copied into
+Rust; no new upstream download, decompilation, import, Java/reference runtime or
+mining audit occurred. This new bounded study does not enlarge the old six-file
+certificate or claim full optional-ItemStack codec/handler qualification.
+
+### Separate finite envelope; legacy code untouched
+
+New `ContainerContentEnvelope { container_id, content: ContainerContent }` and
+`encode_container_content`/`decode_container_content` form a separate body API.
+They reuse the existing canonical VarInt and finite stack/component helpers.
+Exact46 inline positions cover the supported player/table shapes; the carried
+cursor remains a separate final field. There is no packet/framing ID, menu kind,
+OpenScreen encoding, active-container token, send permission or mutation authority.
+The caller must still qualify role layout, identity lifecycle, native bindings,
+state/replay policy and complete transaction output reservation.
+
+Admission bounds are ORIGINAL NARROW POLICY: container/state IDs0..i32::MAX,
+canonical VarInts, exactly46 positions, existing stack count1..64, existing plain/
+default or singular finite damage-component schema, and payload limit at most512.
+The native primitive itself is signed; rejecting negative/special container
+sentinels is an explicit bounded policy, not a claimed native primitive rule.
+Other menu sizes/components/sentinels remain unsupported. Numeric examples in
+tests are literal payload values, not native registry/menu assignments.
+
+Decoder checks payload bounds, canonical IDs/count, every stack/cursor, truncation
+and trailing bytes with no list allocation. Encoder validates all scalars/stacks
+and the entire bounded size before one fallible reservation. Fixed46 positions
+and finite stack/VarInt widths bound its arithmetic independently of attacker
+length declarations; the512-byte limit can reject dense otherwise-valid bodies.
+No partly encoded message or state mutation is published on refusal.
+
+ALL10352 bytes of the previous gameplay_inventory.rs remain a byte-identical
+prefix (`09-legacy-preservation.json`). Legacy container0 bytes and nonzero refusal
+are preserved. New nonzero content is not admitted through the legacy decoder;
+it must be explicitly selected by a future separately reviewed integration.
+No existing call site was rewired.
+
+### Literal validation and receipts
+
+Five new tests cover container IDs0/1/127/128/255/256/16383/16384/i32::MAX and
+state-width boundaries; literal populated66-byte body/header ordering; last slot
+versus separate cursor; legacy zero-byte identity and nonzero refusal; every
+truncated populated prefix; trailing/noncanonical/negative/overlong headers;
+wrong slot counts; exact66 versus short65 payload limit; max-limit policy;
+invalid scalar/stack/component/cursor values; and dense-size refusal. Golden
+expected bytes are literal and do not call the encoder under test.
+
+Five focused tests passed in debug and release. Full ironleaf-java Rust suite:
+320passed,0failed,0ignored. Full host suite:308passed,0failed,1pre-existing ignored.
+The focused five are included in320, not extra distinct tests. The ignored host
+bounded60-second diagnostic qualification remains separately gated. Strict
+all-target clippy/check covered both ironleaf-java and ironleaf-host, with
+`-D warnings` and per-command `RUSTFLAGS=-D warnings` respectively. Final scoped
+fmt and diff passed. Every check reached exit0; no failed check or corrective
+source edit occurred during this slice. Final source hashes were constant across
+all debug/release/regression/lint/check bookends.
+
+| Check | PID | Exit | Seconds |
+|---|---:|---:|---:|
+| `01-format` | 21538 | 0 | 0.032 |
+| `02-focused-debug` | 21540 | 0 | 1.421 |
+| `03-focused-release` | 21778 | 0 | 4.739 |
+| `04-java-regressions` | 21859 | 0 | 15.88 |
+| `05-host-regressions` | 25375 | 0 | 58.813 |
+| `06-strict-clippy` | 28422 | 0 | 10.265 |
+| `07-strict-check` | 28669 | 0 | 9.367 |
+| `08-final-fmt` | 28976 | 0 | 0.016 |
+
+Existing explicit stable Rust/Cargo1.99.0 binaries, one compiler job, sequential
+checks,1200-second check timeout, `--locked --offline -j1`, one test thread,
+`RUSTUP_AUTO_INSTALL=0`, explicit per-command toolchain/CARGO/RUSTC/RUSTDOC and
+selected bin first in PATH were used. Cache `/workspace/tooling/cargo`; owned
+reused target `/workspace/c3d-validation-20261020/target`; temp/receipts at
+`/workspace/c3d-container-content-validation-20261020/`. No install/fetch,
+component update, settings change or rollback occurred. No Java/JVM/game/server
+runtime, merge, deployment, live save or isolated gameplay release action occurred.
+
+Rust source checkpoint: `36e609d2b5d98e00b6bcd93426fc931a95f53a32`.
+
+| Source | Bytes | SHA256 | Git blob |
+|---|---:|---|---|
+| `crates/ironleaf-java/src/gameplay_inventory.rs` | 13758 | `d091338bffc430edebc712deda8cd2f55a06ff335440c895ae5cdbeb70a983be` | `6f6998ece5df88b4c1bca1785d1ac76e5ec5d7d3` |
+| `crates/ironleaf-java/tests/container_content_identity.rs` | 10781 | `30a4d4cc5b247f6071e5a23002716bcc9245be794d49e05e7d4a3b76e5d08d8d` | `9374c6065b57f0cad27eb4b87f028d1b28295831` |
+
+All owned check processes are terminal; ONE Rust slot is explicitly released at
+final handoff. Raw receipt manifest:
+`/workspace/c3d-container-content-validation-20261020/raw-receipt-manifest.json`,
+3656 bytes, SHA256 `6e9f1e6d565b935e26793fcf0e6f2d77ad814d8f037b2f54363afa089d857940`.
+
+| Receipt | Bytes | SHA256 |
+|---|---:|---|
+| `00-custody.json` | 449 | `30e70bde7e97ac897f7dfa69be876d4e4a6595c0973d206088b9cb7f31bce393` |
+| `01-format.json` | 920 | `2d8b2c3bbc084aaf425e1b77bbde57f68a50dc6d790a43a79d912e950fd6312e` |
+| `01-format.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `02-focused-debug.json` | 940 | `95c0e13cea560ad03b16b5976abd91e52ee29ee11d6fe26349f6438a84179852` |
+| `02-focused-debug.log` | 808 | `91ba9aca3a25b62791d5695c94e930a52485595f4da224aea234ee089a33fea8` |
+| `03-focused-release.json` | 957 | `480773307fc5ac7122c9e2d00edb835cee57630cbe123bb8783da1fcc8e7e61f` |
+| `03-focused-release.log` | 799 | `61bf0b6ee9091eb8855c851a941cc513920afb545152e40025dc4abe9d14f4dc` |
+| `04-java-regressions.json` | 892 | `50b39d2aef1fff5fa1f03904bd7e9fbba291b8769a7122f69dcf74699d718602` |
+| `04-java-regressions.log` | 37244 | `8e7b4fddcf01eeaa3fa7215111f0f435e7eeca242abd322c230158a5f9a2788c` |
+| `05-host-regressions.json` | 893 | `a598e3765b5f9fe7f800f43cae07d654151b49333fc85b39f37cda39c4dda877` |
+| `05-host-regressions.log` | 42049 | `c8c580815c49cf869b157e5fe911e5557fa9f15b2a744bf2537d51eb1f0b77a6` |
+| `06-strict-clippy.json` | 949 | `dee66b890d79c75e232c3c27cf2f903899712a13cc7e4e843bd3933e4e3185eb` |
+| `06-strict-clippy.log` | 245 | `e4d4dc52f5e279304e11c51ed38e432c474c8bdb6a520bd25f0210f583b41f7a` |
+| `07-strict-check.json` | 911 | `e556f717b2a9fb65d4f58a248b7d15c0ace855fe53c2c6124a148bb0be6fc456` |
+| `07-strict-check.log` | 244 | `1a0d26e9ff0c7a28a64a3a90a805d24e1996473bf6d38c73460fc78f1a55313f` |
+| `08-final-fmt.json` | 935 | `0e439f1f3ca8fecd102cb82761a59c8f19e6fa8c6166ea859d6924bb889d3229` |
+| `08-final-fmt.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `09-legacy-preservation.json` | 88 | `fd0f26a5f0c7852e2a5f6999a9ea1059786fc62017210a58b0e97052359d662f` |
+| `10-java-counts.json` | 51 | `79f9fcbaff3a486e04ec44b0280e422aa8deb5f2f34c9465140d25b23a4d6c7c` |
+| `11-final-counts.json` | 335 | `86febb762de5996c8bd37fa539bef4db6787205eefbb6509055ad4aebebeb213` |
+| `12-diff-check.json` | 31 | `3228976e69f668b783c2c6dae0ee55ae1689a9891114b53d56ac883743f66f8b` |
+| `12-diff-check.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `run_check.py` | 1801 | `d10da9f8a680c94172486b3fc205bc81223755a4e49cabf080e72a9fb1ea461b` |
+
+Remaining gates: immutable successor review; OpenScreen menu-registry/title and
+native packet/item bindings; connection-owned container/state lifecycle and
+replay; complete output/history reservation; native controller activation; C5
+durable reconnect; separately approved real-client acceptance. This is a finite
+body codec component, not the complete survival/native/release loop.
+
+## Prior pure role-projection implementation and validation
 
 Only `crates/ironleaf-host/src/survival_projection.rs`, the new
 `crates/ironleaf-host/tests/controlled_menu_projection.rs` and this note change.
