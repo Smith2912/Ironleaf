@@ -1,0 +1,124 @@
+{
+  "schema": "ironleaf-V6-retained-authlib-readonly-locator-result-v1",
+  "status": "MATCHING_AUTHLIB_SOURCE_UNAVAILABLE_AT_ADMITTED_LOCATOR_FALLBACK_UNRESOLVED",
+  "owner": "Existing sole Linux/JDK/reference operator01a147c1-3317-70d3-9f21-a543e42e801c",
+  "coordinator": "Cloud integration01a1574a-0583-75a5-bb0c-fde803d9e004 via parent01a156b3-14bb-751b-854e-887bdb9330e7",
+  "authorization": "Proceed with the reviewed proposal's read-only retained matching authlib metadata/source study; at most3 methods/16384 projected UTF8 bytes. Report exact absence, no download/decompilation/runtime/network change/classifier edit.",
+  "reference_first": {
+    "index_commit": "0ee7f84c0defb033ceee0012c32b5d65d3d986fb",
+    "index_blob": "19fd081f89f6bbcda3479465db45be48c44ecdc2",
+    "manifest_blob": "b30c7416738a079e52609530a48f9d99e7ca399c",
+    "version": "26.3",
+    "Java_major": 25,
+    "official_JAR_sha256": "d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64",
+    "canonical_source_locator": "Private Smith2912/minecraft-server-reference, repository1414713690, commit70d6596173e53d4191e0b815ccc6f1af45bda098, source prefixreference/26.3/src/; no canonical Linux source checkout established."
+  },
+  "retained_runtime_library_metadata": {
+    "artifact": "com.mojang:authlib:10.0.77",
+    "relative_binary_path": "libraries/com/mojang/authlib/10.0.77/authlib-10.0.77.jar",
+    "evidence": "V6 retained output records20/21, bound to raw log104307B/d92d17f151eb69b8989d47fc4650a9e3669b3963be8951caee9323d788f23646",
+    "source_locator": null,
+    "source_SHA256": null,
+    "library_raw_SHA256": null,
+    "warning": "A runtime library coordinate/path and whole-server JAR identity do not establish a matching retained source body or its fallback semantics."
+  },
+  "metadata_observations": [
+    {
+      "id": "M1",
+      "operation": "Fresh repository metadata by exact ID1414713690",
+      "repository_full_name": "Smith2912/minecraft-server-reference",
+      "visibility": "private",
+      "clone_url": "https://github.com/Smith2912/minecraft-server-reference.git"
+    },
+    {
+      "id": "M2",
+      "operation": "Exact source-prefix directory metadata at pinned commit",
+      "path": "reference/26.3/src",
+      "observed_children": [
+        {
+          "name": "com",
+          "type": "dir",
+          "tree_sha": "507e7d768163177f72230bb3516df770dbdf5239"
+        },
+        {
+          "name": "net",
+          "type": "dir",
+          "tree_sha": "cf6a189c8c4ca4ac81bf36913ed94522cda176c5"
+        }
+      ]
+    },
+    {
+      "id": "M3",
+      "operation": "Nonrecursive Git tree metadata from observed com tree identity",
+      "tree_sha": "507e7d768163177f72230bb3516df770dbdf5239",
+      "path": "reference/26.3/src/com",
+      "truncated": false,
+      "observed_children": [
+        {
+          "path": "mojang",
+          "type": "tree",
+          "mode": "040000",
+          "sha": "83119fed3f32a59678fc76ebb88ca77751677242"
+        }
+      ]
+    },
+    {
+      "id": "M4",
+      "operation": "Nonrecursive Git tree metadata from observed mojang tree identity",
+      "tree_sha": "83119fed3f32a59678fc76ebb88ca77751677242",
+      "path": "reference/26.3/src/com/mojang",
+      "truncated": false,
+      "observed_children": [
+        {
+          "path": "math",
+          "type": "tree",
+          "mode": "040000",
+          "sha": "d5261204c03b99f52ccf4f8299b305a24661678f"
+        }
+      ],
+      "authlib_child_present": false
+    }
+  ],
+  "finite_conclusion": "The complete selected com/mojang source tree has only math and no authlib subtree. The admitted canonical source route therefore does not supply the matching com.mojang.authlib discovery/client source package. The index names no other matching authlib source locator. No global claim is made that authlib source does not exist elsewhere.",
+  "fallback": {
+    "established": false,
+    "observed_runtime_failure": "MinecraftServicesDiscoveryService.lambda$createDiscoverySupplier$1 line76 -> MinecraftClient.get line65 -> getWithEtag line81 -> readServiceResponse line151; retained causeUnknownHostException atdiscovery.minecraftservices.com.",
+    "known_console_trigger": "Original ConsoleEvidence.observe applies semantic('', line) before pending-command handling; the first discovery WARN line contains failed and triggers the approved console_semantic_error rule.",
+    "unknowns": [
+      "Whether official authlib discovery retries or falls back without that service",
+      "Whether a documented official offline/discovery control exists",
+      "Whether the server would complete startup, generation and saving if allowed to continue past that WARN"
+    ],
+    "hypothesis": "An offline fallback may exist; this metadata and the early strict refusal cannot prove it."
+  },
+  "bounds_and_exposure": {
+    "repository_metadata_calls": 4,
+    "foreign_source_file_fetches": 0,
+    "foreign_methods_read": 0,
+    "projected_foreign_UTF8_bytes": 0,
+    "method_cap": 3,
+    "projected_byte_cap": 16384,
+    "download_or_decompilation": 0,
+    "clone_or_source_transfer": 0,
+    "new_JVM_or_container": 0,
+    "new_reference_attempt": 0,
+    "network_policy_changes": 0,
+    "classifier_edits": 0,
+    "resource_changes": 0,
+    "global_repository_search": 0,
+    "guessed_Windows_to_Linux_path_mapping": false
+  },
+  "next_requirement": "If integration already holds an authorized retained authlib10.0.77 source locator, supply its actual version/path/identity evidence for bounded read-only study. Until then, official fallback and supported offline controls remain unresolved. No acquisition, implementation, policy relaxation or new attempt follows automatically.",
+  "V6_status": {
+    "attempt_consumed": true,
+    "status": "refused",
+    "actual_result_commit": "c960a376f41ced44ee6f42f8395204439c403aca",
+    "actual_result_bytes": 12393,
+    "actual_result_sha256": "ab459d87bbb2a09adc919c3f35f674478799599f10dd0f4b5c64f3260453dc0e",
+    "cleanup_verified": true,
+    "genuine_fixtures": 0,
+    "paired_comparisons": 0,
+    "parity": false,
+    "no_retry": true
+  }
+}
