@@ -151,6 +151,11 @@ pub struct ControlledSnapshot<'a> {
     actor: ActorView<'a>,
 }
 impl<'a> ControlledSnapshot<'a> {
+    /// Complete immutable live configuration, including optional mining rules.
+    /// A resource-profile match alone does not establish this policy's identity.
+    pub fn config(&self) -> ControlledSurvivalConfig {
+        self.state.config
+    }
     pub fn world(&self) -> &'a ChunkEditor {
         &self.source.editor
     }

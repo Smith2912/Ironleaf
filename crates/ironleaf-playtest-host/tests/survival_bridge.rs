@@ -522,6 +522,183 @@ fn capture(
 }
 
 #[test]
+fn same_profile_and_opaque_binding_cannot_mask_different_live_mining_configuration()
+-> Result<(), String> {
+    let mut owner = rich_progression()?;
+    click(&mut owner, 0, false)?;
+    click(&mut owner, 36, true)?;
+    let expected = config()?;
+    let correct = policy()?;
+    let before = live(&owner)?;
+    let (original_bytes, _) = capture(&owner, &correct)?;
+    let mut variants = Vec::new();
+    for index in 0..10 {
+        let mut rules = ControlledMiningRules {
+            log: MiningTiming::new(2, 2).map_err(show)?,
+            wooden_stone: MiningTiming::new(9, 3).map_err(show)?,
+            stone_stone: MiningTiming::new(9, 2).map_err(show)?,
+            pickup_delay: 0,
+        };
+        match index {
+            0 => rules.log = MiningTiming::new(3, 2).map_err(show)?,
+            1 => rules.log = MiningTiming::new(2, 3).map_err(show)?,
+            2 => rules.log = rules.log.with_delayed_completion(4, 3).map_err(show)?,
+            3 => rules.wooden_stone = MiningTiming::new(10, 3).map_err(show)?,
+            4 => rules.wooden_stone = MiningTiming::new(9, 4).map_err(show)?,
+            5 => {
+                rules.wooden_stone = rules
+                    .wooden_stone
+                    .with_delayed_completion(11, 5)
+                    .map_err(show)?
+            }
+            6 => rules.stone_stone = MiningTiming::new(10, 2).map_err(show)?,
+            7 => rules.stone_stone = MiningTiming::new(9, 3).map_err(show)?,
+            8 => {
+                rules.stone_stone = rules
+                    .stone_stone
+                    .with_delayed_completion(12, 4)
+                    .map_err(show)?
+            }
+            9 => rules.pickup_delay = 1,
+            _ => unreachable!(),
+        }
+        variants.push(ControlledSurvivalConfig::new(expected.profile()).with_mining(rules));
+    }
+    variants.push(ControlledSurvivalConfig::new(expected.profile()));
+    for (index, different) in variants.into_iter().enumerate() {
+        assert_ne!(different, expected, "variant {index}");
+        assert_eq!(different.profile(), expected.profile());
+        let wrong = BridgePolicy::new(
+            TrustedBridgeInput {
+                world_id: WORLD,
+                identity: IDENTITY,
+                rule_binding: RULES, // Deliberately identical opaque ID.
+                config: different,
+                context: context(),
+                chunk: ChunkPos { x: 0, z: 0 },
+                source_budget: MaterialUnits { wood: 24, stone: 4 },
+            },
+            &protected(),
+        )
+        .map_err(show)?;
+        assert_eq!(wrong.stored_profile(), correct.stored_profile());
+        {
+            let view = owner.borrow_controlled_snapshot().map_err(show)?;
+            assert_eq!(view.config(), expected);
+            let fence = CaptureFence::observe(&view);
+            let mut zero = limits();
+            zero.capture_entries = 0;
+            // The actual protected floor exceeds the zero capture quota. A
+            // config mismatch must win before that fallible consumer work.
+            assert!(
+                matches!(
+                    capture_encoded(&view, &wrong, fence, zero),
+                    Err(BridgeError::Profile)
+                ),
+                "variant {index}: config must refuse before capture quota"
+            );
+            assert!(
+                matches!(
+                    capture_encoded(&view, &wrong, fence, limits()),
+                    Err(BridgeError::Profile)
+                ),
+                "variant {index}: mismatch must not produce checkpoint bytes"
+            );
+            assert!(matches!(
+                capture_encoded(&view, &correct, fence, zero),
+                Err(BridgeError::Capture(_))
+            ));
+        }
+        assert_eq!(live(&owner)?, before);
+        assert_eq!(capture(&owner, &correct)?.0, original_bytes);
+        assert_eq!(live(&owner)?, before);
+    }
+    // The same original request and owner still admit a legitimate operation.
+    owner
+        .prepare_controlled_inventory(
+            before.request,
+            ControlledAction::Inventory(InventoryAction::Click {
+                slot: 0,
+                button: ClickButton::Left,
+            }),
+        )
+        .map_err(show)?
+        .commit();
+    assert!(owner.cursor().is_none());
+    assert_eq!(
+        owner.actor().map_err(show)?.inventory.slots()[0].map(Stack::count),
+        Some(2)
+    );
+    let (_, record) = capture(&owner, &correct)?;
+    assert_eq!(
+        record.playable.actors.entries[0].inventory[0].map(|v| v.count),
+        Some(2)
+    );
+    assert_eq!(
+        record.playable.actors.entries[0].inventory[36].map(|v| v.count),
+        Some(1)
+    );
+    Ok(())
+}
+
+#[test]
+fn live_mining_none_refuses_some_policy_but_matching_none_capture_and_restore_work()
+-> Result<(), String> {
+    let expected = ControlledSurvivalConfig::new(config()?.profile());
+    let parts = rich_progression()?
+        .into_controlled_parts()
+        .map_err(|_| "parts")?;
+    let owner = FractionalSurvival::restore_controlled(parts, context(), expected).map_err(show)?;
+    let before = live(&owner)?;
+    let correct = BridgePolicy::new(
+        TrustedBridgeInput {
+            world_id: WORLD,
+            identity: IDENTITY,
+            rule_binding: RULES,
+            config: expected,
+            context: context(),
+            chunk: ChunkPos { x: 0, z: 0 },
+            source_budget: MaterialUnits { wood: 24, stone: 4 },
+        },
+        &protected(),
+    )
+    .map_err(show)?;
+    let wrong = policy()?;
+    assert_eq!(correct.stored_profile(), wrong.stored_profile());
+    {
+        let view = owner.borrow_controlled_snapshot().map_err(show)?;
+        assert_eq!(view.config(), expected);
+        let mut zero = limits();
+        zero.capture_entries = 0;
+        assert!(matches!(
+            capture_encoded(&view, &wrong, CaptureFence::observe(&view), zero),
+            Err(BridgeError::Profile)
+        ));
+    }
+    assert_eq!(live(&owner)?, before);
+    let (_, record) = capture(&owner, &correct)?;
+    let restored = restore_record(
+        &record,
+        &correct,
+        ExternalGeneration::new(7, 7).map_err(show)?,
+        limits(),
+        None,
+    )
+    .map_err(show)?;
+    assert_eq!(
+        restored
+            .borrow_controlled_snapshot()
+            .map_err(show)?
+            .config(),
+        expected
+    );
+    assert_eq!(physical(&restored)?, before.physical);
+    assert!(restored.controlled_mining_progress().is_err());
+    assert_eq!(live(&owner)?, before);
+    Ok(())
+}
+
+#[test]
 fn actual_two_pick_progression_captures_bytes_and_restores_exact_physical_custody()
 -> Result<(), String> {
     let mut owner = rich_progression()?;

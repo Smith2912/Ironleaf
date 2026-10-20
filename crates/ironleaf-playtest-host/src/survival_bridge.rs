@@ -52,6 +52,8 @@ pub enum BridgeError {
 pub struct TrustedBridgeInput {
     pub world_id: [u8; 16],
     pub identity: [u8; 16],
+    /// Externally trusted mapping to this complete config. The stored opaque ID
+    /// cannot prove two independently supplied restore configs are identical.
     pub rule_binding: [u8; 16],
     pub config: ControlledSurvivalConfig,
     pub context: FlatContext,
@@ -300,7 +302,7 @@ fn capture_record(
         return Err(BridgeError::Fence);
     }
     let resources = view.resources();
-    if resources.profile != policy.input.config.profile() {
+    if view.config() != policy.input.config || resources.profile != policy.input.config.profile() {
         return Err(BridgeError::Profile);
     }
     if resources.source != policy.input.source_budget {
