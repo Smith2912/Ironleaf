@@ -129,7 +129,8 @@ impl SliceHost {
         sequence: i32,
         target: BlockPos,
     ) -> Result<PreparedMiningChange<'a>, ControlledError> {
-        self.owner.prepare_controlled_start(progress, sequence, target)
+        self.owner
+            .prepare_controlled_start(progress, sequence, target)
     }
 
     pub fn prepare_controlled_pending_finish<'a>(
@@ -138,7 +139,8 @@ impl SliceHost {
         sequence: i32,
         target: BlockPos,
     ) -> Result<PreparedMiningChange<'a>, ControlledError> {
-        self.owner.prepare_controlled_pending_finish(progress, sequence, target)
+        self.owner
+            .prepare_controlled_pending_finish(progress, sequence, target)
     }
 
     pub fn prepare_controlled_cancel<'a>(
@@ -147,7 +149,8 @@ impl SliceHost {
         sequence: i32,
         target: BlockPos,
     ) -> Result<PreparedMiningChange<'a>, ControlledError> {
-        self.owner.prepare_controlled_cancel(progress, sequence, target)
+        self.owner
+            .prepare_controlled_cancel(progress, sequence, target)
     }
 
     /// Original combined custody/sequence guard; reserve all required output
@@ -159,7 +162,8 @@ impl SliceHost {
         sequence: Option<i32>,
         target: BlockPos,
     ) -> Result<PreparedControlledInventory<'a>, ControlledError> {
-        self.owner.prepare_controlled_harvest(progress, request, sequence, target)
+        self.owner
+            .prepare_controlled_harvest(progress, request, sequence, target)
     }
 
     pub fn prepare_controlled_pickup<'a>(
@@ -181,7 +185,8 @@ impl SliceHost {
         face: u8,
         offhand: bool,
     ) -> Result<PreparedControlledInventory<'a>, ControlledError> {
-        self.owner.prepare_controlled_placement(progress, request, sequence, support, face, offhand)
+        self.owner
+            .prepare_controlled_placement(progress, request, sequence, support, face, offhand)
     }
 
     pub fn restore_resource_mode(
