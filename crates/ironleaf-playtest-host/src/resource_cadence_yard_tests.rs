@@ -1078,6 +1078,12 @@ fn framed_held_jump_repeats_across_landings_without_packet_time_credit() -> Resu
     let (mut connection, trace) = legacy_ready_with_initial_input(&[0x10])?;
     let mut driver = SessionTickDriver::new(0, 5_000_000_000, 50_000_000).map_err(show)?;
     let mut now = 0;
+    assert!(matches!(
+        driver
+            .poll(0, connection.scheduling_ready(), 0)
+            .map_err(show)?,
+        TickDecision::Wait { .. }
+    ));
     let mut previous_grounded = true;
     let mut launches = 0;
     for tick in 1..=40 {

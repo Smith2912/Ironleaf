@@ -203,7 +203,7 @@ fn exhausted_work_unknown_world_and_input_preview_failure_preserve_every_field()
 }
 
 #[test]
-fn midair_snapshot_restore_continues_exact_physics_without_refill_or_new_jump_edge()
+fn midair_snapshot_restore_retains_physics_until_landing_and_then_held_jump()
 -> Result<(), MotionError> {
     let mut uninterrupted = new()?;
     input(&mut uninterrupted, true)?;
@@ -216,7 +216,7 @@ fn midair_snapshot_restore_continues_exact_physics_without_refill_or_new_jump_ed
     let snapshot = uninterrupted.snapshot();
     let mut resumed = PlayerMotionState::restore(profile()?, snapshot, 0, floor)?;
     assert_eq!(resumed.snapshot(), snapshot);
-    for offset in 1..=8 {
+    for offset in 1..=7 {
         let expected = uninterrupted
             .prepare_step(2 + offset, [0.0; 2], 256, floor)?
             .commit();
@@ -224,6 +224,18 @@ fn midair_snapshot_restore_continues_exact_physics_without_refill_or_new_jump_ed
         assert_eq!(actual.snapshot, expected.snapshot);
         assert!(!actual.jumped);
     }
+    assert!(resumed.snapshot().grounded);
+    assert!(resumed.snapshot().controls.jump_requested);
+    // Physical snapshot restores exactly; the new process-local countdown is
+    // fresh, so a still-held key can jump after landing without a new edge.
+    let old = uninterrupted
+        .prepare_step(10, [0.0; 2], 256, floor)?
+        .commit();
+    let new = resumed.prepare_step(8, [0.0; 2], 256, floor)?.commit();
+    assert!(!old.jumped);
+    assert!(old.snapshot.grounded);
+    assert!(new.jumped);
+    assert_eq!(new.snapshot.position[1], 1.5);
     Ok(())
 }
 

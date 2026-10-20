@@ -684,10 +684,13 @@ mod ordered_step_tests {
                 .commit()
                 .jumped
         );
+        let landing = owner.prepare_step(10, [0.0; 2], 256, ceiling)?.commit();
+        assert!(!landing.jumped);
+        assert!(landing.snapshot.grounded);
         owner.prepare_controls(controls, ceiling)?.commit();
         assert!(
             owner
-                .prepare_step(10, [0.0; 2], 256, ceiling)?
+                .prepare_step(11, [0.0; 2], 256, ceiling)?
                 .commit()
                 .jumped
         );
