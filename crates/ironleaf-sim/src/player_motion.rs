@@ -403,14 +403,14 @@ impl PreparedMotionChange<'_> {
 #[cfg(test)]
 mod ordered_step_tests {
     use super::*;
-    fn profile() -> MotionProfile {
-        MotionProfile::new(0.42, 0.08, 0.98, 1.2).expect("finite fixture")
+    fn profile() -> Result<MotionProfile, MotionError> {
+        MotionProfile::new(0.42, 0.08, 0.98, 1.2)
     }
     fn floor(cell: BlockPos) -> Option<bool> {
         Some(cell.y < 0)
     }
-    fn fresh() -> PlayerMotionState {
-        PlayerMotionState::new(profile(), [0.5, 0.0, 0.5], 7, floor).expect("supported fixture")
+    fn fresh() -> Result<PlayerMotionState, MotionError> {
+        PlayerMotionState::new(profile()?, [0.5, 0.0, 0.5], 7, floor)
     }
     fn sprint() -> GroundControls {
         GroundControls {
@@ -422,8 +422,8 @@ mod ordered_step_tests {
     #[test]
     fn prior_sprint_step_retains_later_walk_and_discard_preserves_complete_owner()
     -> Result<(), MotionError> {
-        let mut owner = fresh();
-        let before = fresh();
+        let mut owner = fresh()?;
+        let before = fresh()?;
         let mut calls = 0;
         let candidate = owner.prepare_ordered_step(8, [0.4, 0.0], sprint(), 256, |cell| {
             calls += 1;
@@ -448,15 +448,15 @@ mod ordered_step_tests {
     #[test]
     fn aggregate_quotas_refuse_without_exceeding_queries_or_publishing_any_phase()
     -> Result<(), MotionError> {
-        let mut oracle = fresh();
+        let mut oracle = fresh()?;
         let required = oracle
             .prepare_ordered_step(8, [0.4, 0.0], sprint(), 256, floor)?
             .preview()
             .queries;
         assert!(required > 0 && required <= 256);
         for quota in 0..required {
-            let mut owner = fresh();
-            let before = fresh();
+            let mut owner = fresh()?;
+            let before = fresh()?;
             let mut calls = 0;
             let result = owner.prepare_ordered_step(8, [0.4, 0.0], sprint(), quota, |cell| {
                 calls += 1;
@@ -484,8 +484,8 @@ mod ordered_step_tests {
         fn ceiling(cell: BlockPos) -> Option<bool> {
             Some(cell.y < 0 || (cell.x == 1 && cell.y == 2))
         }
-        let mut owner = PlayerMotionState::new(profile(), [0.7, 0.4, 0.5], 7, ceiling)?;
-        let before = PlayerMotionState::new(profile(), [0.7, 0.4, 0.5], 7, ceiling)?;
+        let mut owner = PlayerMotionState::new(profile()?, [0.7, 0.4, 0.5], 7, ceiling)?;
+        let before = PlayerMotionState::new(profile()?, [0.7, 0.4, 0.5], 7, ceiling)?;
         let crouch = GroundControls {
             crouching: true,
             ..Default::default()
@@ -509,8 +509,8 @@ mod ordered_step_tests {
     #[test]
     fn discarded_prior_jump_grants_no_impulse_and_committed_jump_cannot_repeat_in_air()
     -> Result<(), MotionError> {
-        let mut owner = fresh();
-        let before = fresh();
+        let mut owner = fresh()?;
+        let before = fresh()?;
         let jump = GroundControls {
             jump_requested: true,
             ..Default::default()
