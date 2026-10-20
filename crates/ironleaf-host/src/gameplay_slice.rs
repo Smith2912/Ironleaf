@@ -28,6 +28,28 @@ use ironleaf_sim::inventory::{
 #[path = "resource_gameplay.rs"]
 mod resources;
 use resources::ActionTracking;
+enum PreparedGameplayMotion<'a> {
+    Plain(ironleaf_integration::fractional_survival::PreparedSurvivalMotion<'a>),
+    Resource(ironleaf_integration::fractional_survival::PreparedSurvivalMiningMotion<'a>),
+}
+impl PreparedGameplayMotion<'_> {
+    fn preview(&self) -> ironleaf_integration::fractional_survival::SurvivalMotionReport {
+        match self {
+            Self::Plain(value) => value.preview(),
+            Self::Resource(value) => value.preview(),
+        }
+    }
+    fn commit(self) {
+        match self {
+            Self::Plain(value) => {
+                value.commit();
+            }
+            Self::Resource(value) => {
+                value.commit();
+            }
+        }
+    }
+}
 #[path = "voluntary_drop.rs"]
 mod voluntary_drop;
 
@@ -1536,13 +1558,22 @@ impl GameplaySlice {
             .tick
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
-        let movement = match retained_controls {
-            Some(controls) => self
+        let movement = match &mut self.sequence {
+            ActionTracking::Resource(progress) => self
                 .host
-                .prepare_ordered_motion_step(ar, wr, next_tick, horizontal, 256, controls),
-            None => self
+                .prepare_motion_step_with_mining(
+                    progress,
+                    (ar, wr),
+                    next_tick,
+                    horizontal,
+                    256,
+                    retained_controls,
+                )
+                .map(PreparedGameplayMotion::Resource),
+            ActionTracking::Legacy(_) => self
                 .host
-                .prepare_motion_step(ar, wr, next_tick, horizontal, 256),
+                .prepare_motion_step(ar, wr, next_tick, horizontal, 256)
+                .map(PreparedGameplayMotion::Plain),
         }
         .map_err(GameplaySliceError::Motion)?;
         let report = movement.preview();

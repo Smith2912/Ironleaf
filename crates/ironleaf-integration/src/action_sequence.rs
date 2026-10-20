@@ -71,6 +71,16 @@ impl PreparedPickupAttempt<'_> {
         self.owner.attempt = Some(self.next);
     }
 }
+/// Only the actual prepared motion owner can supply a revision transition.
+pub(crate) struct PreparedMotionAttempt<'a> {
+    owner: &'a mut ActionSequence,
+    next: Option<BreakAttempt>,
+}
+impl PreparedMotionAttempt<'_> {
+    pub(crate) fn commit(self) {
+        self.owner.attempt = self.next;
+    }
+}
 impl PreparedControl<'_> {
     pub fn decision(&self) -> ActionDecision {
         self.decision
@@ -110,6 +120,22 @@ impl ActionSequence {
     /// high-water custody. Clearing an attempt can never grant a block effect.
     pub fn cancel_attempt(&mut self) {
         self.attempt = None;
+    }
+    pub(crate) fn stage_motion_continuity<'a>(
+        &'a mut self,
+        expected: BreakAttempt,
+        movement: &crate::fractional_survival::PreparedSurvivalMotion<'_>,
+    ) -> Result<PreparedMotionAttempt<'a>, SequenceError> {
+        if self.attempt != Some(expected) || !movement.matches_mining_source(expected) {
+            return Err(SequenceError::RevisionMismatch);
+        }
+        let next = movement
+            .preserves_mining_target(expected.target)
+            .then_some(BreakAttempt {
+                actor_revision: movement.preview().actor_revision,
+                ..expected
+            });
+        Ok(PreparedMotionAttempt { owner: self, next })
     }
     pub(crate) fn stage_pickup_rebase<'a>(
         &'a mut self,

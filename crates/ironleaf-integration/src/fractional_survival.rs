@@ -390,8 +390,42 @@ pub struct PreparedSurvivalMotion<'a> {
     world: &'a ChunkEditor,
     report: SurvivalMotionReport,
     resource_tick: Option<ironleaf_sim::ground_items::PreparedGroundTick<'a>>,
+    source_actor: ActorHandle,
+    source_revision: u64,
+    source_cell: BlockPos,
+    source_tick: u64,
+    source_grounded: bool,
 }
 impl PreparedSurvivalMotion<'_> {
+    pub(crate) fn matches_mining_actor(&self, actor: ActorHandle) -> bool {
+        self.source_actor == actor
+    }
+    pub(crate) fn matches_mining_source(
+        &self,
+        attempt: crate::action_sequence::BreakAttempt,
+    ) -> bool {
+        self.source_revision == attempt.actor_revision
+            && self.world.revision() == attempt.world_revision
+            && self.source_tick.checked_add(1) == Some(self.report.motion.tick)
+            && match &self.actor {
+                None => self.report.actor_revision == self.source_revision,
+                Some(actor) => {
+                    let report = actor.report();
+                    report.handle == self.source_actor
+                        && report.previous == self.source_cell
+                        && self.source_revision.checked_add(1) == Some(report.revision)
+                        && report.revision == self.report.actor_revision
+                }
+            }
+    }
+    pub(crate) fn preserves_mining_target(&self, target: BlockPos) -> bool {
+        let report = self.report.motion;
+        self.source_grounded
+            && report.snapshot.grounded
+            && !report.jumped
+            && !report.blocked_axes.iter().any(|blocked| *blocked)
+            && fractional_target_in_reach(report.snapshot.position, target)
+    }
     pub fn preview(&self) -> SurvivalMotionReport {
         self.report
     }
@@ -409,6 +443,32 @@ impl PreparedSurvivalMotion<'_> {
     pub fn world_revision(&self) -> u64 {
         self.world.revision()
     }
+}
+
+/// Staged on the actual motion and mining owners; dropping preserves both.
+#[must_use = "admit all output before committing movement and mining continuity"]
+pub struct PreparedSurvivalMiningMotion<'a> {
+    movement: PreparedSurvivalMotion<'a>,
+    mining: Option<crate::mining_progress::PreparedMiningMotion<'a>>,
+}
+impl PreparedSurvivalMiningMotion<'_> {
+    pub fn preview(&self) -> SurvivalMotionReport {
+        self.movement.preview()
+    }
+    pub fn commit(self) -> SurvivalMotionReport {
+        let report = self.movement.commit();
+        if let Some(mining) = self.mining {
+            mining.commit();
+        }
+        report
+    }
+}
+
+fn fractional_target_in_reach(position: [f64; 3], target: BlockPos) -> bool {
+    [target.x, target.y, target.z]
+        .into_iter()
+        .zip(position)
+        .all(|(cell, actual)| actual.is_finite() && (f64::from(cell) - actual).abs() <= 3.0)
 }
 
 struct MotionRestore {
@@ -867,6 +927,8 @@ impl FractionalSurvival {
         }
         let start = self.actor().map_err(FractionalError::Actor)?.position;
         let motion = self.motion.as_mut().ok_or(FractionalError::Unsupported)?;
+        let source_tick = motion.tick();
+        let source_grounded = motion.snapshot().grounded;
         if motion.snapshot().position != self.position {
             return Err(FractionalError::Motion(MotionError::InvalidSnapshot));
         }
@@ -913,7 +975,49 @@ impl FractionalSurvival {
                 .map(|value| value.ground.prepare_tick(next_tick))
                 .transpose()
                 .map_err(FractionalError::Ground)?,
+            source_actor: self.handle,
+            source_revision: expected_actor,
+            source_cell: start,
+            source_tick,
+            source_grounded,
         })
+    }
+    pub fn prepare_motion_step_with_mining<'a>(
+        &'a mut self,
+        progress: &'a mut crate::mining_progress::MiningProgress,
+        revisions: (u64, u64),
+        next_tick: u64,
+        horizontal: [f64; 2],
+        maximum_queries: usize,
+        controls: Option<GroundControls>,
+    ) -> Result<PreparedSurvivalMiningMotion<'a>, FractionalError> {
+        let resource = self
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        if progress.profile() != resource.config.profile()
+            || progress.timing() != resource.config.timing()
+        {
+            return Err(FractionalError::InvalidStarter);
+        }
+        // This witness validates the original tool, target, revisions, sequence
+        // and clock before the actual owners are exclusively borrowed.
+        let witness = progress.pickup_witness(&self.actors, &self.editor, &resource.ground);
+        if self.motion_tick() != Some(resource.ground.tick()) {
+            return Err(FractionalError::InvalidStarter);
+        }
+        let movement = self.prepare_motion_step_inner(
+            revisions.0,
+            revisions.1,
+            next_tick,
+            horizontal,
+            maximum_queries,
+            controls,
+        )?;
+        let mining = progress
+            .prepare_motion_continuity(witness, &movement)
+            .map_err(|_| FractionalError::InvalidStarter)?;
+        Ok(PreparedSurvivalMiningMotion { movement, mining })
     }
     pub fn with_policy(
         mut self,
@@ -1154,14 +1258,7 @@ impl FractionalSurvival {
         }
         check_survival_boundary(self.editor.position(), self.context, p)
             .map_err(|_| FractionalError::Boundary)?;
-        if [
-            (f64::from(p.x) - self.position[0]).abs(),
-            (f64::from(p.y) - self.position[1]).abs(),
-            (f64::from(p.z) - self.position[2]).abs(),
-        ]
-        .iter()
-        .any(|v| *v > 3.0)
-        {
+        if !fractional_target_in_reach(self.position, p) {
             return Err(FractionalError::Reach);
         }
         Ok(())

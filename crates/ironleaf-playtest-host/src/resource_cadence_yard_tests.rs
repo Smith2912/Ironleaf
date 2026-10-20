@@ -387,3 +387,423 @@ fn queued_crouch_then_stand_keeps_both_accepted_intents_in_order() -> Result<(),
 fn queued_walk_then_crouch_keeps_earlier_walk_allowance_and_later_stance() -> Result<(), String> {
     queued_controls_transition(0, 32, 8.7)
 }
+
+fn driven_interval(
+    connection: &mut BoundedConnection<Script>,
+    driver: &mut SessionTickDriver,
+    now: &mut u64,
+) -> Result<(), String> {
+    let before = connection.bootstrap().gameplay().ground_tick();
+    *now += 50_000_000;
+    for _ in 0..32 {
+        match driver
+            .poll(
+                *now,
+                connection.scheduling_ready(),
+                connection.bootstrap().gameplay().ground_tick(),
+            )
+            .map_err(show)?
+        {
+            TickDecision::Ready(_) => {
+                connection.tick().map_err(show)?;
+                pump(connection)?;
+            }
+            other => return Err(format!("uncommitted due interval: {other:?}")),
+        }
+        if connection.bootstrap().gameplay().ground_tick() == before + 1 {
+            assert!(matches!(
+                driver
+                    .poll(*now, connection.scheduling_ready(), before + 1)
+                    .map_err(show)?,
+                TickDecision::Wait { .. }
+            ));
+            return Ok(());
+        }
+    }
+    Err("bounded interval failed to commit".into())
+}
+
+#[test]
+fn shared_clock_controls_walk_mine_collect_build_and_record_reconnect() -> Result<(), String> {
+    let (mut connection, trace) = legacy_ready()?;
+    let mut driver = SessionTickDriver::new(0, 10_000_000_000, 50_000_000).map_err(show)?;
+    let mut now = 0;
+    assert!(matches!(
+        driver
+            .poll(now, connection.scheduling_ready(), 0)
+            .map_err(show)?,
+        TickDecision::Wait { .. }
+    ));
+    for (before, after, x) in [(64, 0, 8.9), (0, 32, 9.1), (32, 0, 9.2)] {
+        inject(&mut connection, &trace, 0x2b, &[before], true)?;
+        send(&mut connection, &trace, movement(x))?;
+        inject(&mut connection, &trace, 0x2b, &[after], true)?;
+        driven_interval(&mut connection, &mut driver, &mut now)?;
+        assert_eq!(
+            connection.bootstrap().gameplay().host().position(),
+            [x, 1.0, 8.5]
+        );
+        assert!(
+            connection
+                .bootstrap()
+                .gameplay()
+                .pending_teleport()
+                .is_none()
+        );
+    }
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(1),
+    )?;
+    send(&mut connection, &trace, dig(0, 1)?)?;
+    let mut burst = Vec::new();
+    for x in [9.4, 9.6] {
+        let packet = movement(x);
+        let body = gameplay::encode_serverbound(
+            &packet,
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
+        burst.extend(frame(packet.id(), body.as_bytes())?);
+    }
+    trace.borrow_mut().input.push_back(burst);
+    pump(&mut connection)?;
+    assert_eq!(connection.bootstrap().gameplay().ground_tick(), 3);
+    for _ in 0..10 {
+        driven_interval(&mut connection, &mut driver, &mut now)?;
+    }
+    assert_eq!(connection.bootstrap().gameplay().ground_tick(), 13);
+    send(&mut connection, &trace, dig(3, 2)?)?;
+    let target = BlockPos { x: 10, y: 0, z: 8 };
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(host.editor().block(target).map_err(show)?, BlockState(2));
+    assert_eq!(host.ground_items().len(), 1);
+    assert_eq!(
+        host.actor().map_err(show)?.inventory.slots()[1]
+            .and_then(|s| s.wear())
+            .map(|w| w.damage()),
+        Some(1)
+    );
+    for _ in 0..11 {
+        driven_interval(&mut connection, &mut driver, &mut now)?;
+    }
+    let host = connection.bootstrap().gameplay().host();
+    assert!(host.ground_items().is_empty());
+    let material_units: u64 = host
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .flatten()
+        .filter(|stack| stack.wear().is_none())
+        .map(|stack| u64::from(stack.count()))
+        .sum();
+    assert_eq!(material_units, 9);
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(0),
+    )?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+            hand: 0,
+            packed_position: ironleaf_java::packed_position::pack(10, -1, 8).map_err(show)?,
+            face: 1,
+            relative_hit: [0.5; 3],
+            inside: false,
+            world_border_hit: false,
+            sequence: 3,
+        }),
+    )?;
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(host.editor().block(target).map_err(show)?, BlockState(9));
+    let inventory = host.actor().map_err(show)?.inventory.clone();
+    assert_eq!(
+        inventory
+            .slots()
+            .iter()
+            .flatten()
+            .filter(|stack| stack.wear().is_none())
+            .map(|stack| u64::from(stack.count()))
+            .sum::<u64>(),
+        8
+    );
+    let position = host.position();
+    let resources = host.resource_snapshot().map_err(show)?;
+    let saved =
+        SessionCustody::from_motion_parts(connection.close_into_session_parts().map_err(show)?, ID);
+    assert_eq!(saved.item_count(), 9);
+    let bytes = ironleaf_storage::playable::encode_playable_record(&record(&saved)?, LIMITS)
+        .map_err(show)?;
+    let parsed =
+        ironleaf_storage::playable::decode_playable_record(&bytes, LIMITS).map_err(show)?;
+    let restored = SessionCustody::from_record(&parsed, 1).map_err(show)?;
+    let (_, template) = crate::assembly::assemble_gameplay(
+        SessionPolicy::Railway60,
+        crate::gameplay_mode::GameplayMode::ResourceYardLegacy8 {
+            profile: crate::assembly::resource_yard_motion_profile()?,
+        },
+    )?;
+    let mut resumed = crate::assembly::bootstrap_from_template(&restored, &template)?;
+    assert_eq!(
+        resumed
+            .gameplay()
+            .host()
+            .resource_snapshot()
+            .map_err(show)?,
+        resources
+    );
+    assert_eq!(
+        resumed.gameplay().host().actor().map_err(show)?.inventory,
+        &inventory
+    );
+    assert_eq!(resumed.gameplay().host().position(), position);
+    assert_eq!(
+        resumed
+            .gameplay()
+            .host()
+            .editor()
+            .block(target)
+            .map_err(show)?,
+        BlockState(9)
+    );
+    assert!(!resumed.ready_for_actions());
+    ready_bootstrap(&mut resumed)?;
+    assert!(resumed.ready_for_actions());
+    assert_eq!(
+        resumed.gameplay().host().actor().map_err(show)?.inventory,
+        &inventory
+    );
+    Ok(())
+}
+
+#[test]
+fn replayed_finish_refuses_and_terminal_custody_keeps_one_effect() -> Result<(), String> {
+    let (mut connection, trace) = legacy_ready()?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(1),
+    )?;
+    send(&mut connection, &trace, dig(0, 1)?)?;
+    for _ in 0..10 {
+        step(&mut connection)?;
+    }
+    send(&mut connection, &trace, dig(3, 2)?)?;
+    assert!(send(&mut connection, &trace, dig(3, 2)?).is_err());
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(host.ground_items().len(), 1);
+    assert_eq!(
+        host.actor().map_err(show)?.inventory.slots()[1]
+            .and_then(|s| s.wear())
+            .map(|w| w.damage()),
+        Some(1)
+    );
+    let parts = connection.close_into_session_parts().map_err(show)?;
+    let resources = parts.resources.ok_or("retained resources")?;
+    assert_eq!(resources.ground.entries.len(), 1);
+    assert_eq!(resources.ledger.spent_wear, 1);
+    Ok(())
+}
+
+fn mining_guard_fixture() -> Result<
+    (
+        ironleaf_integration::fractional_survival::FractionalSurvival,
+        ironleaf_integration::mining_progress::MiningProgress,
+    ),
+    String,
+> {
+    use ironleaf_integration::{
+        fractional_survival::FractionalSurvival, mining_progress::MiningProgress,
+    };
+    let (connection, _) = legacy_ready()?;
+    let host = connection.bootstrap().gameplay().host();
+    let config = host.resource_config().ok_or("resource config")?;
+    let context = host.context();
+    let parts = connection.close_into_session_parts().map_err(show)?;
+    let mut owner = FractionalSurvival::restore_resource_mode(
+        parts,
+        context,
+        config,
+        Some((crate::assembly::resource_yard_motion_profile()?, 0)),
+    )
+    .map_err(show)?;
+    let mut progress = MiningProgress::new(config.profile(), config.timing());
+    progress.select_slot(1).map_err(show)?;
+    for tick in 1..=2 {
+        let ar = owner.actor().map_err(show)?.revision;
+        let wr = owner.editor().revision();
+        owner
+            .prepare_motion_step_with_mining(&mut progress, (ar, wr), tick, [0.2, 0.0], 256, None)
+            .map_err(show)?
+            .commit();
+    }
+    owner
+        .prepare_mining_start(&mut progress, 1, BlockPos { x: 10, y: 0, z: 8 })
+        .map_err(show)?
+        .commit()
+        .map_err(show)?;
+    Ok((owner, progress))
+}
+
+#[test]
+fn actual_motion_mining_guard_discard_and_refusals_preserve_every_owner() -> Result<(), String> {
+    let (mut owner, mut progress) = mining_guard_fixture()?;
+    // Include an already receipted early finish in the retained history.
+    owner
+        .prepare_pending_mining_finish(&mut progress, 2, BlockPos { x: 10, y: 0, z: 8 })
+        .map_err(show)?
+        .commit()
+        .map_err(show)?;
+    let before = (
+        owner.motion_snapshot(),
+        owner.motion_tick(),
+        owner.position(),
+        owner.actor().map_err(show)?.revision,
+        owner.actor().map_err(show)?.inventory.clone(),
+        owner.resource_snapshot().map_err(show)?,
+        progress.attempt(),
+        progress.pending_finish(),
+        progress.last_sequence(),
+        progress.pending_ack(),
+    );
+    let ar = before.3;
+    let wr = owner.editor().revision();
+    for (actor, world, tick, budget) in [
+        (ar + 1, wr, 3, 256),
+        (ar, wr + 1, 3, 256),
+        (ar, wr, 2, 256),
+        (ar, wr, 4, 256),
+        (ar, wr, 3, 0),
+    ] {
+        assert!(
+            owner
+                .prepare_motion_step_with_mining(
+                    &mut progress,
+                    (actor, world),
+                    tick,
+                    [0.2, 0.0],
+                    budget,
+                    None
+                )
+                .is_err()
+        );
+    }
+    let prepared = owner
+        .prepare_motion_step_with_mining(&mut progress, (ar, wr), 3, [0.2, 0.0], 256, None)
+        .map_err(show)?;
+    assert_eq!(prepared.preview().actor_revision, ar + 1);
+    drop(prepared); // Represents denied output admission; no part may publish.
+    assert_eq!(
+        (
+            owner.motion_snapshot(),
+            owner.motion_tick(),
+            owner.position(),
+            owner.actor().map_err(show)?.revision,
+            owner.actor().map_err(show)?.inventory.clone(),
+            owner.resource_snapshot().map_err(show)?,
+            progress.attempt(),
+            progress.pending_finish(),
+            progress.last_sequence(),
+            progress.pending_ack()
+        ),
+        before
+    );
+    owner
+        .prepare_motion_step_with_mining(&mut progress, (ar, wr), 3, [0.2, 0.0], 256, None)
+        .map_err(show)?
+        .commit();
+    let old = before.6.ok_or("original attempt")?;
+    let next = progress.attempt().ok_or("continued attempt")?;
+    assert_eq!(
+        (
+            next.started_at(),
+            next.ready_at(),
+            next.completion_at(),
+            next.held(),
+            next.selected_slot()
+        ),
+        (2, 12, Some(16), old.held(), 1)
+    );
+    assert_eq!(next.custody().actor_revision, ar + 1);
+    assert_eq!(next.custody().target, old.custody().target);
+    assert_eq!(next.custody().world_revision, old.custody().world_revision);
+    assert_eq!(
+        (progress.last_sequence(), progress.pending_ack()),
+        (Some(2), Some(2))
+    );
+    assert_eq!(
+        progress.pending_finish().map(|(sequence, _)| sequence),
+        Some(2)
+    );
+    Ok(())
+}
+
+#[test]
+fn motion_continuity_cannot_rescue_generic_stale_actor_or_selection_change() -> Result<(), String> {
+    for selection in [false, true] {
+        let (mut owner, mut progress) = mining_guard_fixture()?;
+        let old = progress.attempt().ok_or("attempt")?;
+        let ar = owner.actor().map_err(show)?.revision;
+        let wr = owner.editor().revision();
+        if selection {
+            progress.select_slot(0).map_err(show)?;
+            progress.select_slot(1).map_err(show)?;
+        }
+        // The old generic API deliberately does not convey mining continuity.
+        owner
+            .prepare_motion_step(ar, wr, 3, [0.2, 0.0], 256)
+            .map_err(show)?
+            .commit();
+        let actual = owner.actor().map_err(show)?.revision;
+        assert_eq!(actual, ar + 1);
+        owner
+            .prepare_motion_step_with_mining(&mut progress, (actual, wr), 4, [0.0; 2], 256, None)
+            .map_err(show)?
+            .commit();
+        if selection {
+            assert_eq!(progress.attempt(), None);
+        } else {
+            assert_eq!(progress.attempt(), Some(old));
+        }
+        assert_eq!(progress.last_sequence(), Some(1));
+        assert_eq!(owner.ground_items().len(), 0);
+        assert_eq!(
+            owner.actor().map_err(show)?.inventory.slots()[1]
+                .and_then(|s| s.wear())
+                .map(|w| w.damage()),
+            Some(0)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn validated_walk_out_of_reach_cancels_progress_without_restricting_movement() -> Result<(), String>
+{
+    let (mut owner, mut progress) = mining_guard_fixture()?;
+    for tick in 3..=9 {
+        let ar = owner.actor().map_err(show)?.revision;
+        let wr = owner.editor().revision();
+        owner
+            .prepare_motion_step_with_mining(&mut progress, (ar, wr), tick, [-0.3, 0.0], 256, None)
+            .map_err(show)?
+            .commit();
+    }
+    assert!(owner.position()[0] < 7.0);
+    assert_eq!(owner.motion_tick(), Some(9));
+    assert_eq!(progress.attempt(), None);
+    assert_eq!(progress.pending_finish(), None);
+    assert_eq!(
+        (progress.last_sequence(), progress.pending_ack()),
+        (Some(1), Some(1))
+    );
+    assert_eq!(owner.ground_items().len(), 0);
+    Ok(())
+}

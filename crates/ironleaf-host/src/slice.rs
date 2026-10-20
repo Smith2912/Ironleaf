@@ -7,7 +7,7 @@ use ironleaf_integration::{
     fractional_survival::{
         FractionalAction, FractionalError, FractionalFailure, FractionalMove,
         FractionalRetirementFailure, FractionalSessionParts, FractionalSurvival,
-        PreparedSurvivalInventory, PreparedSurvivalMotion,
+        PreparedSurvivalInventory, PreparedSurvivalMiningMotion, PreparedSurvivalMotion,
     },
 };
 use ironleaf_model::{BlockPos, BlockState};
@@ -280,6 +280,24 @@ impl SliceHost {
         self.owner.prepare_ordered_motion_step(
             expected_actor,
             expected_world,
+            next_tick,
+            horizontal,
+            maximum_queries,
+            controls,
+        )
+    }
+    pub fn prepare_motion_step_with_mining<'a>(
+        &'a mut self,
+        progress: &'a mut ironleaf_integration::mining_progress::MiningProgress,
+        revisions: (u64, u64),
+        next_tick: u64,
+        horizontal: [f64; 2],
+        maximum_queries: usize,
+        controls: Option<GroundControls>,
+    ) -> Result<PreparedSurvivalMiningMotion<'a>, FractionalError> {
+        self.owner.prepare_motion_step_with_mining(
+            progress,
+            revisions,
             next_tick,
             horizontal,
             maximum_queries,

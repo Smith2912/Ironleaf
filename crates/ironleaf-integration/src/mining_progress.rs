@@ -129,7 +129,8 @@ pub struct MiningProgress {
 }
 
 /// Private capability captured only from the existing complete proof checks
-/// before an actual pickup locks the same owners. No external constructor.
+/// before an accounted pickup or actual motion locks the same owners. No
+/// external constructor; neither composition accepts a caller revision refresh.
 pub(crate) struct PickupWitness {
     attempt: TimedAttempt,
     profile: MiningResourceProfile,
@@ -142,6 +143,20 @@ pub(crate) struct PreparedMiningPickup<'a> {
     sequence: crate::action_sequence::PreparedPickupAttempt<'a>,
     active: &'a mut Option<TimedAttempt>,
     next: TimedAttempt,
+}
+pub(crate) struct PreparedMiningMotion<'a> {
+    sequence: crate::action_sequence::PreparedMotionAttempt<'a>,
+    active: &'a mut Option<TimedAttempt>,
+    next: Option<TimedAttempt>,
+    pending_finish: &'a mut Option<i32>,
+    next_pending: Option<i32>,
+}
+impl PreparedMiningMotion<'_> {
+    pub(crate) fn commit(self) {
+        self.sequence.commit();
+        *self.active = self.next;
+        *self.pending_finish = self.next_pending;
+    }
 }
 impl PreparedMiningPickup<'_> {
     pub(crate) fn commit(self) {
@@ -177,6 +192,43 @@ impl PreparedMiningChange<'_> {
     }
 }
 impl MiningProgress {
+    pub(crate) fn prepare_motion_continuity<'a>(
+        &'a mut self,
+        witness: Option<PickupWitness>,
+        movement: &crate::fractional_survival::PreparedSurvivalMotion<'_>,
+    ) -> Result<Option<PreparedMiningMotion<'a>>, MiningRefusal> {
+        let Some(witness) = witness else {
+            return Ok(None);
+        };
+        if self.active != Some(witness.attempt)
+            || self.profile != witness.profile
+            || self.selected != witness.selected
+            || self.sequence.last_sequence() != witness.sequence
+            || self.sequence.pending_ack() != witness.acknowledgement
+            || self.pending_finish != witness.pending_finish
+            || !movement.matches_mining_actor(witness.attempt.actor)
+            || !movement.matches_mining_source(witness.attempt.custody)
+        {
+            return Err(MiningRefusal::Sequence(SequenceError::RevisionMismatch));
+        }
+        let keep = movement.preserves_mining_target(witness.attempt.custody.target);
+        let next = keep.then(|| {
+            let mut next = witness.attempt;
+            next.custody.actor_revision = movement.preview().actor_revision;
+            next
+        });
+        let sequence = self
+            .sequence
+            .stage_motion_continuity(witness.attempt.custody, movement)
+            .map_err(MiningRefusal::Sequence)?;
+        Ok(Some(PreparedMiningMotion {
+            sequence,
+            active: &mut self.active,
+            next,
+            pending_finish: &mut self.pending_finish,
+            next_pending: if keep { witness.pending_finish } else { None },
+        }))
+    }
     pub(crate) fn pickup_witness(
         &self,
         actors: &Actors,
