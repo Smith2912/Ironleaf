@@ -6,6 +6,18 @@ employer or contractor contribution owner. Follow the root LICENSE and
 THIRD_PARTY_NOTICES.md. Historical governance in docs/governance is an excluded
 archive, not current implementation or review guidance.
 
+- First read [the existing server reference index](docs/SERVER_REFERENCE_INDEX.md)
+  and its manifest when starting or resuming Ironleaf work. Before compatibility
+  implementation or diagnosis, check the relevant existing decompiled Minecraft
+  26.3 server reference. This is the owner's standing instruction for every agent
+  and handoff. Reuse the retained material; do not download or decompile another
+  copy. For work with no relevant game-code dependency, record that finding rather
+  than reading unrelated source.
+- Ordinary bounded, relevant read-only reference study is authorized. Record the
+  exact version, path, hash and facts used; preserve narrower existing evidence
+  contracts. A Windows path is not proof of remote access. Follow the index's
+  environment checks and report inaccessible material precisely. Reference study
+  does not authorize Java/server execution, resource changes or deployment.
 - Author original implementations and fixtures from approved requirements and
   cited finite specifications/facts. No inherited Pumpkin implementation,
   decompiled game source, JARs, extracted assets or generated registry datasets

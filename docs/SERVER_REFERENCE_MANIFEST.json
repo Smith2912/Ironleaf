@@ -1,0 +1,47 @@
+{
+  "schema": "ironleaf-existing-private-server-reference-index-v1",
+  "checked_utc_date": "2026-10-20",
+  "version": "26.3",
+  "protocol": 777,
+  "world_data_version": 5023,
+  "java_major": 25,
+  "source_root_windows": "C:/Users/theso/Documents/Codex/2026-10-03/task/references/private/minecraft-java-26.3/server-26.3",
+  "verified_files": [
+    {
+      "relative_path": "version.json",
+      "bytes": 422,
+      "sha256": "70444a856374443fbd57e4b23e9acfdd50309b25906ced3e3cf658abf25dd3ae",
+      "verification": "Actual local bytes hashed and version metadata read"
+    },
+    {
+      "relative_path": "net/minecraft/world/level/levelgen/synth/NormalNoise.java",
+      "bytes": 17979,
+      "sha256": "882fe80e15247ff9b7314212ee3a4b3b93800c3a99f99f8acfb5aad0dba42d1c",
+      "retained_git_blob": "82070f88768d48e1038251f06b28e99ee2a532a8",
+      "verification": "Actual local ordinary-file metadata and SHA256; no body projection during this locator check"
+    }
+  ],
+  "adjacent_jar": {
+    "path": "C:/Users/theso/Documents/Codex/2026-10-03/task/references/private/minecraft-java-26.3/minecraft_server_26.3.jar",
+    "bytes": 62294556,
+    "sha256": "d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64",
+    "verification": "Actual local metadata and SHA256; matches pinned official reference execution artifact"
+  },
+  "retained_internal_repository": {
+    "repository": "Smith2912/minecraft-server-reference",
+    "repository_id": 1414713690,
+    "private": true,
+    "commit": "70d6596173e53d4191e0b815ccc6f1af45bda098",
+    "source_prefix": "reference/26.3/src/",
+    "evidence": "normalization-retained-game-reference-locator-20261019.json; existing repository metadata, not a new upload or complete tree verification"
+  },
+  "access": {
+    "shared_windows_host": "Selected existing files verified accessible; local agents share this filesystem",
+    "original_linux_host": "Exec transport disconnected during V5 handoff; complete decompiled tree access unverified",
+    "private_connector": "Existing authenticated pinned-file read route, subject to actual availability and current task scope; not freshly exercised here",
+    "new_internal_transfer": "None performed; selected hash-bound excluded-reference handoff requires verified recipient access and bounded existing approved environment"
+  },
+  "coverage_limit": "Finite locator/version/sample manifest only. No complete tree hash, every-agent receipt, remote access, decompiler provenance chain or universal vanilla parity claim.",
+  "product_source_or_runtime_import": false,
+  "new_decompilation_download_or_upload": false
+}
