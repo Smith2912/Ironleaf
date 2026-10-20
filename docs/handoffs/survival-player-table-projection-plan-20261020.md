@@ -1,16 +1,165 @@
 # Borrowed player/table projection plan
 
-Status: BOUNDED CONTAINER CONTENT CODEC CHECKS PASSED; successor review pending.
-Base `39531dd50f3384f3a2f9ea8169892c8daff07b15`; Rust source checkpoint
-`36e609d2b5d98e00b6bcd93426fc931a95f53a32`. A separate container-aware content body
-is implemented without changing legacy bytes. Native lifecycle/send/controller,
-OpenScreen binding, complete output reservation and durable wiring remain open.
+Status: OWNER-VIEW CONTENT STAGING CHECKS PASSED; successor review pending.
+Base `6a7ca91530080f7669a3fc0e7f5314e7008c14ce`; Rust source checkpoint
+`ce24e3b4f0d8614f9d6ba8cc583a60e5e0100c08`. Current/prepared projections now compose
+with the reviewed content encoder to return staged BODY bytes only. No native
+send/controller/lifecycle, complete output reservation or persistence is added.
 Compiler allocation returns to ZERO at handoff.
 
 The integration owner reported zero blockers for82792b7d, verifying remote head,
 two-path scope, test hash and original unchanged prefix without rerunning tests.
 
-## Current container-aware content body implementation and validation
+## Current owner-view content staging implementation and validation
+
+Integration reported6a7ca915 independently reviewed0static blockers, exact hashes,
+three-path scope and legacy-prefix preservation. Before this new slice, conflict
+preflight verified a clean isolated continuation worktree, exact local/remote
+6a7ca915 head and an absent new test path. The saved/default worktree stayed at
+5c30cbe7. This slice changes only `survival_projection.rs`, new
+`controlled_menu_content.rs` tests and this note. No release branch, qualifier
+path, controller, lifecycle, persistence or live/save path was touched.
+
+Reference first: reread the existing guidance index/manifest and current finite
+facts. Authenticated pinned reads at70d6596173e53d4191e0b815ccc6f1af45bda098 reconfirmed
+`ClientboundContainerSetContentPacket.java:11..17`, blob
+`a7973e538450a4fd254793cc3262006cf0dd2ab8`, and
+`FriendlyByteBuf.java:584..594`, blob
+`583f45cc536636cd0b7b95a099b44e48758e1867`. Content remains container/state/list/cursor;
+container uses the retained VarInt helper. Table order reuses the verified helper
+study below. No new binding was inferred, no mining audit duplicated, and no
+reference body was persisted/imported or executed.
+
+### Composition API and limits
+
+New `FiniteSurvivalBindings::stage_current_menu_content` borrows the current
+snapshot; `stage_prepared_menu_content` borrows the original prepared guard.
+Both obtain their owner-backed projection, then build the reviewed separate
+`ContainerContentEnvelope` and return only its bounded encoded BODY bytes.
+Derived result0 is the current/post-action recipe preview, never `matched()`;
+all46 positions and separate cursor come directly from that projection. Table45
+therefore stays hotbar8 and never projects the separately retained offhand40.
+
+Container/state arguments are RAW CALLER-SUPPLIED CODEC METADATA, not verified
+active-container capabilities. The existing codec enforces finite scalar/size
+bounds; this API does not acquire an identity, advance a published state, choose
+packet framing/IDs, authorize menu opening, send, queue output, mutate history,
+reserve a whole transaction or commit the guard. Future integration must bind
+these values to actual connection/menu/replay authority and reserve every required
+output before committing. A successful content body alone is insufficient for
+that admission. No body send or native controller route exists in this slice.
+
+Quota, invalid metadata, profile and retained-context failures return errors with
+the original guard still available. Callers may retry staging from that SAME
+candidate or discard it. On success, bytes remain staged until the caller's
+separately admitted transaction. Current observation of an unreachable table can
+retain its inputs with no result; retained-table custody still refuses active-menu
+staging and gains no take/reopen permission.
+
+`09-preservation.json` proves the original legacy player-encoder source suffix
+is byte-identical. The reviewed content codec SHA256 remains
+`d091338bffc430edebc712deda8cd2f55a06ff335440c895ae5cdbeb70a983be`;
+integration source remains
+`5540efc0c443587521be3d52b0b5235e61a41ab45530cc8c6329e7c8e8a62116`.
+No accessor or codec change was needed. The legacy player result remains empty;
+the new staged result is deliberately separate and does not change old bytes.
+
+### Tests and actual terminal receipts
+
+Five new tests cover complete literal210-byte player and196-byte table bodies,
+all46 literal role positions, explicit VarInt identity/state headers, result versus
+cursor separation and table45 versus retained offhand. Expected stack bytes are
+built only from literal item-byte pairs/role arrays, without production encoding
+or mapping helpers. Legacy bytes are checked before/after staging, with only the
+new derived result replacing legacy empty slot0 in the separate new body.
+
+For both Player and Table, tests stage candidate grid creation, remaining-input
+recipe result, and exhausted-input resultNone despite a consumed matched recipe.
+Real payload limit1 refusal, negative container/state and profile refusals preserve
+the same candidate. Repeated stage calls return identical bytes. Discard leaves
+complete live inventory/menu/table/world/resource/revision/action state unchanged;
+retry uses the same semantic request; only explicit caller commit changes custody
+once. Stale requests still refuse afterward. Retained/unreachable table cases keep
+their existing authority restrictions. No assertion or prior test was weakened.
+
+Fixtures reuse original trusted typed recovery custody, not an earned-gameplay or
+native-client claim: player rich budget wood1359/stone5, table rich budget
+wood1305/stone5, basic recipe fixture wood27. Derived display is never counted as
+another owned resource. Tests exercise only staged content and inventory actions;
+they do not prove complete block/entity/motion/ACK/output reservation.
+
+Results:5focused passed in debug AND release; full host313passed,0failed,
+1pre-existing ignored; reviewed content-codec regressions5passed. The new focused
+five are included in313, not additional distinct tests. The ignored bounded60-
+second host diagnostic qualification remains separately gated. Strict host
+all-target clippy (`-D warnings`), all-target check (per-command
+`RUSTFLAGS=-D warnings`), final scoped fmt and diff passed. All checks reached
+exit0, with no failed receipt or corrective semantic edit in this milestone.
+Final source hashes stayed constant through all check bookends.
+
+| Check | PID | Exit | Seconds |
+|---|---:|---:|---:|
+| `01-format` | 29155 | 0 | 0.064 |
+| `02-focused-debug` | 29157 | 0 | 1.724 |
+| `03-focused-release` | 29496 | 0 | 4.433 |
+| `04-host-regressions` | 29583 | 0 | 50.139 |
+| `05-codec-regressions` | 32428 | 0 | 0.064 |
+| `06-strict-clippy` | 32439 | 0 | 2.826 |
+| `07-strict-check` | 32531 | 0 | 2.224 |
+| `08-final-fmt` | 32646 | 0 | 0.032 |
+
+Checks ran sequentially with installed explicit stable Rust/Cargo1.99.0,
+`--locked --offline -j1`, one test thread,1200-second per-check timeout,
+`RUSTUP_AUTO_INSTALL=0` and explicit per-command stable selection/CARGO/RUSTC/
+RUSTDOC. Cache `/workspace/tooling/cargo`; owned target
+`/workspace/c3d-validation-20261020/target`; owned temp/receipts
+`/workspace/c3d-menu-content-validation-20261020/`. No install/fetch, toolchain or
+settings changes occurred. No Java/game/reference runtime, merge, deployment or
+live-data access occurred. All owned checks are terminal; ONE Rust slot is
+explicitly released at the final immutable handoff.
+
+Rust source checkpoint: `ce24e3b4f0d8614f9d6ba8cc583a60e5e0100c08`.
+
+| Source | Bytes | SHA256 | Git blob |
+|---|---:|---|---|
+| `crates/ironleaf-host/src/survival_projection.rs` | 16947 | `6064cb6af29258e47d4b5b79f6663e8e44172db8c735b413635bc3ef839ddac8` | `4bc8dc7c9603cab7301d0c9633a73c3d227dc007` |
+| `crates/ironleaf-host/tests/controlled_menu_content.rs` | 26750 | `2e654067efdb788631a61de036325d90582d67e22c07975ce91d07f762289081` | `9996b0896c7b52ba21f6be77e85488a6a04fb1d5` |
+
+Raw receipt manifest:
+`/workspace/c3d-menu-content-validation-20261020/raw-receipt-manifest.json`,
+3496 bytes, SHA256 `56e8b4efe7b983123e7abf672628e573d0fb30af7cf814915052730898051af9`.
+
+| Receipt | Bytes | SHA256 |
+|---|---:|---|
+| `00-custody.json` | 428 | `6c29b5956a570358e0df37eea658e0c9532812e3ac6cb5e7e74cbd297939a061` |
+| `01-format.json` | 914 | `79f7ed9887b06d89883588f8f442265c8caf821cefdeb31dea585a8e46c69025` |
+| `01-format.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `02-focused-debug.json` | 933 | `59dd4df58ac10c12a7e9708289cdc91c1485482484130bb427dc4f119c7ae2f6` |
+| `02-focused-debug.log` | 877 | `f13938b22c2fabf11ceb14a33d268b6ad63f88722652c2c9ea89cc023623541a` |
+| `03-focused-release.json` | 950 | `2795a139ad4ef83bc106894965169d920708e81ace74d77e50b38a8f16d081ce` |
+| `03-focused-release.log` | 868 | `67c0d55df035b55cc83f42b72b78ed076b49ecfa1c8f637b96092234c4ca4b47` |
+| `04-host-regressions.json` | 889 | `3775991cd6386e316555fa33f4bf845028fa66f777f15988fee4bd4194abe45d` |
+| `04-host-regressions.log` | 42766 | `793d67e04c60e79cc8393c698a687c5611173266b3b39706eb9d8d3a05fd62f6` |
+| `05-codec-regressions.json` | 936 | `66be24ebab4884825db83f3c4894ddf8b43e489ebf34a51b376e62a5e78259e6` |
+| `05-codec-regressions.log` | 722 | `7fa8d7774ee7f2ab38def9612a4c80db1b3a1a039c8384fd9c60c94b6fc0044d` |
+| `06-strict-clippy.json` | 913 | `3292df4cf42fb95253682d3aff6ee49cee0411343443f7d2fef0a52ca903c3be` |
+| `06-strict-clippy.log` | 158 | `107aacad36785866cca04a4cef5f50ce10384d83a24b3545314007ff62da51b4` |
+| `07-strict-check.json` | 876 | `b421fa582a5eec77792cc38c6dd90ffd4043c477603f44e32573bbd2efef1534` |
+| `07-strict-check.log` | 158 | `9586c579399d7960cce3a3863d08458b7826841d382344fd9e07e4f2bcf1b83e` |
+| `08-final-fmt.json` | 929 | `7a4c2b811bf5847ff1334c4a70a47fc0426dca0e813b7018c7794f54a73881f1` |
+| `08-final-fmt.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `09-preservation.json` | 127 | `d577d7be9b55f37d3f96f190edb01e6fc76af75afef6daf7911e58e5c993b051` |
+| `10-host-counts.json` | 51 | `81c73a991fb1705d921d5168f282a2cc74cf208573107f82cda8a839cd408b08` |
+| `11-diff-check.json` | 31 | `ab3815710fa756148660793c032aac3dce3515bd94a14c81813ae4d981da4f00` |
+| `11-diff-check.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `run_check.py` | 1792 | `1b26626c064c85a29d813a8262295215e253a6b8c342d6d63b02a05e0abe3869` |
+
+Remaining gates: independent successor review; real container/state lifecycle and
+replay binding; OpenScreen/native item/menu/packet bindings; complete output/history
+reservation; controller activation; C5 durable reconnect and approved real-client
+acceptance. These staged bodies are not a deployed/native survival completion.
+
+## Prior container-aware content body implementation and validation
 
 Integration reported39531dd5 independently reviewed0blockers. This subsequent
 slice changes only `crates/ironleaf-java/src/gameplay_inventory.rs`, new
