@@ -188,6 +188,22 @@ impl<'a> ControlledSnapshot<'a> {
     pub fn config(&self) -> ControlledSurvivalConfig {
         self.state.config
     }
+    /// Observed semantic context only; it grants no native or result authority.
+    pub fn context(&self) -> ControlledMenuContext {
+        self.state.context
+    }
+    /// Derived from this live owner's actual grid and table permission.
+    pub fn recipe_preview(&self) -> Result<Option<MatchedRecipe>, ControlledError> {
+        preview_recipe(
+            self.state,
+            self.actor.inventory,
+            matches!(
+                self.state.context,
+                ControlledMenuContext::Table(position)
+                    if table_reachable(self.source, position, self.state.config.profile)
+            ),
+        )
+    }
     pub fn world(&self) -> &'a ChunkEditor {
         &self.source.editor
     }
@@ -224,6 +240,9 @@ pub struct PreparedControlledInventory<'a> {
     actions: &'a mut u16,
     next_actions: u16,
     matched: Option<MatchedRecipe>,
+    // Captured from the candidate world and reconciled position under the
+    // original owner borrow; no caller can supply table-result permission.
+    table_preview_allowed: bool,
     world: &'a mut ChunkEditor,
     candidate_world: Option<ChunkEditor>,
     event: Option<BlockEvent>,
@@ -265,8 +284,18 @@ impl PreparedControlledInventory<'_> {
     pub fn context(&self) -> ControlledMenuContext {
         self.candidate.context
     }
+    /// Recipe consumed by this action, not the next candidate result display.
     pub fn matched(&self) -> Option<MatchedRecipe> {
         self.matched
+    }
+    /// Post-action derived display only. No output stack is newly owned;
+    /// discarding the guard publishes neither this preview nor its inputs.
+    pub fn recipe_preview(&self) -> Result<Option<MatchedRecipe>, ControlledError> {
+        preview_recipe(
+            &self.candidate,
+            self.actor.inventory(),
+            self.table_preview_allowed,
+        )
     }
     pub fn actor_report(&self) -> ActorInventoryReport {
         self.actor.report()
@@ -378,15 +407,54 @@ fn table_reachable(
     position: BlockPos,
     profile: SurvivalResourceProfile,
 ) -> bool {
-    check_survival_boundary(owner.editor.position(), owner.context, position).is_ok()
-        && owner.editor.block(position).ok() == Some(profile.states()[5])
+    table_reachable_in(
+        &owner.editor,
+        owner.context,
+        owner.position,
+        position,
+        profile,
+    )
+}
+fn table_reachable_in(
+    editor: &ChunkEditor,
+    context: FlatContext,
+    actor_position: [f64; 3],
+    position: BlockPos,
+    profile: SurvivalResourceProfile,
+) -> bool {
+    check_survival_boundary(editor.position(), context, position).is_ok()
+        && editor.block(position).ok() == Some(profile.states()[5])
         && [
-            f64::from(position.x) + 0.5 - owner.position[0],
-            f64::from(position.y) + 0.5 - owner.position[1],
-            f64::from(position.z) + 0.5 - owner.position[2],
+            f64::from(position.x) + 0.5 - actor_position[0],
+            f64::from(position.y) + 0.5 - actor_position[1],
+            f64::from(position.z) + 0.5 - actor_position[2],
         ]
         .iter()
         .all(|v| v.abs() <= 3.0)
+}
+fn preview_recipe(
+    state: &ControlledState,
+    inventory: &Inventory,
+    table_allowed: bool,
+) -> Result<Option<MatchedRecipe>, ControlledError> {
+    let profile = state.config.profile;
+    let input = match state.context {
+        ControlledMenuContext::Player => grid(false, profile)
+            .grid
+            .read(inventory)
+            .map_err(|_| ControlledError::Shape)?,
+        ControlledMenuContext::Table(_) if table_allowed => ironleaf_sim::crafting::Grid {
+            width: 3,
+            height: 3,
+            cells: *state.table.cells(),
+        },
+        _ => return Ok(None),
+    };
+    match profile.items().match_grid_with_rules(input, profile.rules()) {
+        Ok(matched) => Ok(Some(matched)),
+        Err(ironleaf_sim::crafting::CraftError::NoRecipe) => Ok(None),
+        Err(_) => Err(ControlledError::Shape),
+    }
 }
 fn grid(table: bool, profile: SurvivalResourceProfile) -> RecipeTakeSpec {
     let mut slots = [None; 9];
@@ -757,27 +825,7 @@ impl FractionalSurvival {
     /// Derived preview only: no result stack is owned, saved or counted before
     /// an actual admitted take. Retained/unreachable table custody has no result.
     pub fn controlled_recipe_preview(&self) -> Result<Option<MatchedRecipe>, ControlledError> {
-        let state = &self.controlled.as_ref().ok_or(ControlledError::Mode)?.state;
-        let profile = state.config.profile;
-        let grid = match state.context {
-            ControlledMenuContext::Player => grid(false, profile)
-                .grid
-                .read(self.actor().map_err(ControlledError::ActorOwner)?.inventory)
-                .map_err(|_| ControlledError::Shape)?,
-            ControlledMenuContext::Table(position) if table_reachable(self, position, profile) => {
-                ironleaf_sim::crafting::Grid {
-                    width: 3,
-                    height: 3,
-                    cells: *state.table.cells(),
-                }
-            }
-            _ => return Ok(None),
-        };
-        match profile.items().match_grid_with_rules(grid, profile.rules()) {
-            Ok(matched) => Ok(Some(matched)),
-            Err(ironleaf_sim::crafting::CraftError::NoRecipe) => Ok(None),
-            Err(_) => Err(ControlledError::Shape),
-        }
+        self.borrow_controlled_snapshot()?.recipe_preview()
     }
     pub fn prepare_controlled_inventory(
         &mut self,
@@ -1539,6 +1587,14 @@ impl FractionalSurvival {
         } else {
             None
         };
+        let preview_position = motion
+            .as_ref()
+            .map_or(self.position, |value| value.preview().snapshot.position);
+        let table_preview_allowed = matches!(
+            candidate.context,
+            ControlledMenuContext::Table(position)
+                if table_reachable_in(world_view, self.context, preview_position, position, profile)
+        );
         let actor = self
             .actors
             .prepare_replacement(
@@ -1563,6 +1619,7 @@ impl FractionalSurvival {
             actions: &mut self.actions,
             next_actions,
             matched,
+            table_preview_allowed,
             world: &mut self.editor,
             candidate_world,
             event,
