@@ -1,0 +1,719 @@
+{
+  "schema": "ironleaf-cadence-Windows-source-milestone-v1",
+  "sealed_utc": "2026-10-20T03:15:16.076548+00:00",
+  "checked_commit": "1569d91c75b0b429f03c3657b17bca56c4a3215f",
+  "base": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "branch": "codex/live405-cadence-repair-20261020",
+  "checks": [
+    {
+      "kind": "tests",
+      "receipt": {
+        "path": "live405-cadence-1569-final-tests-20261020.process.json",
+        "bytes": 1182,
+        "sha256": "b9a3192174f22ce50f685a4790e1e965cd065fdc9f67263e3c4f07269a467daa"
+      },
+      "pid": 15760,
+      "exit_code": 0,
+      "stopped": true,
+      "command": [
+        "cargo",
+        "+1.99.0",
+        "test",
+        "--workspace",
+        "--offline",
+        "--locked",
+        "-j",
+        "1"
+      ]
+    },
+    {
+      "kind": "lint",
+      "receipt": {
+        "path": "live405-cadence-1569-final-lint-20261020.process.json",
+        "bytes": 1236,
+        "sha256": "6a592d5eefaedea03fb98adcb3bb19acbdb06a41a13167e92aba01304e83708a"
+      },
+      "pid": 16240,
+      "exit_code": 0,
+      "stopped": true,
+      "command": [
+        "cargo",
+        "+1.99.0",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--offline",
+        "--locked",
+        "-j",
+        "1",
+        "--",
+        "-D",
+        "warnings"
+      ]
+    },
+    {
+      "kind": "check",
+      "receipt": {
+        "path": "live405-cadence-1569-final-check-20261020.process.json",
+        "bytes": 1198,
+        "sha256": "cdbaf0f6e03927ec8ebcb4eda517975c844273e7958b6f6bb6711907981ecceb"
+      },
+      "pid": 3560,
+      "exit_code": 0,
+      "stopped": true,
+      "command": [
+        "cargo",
+        "+1.99.0",
+        "check",
+        "--workspace",
+        "--all-targets",
+        "--offline",
+        "--locked",
+        "-j",
+        "1"
+      ]
+    },
+    {
+      "kind": "fmt",
+      "receipt": {
+        "path": "live405-cadence-1569-final-fmt-20261020.process.json",
+        "bytes": 887,
+        "sha256": "1577f838d616092f99cca7604ef557914210479abec22271795e0d6f8641cb00"
+      },
+      "pid": 41944,
+      "exit_code": 0,
+      "stopped": true,
+      "command": [
+        "cargo",
+        "+1.99.0",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ]
+    },
+    {
+      "kind": "diff",
+      "receipt": {
+        "path": "live405-cadence-1569-final-diff-20261020.process.json",
+        "bytes": 847,
+        "sha256": "42401784ee95c6e6f4ba573cea5c3cc7e73f9d38a48b935fe36c91ed3fcb34c0"
+      },
+      "pid": 42940,
+      "exit_code": 0,
+      "stopped": true,
+      "command": [
+        "git",
+        "diff",
+        "--check"
+      ]
+    }
+  ],
+  "test_counts": {
+    "groups": 205,
+    "passed": 1599,
+    "failed": 0,
+    "ignored": 1
+  },
+  "ignored": "Explicit 60-second Railway60 wall-clock test was not run at this pin.",
+  "reviews": [
+    {
+      "path": "live405-cadence-92cc-independent-review-20261020.json",
+      "bytes": 1367,
+      "sha256": "461ed3a1804fe85c104dca6170699fc61f327be64be48a39d0bba94ec20ce678"
+    },
+    {
+      "path": "live405-cadence-c2d76-independent-review-20261020.json",
+      "bytes": 1093,
+      "sha256": "595a0059de96aa0cd42b9fd5e6c6078c76d79115a1ac082dee2d746fa9f6b3ce"
+    },
+    {
+      "path": "live405-cadence-1569-independent-review-20261020.json",
+      "bytes": 773,
+      "sha256": "7d2b78ea70bc1403e366681abd477e86422c72be96319e82d69291d6d9c2729b"
+    }
+  ],
+  "changed_path_blobs": [
+    {
+      "path": "crates/ironleaf-host/src/diagnostic_connection.rs",
+      "blob": "81bde23b966cf2c94b04b8afea59b6dcedfba3a5",
+      "bytes": 47424,
+      "sha256": "4e6ad4aa33779c6b14a8ca3929484625d07a926e7863a80748ed4317840ff04c"
+    },
+    {
+      "path": "crates/ironleaf-host/src/gameplay_slice.rs",
+      "blob": "458f14d4415b6b2030eb6cbb15932d3d8a0da51b",
+      "bytes": 102157,
+      "sha256": "c4daacd5615f32649252e5d977d260d330a6f844a9429b8faf3ad57a0269e82c"
+    },
+    {
+      "path": "crates/ironleaf-host/src/motion_ingress.rs",
+      "blob": "55a623d39458d56231b131f6b7044ef76f7fb438",
+      "bytes": 16082,
+      "sha256": "ce7d42f53ee5ea82b033511206d1d136abb40d5de108e95719219854824a9f75"
+    },
+    {
+      "path": "crates/ironleaf-host/src/slice.rs",
+      "blob": "dda7a3281aff89e94f7c6d1b2de66bcf492188ca",
+      "bytes": 18345,
+      "sha256": "d52e72621c275033af712ed179eb9110fce91fc4f544b44a000ccf36ce294c5c"
+    },
+    {
+      "path": "crates/ironleaf-host/src/tick_scheduler.rs",
+      "blob": "9d276a24d4cd238f673092ba1eaeb723e81c9c41",
+      "bytes": 15445,
+      "sha256": "255c3dcb721b75e615467c31e37d414963bdca1566b94fe23de3e8e0f4c25b19"
+    },
+    {
+      "path": "crates/ironleaf-host/tests/resource_motion_tick.rs",
+      "blob": "3f6ed8016c797b1541342c5028cca6d95e756563",
+      "bytes": 11491,
+      "sha256": "1a9a75d1bd5f2a2f0b5f20df39e788327742e7817623db0366242d5a9e9e2fd9"
+    },
+    {
+      "path": "crates/ironleaf-integration/src/action_sequence.rs",
+      "blob": "19cc90b80a6a6f177d453325ef5450cd79f0556e",
+      "bytes": 11407,
+      "sha256": "17bc81811e11f357fcd083c572f50c1b383a90d44e52619823b04b8905e8e287"
+    },
+    {
+      "path": "crates/ironleaf-integration/src/fractional_survival.rs",
+      "blob": "ce79b5fd646fd34236b7924b34cb0afe57eac6e6",
+      "bytes": 52691,
+      "sha256": "ff49ea93b09b02e3dfe897c9bbe8db2262d481089bb36c8b0581d45a607e496e"
+    },
+    {
+      "path": "crates/ironleaf-integration/src/mining_progress.rs",
+      "blob": "7763f5d8798073f7f5c335f438ca72ab155096f5",
+      "bytes": 25490,
+      "sha256": "f23fba9ac1dde6f24c0e22441fda277e061e3c7ee904c2be76d56858cf22c34c"
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/resource_cadence_yard_tests.rs",
+      "blob": "3f3d3c63a1a6768f0fb35469345a8d3230253fb3",
+      "bytes": 26135,
+      "sha256": "af9392e9c46fe47067c7bbe30c7a5117aca0d32eb9e9b9fde4876310ec92d0a3"
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/resource_yard_tests.rs",
+      "blob": "46bc3131bb58b9063d9dec1bc5a1c22cc09a1428",
+      "bytes": 29525,
+      "sha256": "2f9f0cf116c8eb30ad84bd7347e6d17dcb6e3a329acbf966d45cd2c60aa0116e"
+    },
+    {
+      "path": "crates/ironleaf-playtest-host/src/session_loop.rs",
+      "blob": "213845ed2b88c645b58f23237b51308c4ffee604",
+      "bytes": 20706,
+      "sha256": "bf26305ee5e94de7b0159e4fd310663448c571668de617a8f3e92b8052819085"
+    },
+    {
+      "path": "crates/ironleaf-sim/src/player_motion.rs",
+      "blob": "4a079f76b958579fe7826fc6e4cad758244f8a04",
+      "bytes": 19285,
+      "sha256": "e54616298ef105bd100621f3907ff82f1bf4135e7fe77b9e0368f624b533ac33"
+    },
+    {
+      "path": "docs/RC405_CADENCE_REPAIR.md",
+      "blob": "c41082a71fb26e131d3d4ae6bd863e027555fde2",
+      "bytes": 6621,
+      "sha256": "564ba7cdf23555c7cebfb5f78670f885a66e02e4a2b8cb3d7178945c8e0468b4"
+    }
+  ],
+  "source_roots": {
+    "crates": "d0bc85fb413108ba2c504b616179c55d89b42b86",
+    "scratch": "f78d5e81b0c2ca74efa06ee2ae73bbdec28c413b",
+    "Cargo.toml": "121ab163d28f3f73feef256bde96d15883fd281a",
+    "Cargo.lock": "8271f9536186e8ab174e763762edf080e6e5c76c"
+  },
+  "raw_local_evidence_catalog": [
+    {
+      "path": "live405-cadence-1569-final-check-20261020.process.json",
+      "bytes": 1198,
+      "sha256": "cdbaf0f6e03927ec8ebcb4eda517975c844273e7958b6f6bb6711907981ecceb"
+    },
+    {
+      "path": "live405-cadence-1569-final-diff-20261020.process.json",
+      "bytes": 847,
+      "sha256": "42401784ee95c6e6f4ba573cea5c3cc7e73f9d38a48b935fe36c91ed3fcb34c0"
+    },
+    {
+      "path": "live405-cadence-1569-final-fmt-20261020.process.json",
+      "bytes": 887,
+      "sha256": "1577f838d616092f99cca7604ef557914210479abec22271795e0d6f8641cb00"
+    },
+    {
+      "path": "live405-cadence-1569-final-lint-20261020.process.json",
+      "bytes": 1236,
+      "sha256": "6a592d5eefaedea03fb98adcb3bb19acbdb06a41a13167e92aba01304e83708a"
+    },
+    {
+      "path": "live405-cadence-1569-final-tests-20261020.process.json",
+      "bytes": 1182,
+      "sha256": "b9a3192174f22ce50f685a4790e1e965cd065fdc9f67263e3c4f07269a467daa"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-diff-20261020.process.json",
+      "bytes": 849,
+      "sha256": "ac78eeafc0b1a977cd8affde78322bd80a0baa812b27421db270200fb105daf0"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-fmt-20261020.process.json",
+      "bytes": 889,
+      "sha256": "e4010cdfe973533d936489f88c47ff6486450df46c373762fbf17469faeffbe0"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-lint-20261020.process.json",
+      "bytes": 1241,
+      "sha256": "95e8d82bff5ffb420e5417f35c2a05f41e476813f75aa72a768f8c22c30730be"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-tests-20261020.process.json",
+      "bytes": 1185,
+      "sha256": "06c6e068eb58d32285a36420dfdd91f3c203d6bf8cebc1f5725942d990af29c9"
+    },
+    {
+      "path": "live405-cadence-clock-framed-v1-20261020.process.json",
+      "bytes": 1281,
+      "sha256": "5a06789d44c6020ea8815ff1ee1dbf612cadbc23f775a5a7a217547779e030c6"
+    },
+    {
+      "path": "live405-cadence-clock-framed-v2-20261020.process.json",
+      "bytes": 1281,
+      "sha256": "f738c8d98862954a4ca914ce320e0cbba03a156d7d136812087c487fbc4cdf12"
+    },
+    {
+      "path": "live405-cadence-clock-pre-v1-20261020.process.json",
+      "bytes": 1628,
+      "sha256": "4236b4acbc90bc7f02e81ecf50e842287f3511af492b4ae774ba5f5cf7d446b6"
+    },
+    {
+      "path": "live405-cadence-clock-unit-v1-20261020.process.json",
+      "bytes": 1247,
+      "sha256": "fd0758adb7d207c92cecbe65594024b50ce434207a56bc4aa9d49414ca01a825"
+    },
+    {
+      "path": "live405-cadence-clock-unit-v2-20261020.process.json",
+      "bytes": 1249,
+      "sha256": "1178750e20b281d3f2a3599158fc91f408beb3109ca94971fb05c4201647e9d5"
+    },
+    {
+      "path": "live405-cadence-control-order-red-v1-20261020.process.json",
+      "bytes": 1304,
+      "sha256": "b5bd9f57882acf8e8468705612baf7a46f9725d6978dca7fecd9bff1eb0c2edc"
+    },
+    {
+      "path": "live405-cadence-control-wire-pre-v1-20261020.process.json",
+      "bytes": 1681,
+      "sha256": "a89bc233e765cc7d7a1e52cca997b25bc41b5118d4b6f635397cd6e98f4cf936"
+    },
+    {
+      "path": "live405-cadence-discard-lint-pre-v1-20261020.process.json",
+      "bytes": 1606,
+      "sha256": "736e3e03682026ccca22076764cb8e4292b43b19104d5905618ecfe80106fc49"
+    },
+    {
+      "path": "live405-cadence-host-phase-v1-20261020.process.json",
+      "bytes": 1230,
+      "sha256": "16f9e0c6f597c4a6590bffa8e298a73321239095df0c69d40ae5f6651f0c99f3"
+    },
+    {
+      "path": "live405-cadence-host-phase-v2-20261020.process.json",
+      "bytes": 1228,
+      "sha256": "7745882b07ddcf574d461a91914eb2e5830f5df41acc3785dcf4eac9d60b72c6"
+    },
+    {
+      "path": "live405-cadence-mining-final-diff-20261020.process.json",
+      "bytes": 851,
+      "sha256": "88a434ff580f5b2c0f06b07d43143e766c0c95f3b82bdc21937a425f97db4590"
+    },
+    {
+      "path": "live405-cadence-mining-final-fmt-20261020.process.json",
+      "bytes": 891,
+      "sha256": "68d1ff71f4ee79ba5aeac5c484afa1cc5bfaa512eac8f92b1ea3aebc53909504"
+    },
+    {
+      "path": "live405-cadence-mining-final-lint-20261020.process.json",
+      "bytes": 1244,
+      "sha256": "2c2fe21254d49adc95f6a6401540d42ac2f3b8de5f1cf28a7632e9d73666e9c0"
+    },
+    {
+      "path": "live405-cadence-mining-final-tests-20261020.process.json",
+      "bytes": 1188,
+      "sha256": "c4dc8ff95d94bcdbf589f4ba4d6fe2b8e6ef9c403b2e82346ca830e1e804a0d6"
+    },
+    {
+      "path": "live405-cadence-mining-negatives-pre-v1-20261020.process.json",
+      "bytes": 1923,
+      "sha256": "63cf5bab47e62a9067e2c630ce884bd8fd0dae5688090e7e781871df9e35913b"
+    },
+    {
+      "path": "live405-cadence-mining-wire-pre-v1-20261020.process.json",
+      "bytes": 1770,
+      "sha256": "2c1f3ffbeb5e65f6a605d5366d149bd9c37ba06cb2bd9c5eeb7233a9aeae39b0"
+    },
+    {
+      "path": "live405-cadence-movement-framed-v2-20261020.process.json",
+      "bytes": 1289,
+      "sha256": "7156777f5d623d8c79dd4d28e6d4d5cbe1917cfd681184aef29734df55960847"
+    },
+    {
+      "path": "live405-cadence-movement-pre-v1-20261020.process.json",
+      "bytes": 1474,
+      "sha256": "5df6476032e887addacb9a30491cbabe49c1032984803a304b08565f28bdfc6c"
+    },
+    {
+      "path": "live405-cadence-ordered-core-pre-v1-20261020.process.json",
+      "bytes": 1381,
+      "sha256": "e25263674aa68b05372ec3f13ca2ec7e3de23c88224d7770027cdec54dc5de3a"
+    },
+    {
+      "path": "live405-cadence-red-v1-20261020.process.json",
+      "bytes": 1254,
+      "sha256": "4bac7a39c744c9af533c921a4efa9eec633422a89a7f3a9ece2c4de0b8d68bb1"
+    },
+    {
+      "path": "live405-cadence-red-v2-20261020.process.json",
+      "bytes": 1253,
+      "sha256": "7b12aafb3caff4a3be76d0e7a708550d4c78ad2b3dd62927fcf44962910eaf46"
+    },
+    {
+      "path": "live405-cadence-shared-clock-pre-v1-20261020.process.json",
+      "bytes": 1912,
+      "sha256": "23f27be203508934ff92b5231152e49d5a4b4bd494b974aa0f8a4549d11aa0b8"
+    },
+    {
+      "path": "live405-cadence-shared-clock-pre-v2-20261020.process.json",
+      "bytes": 1911,
+      "sha256": "85249de43dbbb596572acabcddfdc6b8f67852f9a8857e0b86168fb46c1e764b"
+    },
+    {
+      "path": "live405-cadence-1569-final-check-20261020.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-1569-final-diff-20261020.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-1569-final-fmt-20261020.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-1569-final-lint-20261020.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-1569-final-tests-20261020.stdout.log",
+      "bytes": 167477,
+      "sha256": "116568b3139eea9ad8e256094435cff39d09c6bf165c2031647e99b1c60617f4"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-diff-20261020.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-fmt-20261020.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-lint-20261020.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-tests-20261020.stdout.log",
+      "bytes": 167477,
+      "sha256": "b6cb8a53bd622de39160fff3d2376b16bdd3532762ddfc40613c2999de677c8a"
+    },
+    {
+      "path": "live405-cadence-clock-framed-v1-20261020.stdout.log",
+      "bytes": 1158,
+      "sha256": "bc3e86f2e1e45e99832ed1b4ee0cb946a579cac5e666b70ff0d95f94b9f4ff2d"
+    },
+    {
+      "path": "live405-cadence-clock-framed-v2-20261020.stdout.log",
+      "bytes": 1158,
+      "sha256": "c757c321ea4022f256a5f7418b372f869e34607497242b3d77ebd51dec379855"
+    },
+    {
+      "path": "live405-cadence-clock-pre-v1-20261020.stdout.log",
+      "bytes": 426,
+      "sha256": "a8d88d602228d45b5ae8f1c9bd8ee6a8ed5e6bc69d2dfc1c107a0d0a70aa972f"
+    },
+    {
+      "path": "live405-cadence-clock-unit-v1-20261020.stdout.log",
+      "bytes": 566,
+      "sha256": "727bbbfeaf5efae4fa241b15e2a070c3847e57e2b40c583751b86a61baa8e8f4"
+    },
+    {
+      "path": "live405-cadence-clock-unit-v2-20261020.stdout.log",
+      "bytes": 804,
+      "sha256": "2970a68c75ebae5c76e8f0f07685ae659317be1161a134610d78574550f44e38"
+    },
+    {
+      "path": "live405-cadence-control-order-red-v1-20261020.stdout.log",
+      "bytes": 989,
+      "sha256": "58ec041461da4e21c3c88d83ae9a3647cca9bd8f248f3b711962c8b7acb8294a"
+    },
+    {
+      "path": "live405-cadence-control-wire-pre-v1-20261020.stdout.log",
+      "bytes": 1500,
+      "sha256": "8d6e2e4f379165f3d34f1e75a5faff5cbf60cf2819c4ec3ff4070c376d3a8c3b"
+    },
+    {
+      "path": "live405-cadence-discard-lint-pre-v1-20261020.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-host-phase-v1-20261020.stdout.log",
+      "bytes": 23418,
+      "sha256": "70f39a1160f74b2364745cbdd35d171f9ad5883c0ef0a79b933d1b929c6e693d"
+    },
+    {
+      "path": "live405-cadence-host-phase-v2-20261020.stdout.log",
+      "bytes": 23242,
+      "sha256": "46fef3f00622e58b2b090df238a0f768f6916a5f67b7aa8544d3444fd304133b"
+    },
+    {
+      "path": "live405-cadence-mining-final-diff-20261020.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-mining-final-fmt-20261020.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-mining-final-lint-20261020.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-mining-final-tests-20261020.stdout.log",
+      "bytes": 36418,
+      "sha256": "3e8af064cd84ecef5095270aa4f0a6f026b1dc1db61fc301a57d2c532985bfda"
+    },
+    {
+      "path": "live405-cadence-mining-negatives-pre-v1-20261020.stdout.log",
+      "bytes": 1809,
+      "sha256": "c05b1964f84ca5e120a466eeb8cbfbdc8becfe0454bd98000a6ecd9fcf7bdf54"
+    },
+    {
+      "path": "live405-cadence-mining-wire-pre-v1-20261020.stdout.log",
+      "bytes": 1292,
+      "sha256": "e4a1077a876ac37c830e011cf97cf91fe7abfa603849dae6f4b957d830e97075"
+    },
+    {
+      "path": "live405-cadence-movement-framed-v2-20261020.stdout.log",
+      "bytes": 991,
+      "sha256": "554a16e90830774350e32376d6f8c737a7342b97ffd596a9cec21cf7e9652867"
+    },
+    {
+      "path": "live405-cadence-movement-pre-v1-20261020.stdout.log",
+      "bytes": 991,
+      "sha256": "7f4bb328edfbbecd4cdbee691b56ec3e33ea2ceeeb555203669951eb0c91ad6e"
+    },
+    {
+      "path": "live405-cadence-ordered-core-pre-v1-20261020.stdout.log",
+      "bytes": 601,
+      "sha256": "246933c1041ab36719af5c9415c618add0db5ea6b2f5205fb65ff866645338f7"
+    },
+    {
+      "path": "live405-cadence-red-v1-20261020.stdout.log",
+      "bytes": 1191,
+      "sha256": "2bcb29c62706611c049e194d11c81914bf026cb6e8e9e5f1b3bba7eaef179a7c"
+    },
+    {
+      "path": "live405-cadence-red-v2-20261020.stdout.log",
+      "bytes": 1461,
+      "sha256": "260772389d30d02ad301dd9a5f7e5593e257b5a7ccb7f3af3e6b93e1fe8bb3f6"
+    },
+    {
+      "path": "live405-cadence-shared-clock-pre-v1-20261020.stdout.log",
+      "bytes": 2393,
+      "sha256": "263a6e9ff9458f908e01c6640c84b3abdd34c3825ad2619a1ec3183f4c850907"
+    },
+    {
+      "path": "live405-cadence-shared-clock-pre-v2-20261020.stdout.log",
+      "bytes": 2138,
+      "sha256": "91f9c61230f2f385f2a2ed7abcc826657afe0e4114132aadf8d0abd68484bab6"
+    },
+    {
+      "path": "live405-cadence-1569-final-check-20261020.stderr.log",
+      "bytes": 1729,
+      "sha256": "e1f7664d7b92652ffbc59215d948464787f541de2c43311882f357593ddaa842"
+    },
+    {
+      "path": "live405-cadence-1569-final-diff-20261020.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-1569-final-fmt-20261020.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-1569-final-lint-20261020.stderr.log",
+      "bytes": 1445,
+      "sha256": "1537e63a77643f338f4bc046248e5bbb8ac89643a2f77e0ac05abf4dadd159ad"
+    },
+    {
+      "path": "live405-cadence-1569-final-tests-20261020.stderr.log",
+      "bytes": 34069,
+      "sha256": "b788be8c853ca968e417d3d38504c095aa5d43a7eda87989e3c82660caa9497e"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-diff-20261020.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-fmt-20261020.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-lint-20261020.stderr.log",
+      "bytes": 2184,
+      "sha256": "92c1f933d5cc13245a1905fa61618589b01e048a17b9a9c22200259fa2cb8f94"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-tests-20261020.stderr.log",
+      "bytes": 33939,
+      "sha256": "6597956414a7687cdb3313261b78eabaacc52a5581df82f655e5516ade7253d1"
+    },
+    {
+      "path": "live405-cadence-clock-framed-v1-20261020.stderr.log",
+      "bytes": 1439,
+      "sha256": "d18702e504c878b36fc208c63fe8f4a456e9f80e258c5a7e67a49d19d9f70bf0"
+    },
+    {
+      "path": "live405-cadence-clock-framed-v2-20261020.stderr.log",
+      "bytes": 1439,
+      "sha256": "52d5b5fd26dbfd70133b75a029e373276d772345e0628309e3681b4bdeff493a"
+    },
+    {
+      "path": "live405-cadence-clock-pre-v1-20261020.stderr.log",
+      "bytes": 530,
+      "sha256": "5d668aebc3dd98ff8a6036e76f08294bc1524174e2fe2728063a5b0a4b4b5517"
+    },
+    {
+      "path": "live405-cadence-clock-unit-v1-20261020.stderr.log",
+      "bytes": 371,
+      "sha256": "e708ba3d286993d42c6025c7d937e3fd82a453251330c71177aecde47165c81f"
+    },
+    {
+      "path": "live405-cadence-clock-unit-v2-20261020.stderr.log",
+      "bytes": 371,
+      "sha256": "01967fd35003f20a9b97a2002204238d587d2f2bcb41c49d354fc20a49b07bd2"
+    },
+    {
+      "path": "live405-cadence-control-order-red-v1-20261020.stderr.log",
+      "bytes": 1212,
+      "sha256": "1853032ced934fb12fa9d87dd2cc2dc53c1adc7d9c8f373e44247435dcaefbb9"
+    },
+    {
+      "path": "live405-cadence-control-wire-pre-v1-20261020.stderr.log",
+      "bytes": 1377,
+      "sha256": "9bb2b7f3912f0e910e047de899e08189713b0c3fbfe9cf2af7343e14d6b3e23e"
+    },
+    {
+      "path": "live405-cadence-discard-lint-pre-v1-20261020.stderr.log",
+      "bytes": 2145,
+      "sha256": "6f34c6151268a8082a3b8424c2d726670c514606e7a2d29582d6e7160d1ab615"
+    },
+    {
+      "path": "live405-cadence-host-phase-v1-20261020.stderr.log",
+      "bytes": 823,
+      "sha256": "385c2d82cb6e6b6d068fa38c648d35897de32402b77d72c1423a2e6922441ce0"
+    },
+    {
+      "path": "live405-cadence-host-phase-v2-20261020.stderr.log",
+      "bytes": 372,
+      "sha256": "282829b86bc11bf43291e949ecef97ef3ed868ef8be402bdc81f5511b7522c41"
+    },
+    {
+      "path": "live405-cadence-mining-final-diff-20261020.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-mining-final-fmt-20261020.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "live405-cadence-mining-final-lint-20261020.stderr.log",
+      "bytes": 2174,
+      "sha256": "4957e242139f68373b401c7ee09b6d3a8656779079491b327b15b1a8ce3e4d66"
+    },
+    {
+      "path": "live405-cadence-mining-final-tests-20261020.stderr.log",
+      "bytes": 4646,
+      "sha256": "ce27f9651e56ac4fc1ef2af433b3121f9bfd0be1ac213047eeef8b2050c9f381"
+    },
+    {
+      "path": "live405-cadence-mining-negatives-pre-v1-20261020.stderr.log",
+      "bytes": 398,
+      "sha256": "7ef7d611a70293e9788bcf21576d008fbdda9605355a3f136e968ae64b52549d"
+    },
+    {
+      "path": "live405-cadence-mining-wire-pre-v1-20261020.stderr.log",
+      "bytes": 677,
+      "sha256": "61cfe0029b6aa7d4b6ade025af6a9d065a0c23380237144aaeeb2c3790fc614d"
+    },
+    {
+      "path": "live405-cadence-movement-framed-v2-20261020.stderr.log",
+      "bytes": 1100,
+      "sha256": "e6fc6a210689ea279abf0ec30cbf74dfc88ca684da715406a115b98fb7a941ee"
+    },
+    {
+      "path": "live405-cadence-movement-pre-v1-20261020.stderr.log",
+      "bytes": 1100,
+      "sha256": "8f1034312bf997fcd4fe6ef77b60b8d5c38a417cc4433b74caa047372b775d55"
+    },
+    {
+      "path": "live405-cadence-ordered-core-pre-v1-20261020.stderr.log",
+      "bytes": 368,
+      "sha256": "9ec31567f5890b6423f0e0a9edc4e43af50129a2a5c487b789e5d66da5d54656"
+    },
+    {
+      "path": "live405-cadence-red-v1-20261020.stderr.log",
+      "bytes": 2608,
+      "sha256": "6754ddbdec6624ebc03430d4caf1f124de20d94c8180d1ade2cf950dc5009aba"
+    },
+    {
+      "path": "live405-cadence-red-v2-20261020.stderr.log",
+      "bytes": 2046,
+      "sha256": "c987b8817b225d59d310fc9bc9a12766422999186030de3460555f785ae2e034"
+    },
+    {
+      "path": "live405-cadence-shared-clock-pre-v1-20261020.stderr.log",
+      "bytes": 466,
+      "sha256": "9a832748cd6658f431242daf38f79928296fc0d8e336f668d341d5b378b526e7"
+    },
+    {
+      "path": "live405-cadence-shared-clock-pre-v2-20261020.stderr.log",
+      "bytes": 398,
+      "sha256": "c87f9c9caea68a894bc276aad95bb492e026bff4582131170b9bc2af9acb845e"
+    }
+  ],
+  "qualification_limits": [
+    "Windows default workspace source checks only",
+    "No Linux/native/release or real-client qualification",
+    "No gather/craft claim from yard loop",
+    "No live save transfer/deployment or worldgen reference parity"
+  ],
+  "save_compatibility": "No schema/reset/migration in repair. Live generation5/newer preserved by local ROOT; no save bytes are included here.",
+  "compiler_state": "All five original final check processes terminal0/stopped; qualifier released its one Windows compiler allocation.",
+  "reference": "Read canonical guidance branch55331382113787f95046f3745ded44bb0dbe9192 first. Existing private reference70d6596173e53d4191e0b815ccc6f1af45bda098; receiving environment must verify actual access. No foreign source or live save transfer."
+}

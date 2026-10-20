@@ -1,0 +1,15 @@
+{
+  "schema": "ironleaf-ROOT-approved-cadence-test-allocation-extension-v1",
+  "recorded_utc": "2026-10-20T03:09:38.745333+00:00",
+  "base_allocation": "live405-cadence-repair-allocation-20261020.json",
+  "prior_extension": "live405-cadence-repair-allocation-extension-20261020.json",
+  "owner": "01a15653-fa88-7f51-81df-787d02871412",
+  "release_owner": "01a15207-287d-7dc1-87f3-59ede6a8aa72",
+  "allowed_paths_total": 15,
+  "added_path": "crates/ironleaf-host/tests/resource_motion_tick.rs",
+  "original_blob": "764d83c00f5cd76c8f07f1adbbb25ec508695235",
+  "approval": "ROOT direct approval after exact92cc failed workspace receipt50676 and source inspection. Preserve clock/harvest/Pending/wear assertions. Replace obsolete immediate correction for two individually valid +0.20 queued ResourceMode positions with no packet-time/position advance, exact two trusted tick commits, then excessive segment correction without inventory/time minting. No skip, weakened assertion or speed-limit change.",
+  "compiler": "ONE Windows Rust slot retained, cloud survival ONE separate; global maximum2",
+  "implementation": "c2d76cbf2fb66ed2a26bec4e502aa1a982304d2b",
+  "live_action": false
+}

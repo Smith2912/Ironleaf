@@ -1,0 +1,114 @@
+{
+  "schema": "ironleaf-live405-four-genuine-RED-pre-fix-seal-v1",
+  "utc": "2026-10-20T02:22:56.550255+00:00",
+  "source": "5473faadb3aea7e49890afef1a3e094bcd0d3e7c",
+  "base": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "source_clean": true,
+  "changed_paths": [
+    {
+      "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-repair-candidate\\crates\\ironleaf-host\\src\\diagnostic_connection.rs",
+      "bytes": 48568,
+      "sha256": "dd5bd5559770f17b31703ae966228291957438eaee49b64f58c976dd035daf8c",
+      "relative": "crates/ironleaf-host/src/diagnostic_connection.rs",
+      "LF_sha256": "4e6ad4aa33779c6b14a8ca3929484625d07a926e7863a80748ed4317840ff04c",
+      "git_blob": "81bde23b966cf2c94b04b8afea59b6dcedfba3a5"
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-repair-candidate\\crates\\ironleaf-host\\src\\tick_scheduler.rs",
+      "bytes": 5780,
+      "sha256": "2fbb34ca9c5ed76d4cf24b609f82f5b41aa43328f7283fe4051ff0648f87c5a4",
+      "relative": "crates/ironleaf-host/src/tick_scheduler.rs",
+      "LF_sha256": "09f6a4cc81d830d99c09d54c1e603a644c8de7e3303f5fb9cc885cbaff5e1422",
+      "git_blob": "664021b651eb8752edc11e67b7587539a7502304"
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-repair-candidate\\crates\\ironleaf-playtest-host\\src\\resource_cadence_yard_tests.rs",
+      "bytes": 9353,
+      "sha256": "f373676d815a5bd5f2acd37a7186f9ca1521a32aea1d1f2cc3b4dac0364caa25",
+      "relative": "crates/ironleaf-playtest-host/src/resource_cadence_yard_tests.rs",
+      "LF_sha256": "f373676d815a5bd5f2acd37a7186f9ca1521a32aea1d1f2cc3b4dac0364caa25",
+      "git_blob": "62903c0ca4df1289e0d20f35d326ba03d34496b8"
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-repair-candidate\\crates\\ironleaf-playtest-host\\src\\resource_yard_tests.rs",
+      "bytes": 29525,
+      "sha256": "2f9f0cf116c8eb30ad84bd7347e6d17dcb6e3a329acbf966d45cd2c60aa0116e",
+      "relative": "crates/ironleaf-playtest-host/src/resource_yard_tests.rs",
+      "LF_sha256": "2f9f0cf116c8eb30ad84bd7347e6d17dcb6e3a329acbf966d45cd2c60aa0116e",
+      "git_blob": "46bc3131bb58b9063d9dec1bc5a1c22cc09a1428"
+    },
+    {
+      "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-repair-candidate\\crates\\ironleaf-playtest-host\\src\\session_loop.rs",
+      "bytes": 21218,
+      "sha256": "1dde35a13682a84a08b3c561304f9e8bd1a12ce5fef8048e8e6f37515a5c73c8",
+      "relative": "crates/ironleaf-playtest-host/src/session_loop.rs",
+      "LF_sha256": "2b903aa654833a3e6260b1f7adcbc2482737e00e109915ace252514b74dfe5a0",
+      "git_blob": "4faaa5d43986ea1905e8fad01bcd7467302b2d40"
+    }
+  ],
+  "processes": [
+    {
+      "receipt": {
+        "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-red-v1-20261020.process.json",
+        "bytes": 1254,
+        "sha256": "4bac7a39c744c9af533c921a4efa9eec633422a89a7f3a9ece2c4de0b8d68bb1"
+      },
+      "pid": 41056,
+      "source": "65fb18b0e753da62755444d88a0999125441022d",
+      "actual_exit": 101,
+      "stopped": true,
+      "streams": [
+        {
+          "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-red-v1-20261020.stdout.log",
+          "bytes": 1191,
+          "sha256": "2bcb29c62706611c049e194d11c81914bf026cb6e8e9e5f1b3bba7eaef179a7c"
+        },
+        {
+          "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-red-v1-20261020.stderr.log",
+          "bytes": 2608,
+          "sha256": "6754ddbdec6624ebc03430d4caf1f124de20d94c8180d1ade2cf950dc5009aba"
+        }
+      ]
+    },
+    {
+      "receipt": {
+        "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-red-v2-20261020.process.json",
+        "bytes": 1253,
+        "sha256": "7b12aafb3caff4a3be76d0e7a708550d4c78ad2b3dd62927fcf44962910eaf46"
+      },
+      "pid": 5540,
+      "source": "5473faadb3aea7e49890afef1a3e094bcd0d3e7c",
+      "actual_exit": 101,
+      "stopped": true,
+      "streams": [
+        {
+          "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-red-v2-20261020.stdout.log",
+          "bytes": 1461,
+          "sha256": "260772389d30d02ad301dd9a5f7e5593e257b5a7ccb7f3af3e6b93e1fe8bb3f6"
+        },
+        {
+          "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-red-v2-20261020.stderr.log",
+          "bytes": 2046,
+          "sha256": "c987b8817b225d59d310fc9bc9a12766422999186030de3460555f785ae2e034"
+        }
+      ]
+    }
+  ],
+  "actual_corrected_result": {
+    "passed": 0,
+    "failed": 4,
+    "ignored": 0,
+    "filtered": 106
+  },
+  "genuine_RED": [
+    "due interval survives actual transport output Pending",
+    "due interval survives actual correction ACK readiness gate",
+    "two valid +0.20 walk segments from actual [8.5,1,8.5] origin do not falsely correct",
+    "same valid within-reach integer-cell crossing preserves original10-interval mining deadline and one wear/drop"
+  ],
+  "v1_limit": "Only transport interval assertion was genuine. Both movement cases used wrong fixture origin/logical air and were setup failures. v1 immutable source65fb/logs preserved; not four causal failures.",
+  "extraction": "SessionTickDriver and BoundedConnection.scheduling_ready reproduce deployed consume-before-admission logic; actual native session_loop calls these same helpers. No causal behavior repair in this sealed source.",
+  "limits": "Framed original path begins at trusted post-login boundary, no real auth/client/network. Walk/mining authority cases use direct trusted steps; final joined sequence must use shared driver. Live cause not fully captured by runtime logs.",
+  "save": "Live newer generation5 backup preserved; no live/save/epoch action.",
+  "compiler_allocation": 1
+}

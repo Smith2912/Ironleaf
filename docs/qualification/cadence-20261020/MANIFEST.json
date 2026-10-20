@@ -1,0 +1,87 @@
+{
+  "schema": "ironleaf-original-minimal-handoff-inputs-v1",
+  "checked_commit": "1569d91c75b0b429f03c3657b17bca56c4a3215f",
+  "included_original_files": [
+    {
+      "path": "live405-cadence-Windows-final-1569-20261020.json",
+      "bytes": 26560,
+      "sha256": "200557406ebde164cf254d23ad17ec5141c74921753d594ecac8bb99e763ba8c"
+    },
+    {
+      "path": "live405-cadence-92cc-independent-review-20261020.json",
+      "bytes": 1367,
+      "sha256": "461ed3a1804fe85c104dca6170699fc61f327be64be48a39d0bba94ec20ce678"
+    },
+    {
+      "path": "live405-cadence-c2d76-independent-review-20261020.json",
+      "bytes": 1093,
+      "sha256": "595a0059de96aa0cd42b9fd5e6c6078c76d79115a1ac082dee2d746fa9f6b3ce"
+    },
+    {
+      "path": "live405-cadence-1569-independent-review-20261020.json",
+      "bytes": 773,
+      "sha256": "7d2b78ea70bc1403e366681abd477e86422c72be96319e82d69291d6d9c2729b"
+    },
+    {
+      "path": "live405-cadence-1569-final-tests-20261020.process.json",
+      "bytes": 1182,
+      "sha256": "b9a3192174f22ce50f685a4790e1e965cd065fdc9f67263e3c4f07269a467daa"
+    },
+    {
+      "path": "live405-cadence-1569-final-lint-20261020.process.json",
+      "bytes": 1236,
+      "sha256": "6a592d5eefaedea03fb98adcb3bb19acbdb06a41a13167e92aba01304e83708a"
+    },
+    {
+      "path": "live405-cadence-1569-final-check-20261020.process.json",
+      "bytes": 1198,
+      "sha256": "cdbaf0f6e03927ec8ebcb4eda517975c844273e7958b6f6bb6711907981ecceb"
+    },
+    {
+      "path": "live405-cadence-1569-final-fmt-20261020.process.json",
+      "bytes": 887,
+      "sha256": "1577f838d616092f99cca7604ef557914210479abec22271795e0d6f8641cb00"
+    },
+    {
+      "path": "live405-cadence-1569-final-diff-20261020.process.json",
+      "bytes": 847,
+      "sha256": "42401784ee95c6e6f4ba573cea5c3cc7e73f9d38a48b935fe36c91ed3fcb34c0"
+    },
+    {
+      "path": "live405-cadence-repair-allocation-20261020.json",
+      "bytes": 3491,
+      "sha256": "9d1219a0fffad399e373b15a22502bd3c3d8dac899fa71db75d3778c3de3749a"
+    },
+    {
+      "path": "live405-cadence-repair-allocation-extension-20261020.json",
+      "bytes": 2130,
+      "sha256": "c24b620105de6a294c17a52c93040c526e3a44c044c65a139d00ea515138b5fb"
+    },
+    {
+      "path": "live405-cadence-repair-test-allocation-extension-20261020.json",
+      "bytes": 1198,
+      "sha256": "f195d31928f04d3ff135352083190e257222305569956978cd87ee2b81c306bb"
+    },
+    {
+      "path": "live405-cadence-four-RED-5473faad-20261020.json",
+      "bytes": 5964,
+      "sha256": "5a999ecd7c570787d9e732c933200a9396ab24e5fe8ec0e719d7f61b39cd6335"
+    },
+    {
+      "path": "live405-cadence-mining-final-tests-20261020.process.json",
+      "bytes": 1188,
+      "sha256": "c4dc8ff95d94bcdbf589f4ba4d6fe2b8e6ef9c403b2e82346ca830e1e804a0d6"
+    },
+    {
+      "path": "live405-cadence-mining-final-lint-20261020.process.json",
+      "bytes": 1244,
+      "sha256": "2c2fe21254d49adc95f6a6401540d42ac2f3b8de5f1cf28a7632e9d73666e9c0"
+    },
+    {
+      "path": "live405-cadence-c2d76-final-lint-20261020.process.json",
+      "bytes": 1241,
+      "sha256": "95e8d82bff5ffb420e5417f35c2a05f41e476813f75aa72a768f8c22c30730be"
+    }
+  ],
+  "excluded": "Raw logs remain local and hash-cataloged, reproducible from pinned source. No credentials/live saves/reference bodies/JARs/assets/cache/target. No essential nonreconstructible input identified; no Library file ID invented."
+}

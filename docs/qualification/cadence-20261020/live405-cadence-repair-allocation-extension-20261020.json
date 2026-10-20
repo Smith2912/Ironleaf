@@ -1,0 +1,33 @@
+{
+  "schema": "ironleaf-ROOT-approved-live405-compound-motion-core-extension-v1",
+  "utc": "2026-10-20T02:46:50.990298+00:00",
+  "original_allocation": {
+    "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-repair-allocation-20261020.json",
+    "sha256": "9d1219a0fffad399e373b15a22502bd3c3d8dac899fa71db75d3778c3de3749a"
+  },
+  "exclusive_paths": [
+    "crates/ironleaf-host/src/tick_scheduler.rs",
+    "crates/ironleaf-playtest-host/src/session_loop.rs",
+    "crates/ironleaf-host/src/motion_ingress.rs",
+    "crates/ironleaf-host/src/gameplay_slice.rs",
+    "crates/ironleaf-host/src/diagnostic_connection.rs",
+    "crates/ironleaf-playtest-host/src/session_diagnostics.rs",
+    "crates/ironleaf-playtest-host/src/resource_yard_tests.rs",
+    "crates/ironleaf-playtest-host/src/resource_cadence_yard_tests.rs",
+    "docs/RC405_CADENCE_REPAIR.md",
+    "crates/ironleaf-integration/src/mining_progress.rs",
+    "crates/ironleaf-integration/src/action_sequence.rs",
+    "crates/ironleaf-integration/src/fractional_survival.rs",
+    "crates/ironleaf-host/src/slice.rs",
+    "crates/ironleaf-sim/src/player_motion.rs"
+  ],
+  "new_path_only": "crates/ironleaf-sim/src/player_motion.rs",
+  "owner": "01a15653-fa88-7f51-81df-787d02871412",
+  "branch": "codex/live405-cadence-repair-20261020",
+  "base": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "before_extension_head": "5172bd62679d41686e44fe2ff29f8a6bd930422f",
+  "authority": "Direct ROOT approval after actual queued-control RED Cargo46972. Same sole Windows-j1/offline/locked allocation; no other source paths or runtime grant.",
+  "required": "Original prepared control/step kernels under ONE aggregate query budget, original PreparedMotionChange/actual owner, no restore/snapshot injection/clock reset; validate final stance at new position and preserve owner/queue/proofs on discard/failure.",
+  "reference_first": "Read canonical index/manifest55331382113787f95046f3745ded44bb0dbe9192 plus relevant existing pinned movement/mining source before further compatibility work.",
+  "deployment_or_save_changes": false
+}

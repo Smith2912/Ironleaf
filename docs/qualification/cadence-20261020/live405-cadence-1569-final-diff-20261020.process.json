@@ -1,0 +1,31 @@
+{
+  "schema": "ironleaf-exact-original-check-v1",
+  "before": {
+    "head": "1569d91c75b0b429f03c3657b17bca56c4a3215f",
+    "status": ""
+  },
+  "after": {
+    "head": "1569d91c75b0b429f03c3657b17bca56c4a3215f",
+    "status": ""
+  },
+  "command": [
+    "git",
+    "diff",
+    "--check"
+  ],
+  "pid": 42940,
+  "exit_code": 0,
+  "stopped": true,
+  "started_utc": "2026-10-20T03:12:37.988651+00:00",
+  "stopped_utc": "2026-10-20T03:12:38.127548+00:00",
+  "stdout": {
+    "path": "live405-cadence-1569-final-diff-20261020.stdout.log",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "stderr": {
+    "path": "live405-cadence-1569-final-diff-20261020.stderr.log",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}

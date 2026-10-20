@@ -1,0 +1,50 @@
+{
+  "schema": "ironleaf-ROOT-approved-single-live405-cadence-repair-allocation-v1",
+  "utc": "2026-10-20T02:15:42.555679+00:00",
+  "base": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "initial_head": "405f4c2c92b8c78ef65086bbf79cde3f457f1f9a",
+  "branch": "codex/live405-cadence-repair-20261020",
+  "worktree": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-repair-candidate",
+  "owner": "01a15653-fa88-7f51-81df-787d02871412",
+  "release_owner": "01a15207-287d-7dc1-87f3-59ede6a8aa72",
+  "exclusive_paths": [
+    "crates/ironleaf-host/src/tick_scheduler.rs",
+    "crates/ironleaf-playtest-host/src/session_loop.rs",
+    "crates/ironleaf-host/src/motion_ingress.rs",
+    "crates/ironleaf-host/src/gameplay_slice.rs",
+    "crates/ironleaf-host/src/diagnostic_connection.rs",
+    "crates/ironleaf-playtest-host/src/session_diagnostics.rs",
+    "crates/ironleaf-playtest-host/src/resource_yard_tests.rs",
+    "crates/ironleaf-playtest-host/src/resource_cadence_yard_tests.rs",
+    "docs/RC405_CADENCE_REPAIR.md",
+    "crates/ironleaf-integration/src/mining_progress.rs",
+    "crates/ironleaf-integration/src/action_sequence.rs",
+    "crates/ironleaf-integration/src/fractional_survival.rs",
+    "crates/ironleaf-host/src/slice.rs"
+  ],
+  "root_approval": "Direct ROOT message approves this exact13-path package and one Windows compiler slot after source/log diagnosis. Existing user goal authorizes coordinated original engineering.",
+  "compiler": {
+    "allocated": 1,
+    "target": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-repair-check-cache\\target",
+    "toolchain": "+1.99.0",
+    "locked": true,
+    "offline": true,
+    "jobs": 1,
+    "maximum_seconds_per_check": 1200,
+    "original_process_handles": true,
+    "Linux": 0,
+    "other_Rust_allocations": 0
+  },
+  "first_gate": "Behavior-preserving shared-driver extraction plus actual RED framed regressions before causal fixes; preserve all RED source/process/log evidence.",
+  "required": [
+    "Retain genuine monotonic due intervals through output/readiness refusal; retire only actual core-step commit, bounded catch-up and original deadline.",
+    "Bounded ordered movement intents; no packet-created clock, larger distance allowance, or skipped collision/output/correction checks.",
+    "Private typed actual-motion mining continuity preserving original start tick/target/tool/world/sequence/pending history; generic stale-actor refusals remain.",
+    "Normal walking, burst/fragment/backpressure/correctionACK, START-cell-cross-STOP-harvest-pickup-build-terminal conservation, replay/stale/output discard/failure controls.",
+    "Closed monotonic summary diagnostics, no raw per-packet or identity/cipher data.",
+    "Exact final meaningful checks and independent review; no source publication/main/merge/deploy/live save or environment changes."
+  ],
+  "preserved": "C3d frozen original two-path working delta and archived byte-identical source, C5 frozen975, policy candidate938 and authoritative integration c204 untouched.",
+  "save": "Current live committedG5 backup checkpoint-cb194edb-20261020T020740Z-committed.ilpf8172B SHA3b21673d006410851a1935f298387ce05c6e4776f5915680680d20f895950603. Never restore G4 or overwrite newer data.",
+  "actual_client_acceptance": "FAILED on live405: normal-walk rubberband, double-break on both upright yard and placed cobblestone, slow mining. Held tool/ground/seconds remain unconfirmed."
+}

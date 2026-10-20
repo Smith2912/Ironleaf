@@ -1,0 +1,40 @@
+{
+  "schema": "ironleaf-original-survival-disk-projection-check-v1",
+  "label": "live405-cadence-mining-final-tests-20261020",
+  "mode": "final",
+  "before": {
+    "head": "92cc8f0572078bfd75720ba22e050da2e5a38648",
+    "status": ""
+  },
+  "after": {
+    "head": "92cc8f0572078bfd75720ba22e050da2e5a38648",
+    "status": ""
+  },
+  "command": [
+    "cargo",
+    "+1.99.0",
+    "test",
+    "--workspace",
+    "--offline",
+    "--locked",
+    "-j",
+    "1"
+  ],
+  "pid": 50676,
+  "started_utc": "2026-10-20T03:05:15.694517+00:00",
+  "stopped_utc": "2026-10-20T03:07:18.187858+00:00",
+  "exit_code": 101,
+  "stopped": true,
+  "bounded_stop": false,
+  "maximum_seconds": 1200,
+  "stdout": {
+    "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-mining-final-tests-20261020.stdout.log",
+    "bytes": 36418,
+    "sha256": "3e8af064cd84ecef5095270aa4f0a6f026b1dc1db61fc301a57d2c532985bfda"
+  },
+  "stderr": {
+    "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\live405-cadence-mining-final-tests-20261020.stderr.log",
+    "bytes": 4646,
+    "sha256": "ce27f9651e56ac4fc1ef2af433b3121f9bfd0be1ac213047eeef8b2050c9f381"
+  }
+}
