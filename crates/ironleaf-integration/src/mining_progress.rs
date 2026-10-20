@@ -18,6 +18,13 @@ pub struct MiningTiming {
     hand: u32,
     tool: u32,
     delayed: Option<(u32, u32)>,
+    airborne: Option<AirborneTiming>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AirborneTiming {
+    hand: u32,
+    tool: u32,
+    delayed: Option<(u32, u32)>,
 }
 impl MiningTiming {
     pub fn new(hand: u32, tool: u32) -> Result<Self, MiningRefusal> {
@@ -28,6 +35,7 @@ impl MiningTiming {
             hand,
             tool,
             delayed: None,
+            airborne: None,
         })
     }
     /// Explicit full-progress intervals for a finish received before its stop
@@ -38,6 +46,46 @@ impl MiningTiming {
         }
         self.delayed = Some((hand, tool));
         Ok(self)
+    }
+    /// Opt in to a separately resolved airborne policy. Legacy fixed timing
+    /// retains its grounded-only contract. No caller may refresh an attempt's
+    /// owner revisions by changing this configuration.
+    pub fn with_airborne_timing(mut self, timing: Self) -> Result<Self, MiningRefusal> {
+        if timing.airborne.is_some() || timing.delayed.is_some() != self.delayed.is_some() {
+            return Err(MiningRefusal::InvalidTiming);
+        }
+        self.airborne = Some(AirborneTiming {
+            hand: timing.hand,
+            tool: timing.tool,
+            delayed: timing.delayed,
+        });
+        Ok(self)
+    }
+    pub fn supports_airborne(self) -> bool {
+        self.airborne.is_some()
+    }
+    fn deadlines(
+        self,
+        started: u64,
+        tool: bool,
+        grounded: bool,
+    ) -> Result<(u64, Option<u64>), MiningRefusal> {
+        let context = if grounded { None } else { self.airborne };
+        let (hand, selected_tool, delayed) = context
+            .map_or((self.hand, self.tool, self.delayed), |air| {
+                (air.hand, air.tool, air.delayed)
+            });
+        let ready = started
+            .checked_add(u64::from(if tool { selected_tool } else { hand }))
+            .ok_or(MiningRefusal::ClockOverflow)?;
+        let completion = delayed
+            .map(|(hand, selected_tool)| {
+                started
+                    .checked_add(u64::from(if tool { selected_tool } else { hand }))
+                    .ok_or(MiningRefusal::ClockOverflow)
+            })
+            .transpose()?;
+        Ok((ready, completion))
     }
     pub fn hand_ticks(self) -> u32 {
         self.hand
@@ -211,15 +259,23 @@ impl MiningProgress {
         {
             return Err(MiningRefusal::Sequence(SequenceError::RevisionMismatch));
         }
-        let keep = movement.preserves_mining_target(witness.attempt.custody.target);
-        let next = keep.then(|| {
+        let allow_airborne = self.timing.supports_airborne();
+        let keep = movement.preserves_mining_target(witness.attempt.custody.target, allow_airborne);
+        let next = if keep {
             let mut next = witness.attempt;
             next.custody.actor_revision = movement.preview().actor_revision;
-            next
-        });
+            (next.ready, next.completion) = self.timing.deadlines(
+                next.started,
+                next.suitable_tool,
+                movement.preview().motion.snapshot.grounded,
+            )?;
+            Some(next)
+        } else {
+            None
+        };
         let sequence = self
             .sequence
-            .stage_motion_continuity(witness.attempt.custody, movement)
+            .stage_motion_continuity(witness.attempt.custody, movement, allow_airborne)
             .map_err(MiningRefusal::Sequence)?;
         Ok(Some(PreparedMiningMotion {
             sequence,
@@ -427,6 +483,22 @@ impl MiningProgress {
         ground: &GroundItems,
         context: FlatContext,
     ) -> Result<PreparedMiningChange<'_>, SequenceError> {
+        self.prepare_start_in_motion(
+            sequence, target, actors, actor, editor, ground, context, true,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_start_in_motion(
+        &mut self,
+        sequence: i32,
+        target: BlockPos,
+        actors: &Actors,
+        actor: ActorHandle,
+        editor: &ChunkEditor,
+        ground: &GroundItems,
+        context: FlatContext,
+        grounded: bool,
+    ) -> Result<PreparedMiningChange<'_>, SequenceError> {
         // Negative/replayed predictions refuse before world, inventory or clock work.
         drop(self.sequence.stage_receipt(sequence)?);
         let candidate = (|| {
@@ -477,23 +549,7 @@ impl MiningProgress {
                 _ => return Err(MiningRefusal::HeldItem),
             };
             let started = ground.tick();
-            let duration = if suitable_tool {
-                self.timing.tool
-            } else {
-                self.timing.hand
-            };
-            let ready = started
-                .checked_add(u64::from(duration))
-                .ok_or(MiningRefusal::ClockOverflow)?;
-            let completion = self
-                .timing
-                .delayed
-                .map(|(hand, tool)| {
-                    started
-                        .checked_add(u64::from(if suitable_tool { tool } else { hand }))
-                        .ok_or(MiningRefusal::ClockOverflow)
-                })
-                .transpose()?;
+            let (ready, completion) = self.timing.deadlines(started, suitable_tool, grounded)?;
             Ok(TimedAttempt {
                 actor,
                 custody: BreakAttempt {

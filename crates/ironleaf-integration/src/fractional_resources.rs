@@ -292,7 +292,7 @@ impl FractionalSurvival {
         let revision = self.actor().map_err(FractionalError::Actor)?.revision;
         self.target(revision, self.editor.revision(), target)?;
         progress
-            .prepare_start(
+            .prepare_start_in_motion(
                 sequence,
                 target,
                 &self.actors,
@@ -300,6 +300,8 @@ impl FractionalSurvival {
                 &self.editor,
                 &resource.ground,
                 self.context,
+                self.motion_snapshot()
+                    .is_none_or(|snapshot| snapshot.grounded),
             )
             .map_err(|value| {
                 FractionalError::Harvest(crate::mining_harvest::HarvestError::Sequence(value))

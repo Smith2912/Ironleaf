@@ -253,7 +253,9 @@ fn terminal_legacy_refusal_and_exact_airborne_restore_retain_cursor_and_phase() 
     .map_err(show)?;
     assert_eq!(restored.position(), position);
     assert_eq!(restored.motion_snapshot(), saved);
-    for (i, y) in [2.125, 2.25, 2.25, 2.125, 1.875, 1.5, 1.0, 1.0]
+    // Restoring a physical snapshot starts a new process-local jump delay.
+    // Held input remains held: after landing it can begin another jump.
+    for (i, y) in [2.125, 2.25, 2.25, 2.125, 1.875, 1.5, 1.0, 1.5]
         .into_iter()
         .enumerate()
     {

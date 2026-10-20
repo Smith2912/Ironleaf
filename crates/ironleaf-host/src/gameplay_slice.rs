@@ -28,6 +28,7 @@ use ironleaf_sim::inventory::{
 #[path = "resource_gameplay.rs"]
 mod resources;
 use resources::ActionTracking;
+pub use resources::MiningActionTrace;
 enum PreparedGameplayMotion<'a> {
     Plain(ironleaf_integration::fractional_survival::PreparedSurvivalMotion<'a>),
     Resource(ironleaf_integration::fractional_survival::PreparedSurvivalMiningMotion<'a>),
@@ -443,6 +444,8 @@ pub struct GameplaySlice {
     // Historical witness: later success does not erase the last refusal; this
     // need not identify the most recent frame or a later terminal error.
     last_movement_refusal: Option<MovementRefusal>,
+    last_mining_action: Option<MiningActionTrace>,
+    mining_actions: u16,
     host: SliceHost,
     locomotion: Locomotion,
     mapping: GameplayMapping,
@@ -586,6 +589,8 @@ impl GameplaySlice {
             ),
             teleport: TeleportPending::new(),
             last_movement_refusal: None,
+            last_mining_action: None,
+            mining_actions: 0,
             rotation: [0.0; 2],
             flags: 0,
             selected: 0,
@@ -1615,11 +1620,6 @@ impl GameplaySlice {
         // Everything fallible is complete. The fixed outbox has room for these
         // two packets, and every prepared owner is exclusively borrowed.
         movement.commit();
-        if self.tool.is_some() && !report.motion.snapshot.grounded {
-            if let ActionTracking::Resource(progress) = &mut self.sequence {
-                progress.cancel();
-            }
-        }
         let mut packets = [OutputPacket::EMPTY; 2];
         let mut count = 0;
         if let Some(packet) = acknowledgement {

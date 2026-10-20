@@ -7,6 +7,21 @@ use ironleaf_integration::{
     mining_progress::MiningProgress,
 };
 
+/// Last committed resource-action observation. Numeric custody metadata only;
+/// it is historical evidence, never a clock, replay or output-admission grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MiningActionTrace {
+    pub action: u8,
+    pub sequence: i32,
+    pub tick: Option<u64>,
+    pub selected: u8,
+    pub held: Option<Stack>,
+    pub grounded: Option<bool>,
+    pub attempt: Option<ironleaf_integration::mining_progress::TimedAttempt>,
+    pub outcome: &'static str,
+    pub correction_pending: bool,
+}
+
 #[derive(Debug)]
 pub(super) enum ActionTracking {
     Legacy(ActionSequence),
@@ -93,6 +108,13 @@ impl ActionTracking {
 }
 
 impl GameplaySlice {
+    pub fn last_mining_action(&self) -> Option<MiningActionTrace> {
+        self.last_mining_action
+    }
+    pub fn mining_actions(&self) -> u16 {
+        self.mining_actions
+    }
+
     /// Complete original resource controller with explicit tool and stationary
     /// dropped-item projection. Native selection remains an independent choice.
     pub fn new_resource_motion(
@@ -442,6 +464,7 @@ impl GameplaySlice {
             return Ok(false);
         };
         if self.tool.is_some()
+            && !progress.timing().supports_airborne()
             && self
                 .host
                 .motion_snapshot()
@@ -516,14 +539,41 @@ impl GameplaySlice {
             None
         };
         let position = self.host.position();
+        let mining_trace = if matches!(value.action, 0..=3) {
+            Some(MiningActionTrace {
+                action: value.action,
+                sequence: value.sequence,
+                tick: self.host.motion_tick(),
+                selected: self.selected,
+                held: self
+                    .host
+                    .actor()
+                    .map_err(|_| GameplaySliceError::ActorUnavailable)?
+                    .inventory
+                    .slots()
+                    .get(usize::from(self.selected))
+                    .copied()
+                    .flatten(),
+                grounded: self.host.motion_snapshot().map(|s| s.grounded),
+                attempt: match &self.sequence {
+                    ActionTracking::Resource(p) => p.attempt(),
+                    _ => None,
+                },
+                outcome: "observed",
+                correction_pending: self.teleport.pending().is_some(),
+            })
+        } else {
+            None
+        };
         let ar = self
             .host
             .actor()
             .map_err(|_| GameplaySliceError::ActorUnavailable)?
             .revision;
         let wr = self.host.editor().revision();
-        let airborne =
-            self.tool.is_some() && self.host.motion_snapshot().is_some_and(|s| !s.grounded);
+        let airborne = self.tool.is_some()
+            && matches!(&self.sequence, ActionTracking::Resource(progress) if !progress.timing().supports_airborne())
+            && self.host.motion_snapshot().is_some_and(|s| !s.grounded);
         let result = if matches!(value.action, 0 | 3) && airborne {
             Err(ActionRefusal::UnsupportedMiningConditions)
         } else if value.action == 3 {
@@ -615,6 +665,20 @@ impl GameplaySlice {
                     .map_err(GameplaySliceError::Sequence)?
                     .commit();
             }
+        }
+        if let Some(mut trace) = mining_trace {
+            trace.attempt = match &self.sequence {
+                ActionTracking::Resource(p) => p.attempt().or(trace.attempt),
+                _ => trace.attempt,
+            };
+            trace.outcome = match &result {
+                Ok(Some(_)) => "broken",
+                Ok(None) => "accepted",
+                Err(ActionRefusal::UnsupportedMiningConditions) => "unsupported-context",
+                Err(_) => "refused",
+            };
+            self.last_mining_action = Some(trace);
+            self.mining_actions = self.mining_actions.saturating_add(1);
         }
         if self.queued != 0 {
             return Ok(GameplayReport::Action {

@@ -74,6 +74,9 @@ pub struct PlayerMotionState {
     profile: MotionProfile,
     snapshot: MotionSnapshot,
     tick: u64,
+    // A process-local input cooldown, deliberately outside the persisted
+    // physical snapshot. Recreating an owner starts a fresh countdown.
+    jump_delay: u8,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionChangeReport {
@@ -108,6 +111,7 @@ impl PlayerMotionState {
                 controls,
             },
             tick,
+            jump_delay: 0,
         })
     }
     pub fn restore(
@@ -139,6 +143,7 @@ impl PlayerMotionState {
             profile,
             snapshot,
             tick,
+            jump_delay: 0,
         })
     }
     pub fn snapshot(&self) -> MotionSnapshot {
@@ -184,9 +189,11 @@ impl PlayerMotionState {
             blocked_axes: [false; 3],
             queries: geometry.queries,
         };
+        let next_jump_delay = self.jump_delay;
         Ok(PreparedMotionChange {
             owner: self,
             report,
+            next_jump_delay,
         })
     }
 
@@ -219,9 +226,11 @@ impl PlayerMotionState {
             blocked_axes: [false; 3],
             queries: geometry.queries,
         };
+        let next_jump_delay = self.jump_delay;
         Ok(PreparedMotionChange {
             owner: self,
             report,
+            next_jump_delay,
         })
     }
 
@@ -253,6 +262,7 @@ impl PlayerMotionState {
             profile: self.profile,
             snapshot: self.snapshot,
             tick: self.tick,
+            jump_delay: self.jump_delay,
         };
         let mut queries = 0;
         let mut exhausted = false;
@@ -293,6 +303,7 @@ impl PlayerMotionState {
         Ok(PreparedMotionChange {
             owner: self,
             report,
+            next_jump_delay: candidate.jump_delay,
         })
     }
 
@@ -300,9 +311,9 @@ impl PlayerMotionState {
     /// tick IDs refuse rather than granting catch-up or idle credit. Horizontal
     /// intent shares the original stance allowance; no client grounding input.
     ///
-    /// Jump is a grounded rising input edge; holding or repeating input cannot
-    /// renew it in air or on landing. This explicit original tap-jump policy is
-    /// not a claim of complete vanilla held-jump or movement compatibility.
+    /// Held jump intent is reconsidered on authoritative support, with an
+    /// original ten-step process-local cooldown. Input packets never consume
+    /// that countdown or grant an extra impulse in air.
     /// Move first, then apply gravity/drag to next velocity. Ceiling contact
     /// zeros upward velocity before gravity; landing stores exactly zero.
     pub fn prepare_step(
@@ -333,7 +344,15 @@ impl PlayerMotionState {
         )?;
         let supported =
             support.grounded && (self.snapshot.grounded || self.snapshot.vertical_velocity <= 0.0);
-        let jumped = supported && self.snapshot.controls.jump_requested && !self.snapshot.jump_held;
+        let mut jump_delay = if self.snapshot.controls.jump_requested {
+            self.jump_delay.saturating_sub(1)
+        } else {
+            0
+        };
+        let jumped = supported && self.snapshot.controls.jump_requested && jump_delay == 0;
+        if jumped {
+            jump_delay = 10;
+        }
         let velocity = if jumped {
             self.profile.jump_impulse
         } else if supported {
@@ -376,6 +395,7 @@ impl PlayerMotionState {
         Ok(PreparedMotionChange {
             owner: self,
             report,
+            next_jump_delay: jump_delay,
         })
     }
 }
@@ -388,6 +408,7 @@ impl PlayerMotionState {
 pub struct PreparedMotionChange<'a> {
     owner: &'a mut PlayerMotionState,
     report: MotionChangeReport,
+    next_jump_delay: u8,
 }
 impl PreparedMotionChange<'_> {
     pub fn preview(&self) -> MotionChangeReport {
@@ -396,6 +417,7 @@ impl PreparedMotionChange<'_> {
     pub fn commit(self) -> MotionChangeReport {
         self.owner.snapshot = self.report.snapshot;
         self.owner.tick = self.report.tick;
+        self.owner.jump_delay = self.next_jump_delay;
         self.report
     }
 }
@@ -416,21 +438,43 @@ mod ordered_step_tests {
     #[test]
     fn held_jump_repeats_after_landing_without_a_new_key_edge() -> Result<(), MotionError> {
         let mut owner = fresh()?;
-        owner.prepare_controls(GroundControls { jump_requested: true, ..Default::default() }, floor)?.commit();
+        owner
+            .prepare_controls(
+                GroundControls {
+                    jump_requested: true,
+                    ..Default::default()
+                },
+                floor,
+            )?
+            .commit();
         let mut jumps = 0;
         for tick in 8..48 {
             let step = owner.prepare_step(tick, [0.0; 2], 256, floor)?.commit();
             jumps += usize::from(step.jumped);
         }
-        assert!(jumps >= 2, "held jumping must resume after authoritative landing");
+        assert!(
+            jumps >= 2,
+            "held jumping must resume after authoritative landing"
+        );
         Ok(())
     }
 
     #[test]
-    fn low_ceiling_held_jump_uses_ten_tick_delay_and_discard_is_atomic() -> Result<(), MotionError> {
-        fn low_ceiling(cell: BlockPos) -> Option<bool> { Some(cell.y < 0 || cell.y == 2) }
+    fn low_ceiling_held_jump_uses_ten_tick_delay_and_discard_is_atomic() -> Result<(), MotionError>
+    {
+        fn low_ceiling(cell: BlockPos) -> Option<bool> {
+            Some(cell.y < 0 || cell.y == 2)
+        }
         let mut owner = PlayerMotionState::new(profile()?, [0.5, 0.0, 0.5], 7, low_ceiling)?;
-        owner.prepare_controls(GroundControls { jump_requested: true, ..Default::default() }, low_ceiling)?.commit();
+        owner
+            .prepare_controls(
+                GroundControls {
+                    jump_requested: true,
+                    ..Default::default()
+                },
+                low_ceiling,
+            )?
+            .commit();
         let mut jumped_at = Vec::new();
         for tick in 8..29 {
             let before = owner.snapshot();
@@ -439,9 +483,13 @@ mod ordered_step_tests {
             drop(preview);
             assert_eq!(owner.snapshot(), before);
             assert_eq!(owner.tick(), tick - 1);
-            let actual = owner.prepare_step(tick, [0.0; 2], 256, low_ceiling)?.commit();
+            let actual = owner
+                .prepare_step(tick, [0.0; 2], 256, low_ceiling)?
+                .commit();
             assert_eq!(actual, expected);
-            if actual.jumped { jumped_at.push(tick); }
+            if actual.jumped {
+                jumped_at.push(tick);
+            }
         }
         assert_eq!(jumped_at, [8, 18, 28]);
         Ok(())
@@ -570,6 +618,91 @@ mod ordered_step_tests {
                 supplied: 9
             })
         ));
+        Ok(())
+    }
+    #[test]
+    fn advisory_repeats_and_world_reconciliation_cannot_reduce_jump_cooldown()
+    -> Result<(), MotionError> {
+        fn ceiling(cell: BlockPos) -> Option<bool> {
+            Some(cell.y < 0 || cell.y == 2)
+        }
+        let mut owner = PlayerMotionState::new(profile()?, [0.5, 0.0, 0.5], 7, ceiling)?;
+        let controls = GroundControls {
+            jump_requested: true,
+            ..Default::default()
+        };
+        owner.prepare_controls(controls, ceiling)?.commit();
+        assert!(
+            owner
+                .prepare_step(8, [0.0; 2], 256, ceiling)?
+                .commit()
+                .jumped
+        );
+        for _ in 0..40 {
+            owner.prepare_controls(controls, ceiling)?.commit();
+            owner.prepare_world_reconciliation(ceiling)?.commit();
+        }
+        assert_eq!(owner.tick(), 8);
+        for tick in 9..18 {
+            assert!(
+                !owner
+                    .prepare_step(tick, [0.0; 2], 256, ceiling)?
+                    .commit()
+                    .jumped
+            );
+        }
+        let before = (owner.snapshot(), owner.tick(), owner.jump_delay);
+        drop(owner.prepare_step(18, [0.0; 2], 256, ceiling)?);
+        assert_eq!((owner.snapshot(), owner.tick(), owner.jump_delay), before);
+        assert!(
+            owner
+                .prepare_step(18, [0.0; 2], 256, ceiling)?
+                .commit()
+                .jumped
+        );
+        Ok(())
+    }
+    #[test]
+    fn released_jump_resets_on_earned_step_and_restore_retains_airborne_physics()
+    -> Result<(), MotionError> {
+        fn ceiling(cell: BlockPos) -> Option<bool> {
+            Some(cell.y < 0 || cell.y == 2)
+        }
+        let mut owner = PlayerMotionState::new(profile()?, [0.5, 0.0, 0.5], 7, ceiling)?;
+        let controls = GroundControls {
+            jump_requested: true,
+            ..Default::default()
+        };
+        owner.prepare_controls(controls, ceiling)?.commit();
+        owner.prepare_step(8, [0.0; 2], 256, ceiling)?.commit();
+        owner
+            .prepare_controls(GroundControls::default(), ceiling)?
+            .commit();
+        assert!(
+            !owner
+                .prepare_step(9, [0.0; 2], 256, ceiling)?
+                .commit()
+                .jumped
+        );
+        owner.prepare_controls(controls, ceiling)?.commit();
+        assert!(
+            owner
+                .prepare_step(10, [0.0; 2], 256, ceiling)?
+                .commit()
+                .jumped
+        );
+        let mut air = fresh()?;
+        air.prepare_controls(controls, floor)?.commit();
+        air.prepare_step(8, [0.0; 2], 256, floor)?.commit();
+        let mut restored =
+            PlayerMotionState::restore(profile()?, air.snapshot(), air.tick(), floor)?;
+        assert_eq!(restored.snapshot(), air.snapshot());
+        assert!(
+            !restored
+                .prepare_step(9, [0.0; 2], 256, floor)?
+                .commit()
+                .jumped
+        );
         Ok(())
     }
 }

@@ -125,12 +125,13 @@ impl ActionSequence {
         &'a mut self,
         expected: BreakAttempt,
         movement: &crate::fractional_survival::PreparedSurvivalMotion<'_>,
+        allow_airborne: bool,
     ) -> Result<PreparedMotionAttempt<'a>, SequenceError> {
         if self.attempt != Some(expected) || !movement.matches_mining_source(expected) {
             return Err(SequenceError::RevisionMismatch);
         }
         let next = movement
-            .preserves_mining_target(expected.target)
+            .preserves_mining_target(expected.target, allow_airborne)
             .then_some(BreakAttempt {
                 actor_revision: movement.preview().actor_revision,
                 ..expected

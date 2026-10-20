@@ -418,12 +418,13 @@ impl PreparedSurvivalMotion<'_> {
                 }
             }
     }
-    pub(crate) fn preserves_mining_target(&self, target: BlockPos) -> bool {
+    pub(crate) fn preserves_mining_target(&self, target: BlockPos, allow_airborne: bool) -> bool {
         let report = self.report.motion;
-        self.source_grounded
-            && report.snapshot.grounded
-            && !report.jumped
-            && !report.blocked_axes.iter().any(|blocked| *blocked)
+        (allow_airborne
+            || (self.source_grounded
+                && report.snapshot.grounded
+                && !report.jumped
+                && !report.blocked_axes.iter().any(|blocked| *blocked)))
             && fractional_target_in_reach(report.snapshot.position, target)
     }
     pub fn preview(&self) -> SurvivalMotionReport {

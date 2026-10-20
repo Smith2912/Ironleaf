@@ -22,8 +22,10 @@ pub(crate) fn line(
 ) -> String {
     let last = counters.last_frame;
     let inventory = counters.last_inventory_refusal_request;
+    let mining = counters.last_mining_action;
+    let attempt = mining.and_then(|m| m.attempt);
     format!(
-        "Original session diagnostic event={} reason={} budget={} phase={} play_started={} ready={} loaded={} batch_received={} actions={} polls={} frames={} bytes={} buffered_input={} input_at_close={:?} bootstrap_queued={} gameplay_queued={} pending_output={} last_frame_phase={} last_packet_id={:?} last_payload_bytes={:?} last_movement_refusal={} inventory_refusals={} last_inventory_refusal={} inventory_mode={:?} inventory_button={:?} inventory_slot={:?} inventory_changed_slots={:?} inventory_state_relation={} closed={}",
+        "Original session diagnostic event={} reason={} budget={} phase={} play_started={} ready={} loaded={} batch_received={} actions={} polls={} frames={} bytes={} buffered_input={} input_at_close={:?} bootstrap_queued={} gameplay_queued={} pending_output={} last_frame_phase={} last_packet_id={:?} last_payload_bytes={:?} last_movement_refusal={} inventory_refusals={} last_inventory_refusal={} inventory_mode={:?} inventory_button={:?} inventory_slot={:?} inventory_changed_slots={:?} inventory_state_relation={} mining_actions={} mining_action={:?} mining_sequence={:?} mining_tick={:?} mining_selected={:?} mining_item={:?} mining_wear={:?} mining_grounded={:?} mining_started={:?} mining_ready={:?} mining_full={:?} mining_outcome={} mining_correction={:?} closed={}",
         event,
         error.map_or("none", DiagnosticError::category),
         counters.budget.map_or("none", |b| b.label()),
@@ -58,6 +60,22 @@ pub(crate) fn line(
         inventory.map(|r| r.slot),
         inventory.map(|r| r.changed_slots),
         inventory.map_or("none", |r| r.state_relation.label()),
+        counters.mining_actions,
+        mining.map(|m| m.action),
+        mining.map(|m| m.sequence),
+        mining.and_then(|m| m.tick),
+        mining.map(|m| m.selected),
+        mining.and_then(|m| m.held).map(|s| s.item().0),
+        mining
+            .and_then(|m| m.held)
+            .and_then(|s| s.wear())
+            .map(|w| w.damage()),
+        mining.and_then(|m| m.grounded),
+        attempt.map(|a| a.started_at()),
+        attempt.map(|a| a.ready_at()),
+        attempt.and_then(|a| a.completion_at()),
+        mining.map_or("none", |m| m.outcome),
+        mining.map(|m| m.correction_pending),
         state.closed,
     )
 }
@@ -73,6 +91,7 @@ pub(crate) fn changed(
         || before.1.batch_received != after.1.batch_received
         // At most eight additional progress lines per connection. Later refusal
         // counts and the last static label remain visible in terminal diagnostics.
+        || (before.1.mining_actions != after.1.mining_actions && (1..=8).contains(&after.1.mining_actions))
         || (before.1.inventory_refusals != after.1.inventory_refusals
             && (1..=8).contains(&after.1.inventory_refusals))
 }
@@ -97,6 +116,8 @@ mod tests {
     }
     fn counters() -> BoundedDiagnostics {
         BoundedDiagnostics {
+            mining_actions: 0,
+            last_mining_action: None,
             last_movement_refusal: None,
             last_inventory_refusal: None,
             last_inventory_refusal_request: None,

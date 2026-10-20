@@ -60,8 +60,14 @@ fn legacy_ready_with_initial_input(
         )?;
         assert!(!connection.observation().play_started);
         assert!(!connection.bootstrap().ready_for_actions());
-        assert_eq!(connection.bootstrap().gameplay().host().motion_tick(), Some(0));
-        assert_eq!(connection.bootstrap().gameplay().host().position(), [8.5, 1.0, 8.5]);
+        assert_eq!(
+            connection.bootstrap().gameplay().host().motion_tick(),
+            Some(0)
+        );
+        assert_eq!(
+            connection.bootstrap().gameplay().host().position(),
+            [8.5, 1.0, 8.5]
+        );
     }
     let pending = connection
         .bootstrap()
@@ -105,11 +111,25 @@ fn legacy_ready_with_initial_input(
 #[test]
 fn initial_held_jump_survives_loading_ack_without_granting_early_motion() -> Result<(), String> {
     let (mut connection, trace) = legacy_ready_with_initial_input(&[0x10])?;
-    assert!(connection.bootstrap().gameplay().ground_controls().jump_requested);
+    assert!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .ground_controls()
+            .jump_requested
+    );
     connection.tick().map_err(show)?;
     pump(&mut connection)?;
-    let motion = connection.bootstrap().gameplay().host().motion_snapshot().ok_or("motion")?;
-    assert!(motion.position[1] > 1.0, "first admitted tick must use retained held jump");
+    let motion = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .motion_snapshot()
+        .ok_or("motion")?;
+    assert!(
+        motion.position[1] > 1.0,
+        "first admitted tick must use retained held jump"
+    );
     assert!(!motion.grounded);
     assert!(trace.borrow().input.is_empty());
     Ok(())
@@ -119,7 +139,10 @@ fn initial_held_jump_survives_loading_ack_without_granting_early_motion() -> Res
 fn released_initial_jump_does_not_create_a_phantom_impulse() -> Result<(), String> {
     let (mut connection, _) = legacy_ready_with_initial_input(&[0x10, 0])?;
     connection.tick().map_err(show)?;
-    assert_eq!(connection.bootstrap().gameplay().host().position(), [8.5, 1.0, 8.5]);
+    assert_eq!(
+        connection.bootstrap().gameplay().host().position(),
+        [8.5, 1.0, 8.5]
+    );
     Ok(())
 }
 fn movement(x: f64) -> ServerboundGameplay {
@@ -845,5 +868,154 @@ fn validated_walk_out_of_reach_cancels_progress_without_restricting_movement() -
         (Some(1), Some(1))
     );
     assert_eq!(owner.ground_items().len(), 0);
+    Ok(())
+}
+
+#[test]
+fn airborne_mining_retimes_original_custody_and_discard_grants_no_credit() -> Result<(), String> {
+    use ironleaf_sim::ground_locomotion::GroundControls;
+    let (mut owner, mut progress) = mining_guard_fixture()?;
+    let target = BlockPos { x: 10, y: 0, z: 8 };
+    owner
+        .prepare_pending_mining_finish(&mut progress, 2, target)
+        .map_err(show)?
+        .commit()
+        .map_err(show)?;
+    let original = progress.attempt().ok_or("attempt")?;
+    assert_eq!(
+        (
+            original.started_at(),
+            original.ready_at(),
+            original.completion_at()
+        ),
+        (2, 12, Some(16))
+    );
+    owner
+        .prepare_motion_controls(GroundControls {
+            jump_requested: true,
+            ..Default::default()
+        })
+        .map_err(show)?
+        .commit();
+    let ar = owner.actor().map_err(show)?.revision;
+    let wr = owner.editor().revision();
+    let before = owner.motion_snapshot();
+    let preview = owner
+        .prepare_motion_step_with_mining(&mut progress, (ar, wr), 3, [0.0; 2], 256, None)
+        .map_err(show)?;
+    assert!(preview.preview().motion.jumped);
+    preview.discard();
+    assert_eq!(owner.motion_snapshot(), before);
+    assert_eq!(owner.motion_tick(), Some(2));
+    assert_eq!(progress.attempt(), Some(original));
+    owner
+        .prepare_motion_step_with_mining(&mut progress, (ar, wr), 3, [0.0; 2], 256, None)
+        .map_err(show)?
+        .commit();
+    let air = progress.attempt().ok_or("airborne custody retained")?;
+    assert_eq!(
+        (air.started_at(), air.ready_at(), air.completion_at()),
+        (2, 54, Some(76))
+    );
+    assert_eq!(
+        (air.selected_slot(), air.held(), air.custody().target),
+        (original.selected_slot(), original.held(), target)
+    );
+    assert_eq!(progress.pending_finish().map(|p| p.0), Some(2));
+    owner
+        .prepare_motion_controls(GroundControls::default())
+        .map_err(show)?
+        .commit();
+    let mut landed = false;
+    for tick in 4..=18 {
+        let ar = owner.actor().map_err(show)?.revision;
+        owner
+            .prepare_motion_step_with_mining(&mut progress, (ar, wr), tick, [0.0; 2], 256, None)
+            .map_err(show)?
+            .commit();
+        if owner.motion_snapshot().is_some_and(|s| s.grounded) {
+            landed = true;
+            break;
+        }
+    }
+    assert!(landed);
+    let ground = progress.attempt().ok_or("landed custody retained")?;
+    assert_eq!(
+        (
+            ground.started_at(),
+            ground.ready_at(),
+            ground.completion_at()
+        ),
+        (2, 12, Some(16))
+    );
+    assert_eq!(progress.last_sequence(), Some(2));
+    assert!(owner.ground_items().is_empty());
+    assert_eq!(
+        owner.actor().map_err(show)?.inventory.slots()[1]
+            .and_then(|s| s.wear())
+            .map(|w| w.damage()),
+        Some(0)
+    );
+    Ok(())
+}
+
+#[test]
+fn framed_jump_dig_and_early_stop_complete_once_after_landing() -> Result<(), String> {
+    let (mut connection, trace) = legacy_ready()?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(1),
+    )?;
+    inject(&mut connection, &trace, 0x2b, &[0x10], true)?;
+    step(&mut connection)?;
+    assert!(
+        !connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .motion_snapshot()
+            .ok_or("motion")?
+            .grounded
+    );
+    send(&mut connection, &trace, dig(0, 1)?)?;
+    let start = connection
+        .diagnostics()
+        .last_mining_action
+        .ok_or("start trace")?;
+    assert_eq!(
+        (start.selected, start.grounded, start.outcome),
+        (1, Some(false), "accepted")
+    );
+    assert_eq!(start.attempt.ok_or("air start")?.ready_at(), 53);
+    send(&mut connection, &trace, dig(3, 2)?)?;
+    assert_eq!(
+        connection
+            .diagnostics()
+            .last_mining_action
+            .ok_or("finish trace")?
+            .outcome,
+        "accepted"
+    );
+    inject(&mut connection, &trace, 0x2b, &[0], true)?;
+    // The completion service observes the already committed full threshold;
+    // its output transaction then owes the next interval, never a client tick.
+    for _ in 0..15 {
+        step(&mut connection)?;
+    }
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(
+        host.editor()
+            .block(BlockPos { x: 10, y: 0, z: 8 })
+            .map_err(show)?,
+        BlockState(2)
+    );
+    assert_eq!(
+        host.actor().map_err(show)?.inventory.slots()[1]
+            .and_then(|s| s.wear())
+            .map(|w| w.damage()),
+        Some(1)
+    );
+    assert_eq!(host.ground_items().len(), 1);
     Ok(())
 }

@@ -82,6 +82,8 @@ pub struct InboundFrameMetadata {
 /// Last frame can precede a later IO/budget failure and is not necessarily its cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoundedDiagnostics {
+    pub mining_actions: u16,
+    pub last_mining_action: Option<crate::gameplay_slice::MiningActionTrace>,
     pub last_movement_refusal: Option<crate::gameplay_slice::MovementRefusal>,
     pub last_inventory_refusal: Option<crate::gameplay_slice::InventoryRefusal>,
     pub last_inventory_refusal_request: Option<crate::gameplay_slice::InventoryRefusalRequest>,
@@ -220,6 +222,7 @@ pub struct DiagnosticConnection<T: CandidateTransport> {
     bytes: usize,
     hooks: Option<SessionHooks<T>>,
     play_started: bool,
+    initial_player_input: Option<u8>,
     actions: usize,
     last_frame: Option<InboundFrameMetadata>,
     budget: Option<DiagnosticBudget>,
@@ -254,6 +257,8 @@ pub struct BoundedConnection<T: BoundedTransport> {
 impl<T: BoundedTransport> BoundedConnection<T> {
     pub fn diagnostics(&self) -> BoundedDiagnostics {
         BoundedDiagnostics {
+            mining_actions: self.inner.bootstrap.gameplay().mining_actions(),
+            last_mining_action: self.inner.bootstrap.gameplay().last_mining_action(),
             last_movement_refusal: self.inner.bootstrap.gameplay().last_movement_refusal(),
             last_inventory_refusal: self.inner.bootstrap.gameplay().last_inventory_refusal(),
             last_inventory_refusal_request: self
@@ -626,6 +631,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
             bytes: 0,
             hooks,
             play_started: false,
+            initial_player_input: None,
             actions: 0,
             last_frame: None,
             budget: None,
@@ -964,6 +970,11 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                     self.bootstrap
                         .trusted_ground_input(input.flags)
                         .map_err(DiagnosticError::Bootstrap)?;
+                } else {
+                    // Retain one latest advisory state until all original
+                    // loading/output/position-ACK gates admit Play. No tick,
+                    // physics, loading progress or identity follows from it.
+                    self.initial_player_input = Some(input.flags);
                 }
             } else if matches!(packet.id, 0x28 | 0x2a | 0x2e | 0x2f) {
                 // Finite, version-pinned notifications only. The server's Join
@@ -1079,6 +1090,11 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                     .play_work_deadline
                     .min(Instant::now() + Duration::from_secs(60));
                 self.rate = Some(FrameRate::new(self.control_now()));
+            }
+            if let Some(flags) = self.initial_player_input.take() {
+                self.bootstrap
+                    .trusted_ground_input(flags)
+                    .map_err(DiagnosticError::Bootstrap)?;
             }
             self.play_started = true;
             self.control.begin(self.control_now());

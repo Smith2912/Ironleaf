@@ -38,6 +38,37 @@ pub fn resource_yard_motion_profile() -> Result<MotionProfile, String> {
 /// Finite controlled policy: one material/tool, default64-unit material stacks,
 /// stationary drops and bounded pickup. Timing qualification is documented
 /// separately from vanilla server leniency and environmental modifiers.
+fn cobblestone_timing(grounded: bool) -> Result<MiningTiming, String> {
+    use ironleaf_integration::mining_rates::{CobblestoneTool, MiningInterval, cobblestone_rate};
+    fn delta(interval: MiningInterval) -> Result<u32, String> {
+        match interval {
+            MiningInterval::Reached {
+                start_tick_delta, ..
+            } => Ok(start_tick_delta),
+            _ => Err("controlled cobblestone timing is outside the finite policy".into()),
+        }
+    }
+    let hand = cobblestone_rate(CobblestoneTool::Hand, grounded)
+        .map_err(show)?
+        .intervals(1000)
+        .map_err(show)?;
+    let tool = cobblestone_rate(CobblestoneTool::StonePickaxe, grounded)
+        .map_err(show)?
+        .intervals(1000)
+        .map_err(show)?;
+    MiningTiming::new(delta(hand.stop_acceptance)?, delta(tool.stop_acceptance)?)
+        .and_then(|timing| {
+            timing.with_delayed_completion(
+                delta(hand.full).map_err(|_| {
+                    ironleaf_integration::mining_progress::MiningRefusal::InvalidTiming
+                })?,
+                delta(tool.full).map_err(|_| {
+                    ironleaf_integration::mining_progress::MiningRefusal::InvalidTiming
+                })?,
+            )
+        })
+        .map_err(show)
+}
 pub fn resource_yard_config() -> Result<ResourceModeConfig, String> {
     resource_yard_config_for(YardPolicy::Material64)
 }
@@ -52,12 +83,11 @@ pub fn resource_yard_config_for(policy: YardPolicy) -> Result<ResourceModeConfig
             131,
         )
         .map_err(show)?,
-        // Pinned grounded/no-effects early-stop readiness: inclusive source
-        // samples140/11 translate to139/10 elapsed intervals. Below that stop
-        // gate,199/14 full-progress intervals are explicit original policy;
-        // the pinned reference delayed-counter discrepancy remains unqualified.
-        MiningTiming::new(139, 10)
-            .and_then(|timing| timing.with_delayed_completion(199, 14))
+        // Resolve finite binary32 thresholds rather than separately maintained
+        // scalars. Full-progress delayed completion remains original policy;
+        // the retained delayed-counter discrepancy is not a parity claim.
+        cobblestone_timing(true)?
+            .with_airborne_timing(cobblestone_timing(false)?)
             .map_err(show)?,
         HarvestPolicy {
             wear_cost: 1,
