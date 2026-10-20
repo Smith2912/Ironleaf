@@ -1,0 +1,137 @@
+{
+  "Docker_binary_body_read": false,
+  "input_receipts": 11,
+  "known_scope_only": true,
+  "pid": 830820,
+  "rows": [
+    {
+      "bytes": 1238,
+      "matches": [
+        {
+          "json_pointer": "",
+          "value": {
+            "DOCKER_CONFIG_and_credentials_preserved_unread": true,
+            "cached_image": {
+              "Architecture": "amd64",
+              "Id": "sha256:ce3ff9524414289fc922d9d5dc1de87abc77a39ff2ff5007435839f2af1d7569",
+              "Os": "linux",
+              "RepoDigests": [
+                "python@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f"
+              ],
+              "Volumes": null
+            },
+            "cloud_environment_environment_status": "unavailable; no managed readiness claim",
+            "container_or_jvm_execution": false,
+            "daemon": {
+              "CPUCfsQuota": true,
+              "CgroupDriver": "cgroupfs",
+              "CgroupVersion": "2",
+              "DockerRootDir": "/var/lib/docker",
+              "MemoryLimit": true,
+              "PidsLimit": true,
+              "ServerVersion": "28.4.0",
+              "SwapLimit": true
+            },
+            "docker_reference": "Exact cloud-environment-runtime SKILL.md and references/docker.md supplied by root in this turn; read",
+            "local_disk_observation": {
+              "available_bytes": 175476736,
+              "daemon_namespace_equivalence_not_assumed": true,
+              "locally_accessible": true,
+              "path": "/var/lib/docker"
+            },
+            "selectors_cleared": [
+              "DOCKER_HOST",
+              "DOCKER_CONTEXT",
+              "DOCKER_TLS",
+              "DOCKER_TLS_VERIFY",
+              "DOCKER_CERT_PATH"
+            ],
+            "status": "LOCAL_DAEMON_AND_PINNED_CACHE_READ_ONLY_CHECK_PASSED"
+          }
+        }
+      ],
+      "path": "/workspace/reference-runtime-qualification/java-version-compatibility/DOCKER_READ_ONLY_FACTS.json",
+      "sha256": "4b80faf52cb542fc668da03e5ea46ccd308691b87bc26fb00bafdd36743d33b9"
+    },
+    {
+      "bytes": 4443,
+      "matches": [
+        {
+          "json_pointer": "/docker_rootdir_known_from_prior_daemon_query_local_metadata_only",
+          "value": {
+            "available_bytes": 175489024,
+            "locally_accessible": true,
+            "mode": "drwx--x---",
+            "namespace_equivalence_with_daemon_not_established": true,
+            "path": "/var/lib/docker"
+          }
+        }
+      ],
+      "path": "/workspace/reference-runtime-qualification/java-version-compatibility/PREPARATION_FACTS.json",
+      "sha256": "30ab3258becc1cf9411851855bb2928c4f19706620571af5d4300168882fcb11"
+    },
+    {
+      "bytes": 1118,
+      "matches": [],
+      "path": "/workspace/reference-runtime-qualification/java-version-compatibility/APPROVED_RUN_PRECHECK.json",
+      "sha256": "422ae628e2add7016fe55e7eedcb08111f4ffc5c2b13083d025609888bf0e554"
+    },
+    {
+      "bytes": 14314,
+      "matches": [
+        {
+          "json_pointer": "/preserve_docker_config_and_credentials_without_reading",
+          "value": true
+        }
+      ],
+      "path": "/workspace/reference-runtime-qualification/PROPOSED_PLAN.json",
+      "sha256": "4f28309b297b1ec587647a4978b1b99b6dcb4790c4c86fc944befce972faf522"
+    },
+    {
+      "bytes": 25836,
+      "matches": [],
+      "path": "/workspace/reference-runtime-qualification/java-version-compatibility/PROPOSED_VERSION_PLAN.json",
+      "sha256": "3c178ea61b7316efa3c28d8a5a385a316328451167e56d8d350918bf2408401e"
+    },
+    {
+      "bytes": 9355,
+      "matches": [],
+      "path": "/workspace/reference-runtime-qualification/run-be6b32ca16204685a9b38cd0cc158cd0/receipt.json",
+      "sha256": "8a8d38c5e93617e6e38522c241218b1d9eebcd026a432caacdeb89608c1fdb1c"
+    },
+    {
+      "bytes": 11173,
+      "matches": [],
+      "path": "/workspace/reference-runtime-qualification/java-version-compatibility/run-205e843762084c0a8cdc31625f451033/receipt.json",
+      "sha256": "808b952985ff14ab7cd49723baea38fb47d4a20f64f3399866a2263b7cc50247"
+    },
+    {
+      "bytes": 3246,
+      "matches": [],
+      "path": "/workspace/reference-runtime-qualification/jdk25-metadata-76655dc9591d4b3fbb7c7dcc8b25788e/RUNTIME_METADATA_REPORT.json",
+      "sha256": "0cda94da136f8d0f427881ba2ddcbd4a7bd007bce6949e6cd07b1cd61ef34370"
+    },
+    {
+      "bytes": 12062,
+      "matches": [],
+      "path": "/tmp/ironleaf-reference-v5-actual-20261020/PREFLIGHT-v5.json",
+      "sha256": "351e95c383ec074b5876f9a2ed73d027b92ad2c627ba6c886a0cf6d07c4ce804"
+    },
+    {
+      "bytes": 14290,
+      "matches": [],
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/actual-admission-v5c2/PREFLIGHT-v5b.json",
+      "sha256": "6cc102334d8e0810fbeb4d5f6ad7da8e545b76efa952550bdce7d35d3da7c5ad"
+    },
+    {
+      "bytes": 6403,
+      "matches": [],
+      "path": "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01/v6-admission-20261020-root01/PREFLIGHT-V6.json",
+      "sha256": "cf937b521c0acc41165e1879cef4162ee4cefac0a00a01e8cfafcf057c8788cf"
+    }
+  ],
+  "schema": "ironleaf-existing-docker-provenance-receipt-search-v1",
+  "tool_executions": 0,
+  "total_receipt_bytes": 103478,
+  "writes": 0
+}
