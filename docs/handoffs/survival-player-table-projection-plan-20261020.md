@@ -1,12 +1,73 @@
 # Borrowed player/table projection plan
 
-Status: SOURCE-ONLY DESIGN; no interface, codec or native controller below has
-been implemented or compiled. Base is reviewed follow-up
-`82792b7dcd1992b08109ff57f9c7b3e368a5cd70` on private non-default branch
-`codex/survival-cloud-receipt-20261020`. This allocation edits this document only,
-uses no compiler slot and does not supersede the integration/release owners.
+Status: UNCOMPILED SOURCE CHECKPOINT for the narrow menu-preview accessor slice.
+The design baseline was `42dfa4d51070f0f1d2147d486e7ce371cc1baf84`, following reviewed
+`82792b7dcd1992b08109ff57f9c7b3e368a5cd70`, on private non-default branch
+`codex/survival-cloud-receipt-20261020`. Integration subsequently allocated only
+`survival_transactions.rs`, new `controlled_menu_preview.rs` and this status note.
+Compiler allocation remains ZERO. Native codec/controller and durable wiring are
+unimplemented; no compilation, tests, lint or formatter was run for this slice.
 The integration owner reported zero blockers for82792b7d, verifying remote head,
 two-path scope, test hash and original unchanged prefix without rerunning tests.
+
+## Source checkpoint status — not a passing qualification
+
+Original Rust/test source checkpoint:
+`28e44b76adb26173164dff56042a679f41cab652`, based exactly on42dfa4d5.
+Only the three allocated paths change. Native IDs, wire/container codecs,
+controllers, persistence, qualifier paths, clocks and custody owners do not change.
+The existing matcher and table boundary/block/reach test are reused.
+
+New public accessors are `ControlledSnapshot::context()`,
+`ControlledSnapshot::recipe_preview()` and
+`PreparedControlledInventory::recipe_preview()`. The existing owner-level
+`controlled_recipe_preview()` delegates to the shared borrowed preview path.
+The prepared guard keeps its existing `context()` and consumed-recipe `matched()`;
+that consumed report is explicitly not used as the next displayed result.
+
+A private shared helper matches the actual player2x2 or table3x3 input under the
+same rules as the earlier live preview. RetainedTable and unreachable/missing
+Table return no preview. Prepared table eligibility is captured under the same
+owner borrow from the candidate world and reconciled position, not the old world
+or a caller-provided context. A prepared harvest removing the table therefore
+has no result preview even while its candidate table inputs remain unchanged.
+This boolean is projection eligibility only; it grants no mutation/result-take
+permission, and all existing prepare authority and commit guards remain intact.
+Preview only borrows and returns immutable derived data; it publishes no state.
+
+Five authored tests cover player candidate recipe creation/removal, consumed versus
+remaining/exhausted inputs, discard/retry/stale claims, player/table shape
+separation with a3x3 wooden pick, retained-table withdrawal without permission,
+unreachable current/candidate suppression, and candidate-world table removal.
+Fixtures start with empty inventory, acquire the two original logs through the
+existing same-owner mining/pickup API, and retain the original wood24 source
+(two logs plus the authored table). Expected result quantities, wear and consumed
+cells are literal. Typed handback is in-memory only.
+
+Reference-first reread: existing guidance index/manifest and finite facts as above.
+An authenticated pinned read of existing `CraftingMenu.java:49..70` returned blob
+`7e369923719a91a07dcad4daedcc202c4d4e21c0` (same pin as the table above), reconfirming
+server matching/assembly and slot0 result update. No full handler/codecs/imports
+were followed. Original Rust retains its own finite matcher; source bodies were
+neither persisted nor copied into this implementation or note.
+
+| Source | Bytes | SHA256 | Git blob |
+|---|---:|---|---|
+| `crates/ironleaf-integration/src/survival_transactions.rs` | 62365 | `97db576f1f840d21e9c541a6a712c48da7cbf1a3a99bd679f222cd2a0f28c27a` | `944cffe05e621926c1208a1ba7ee697064a952e7` |
+| `crates/ironleaf-integration/tests/controlled_menu_preview.rs` | 18117 | `3ba67350033a0f251a3ae6981ec583f24e39595e8404c4e1fa269a235758b996` | `7ca2ef90cd17e1fdaba11efe5ce9b645fcbd4bb0` |
+
+Static file/diff inspection and `git diff --cached --check` were performed.
+Formatting, compilation, all five new tests, regression suites and lint are
+EXPLICITLY UNRUN. No pass from the earlier303 host tests applies to this new
+production delta. All borrow/type/behavior hypotheses need allocated validation;
+independent review is pending. No denied/uncertain action occurred: compiler work
+was not attempted because no slot is allocated. Next step is integration review,
+then bounded format/compile/focused tests and affected regressions when allocated.
+
+The design table and proposed interfaces below describe the42dfa4d5 baseline;
+its current/candidate context-preview gaps are addressed in source by this narrow
+checkpoint, pending compilation/review. All broader native/binding/output/durable
+gaps remain open. This is not native menu activation or a deployment checkpoint.
 
 ## Reference checked first and evidence boundary
 
