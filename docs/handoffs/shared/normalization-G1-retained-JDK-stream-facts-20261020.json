@@ -1,0 +1,214 @@
+{
+  "schema": "ironleaf-G1-retained-JDK-stream-route-finite-facts-v1",
+  "status": "BOUNDED_SOURCE_FACTS_ONLY_CONCRETE_CONSTRUCTOR_ROUTE_OPEN",
+  "archive": {
+    "path": "/workspace/tooling/temurin25/lib/src.zip",
+    "bytes": 53031373,
+    "sha256": "657dc2b53da098d8053f28284eb275a4394e05849fda89ea90ef8adc3a2b87a8"
+  },
+  "source_version": "retained Temurin25/OpenJDK source; exact release bound by retained hash",
+  "entries": [
+    {
+      "path": "java.base/java/util/Collection.java",
+      "bytes": 38838,
+      "sha256": "8899caf255ad8b4b5d5de9d76bdf9096a8dcc9493247935440a6ab157a7f7344"
+    },
+    {
+      "path": "java.base/java/util/stream/AbstractPipeline.java",
+      "bytes": 31946,
+      "sha256": "eded5f48a7d68744c3c20484cac08ee7ee37ca5796bff8a7ff1d030a19c7d1cc"
+    },
+    {
+      "path": "java.base/java/util/stream/ReduceOps.java",
+      "bytes": 33351,
+      "sha256": "75af6d65c09d3159541f86f2f872ac34d83e0a4fa94bf432ffa8255f293ab450"
+    },
+    {
+      "path": "java.base/java/util/stream/StreamSupport.java",
+      "bytes": 16251,
+      "sha256": "5460d4c1f98d9c576c398336f0295cd88fd30f6a23ce6fa48cc9cfe64a714b79"
+    }
+  ],
+  "processes": [
+    {
+      "output": "564af6",
+      "exit": 1,
+      "pid": null,
+      "result": "preserved zero-match guessed private sourceSpliterator selector; body display0"
+    },
+    {
+      "output": "4c5e6e",
+      "pid": 829039,
+      "exit": 0,
+      "seconds": 0.174758513996494,
+      "result": "actual declarations; sourceSpliterator is protected"
+    },
+    {
+      "output": "439aa6",
+      "pid": 829047,
+      "exit": 0,
+      "seconds": 0.14933171300799586,
+      "result": "bounded selected bodies; exact archive/release hashes and stable identities before/after"
+    }
+  ],
+  "facts": {
+    "F1": "The Collection default stream method calls its virtual spliterator() and passes false to StreamSupport.stream. Its default spliterator delegates to Spliterators.spliterator(this,0). An implementation can override these methods; concrete dispatch/encounter order is not established.",
+    "F2": "The selected StreamSupport overload checks spliterator non-null, derives flags from its characteristics, and constructs ReferencePipeline.Head with that spliterator, flags and unchanged boolean. The Head constructor/type bridge was not followed.",
+    "F3": "The selected AbstractPipeline source constructor retains the supplied spliterator, makes itself the source stage, initializes depth0 and stores the boolean. The intermediate constructor retains the preceding stage's sourceStage pointer. isParallel reads sourceStage.parallel.",
+    "F4": "AbstractPipeline.evaluate rejects consumed/link reuse and marks consumption. Its boolean branch selects terminal parallel or sequential evaluation, supplying this pipeline and sourceSpliterator of the terminal flags. No unconditional sequential claim follows for the actual constructor.",
+    "F5": "sourceSpliterator is protected. It takes and clears the cached source, otherwise invokes and clears the supplier, otherwise refuses reuse. Stateful parallel adaptation is guarded by isParallel and hasAnyStateful. It combines nonzero terminal flags and returns the selected spliterator.",
+    "F6": "The selected supplier/ObjDoubleConsumer/BinaryOperator makeDouble overload checks those arguments in that order. It returns a DOUBLE_VALUE ReduceOp with a fresh local ReducingSink from makeSink. Begin obtains state from the supplier; accept calls the accumulator with state first and input value second; combine replaces state with the combiner result applied to this state then the other state.",
+    "F7": "The selected generic sequential evaluator asks the helper to wrap/copy into a fresh sink, then calls get on the returned sink. wrapAndCopyInto returns the original supplied sink after copyInto. In copyInto's non-short-circuit branch, begin precedes spliterator.forEachRemaining and end follows it; its other branch delegates cancellation-aware traversal. These selected sequential methods do not call the combiner."
+  },
+  "selected_spans": [
+    [
+      "Collection",
+      728,
+      730,
+      37248,
+      37346,
+      98,
+      "cb786779394fb20611e1f8af3bef985f319293a63794a69d3f7efc1088284606"
+    ],
+    [
+      "Collection",
+      747,
+      749,
+      37945,
+      38042,
+      97,
+      "b6b5503f0707108726544af1a72d25e0fd2b3a78d0506ef34aff28ffb6d00136"
+    ],
+    [
+      "StreamSupport",
+      67,
+      72,
+      2863,
+      3203,
+      340,
+      "a32db3a78aac63ab794f4a48a52e98343c27f9d8c130d995ebf754ee0c667663"
+    ],
+    [
+      "AbstractPipeline",
+      174,
+      185,
+      7257,
+      7828,
+      571,
+      "8a2a48a7c3aba06483492d6c9fe0fb82ed516dbef9fc3151ebcead290a5b77c4"
+    ],
+    [
+      "AbstractPipeline",
+      199,
+      210,
+      8267,
+      8851,
+      584,
+      "4cfa69cb634a474b11d6dbbfc3c527eac8442c9d7a59b22b63b1f4e99b2c77b4"
+    ],
+    [
+      "AbstractPipeline",
+      257,
+      266,
+      10763,
+      11237,
+      474,
+      "0da316eebbf48c315b69e37efd2da7e2cf958a9981cb0a13dba36cbf734b9ab9"
+    ],
+    [
+      "AbstractPipeline",
+      404,
+      406,
+      16003,
+      16085,
+      82,
+      "5eb85fc6628a69b68d283ee27bdef7b7abad8945ac38b9de94250237e7016412"
+    ],
+    [
+      "AbstractPipeline",
+      458,
+      514,
+      17816,
+      20474,
+      2658,
+      "aaffcec15db86321aac915928c58b3a246147f099e7b7f57400c1f55ada439ff"
+    ],
+    [
+      "AbstractPipeline",
+      559,
+      562,
+      22147,
+      22343,
+      196,
+      "91e7c1b315cd1edd5792f12800094d337631794eee7874ff891108be57277011"
+    ],
+    [
+      "AbstractPipeline",
+      565,
+      576,
+      22359,
+      22817,
+      458,
+      "16855eb0939b59905d05eebda8a91b12047935baeff55709296e62b39e4b9f68"
+    ],
+    [
+      "ReduceOps",
+      733,
+      763,
+      25361,
+      26420,
+      1059,
+      "5986333a2f97ac8b858d35c761ec9c3c073e1333ca65acb1a93e0a379d1046e6"
+    ],
+    [
+      "ReduceOps",
+      919,
+      922,
+      31347,
+      31575,
+      228,
+      "d678697197c3eb3e2a614e611542dcf5ea1fdbc311fc6c2dcdfd671452bc93fa"
+    ]
+  ],
+  "span_convention": "[entry short name, first/last one-based line, zero-based UTF8 start/end-exclusive byte, bytes, SHA256]; complete selected methods",
+  "exposure": {
+    "entry_bytes_transient_each_successful_reader": 120386,
+    "displayed_body_bytes_total": 6845,
+    "display_cap": 8192,
+    "source_files_written": 0,
+    "children": 0,
+    "Java_calls": 0,
+    "previous_sum_Collectors_reads_repeated": false
+  },
+  "unresolved": [
+    "actual retained NormalNoise collection stream/spliterator overrides",
+    "ReferencePipeline.Head construction/inheritance bridge",
+    "actual mapToDouble stage and mode-changing operations",
+    "concrete spliterator encounter order and forEachRemaining implementation",
+    "wrapSink mapping and cancellation delegate",
+    "inherited sink get implementation",
+    "prepared-source to executed-binary linkage"
+  ],
+  "scope_limits": {
+    "G1_actual_constructor_route_closed": false,
+    "G2_implementation_authority": false,
+    "genuine_reference_fixtures": 0,
+    "parity": false,
+    "existing_GPLv2_Classpath_exposure_preserved": true,
+    "new_runtime_authority": false
+  },
+  "release": {
+    "path": "/workspace/tooling/temurin25/release",
+    "bytes": 1615,
+    "sha256": "44be64b383baa18668afefbe9a780ae3a9d730a066eaaa92500f77bd1e4b934c"
+  },
+  "reused_existing_facts": [
+    "qualified DoublePipeline.sum call/compensation facts",
+    "qualified Collectors compensation/finalization helpers",
+    "qualified DoublePipeline.collect CB1-CB5 callback/factory/evaluator facts; no reread"
+  ],
+  "process_lifecycle": {
+    "readers": "829039 and 829047 observed terminal exit0; no live handle remains",
+    "initial_failure_preserved": true
+  }
+}

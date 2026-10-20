@@ -64,3 +64,11 @@ ROOT's current tool surface has no general private Library upload capability;
 this alone does not block a sufficient original-source and textual handoff.
 Verify the receiving task before treating a package as received. ROOT remains
 active locally and has not acknowledged a release/save handoff.
+
+The later source-free [JDK stream fact receipt](handoffs/shared/normalization-G1-retained-JDK-stream-facts-20261020.json)
+is included for the receiving worldgen lane: 7,787 raw bytes, SHA256
+`9fd8d4e9b08fde9151191002f292ef5686885b90910e7c0797469344fc3d6626`.
+It records the completed bounded source study, including the first failed
+selector. Concrete collection dispatch, mapping and encounter traversal remain
+unproved; this receipt does not close the actual G1 constructor route, grant G2
+implementation or authorize another reference execution.
