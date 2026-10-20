@@ -1,0 +1,126 @@
+{
+  "schema": "ironleaf-exact-docker-tool-custody-amendment-proposal-v1",
+  "status": "PROPOSAL_BLOCKED_MISSING_TRUSTED_EXECUTABLE_DIGEST_AND_OWNER_PROVENANCE_NO_EXECUTION",
+  "owner": "01a147c1-3317-70d3-9f21-a543e42e801c",
+  "supersedes_execution": false,
+  "authority": "Locate existing provenance receipts and prepare a proposal only. No gate change, Docker body read, ownership change, helper replacement or analysis retry is authorized.",
+  "preserved_refusal": {
+    "commit": "b5349b46b03a8a98c75a8f175a857a3cff5590da",
+    "path": "docs/handoffs/reference-v6/static-tooling/PRE_REPLACEMENT_REFUSAL.json",
+    "PID": 830644,
+    "exit": 1,
+    "changes_before_failure": 0
+  },
+  "metadata_evidence": {
+    "commit": "9f7f72b03ea173b4d0080ef6f03d23e11ef589b5",
+    "path": "docs/handoffs/reference-v6/static-tooling/DOCKER_CUSTODY_METADATA.json",
+    "git_blob": "cf4d09c4ea228341a8a65329604a78b1c531332e",
+    "bytes": 1128,
+    "PID": 830744,
+    "exit": 0,
+    "observation": {
+      "path": "/usr/local/bin/docker",
+      "type": "regular",
+      "mode": "0o755",
+      "UID": 65534,
+      "GID": 65534,
+      "links": 1,
+      "bytes": 43556144,
+      "device_decimal": "27",
+      "inode_decimal": "9223372036855346335",
+      "mtime_ns_decimal": "1756933537000000000",
+      "ctime_ns_decimal": "1756933537000000000",
+      "stable_bookends": true
+    },
+    "meaning": "Only the UID1000 predicate failed. These observed metadata fields are not proof of installation origin or trust. A namespace/mount mapping explanation is unestablished."
+  },
+  "existing_receipts": {
+    "scope_roots": [
+      "/workspace/reference-runtime-qualification",
+      "/tmp/ironleaf-reference-v5-actual-20261020",
+      "/tmp/ironleaf-reference-v5b-preparation-20261020-root01",
+      "/tmp/ironleaf-reference-v5c-preparation-20261020-root01",
+      "/tmp/ironleaf-reference-v5c2-preparation-20261020-root01"
+    ],
+    "bounded_inventory": {
+      "PID": 830812,
+      "exit": 0,
+      "entries_observed": 144,
+      "max_depth_from_roots": 2,
+      "JSON_receipts": 67,
+      "receipt_bytes": 377922
+    },
+    "searches": [
+      {
+        "PID": 830820,
+        "exit": 0,
+        "receipts": 11,
+        "bytes": 103478,
+        "output": "c53b28"
+      },
+      {
+        "PID": 830828,
+        "exit": 0,
+        "receipts": 56,
+        "bytes": 274444,
+        "output": "4da9be"
+      }
+    ],
+    "exact_docker_binary_digest_records_found": 0,
+    "historical_receipt": {
+      "path": "/workspace/reference-runtime-qualification/java-version-compatibility/DOCKER_READ_ONLY_FACTS.json",
+      "bytes": 1238,
+      "sha256": "4b80faf52cb542fc668da03e5ea46ccd308691b87bc26fb00bafdd36743d33b9",
+      "facts": {
+        "daemon_version": "28.4.0",
+        "cgroup_version": "2",
+        "image_id": "sha256:ce3ff9524414289fc922d9d5dc1de87abc77a39ff2ff5007435839f2af1d7569",
+        "image_digest": "python@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f"
+      },
+      "limit": "Daemon/cache facts and historical successful CLI operations do not bind /usr/local/bin/docker executable bytes, installation origin or expected UID."
+    },
+    "limit": "No global host search, package-manager query, new external acquisition or binary-body read occurred. Absence is asserted only for the inventoried original metadata scope."
+  },
+  "missing_trusted_inputs": {
+    "Docker_executable_SHA256": null,
+    "expected_installation_or_managed_environment_provenance": null,
+    "trusted_explanation_or_approval_of_UID_GID65534": null,
+    "required": "An existing trusted receipt/manifest must identify this exact installed Docker executable's SHA256 and origin/expected owner mapping. If none exists, report that gap for separate review; do not manufacture historical provenance by reading/hash-pinning the binary now."
+  },
+  "proposed_narrow_amendment": {
+    "target": "Only the exact Docker executable custody check at /usr/local/bin/docker in the approved source-replacement admission and authlib analyze() path.",
+    "preserve": "The original read()/ordinary() UID1000 guard remains byte-for-byte unchanged for all existing sources, evidence, JDK, JAR, class inputs and output files.",
+    "separate_tool_function": "If independently reviewed and explicitly approved later, introduce one tool-specific verifier for the literal /usr/local/bin/docker, with no arbitrary path or arbitrary allowed-UID parameter.",
+    "required_gates": [
+      "Trusted external executable SHA256 and provenance receipt must be non-null, exact and pinned into the reviewed amendment/allocation; absent input refuses before any tool-body read.",
+      "Literal path only; unchanged same-host/UID1000 operator; no symlink or ancestor link, regular file, exactly one link, expected0755 mode, UID65534/GID65534, exact43556144B size and reviewed stable identity.",
+      "Any future opaque digest verification must be separately authorized by the reviewed amendment, use O_RDONLY|O_NOFOLLOW with descriptor/path before-after identity checks, fixed byte/time cap and exact externally trusted digest comparison. This proposal authorizes none of that reading now.",
+      "No fallback executable, path substitution, ownership/permission mutation, generic UID allowlist, image-as-binary digest substitution, or ignored discrepancy.",
+      "Change only the two explicit Docker custody callsites/admission binding. Preserve all other helper/runtime/classifier/resource/deadline/output/environment/cleanup guards and Python -I -E -B optimization0.",
+      "Freeze exact source delta, focused original synthetic proof, revised source hashes and all storage arithmetic for independent review before any replacement. Do not reuse the old approved source hash for modified code."
+    ],
+    "code_changes_authored_or_applied": 0,
+    "reason_no_final_patch_pin": "Trusted executable digest/provenance is absent. An executable relaxed-owner patch would not yet be narrowly trust-bound."
+  },
+  "unchanged_storage": {
+    "last_registered_bytes": 383431,
+    "cap": 458752,
+    "reviewed_future_total": 448521,
+    "margin": 10231,
+    "proposal_local_disk_writes": 0,
+    "rule": "Proposal/search receipts are private original metadata handoffs, not new local copies. Any later helper delta or on-disk receipt requires exact fresh accounting before writes; no cap increase inferred."
+  },
+  "current_hold": {
+    "old_tooling_pair_unchanged": true,
+    "helper_replacement": false,
+    "static_inspection_invocations": 0,
+    "Docker_binary_body_reads": 0,
+    "Docker_CLI_calls": 0,
+    "Java_calls": 0,
+    "foreign_processing": 0,
+    "gate_changes": 0,
+    "ownership_changes": 0,
+    "automatic_retries": 0,
+    "user_notification": "No nonurgent approval question or wake-up request; hold for coordinator review and consolidated update when user returns."
+  }
+}
