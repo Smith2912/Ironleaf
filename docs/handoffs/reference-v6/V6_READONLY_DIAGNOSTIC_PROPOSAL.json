@@ -1,0 +1,209 @@
+{
+  "schema": "ironleaf-V6-post-refusal-readonly-diagnostic-proposal-v1",
+  "status": "PROPOSED_READONLY_DIAGNOSIS_NO_NEW_RUNTIME_OR_POLICY_CHANGE",
+  "owner": "Existing sole Linux/JDK/reference operator01a147c1-3317-70d3-9f21-a543e42e801c",
+  "coordinator": "Cloud integration01a1574a-0583-75a5-bb0c-fde803d9e004 via parent01a156b3-14bb-751b-854e-887bdb9330e7",
+  "purpose": "Independently review the consumed V6 result, identify the observed discovery failure and exact original strict-console trigger, and choose any later separately authorized remedy without retrying V6.",
+  "evidence": {
+    "actual_result": {
+      "repository": "Smith2912/Ironleaf",
+      "private": true,
+      "commit": "c960a376f41ced44ee6f42f8395204439c403aca",
+      "path": "docs/handoffs/reference-v6/ACTUAL_RESULT-V6.json",
+      "bytes": 12393,
+      "sha256": "ab459d87bbb2a09adc919c3f35f674478799599f10dd0f4b5c64f3260453dc0e",
+      "git_blob": "b6d23432a016084088459d28fc92a116836fe06b",
+      "transport": "Original raw ASCII read/hash before base64 transfer; complete committed UTF8 readback equals every original ASCII byte, including terminal newline. No numeric reserialization of the actual result."
+    },
+    "raw_log": {
+      "bytes": 104307,
+      "sha256": "d92d17f151eb69b8989d47fc4650a9e3669b3963be8951caee9323d788f23646",
+      "complete_lossless_exports": [
+        "c2324c",
+        "a5aaee",
+        "bd2ab4"
+      ]
+    },
+    "error_output_record": {
+      "sequence": 116,
+      "decoded_bytes": 3068,
+      "decoded_sha256": "6d4f48b51179f0dc0826eb97b7f26c8f8e3cfb7bd15c0b87fbcc2a9cd0b49a23",
+      "elapsed_seconds": 55.47071011200023
+    },
+    "operator_read_receipts": [
+      {
+        "pid": 829984,
+        "exit": 0,
+        "output": "527dd8",
+        "scope": "Exact sealed result transport; no writes or runtime"
+      },
+      {
+        "pid": 829992,
+        "exit": 0,
+        "output": "7677b8",
+        "scope": "Bounded pinned original console control code and retained record116"
+      },
+      {
+        "pid": 830000,
+        "exit": 0,
+        "output": "bc597b",
+        "scope": "Pinned supervisor binding lines and retained authlib identification"
+      }
+    ]
+  },
+  "approval_and_terminal": {
+    "questionItemId": [
+      "request_user_input_async",
+      "call_3b05f3ba8c9d4970a57870f5d651dc75",
+      0
+    ],
+    "human_answer_exact": "Approve one V6 attempt and reviewed rearm",
+    "trusted_delivery": "ROOT thread01a15207-287d-7dc1-87f3-59ede6a8aa72; handoff0ee7f84c0defb033ceee0012c32b5d65d3d986fb",
+    "human_evidence_sha256": "39e3ae9264b082efbafbacc5c3af9efa68d9ca61abae66f57d9b01ae41864ba2",
+    "scope_sha256": "5ae3a51013fdca93e28bd2992f7993e020ce658d45119d9fc8cd390fbdf088ca",
+    "session": 58625,
+    "watchdog_pid": 829513,
+    "container_init_pid": 829594,
+    "outer_exit": 1,
+    "container_exit": 78,
+    "elapsed_seconds": 59.328274970001075,
+    "cleanup": "Retained exact-owned stop, terminal state, nonforce removal and strict absence verified. All recorded prior PIDs freshly absent in output8b2b16. No new daemon query after cleanup.",
+    "attempt_consumed": true,
+    "new_attempt_authorized": false
+  },
+  "reference_first": {
+    "index_ref": "0ee7f84c0defb033ceee0012c32b5d65d3d986fb",
+    "index_path": "docs/SERVER_REFERENCE_INDEX.md",
+    "index_blob": "19fd081f89f6bbcda3479465db45be48c44ecdc2",
+    "manifest_path": "docs/SERVER_REFERENCE_MANIFEST.json",
+    "manifest_blob": "b30c7416738a079e52609530a48f9d99e7ca399c",
+    "version": "26.3",
+    "protocol": 777,
+    "world_data_version": 5023,
+    "Java_major": 25,
+    "official_JAR": {
+      "bytes": 62294556,
+      "sha256": "d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64"
+    },
+    "Java_tree": {
+      "entries": 486,
+      "logical_bytes": 316527943,
+      "sha256": "9ddec1e587fccfc8dd5c483ad7000956a5fcd68caab1ead710ae3c5b7f91536c"
+    },
+    "retained_source_repository": {
+      "name": "Smith2912/minecraft-server-reference",
+      "id": 1414713690,
+      "commit": "70d6596173e53d4191e0b815ccc6f1af45bda098",
+      "prefix": "reference/26.3/src/"
+    },
+    "limits": "Index/manifest were checked first. Their selected NormalNoise/version facts do not establish authlib discovery semantics, complete tree equivalence, source-binary equivalence, every-agent access or vanilla parity. No new foreign implementation body was read for this proposal."
+  },
+  "observations": [
+    {
+      "id": "O1",
+      "fact": "Captured output record116 starts with a Minecraft Services Discovery/WARN line: Failed to connect. Its exception names https://discovery.minecraftservices.com/minecraft/client and the cause java.net.UnknownHostException: discovery.minecraftservices.com."
+    },
+    {
+      "id": "O2",
+      "fact": "The retained runtime stack identifies MinecraftServicesDiscoveryService.lambda$createDiscoverySupplier$1 at line76, via MinecraftClient.get line65, getWithEtag line81 and readServiceResponse line151; its causal stack includes readServiceResponse line130. These are observed stack symbols/line labels, not a new source-body qualification."
+    },
+    {
+      "id": "O3",
+      "fact": "Retained output records20 and21 name com.mojang:authlib:10.0.77 and libraries/com/mojang/authlib/10.0.77/authlib-10.0.77.jar.",
+      "record20": {
+        "bytes": 58,
+        "sha256": "46bc6a612b61ea8b7bc122b4e63b4c4d44bae4837a682a41849ac0ce6261bd1b"
+      },
+      "record21": {
+        "bytes": 98,
+        "sha256": "02515aa0a2bfa45d3888651323fcfa701951966fea81f56e9feccdacf221b15e"
+      },
+      "library_raw_hash": null,
+      "prepared_discovery_source_hash": null
+    },
+    {
+      "id": "O4",
+      "fact": "The original supervisor instantiates contract.ConsoleEvidence and sends each strictly decoded complete console line to evidence.observe. Original inner_console.py source SHA9014a35c67f28ed02d1c12633b385535d23389de7eaf7e776cba263ca45da3af; binding anchors lines158 and190."
+    },
+    {
+      "id": "O5",
+      "fact": "Original capture_protocol.ConsoleEvidence.observe calls semantic('', line) before checking whether any command is pending. semantic first lowercases the whole input line and rejects if it contains failed, exception or another listed error term, before message parsing. Therefore record116's first WARN line itself satisfies the failed-term refusal condition.",
+      "source_sha256": "b2c688b88373a9972fa78ffc11d3c38169d6d032880f874e0d71407262e49f57",
+      "semantic": {
+        "lines": [
+          53,
+          78
+        ],
+        "selected_span_bytes": 1396,
+        "selected_span_sha256": "0a55497ae21e2417cf19479690989227ea700560b06fc83775551a6f130f61c9"
+      },
+      "ConsoleEvidence": {
+        "lines": [
+          81,
+          116
+        ],
+        "selected_span_bytes": 1573,
+        "selected_span_sha256": "b13c5427a6d165b409d798f6bb71e09c57fc4b2a9d4fce33b248ef73d4d3f877"
+      }
+    },
+    {
+      "id": "O6",
+      "fact": "The inner refusal is console_semantic_error; the host receipt is supervisor_refused_or_unknown_event. Configured network remained none. No successful external connection is shown by the UnknownHostException; no network widening or DNS probe was performed."
+    },
+    {
+      "id": "O7",
+      "fact": "Both non-atomic admission/failure snapshots record pids.current1, pids.max64, pids.events max0 and all retained memory.events counters0. OOMKilled is false in retained container states. No EAGAIN appears in captured decoded console. These snapshots are not a complete thread or memory history and do not prove V5's cause."
+    },
+    {
+      "id": "O8",
+      "fact": "No exported world was produced. The zero134217728-byte export reservation retains SHA254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917. Chunk coverage remains unknown; genuine fixtures0, paired comparisons0, exact mismatches null, parity false."
+    }
+  ],
+  "hypotheses_not_proved": [
+    "The discovery warning may have an official offline fallback and may be recoverable; V6 cannot establish this because the original strict observer stopped on the warning.",
+    "A documented existing way to avoid discovery or supply a valid offline configuration may exist. No property, environment variable, service override, cached response format or replacement endpoint is asserted available here.",
+    "V6 captured no EAGAIN with the configured cap64; whether that cap change caused the difference from V5 is unproved. The two snapshots do not establish V5's cause."
+  ],
+  "bounded_readonly_next_work": {
+    "status": "PROPOSED_ONLY_NOT_A_RUNTIME_OR_REMEDY_GRANT",
+    "steps": [
+      "Independent coordinator rehashes and reviews the exact committed ACTUAL_RESULT-V6.json against its12393-byte SHA and the linked approval, scope, terminal receipt and cleanup identities.",
+      "Use the existing pinned26.3 reference route and retained authlib10.0.77 metadata to resolve an actual existing relevant source locator/version before any discovery-method study. Do not infer a Linux path from the Windows root or guess a library source path.",
+      "If an authorized retained matching source exists, inspect only the observed discovery supplier/client error and fallback path plus any relevant existing configuration declaration. Bound the source study to at most3 identified methods and16384 projected UTF8 bytes, record full selected-file identities and method anchors, and relay descriptive facts rather than implementation bodies.",
+      "If the matching authlib source is unavailable, report that exact gap; no automatic download, decompilation, dependency installation, alternate endpoint or bytecode/runtime fallback follows.",
+      "Return which behavior is direct source evidence, which remains delegated and whether any documented offline remedy is actually established. Freeze any later change separately for review."
+    ]
+  },
+  "possible_remedies_separate_authority": [
+    {
+      "id": "R1",
+      "proposal": "Keep network none and strict console policy; investigate an official existing offline/discovery configuration, only if verified in retained matching code.",
+      "current_state": "No concrete switch or supported override established; no change implemented.",
+      "requires": "Verified existing source/config facts, a separately reviewed minimal original configuration/wrapper proposal and source-only mocks, then fresh specific human approval and fresh gates for any new reference attempt."
+    },
+    {
+      "id": "R2",
+      "proposal": "Consider a narrowly specified ambient-offline-warning classification distinct from command failures, only after source evidence establishes its significance.",
+      "current_state": "This would relax the approved console rule and is expressly NOT authorized now. No allowlist or classifier edit prepared.",
+      "requires": "Explicit authorization to propose that policy change, independent review, positive/negative source-only tests preserving command-error failures, and fresh human approval for any new attempt. Such a change alone would not prove world generation, saving, settings or parity."
+    },
+    {
+      "id": "R3",
+      "proposal": "Consider network-enabled discovery only as a different bounded experiment.",
+      "current_state": "Prohibited under current network-none scope; no DNS/network probe, endpoint stub, cached-response fabrication or network widening performed.",
+      "requires": "Separate explicit human approval defining changed network/security/data/resource bounds, reviewed methodology/source implications and one new attempt. The consumed V6 approval supplies none of this."
+    }
+  ],
+  "preservation_and_exclusions": {
+    "all_V5_and_V6_evidence_preserved": true,
+    "proposal_contains_foreign_implementation_bodies": false,
+    "proposal_imports_reference_into_product": false,
+    "new_reference_run": 0,
+    "new_rearm": 0,
+    "new_runtime_network_calls_during_this_diagnostic_work": 0,
+    "new_console_rule_changes": 0,
+    "new_resource_bounds": 0,
+    "no_retry": true,
+    "remaining_goal": "A genuine validated same-settings world observation/comparison remains unfulfilled."
+  }
+}
