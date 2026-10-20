@@ -452,6 +452,8 @@ pub struct PreparedSurvivalMiningMotion<'a> {
     mining: Option<crate::mining_progress::PreparedMiningMotion<'a>>,
 }
 impl PreparedSurvivalMiningMotion<'_> {
+    /// Consume an unadmitted preview without publishing either prepared owner.
+    pub fn discard(self) {}
     pub fn preview(&self) -> SurvivalMotionReport {
         self.movement.preview()
     }

@@ -33,6 +33,7 @@ enum PreparedGameplayMotion<'a> {
     Resource(ironleaf_integration::fractional_survival::PreparedSurvivalMiningMotion<'a>),
 }
 impl PreparedGameplayMotion<'_> {
+    fn discard(self) {}
     fn preview(&self) -> ironleaf_integration::fractional_survival::SurvivalMotionReport {
         match self {
             Self::Plain(value) => value.preview(),
@@ -1584,7 +1585,7 @@ impl GameplaySlice {
             Locomotion::Ground(_) => false,
         });
         if !vertical_matches {
-            drop(movement);
+            movement.discard();
             self.last_movement_refusal = Some(MovementRefusal::GroundHeight);
             self.current_motion_correction(CurrentCorrection::Initial)?;
             return Ok(true);

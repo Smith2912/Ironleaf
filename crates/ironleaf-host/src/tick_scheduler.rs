@@ -287,24 +287,24 @@ mod session_driver_tests {
     #[test]
     fn retained_intervals_keep_actual_due_timestamps_across_discarded_gaps()
     -> Result<(), ScheduleError> {
-        fn due(decision: TickDecision) -> u64 {
+        fn due(decision: TickDecision) -> Option<u64> {
             match decision {
-                TickDecision::Ready(batch) => batch.first_tick_at_ns,
-                other => panic!("expected actual lease, got {other:?}"),
+                TickDecision::Ready(batch) => Some(batch.first_tick_at_ns),
+                _ => None,
             }
         }
         let mut driver = SessionTickDriver::new(0, 1_000, 10)?;
         driver.poll(0, true, 100)?;
         driver.poll(100, false, 100)?;
         assert_eq!(driver.counters().discarded, 6);
-        assert_eq!(due(driver.poll(101, true, 100)?), 10);
-        assert_eq!(due(driver.poll(101, true, 101)?), 20);
-        assert_eq!(due(driver.poll(101, true, 102)?), 30);
+        assert_eq!(due(driver.poll(101, true, 100)?), Some(10));
+        assert_eq!(due(driver.poll(101, true, 101)?), Some(20));
+        assert_eq!(due(driver.poll(101, true, 102)?), Some(30));
         // Original30/40 remain; newly earned110 follows the discarded50..100.
         driver.poll(110, false, 102)?;
-        assert_eq!(due(driver.poll(110, true, 102)?), 30);
-        assert_eq!(due(driver.poll(110, true, 103)?), 40);
-        assert_eq!(due(driver.poll(110, true, 104)?), 110);
+        assert_eq!(due(driver.poll(110, true, 102)?), Some(30));
+        assert_eq!(due(driver.poll(110, true, 103)?), Some(40));
+        assert_eq!(due(driver.poll(110, true, 104)?), Some(110));
         assert!(matches!(
             driver.poll(110, true, 105)?,
             TickDecision::Wait { wake_at_ns: 120 }

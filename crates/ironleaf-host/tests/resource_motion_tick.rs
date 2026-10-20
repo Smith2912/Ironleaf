@@ -235,9 +235,26 @@ fn one_reserved_interval_completes_after_harvest_and_cannot_be_minted_by_drains_
     // Two reports with NO intervening trusted interval never grant extra travel.
     movement(&mut owner, 9.1)?;
     movement(&mut owner, 9.3)?;
-    assert!(owner.pending_teleport().is_some());
+    assert!(owner.pending_teleport().is_none());
     assert_eq!(owner.host().position(), [8.9, 1.0, 8.5]);
     assert_eq!(owner.host().motion_tick(), Some(16));
+    for (tick, x) in [(17, 9.1), (18, 9.3)] {
+        owner.tick().map_err(show)?;
+        finish(&mut owner)?;
+        assert_eq!(owner.host().position(), [x, 1.0, 8.5]);
+        assert_eq!(owner.host().motion_tick(), Some(tick));
+        assert!(owner.pending_teleport().is_none());
+        assert!(!owner.continue_tick().map_err(show)?);
+    }
+    let before = owner.host().motion_snapshot();
+    let resources = owner.host().resource_snapshot().map_err(show)?;
+    let inventory = owner.host().actor().map_err(show)?.inventory.clone();
+    movement(&mut owner, 9.8)?; // Still beyond the original walking allowance.
+    assert!(owner.pending_teleport().is_some());
+    assert_eq!(owner.host().motion_snapshot(), before);
+    assert_eq!(owner.host().motion_tick(), Some(18));
+    assert_eq!(owner.host().resource_snapshot().map_err(show)?, resources);
+    assert_eq!(owner.host().actor().map_err(show)?.inventory, &inventory);
     Ok(())
 }
 

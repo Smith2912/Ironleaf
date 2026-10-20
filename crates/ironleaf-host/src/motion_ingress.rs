@@ -377,8 +377,8 @@ mod tests {
         latest.snapshot.controls.crouching = true;
         assert!(ingress.remember(latest));
         assert_eq!(
-            ingress.pending_motion().expect("retained").controls(),
-            prior.snapshot.controls
+            ingress.pending_motion().map(|motion| motion.controls()),
+            Some(prior.snapshot.controls)
         );
         // Identical coordinates with a different accepted control stamp are a
         // distinct retained intent; they are not a duplicate of the old one.
@@ -386,8 +386,8 @@ mod tests {
         assert_eq!(ingress.position_count, 2);
         ingress.pop_position();
         assert_eq!(
-            ingress.pending_motion().expect("later").controls(),
-            latest.snapshot.controls
+            ingress.pending_motion().map(|motion| motion.controls()),
+            Some(latest.snapshot.controls)
         );
         assert_eq!(ingress.stamp(), latest);
         let before = (

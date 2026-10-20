@@ -699,7 +699,7 @@ fn actual_motion_mining_guard_discard_and_refusals_preserve_every_owner() -> Res
         .prepare_motion_step_with_mining(&mut progress, (ar, wr), 3, [0.2, 0.0], 256, None)
         .map_err(show)?;
     assert_eq!(prepared.preview().actor_revision, ar + 1);
-    drop(prepared); // Represents denied output admission; no part may publish.
+    prepared.discard(); // Denied output admission publishes no prepared owner.
     assert_eq!(
         (
             owner.motion_snapshot(),
