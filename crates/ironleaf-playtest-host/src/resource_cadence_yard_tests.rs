@@ -343,3 +343,47 @@ fn within_reach_validated_cell_crossing_keeps_original_mining_deadline_and_singl
     );
     Ok(())
 }
+
+fn queued_controls_transition(before: u8, after: u8, x: f64) -> Result<(), String> {
+    let (mut connection, trace) = legacy_ready()?;
+    inject(&mut connection, &trace, 0x2b, &[before], true)?;
+    send(&mut connection, &trace, movement(x))?;
+    inject(&mut connection, &trace, 0x2b, &[after], true)?;
+    let current = connection.bootstrap().gameplay().ground_controls();
+    assert_eq!(current.sprinting, after & 64 != 0);
+    assert_eq!(current.crouching, after & 32 != 0);
+    assert_eq!(
+        connection.bootstrap().gameplay().host().motion_tick(),
+        Some(0)
+    );
+    step(&mut connection)?;
+    let gameplay = connection.bootstrap().gameplay();
+    assert!(
+        gameplay.pending_teleport().is_none(),
+        "a validated earlier movement segment must retain its original controls"
+    );
+    assert_eq!(gameplay.host().motion_tick(), Some(1));
+    assert_eq!(gameplay.host().position(), [x, 1.0, 8.5]);
+    assert_eq!(
+        gameplay.ground_controls(),
+        current,
+        "completing the earlier segment must also retain the later accepted control intent"
+    );
+    Ok(())
+}
+
+#[test]
+fn queued_sprint_then_walk_keeps_earlier_sprint_allowance_and_later_walk_intent()
+-> Result<(), String> {
+    queued_controls_transition(64, 0, 8.9)
+}
+
+#[test]
+fn queued_crouch_then_stand_keeps_both_accepted_intents_in_order() -> Result<(), String> {
+    queued_controls_transition(32, 0, 8.6)
+}
+
+#[test]
+fn queued_walk_then_crouch_keeps_earlier_walk_allowance_and_later_stance() -> Result<(), String> {
+    queued_controls_transition(0, 32, 8.7)
+}
