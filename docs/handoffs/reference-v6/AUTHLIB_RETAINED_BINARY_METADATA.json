@@ -1,0 +1,61 @@
+{
+  "schema": "ironleaf-V6-retained-authlib-binary-metadata-identity-v1",
+  "status": "RETAINED_COMPRESSED_BINARY_IDENTITY_ONLY_NO_EXTRACTION",
+  "pid": 830153,
+  "elapsed_seconds": 0.24570862099062651,
+  "parent_archive": {
+    "path": "/workspace/ironleaf-vanilla-reference-26-3-20261019/server.jar",
+    "bytes": 62294556,
+    "sha256": "d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64",
+    "identity_before_after": [
+      27,
+      578976,
+      33152,
+      1,
+      1000,
+      62294556,
+      1792387243754076977,
+      1792387243790076895
+    ],
+    "full_opaque_hashes_before_and_after": true
+  },
+  "selected_entry": {
+    "path": "META-INF/libraries/com/mojang/authlib/10.0.77/authlib-10.0.77.jar",
+    "unique": true,
+    "compressed_bytes": 133844,
+    "uncompressed_bytes": 152645,
+    "compression_method": 8,
+    "crc32": "d708da67",
+    "flags": 2048,
+    "external_attributes": 2175008768,
+    "local_header_offset": 5552180,
+    "payload_offset": 5552275,
+    "compressed_payload_sha256": "27b5f26078a4ed80f41fe64dca108b6519e229dfd095238a9e663e9ce113eec2",
+    "raw_binary_sha256": null,
+    "raw_binary_SHA256_recomputed": false
+  },
+  "library_manifest_central_metadata": [
+    {
+      "name": "META-INF/libraries.list",
+      "compressed_bytes": 2630,
+      "uncompressed_bytes": 6639,
+      "method": 8,
+      "crc32": "8635def4"
+    }
+  ],
+  "runtime_coordinate": "com.mojang:authlib:10.0.77 observed in retained V6 records20/21",
+  "limits": {
+    "metadata_entries": 165,
+    "selected_payloads_hashed": 1,
+    "payloads_decompressed": 0,
+    "library_entries_extracted_or_written": 0,
+    "source_or_class_bodies_read": 0,
+    "nested_JAR_entries_read": 0,
+    "children": 0,
+    "runtime_or_Docker_calls": 0,
+    "network_or_classifier_changes": 0
+  },
+  "identity_limit": "For method8 the payload hash binds exact compressed retained bytes inside the pinned parent, not raw authlib.jar bytes. No raw-library SHA or class/source equivalence is invented.",
+  "source_evidence_missing": "No matching retained authlib10.0.77 source locator, source-file hash or method bodies established; previous pinned com/mojang source tree has onlymath. Official discovery fallback remains unproved.",
+  "V6_consumed_no_retry": true
+}
