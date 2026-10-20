@@ -16,6 +16,7 @@ pub mod perlin_construction;
 pub mod perlin_noise;
 pub mod positional_random;
 pub mod snapshot;
+pub mod unadjusted_normalization;
 pub mod unadjusted_parameters;
 pub mod xoroshiro;
 
