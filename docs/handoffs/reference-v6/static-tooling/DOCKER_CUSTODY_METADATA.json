@@ -1,0 +1,49 @@
+{
+  "elapsed_seconds": 0.00012271000014152378,
+  "file_body_reads": 0,
+  "gate_changes": 0,
+  "guard": {
+    "S_ISREG": true,
+    "single_link": true,
+    "size_at_most134217728": true,
+    "uid_equals1000": false
+  },
+  "guard_passes": false,
+  "host": "9862c0a60817",
+  "identity_after": {
+    "ctime_ns": 1756933537000000000,
+    "device": 27,
+    "gid": 65534,
+    "inode": 9223372036855346335,
+    "links": 1,
+    "mode_raw": 33261,
+    "mtime_ns": 1756933537000000000,
+    "size": 43556144,
+    "uid": 65534
+  },
+  "inspection_invocations": 0,
+  "operator_uid": 1000,
+  "path": {
+    "identity": {
+      "ctime_ns": 1756933537000000000,
+      "device": 27,
+      "gid": 65534,
+      "inode": 9223372036855346335,
+      "links": 1,
+      "mode_raw": 33261,
+      "mtime_ns": 1756933537000000000,
+      "size": 43556144,
+      "uid": 65534
+    },
+    "mode": "0o755",
+    "path": "/usr/local/bin/docker",
+    "type": "regular"
+  },
+  "pid": 830744,
+  "replacement_attempts": 0,
+  "schema": "ironleaf-docker-custody-readonly-metadata-v1",
+  "stable_bookends": true,
+  "symlink": null,
+  "tool_executions": 0,
+  "writes": 0
+}
