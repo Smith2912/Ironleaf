@@ -354,6 +354,7 @@ fn unsupported_saved_motion_keeps_exact_record_and_reconciliation_fence() -> Res
         revision: 4,
         position_bits: [0.5f64.to_bits(); 3],
         vertical_velocity_bits: (-0.25f64).to_bits(),
+        jump_delay: 0,
         flags: 0x1e,
     });
     let mut expected = legacy[..13].to_vec();

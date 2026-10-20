@@ -203,7 +203,7 @@ fn exhausted_work_unknown_world_and_input_preview_failure_preserve_every_field()
 }
 
 #[test]
-fn midair_snapshot_restore_retains_physics_until_landing_and_then_held_jump()
+fn midair_snapshot_restore_continues_exact_physics_without_refill_or_new_jump_edge()
 -> Result<(), MotionError> {
     let mut uninterrupted = new()?;
     input(&mut uninterrupted, true)?;
@@ -216,7 +216,7 @@ fn midair_snapshot_restore_retains_physics_until_landing_and_then_held_jump()
     let snapshot = uninterrupted.snapshot();
     let mut resumed = PlayerMotionState::restore(profile()?, snapshot, 0, floor)?;
     assert_eq!(resumed.snapshot(), snapshot);
-    for offset in 1..=7 {
+    for offset in 1..=8 {
         let expected = uninterrupted
             .prepare_step(2 + offset, [0.0; 2], 256, floor)?
             .commit();
@@ -224,18 +224,6 @@ fn midair_snapshot_restore_retains_physics_until_landing_and_then_held_jump()
         assert_eq!(actual.snapshot, expected.snapshot);
         assert!(!actual.jumped);
     }
-    assert!(resumed.snapshot().grounded);
-    assert!(resumed.snapshot().controls.jump_requested);
-    // Physical snapshot restores exactly; the new process-local countdown is
-    // fresh, so a still-held key can jump after landing without a new edge.
-    let old = uninterrupted
-        .prepare_step(10, [0.0; 2], 256, floor)?
-        .commit();
-    let new = resumed.prepare_step(8, [0.0; 2], 256, floor)?.commit();
-    assert!(!old.jumped);
-    assert!(old.snapshot.grounded);
-    assert!(new.jumped);
-    assert_eq!(new.snapshot.position[1], 1.5);
     Ok(())
 }
 
@@ -248,6 +236,7 @@ fn support_below_a_rising_body_does_not_cancel_ascent_or_forge_a_landing() -> Re
         vertical_velocity: 0.5,
         grounded: false,
         jump_held: true,
+        jump_delay: 0,
         controls: GroundControls::default(),
     };
     let mut owner = PlayerMotionState::restore(profile()?, snapshot, 0, world)?;
@@ -290,6 +279,7 @@ fn ledge_contact_at_zero_or_sign_changing_next_velocity_restores_and_continues()
             vertical_velocity: 0.125,
             grounded: false,
             jump_held: true,
+            jump_delay: 0,
             controls: GroundControls::default(),
         };
         let mut owner = PlayerMotionState::restore(profile, snapshot, 0, world)?;
@@ -370,6 +360,7 @@ fn new_support_settles_descent_but_does_not_cancel_positive_ascent() -> Result<(
             vertical_velocity: velocity,
             grounded: false,
             jump_held: true,
+            jump_delay: 0,
             controls: GroundControls::default(),
         };
         let mut owner = PlayerMotionState::restore(profile()?, snapshot, 7, floor)?;
@@ -452,5 +443,25 @@ fn malformed_profiles_snapshots_and_exhausted_ticks_refuse_before_callbacks()
     );
     assert_eq!(queries, 0);
     assert_eq!(owner.snapshot(), snapshot);
+    Ok(())
+}
+
+#[test]
+fn invalid_saved_jump_delay_is_refused_before_any_geometry_query() -> Result<(), MotionError> {
+    let owner = new()?;
+    for delay in [11, 255] {
+        let snapshot = MotionSnapshot {
+            jump_delay: delay,
+            ..owner.snapshot()
+        };
+        let mut queries = 0;
+        let result = PlayerMotionState::restore(profile()?, snapshot, 0, |cell| {
+            queries += 1;
+            floor(cell)
+        });
+        assert!(matches!(result, Err(MotionError::InvalidSnapshot)));
+        assert_eq!(queries, 0);
+        assert_eq!(owner.snapshot().jump_delay, 0);
+    }
     Ok(())
 }

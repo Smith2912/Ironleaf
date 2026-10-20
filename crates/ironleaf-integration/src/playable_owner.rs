@@ -457,6 +457,7 @@ mod uncertainty_contract {
                 revision: 7,
                 position_bits: [0.5f64.to_bits(); 3],
                 vertical_velocity_bits: (-0.25f64).to_bits(),
+                jump_delay: 0,
                 flags: 0x1e,
             }],
         };

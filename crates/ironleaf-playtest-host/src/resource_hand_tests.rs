@@ -688,7 +688,7 @@ fn unix_actual_v3_reopen_reservation_placement_and_checkpoint_keep_budget_identi
     assert_eq!(saved.generation, 1);
     drop(saved);
     let bytes = fs::read(root.path.join("playable.ilpf")).map_err(show)?;
-    assert_eq!(&bytes[13..18], b"ILPR\x03");
+    assert_eq!(&bytes[13..18], b"ILPR\x05");
     let store = SessionStore::open(&root.path, Some(1)).map_err(show)?;
     let before = record(store.resumed().ok_or("saved")?)?;
     let (store, reservation) = store

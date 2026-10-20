@@ -69,8 +69,8 @@ fn record(owner: &PlayerMotionState) -> PlayableRecord {
 }
 
 #[test]
-fn serialized_midair_record_retains_physics_items_and_input_through_landing() -> Result<(), String>
-{
+fn serialized_midair_record_continues_exactly_through_landing_without_losing_items_or_input()
+-> Result<(), String> {
     let mut owner = PlayerMotionState::new(profile()?, [0.5, 1.0, 0.5], 0, floor).map_err(show)?;
     owner
         .prepare_controls(
@@ -94,16 +94,14 @@ fn serialized_midair_record_retains_physics_items_and_input_through_landing() ->
     let original = record(&owner);
     assert_eq!(original.motions[0].flags, 0x1e);
     let bytes = encode_playable_record(&original, LIMITS).map_err(show)?;
-    assert_eq!(bytes[4], 2);
+    assert_eq!(bytes[4], 4);
     let decoded = decode_playable_record(&bytes, LIMITS).map_err(show)?;
     assert_eq!(decoded, original);
     let mut resumed = restore_motion(&decoded, LIMITS, 0, profile()?, 100, floor)
         .map_err(show)?
         .ok_or("missing saved motion")?;
     assert_eq!(resumed.snapshot(), owner.snapshot());
-    // The physical snapshot is exact through landing. The process-local jump
-    // delay is intentionally not a saved field and restarts at each restore.
-    for offset in 1..=7 {
+    for offset in 1..=10 {
         let expected = owner
             .prepare_step(2 + offset, [0.0; 2], 256, floor)
             .map_err(show)?
@@ -113,7 +111,10 @@ fn serialized_midair_record_retains_physics_items_and_input_through_landing() ->
             .map_err(show)?
             .commit();
         assert_eq!(actual.snapshot, expected.snapshot);
-        assert!(!actual.jumped);
+        assert_eq!(actual.jumped, expected.jumped);
+        // The initial jump is tick1: inclusive ten-step delay permits the next
+        // held jump at11 (offset9), identically after EACH checkpoint roundtrip.
+        assert_eq!(actual.jumped, offset == 9);
         // Every intermediate phase can be serialized and restored, including
         // apex, descent and landing, with the same actor and inventory custody.
         let next_record = record(&resumed);
@@ -129,29 +130,10 @@ fn serialized_midair_record_retains_physics_items_and_input_through_landing() ->
             .map_err(show)?
             .ok_or("missing intermediate motion")?;
     }
-    assert!(resumed.snapshot().grounded);
-    assert_eq!(resumed.snapshot().vertical_velocity, 0.0);
-    assert!(resumed.snapshot().controls.jump_requested);
-    // A held key may launch in the new owner once grounded; this is not an
-    // air impulse, changed item custody, lost input or a persisted timer claim.
-    let continued = owner
-        .prepare_step(10, [0.0; 2], 256, floor)
-        .map_err(show)?
-        .commit();
-    let reconnected = resumed
-        .prepare_step(108, [0.0; 2], 256, floor)
-        .map_err(show)?
-        .commit();
-    assert!(!continued.jumped);
-    assert!(continued.snapshot.grounded);
-    assert!(reconnected.jumped);
-    assert_eq!(reconnected.snapshot.position[1], 1.5);
-    let final_record = record(&resumed);
-    assert_eq!(
-        final_record.actors.entries[0].inventory,
-        original.actors.entries[0].inventory
-    );
-    assert_eq!(final_record.identities, original.identities);
+    assert!(!resumed.snapshot().grounded);
+    assert_eq!(resumed.snapshot().position[1], 1.875);
+    assert_eq!(resumed.snapshot().vertical_velocity, 0.25);
+    assert_eq!(resumed.snapshot().jump_delay, 9);
     Ok(())
 }
 
@@ -205,6 +187,7 @@ fn signed_zero_and_distinct_current_previous_jump_flags_roundtrip_exactly() -> R
             vertical_velocity: -0.0,
             grounded: false,
             jump_held: held,
+            jump_delay: 0,
             controls: GroundControls {
                 crouching: true,
                 sprinting,
@@ -265,6 +248,7 @@ fn retained_snapshot_is_exact_custody_without_profile_or_geometry_assertion() ->
         vertical_velocity: -0.0,
         grounded: true,
         jump_held: false,
+        jump_delay: 0,
         controls: GroundControls {
             crouching: true,
             sprinting: false,

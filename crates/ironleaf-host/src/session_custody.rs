@@ -628,6 +628,7 @@ mod tests {
             vertical_velocity: -0.25,
             grounded: false,
             jump_held: true,
+            jump_delay: 0,
             controls: ironleaf_sim::ground_locomotion::GroundControls {
                 crouching: true,
                 sprinting: true,
@@ -656,7 +657,7 @@ mod tests {
             assert_eq!(record.actors.entries[0].revision, 0);
             let bytes = ironleaf_storage::playable::encode_playable_record(&record, LIMITS)
                 .map_err(|e| format!("{e:?}"))?;
-            assert_eq!(bytes[4], 2);
+            assert_eq!(bytes[4], 4);
             let decoded = ironleaf_storage::playable::decode_playable_record(&bytes, LIMITS)
                 .map_err(|e| format!("{e:?}"))?;
             let restored =
@@ -770,7 +771,7 @@ mod tests {
         );
         let encoded = ironleaf_storage::playable::encode_playable_record(&moving_record, LIMITS)
             .map_err(|e| format!("{e:?}"))?;
-        assert_eq!(encoded[4], 2);
+        assert_eq!(encoded[4], 4);
         let decoded = ironleaf_storage::playable::decode_playable_record(&encoded, LIMITS)
             .map_err(|e| format!("{e:?}"))?;
         let retained_legacy =
@@ -861,7 +862,7 @@ mod tests {
             .clone();
         let record = owner.record([4; 16]).map_err(|e| format!("{e:?}"))?;
         let encoded = encode_playable_record(&record, LIMITS).map_err(|e| format!("{e:?}"))?;
-        assert_eq!(encoded[4], 3);
+        assert_eq!(encoded[4], 5);
         let decoded = decode_playable_record(&encoded, LIMITS).map_err(|e| format!("{e:?}"))?;
         let restored = SessionCustody::from_record(&decoded, 2).map_err(|e| format!("{e:?}"))?;
         assert_eq!(restored.resource_snapshot(), Some(&before));

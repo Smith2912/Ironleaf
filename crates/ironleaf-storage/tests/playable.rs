@@ -125,10 +125,10 @@ fn every_truncation_and_outer_header_length_corruption_rejects() -> Result<(), S
         Err(PlayableError::InvalidMagic)
     );
     invalid = bytes.clone();
-    invalid[4] = 4;
+    invalid[4] = 6;
     assert_eq!(
         decode_playable_record(&invalid, LIMITS),
-        Err(PlayableError::UnsupportedVersion(4))
+        Err(PlayableError::UnsupportedVersion(6))
     );
     invalid = bytes.clone();
     invalid.extend_from_slice(&[0]);
@@ -630,6 +630,7 @@ fn motion(input: &PlayableRecord) -> MotionEntry {
         .map(f64::to_bits),
         vertical_velocity_bits: (-0.75f64).to_bits(),
         flags: 0x1e,
+        jump_delay: 10,
     }
 }
 
@@ -687,11 +688,25 @@ fn raw_motion(entry: MotionEntry) -> Vec<u8> {
 fn version_two(input: &PlayableRecord, motions: &[MotionEntry]) -> Result<Vec<u8>, String> {
     let mut legacy = input.clone();
     legacy.motions.clear();
+    legacy.resources = None;
     let mut bytes = encode_playable_record(&legacy, LIMITS).map_err(show)?;
     bytes[4] = 2;
     bytes.extend_from_slice(&(motions.len() as u32).to_be_bytes());
     for entry in motions {
         bytes.extend_from_slice(&raw_motion(*entry));
+    }
+    Ok(bytes)
+}
+fn version_four(input: &PlayableRecord, motions: &[MotionEntry]) -> Result<Vec<u8>, String> {
+    let mut legacy = input.clone();
+    legacy.motions.clear();
+    legacy.resources = None;
+    let mut bytes = encode_playable_record(&legacy, LIMITS).map_err(show)?;
+    bytes[4] = 4;
+    bytes.extend_from_slice(&(motions.len() as u32).to_be_bytes());
+    for entry in motions {
+        bytes.extend_from_slice(&raw_motion(*entry));
+        bytes.push(entry.jump_delay);
     }
     Ok(bytes)
 }
@@ -709,22 +724,41 @@ fn rejects_motion(
         Err(expected)
     );
     assert_eq!(decode_playable_record(&bytes, LIMITS), Err(expected));
+    let current = version_four(input, &invalid.motions)?;
+    assert_eq!(
+        validate_encoded_playable_record(&current, LIMITS),
+        Err(expected)
+    );
+    assert_eq!(decode_playable_record(&current, LIMITS), Err(expected));
     Ok(())
 }
 
 #[test]
-fn motion_v2_roundtrip_has_exact_trailer_and_legacy_bytes_remain_identical() -> Result<(), String> {
+fn motion_v4_roundtrip_has_exact_trailer_and_legacy_v1_v2_remain_readable() -> Result<(), String> {
     let mut input = record();
     let legacy = encode_playable_record(&input, LIMITS).map_err(show)?;
     let legacy_decoded = decode_playable_record(&legacy, LIMITS).map_err(show)?;
     assert!(legacy_decoded.motions.is_empty());
     input.motions.push(motion(&input));
     let bytes = encode_playable_record(&input, LIMITS).map_err(show)?;
-    assert_eq!(bytes, version_two(&input, &input.motions)?);
-    assert_eq!(bytes.len(), legacy.len() + 4 + 45);
+    assert_eq!(bytes, version_four(&input, &input.motions)?);
+    assert_eq!(bytes[4], 4);
+    assert_eq!(bytes.len(), legacy.len() + 4 + 46);
     assert_eq!(&bytes[5..legacy.len()], &legacy[5..]);
     assert_eq!(&bytes[legacy.len()..legacy.len() + 4], &[0, 0, 0, 1]);
-    assert_eq!(&bytes[legacy.len() + 4..], raw_motion(input.motions[0]));
+    assert_eq!(
+        &bytes[legacy.len() + 4..bytes.len() - 1],
+        raw_motion(input.motions[0])
+    );
+    assert_eq!(bytes[bytes.len() - 1], input.motions[0].jump_delay);
+    let old = version_two(&input, &input.motions)?;
+    assert_eq!(old.len(), legacy.len() + 4 + 45);
+    assert_eq!(decode_playable_record(&old, LIMITS).map_err(show)?, input);
+    assert_eq!(
+        encode_playable_record(&decode_playable_record(&old, LIMITS).map_err(show)?, LIMITS)
+            .map_err(show)?,
+        bytes
+    );
     assert_eq!(decode_playable_record(&bytes, LIMITS).map_err(show)?, input);
     assert_eq!(
         validate_playable_record(&input, LIMITS).map_err(show)?,
@@ -739,6 +773,93 @@ fn motion_v2_roundtrip_has_exact_trailer_and_legacy_bytes_remain_identical() -> 
         encode_playable_record(&legacy_decoded, LIMITS).map_err(show)?,
         legacy
     );
+    Ok(())
+}
+
+#[test]
+fn cooldown_zero_through_ten_roundtrip_and_invalid_or_missing_byte_refuses() -> Result<(), String> {
+    let mut input = record();
+    input.motions.push(motion(&input));
+    let original = input.clone();
+    for jump_delay in 0..=10 {
+        input.motions[0].jump_delay = jump_delay;
+        let bytes = encode_playable_record(&input, LIMITS).map_err(show)?;
+        assert_eq!(bytes[4], 4);
+        assert_eq!(bytes.last(), Some(&jump_delay));
+        assert_eq!(decode_playable_record(&bytes, LIMITS).map_err(show)?, input);
+        let mut missing = bytes.clone();
+        missing.pop();
+        assert!(validate_encoded_playable_record(&missing, LIMITS).is_err());
+        assert!(decode_playable_record(&missing, LIMITS).is_err());
+    }
+    for jump_delay in [11, u8::MAX] {
+        input.motions[0].jump_delay = jump_delay;
+        assert_eq!(
+            validate_playable_record(&input, LIMITS),
+            Err(PlayableError::InvalidMotionJumpDelay)
+        );
+        assert_eq!(
+            encode_playable_record(&input, LIMITS),
+            Err(PlayableError::InvalidMotionJumpDelay)
+        );
+        let bytes = version_four(&input, &input.motions)?;
+        assert_eq!(
+            validate_encoded_playable_record(&bytes, LIMITS),
+            Err(PlayableError::InvalidMotionJumpDelay)
+        );
+        assert_eq!(
+            decode_playable_record(&bytes, LIMITS),
+            Err(PlayableError::InvalidMotionJumpDelay)
+        );
+    }
+    assert_eq!(original.motions[0].jump_delay, 10);
+    Ok(())
+}
+
+#[test]
+fn old_v2_preserves_all_input_bits_and_migrates_unknown_timer_without_refill() -> Result<(), String>
+{
+    let mut input = record();
+    let mut entry = motion(&input);
+    entry.position_bits[1] = f64::from(input.actors.entries[0].position.y).to_bits();
+    entry.vertical_velocity_bits = 0.0_f64.to_bits();
+    entry.jump_delay = 3;
+    for flags in 0..=0x1f {
+        entry.flags = flags;
+        input.motions = vec![entry];
+        let before = input.clone();
+        let bytes = version_two(&input, &input.motions)?;
+        let mut expected = input.clone();
+        expected.motions[0].jump_delay = if flags & 0x12 == 0x12 { 10 } else { 0 };
+        let exact = PlayableLimits {
+            maximum_bytes: bytes.len(),
+            ..LIMITS
+        };
+        validate_encoded_playable_record(&bytes, exact).map_err(show)?;
+        assert_eq!(
+            decode_playable_record(&bytes, exact).map_err(show)?,
+            expected
+        );
+        let current = encode_playable_record(&expected, LIMITS).map_err(show)?;
+        assert_eq!(current.len(), bytes.len() + 1);
+        assert_eq!(current[4], 4);
+        assert_eq!(&current[5..current.len() - 1], &bytes[5..]);
+        assert_eq!(
+            decode_playable_record(&current, LIMITS).map_err(show)?,
+            expected
+        );
+        assert_eq!(input, before);
+        let mut short = exact;
+        short.maximum_bytes -= 1;
+        assert_eq!(
+            decode_playable_record(&bytes, short),
+            Err(PlayableError::ByteLimit)
+        );
+        for end in 0..bytes.len() {
+            assert!(validate_encoded_playable_record(&bytes[..end], LIMITS).is_err());
+            assert!(decode_playable_record(&bytes[..end], LIMITS).is_err());
+        }
+    }
     Ok(())
 }
 
@@ -779,7 +900,7 @@ fn motion_truncations_counts_versions_trailing_and_exact_byte_budget_refuse() ->
         decode_playable_record(&bytes, short),
         Err(PlayableError::ByteLimit)
     );
-    let count_offset = bytes.len() - 49;
+    let count_offset = bytes.len() - 50;
     for count in [2, 257, u32::MAX] {
         let mut invalid = bytes.clone();
         invalid[count_offset..count_offset + 4].copy_from_slice(&count.to_be_bytes());
@@ -793,13 +914,17 @@ fn motion_truncations_counts_versions_trailing_and_exact_byte_budget_refuse() ->
         decode_playable_record(&empty, LIMITS),
         Err(PlayableError::NonCanonicalMotionTrailer)
     );
+    assert_eq!(
+        decode_playable_record(&version_four(&input, &[])?, LIMITS),
+        Err(PlayableError::NonCanonicalMotionTrailer)
+    );
     let mut trailing = bytes.clone();
     trailing.push(0);
     assert_eq!(
         decode_playable_record(&trailing, LIMITS),
         Err(PlayableError::TrailingData)
     );
-    for version in [0, 4, 255] {
+    for version in [0, 6, 255] {
         let mut invalid = bytes.clone();
         invalid[4] = version;
         assert_eq!(
@@ -1000,9 +1125,13 @@ fn maximum_motion_entries_and_extreme_valid_anchors_are_bounded() -> Result<(), 
             ],
             vertical_velocity_bits: 0.0f64.to_bits(),
             flags: 0x1f,
+            jump_delay: 10,
         });
     }
     let bytes = encode_playable_record(&input, LIMITS).map_err(show)?;
+    let old = version_two(&input, &input.motions)?;
+    assert_eq!(bytes.len(), old.len() + input.motions.len());
+    assert_eq!(decode_playable_record(&old, LIMITS).map_err(show)?, input);
     assert_eq!(decode_playable_record(&bytes, LIMITS).map_err(show)?, input);
     assert_eq!(
         validate_playable_record(&input, LIMITS).map_err(show)?,

@@ -212,6 +212,7 @@ mod tests {
                 vertical_velocity: 0.25,
                 grounded: false,
                 jump_held: false,
+                jump_delay: 0,
                 controls: GroundControls::default(),
             },
             tick,

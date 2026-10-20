@@ -846,6 +846,7 @@ mod tests {
             vertical_velocity: -0.125,
             grounded: false,
             jump_held: true,
+            jump_delay: 0,
             controls: GroundControls {
                 crouching: true,
                 sprinting: false,

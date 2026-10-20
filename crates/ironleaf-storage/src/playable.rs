@@ -17,9 +17,12 @@ use ironleaf_world::{
 
 const MAGIC: &[u8; 4] = b"ILPR";
 const LEGACY_VERSION: u8 = 1;
-const MOTION_VERSION: u8 = 2;
-const RESOURCE_VERSION: u8 = 3;
-const MOTION_BYTES: usize = 45;
+const LEGACY_MOTION_VERSION: u8 = 2;
+const LEGACY_RESOURCE_VERSION: u8 = 3;
+const MOTION_VERSION: u8 = 4;
+const RESOURCE_VERSION: u8 = 5;
+const LEGACY_MOTION_BYTES: usize = 45;
+const MOTION_BYTES: usize = 46;
 const HEADER_BYTES: usize = 33;
 const IDENTITY_BYTES: usize = 28;
 pub const MAXIMUM_PLAYABLE_BYTES: usize = 1_048_576;
@@ -41,6 +44,8 @@ pub struct MotionEntry {
     pub position_bits: [u64; 3],
     pub vertical_velocity_bits: u64,
     pub flags: u8,
+    /// Remaining jump cooldown, bounded to 0..=10, independently of held input.
+    pub jump_delay: u8,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayableRecord {
@@ -71,6 +76,7 @@ pub enum PlayableError {
     InvalidMotionPosition,
     InvalidMotionVelocity,
     InvalidMotionFlags,
+    InvalidMotionJumpDelay,
     InvalidGroundedMotion,
     SizeOverflow,
     AllocationCapacity,
@@ -156,6 +162,7 @@ fn size(
 fn motion_bytes(
     count: usize,
     actor_count: usize,
+    width: usize,
     limits: PlayableLimits,
 ) -> Result<usize, PlayableError> {
     if count > actor_count || count > limits.maximum_identities {
@@ -165,7 +172,7 @@ fn motion_bytes(
         return Ok(0);
     }
     count
-        .checked_mul(MOTION_BYTES)
+        .checked_mul(width)
         .and_then(|bytes| bytes.checked_add(4))
         .ok_or(PlayableError::SizeOverflow)
 }
@@ -177,6 +184,9 @@ fn motion_order(slot: u32, previous: Option<u32>) -> Result<(), PlayableError> {
     }
 }
 fn motion_values(entry: MotionEntry, anchor: BlockPos) -> Result<(), PlayableError> {
+    if entry.jump_delay > 10 {
+        return Err(PlayableError::InvalidMotionJumpDelay);
+    }
     if entry.flags & !0x1f != 0 {
         return Err(PlayableError::InvalidMotionFlags);
     }
@@ -209,7 +219,12 @@ pub fn validate_playable_record(
         validate_snapshot(&record.world, limits.world).map_err(PlayableError::World)?;
     let actor_bytes =
         validate_actor_record(&record.actors, limits.actors).map_err(PlayableError::Actors)?;
-    let mut motion_bytes = motion_bytes(record.motions.len(), record.actors.entries.len(), limits)?;
+    let mut motion_bytes = motion_bytes(
+        record.motions.len(),
+        record.actors.entries.len(),
+        MOTION_BYTES,
+        limits,
+    )?;
     if record.resources.is_some() && record.motions.is_empty() {
         motion_bytes = 4;
     }
@@ -348,6 +363,7 @@ pub fn encode_playable_record(
             }
             output.extend_from_slice(&entry.vertical_velocity_bits.to_be_bytes());
             output.push(entry.flags);
+            output.push(entry.jump_delay);
         }
     }
     if let Some(resource) = &record.resources {
@@ -373,7 +389,21 @@ fn raw_identity(input: &[u8]) -> Result<IdentityEntry, PlayableError> {
         revision: u64::from_be_bytes(field(input, 20)?),
     })
 }
-fn raw_motion(input: &[u8]) -> Result<MotionEntry, PlayableError> {
+fn raw_motion(input: &[u8], width: usize) -> Result<MotionEntry, PlayableError> {
+    let flags = field::<1>(input, 44)?[0];
+    // Old motion records retained input but had no timer. Its exact value is
+    // unrecoverable: conservatively prevent a held/requested jump from receiving
+    // a fresh immediate jump. This does not reinterpret any reserved flag bit.
+    let jump_delay = if width == MOTION_BYTES {
+        field::<1>(input, 45)?[0]
+    } else if flags & 0x12 == 0x12 {
+        10
+    } else {
+        0
+    };
+    if jump_delay > 10 {
+        return Err(PlayableError::InvalidMotionJumpDelay);
+    }
     Ok(MotionEntry {
         slot: u32::from_be_bytes(field(input, 0)?),
         revision: u64::from_be_bytes(field(input, 4)?),
@@ -383,7 +413,8 @@ fn raw_motion(input: &[u8]) -> Result<MotionEntry, PlayableError> {
             u64::from_be_bytes(field(input, 28)?),
         ],
         vertical_velocity_bits: u64::from_be_bytes(field(input, 36)?),
-        flags: field::<1>(input, 44)?[0],
+        flags,
+        jump_delay,
     })
 }
 struct Parts<'a> {
@@ -392,6 +423,7 @@ struct Parts<'a> {
     actors: &'a [u8],
     identities: &'a [u8],
     motions: &'a [u8],
+    motion_width: usize,
     resources: Option<&'a [u8]>,
 }
 
@@ -406,9 +438,21 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
         return Err(PlayableError::InvalidMagic);
     }
     let version = reader.take(1, 1)?[0];
-    if version != LEGACY_VERSION && version != MOTION_VERSION && version != RESOURCE_VERSION {
+    if !matches!(
+        version,
+        LEGACY_VERSION
+            | LEGACY_MOTION_VERSION
+            | LEGACY_RESOURCE_VERSION
+            | MOTION_VERSION
+            | RESOURCE_VERSION
+    ) {
         return Err(PlayableError::UnsupportedVersion(version));
     }
+    let motion_width = if matches!(version, LEGACY_MOTION_VERSION | LEGACY_RESOURCE_VERSION) {
+        LEGACY_MOTION_BYTES
+    } else {
+        MOTION_BYTES
+    };
     let world_id = field(reader.take(16, 16)?, 0)?;
     let world_length =
         usize::try_from(u32_field(&mut reader)?).map_err(|_| PlayableError::SizeOverflow)?;
@@ -419,10 +463,10 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
     let count =
         usize::try_from(u32_field(&mut reader)?).map_err(|_| PlayableError::SizeOverflow)?;
     let identities = reader.take(identities(count, limits)?, limits.maximum_bytes)?;
-    let motions = if version == MOTION_VERSION || version == RESOURCE_VERSION {
+    let motions = if version != LEGACY_VERSION {
         let motion_count =
             usize::try_from(u32_field(&mut reader)?).map_err(|_| PlayableError::SizeOverflow)?;
-        if motion_count == 0 && version == MOTION_VERSION {
+        if motion_count == 0 && matches!(version, LEGACY_MOTION_VERSION | MOTION_VERSION) {
             return Err(PlayableError::NonCanonicalMotionTrailer);
         }
         // Actor/identity counts must match below. Bounding by the already
@@ -430,13 +474,13 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
         let bytes = if motion_count == 0 {
             0
         } else {
-            motion_bytes(motion_count, count, limits)? - 4
+            motion_bytes(motion_count, count, motion_width, limits)? - 4
         };
         reader.take(bytes, limits.maximum_bytes)?
     } else {
         &[]
     };
-    let resource_bytes = if version == RESOURCE_VERSION {
+    let resource_bytes = if matches!(version, LEGACY_RESOURCE_VERSION | RESOURCE_VERSION) {
         let bytes = reader.remaining();
         resources::header(bytes).map_err(PlayableError::Resources)?;
         Some(reader.take(bytes.len(), limits.maximum_bytes)?)
@@ -537,8 +581,8 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
         }
     }
     let mut previous = None;
-    for raw in motions.chunks_exact(MOTION_BYTES) {
-        let entry = raw_motion(raw)?;
+    for raw in motions.chunks_exact(motion_width) {
+        let entry = raw_motion(raw, motion_width)?;
         motion_order(entry.slot, previous)?;
         previous = Some(entry.slot);
         let (_, _, anchor) = actor_keys[..actor_count]
@@ -567,6 +611,7 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
         actors,
         identities,
         motions,
+        motion_width,
         resources: resource_bytes,
     })
 }
@@ -593,10 +638,10 @@ pub fn decode_playable_record(
     }
     let mut motions = Vec::new();
     motions
-        .try_reserve_exact(parts.motions.len() / MOTION_BYTES)
+        .try_reserve_exact(parts.motions.len() / parts.motion_width)
         .map_err(|_| PlayableError::AllocationCapacity)?;
-    for raw in parts.motions.chunks_exact(MOTION_BYTES) {
-        motions.push(raw_motion(raw)?);
+    for raw in parts.motions.chunks_exact(parts.motion_width) {
+        motions.push(raw_motion(raw, parts.motion_width)?);
     }
     Ok(PlayableRecord {
         world_id: parts.world_id,

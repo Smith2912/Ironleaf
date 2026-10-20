@@ -1231,6 +1231,7 @@ mod tests {
             vertical_velocity: -0.25,
             grounded: false,
             jump_held: true,
+            jump_delay: 0,
             controls: GroundControls {
                 crouching: true,
                 sprinting: true,
@@ -1380,7 +1381,7 @@ mod tests {
         );
         drop(saved);
         let bytes = fs::read(root.0.join("playable.ilpf")).map_err(|e| e.to_string())?;
-        assert_eq!(bytes.get(13..18), Some(b"ILPR\x02".as_slice()));
+        assert_eq!(bytes.get(13..18), Some(b"ILPR\x04".as_slice()));
         let restored = SessionStore::open(&root.0, Some(1)).map_err(|e| format!("{e:?}"))?;
         let decoded = restored.resumed().ok_or("decoded saved motion")?;
         assert_eq!(

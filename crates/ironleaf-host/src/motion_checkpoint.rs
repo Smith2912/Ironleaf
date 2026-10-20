@@ -31,6 +31,7 @@ pub fn capture_snapshot(slot: u32, revision: u64, snapshot: MotionSnapshot) -> M
         revision,
         position_bits: snapshot.position.map(f64::to_bits),
         vertical_velocity_bits: snapshot.vertical_velocity.to_bits(),
+        jump_delay: snapshot.jump_delay,
         flags: u8::from(snapshot.grounded)
             | (u8::from(snapshot.jump_held) << 1)
             | (u8::from(snapshot.controls.crouching) << 2)
@@ -56,6 +57,7 @@ pub fn retained_motion(
         vertical_velocity: f64::from_bits(entry.vertical_velocity_bits),
         grounded: entry.flags & 1 != 0,
         jump_held: entry.flags & 2 != 0,
+        jump_delay: entry.jump_delay,
         controls: GroundControls {
             crouching: entry.flags & 4 != 0,
             sprinting: entry.flags & 8 != 0,

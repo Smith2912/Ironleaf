@@ -102,6 +102,7 @@ fn fixture_with_sprint(sprint: bool) -> Result<GameplaySlice, String> {
                 vertical_velocity: 0.0,
                 grounded: true,
                 jump_held: false,
+                jump_delay: 0,
                 controls: ironleaf_sim::ground_locomotion::GroundControls {
                     sprinting: sprint,
                     ..Default::default()

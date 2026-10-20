@@ -339,7 +339,7 @@ fn hand_swap_expires_old_click_history_drag_and_roundtrips_complete_custody() ->
     );
     let record = custody.record([0x41; 16]).map_err(show)?;
     let bytes = encode_playable_record(&record, crate::session_custody::LIMITS).map_err(show)?;
-    assert_eq!(bytes[4], 3);
+    assert_eq!(bytes[4], 5);
     let decoded = decode_playable_record(&bytes, crate::session_custody::LIMITS).map_err(show)?;
     let restored =
         crate::session_custody::SessionCustody::from_record(&decoded, 1).map_err(show)?;

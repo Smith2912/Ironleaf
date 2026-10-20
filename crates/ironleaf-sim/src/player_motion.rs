@@ -52,6 +52,8 @@ pub struct MotionSnapshot {
     pub vertical_velocity: f64,
     pub grounded: bool,
     pub jump_held: bool,
+    /// Remaining earned-step jump delay, retained with complete motion custody.
+    pub jump_delay: u8,
     pub controls: GroundControls,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,9 +76,6 @@ pub struct PlayerMotionState {
     profile: MotionProfile,
     snapshot: MotionSnapshot,
     tick: u64,
-    // A process-local input cooldown, deliberately outside the persisted
-    // physical snapshot. Recreating an owner starts a fresh countdown.
-    jump_delay: u8,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionChangeReport {
@@ -108,10 +107,10 @@ impl PlayerMotionState {
                 vertical_velocity: 0.0,
                 grounded: geometry.grounded,
                 jump_held: false,
+                jump_delay: 0,
                 controls,
             },
             tick,
-            jump_delay: 0,
         })
     }
     pub fn restore(
@@ -120,7 +119,8 @@ impl PlayerMotionState {
         tick: u64,
         occupied: impl FnMut(BlockPos) -> Option<bool>,
     ) -> Result<Self, MotionError> {
-        if !snapshot.vertical_velocity.is_finite()
+        if snapshot.jump_delay > 10
+            || !snapshot.vertical_velocity.is_finite()
             || snapshot.vertical_velocity < -profile.maximum_fall_speed
             || snapshot.vertical_velocity > profile.jump_impulse
             || snapshot.grounded && snapshot.vertical_velocity != 0.0
@@ -143,7 +143,6 @@ impl PlayerMotionState {
             profile,
             snapshot,
             tick,
-            jump_delay: 0,
         })
     }
     pub fn snapshot(&self) -> MotionSnapshot {
@@ -189,11 +188,9 @@ impl PlayerMotionState {
             blocked_axes: [false; 3],
             queries: geometry.queries,
         };
-        let next_jump_delay = self.jump_delay;
         Ok(PreparedMotionChange {
             owner: self,
             report,
-            next_jump_delay,
         })
     }
 
@@ -226,11 +223,9 @@ impl PlayerMotionState {
             blocked_axes: [false; 3],
             queries: geometry.queries,
         };
-        let next_jump_delay = self.jump_delay;
         Ok(PreparedMotionChange {
             owner: self,
             report,
-            next_jump_delay,
         })
     }
 
@@ -262,7 +257,6 @@ impl PlayerMotionState {
             profile: self.profile,
             snapshot: self.snapshot,
             tick: self.tick,
-            jump_delay: self.jump_delay,
         };
         let mut queries = 0;
         let mut exhausted = false;
@@ -303,7 +297,6 @@ impl PlayerMotionState {
         Ok(PreparedMotionChange {
             owner: self,
             report,
-            next_jump_delay: candidate.jump_delay,
         })
     }
 
@@ -312,7 +305,7 @@ impl PlayerMotionState {
     /// intent shares the original stance allowance; no client grounding input.
     ///
     /// Held jump intent is reconsidered on authoritative support, with an
-    /// original ten-step process-local cooldown. Input packets never consume
+    /// original ten-step persisted cooldown. Input packets never consume
     /// that countdown or grant an extra impulse in air.
     /// Move first, then apply gravity/drag to next velocity. Ceiling contact
     /// zeros upward velocity before gravity; landing stores exactly zero.
@@ -345,7 +338,7 @@ impl PlayerMotionState {
         let supported =
             support.grounded && (self.snapshot.grounded || self.snapshot.vertical_velocity <= 0.0);
         let mut jump_delay = if self.snapshot.controls.jump_requested {
-            self.jump_delay.saturating_sub(1)
+            self.snapshot.jump_delay.saturating_sub(1)
         } else {
             0
         };
@@ -383,6 +376,7 @@ impl PlayerMotionState {
             vertical_velocity,
             grounded,
             jump_held: self.snapshot.controls.jump_requested,
+            jump_delay,
             controls: self.snapshot.controls,
         };
         let report = MotionChangeReport {
@@ -395,7 +389,6 @@ impl PlayerMotionState {
         Ok(PreparedMotionChange {
             owner: self,
             report,
-            next_jump_delay: jump_delay,
         })
     }
 }
@@ -408,7 +401,6 @@ impl PlayerMotionState {
 pub struct PreparedMotionChange<'a> {
     owner: &'a mut PlayerMotionState,
     report: MotionChangeReport,
-    next_jump_delay: u8,
 }
 impl PreparedMotionChange<'_> {
     pub fn preview(&self) -> MotionChangeReport {
@@ -417,7 +409,6 @@ impl PreparedMotionChange<'_> {
     pub fn commit(self) -> MotionChangeReport {
         self.owner.snapshot = self.report.snapshot;
         self.owner.tick = self.report.tick;
-        self.owner.jump_delay = self.next_jump_delay;
         self.report
     }
 }
@@ -651,9 +642,12 @@ mod ordered_step_tests {
                     .jumped
             );
         }
-        let before = (owner.snapshot(), owner.tick(), owner.jump_delay);
+        let before = (owner.snapshot(), owner.tick(), owner.snapshot.jump_delay);
         drop(owner.prepare_step(18, [0.0; 2], 256, ceiling)?);
-        assert_eq!((owner.snapshot(), owner.tick(), owner.jump_delay), before);
+        assert_eq!(
+            (owner.snapshot(), owner.tick(), owner.snapshot.jump_delay),
+            before
+        );
         assert!(
             owner
                 .prepare_step(18, [0.0; 2], 256, ceiling)?
