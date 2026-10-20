@@ -16,6 +16,7 @@ pub mod session_custody;
 pub mod session_lifecycle;
 #[cfg(feature = "native-http")]
 pub mod session_pipeline;
+pub mod survival_bridge;
 pub mod world_session;
 pub mod yard_policy;
 
