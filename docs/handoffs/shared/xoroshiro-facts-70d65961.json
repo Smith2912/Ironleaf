@@ -1,0 +1,370 @@
+{
+  "schema": "ironleaf-pinned-xoroshiro-finite-facts-v1",
+  "recorded_utc": "2026-10-19T19:03:18.3030697Z",
+  "scope": "Exactly three approved retained reference files; finite static facts only, no source/pseudocode import or reference execution.",
+  "reference_identity": {
+    "repository": "Smith2912/minecraft-server-reference",
+    "repository_id": 1414713690,
+    "visibility": "private",
+    "pull_permission": true,
+    "fresh_repository_metadata_checked": true,
+    "fresh_main_ref": "70d6596173e53d4191e0b815ccc6f1af45bda098",
+    "pin": "70d6596173e53d4191e0b815ccc6f1af45bda098",
+    "repo_metadata_url": "https://api.github.com/repositories/1414713690",
+    "ref_metadata_url": "https://api.github.com/repos/Smith2912/minecraft-server-reference/git/ref/heads/main",
+    "local_snapshot_root": "C:/Users/theso/Documents/Codex/2026-10-03/task/references/private/minecraft-java-26.3/server-26.3",
+    "local_git_checkout": false,
+    "local_HEAD_or_clean_status_claimed": false,
+    "local_identity": "Exact current raw file blob/SHA256/size matches, not a local branch/checkout claim."
+  },
+  "manifest": {
+    "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\reference-tree-metadata-70d65961.json",
+    "bytes": 1624358,
+    "sha256": "d3f39e84af693f14dc8b3032f2b11f3b9aabdeecb54463127c5185f6ba2e77b2",
+    "pin": "70d6596173e53d4191e0b815ccc6f1af45bda098",
+    "truncated": false
+  },
+  "source_files": {
+    "Xoroshiro128PlusPlus.java": {
+      "local_path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-03\\task\\references\\private\\minecraft-java-26.3\\server-26.3\\net\\minecraft\\world\\level\\levelgen\\Xoroshiro128PlusPlus.java",
+      "tree_path": "reference/26.3/src/net/minecraft/world/level/levelgen/Xoroshiro128PlusPlus.java",
+      "bytes": 1297,
+      "git_blob": "265795fb5593542dbb2a52a370192c0a5a9fd12a",
+      "sha256": "0202714be3b4a5ba739ff099efc8f300ae90e9f29e27f5f87f7d99c10ca0fb11",
+      "metadata_blob_size_match_before_body": true,
+      "postread_blob_size_match": true,
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/Xoroshiro128PlusPlus.java"
+    },
+    "RandomSupport.java": {
+      "local_path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-03\\task\\references\\private\\minecraft-java-26.3\\server-26.3\\net\\minecraft\\world\\level\\levelgen\\RandomSupport.java",
+      "tree_path": "reference/26.3/src/net/minecraft/world/level/levelgen/RandomSupport.java",
+      "bytes": 2669,
+      "git_blob": "030207e57f39366eea040d2caec24f40a8e15d70",
+      "sha256": "15cbad15240d13aa5d6f66c5e67b8a5981ae38cce81ccddf6a3715fe10aa4359",
+      "metadata_blob_size_match_before_body": true,
+      "postread_blob_size_match": true,
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/RandomSupport.java"
+    },
+    "XoroshiroRandomSource.java": {
+      "local_path": "C:\\Users\\theso\\Documents\\Codex\\2026-10-03\\task\\references\\private\\minecraft-java-26.3\\server-26.3\\net\\minecraft\\world\\level\\levelgen\\XoroshiroRandomSource.java",
+      "tree_path": "reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java",
+      "bytes": 5188,
+      "git_blob": "cd35ee28eff8c0b6ad1bdc1d794cee446a9fba66",
+      "sha256": "5cc6b57e7ed14c3b9fdd9a6ec0152ee25d84458f81c1d6187720104ebe3a77dc",
+      "metadata_blob_size_match_before_body": true,
+      "postread_blob_size_match": true,
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java"
+    }
+  },
+  "total_source_bytes": 9154,
+  "facts": [
+    {
+      "id": "core_state_order",
+      "source": "Xoroshiro128PlusPlus.java",
+      "lines": [
+        9,
+        28
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/Xoroshiro128PlusPlus.java#L9-L28",
+      "observation": "Two64-bit state words have low-then-high order. Both supplied words are retained directly except the all-zero pair, which normalizes to low signed-7046029254386353131 and high7640891576956012809.",
+      "limit": "Constructor normalization is observed; no serialized-framework error contract or arbitrary external-state loader is qualified."
+    },
+    {
+      "id": "core_output",
+      "source": "Xoroshiro128PlusPlus.java",
+      "lines": [
+        33,
+        41
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/Xoroshiro128PlusPlus.java#L33-L41",
+      "observation": "Each output first adds the two original state words with64-bit wrapping, rotates that sum left17bits, then adds the original low word with64-bit wrapping.",
+      "limit": "Java long arithmetic/rotate semantics supply wrapping and bit-pattern interpretation; no executable reference output was captured."
+    },
+    {
+      "id": "core_transition",
+      "source": "Xoroshiro128PlusPlus.java",
+      "lines": [
+        33,
+        41
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/Xoroshiro128PlusPlus.java#L33-L41",
+      "observation": "After deriving the output, the old words are combined by XOR. The new low word combines by XOR the original low rotated left49, that combined word, and that combined word shifted left21. The new high word is that combined word rotated left28. All word operations use64-bit patterns.",
+      "limit": "This is a finite prose mathematical observation, not copied source or pseudocode. Output uses the original words before the transition."
+    },
+    {
+      "id": "core_codec_route",
+      "source": "Xoroshiro128PlusPlus.java",
+      "lines": [
+        11,
+        20
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/Xoroshiro128PlusPlus.java#L11-L20",
+      "observation": "The declared long-stream codec requests exactly two values and routes them to the constructor in low/high order; export emits low then high.",
+      "limit": "Codec.LONG_STREAM and Util.fixedSize implementations were not read; complete persistence/wire/validation behavior is not qualified."
+    },
+    {
+      "id": "stafford13_mixer",
+      "source": "RandomSupport.java",
+      "lines": [
+        19,
+        24
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/RandomSupport.java#L19-L24",
+      "observation": "The64-bit mixer applies an XOR with an unsigned right shift30, then a wrapping multiply by signed-4658895280553007687; next an XOR with unsigned right shift27 and wrapping multiply by signed-7723592293110705685; its final operation is XOR with unsigned right shift31.",
+      "limit": "Only this deterministic word-mixing rule is qualified by static source; no helper/game execution or general seed selection follows."
+    },
+    {
+      "id": "unmixed_seed_upgrade",
+      "source": "RandomSupport.java",
+      "lines": [
+        12,
+        35
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/RandomSupport.java#L12-L35",
+      "observation": "The deterministic64-to128 upgrade derives unmixed low by XORing the supplied64-bit seed with7640891576956012809. Unmixed high adds signed-7046029254386353131 to that unmixed low with64-bit wrapping. The normal mixed upgrade then independently applies the mixer to each of those two words.",
+      "limit": "High is derived from unmixed low, not mixed low. A particular worldgen callsite selecting this upgrade is not established."
+    },
+    {
+      "id": "seed_pair_operations",
+      "source": "RandomSupport.java",
+      "lines": [
+        51,
+        63
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/RandomSupport.java#L51-L63",
+      "observation": "Seed pairs have low/high order. Pair XOR applies independently to corresponding words and returns a pair; mixed applies the same mixer independently to both words without cross-word mixing.",
+      "limit": "These observations do not establish every external seed-factory route."
+    },
+    {
+      "id": "nondeterministic_seed_route",
+      "source": "RandomSupport.java",
+      "lines": [
+        14,
+        15
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/RandomSupport.java#L14-L15",
+      "observation": "A distinct seed uniquifier has initial value8682522807148012; this is separate from deterministic supplied-seed upgrade.",
+      "limit": "Do not use this as a deterministic fixture seed or infer callsites."
+    },
+    {
+      "id": "nondeterministic_seed_update",
+      "source": "RandomSupport.java",
+      "lines": [
+        45,
+        49
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/RandomSupport.java#L45-L49",
+      "observation": "The unique-seed route atomically updates by wrapping multiplication with1181783497276652981 and combines the updated value with System.nanoTime using XOR.",
+      "limit": "Atomic implementation, wall-clock behavior and actual seed outputs were not inspected or executed."
+    },
+    {
+      "id": "string_hash_delegation",
+      "source": "RandomSupport.java",
+      "lines": [
+        37,
+        43
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/RandomSupport.java#L37-L43",
+      "observation": "The named string route invokes the configured MD5 hash function with UTF-8, obtains bytes, and passes the first eight bytes and next eight bytes separately to an external long conversion for low/high.",
+      "limit": "Hashing/hashString, malformed-text handling, digest implementation and Longs.fromBytes conversion/byte-order semantics were not followed. No complete string-seeding contract or hash vector is qualified."
+    },
+    {
+      "id": "wrapper_constructors",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        20,
+        34
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L20-L34",
+      "observation": "The single64-bit constructor uses mixed seed upgrade before core construction. Explicit128-bit pair/two-word constructors pass their low/high directly to the core, so the core zero-pair rule applies without another upgrade.",
+      "limit": "No generator-selection callsite or dimension/settings routing was read."
+    },
+    {
+      "id": "wrapper_reset",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        46,
+        50
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L46-L50",
+      "observation": "Reset with a64-bit seed replaces the core using mixed seed upgrade and invokes reset on the existing Gaussian helper.",
+      "limit": "The helper reset body and Gaussian/cache semantics remain unread and unqualified."
+    },
+    {
+      "id": "wrapper_integer_draw",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        52,
+        55
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L52-L55",
+      "observation": "Unbounded int consumes exactly one core word and keeps its low32-bit pattern as a signed Java int.",
+      "limit": "Does not consume high32 bits and is distinct from JavaRandom48 draw policy."
+    },
+    {
+      "id": "wrapper_bounded_integer",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        57,
+        77
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L57-L77",
+      "observation": "A nonpositive bound throws before any draw. A positive bound first draws one unbounded int and interprets its32-bit pattern unsigned. It multiplies that value by the positive bound, uses the low32 product bits for rejection and returns the upper32 product bits. Rejection uses the unsigned32-bit negated-bound remainder modulo the bound as threshold; while the low product lies below that threshold, another full unbounded-int draw replaces it.",
+      "limit": "The loop has no explicit retry cap. Valid calls consume at least one core word, including bound1; rejected samples consume further words. No finite original-work-budget/rollback policy is supplied by this source."
+    },
+    {
+      "id": "wrapper_long_draw",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        79,
+        82
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L79-L82",
+      "observation": "Long consumes and returns exactly one core output word.",
+      "limit": "Static per-method consumption only, not observed worldgen stream order."
+    },
+    {
+      "id": "wrapper_boolean_draw",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        84,
+        87
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L84-L87",
+      "observation": "Boolean consumes exactly one core word and tests its least-significant bit for nonzero.",
+      "limit": "No shared cached word is shown for Boolean calls."
+    },
+    {
+      "id": "wrapper_float_draw",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        89,
+        96
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L89-L96",
+      "observation": "Float consumes one core word, takes its high24 bits, converts that nonnegative integer to float and scales with float unit5.9604645E-8, representing2^-24. Double consumes one core word, takes its high53 bits, converts to double and scales with double unit1.1102230246251565E-16, representing2^-53.",
+      "limit": "Each uses one full word; this must not inherit JavaRandom48 two-draw double consumption. No actual runtime floating output was captured."
+    },
+    {
+      "id": "wrapper_high_bit_helper",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        112,
+        114
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L112-L114",
+      "observation": "The private bit helper consumes one core word and uses an unsigned right shift to retain the requested high bits; the direct observed callers request24 and53.",
+      "limit": "No public arbitrary-bit API or invalid-bit behavior is proposed."
+    },
+    {
+      "id": "wrapper_fork",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        36,
+        44
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L36-L44",
+      "observation": "Fork consumes two consecutive parent core words, first for child low and then child high, and constructs a child directly from that pair. Positional fork consumes the same two-word order but stores it in a positional factory.",
+      "limit": "This is not mixed64-bit upgrade; child construction still normalizes an all-zero pair. Factory storage itself merely retains its supplied words."
+    },
+    {
+      "id": "wrapper_consume_count",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        104,
+        110
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L104-L110",
+      "observation": "Consume-count advances the core once per requested positive round. Zero or negative int counts execute no loop iteration and consume no words.",
+      "limit": "No skip-ahead implementation, time limit or outer caller policy was read."
+    },
+    {
+      "id": "positional_factory_storage",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        116,
+        124
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L116-L124",
+      "observation": "A positional factory retains supplied low/high words directly in that order without constructing a core or normalizing a zero pair at factory creation.",
+      "limit": "Any child core subsequently constructed still follows its own zero-pair rule."
+    },
+    {
+      "id": "positional_at_delegation",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        126,
+        132
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L126-L132",
+      "observation": "Coordinate-at delegates the three int coordinates to Mth.getSeed; its returned word is XORed into factory low only, while factory high is retained, and the resulting two-word child is constructed directly.",
+      "limit": "Mth.getSeed was not followed; coordinate multiplication, sign/overflow/mixing and exact coordinate vectors remain unqualified."
+    },
+    {
+      "id": "positional_from_hash_delegation",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        134,
+        139
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L134-L139",
+      "observation": "Name-based positional construction obtains the delegated hash seed pair, XORs the corresponding factory words into it, then constructs the child directly from that pair.",
+      "limit": "Because complete string-to-word hashing is not qualified, this route is described but must not be implemented as a fully qualified compatibility API from this relay alone."
+    },
+    {
+      "id": "positional_from_seed",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        141,
+        144
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L141-L144",
+      "observation": "Supplied64-bit positional seed is XORed separately into factory low and factory high, and those two words directly construct the child.",
+      "limit": "This route does not call the64-to128 mixed upgrade; no external callsite selection was read."
+    },
+    {
+      "id": "gaussian_delegation_only",
+      "source": "XoroshiroRandomSource.java",
+      "lines": [
+        99,
+        102
+      ],
+      "url": "https://github.com/Smith2912/minecraft-server-reference/blob/70d6596173e53d4191e0b815ccc6f1af45bda098/reference/26.3/src/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java#L99-L102",
+      "observation": "Gaussian generation delegates to the existing Gaussian helper.",
+      "limit": "MarsagliaPolarGaussian body, draw count, floating/caching behavior and outputs were not read or executed."
+    }
+  ],
+  "numeric_interpretation": "Wrapping/logical shift/rotation and signed-versus-unsigned bit patterns are interpretations of the declared Java long/int operations; no JVM/reference implementation was executed to derive outputs.",
+  "candidate_original_scope": [
+    "Original two-word xoroshiro128++ state/next-long and zero normalization",
+    "Original Stafford13 and deterministic64-to128 mixed/unmixed seed operations",
+    "Original int/long/Boolean/float/double draw policies and bounded-int rejection",
+    "Original explicit seed reset, two-draw fork/fork-positional, direct positional-from-seed and consume-count"
+  ],
+  "unqualified": [
+    "Mth.getSeed coordinate hash and actual coordinate vectors",
+    "String-to-word digest/conversion, malformed-text handling and byte-order contracts of unread external helpers",
+    "Gaussian helper/cache/draw consumption and inherited RandomSource default methods",
+    "Complete external codec/serialization behavior and persisted-generator compatibility",
+    "Which generator/seed/fork routes26.3 world generation actually selects, stream scheduling, dimensions/settings/registries and callsite ordering",
+    "Noise permutations/octaves/interpolation, terrain/biomes/surfaces/caves/aquifers/structures/features or neighboring chunk parity",
+    "Actual reference output vectors, game/JVM behavior and genuine saved fixtures; all remain unobserved here"
+  ],
+  "provenance": {
+    "read_files": 3,
+    "followed_delegate_files": 0,
+    "new_downloads": 0,
+    "body_scope": "The three complete small approved files were read after fresh metadata/raw identity checks. Incidental imports, codec wiring and diagnostic text existed in the approved bodies; only finite facts above are relayed.",
+    "foreign_source_or_pseudocode_copied_to_product": false,
+    "generated_dataset_or_asset_import": false,
+    "reference_game_JVM_archive_helper_execution": false,
+    "compiler_or_test_job": false,
+    "network": "Only fresh approved private GitHub repository/ref metadata reads; no body download, probe or service mutation.",
+    "product_or_build_runtime_graph_changed": false,
+    "prior_origin_commit": "c9859c7a1211775e01eee8a656d044ed496ff5e4",
+    "origin_independence": "This new fact read occurs after frozen explicit-origin commit and supplies none of that API.",
+    "rights": "Prior and current reference exposure preserved; no legal clean-room or rights-clearance guarantee."
+  },
+  "genuine_reference_outputs": 0,
+  "worldgen_parity_claim": false
+}

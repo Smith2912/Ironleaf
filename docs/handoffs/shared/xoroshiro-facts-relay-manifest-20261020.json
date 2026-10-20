@@ -1,0 +1,32 @@
+{
+  "schema": "ironleaf-retained-xoroshiro-finite-facts-private-relay-v1",
+  "repository": "Smith2912/Ironleaf",
+  "repository_id": 1403846530,
+  "private": true,
+  "checkpoint_base": "61442015ab83d82e3a34df51364a4e9ebee38459",
+  "packet": {
+    "path": "docs/handoffs/shared/xoroshiro-facts-70d65961.json",
+    "bytes": 23817,
+    "sha256": "4e32893d1e4a19b85fe7189159d35169d156db25c76ea2e0a9ec37b04592f519",
+    "preservation": "Original source-free packet bytes retained without text filters or reconstruction"
+  },
+  "original_reference": {
+    "repository": "Smith2912/minecraft-server-reference",
+    "repository_id": 1414713690,
+    "pin": "70d6596173e53d4191e0b815ccc6f1af45bda098",
+    "recorded_utc": "2026-10-19T19:03:18.3030697Z",
+    "facts": 25,
+    "original_read_files": 3,
+    "original_source_bytes": 9154,
+    "followed_delegates": 0
+  },
+  "relevant_fact_ids": [
+    "string_hash_delegation",
+    "positional_factory_storage",
+    "wrapper_fork",
+    "positional_from_hash_delegation"
+  ],
+  "retained_limits": "Complete digest/UTF-8 malformed-text/Longs.fromBytes conversion and byte-order contracts are unqualified by this packet. Its other gaps describe the original recording time; any later helper qualification needs its own evidence.",
+  "relay_scope": "Existing finite prose facts and original source identity/exposure metadata only. No foreign body, decompilation, new source projection, product changes, compiler/formatter, worksheet, game/JVM/reference execution, credential or save data.",
+  "authority": "Parent requested the exact existing packet through the already-approved private metadata handoff route. Source and prior G2 evidence branches remain frozen."
+}
