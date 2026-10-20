@@ -6,6 +6,8 @@ pub enum ScheduleError {
     InvalidCatchUpBound,
     DeadlineNotAfterStart,
     TimestampRegressed,
+    ModelTick,
+    CounterOverflow,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TickBatch {
@@ -21,25 +23,145 @@ pub enum TickDecision {
     Ready(TickBatch),
     Expired,
 }
-/// Shared accepted-session decision path. This first extraction preserves the
-/// deployed driver's order exactly, including consumption before readiness.
-/// It lets actual framed regressions expose that ordering before it is repaired.
+/// Genuine elapsed intervals retained until the trusted model actually commits.
+/// Initial loading grants no debt. At most four server intervals can be retained;
+/// delivery bursts and repeated polling cannot create credits or extend deadline.
 pub struct SessionTickDriver {
     scheduler: TickScheduler,
+    armed: bool,
+    observed: u64,
+    model_tick: u64,
+    lease: bool,
+    oldest_due: u64,
+    counters: SessionTickCounters,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionTickCounters {
+    pub elapsed: u64,
+    pub committed: u64,
+    pub discarded: u64,
+    pub deferred: u64,
+    pub pending: u8,
 }
 impl SessionTickDriver {
+    const MAXIMUM_PENDING: u8 = 4;
     pub fn new(start: u64, deadline: u64, period: u64) -> Result<Self, ScheduleError> {
         Ok(Self {
-            scheduler: TickScheduler::new(start, deadline, period, 1)?,
+            scheduler: TickScheduler::new(
+                start,
+                deadline,
+                period,
+                u32::from(Self::MAXIMUM_PENDING),
+            )?,
+            armed: false,
+            observed: start,
+            model_tick: 0,
+            lease: false,
+            oldest_due: start,
+            counters: SessionTickCounters::default(),
         })
     }
-    pub fn poll(&mut self, now: u64, ready: bool) -> Result<TickDecision, ScheduleError> {
-        match self.scheduler.poll(now)? {
-            TickDecision::Ready(batch) if !ready => Ok(TickDecision::Wait {
-                wake_at_ns: batch.wake_at_ns,
-            }),
-            decision => Ok(decision),
+    pub fn counters(&self) -> SessionTickCounters {
+        self.counters
+    }
+    /// `model_tick` must come from the actual resident owner. Returning Ready is
+    /// only a lease; output preparation or an unadvanced owed interval does not
+    /// retire it. Repeated Ready refers to that same interval until observation
+    /// of exactly one committed core step. Caller performs at most one per poll.
+    pub fn poll(
+        &mut self,
+        now: u64,
+        ready: bool,
+        model_tick: u64,
+    ) -> Result<TickDecision, ScheduleError> {
+        if now < self.observed {
+            return Err(ScheduleError::TimestampRegressed);
         }
+        if now >= self.scheduler.deadline {
+            return Ok(TickDecision::Expired);
+        }
+        if !self.armed {
+            self.observed = now;
+            if ready {
+                self.scheduler = TickScheduler::new(
+                    now,
+                    self.scheduler.deadline,
+                    self.scheduler.period,
+                    u32::from(Self::MAXIMUM_PENDING),
+                )?;
+                self.model_tick = model_tick;
+                self.armed = true;
+            }
+            return Ok(TickDecision::Wait {
+                wake_at_ns: now
+                    .saturating_add(self.scheduler.period)
+                    .min(self.scheduler.deadline),
+            });
+        }
+        if model_tick != self.model_tick {
+            if !self.lease || self.model_tick.checked_add(1) != Some(model_tick) {
+                return Err(ScheduleError::ModelTick);
+            }
+            self.counters.pending = self
+                .counters
+                .pending
+                .checked_sub(1)
+                .ok_or(ScheduleError::ModelTick)?;
+            self.counters.committed = self
+                .counters
+                .committed
+                .checked_add(1)
+                .ok_or(ScheduleError::CounterOverflow)?;
+            self.oldest_due = self.oldest_due.saturating_add(self.scheduler.period);
+            self.model_tick = model_tick;
+            self.lease = false;
+        }
+        self.observed = now;
+        let mut discarded = 0;
+        if let TickDecision::Ready(batch) = self.scheduler.poll(now)? {
+            let due = u64::from(batch.ticks)
+                .checked_add(batch.skipped_ticks)
+                .ok_or(ScheduleError::CounterOverflow)?;
+            self.counters.elapsed = self
+                .counters
+                .elapsed
+                .checked_add(due)
+                .ok_or(ScheduleError::CounterOverflow)?;
+            let retained = batch
+                .ticks
+                .min(u32::from(Self::MAXIMUM_PENDING - self.counters.pending))
+                as u8;
+            if self.counters.pending == 0 && retained != 0 {
+                self.oldest_due = batch.first_tick_at_ns;
+            }
+            self.counters.pending += retained;
+            discarded = due - u64::from(retained);
+            self.counters.discarded = self
+                .counters
+                .discarded
+                .checked_add(discarded)
+                .ok_or(ScheduleError::CounterOverflow)?;
+        }
+        if self.counters.pending != 0 && ready {
+            self.lease = true;
+            return Ok(TickDecision::Ready(TickBatch {
+                first_tick_at_ns: self.oldest_due,
+                period_ns: self.scheduler.period,
+                ticks: 1,
+                skipped_ticks: discarded,
+                wake_at_ns: self.scheduler.next,
+            }));
+        }
+        if self.counters.pending != 0 {
+            self.counters.deferred = self
+                .counters
+                .deferred
+                .checked_add(1)
+                .ok_or(ScheduleError::CounterOverflow)?;
+        }
+        Ok(TickDecision::Wait {
+            wake_at_ns: self.scheduler.next,
+        })
     }
 }
 pub struct TickScheduler {
@@ -48,6 +170,95 @@ pub struct TickScheduler {
     deadline: u64,
     next: u64,
     observed: u64,
+}
+
+#[cfg(test)]
+mod session_driver_tests {
+    use super::*;
+
+    #[test]
+    fn no_loading_or_poll_credit_and_only_observed_commit_retires_due_interval()
+    -> Result<(), ScheduleError> {
+        let mut driver = SessionTickDriver::new(0, 1_000, 10)?;
+        assert!(matches!(
+            driver.poll(100, false, 4_763)?,
+            TickDecision::Wait { .. }
+        ));
+        assert_eq!(driver.counters(), SessionTickCounters::default());
+        assert!(matches!(
+            driver.poll(100, true, 4_763)?,
+            TickDecision::Wait { wake_at_ns: 110 }
+        ));
+        for _ in 0..100 {
+            assert!(matches!(
+                driver.poll(109, true, 4_763)?,
+                TickDecision::Wait { .. }
+            ));
+        }
+        assert_eq!(driver.counters().elapsed, 0);
+        for _ in 0..100 {
+            assert!(matches!(
+                driver.poll(110, true, 4_763)?,
+                TickDecision::Ready(_)
+            ));
+        }
+        assert_eq!(driver.counters().pending, 1);
+        assert_eq!(driver.counters().elapsed, 1);
+        assert_eq!(driver.counters().committed, 0);
+        assert!(matches!(
+            driver.poll(111, true, 4_764)?,
+            TickDecision::Wait { .. }
+        ));
+        assert_eq!(driver.counters().committed, 1);
+        assert_eq!(driver.counters().pending, 0);
+        let before = driver.counters();
+        assert_eq!(driver.poll(111, true, 4_765), Err(ScheduleError::ModelTick));
+        assert_eq!(driver.counters(), before);
+        assert_eq!(
+            driver.poll(110, true, 4_764),
+            Err(ScheduleError::TimestampRegressed)
+        );
+        assert_eq!(driver.counters(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn catchup_is_bounded_consecutive_and_never_extends_absolute_deadline()
+    -> Result<(), ScheduleError> {
+        let mut driver = SessionTickDriver::new(0, 1_000, 10)?;
+        driver.poll(0, true, 100)?;
+        assert!(matches!(
+            driver.poll(100, false, 100)?,
+            TickDecision::Wait { .. }
+        ));
+        assert_eq!(driver.counters().elapsed, 10);
+        assert_eq!(driver.counters().pending, 4);
+        assert_eq!(driver.counters().discarded, 6);
+        for _ in 0..100 {
+            driver.poll(100, false, 100)?;
+        }
+        assert_eq!(driver.counters().pending, 4);
+        assert_eq!(driver.counters().elapsed, 10);
+        driver.poll(101, true, 100)?;
+        let before = driver.counters();
+        assert_eq!(driver.poll(101, true, 102), Err(ScheduleError::ModelTick));
+        assert_eq!(driver.counters(), before);
+        for committed in 101..=103 {
+            assert!(matches!(
+                driver.poll(101, true, committed)?,
+                TickDecision::Ready(TickBatch { ticks: 1, .. })
+            ));
+        }
+        assert!(matches!(
+            driver.poll(101, true, 104)?,
+            TickDecision::Wait { .. }
+        ));
+        assert_eq!(driver.counters().pending, 0);
+        assert_eq!(driver.counters().committed, 4);
+        assert_eq!(driver.poll(1_000, true, 104)?, TickDecision::Expired);
+        assert_eq!(driver.counters().committed, 4);
+        Ok(())
+    }
 }
 impl TickScheduler {
     pub fn new(

@@ -115,7 +115,21 @@ fn due_interval_survives_actual_transport_backpressure() -> Result<(), String> {
     let mut driver = SessionTickDriver::new(0, 1_000_000_000, 50_000_000).map_err(show)?;
     assert!(matches!(
         driver
-            .poll(50_000_000, connection.scheduling_ready())
+            .poll(
+                0,
+                connection.scheduling_ready(),
+                connection.bootstrap().gameplay().ground_tick()
+            )
+            .map_err(show)?,
+        TickDecision::Wait { .. }
+    ));
+    assert!(matches!(
+        driver
+            .poll(
+                50_000_000,
+                connection.scheduling_ready(),
+                connection.bootstrap().gameplay().ground_tick()
+            )
             .map_err(show)?,
         TickDecision::Ready(_)
     ));
@@ -137,7 +151,11 @@ fn due_interval_survives_actual_transport_backpressure() -> Result<(), String> {
     assert!(
         matches!(
             driver
-                .poll(51_000_000, connection.scheduling_ready())
+                .poll(
+                    51_000_000,
+                    connection.scheduling_ready(),
+                    connection.bootstrap().gameplay().ground_tick()
+                )
                 .map_err(show)?,
             TickDecision::Ready(_)
         ),
@@ -149,6 +167,17 @@ fn due_interval_survives_actual_transport_backpressure() -> Result<(), String> {
 #[test]
 fn due_interval_survives_actual_correction_ack_readiness_gate() -> Result<(), String> {
     let (mut connection, trace) = legacy_ready()?;
+    let mut gated = SessionTickDriver::new(0, 1_000_000_000, 50_000_000).map_err(show)?;
+    assert!(matches!(
+        gated
+            .poll(
+                0,
+                connection.scheduling_ready(),
+                connection.bootstrap().gameplay().ground_tick()
+            )
+            .map_err(show)?,
+        TickDecision::Wait { .. }
+    ));
     // Intentionally excessive motion requires the existing correction protocol.
     send(&mut connection, &trace, movement(9.5))?;
     assert!(!connection.scheduling_ready());
@@ -157,10 +186,13 @@ fn due_interval_survives_actual_correction_ack_readiness_gate() -> Result<(), St
         .gameplay()
         .pending_teleport()
         .ok_or("correction")?;
-    let mut gated = SessionTickDriver::new(0, 1_000_000_000, 50_000_000).map_err(show)?;
     assert!(matches!(
         gated
-            .poll(50_000_000, connection.scheduling_ready())
+            .poll(
+                50_000_000,
+                connection.scheduling_ready(),
+                connection.bootstrap().gameplay().ground_tick()
+            )
             .map_err(show)?,
         TickDecision::Wait { .. }
     ));
@@ -181,7 +213,11 @@ fn due_interval_survives_actual_correction_ack_readiness_gate() -> Result<(), St
     assert!(
         matches!(
             gated
-                .poll(51_000_000, connection.scheduling_ready())
+                .poll(
+                    51_000_000,
+                    connection.scheduling_ready(),
+                    connection.bootstrap().gameplay().ground_tick()
+                )
                 .map_err(show)?,
             TickDecision::Ready(_)
         ),

@@ -286,8 +286,8 @@ pub(crate) async fn run(
                 .map_err(|_| LaunchError::Runtime("scheduler timestamp overflow"))?;
             let ready = connection.scheduling_ready();
             let decision = scheduler
-                .poll(elapsed_ns, ready)
-                .map_err(|_| LaunchError::Runtime("scheduler timestamp regressed"))?;
+                .poll(elapsed_ns, ready, connection.bootstrap().gameplay().ground_tick())
+                .map_err(|_| LaunchError::Runtime("session scheduler refused"))?;
             if decision == TickDecision::Expired {
                 return Err(LaunchError::Runtime("original deadline expired"));
             }
