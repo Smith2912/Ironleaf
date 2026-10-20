@@ -298,3 +298,96 @@ pub fn encode_inventory_payload(
     }
     Ok(output)
 }
+
+/// Separate bounded content body for a caller-bound container identity.
+/// This is neither an OpenScreen/menu binding nor connection/send authority.
+/// Exactly46 positions cover the finite player/table projections; the caller
+/// retains menu-specific roles. Negative/special container sentinels are outside
+/// this narrow admission policy, even though the underlying primitive is signed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerContentEnvelope {
+    pub container_id: i32,
+    pub content: ContainerContent,
+}
+
+/// Canonical container-ID VarInt, state-ID VarInt, exact46 optional stacks and
+/// separate optional cursor, excluding packet ID/framing. Stack/component and
+/// payload policies are identical to the existing finite inventory codec.
+pub fn decode_container_content(
+    payload: &[u8],
+    limits: InventoryLimits,
+) -> Result<ContainerContentEnvelope, InventoryCodecError> {
+    policy(limits)?;
+    if payload.len() > limits.maximum_payload_bytes {
+        return Err(InventoryCodecError::PayloadLimit);
+    }
+    let mut input = payload;
+    let container_id = canonical(&mut input)?;
+    if container_id < 0 {
+        return Err(InventoryCodecError::Container);
+    }
+    let state_id = canonical(&mut input)?;
+    if state_id < 0 {
+        return Err(InventoryCodecError::State);
+    }
+    if canonical(&mut input)? != MENU_SLOTS as i32 {
+        return Err(InventoryCodecError::SlotCount);
+    }
+    let mut slots = [None; MENU_SLOTS];
+    for slot in &mut slots {
+        *slot = stack(&mut input)?;
+    }
+    let carried = stack(&mut input)?;
+    if !input.is_empty() {
+        return Err(InventoryCodecError::TrailingPayload);
+    }
+    Ok(ContainerContentEnvelope {
+        container_id,
+        content: ContainerContent {
+            state_id,
+            slots,
+            carried,
+        },
+    })
+}
+
+/// Validate every scalar/stack and complete size before one bounded reservation.
+/// Container0 is byte-identical to the unchanged legacy Content encoding.
+/// The envelope supplies no native packet ID, active-menu or replay permission.
+pub fn encode_container_content(
+    value: &ContainerContentEnvelope,
+    limits: InventoryLimits,
+) -> Result<Vec<u8>, InventoryCodecError> {
+    policy(limits)?;
+    if value.container_id < 0 {
+        return Err(InventoryCodecError::Container);
+    }
+    let content = &value.content;
+    if content.state_id < 0 {
+        return Err(InventoryCodecError::State);
+    }
+    let mut size = encode_varint(value.container_id).1
+        + encode_varint(content.state_id).1
+        + encode_varint(MENU_SLOTS as i32).1
+        + stack_size(content.carried)?;
+    // Fixed46 slots and finite stack/VarInt sizes bound this sum independently
+    // of attacker-controlled lengths; no unbounded list allocation is involved.
+    for slot in content.slots {
+        size += stack_size(slot)?;
+    }
+    if size > limits.maximum_payload_bytes {
+        return Err(InventoryCodecError::PayloadLimit);
+    }
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(size)
+        .map_err(|_| InventoryCodecError::AllocationCapacity)?;
+    append(&mut output, value.container_id);
+    append(&mut output, content.state_id);
+    append(&mut output, MENU_SLOTS as i32);
+    for slot in content.slots {
+        append_stack(&mut output, slot);
+    }
+    append_stack(&mut output, content.carried);
+    Ok(output)
+}
