@@ -714,6 +714,29 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     }
 }
 
+fn client_mining_refusal(error: ironleaf_integration::mining_progress::MiningRefusal) -> bool {
+    use ironleaf_integration::{mining_progress::MiningRefusal as M, action_sequence::SequenceError as S};
+    matches!(error, M::HeldItem | M::Boundary | M::Reach | M::Target | M::MissingAttempt | M::NotReady | M::DelayedUnavailable
+        | M::Sequence(S::MissingAttempt | S::TargetMismatch))
+}
+fn client_controlled_action_refusal(error: &ironleaf_integration::fractional_survival::ControlledError) -> bool {
+    use ironleaf_integration::fractional_survival::{ControlledError as C, FractionalError as F};
+    match error {
+        C::Reach | C::Target | C::Tool | C::Table | C::Context => true,
+        C::Fractional(F::Reach | F::Boundary | F::Collision | F::Occupied | F::GroundHeight | F::ActionLimit) => true,
+        C::Mining(error) => client_mining_refusal(*error),
+        _ => false,
+    }
+}
+fn commit_controlled_mining(candidate: ironleaf_integration::mining_progress::PreparedMiningChange<'_>)
+    -> Result<Result<(), ironleaf_integration::mining_progress::MiningRefusal>, GameplaySliceError> {
+    if let Err(error) = candidate.outcome() {
+        if !client_mining_refusal(error) {
+            return Err(GameplaySliceError::Controlled(ironleaf_integration::fractional_survival::ControlledError::Mining(error)));
+        }
+    }
+    Ok(candidate.commit().map(|_| ()))
+}
 #[derive(Clone, Copy)]
 enum ControlledEffect {
     Harvest { sequence: Option<i32>, target: BlockPos },
@@ -840,7 +863,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         if attempt.completion_at().is_none_or(|at| self.host.motion_tick().is_none_or(|tick| tick < at)) { return Ok(false); }
         match self.controlled_effect(ControlledEffect::Harvest { sequence: None, target: attempt.custody().target }) {
             Ok(_) => Ok(true),
-            Err(GameplaySliceError::Controlled(_)) => { self.sequence.cancel_mining(); Ok(false) },
+            Err(GameplaySliceError::Controlled(error)) if client_controlled_action_refusal(&error)
+                && !matches!(error, ironleaf_integration::fractional_survival::ControlledError::Mining(ironleaf_integration::mining_progress::MiningRefusal::NotReady)) =>
+                { self.sequence.cancel_mining(); Ok(false) },
             Err(error) => Err(error),
         }
     }
@@ -853,19 +878,19 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 Err(GameplaySliceError::Controlled(ironleaf_integration::fractional_survival::ControlledError::Mining(
                     ironleaf_integration::mining_progress::MiningRefusal::NotReady))) => {
                     let ActionTracking::Resource(progress) = &mut self.sequence else { return Err(GameplaySliceError::Unsupported); };
-                    self.host.prepare_controlled_pending_finish(progress,value.sequence,target).map_err(authority_motion)?
-                        .commit().map(|_| None).map_err(ActionRefusal::Mining)
+                    let candidate = self.host.prepare_controlled_pending_finish(progress,value.sequence,target).map_err(authority_motion)?;
+                    commit_controlled_mining(candidate)?.map(|_| None).map_err(ActionRefusal::Mining)
                 },
-                Err(GameplaySliceError::Controlled(error)) => Err(ActionRefusal::Controlled(error)),
+                Err(GameplaySliceError::Controlled(error)) if client_controlled_action_refusal(&error) => Err(ActionRefusal::Controlled(error)),
                 Err(error) => return Err(error),
             }
         } else if matches!(value.action,0..=2) {
             let ar = self.host.actor().map_err(authority_motion)?.revision; let wr = self.host.editor().revision();
             let ActionTracking::Resource(progress) = &mut self.sequence else { return Err(GameplaySliceError::Unsupported); };
             match value.action {
-                0 => self.host.prepare_controlled_start_in_motion(progress,value.sequence,target).map_err(authority_motion)?.commit().map(|_|None).map_err(ActionRefusal::Mining),
-                1 => progress.prepare_direction(value.sequence,target,ar,wr).map_err(GameplaySliceError::Sequence)?.commit().map(|_|None).map_err(ActionRefusal::Mining),
-                2 => self.host.prepare_controlled_cancel(progress,value.sequence,target).map_err(authority_motion)?.commit().map(|_|None).map_err(ActionRefusal::Mining),
+                0 => commit_controlled_mining(self.host.prepare_controlled_start_in_motion(progress,value.sequence,target).map_err(authority_motion)?)?.map(|_|None).map_err(ActionRefusal::Mining),
+                1 => commit_controlled_mining(progress.prepare_direction(value.sequence,target,ar,wr).map_err(GameplaySliceError::Sequence)?)?.map(|_|None).map_err(ActionRefusal::Mining),
+                2 => commit_controlled_mining(self.host.prepare_controlled_cancel(progress,value.sequence,target).map_err(authority_motion)?)?.map(|_|None).map_err(ActionRefusal::Mining),
                 _ => unreachable!(),
             }
         } else { Err(ActionRefusal::UnsupportedItemUse) };
@@ -891,7 +916,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         if opens { return self.controlled_open_table(support,value.sequence); }
         match self.controlled_effect(ControlledEffect::Placement { sequence:value.sequence,support,face:value.face,offhand:value.hand==1 }) {
             Ok(action) => Ok(GameplayReport::Action { sequence:value.sequence,result:Ok(action.map(SliceOutcome::Placed)) }),
-            Err(GameplaySliceError::Controlled(error)) => {
+            Err(GameplaySliceError::Controlled(error)) if client_controlled_action_refusal(&error) => {
                 // Correction derives from current authoritative cells, never the
                 // intended replacement. Sequence publication follows encoding.
                 let inventory=self.snapshot(self.inventory_state,self.count()?)?;

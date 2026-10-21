@@ -335,8 +335,13 @@ fn framed_eof_retains_table_and_cursor_then_recovery_only_withdraws_before_close
     for slot in [0,1]{let body=unchanged_click(&content(&retrace)?,slot,recovery.bootstrap().gameplay().inventory_state());inject(&mut recovery,&retrace,0x12,&body)?;
         assert_eq!(SavedSourceStamp::observe(&recovery.bootstrap().gameplay().controlled_snapshot().map_err(show)?),before);}
     close_menu(&mut recovery,&retrace)?;assert!(content(&retrace)?.container_id>0);
-    for (index,cell) in [1,2,4,5].into_iter().enumerate(){click(&mut recovery,&retrace,cell,0,0,&[(cell as usize,None)],item(102,3+index as u8))?;}
-    click(&mut recovery,&retrace,37,0,0,&[(37,item(102,6))],None)?;close_menu(&mut recovery,&retrace)?;
+    // Store the retained cursor first: left-clicking an occupied matching
+    // input while carrying planks would insert, so recovery correctly refuses.
+    click(&mut recovery,&retrace,37,0,0,&[(37,item(102,2))],None)?;
+    for (index,cell) in [1,2,4,5].into_iter().enumerate(){
+        click(&mut recovery,&retrace,cell,0,1,&[(cell as usize,None),(37,item(102,3+index as u8))],None)?;
+    }
+    close_menu(&mut recovery,&retrace)?;
     assert_eq!(content(&retrace)?.container_id,0);
     let view=recovery.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
     assert!(view.table().is_empty());assert!(view.menu().cursor().is_none());assert_eq!(view.actor().inventory.slots()[0].map(|stack|stack.count()),Some(6));drop(view);
