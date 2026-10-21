@@ -1,0 +1,106 @@
+{
+  "schema": "ironleaf-host-provider-diagnostic-source-v1",
+  "status": "FROZEN_SOURCE_ONLY_PENDING_ROOT_REVIEW_NO_EXECUTION",
+  "files": [
+    {
+      "path": "diagnostic_entry.py",
+      "bytes": 11512,
+      "sha256": "60820e498187afd07611244f97677206ca81538b1321825f5161d40a1e05fc88"
+    },
+    {
+      "path": "elf_inventory.py",
+      "bytes": 24790,
+      "sha256": "52d5e2b7ea60aef55b0f245d8a0dd67a371aba68fe4e84d60332e56684e50339"
+    },
+    {
+      "path": "FIXED_CHECK_PLAN.json",
+      "bytes": 1481,
+      "sha256": "844957d9ee1f2b99569a470ca9707b6a7be115b10c60f6a033f5719007e1aa2d"
+    },
+    {
+      "path": "host_python_collector.py",
+      "bytes": 39639,
+      "sha256": "df7784890b42a5778a072ff1c53ba3fd8324b430fa766766a77bafc293a80df9"
+    },
+    {
+      "path": "profile_contract.py",
+      "bytes": 47396,
+      "sha256": "4c10a1c232812a9289df7a016c976256ef691e75576ce6987147dc985f72ae3d"
+    },
+    {
+      "path": "README.md",
+      "bytes": 3441,
+      "sha256": "94b21a26ead2977e4267af7b1ec8d1e19a5ca7da210ecf410ad435ecb0e6f50d"
+    },
+    {
+      "path": "STATIC_SOURCE_PROOF.json",
+      "bytes": 1606,
+      "sha256": "8fa1a5e29db079d2a8cf1c6c32b8663f15f211345fcd57f9b691f5800f20bf8e"
+    },
+    {
+      "path": "test_entry_seams.py",
+      "bytes": 7040,
+      "sha256": "bfd1a23d27d4bcaf01d454f141052e6153dded62b1e909b7de1c78cf16412e42"
+    }
+  ],
+  "total_payload_bytes": 136905,
+  "future_required_imports": [
+    "ast",
+    "base64",
+    "contextlib",
+    "dataclasses",
+    "datetime",
+    "errno",
+    "gzip",
+    "hashlib",
+    "ipaddress",
+    "json",
+    "math",
+    "os",
+    "pathlib",
+    "re",
+    "resource",
+    "selectors",
+    "signal",
+    "socket",
+    "stat",
+    "struct",
+    "subprocess",
+    "sys",
+    "tarfile",
+    "time",
+    "types",
+    "urllib.parse",
+    "urllib.request",
+    "zlib"
+  ],
+  "future_worker_manifest_sha256": "6c1b42430a2d734809d867f772917290c5dd4a60dd504c102fa8bb152196d9da",
+  "future_worker_sha256": "5df09c6453532638288a2a4e98762d4adc2f923671a8dcc83ae6bd569f546f3d",
+  "input_pins": {
+    "old_entry_sha256": "0fe5d8dc8b8d5122d58d16c147418061a4ece90301d7cab8e61011a7627e8268",
+    "alias_manifest_sha256": "58f46a7c1c8dfde83acd9bb0bd9d966fee8c31291089c28b24fe64ccc4d021c0",
+    "ELF_provider_manifest_sha256": "4412b4f20a354dcd32083af78169229cca211247c1d1d8942c8bf45b73727f91"
+  },
+  "limits": {
+    "provider_entries": 2048,
+    "provider_body_read_bytes": 536870912,
+    "depth": 16,
+    "soft_work_seconds": 58,
+    "absolute_hard_seconds": 60,
+    "additional_alias_body_reads": 0,
+    "owned_control_read_bytes": 131072,
+    "per_control_file_bytes": 65536,
+    "stdout_JSON_bytes": 65536,
+    "reason_characters": 4096,
+    "actual_control_bytes_including_manifest": 126442
+  },
+  "scope": "One strict selected Python collection and pure cached alias plan. All twelve whole-runtime groups reported with remaining prerequisites UNVERIFIED; no actual runtime admission.",
+  "model_source_count": 2,
+  "models_executed": false,
+  "allocations": {
+    "compilers": 0,
+    "JVM": 0,
+    "CI": 0,
+    "host_probe": 0
+  }
+}

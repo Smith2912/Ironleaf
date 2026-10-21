@@ -1,0 +1,34 @@
+{
+  "schema": "ironleaf-selected-metadata-two-seam-check-plan-v1",
+  "status": "PROPOSED_ROOT_OWNED_NOT_RUN",
+  "owner": "ROOT",
+  "command": [
+    "python",
+    "-I",
+    "-S",
+    "-B",
+    "test_entry_seams.py"
+  ],
+  "working_directory": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\REF_SELECTED_RUNTIME_METADATA_PREFLIGHT_CANDIDATE-20261021",
+  "test_count": 2,
+  "only_tests": [
+    "test_source_pins_caller_and_bounds",
+    "test_pure_outcome_success_and_full_original_refusal"
+  ],
+  "timeout_seconds": 30,
+  "output_cap_bytes": 1048576,
+  "acceptance": "Exactly 2 tests, zero failures/errors/skips; source pins and source/Git/environment bookends unchanged; all owned readers and processes reaped. No old 5/8/10/20/101 suites rerun.",
+  "execution_scope": "Test1 reads exact packet source/manifest/static-proof bytes and inspects AST. Test2 compiles entry definitions only, uses fake collector and contract; never calls run(), source loader, real producer, signals, network, Docker or JVM.",
+  "not_admitted": [
+    "target_host_preflight",
+    "GitHub_publication",
+    "capture",
+    "Java",
+    "new_resources"
+  ],
+  "prior_unchanged_codec_evidence": {
+    "manifest_sha256": "58f46a7c1c8dfde83acd9bb0bd9d966fee8c31291089c28b24fe64ccc4d021c0",
+    "ROOT_eight_model_receipt_sha256": "98cc2d7ba84da552a9e82acdc400bb0a06cc55ab3b2e5161a8828553d322e378",
+    "independent_source_review_sha256": "a739bc270095bea8d8740924f962a97b3964350ec372cf7a6057c2ef66af9427"
+  }
+}
