@@ -1,0 +1,86 @@
+{
+  "schema": "ironleaf-live-host-python-provider-source-seal-v3",
+  "status": "FROZEN_SOURCE_ONLY_UNRUN_PENDING_ROOT_COMPLETE_WORKER_REVIEW",
+  "files": [
+    {
+      "path": "CONSUMER_API.json",
+      "bytes": 4824,
+      "sha256": "212cb23c2d08dd80e7ead23f25c4076465c7b287c48e2300948e9f16b93e2ef7"
+    },
+    {
+      "path": "ELF_READER_CONTRACT.json",
+      "bytes": 3207,
+      "sha256": "d30c38954f64a1d9443fff81731e9b4be57e9cebd79ab1a63227e8bf9d5a7cf1"
+    },
+    {
+      "path": "host_python_collector.py",
+      "bytes": 31448,
+      "sha256": "2f9d74a69fd06e14885dca69b55748164c39225bbb2475bbbac645b5851bad67"
+    },
+    {
+      "path": "INTEGRATION_CONTRACT.json",
+      "bytes": 4007,
+      "sha256": "1b7f3db2a44f038ecf1333633b60366b7fc1d5aff984697e76992ebdaa7f409b"
+    },
+    {
+      "path": "LIVE_BIND_CONTRACT.json",
+      "bytes": 1850,
+      "sha256": "b14cb19cc834f9b4b5a6f82ad5debc3374390a9a468203c13a88c6b9c3b45f45"
+    },
+    {
+      "path": "profile_contract.py",
+      "bytes": 25434,
+      "sha256": "2d080cd131a543386308b5f255c14cfdc2992e84520aba08badc4f3f85b19944"
+    },
+    {
+      "path": "SOURCE_CONTRACT.json",
+      "bytes": 5836,
+      "sha256": "1395a62e9465d52d4ccbf5e5c66bd1b5cd9604110e8cba7f97d334c1fc14de7f"
+    },
+    {
+      "path": "STATIC_SOURCE_PROOF.json",
+      "bytes": 2745,
+      "sha256": "cf27cb1a1859329c7f584e349da2c31195488088c7cd3083ffef5de5adb3f0f4"
+    }
+  ],
+  "inputs": [
+    {
+      "path": "../MANIFEST.json",
+      "bytes": 2924,
+      "sha256": "045ff0f793180ec67d9ad441834595f1ee56b1a002a0ab64656899c86749b817"
+    },
+    {
+      "path": "../../REF_EXECUTOR_METADATA_PROBE_V3-20261021/probe_executor_metadata.py",
+      "bytes": 26318,
+      "sha256": "5558fde347cfe57e4bf993886deb3c618afce730f89a0bed115f885d2aa41755"
+    },
+    {
+      "path": "../../REF_ORIGIN_CAPTURE_WORKER-20261021/elf_inventory.py",
+      "bytes": 12225,
+      "sha256": "3eab7267dbbe31ea1c1b0d78f1364077463455f5610cb81b331b3b4beb7391bd"
+    },
+    {
+      "path": "../../REF_ORIGIN_CAPTURE_WORKER-20261021/test_elf_inventory.py",
+      "bytes": 18686,
+      "sha256": "41840621d7cb53c98152fe778df26720b93a410e07b82a67bc6a87b9c3893cd6"
+    },
+    {
+      "path": "../../ACTUAL_REF_EXECUTOR_METADATA_V2_ACTIONS-20261021/linux-owner/EVIDENCE_MANIFEST.json",
+      "bytes": 3758,
+      "sha256": "b5b161c5de3a4b9bae33d272c8a499cdd1bd41547fcd97f261e5869c8b51ac60"
+    },
+    {
+      "path": "../../ACTUAL_REF_EXECUTOR_METADATA_V3_ACTIONS-20261021/linux-owner/EVIDENCE_MANIFEST.json",
+      "bytes": 4548,
+      "sha256": "4ca9bd043facdc26d09251c5cf726cfb7878d0b6bfc77e02671464a5f36df316"
+    }
+  ],
+  "total_payload_bytes": 79351,
+  "scope": "One root-owned complete stdlib live readonly nonrecursive bind, exact Python file and finite individual OS libraries; zero payload copies; original cumulative guarded limits unchanged.",
+  "allocation": {
+    "new_runtime_or_compiler_slots": 0,
+    "new_provider_payload_copy_bytes": 0
+  },
+  "integration": "Worldgen owns caller, source capsule, final controller AST, resource state, namespace proof and mount construction. ROOT reviews the complete worker before any job.",
+  "evidence": "AST/JSON/source inspection only. New code never imported, constructed or executed; no model tests, host collection, Docker/JVM/reference or live action. Frozen V1 and paused copy V2 preserved."
+}

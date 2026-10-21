@@ -1,0 +1,21 @@
+{
+  "schema": "ironleaf-live-provider-bind-contract-v1",
+  "status": "SOURCE_ONLY_UNEXECUTED",
+  "API": "live_mount_plan(profile,spec,*,provider_bind_budget)",
+  "returns": "mounts(source,destination,kind,readonly,expectedidentity;STDdirbind_nonrecursive);providercount/budget;completeSTDcounts/closedaliases;hostmountsignature;exactdestinationdirectory/filemountpointsets;nodecount;copybytes0;flagsfalse.",
+  "rules": [
+    "OnecanonicalPythonfile;onecompletequalifiedSTDdirectory; allnecessaryOSnativefilesforeachdeclaredSONAMEdestination+literalinterpreterfile. NeverwholeOSlibdirectory.",
+    "No newproviderpayloadcopies ordata dropping. Sourcefullfile/dir/link inventory isretained, allroot-ownedforSTDgroup; allaliasresolutioninsideSTD withoutcycles; samehostroottrustasfilebinds.",
+    "Callerbinds readonly/nonrecursive, verifiesactualEngineconfig/source+targetidentity andnamespaceviewbeforeJava. Hostselfmountinfo hascompleteboundedbefore/aftertreeevidence/nosubmounts; doesnotbyitselfprovecontainerbindings.",
+    "Providerbindbudget passedbyowner<=256; providerownmountpointnodes<=128, callercombineswithitsothernodes/binds/argv/inspect/namespace64KiB limits. Excessrefusesbeforewidening.",
+    "Readonlybindpayloadcost0doesnotexemptmetadata. Reserve/meteractualowncontrolblocks,emptyimageSize,SizeRwplusmetadatamodel,volume/config/mountpointnodes insideexisting8MiBcontrol/512MiBtotal. Callerchosen4MiBreserveisnotnewstorage.",
+    "Individualnativefilemetadatarechecks consume nosecondbodyhash; actualfileidentitymustmatchguardedhashreceipt. Kernel/hostrootimmutabilityisnotattested."
+  ],
+  "no_automatic_fallback": [
+    "No copy-groupwhenlivequalificationfails",
+    "No perfileSTDexplosion/drop/importnarrowing",
+    "No rootmode/chown/chmod exceptions",
+    "No JDK/localbinaliasroutes",
+    "No budget/timerrestart/newjob"
+  ]
+}

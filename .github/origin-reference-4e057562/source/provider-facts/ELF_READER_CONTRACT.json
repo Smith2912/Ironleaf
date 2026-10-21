@@ -1,0 +1,42 @@
+{
+  "schema": "ironleaf-held-FD-ELF-reader-contract-v1",
+  "status": "SHARED_SOURCE_BOUND_STATIC_ONLY_NOT_EXECUTED",
+  "owner": "Worldgen existing pure ELF parser lane",
+  "callback": "elf_parser(read_at,size) -> metadata dict; read_at(offset,length) is supplied by guarded host collector",
+  "callback_limits": "No OS/file/library imports or execution inside parser. read_at permits integers only, offset+length within this one held file, <=1MiB per call, actual bytes debited to same global512MiB counter and same58/60 clock. Short reads refuse. No binary bytes leave the reader/collector.",
+  "required_fields": {
+    "elf_class": "64",
+    "machine": "62 (x86_64 proposed target; others refuse)",
+    "byte_order": "little",
+    "elf_type": "2 or3",
+    "interp": "null or exact /lib64/ld-linux-x86-64.so.2",
+    "soname": "null or single bounded SONAME",
+    "needed": "ordered list of <=64 unique bounded SONAME strings",
+    "rpath": "Parser returns list; host collector requires[] and normalizes to null in profile. Any nonempty path list refuses.",
+    "runpath": "Parser returns list; host collector requires[] and normalizes to null in profile. JRE internal $ORIGIN handling remains separately owned.",
+    "unsupported_dynamic_tags": "[] required; any extra loader-edge mechanism refuses"
+  },
+  "bounded_algorithm": [
+    "Validate ELF identity/header/class/machine/version and fixed header/entry sizes before table reads.",
+    "Validate every file offset/length with bounded integer addition against declared file size before read_at; no unbounded allocation or raw file scan.",
+    "Shared source limits PHDR128, dynamic2048, stringtable256KiB; PT_INTERP bounded/ASCII and exact literal. Callback itself caps everyread1MiB and allreads share512MiB/58soft/60hard.",
+    "Shared parser maps virtual stringtable addresses through unambiguous file-backed LOAD spans and boundsstrings; its exactsource/API was AST-inspected only. Host validates everyneededname beforepathconstruction.",
+    "Extract DT_NEEDED/DT_SONAME/RPATH/RUNPATH as data only; no $ORIGIN expansion for host providers. Surface unsupported loader-edge tags rather than silently ignore them.",
+    "No attempt to resolve libraries, filesystem names, symbol versions or execute an ELF. Host producer alone binds each needed SONAME to one candidate; JRE internal resolution is separately owned."
+  ],
+  "parser_parameters_are_proposals": "Sharedsource/API/SHA now staticallybound; no parser/tests/functions were imported or run by this lane. These bindings do not certify actualprovider bytes or parser runtime behavior.",
+  "ABI_limit": "Declared graph closure is distinct from complete symbol/ABI/dlopen/runtime closure.",
+  "source": {
+    "path": "../REF_ORIGIN_CAPTURE_WORKER-20261021/elf_inventory.py",
+    "bytes": 12225,
+    "sha256": "3eab7267dbbe31ea1c1b0d78f1364077463455f5610cb81b331b3b4beb7391bd",
+    "function": "parse_elf_reader(read_at,size)"
+  },
+  "synthetic_tests_source": {
+    "path": "../REF_ORIGIN_CAPTURE_WORKER-20261021/test_elf_inventory.py",
+    "bytes": 18686,
+    "sha256": "41840621d7cb53c98152fe778df26720b93a410e07b82a67bc6a87b9c3893cd6",
+    "cases": 24,
+    "status": "SOURCE_ONLY_NOTRUN"
+  }
+}

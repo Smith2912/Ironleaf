@@ -1,0 +1,40 @@
+{
+  "schema": "ironleaf-container-provider-view-source-seal-v1",
+  "status": "FROZEN_SOURCE_ONLY_TESTS_NOTRUN",
+  "files": [
+    {
+      "path": "API_CONTRACT.json",
+      "bytes": 4308,
+      "sha256": "dd790a26bc7add4429496b4fbe04c0ab366fad2a854bd5114f085df04807cc51"
+    },
+    {
+      "path": "provider_view.py",
+      "bytes": 14948,
+      "sha256": "097b0d22d78b553324f8b153ef3b2daeb0fb02621ed42e7532ba080a7a717bed"
+    },
+    {
+      "path": "STATIC_SOURCE_PROOF.json",
+      "bytes": 1595,
+      "sha256": "f068c9465061a3792691bc13994038850b8883fc722b15ee3a136a1fe0b35c5e"
+    },
+    {
+      "path": "test_provider_view.py",
+      "bytes": 10724,
+      "sha256": "95486b54c93081a99ffec1c66f9499648cee4862747e3f61b2623eadac04d90c"
+    }
+  ],
+  "total_payload_bytes": 31575,
+  "inputs": [
+    {
+      "path": "../zero-copy-v3/MANIFEST.json",
+      "bytes": 3365,
+      "sha256": "a3fac637d986d3cf2eaa4673f274581cfb78a4f56bbdf84a8c6dd14526bb45d6"
+    }
+  ],
+  "allocation": {
+    "runtime": 0,
+    "compilers": 0,
+    "host_collection": 0
+  },
+  "unproved": "No new function/test execution or actual provider namespace proof. Parent integrates protocol and reviews complete worker before any runtime."
+}

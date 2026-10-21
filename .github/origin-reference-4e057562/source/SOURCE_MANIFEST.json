@@ -1,0 +1,213 @@
+{
+  "comparison_domain_sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2",
+  "example_capsule_transport": {
+    "capture": {
+      "all_source_AST_parsed": true,
+      "command_source_bytes": 48620,
+      "example_only_no_execution": true,
+      "module_count": 9,
+      "uncompressed_source_bytes": 112729
+    },
+    "stage": {
+      "all_source_AST_parsed": true,
+      "command_source_bytes": 42893,
+      "example_only_no_execution": true,
+      "module_count": 8,
+      "uncompressed_source_bytes": 100524
+    }
+  },
+  "files": [
+    {
+      "bytes": 4616,
+      "path": "README.md",
+      "sha256": "f8918fc40890382f8ecf56692dcdbd516d2dcdfd361fa24c15784eb763ebab9c"
+    },
+    {
+      "bytes": 8181,
+      "path": "capsule_sources.py",
+      "sha256": "9cc8d74738d6b376c25c2a9095b9ab4c1c9adca0194a89735b4e0b4c7448f279"
+    },
+    {
+      "bytes": 43884,
+      "path": "capture_controller.py",
+      "sha256": "32648933e375b05adb7522e81a2072054304aa5f583cb3081dcf6f459afe8483"
+    },
+    {
+      "bytes": 20432,
+      "path": "capture_engine.py",
+      "sha256": "d29b5817960f3d22a6d5957eae4cec2ff5a762e38de5293197eb38a6e97f0f15"
+    },
+    {
+      "bytes": 11753,
+      "path": "capture_profile.py",
+      "sha256": "aab01051595246e5177f20237f0324dd77263fd65c470ca78df54ce69766381f"
+    },
+    {
+      "bytes": 2228,
+      "path": "comparison/ONE_ORIGIN_DOMAIN.json",
+      "sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2"
+    },
+    {
+      "bytes": 6260,
+      "path": "container_bootstrap.py",
+      "sha256": "e1b4e0d0d3048c92112497920a4804b65b0816d6ae15ac7e0ab46d6c387b341a"
+    },
+    {
+      "bytes": 7507,
+      "path": "container_checks.py",
+      "sha256": "f8e10bdb12e304a5fdb64fe637da50293bd80d344f1d3a606e802101c17c19da"
+    },
+    {
+      "bytes": 2699,
+      "path": "control_accounting.py",
+      "sha256": "4e9e959ff67ea8baee93a4b6788034f5f5c8c56c0812c2ca2cb25530dc878128"
+    },
+    {
+      "bytes": 12225,
+      "path": "elf_inventory.py",
+      "sha256": "3eab7267dbbe31ea1c1b0d78f1364077463455f5610cb81b331b3b4beb7391bd"
+    },
+    {
+      "bytes": 3738,
+      "path": "host_sender.py",
+      "sha256": "8c90b5ed167719d7fd5f597ffa96a0bd82cc2f4d3dcb902fa4b639d19132484f"
+    },
+    {
+      "bytes": 29040,
+      "path": "jre_inventory.py",
+      "sha256": "fa354098a692d569b1226cb2a40ca51b8cc55a62738eec410266cd89514f9c4c"
+    },
+    {
+      "bytes": 4824,
+      "path": "provider-facts/CONSUMER_API.json",
+      "sha256": "212cb23c2d08dd80e7ead23f25c4076465c7b287c48e2300948e9f16b93e2ef7"
+    },
+    {
+      "bytes": 1209,
+      "path": "provider-facts/CONTAINER_VIEW_MANIFEST.json",
+      "sha256": "5b8097fc3dfa29d7f4d5dac32f929c38689997d7c9fbfd1da2213f90cea6de73"
+    },
+    {
+      "bytes": 3207,
+      "path": "provider-facts/ELF_READER_CONTRACT.json",
+      "sha256": "d30c38954f64a1d9443fff81731e9b4be57e9cebd79ab1a63227e8bf9d5a7cf1"
+    },
+    {
+      "bytes": 4007,
+      "path": "provider-facts/INTEGRATION_CONTRACT.json",
+      "sha256": "1b7f3db2a44f038ecf1333633b60366b7fc1d5aff984697e76992ebdaa7f409b"
+    },
+    {
+      "bytes": 1850,
+      "path": "provider-facts/LIVE_BIND_CONTRACT.json",
+      "sha256": "b14cb19cc834f9b4b5a6f82ad5debc3374390a9a468203c13a88c6b9c3b45f45"
+    },
+    {
+      "bytes": 3365,
+      "path": "provider-facts/MANIFEST.json",
+      "sha256": "a3fac637d986d3cf2eaa4673f274581cfb78a4f56bbdf84a8c6dd14526bb45d6"
+    },
+    {
+      "bytes": 5836,
+      "path": "provider-facts/SOURCE_CONTRACT.json",
+      "sha256": "1395a62e9465d52d4ccbf5e5c66bd1b5cd9604110e8cba7f97d334c1fc14de7f"
+    },
+    {
+      "bytes": 31448,
+      "path": "provider/host_python_collector.py",
+      "sha256": "2f9d74a69fd06e14885dca69b55748164c39225bbb2475bbbac645b5851bad67"
+    },
+    {
+      "bytes": 25434,
+      "path": "provider/profile_contract.py",
+      "sha256": "2d080cd131a543386308b5f255c14cfdc2992e84520aba08badc4f3f85b19944"
+    },
+    {
+      "bytes": 14948,
+      "path": "provider/provider_view.py",
+      "sha256": "097b0d22d78b553324f8b153ef3b2daeb0fb02621ed42e7532ba080a7a717bed"
+    },
+    {
+      "bytes": 3573,
+      "path": "reused-v6/acceptance.py",
+      "sha256": "a727c2f9558b74320cac3f3e1c1834d467d3b2a629ecb9cb9992663209fd178f"
+    },
+    {
+      "bytes": 12891,
+      "path": "reused-v6/capture_protocol.py",
+      "sha256": "b2c688b88373a9972fa78ffc11d3c38169d6d032880f874e0d71407262e49f57"
+    },
+    {
+      "bytes": 19234,
+      "path": "reused-v6/inner_console.py",
+      "sha256": "9014a35c67f28ed02d1c12633b385535d23389de7eaf7e776cba263ca45da3af"
+    },
+    {
+      "bytes": 12734,
+      "path": "reused-v6/runtime_probe_v5.py",
+      "sha256": "89531f5809225a6e6336be7f558bf9b8381601877444d3b125de7d8e5d0137b6"
+    },
+    {
+      "bytes": 15712,
+      "path": "run_worker.py",
+      "sha256": "d76705cdca423d3b2302c6714e81bf7bfc916a07f07a22090ad1ca8cd3574c8e"
+    },
+    {
+      "bytes": 18052,
+      "path": "runtime_stage.py",
+      "sha256": "2022335cbe5c7a02da37ba45c0f2e8474ddfa5b7e4e532fa3fedd0651b8894d8"
+    },
+    {
+      "bytes": 5929,
+      "path": "runtime_stage_v2.py",
+      "sha256": "78105d4f42628538edeb5d140befec227c884ffb1680dbb918341a5b1b04bd2d"
+    },
+    {
+      "bytes": 17727,
+      "path": "worker_callbacks.py",
+      "sha256": "786bcefdead65061449bc0db6ba916e11c464cf49bac53f2e0171730e0292f3d"
+    },
+    {
+      "bytes": 2542,
+      "path": "worker_watchdog.py",
+      "sha256": "a7ecf01c043027fa95fc9e2f3e291f33159451219e95cc34707b5ece2ff09efe"
+    }
+  ],
+  "genuine_comparisons": 0,
+  "native_runtime_executed": false,
+  "required_imports": [
+    "ast",
+    "base64",
+    "contextlib",
+    "dataclasses",
+    "datetime",
+    "errno",
+    "gzip",
+    "hashlib",
+    "ipaddress",
+    "json",
+    "math",
+    "os",
+    "pathlib",
+    "re",
+    "resource",
+    "selectors",
+    "signal",
+    "socket",
+    "stat",
+    "struct",
+    "subprocess",
+    "sys",
+    "tarfile",
+    "time",
+    "types",
+    "urllib.parse",
+    "urllib.request",
+    "zlib"
+  ],
+  "resource_profile": "ironleaf-origin-one512MiB-2cpu2304MiB64pids300s-v1",
+  "schema": "ironleaf-origin-whole-worker-v1",
+  "source_bytes": 357085,
+  "status": "SOURCE_ONLY_PENDING_ROOT_REVIEW",
+  "vanilla_parity": false
+}

@@ -1,0 +1,280 @@
+name: One approved origin reference 4e057562
+'on':
+  push:
+    branches: ['codex/actions-origin-reference-4e057562-20261021-01']
+permissions:
+  contents: read
+concurrency:
+  group: ironleaf-one-origin-reference-4e057562
+  cancel-in-progress: false
+jobs:
+  origin:
+    if: >-
+      github.repository == 'Smith2912/Ironleaf' &&
+      github.event.repository.private == true &&
+      github.event.created == true && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Transfer exact original control source only
+        timeout-minutes: 2
+        env:
+          IRONLEAF_SOURCE_TOKEN: ${{ github.token }}
+        shell: bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          /usr/bin/python3.12 -I -S -B - <<'IRONLEAF_SOURCE'
+          """One finite authenticated transfer of pinned ORIGINAL control source; no runtime."""
+          import base64, hashlib, json, os, re, stat, time, urllib.request
+          from pathlib import Path
+          
+          # Filled with immutable reviewed data by ROOT's proposal generator.
+          CONFIG = {'branch': 'codex/actions-origin-reference-4e057562-20261021-01', 'scope': '4e057562a484e49c07869fac2ab7d8d1b2c88e0902007fea4995afe5d19560c7', 'admission': {'schema': 'ironleaf-ROOT-approved-origin-run-v1', 'source_manifest_sha256': '4e057562a484e49c07869fac2ab7d8d1b2c88e0902007fea4995afe5d19560c7', 'human_record_sha256': 'dbf2b391df8774daeba54b31bfe63cd332b35b97fd4200cf44928c4a6c394423', 'human_eula_acceptance': True, 'human_run_consent': True, 'expires_utc_epoch': 1792641600, 'resource_profile': 'ironleaf-origin-one512MiB-2cpu2304MiB64pids300s-v1', 'comparison_domain_sha256': '4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2'}, 'rows': [{'bytes': 4616, 'path': 'README.md', 'sha256': 'f8918fc40890382f8ecf56692dcdbd516d2dcdfd361fa24c15784eb763ebab9c', 'blob': '5f9311371adf5efa8572bed9a2956438c3adcfd2'}, {'bytes': 8181, 'path': 'capsule_sources.py', 'sha256': '9cc8d74738d6b376c25c2a9095b9ab4c1c9adca0194a89735b4e0b4c7448f279', 'blob': '11b8d3ef64c5937ea7628505c69f7cc8d45751c2'}, {'bytes': 43884, 'path': 'capture_controller.py', 'sha256': '32648933e375b05adb7522e81a2072054304aa5f583cb3081dcf6f459afe8483', 'blob': '28e54b7680e88d90ef8db250f25337d42388f36b'}, {'bytes': 20432, 'path': 'capture_engine.py', 'sha256': 'd29b5817960f3d22a6d5957eae4cec2ff5a762e38de5293197eb38a6e97f0f15', 'blob': 'f97744301b4012851c01fbd4116d0933a46a4b7f'}, {'bytes': 11753, 'path': 'capture_profile.py', 'sha256': 'aab01051595246e5177f20237f0324dd77263fd65c470ca78df54ce69766381f', 'blob': 'c98d0f5d78c513acf137e00be23b684ea4628814'}, {'bytes': 2228, 'path': 'comparison/ONE_ORIGIN_DOMAIN.json', 'sha256': '4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2', 'blob': 'a57e5cad31ae683089c4b0e4e720aa4910f88e93'}, {'bytes': 6260, 'path': 'container_bootstrap.py', 'sha256': 'e1b4e0d0d3048c92112497920a4804b65b0816d6ae15ac7e0ab46d6c387b341a', 'blob': '8b45769bfcbb4953340ab5e67ac657a95b3a5fba'}, {'bytes': 7507, 'path': 'container_checks.py', 'sha256': 'f8e10bdb12e304a5fdb64fe637da50293bd80d344f1d3a606e802101c17c19da', 'blob': '79fced1d4a18285a7cca94dae47d4b506c9ae233'}, {'bytes': 2699, 'path': 'control_accounting.py', 'sha256': '4e9e959ff67ea8baee93a4b6788034f5f5c8c56c0812c2ca2cb25530dc878128', 'blob': '80490ff53fbf77f668efa23034de5c2e12ccd37f'}, {'bytes': 12225, 'path': 'elf_inventory.py', 'sha256': '3eab7267dbbe31ea1c1b0d78f1364077463455f5610cb81b331b3b4beb7391bd', 'blob': '1a4bcd81f3d40e21c03eeca93276b61b02754a10'}, {'bytes': 3738, 'path': 'host_sender.py', 'sha256': '8c90b5ed167719d7fd5f597ffa96a0bd82cc2f4d3dcb902fa4b639d19132484f', 'blob': 'b80a90c9e3d16871e974a2a5cb0da2b09f218818'}, {'bytes': 29040, 'path': 'jre_inventory.py', 'sha256': 'fa354098a692d569b1226cb2a40ca51b8cc55a62738eec410266cd89514f9c4c', 'blob': 'd4e44225dfc8767e4e6d35e2433896ba6d98e689'}, {'bytes': 4824, 'path': 'provider-facts/CONSUMER_API.json', 'sha256': '212cb23c2d08dd80e7ead23f25c4076465c7b287c48e2300948e9f16b93e2ef7', 'blob': '7cae0ef407f650e755989ed655f6de3746d86abc'}, {'bytes': 1209, 'path': 'provider-facts/CONTAINER_VIEW_MANIFEST.json', 'sha256': '5b8097fc3dfa29d7f4d5dac32f929c38689997d7c9fbfd1da2213f90cea6de73', 'blob': '47cb2809e477ffeed7d0555934d4f436eb496dde'}, {'bytes': 3207, 'path': 'provider-facts/ELF_READER_CONTRACT.json', 'sha256': 'd30c38954f64a1d9443fff81731e9b4be57e9cebd79ab1a63227e8bf9d5a7cf1', 'blob': '61e8bac3e80e52cb6e614f9dd527b974ec979136'}, {'bytes': 4007, 'path': 'provider-facts/INTEGRATION_CONTRACT.json', 'sha256': '1b7f3db2a44f038ecf1333633b60366b7fc1d5aff984697e76992ebdaa7f409b', 'blob': '80883dcc1af3fceac94ed41cdf4d50e4f0f3f43a'}, {'bytes': 1850, 'path': 'provider-facts/LIVE_BIND_CONTRACT.json', 'sha256': 'b14cb19cc834f9b4b5a6f82ad5debc3374390a9a468203c13a88c6b9c3b45f45', 'blob': '703d09bfd4f4c1280db672595d6ead7e9568859b'}, {'bytes': 3365, 'path': 'provider-facts/MANIFEST.json', 'sha256': 'a3fac637d986d3cf2eaa4673f274581cfb78a4f56bbdf84a8c6dd14526bb45d6', 'blob': '1064ed2f55c3575c4f3687233aa99e5e20c6006c'}, {'bytes': 5836, 'path': 'provider-facts/SOURCE_CONTRACT.json', 'sha256': '1395a62e9465d52d4ccbf5e5c66bd1b5cd9604110e8cba7f97d334c1fc14de7f', 'blob': '6ff54759aa2cac7bc39b33570902a3f511f6d5e0'}, {'bytes': 31448, 'path': 'provider/host_python_collector.py', 'sha256': '2f9d74a69fd06e14885dca69b55748164c39225bbb2475bbbac645b5851bad67', 'blob': 'ddd0b6ccfae21447490631f7501eff6ba07727c4'}, {'bytes': 25434, 'path': 'provider/profile_contract.py', 'sha256': '2d080cd131a543386308b5f255c14cfdc2992e84520aba08badc4f3f85b19944', 'blob': '79adbd5e6c1fb9352cd65392b817ebea084bccd1'}, {'bytes': 14948, 'path': 'provider/provider_view.py', 'sha256': '097b0d22d78b553324f8b153ef3b2daeb0fb02621ed42e7532ba080a7a717bed', 'blob': '96eaae84c5245ea95e4c29ff922e8444e33dbdd9'}, {'bytes': 3573, 'path': 'reused-v6/acceptance.py', 'sha256': 'a727c2f9558b74320cac3f3e1c1834d467d3b2a629ecb9cb9992663209fd178f', 'blob': '8900e60daa90f7b30c13e1d7f0f1c97acf0069b9'}, {'bytes': 12891, 'path': 'reused-v6/capture_protocol.py', 'sha256': 'b2c688b88373a9972fa78ffc11d3c38169d6d032880f874e0d71407262e49f57', 'blob': '11fc719d25e46840592d0cceaa92c8941483365d'}, {'bytes': 19234, 'path': 'reused-v6/inner_console.py', 'sha256': '9014a35c67f28ed02d1c12633b385535d23389de7eaf7e776cba263ca45da3af', 'blob': 'b0a2acec849d10f530e4d76fb369bcfdd9ec6b35'}, {'bytes': 12734, 'path': 'reused-v6/runtime_probe_v5.py', 'sha256': '89531f5809225a6e6336be7f558bf9b8381601877444d3b125de7d8e5d0137b6', 'blob': 'f09bfeaff59d89ba3e046fe4a339accbee6b3b7c'}, {'bytes': 15712, 'path': 'run_worker.py', 'sha256': 'd76705cdca423d3b2302c6714e81bf7bfc916a07f07a22090ad1ca8cd3574c8e', 'blob': '07694093507bb024188bb70ee0c000c22f9ff146'}, {'bytes': 18052, 'path': 'runtime_stage.py', 'sha256': '2022335cbe5c7a02da37ba45c0f2e8474ddfa5b7e4e532fa3fedd0651b8894d8', 'blob': '160fe604f493177b3b401689dc5b7ddf0a7c6e3b'}, {'bytes': 5929, 'path': 'runtime_stage_v2.py', 'sha256': '78105d4f42628538edeb5d140befec227c884ffb1680dbb918341a5b1b04bd2d', 'blob': '169880070e19bb2acda63aae2d27be37a853677d'}, {'bytes': 17727, 'path': 'worker_callbacks.py', 'sha256': '786bcefdead65061449bc0db6ba916e11c464cf49bac53f2e0171730e0292f3d', 'blob': '81323458bdad10bcdfecb03e589919c7b0f43482'}, {'bytes': 2542, 'path': 'worker_watchdog.py', 'sha256': 'a7ecf01c043027fa95fc9e2f3e291f33159451219e95cc34707b5ece2ff09efe', 'blob': '652068ddd981e8a76a9b4a0d09a2d848334f8377'}], 'manifest_b64': 'ewogICJjb21wYXJpc29uX2RvbWFpbl9zaGEyNTYiOiAiNGNiODZlNzAzNDFmMmM1NTU4N2E4N2MwMGNlYjI0YTdiNGU0ZGMxNmQwNTM2YTUyODA1MzVkOTllMzNkNzVkMiIsCiAgImV4YW1wbGVfY2Fwc3VsZV90cmFuc3BvcnQiOiB7CiAgICAiY2FwdHVyZSI6IHsKICAgICAgImFsbF9zb3VyY2VfQVNUX3BhcnNlZCI6IHRydWUsCiAgICAgICJjb21tYW5kX3NvdXJjZV9ieXRlcyI6IDQ4NjIwLAogICAgICAiZXhhbXBsZV9vbmx5X25vX2V4ZWN1dGlvbiI6IHRydWUsCiAgICAgICJtb2R1bGVfY291bnQiOiA5LAogICAgICAidW5jb21wcmVzc2VkX3NvdXJjZV9ieXRlcyI6IDExMjcyOQogICAgfSwKICAgICJzdGFnZSI6IHsKICAgICAgImFsbF9zb3VyY2VfQVNUX3BhcnNlZCI6IHRydWUsCiAgICAgICJjb21tYW5kX3NvdXJjZV9ieXRlcyI6IDQyODkzLAogICAgICAiZXhhbXBsZV9vbmx5X25vX2V4ZWN1dGlvbiI6IHRydWUsCiAgICAgICJtb2R1bGVfY291bnQiOiA4LAogICAgICAidW5jb21wcmVzc2VkX3NvdXJjZV9ieXRlcyI6IDEwMDUyNAogICAgfQogIH0sCiAgImZpbGVzIjogWwogICAgewogICAgICAiYnl0ZXMiOiA0NjE2LAogICAgICAicGF0aCI6ICJSRUFETUUubWQiLAogICAgICAic2hhMjU2IjogImY4OTE4ZmM0MDg5MDM4MmY4ZWNmNTY2OTJkY2RiZDUxNmQyZGNkZmQzNjFmYTI0YzE1Nzg0ZWI3NjNlYmFiOWMiCiAgICB9LAogICAgewogICAgICAiYnl0ZXMiOiA4MTgxLAogICAgICAicGF0aCI6ICJjYXBzdWxlX3NvdXJjZXMucHkiLAogICAgICAic2hhMjU2IjogIjljYzhkNzQ3MzhkNmIzNzZjMjVjMmE5MDk1YjlhYjRjMWM5YWRjYTAxOTRhODk3MzViNGUwYjRjNzQ0OGYyNzkiCiAgICB9LAogICAgewogICAgICAiYnl0ZXMiOiA0Mzg4NCwKICAgICAgInBhdGgiOiAiY2FwdHVyZV9jb250cm9sbGVyLnB5IiwKICAgICAgInNoYTI1NiI6ICIzMjY0ODkzM2UzNzViMDVhZGI3NTIyZTgxYTIwNzIwNTQzMDRhYTVmNTgzY2IzMDgxZGNmNmY0NTlhZmU4NDgzIgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogMjA0MzIsCiAgICAgICJwYXRoIjogImNhcHR1cmVfZW5naW5lLnB5IiwKICAgICAgInNoYTI1NiI6ICJkMjliNTgxNzk2MGYzZDIyYTZkNTk1N2VhZTRjZWMyZmY1YTc2MmUzOGRlNTI5MzE5N2ViMzhhNmU5N2YwZjE1IgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogMTE3NTMsCiAgICAgICJwYXRoIjogImNhcHR1cmVfcHJvZmlsZS5weSIsCiAgICAgICJzaGEyNTYiOiAiYWFiMDEwNTE1OTUyNDZlNTE3N2YyMDIzN2YwMzI0ZGQ3NzI2M2ZkNjVjNDcwY2E3OGRmNTRjZTY5NzY2MzgxZiIKICAgIH0sCiAgICB7CiAgICAgICJieXRlcyI6IDIyMjgsCiAgICAgICJwYXRoIjogImNvbXBhcmlzb24vT05FX09SSUdJTl9ET01BSU4uanNvbiIsCiAgICAgICJzaGEyNTYiOiAiNGNiODZlNzAzNDFmMmM1NTU4N2E4N2MwMGNlYjI0YTdiNGU0ZGMxNmQwNTM2YTUyODA1MzVkOTllMzNkNzVkMiIKICAgIH0sCiAgICB7CiAgICAgICJieXRlcyI6IDYyNjAsCiAgICAgICJwYXRoIjogImNvbnRhaW5lcl9ib290c3RyYXAucHkiLAogICAgICAic2hhMjU2IjogImUxYjRlMGQwZDMwNDhjOTIxMTI0OTc5MjBhNDgwNGI2NWIwODE2ZDZhZTE1YWM3ZTBhYjQ2ZDZjMzg3YjM0MWEiCiAgICB9LAogICAgewogICAgICAiYnl0ZXMiOiA3NTA3LAogICAgICAicGF0aCI6ICJjb250YWluZXJfY2hlY2tzLnB5IiwKICAgICAgInNoYTI1NiI6ICJmOGUxMGJkYjEyZTMwNGE1ZmRiNjRmZTYzN2RhNTAyOTNiZDgwZDM0NGYxZDNhNjA2ZTgwMjEwMWMxN2MxOWRhIgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogMjY5OSwKICAgICAgInBhdGgiOiAiY29udHJvbF9hY2NvdW50aW5nLnB5IiwKICAgICAgInNoYTI1NiI6ICI0ZTllOTU5ZmY2N2VhOGJhZWU5M2E0YjY3ODgwMzRmNWY1YzhjNTZjMDgxMmMyY2EyY2IyNTUzMGRjODc4MTI4IgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogMTIyMjUsCiAgICAgICJwYXRoIjogImVsZl9pbnZlbnRvcnkucHkiLAogICAgICAic2hhMjU2IjogIjNlYWI3MjY3ZGJiZTMxZWExYzFiMGQ3OGYxMzY0MDc3NDYzNDU1ZjU2MTBjYjgxYjMzMWIzYjRiZWI3MzkxYmQiCiAgICB9LAogICAgewogICAgICAiYnl0ZXMiOiAzNzM4LAogICAgICAicGF0aCI6ICJob3N0X3NlbmRlci5weSIsCiAgICAgICJzaGEyNTYiOiAiOGM5MGI1ZWQxNjc3MTlkN2ZkNWY1OTdmZmE5NmEwYmQ4MmNjMmY0ZDNkY2I5MDJmYTRiNjM5ZDE5MTMyNDg0ZiIKICAgIH0sCiAgICB7CiAgICAgICJieXRlcyI6IDI5MDQwLAogICAgICAicGF0aCI6ICJqcmVfaW52ZW50b3J5LnB5IiwKICAgICAgInNoYTI1NiI6ICJmYTM1NDA5OGE2OTJkNTY5YjEyMjZjYjJhNDBjYTUxYjhjYzU1YTYyNzM4ZWVjNDEwMjY2Y2Q4OTUxNGY5YzRjIgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogNDgyNCwKICAgICAgInBhdGgiOiAicHJvdmlkZXItZmFjdHMvQ09OU1VNRVJfQVBJLmpzb24iLAogICAgICAic2hhMjU2IjogIjIxMmNiMjNjMmQwOGRkODBlN2VhZDIzZjI1YzQwNzY0NjVjN2IyODdjNDhlMjMwMDk0OGU5ZjE2YjkzZTJlZjciCiAgICB9LAogICAgewogICAgICAiYnl0ZXMiOiAxMjA5LAogICAgICAicGF0aCI6ICJwcm92aWRlci1mYWN0cy9DT05UQUlORVJfVklFV19NQU5JRkVTVC5qc29uIiwKICAgICAgInNoYTI1NiI6ICI1YjgwOTdmYzNkZmEyOWQ3ZjRkNWRhYzMyZjkyOWMzODY4OTk5N2Q3YzlmYmZkMWRhMjIxM2Y5MGNlYTZkZTczIgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogMzIwNywKICAgICAgInBhdGgiOiAicHJvdmlkZXItZmFjdHMvRUxGX1JFQURFUl9DT05UUkFDVC5qc29uIiwKICAgICAgInNoYTI1NiI6ICJkMzBjMzg5NTRmNjRhMWQ5NDQzZmZmODE3MzFlOWI0YmU1N2U5Y2ViZDc5YWIxYTYzMjI3ZThiZjlkNWE3Y2YxIgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogNDAwNywKICAgICAgInBhdGgiOiAicHJvdmlkZXItZmFjdHMvSU5URUdSQVRJT05fQ09OVFJBQ1QuanNvbiIsCiAgICAgICJzaGEyNTYiOiAiMWI3ZjNkYjJhNDRmMDM4ZWNmMTMzMzYzM2I2MDM2NmI3ZmMxZDVhZmY5ODQ2OTdlNzY5OTJlYmRhYTdmNDA5YiIKICAgIH0sCiAgICB7CiAgICAgICJieXRlcyI6IDE4NTAsCiAgICAgICJwYXRoIjogInByb3ZpZGVyLWZhY3RzL0xJVkVfQklORF9DT05UUkFDVC5qc29uIiwKICAgICAgInNoYTI1NiI6ICJiMTRjYjE5Y2M4MzRmOWI0YjVhNmY4MmFkNWRlYmMzMzc0MzkwYTlhNDY4MjAzYzEzYTg4YzZiOWMzYjQ1ZjQ1IgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogMzM2NSwKICAgICAgInBhdGgiOiAicHJvdmlkZXItZmFjdHMvTUFOSUZFU1QuanNvbiIsCiAgICAgICJzaGEyNTYiOiAiYTNmYWM2MzdkOTg2ZDNjZjJlYWE0NjczZjI3NDU4MWNmYjc4YTRmNTZiYmRmODRhOGM2ZGQxNDUyNmJiNDVkNiIKICAgIH0sCiAgICB7CiAgICAgICJieXRlcyI6IDU4MzYsCiAgICAgICJwYXRoIjogInByb3ZpZGVyLWZhY3RzL1NPVVJDRV9DT05UUkFDVC5qc29uIiwKICAgICAgInNoYTI1NiI6ICIxMzk1YTYyZTk0NjVkNTJkNGNjYmY1ZTVjNjZiZDFiNWNkOTYwNDExMGU4Y2JhN2Y5N2QzMzRjMWZjMTRkZTdmIgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogMzE0NDgsCiAgICAgICJwYXRoIjogInByb3ZpZGVyL2hvc3RfcHl0aG9uX2NvbGxlY3Rvci5weSIsCiAgICAgICJzaGEyNTYiOiAiMmY5ZDc0YTY5ZmQwNmUxNDg4NWRjYTY5YjU1NzQ4MTY0YzM5MjI1YmJiMjQ3NWJiYmFjNjQ1YjU4NTFiYWQ2NyIKICAgIH0sCiAgICB7CiAgICAgICJieXRlcyI6IDI1NDM0LAogICAgICAicGF0aCI6ICJwcm92aWRlci9wcm9maWxlX2NvbnRyYWN0LnB5IiwKICAgICAgInNoYTI1NiI6ICIyZDA4MGNkMTMxYTU0MzM4NjMwOGI1ZjI1NWMxNGNmZGMyOTkyZTg0NTIwYWJhMDhiYWRjNGYzZjg1YjE5OTQ0IgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogMTQ5NDgsCiAgICAgICJwYXRoIjogInByb3ZpZGVyL3Byb3ZpZGVyX3ZpZXcucHkiLAogICAgICAic2hhMjU2IjogIjA5N2IwZDIyZDc4YjU1MzMyNGY4YjE1M2VmM2IyZGFlYjBmYjAyNjIxZWQ0MmU3NTMyYmEwODBhN2E3MTdiZWQiCiAgICB9LAogICAgewogICAgICAiYnl0ZXMiOiAzNTczLAogICAgICAicGF0aCI6ICJyZXVzZWQtdjYvYWNjZXB0YW5jZS5weSIsCiAgICAgICJzaGEyNTYiOiAiYTcyN2MyZjk1NThiNzQzMjBjYWMzZjNlMWMxODM0ZDQ2N2QzYjJhNjI5ZWNiOWNiOTk5MjY2MzIwOWZkMTc4ZiIKICAgIH0sCiAgICB7CiAgICAgICJieXRlcyI6IDEyODkxLAogICAgICAicGF0aCI6ICJyZXVzZWQtdjYvY2FwdHVyZV9wcm90b2NvbC5weSIsCiAgICAgICJzaGEyNTYiOiAiYjJjNjg4Yjg4MzczYTk5NzJmYTc4ZmZjMTFkM2MzODE2OWQ2ZDAzMjg4MGY4NzRlMGQ3MTQwNzI2MmU0OWY1NyIKICAgIH0sCiAgICB7CiAgICAgICJieXRlcyI6IDE5MjM0LAogICAgICAicGF0aCI6ICJyZXVzZWQtdjYvaW5uZXJfY29uc29sZS5weSIsCiAgICAgICJzaGEyNTYiOiAiOTAxNGEzNWM2N2YyOGVkMDJkMWMxMjYzM2IzODU1MzVkMjMzODlkZTdlYWY3ZTc3NmNiYTI2M2NhNDVkYTNhZiIKICAgIH0sCiAgICB7CiAgICAgICJieXRlcyI6IDEyNzM0LAogICAgICAicGF0aCI6ICJyZXVzZWQtdjYvcnVudGltZV9wcm9iZV92NS5weSIsCiAgICAgICJzaGEyNTYiOiAiODk1MzFmNTgwOTIyNWE2ZTYzMzZiZTdmNTU4YmY5YjgzODE2MDE4Nzc0NDRkM2IxMjVkZTdkOGU1ZDAxMzdiNiIKICAgIH0sCiAgICB7CiAgICAgICJieXRlcyI6IDE1NzEyLAogICAgICAicGF0aCI6ICJydW5fd29ya2VyLnB5IiwKICAgICAgInNoYTI1NiI6ICJkNzY3MDVjZGNhNDIzZDNiMjMwMmM2NzE0ZTgxYmY3YmZjOTE2YTA3ZjA3YTIyMDkwYWQxY2E4Y2QzNTc0YzhlIgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogMTgwNTIsCiAgICAgICJwYXRoIjogInJ1bnRpbWVfc3RhZ2UucHkiLAogICAgICAic2hhMjU2IjogIjIwMjIzMzVjYmU1YzdhMDJkYTM3YmE0NWMwZjJlODQ3NGRkZmE1YjdlNGU1MzJmYTNmZWRkMDY1MWI4ODk0ZDgiCiAgICB9LAogICAgewogICAgICAiYnl0ZXMiOiA1OTI5LAogICAgICAicGF0aCI6ICJydW50aW1lX3N0YWdlX3YyLnB5IiwKICAgICAgInNoYTI1NiI6ICI3ODEwNWQ0ZjQyNjI4NTM4ZWRlYjVkMTQwYmVmZWMyMjdjODg0ZmZiMTY4MGRiYjkxODM0MWE1YjFiMDRiZDJkIgogICAgfSwKICAgIHsKICAgICAgImJ5dGVzIjogMTc3MjcsCiAgICAgICJwYXRoIjogIndvcmtlcl9jYWxsYmFja3MucHkiLAogICAgICAic2hhMjU2IjogIjc4NmJjZWZkZWFkNjUwNjE0NDliYzBkYjZiYTkxNmUxMWM0NjRjZjQ5YmFjNTNmMmUwMTcxNzMwZTAyOTJmM2QiCiAgICB9LAogICAgewogICAgICAiYnl0ZXMiOiAyNTQyLAogICAgICAicGF0aCI6ICJ3b3JrZXJfd2F0Y2hkb2cucHkiLAogICAgICAic2hhMjU2IjogImE3ZWNmMDFjMDQzMDI3ZmE5NWZjOWUyZjNlMjkxZjMzMTU5NDUxMjE5ZTk1Y2MzNDcwN2I1ZWNlMmZmMDllZmUiCiAgICB9CiAgXSwKICAiZ2VudWluZV9jb21wYXJpc29ucyI6IDAsCiAgIm5hdGl2ZV9ydW50aW1lX2V4ZWN1dGVkIjogZmFsc2UsCiAgInJlcXVpcmVkX2ltcG9ydHMiOiBbCiAgICAiYXN0IiwKICAgICJiYXNlNjQiLAogICAgImNvbnRleHRsaWIiLAogICAgImRhdGFjbGFzc2VzIiwKICAgICJkYXRldGltZSIsCiAgICAiZXJybm8iLAogICAgImd6aXAiLAogICAgImhhc2hsaWIiLAogICAgImlwYWRkcmVzcyIsCiAgICAianNvbiIsCiAgICAibWF0aCIsCiAgICAib3MiLAogICAgInBhdGhsaWIiLAogICAgInJlIiwKICAgICJyZXNvdXJjZSIsCiAgICAic2VsZWN0b3JzIiwKICAgICJzaWduYWwiLAogICAgInNvY2tldCIsCiAgICAic3RhdCIsCiAgICAic3RydWN0IiwKICAgICJzdWJwcm9jZXNzIiwKICAgICJzeXMiLAogICAgInRhcmZpbGUiLAogICAgInRpbWUiLAogICAgInR5cGVzIiwKICAgICJ1cmxsaWIucGFyc2UiLAogICAgInVybGxpYi5yZXF1ZXN0IiwKICAgICJ6bGliIgogIF0sCiAgInJlc291cmNlX3Byb2ZpbGUiOiAiaXJvbmxlYWYtb3JpZ2luLW9uZTUxMk1pQi0yY3B1MjMwNE1pQjY0cGlkczMwMHMtdjEiLAogICJzY2hlbWEiOiAiaXJvbmxlYWYtb3JpZ2luLXdob2xlLXdvcmtlci12MSIsCiAgInNvdXJjZV9ieXRlcyI6IDM1NzA4NSwKICAic3RhdHVzIjogIlNPVVJDRV9PTkxZX1BFTkRJTkdfUk9PVF9SRVZJRVciLAogICJ2YW5pbGxhX3Bhcml0eSI6IGZhbHNlCn0K'}
+          
+          def require(ok, reason):
+              if not ok:
+                  raise RuntimeError(reason)
+          
+          def canonical(value):
+              return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+          
+          def ordinary_directory(path):
+              for item in (path, *path.parents):
+                  value = item.lstat()
+                  require(stat.S_ISDIR(value.st_mode) and not item.is_symlink()
+                          and value.st_uid in (0, os.geteuid()) and not value.st_mode & 0o022,
+                          "unsafe_source_directory_ancestry")
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *unused, **keywords):
+                  raise RuntimeError("source_API_redirect_refused")
+          
+          def decode_blob(row, response):
+              value = json.loads(response)
+              require(type(value) is dict and value.get("sha") == row["blob"]
+                      and value.get("size") == row["bytes"] and value.get("encoding") == "base64"
+                      and type(value.get("content")) is str, "source_blob_metadata")
+              body = base64.b64decode(value["content"].replace("\n", ""), validate=True)
+              require(len(body) == row["bytes"] and hashlib.sha256(body).hexdigest() == row["sha256"]
+                      and hashlib.sha1(b"blob " + str(len(body)).encode() + b"\0" + body).hexdigest() == row["blob"],
+                      "source_blob_exact_identity")
+              return body
+          
+          def write_new(root, name, body):
+              require(type(name) is str and name and not name.startswith("/") and "\\" not in name
+                      and all(piece not in ("", ".", "..") for piece in name.split("/")), "source_relative_path")
+              path = root.joinpath(*name.split("/"))
+              for parent in reversed(path.parents):
+                  if parent == root or root in parent.parents:
+                      if not parent.exists():
+                          parent.mkdir(mode=0o700)
+                      ordinary_directory(parent)
+              fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+              with os.fdopen(fd, "wb", buffering=0) as sink:
+                  require(sink.write(body) == len(body), "source_short_write")
+                  os.fsync(sink.fileno())
+              require(path.read_bytes() == body, "source_write_bookend")
+          
+          def main():
+              started = time.monotonic()
+              require(os.name == "posix" and os.geteuid() != 0, "nonroot_Linux_source_stage")
+              require(os.environ.get("GITHUB_REPOSITORY") == "Smith2912/Ironleaf"
+                      and os.environ.get("GITHUB_REF_NAME") == CONFIG["branch"]
+                      and os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "exact_created_branch_attempt")
+              run = os.environ.get("GITHUB_RUN_ID", "")
+              require(re.fullmatch(r"[1-9][0-9]{0,19}", run) is not None, "run_identity")
+              require(time.time() + 450 < CONFIG["admission"]["expires_utc_epoch"], "remaining_approved_window")
+              parent = Path.home()
+              ordinary_directory(parent)
+              root = parent / ("ironleaf-origin-reference-" + run + "-1")
+              root.mkdir(mode=0o700)
+              ordinary_directory(root)
+              token = os.environ.get("IRONLEAF_SOURCE_TOKEN", "")
+              require(bool(token), "private_source_read_token_required")
+              opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+              rows = CONFIG["rows"]
+              require(len(rows) == 31 and len({row["path"] for row in rows}) == 31
+                      and sum(row["bytes"] for row in rows) == 357085, "exact_31_source_scope")
+              for row in rows:
+                  require(time.monotonic() < started + 90, "source_transfer90s")
+                  require(0 < row["bytes"] <= 65536 and re.fullmatch(r"[0-9a-f]{40}", row["blob"]), "finite_source_blob")
+                  url = "https://api.github.com/repos/Smith2912/Ironleaf/git/blobs/" + row["blob"]
+                  request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token,
+                      "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+                      "User-Agent": "Ironleaf-original-source-stage"})
+                  cap = row["bytes"] * 2 + 8192
+                  with opener.open(request, timeout=min(10, max(.01, started + 90 - time.monotonic()))) as response:
+                      require(response.status == 200 and response.geturl() == url, "exact_private_source_response")
+                      raw = response.read(cap + 1)
+                      require(len(raw) <= cap, "source_API_response_cap")
+                  write_new(root, row["path"], decode_blob(row, raw))
+              manifest = base64.b64decode(CONFIG["manifest_b64"], validate=True)
+              require(hashlib.sha256(manifest).hexdigest() == CONFIG["scope"], "whole_worker_source_manifest")
+              write_new(root, "SOURCE_MANIFEST.json", manifest)
+              write_new(root, "ROOT_RUN_ADMISSION.json", canonical(CONFIG["admission"]) + b"\n")
+              # The token is step-local and never forwarded as a container environment.
+              print(json.dumps({"staged_source_files": 31, "source_bytes": 357085,
+                                "scope": CONFIG["scope"], "root": str(root), "runtime_started": False}))
+          
+          if __name__ == "__main__":
+              main()
+          IRONLEAF_SOURCE
+      - name: One bounded approved reference and evidence stream
+        timeout-minutes: 6
+        shell: bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          /usr/bin/python3.12 -I -S -B - <<'IRONLEAF_EXECUTE'
+          """Call exactly one admitted original worker, then stream bounded evidence only."""
+          import base64, hashlib, json, os, re, selectors, signal, stat, subprocess, time
+          from pathlib import Path
+          
+          CONFIG = {'branch': 'codex/actions-origin-reference-4e057562-20261021-01', 'scope': '4e057562a484e49c07869fac2ab7d8d1b2c88e0902007fea4995afe5d19560c7'}
+          
+          def require(ok, reason):
+              if not ok:
+                  raise RuntimeError(reason)
+          
+          def bounded_file(path, cap):
+              before = path.lstat()
+              require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and before.st_uid == os.geteuid()
+                      and not path.is_symlink() and 0 < before.st_size <= cap, "bounded_owned_evidence_file")
+              fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+              with os.fdopen(fd, "rb") as source:
+                  opened = os.fstat(source.fileno())
+                  require((opened.st_dev, opened.st_ino) == (before.st_dev, before.st_ino), "opened_evidence_identity")
+                  data = source.read(cap + 1)
+              after = path.lstat()
+              identity = lambda v: (v.st_dev, v.st_ino, v.st_size, v.st_mtime_ns, v.st_ctime_ns)
+              require(identity(before) == identity(after) and len(data) == before.st_size, "evidence_file_bookends")
+              return data
+          
+          def stream_bytes(data, marker):
+              sha = hashlib.sha256(data).hexdigest()
+              print(marker + "_BEGIN " + str(len(data)) + " " + sha, flush=True)
+              for offset in range(0, len(data), 24576):
+                  print(base64.b64encode(data[offset:offset + 24576]).decode("ascii"), flush=True)
+              print(marker + "_END " + str(len(data)) + " " + sha, flush=True)
+          
+          def stream_file(path, cap, marker, deadline, expected=None):
+              # All writer processes have exited before this transfer; no extraction/copy.
+              before = path.lstat()
+              require(stat.S_ISREG(before.st_mode) and not path.is_symlink() and before.st_nlink == 1
+                      and before.st_uid == os.geteuid() and 0 <= before.st_size <= cap,
+                      "bounded_stream_file")
+              digest, first = hashlib.sha256(), 0
+              fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+              with os.fdopen(fd, "rb") as source:
+                  require((os.fstat(source.fileno()).st_dev, os.fstat(source.fileno()).st_ino)
+                          == (before.st_dev, before.st_ino), "opened_stream_identity")
+                  for block in iter(lambda: source.read(24576), b""):
+                      first += len(block)
+                      require(first <= cap and time.monotonic() < deadline, "stream_hash_cap_or_deadline")
+                      digest.update(block)
+              require(first == before.st_size, "first_stream_complete_size")
+              sha = digest.hexdigest()
+              if expected is not None:
+                  require(expected == {"bytes": first, "sha256": sha}, "controller_transfer_binding")
+              print(marker + "_BEGIN " + str(before.st_size) + " " + sha, flush=True)
+              total, second = 0, hashlib.sha256()
+              fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+              with os.fdopen(fd, "rb") as source:
+                  require((os.fstat(source.fileno()).st_dev, os.fstat(source.fileno()).st_ino)
+                          == (before.st_dev, before.st_ino), "reopened_stream_identity")
+                  for block in iter(lambda: source.read(24576), b""):
+                      total += len(block)
+                      require(total <= cap and time.monotonic() < deadline, "evidence_stream_growth_or_deadline")
+                      second.update(block)
+                      print(base64.b64encode(block).decode("ascii"), flush=True)
+              after = path.lstat()
+              require(total == before.st_size and second.hexdigest() == sha
+                      and (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                      == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+                      "complete_stream_bookends")
+              print(marker + "_END " + str(total) + " " + sha, flush=True)
+              return {"bytes": total, "sha256": sha}
+          
+          def main():
+              require(os.name == "posix" and os.geteuid() != 0, "nonroot_Linux_worker_host")
+              run = os.environ.get("GITHUB_RUN_ID", "")
+              require(re.fullmatch(r"[1-9][0-9]{0,19}", run) and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
+                      and os.environ.get("GITHUB_REPOSITORY") == "Smith2912/Ironleaf"
+                      and os.environ.get("GITHUB_REF_NAME") == CONFIG["branch"],
+                      "one_run_attempt")
+              root = Path.home() / ("ironleaf-origin-reference-" + run + "-1")
+              require(hashlib.sha256(bounded_file(root / "SOURCE_MANIFEST.json", 65536)).hexdigest() == CONFIG["scope"],
+                      "exact_source_scope_before_entry")
+              command = ["/usr/bin/python3.12", "-I", "-S", "-B", str(root / "run_worker.py"),
+                         "--execute-approved-origin", str(root / "SOURCE_MANIFEST.json"), str(root / "ROOT_RUN_ADMISSION.json")]
+              # The reviewed worker owns its original300s watchdog and20s cleanup reserve.
+              child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, start_new_session=True, bufsize=0)
+              selector = selectors.DefaultSelector()
+              buffers = {"stdout": bytearray(), "stderr": bytearray()}
+              for name in buffers:
+                  pipe = getattr(child, name)
+                  os.set_blocking(pipe.fileno(), False)
+                  selector.register(pipe, selectors.EVENT_READ, name)
+              end = time.monotonic() + 305
+              try:
+                  while selector.get_map():
+                      require(time.monotonic() < end, "outer_worker_stop_deadline")
+                      for key, _ in selector.select(.05):
+                          block = os.read(key.fd, 65536)
+                          if not block:
+                              selector.unregister(key.fileobj)
+                          else:
+                              target = buffers[key.data]
+                              require(len(target) + len(block) <= 262144, "worker_host_output_cap")
+                              target.extend(block)
+                  code = child.wait(timeout=max(.01, end - time.monotonic()))
+              finally:
+                  selector.close()
+                  if child.poll() is None:
+                      os.killpg(child.pid, signal.SIGTERM)
+                      try:
+                          child.wait(timeout=2)
+                      except subprocess.TimeoutExpired:
+                          os.killpg(child.pid, signal.SIGKILL)
+                          child.wait(timeout=2)
+                  for pipe in (child.stdout, child.stderr):
+                      pipe.close()
+              for name, data in buffers.items():
+                  stream_bytes(bytes(data), "IRONLEAF_HOST_" + name.upper() + "_V1")
+              results = sorted(root.glob("run-*/worker-result.json"))
+              require(len(results) == 1, "one_actual_worker_result_required")
+              path = results[0]
+              require(re.fullmatch(r"run-[0-9a-f]{32}", path.parent.name) is not None
+                      and path.parent.parent == root and not path.parent.is_symlink(), "owned_result_root")
+              raw = bounded_file(path, 131072)
+              result = json.loads(raw)
+              require(result.get("source_scope") == CONFIG["scope"], "result_source_scope")
+              print("IRONLEAF_REFERENCE_CONTEXT " + json.dumps({"run": run, "head": os.environ.get("GITHUB_SHA"), "source": CONFIG["scope"],
+                  "worker_exit": code, "worker_passed": result.get("passed"), "genuine_comparisons": 0}), flush=True)
+              # Return actual diagnostic/control records, not only their result summaries.
+              # Existing remote slots remain8MiB aggregate logs and<=1MiB per control record.
+              transport_end = time.monotonic() + 30
+              stream_file(path, 131072, "IRONLEAF_REFERENCE_RESULT_V1", transport_end)
+              diagnostics = [("events.jsonl", "EVENTS"), ("stage-stderr.bin", "STAGE_STDERR"),
+                             ("capture-stderr.bin", "CAPTURE_STDERR")]
+              diagnostic_bytes = sum((path.parent / name).lstat().st_size for name, _ in diagnostics
+                                     if (path.parent / name).exists())
+              require(diagnostic_bytes <= 8388608, "existing_aggregate_run_log_slot")
+              records = diagnostics + [("staged-artifacts.json", "STAGED_ARTIFACTS"),
+                  ("host-provider.json", "HOST_PROVIDER"), ("host-provider-mount-plan.json", "HOST_PROVIDER_MOUNT_PLAN"),
+                  ("run-consent-binding.json", "RUN_CONSENT_BINDING"),
+                  ("post-bind-provider-bookend.json", "POST_BIND_PROVIDER_BOOKEND")]
+              for name, marker in records:
+                  record = path.parent / name
+                  if record.exists():
+                      stream_file(record, 8388608 if (name, marker) in diagnostics else 1048576,
+                                  "IRONLEAF_REFERENCE_" + marker + "_V1", transport_end)
+              export = path.parent / "origin-export.tar"
+              if export.exists():
+                  transfer = (result.get("controller") or {}).get("export", {}).get("transfer")
+                  require(result.get("passed") is not True or type(transfer) is dict, "successful_export_transfer_required")
+                  stream_file(export, 16777216, "IRONLEAF_REFERENCE_TAR_V1", transport_end, transfer)
+              require(code == 0 and result.get("passed") is True, "original_worker_not_successful")
+              return 0
+          
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          IRONLEAF_EXECUTE

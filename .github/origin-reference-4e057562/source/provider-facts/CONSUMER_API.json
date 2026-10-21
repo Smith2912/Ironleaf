@@ -1,0 +1,69 @@
+{
+  "schema": "ironleaf-live-provider-consumer-API-v3",
+  "status": "SOURCE_ONLY_UNRUN",
+  "modules": [
+    "profile_contract.py",
+    "host_python_collector.py"
+  ],
+  "loading": "Worldgen capsule must verify exact source bytes and explicitly preload its pinned profile_contract module before the collector; no importlib/package lookup or unpinned filesystem import is authorized. Parser is an explicitly injected separately pinned callable. Requiredimports are normalized stdlib-only direct imports for the controller; __future__ directives and exact separately SHA-pinned own capsule modules are not an unpinned stdlib-package lookup. Candidateunion nowincludes ast/types/zlib for ownboundedverifiedcapsule construction; no importlib/packagefinder or foreigncode.",
+  "pure_exports": {
+    "make_spec(controller_sha256,required_imports,*,native_seed_sonames=(),jre_archive_sha256=None,jre_elf_manifest_sha256=None)": "dict with fixed roots/caps and exact controller/JRE metadata bindings; rejects direct-import widening beyond candidate union.",
+    "spec_sha256(spec)": "SHA256 of compact sorted ensure_ascii/allow_nanFalse JSON.",
+    "validate_profile(profile,spec)": "None on structural metadata validation, raises ProfileError otherwise. Does not inspect files or attest metadata truth.",
+    "profile_sha256(profile)": "Same canonical hash excluding only manifest_sha256 claim.",
+    "staging_bindings(profile,spec)": "Compatibility metadata rows only. Container mounting MUST use live_mount_plan; never turn the complete stdlib into individual file binds.",
+    "elf_edges(profile,spec)": "Validated DT_NEEDED, PT_INTERP and explicitly bound JRE external seed edges. No actual source read or runtime admission.",
+    "live_mount_plan(profile,spec,*,provider_bind_budget)": "Purezero-copyplan describedinLIVE_BIND_CONTRACT.json; no actualmountcreation/copy. Requires completeRoot-ownedSTDtree/closedaliases/mountproof; nativeprovidersindividual."
+  },
+  "producer_exports": {
+    "HostPythonCollector(elf_parser,*,started_monotonic)": "Construct one bounded guarded collector. Metadata-only future Linux use; not run here.",
+    "inspect_python(spec)": "Collect fixed Python/stdlib and declared native closure, optional already-bound JRE seeds; returns deep-copied profile.",
+    "augment_native(new_spec)": "Same instance/ledger/deadline; add explicit bound JRE external SONAME seeds without changing controller or previous context.",
+    "snapshot()": "Recheck finite retained identities/aliases; return deep-copied complete metadata profile or refuse. No staging or qualification.",
+    "inspect_docker_tool()": "Mustrunfirst onsameinstance; onecurrentcanonicaltool fullhash, no ELF or secondbodyread. Returns identity alias plusfouridentities andancestorchecks."
+  },
+  "profile_wire": {
+    "schema": "ironleaf-host-python-profile-v3",
+    "status": "COLLECTED_DECLARED_ELF_CLOSURE",
+    "roots": [
+      "python_executable",
+      "stdlib_root",
+      "os_library_root"
+    ],
+    "bindings": [
+      "spec_sha256",
+      "controller_sha256",
+      "required_imports",
+      "native_seed_context",
+      "native_seed_bindings",
+      "elf_parser_sha256"
+    ],
+    "files": "source/kind/bytes/sha256/destinations plus four equal9int identity arrays: identity_before,identity_opened,identity_fd_after,identity_name_after",
+    "identity_order": [
+      "dev",
+      "ino",
+      "mode(fullstat)",
+      "uid",
+      "gid",
+      "nlink",
+      "size",
+      "mtime_ns",
+      "ctime_ns"
+    ],
+    "elf_objects": "source/elf_class/machine/byte_order/elf_type/interp/soname/rpath/runpath/unsupported_dynamic_tags; needed rows soname/provider/requested_path",
+    "native_seed_rows": "soname/provider/requested_path; context exact JRE archive and staged ELF manifest SHA",
+    "collector": "effective_uid/entries/body_read_bytes/elapsed_seconds/ancestor_checks_pass/directory_bookends_pass",
+    "qualifications": "runtime_admitted=false,provenance_attested=false,reference_attempt_started=false",
+    "digest": "manifest_sha256; metadata digest only",
+    "extra_v3_fields": [
+      "docker_tool",
+      "stdlib_directories",
+      "stdlib_ancestor_observations",
+      "host_mountinfo{before,after}",
+      "stdlib_ancestor_late_observations"
+    ],
+    "stdlib_links": "source, target, metadata_only=true; identity_before/identity_after/identity_late equal nine-integer arrays."
+  },
+  "container_command_from_owner": "/usr/bin/python3.12 -I -S -B -c <sealed original capsule>; proposed only, not executed. No third-party module, candidate-version, ldd/readelf or interpreter discovery command.",
+  "unproved": "AllnewsourcefunctionsandmodeltestsNOTRUN. CallerfinalcontrollerSHA/AST, actualhostprofile,readonlybind/view/metadatacharge/runtimeproof remainrequiredbycompleteROOTworkerreview; nojobadmission."
+}

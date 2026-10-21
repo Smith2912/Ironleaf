@@ -1,0 +1,49 @@
+{
+  "schema": "ironleaf-live-host-python-provider-source-contract-v3",
+  "status": "SOURCE_ONLY_UNRUN_PENDING_ROOT_COMPLETE_WORKER_REVIEW",
+  "ROOT_selected_route": "ONE livecomplete-tree readonly nonrecursive bind for canonical/usr/lib/python3.12 only after complete qualification. ExactPythonfile and finite nativeindividualfile/SONAMEdestination binds. No copies/wholeOSlibdirectory/unbudgetedpayload.",
+  "fixed_sources": {
+    "python": "/usr/bin/python3.12",
+    "stdlib": "/usr/lib/python3.12",
+    "OS_library_root": "/usr/lib/x86_64-linux-gnu",
+    "loader": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+    "interpreter_literal_data": "/lib64/ld-linux-x86-64.so.2",
+    "Docker": "/usr/bin/docker",
+    "mountinfo": "Exactown/proc/<getpid>/mountinfo only; logical/proc/self/mountinfo."
+  },
+  "route_policy": "ONE OSroot/actualSONAME candidate; canonical target directchildofsameRoot, matchingDT_SONAME. No librarysearch/toolcache/localbin/JDKroute/ld.so.cache fallback. Missing/unsafe/changed/unsupported stops permanently.",
+  "producer": "host_python_collector.py reuses7exactV3guardedbase methods+identity/metadata. HostPythonCollector(elf_parser,*,started_monotonic); inspect_docker_tool FIRST, inspect_python(spec), optionalaugment_native(newspec),snapshot. ONEinstance and terminalpoison/no retry. No signalhandler installation.",
+  "Docker_proof": "Ordinarysinglelink/rootUID0/no022/executablemode/1..64MiB; sameheldFD fullSHA+fouridentities. No ELFparse/staging/secondbodyhash. Returnsource,bytes,sha256,identity9,identity_before/opened/fd_after/name_after,ancestor_checks_pass. Actualengine metadata-only rechecks mustmatchthis currentreceipt; previousV3metadata is not reused.",
+  "stdlib": "WalkALLentriesincludinghidden/pycache/dirs/links withoutskip; regularfiles hashwithheldFD/fourbookends; directorybefore/after/lateidentities exported; links identity+literal targetmetadata only duringinspection. Livegroup exposeslinks ONLY afterclosedinsideSTDlib graph check; no drops, escaping/unresolved/cyclicaliases orspecialfiles.",
+  "live_group_eligibility": "Allstdlibfiles/dirs/links androotancestorobservationsroot-owned; regular/dirs no022; sourcehashes/identities/bookendscomplete; closedfinitealiasgraph; sourcebefore/afterselfmountinfo hasno nestedmounts andsame relevantgraph. Hostroot remains same trustedroot aslivefilebinds, not hostile-root/write-lockattestation. No arbitrary rule thatalllivegroupbinds are unsafe.",
+  "mountinfo": "Specialkernelmetadata route only: heldroot/no-followancestors+ownPIDleaf,regularsinglelink owner0/current/no022,fouridentitybookends; st_size0 is not used as bodylength. StreamactualEOF<=65536B (oneoverflowdetectionbytecharged); everyread on same512MiB ledger/deadline. Parseallboundedlines, rejectnestedSTDMounts; retainonlyrelevantancestor/root records plusrawSHA/length. No arbitraryPID orotherproc reads.",
+  "graph": "Every stagednativeextensionELF seedsdeclaredclosure; sharedreader3eab7267 handlesboundedmetadataonly. HostRPATH/RUNPATHnonemptyrefuse; emptylistnormalizednull. OptionalJREexternalSONAMEstiedarchiveSHA+stagedELFmanifestSHA; internalJRE/$ORIGIN separateWorldgenownership.",
+  "limits": {
+    "entries": 2048,
+    "body_read_bytes": 536870912,
+    "depth": 16,
+    "ELF_objects": 128,
+    "native_seed_names": 64,
+    "report_bytes": 1048576,
+    "row_ledger": 983040,
+    "work_seconds": 58,
+    "hard_absolute_seconds": 60,
+    "Docker_file_bytes": 67108864,
+    "mountinfo_bytes": 65536,
+    "total_binds": 256,
+    "total_argv_UTF8_bytes": 262144,
+    "total_mountpoint_nodes": 128
+  },
+  "cumulative": "Providerinspectiongloballedger spans Docker,Python/stdlib,allELFwindows/hashreads,SELFmountinfo,andJREexternalaugmentation. Counter/deadline is neverpaused/reset. JREstaging/sourceIO andsame512MiBtemporaryvolumepeak remaincaller-owned separately accounted; this does not certifytheir totals.",
+  "consumer": "profile_contract.py make_spec/controllerhash+stdlibimports(optionalboundJREseeds); validate_profile/profile_sha256; staging_bindings dataonly; elf_edges; live_mount_plan(...,provider_bind_budget=explicitremainingbudget). Spec/profileschemaironleaf-host-python-profile-v3 andsharedparserSHAarebound.",
+  "engine_required_proofs": "Exactreadonly/nonrecursiveSTDdir config andactualsource/destinationinodeidentitybefore+afterbind; same qualifiedview/no nestedmounts inboundednamespace evidence beforeJava; fullargv/inspect256KiB/mountinfo64KiB/binds256/nodes128 enforcement. No file/librarydrops orlimitwidening on overflow.",
+  "storage": "Newproviderregularpayloadcopybytes0. Dockeremptyimage/config/writablelayer/mountpointmetadata isNOTfree andmustbe reserved/meteredinsideexistingcontrol8MiB/whole512MiBledger. Parentconservative4MiBtwocontainerconfig/mountreserve model iscaller-owned, not certifiedbythisprofile. SizeRw0alone isnotzeroallocatedmetadata.",
+  "ownership": "Onlythisouterprofiletree. Worldgenownsstate/helperlifetime,emptyimage,mountconstructors,sourcecapsule,finalAST,RootFS/JRE/producer/capture. ROOTreviewscompleteworkerbeforeanyjob. V1frozenretained; copy-groupV2paused/notapproved.",
+  "unproved": "No functionimport/execution,hostcollection,fixture/model/runtime test,actualmountproof,staging,watchdogbehavior,provenance,ABIrelocation/dlopen/pluginclosure or successfulPython/Java/runtime/referenceattempt is claimed. Flagsalwaysfalse.",
+  "final_source_review_corrections": [
+    "Final link metadata and target recheck; retained before/after/late identities must agree.",
+    "STD root ancestor observations rechecked and compared before returning each snapshot.",
+    "Alias resolution expands symlinks in component order before processing parent traversal; unresolved components, file traversal, escapes and cycles refuse.",
+    "Python executable must have at least one executable mode bit."
+  ]
+}

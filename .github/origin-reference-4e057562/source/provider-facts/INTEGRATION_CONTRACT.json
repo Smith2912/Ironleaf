@@ -1,0 +1,64 @@
+{
+  "schema": "ironleaf-live-provider-integration-contract-v3",
+  "status": "SOURCE_ONLY_NOT_IMPORTED_NOT_RUN",
+  "consumer": "Worldgen capture_profile.py; not edited by this lane",
+  "lifecycle": [
+    "Load only exact SHA-pinned pure modules/callable from the sealed original source capsule; no arbitrary path import.",
+    "Arm caller common hardwatchdog ONCE for absolute started_monotonic+60 before constructing HostPythonCollector; no competing collector signal handler.",
+    "Use one instance: inspect_docker_tool FIRST, then inspect_python and optional augment_native. Any public failure poisons the instance; no retry, reset, reconstruction or fallback in the admitted worker.",
+    "Frozen controller SHA and exact reviewed direct-import set must be supplied; candidate union may narrow, never silently widen.",
+    "If JRE external SONAMEs become available only after initial Python profiling, augmentation still shares the same deadline and2048/512MiB ledger. Timeout refuses; no pause/rearm. A different concrete ordering requires ROOT's source review.",
+    "Usevalidatedzero-copylive_mount_plan;onecompletequalifiedSTDROnonrecursivebind, exactPYfile/nativefiles. No providerpayloadcopy; callerowns128node/256bind/argv/inspect/mountinfo andcontrol8MiBmetadata proofs.",
+    "Host inventory and Engine configuration proofs admit the already qualified Python bootstrap. Actual container namespace/view verification must complete before Java. Provider payload copy is zero; root-owned live source is the reviewed trust model."
+  ],
+  "state_owner": "Worldgen owns helper\u2192blocked capture\u2192helper stop/reap/remove\u2192capture admission handshake and volume lifetime; this collector never creates/updates/removes containers, mounts, files or modes.",
+  "fail_closed_codes": [
+    "collector_terminal_failure",
+    "invalid_absolute_start",
+    "aggregate_read_budget",
+    "entry_budget",
+    "monotonic_work_deadline",
+    "ancestor_owner_or_mode",
+    "opened_root_directory_owner_or_mode",
+    "file_owner_or_mode",
+    "file_bookend_changed",
+    "unsupported_ELF_ABI",
+    "dynamic_search_or_extra_edges",
+    "NEEDED_single_basename_required",
+    "provider_SONAME_mismatch",
+    "provider_alias_changed",
+    "JRE_context_changed",
+    "provider_late_change"
+  ],
+  "tests_source_plan_only": {
+    "status": "NOTRUN",
+    "cases": [
+      "Single Python route missing/unsafe/link-retarget refuses without fallback",
+      "Canonical loader read uses only OS root; host /lib64 remains data-only destination",
+      "Library SONAME slash/parent traversal and outside-root symlink targets refuse",
+      "File/root/ancestor/directory/link identity changes refuse; held FD always closed",
+      "Parser out-of-file/oversized/short read and cumulative512MiB fail before excess retention",
+      "2048entry/depth16/native128/table bounds remain hard",
+      "Same instance augmentation never resets deadline/counters; late phase refuses",
+      "Native context and one-provider-per-SONAME/global destination collisions refuse",
+      "Deep snapshots do not change earlier manifest when augmentation adds destinations",
+      "Terminal exception prevents every later public source operation",
+      "A complete metadata digest never promotes runtime/provenance/reference flags",
+      "Actual staging peak includes duplicate payload copies unless same immutable file bindings are proved"
+    ]
+  },
+  "remaining": [
+    "Root-reviewed final controller SHA/import AST",
+    "Independent source/model review of new producer and codec",
+    "Concrete bootstrap/watchdog/ledger/order/volume/provenance and runtime acceptance source",
+    "Livebind/source/namespace/nestedmount/readonly andchargedmetadata proofs remaincaller-owned; no actualhostinspection occurred."
+  ],
+  "execution_now": {
+    "source_functions_run": false,
+    "metadata_collected": false,
+    "pure_models_run": false,
+    "POSIX_fixtures_run": false,
+    "CLI_or_job": false,
+    "JVM_Docker_or_reference": false
+  }
+}
