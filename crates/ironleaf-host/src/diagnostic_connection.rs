@@ -1,6 +1,7 @@
 //! Original caller-transport drivers. These facades never authenticate or admit a peer.
 //! Callbacks must be nonblocking. Deadline checks use the local monotonic clock;
 //! expiry is cooperative, not a timer or process-containment guarantee.
+use crate::session_authority::{SessionAuthority, OwnedSliceAuthority};
 use crate::candidate_bootstrap::{BootstrapError, CandidateBootstrap, MAXIMUM_BOOTSTRAP_BYTES};
 use crate::slice::NetworkRefusal;
 use ironleaf_java::{
@@ -199,7 +200,7 @@ pub struct BoundedObservation {
 
 /// Owning a caller transport establishes only diagnostic association. No socket,
 /// HTTP receipt, identity, cipher, same-peer or network-admission proof is produced.
-pub struct DiagnosticConnection<T: CandidateTransport> {
+pub struct DiagnosticConnection<T: CandidateTransport, A: SessionAuthority = OwnedSliceAuthority> {
     policy: SessionPolicy,
     rate: Option<FrameRate>,
     play_work_deadline: Instant,
@@ -212,7 +213,7 @@ pub struct DiagnosticConnection<T: CandidateTransport> {
     clock_override: Option<u64>,
     transport: Option<T>,
     configuration: ConfigurationExchange,
-    bootstrap: CandidateBootstrap,
+    bootstrap: CandidateBootstrap<A>,
     input: Vec<u8>,
     output: Vec<u8>,
     offset: usize,
@@ -248,13 +249,13 @@ impl<T: BoundedTransport> std::fmt::Debug for TerminalSessionFailure<T> {
         f.write_str("TerminalSessionFailure { complete_custody: retained }")
     }
 }
-pub struct BoundedConnection<T: BoundedTransport> {
-    inner: DiagnosticConnection<T>,
+pub struct BoundedConnection<T: BoundedTransport, A: SessionAuthority = OwnedSliceAuthority> {
+    inner: DiagnosticConnection<T, A>,
     shutdown: Vec<u8>,
     shutdown_offset: usize,
     shutdown_done: bool,
 }
-impl<T: BoundedTransport> BoundedConnection<T> {
+impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
     pub fn diagnostics(&self) -> BoundedDiagnostics {
         BoundedDiagnostics {
             mining_actions: self.inner.bootstrap.gameplay().mining_actions(),
@@ -437,6 +438,92 @@ impl<T: BoundedTransport> BoundedConnection<T> {
         self.inner.quiescing = true;
         self.inner.poll()
     }
+    /// Consume a closed borrowed connection, releasing the resident borrow.
+    /// An open driver is returned intact and retains all transport/model custody.
+    #[allow(clippy::result_large_err)]
+    pub fn release_closed(self) -> Result<(), Self> {
+        if !self.is_closed() { return Err(self); }
+        Ok(())
+    }
+    /// Deadline must be the whole-session deadline declared before authentication.
+    /// This cooperative check never substitutes for the owned worker watchdog.
+    pub fn new_bounded(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap<A>,
+        deadline: Instant,
+    ) -> Result<Self, DiagnosticError> {
+        Self::new_bounded_with_retained_input(transport, configuration, bootstrap, deadline, &[])
+    }
+    /// Transfer already decrypted bytes from the Login boundary into this
+    /// connection's original bounded input custody. They are charged once and
+    /// classified before any newly scheduled Configuration output can advance
+    /// the receive phase. This transfers bytes only, never admission authority.
+    pub fn new_bounded_with_retained_input(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap<A>,
+        deadline: Instant,
+        retained_input: &[u8],
+    ) -> Result<Self, DiagnosticError> {
+        if retained_input.len() > INPUT || retained_input.len() > bootstrap.policy().io_bytes() {
+            return Err(DiagnosticError::Budget);
+        }
+        let maximum_duration = Duration::from_secs(bootstrap.policy().whole_seconds());
+        let mut inner = DiagnosticConnection::new_inner(
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            maximum_duration,
+            Some(SessionHooks {
+                begin_play: T::begin_play,
+                before_action: T::before_action,
+            }),
+        )?;
+        inner.input.extend_from_slice(retained_input);
+        inner.bytes = retained_input.len();
+        Ok(Self {
+            shutdown: Vec::new(),
+            shutdown_offset: 0,
+            shutdown_done: false,
+            inner,
+        })
+    }
+    pub fn bootstrap(&self) -> &CandidateBootstrap<A> {
+        self.inner.bootstrap()
+    }
+    /// Exact deployed session-loop gate, shared with framed cadence tests.
+    /// This extraction intentionally does not yet include retained transport
+    /// output; the existing tick operation still refuses that output itself.
+    pub fn scheduling_ready(&self) -> bool {
+        self.bootstrap().ready_for_actions()
+            && self.bootstrap().queued_bootstrap() == 0
+            && self.bootstrap().gameplay().queued_outputs() == 0
+    }
+    pub fn configuration_phase(&self) -> ExchangePhase {
+        self.inner.configuration_phase()
+    }
+    pub fn is_closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+    pub fn close(&mut self) {
+        self.inner.close();
+    }
+    pub fn poll(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
+        if !self.shutdown.is_empty() && !self.shutdown_done {
+            return Err(DiagnosticError::ShutdownInProgress);
+        }
+        self.inner.poll()
+    }
+    pub fn tick(&mut self) -> Result<bool, DiagnosticError> {
+        if !self.shutdown.is_empty() && !self.shutdown_done {
+            return Err(DiagnosticError::ShutdownInProgress);
+        }
+        self.inner.tick()
+    }
+}
+impl<T: BoundedTransport> BoundedConnection<T> {
     /// Consumes only a closed connection; refusal returns complete live custody.
     #[allow(clippy::result_large_err)]
     pub fn close_into_session_parts(
@@ -480,90 +567,13 @@ impl<T: BoundedTransport> BoundedConnection<T> {
             }
         }
     }
-    /// Deadline must be the whole-session deadline declared before authentication.
-    /// This cooperative check never substitutes for the owned worker watchdog.
-    pub fn new_bounded(
-        transport: T,
-        configuration: ConfigurationExchange,
-        bootstrap: CandidateBootstrap,
-        deadline: Instant,
-    ) -> Result<Self, DiagnosticError> {
-        Self::new_bounded_with_retained_input(transport, configuration, bootstrap, deadline, &[])
-    }
-    /// Transfer already decrypted bytes from the Login boundary into this
-    /// connection's original bounded input custody. They are charged once and
-    /// classified before any newly scheduled Configuration output can advance
-    /// the receive phase. This transfers bytes only, never admission authority.
-    pub fn new_bounded_with_retained_input(
-        transport: T,
-        configuration: ConfigurationExchange,
-        bootstrap: CandidateBootstrap,
-        deadline: Instant,
-        retained_input: &[u8],
-    ) -> Result<Self, DiagnosticError> {
-        if retained_input.len() > INPUT || retained_input.len() > bootstrap.policy().io_bytes() {
-            return Err(DiagnosticError::Budget);
-        }
-        let maximum_duration = Duration::from_secs(bootstrap.policy().whole_seconds());
-        let mut inner = DiagnosticConnection::new_inner(
-            transport,
-            configuration,
-            bootstrap,
-            deadline,
-            maximum_duration,
-            Some(SessionHooks {
-                begin_play: T::begin_play,
-                before_action: T::before_action,
-            }),
-        )?;
-        inner.input.extend_from_slice(retained_input);
-        inner.bytes = retained_input.len();
-        Ok(Self {
-            shutdown: Vec::new(),
-            shutdown_offset: 0,
-            shutdown_done: false,
-            inner,
-        })
-    }
-    pub fn bootstrap(&self) -> &CandidateBootstrap {
-        self.inner.bootstrap()
-    }
-    /// Exact deployed session-loop gate, shared with framed cadence tests.
-    /// This extraction intentionally does not yet include retained transport
-    /// output; the existing tick operation still refuses that output itself.
-    pub fn scheduling_ready(&self) -> bool {
-        self.bootstrap().ready_for_actions()
-            && self.bootstrap().queued_bootstrap() == 0
-            && self.bootstrap().gameplay().queued_outputs() == 0
-    }
-    pub fn configuration_phase(&self) -> ExchangePhase {
-        self.inner.configuration_phase()
-    }
-    pub fn is_closed(&self) -> bool {
-        self.inner.is_closed()
-    }
-    pub fn close(&mut self) {
-        self.inner.close();
-    }
-    pub fn poll(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
-        if !self.shutdown.is_empty() && !self.shutdown_done {
-            return Err(DiagnosticError::ShutdownInProgress);
-        }
-        self.inner.poll()
-    }
-    pub fn tick(&mut self) -> Result<bool, DiagnosticError> {
-        if !self.shutdown.is_empty() && !self.shutdown_done {
-            return Err(DiagnosticError::ShutdownInProgress);
-        }
-        self.inner.tick()
-    }
 }
-impl<T: CandidateTransport> DiagnosticConnection<T> {
+impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
     /// Absolute local monotonic deadline, at most ten seconds from construction.
     pub fn new_diagnostic(
         transport: T,
         configuration: ConfigurationExchange,
-        bootstrap: CandidateBootstrap,
+        bootstrap: CandidateBootstrap<A>,
         deadline: Instant,
     ) -> Result<Self, DiagnosticError> {
         Self::new_inner(
@@ -578,7 +588,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
     fn new_inner(
         transport: T,
         configuration: ConfigurationExchange,
-        bootstrap: CandidateBootstrap,
+        bootstrap: CandidateBootstrap<A>,
         deadline: Instant,
         maximum_duration: Duration,
         hooks: Option<SessionHooks<T>>,
@@ -641,7 +651,7 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
     pub fn network_input(&self, _bytes: &[u8]) -> Result<(), NetworkRefusal> {
         Err(NetworkRefusal::AuthenticationUnavailable)
     }
-    pub fn bootstrap(&self) -> &CandidateBootstrap {
+    pub fn bootstrap(&self) -> &CandidateBootstrap<A> {
         &self.bootstrap
     }
     pub fn configuration_phase(&self) -> ExchangePhase {

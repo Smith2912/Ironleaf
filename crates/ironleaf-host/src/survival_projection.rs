@@ -53,6 +53,8 @@ pub enum SurvivalProjectionError {
 pub enum ControlledMenuKind {
     Player,
     Table,
+    /// Withdrawal-only retained inputs after reconnect; no recipe result.
+    Recovery,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlledMenuRole {
@@ -94,9 +96,9 @@ impl ControlledMenuProjection {
             (ControlledMenuKind::Player, 9..=35) => Some(R::Storage(slot)),
             (ControlledMenuKind::Player, 36..=44) => Some(R::Hotbar(slot - 36)),
             (ControlledMenuKind::Player, 45) => Some(R::Offhand),
-            (ControlledMenuKind::Table, 1..=9) => Some(R::TableInput(slot - 1)),
-            (ControlledMenuKind::Table, 10..=36) => Some(R::Storage(slot - 1)),
-            (ControlledMenuKind::Table, 37..=45) => Some(R::Hotbar(slot - 37)),
+            (ControlledMenuKind::Table | ControlledMenuKind::Recovery, 1..=9) => Some(R::TableInput(slot - 1)),
+            (ControlledMenuKind::Table | ControlledMenuKind::Recovery, 10..=36) => Some(R::Storage(slot - 1)),
+            (ControlledMenuKind::Table | ControlledMenuKind::Recovery, 37..=45) => Some(R::Hotbar(slot - 37)),
             _ => None,
         }
     }
@@ -274,6 +276,40 @@ impl FiniteSurvivalBindings {
                 .map_err(|_| SurvivalProjectionError::Preview)?,
         )
     }
+    /// Explicit reconnect projection. Ordinary menu projection continues to
+    /// refuse retained inputs, so recovery cannot silently become a table.
+    pub fn project_recovery_current(
+        &self,
+        view: &ControlledSnapshot<'_>,
+    ) -> Result<ControlledMenuProjection, SurvivalProjectionError> {
+        if view.config().profile() != self.profile {
+            return Err(SurvivalProjectionError::ProfileMismatch);
+        }
+        self.project_recovery(view.actor().inventory, view.menu().cursor(), view.table(), view.context())
+    }
+    pub fn project_recovery_prepared(
+        &self,
+        candidate: &PreparedControlledInventory<'_>,
+    ) -> Result<ControlledMenuProjection, SurvivalProjectionError> {
+        if candidate.resource_snapshot().profile != self.profile {
+            return Err(SurvivalProjectionError::ProfileMismatch);
+        }
+        self.project_recovery(
+            candidate.inventory(), candidate.cursor(), candidate.table(), candidate.context(),
+        )
+    }
+    fn project_recovery(
+        &self,
+        inventory: &Inventory,
+        cursor: Option<Stack>,
+        table: &OwnedTableInputs,
+        context: ControlledMenuContext,
+    ) -> Result<ControlledMenuProjection, SurvivalProjectionError> {
+        if context != ControlledMenuContext::RetainedTable {
+            return Err(SurvivalProjectionError::MenuContext);
+        }
+        self.project_menu_inner(inventory, cursor, table, context, None, true)
+    }
     /// Stage a content BODY from the current owner and caller-bound codec
     /// metadata. This does not validate an active container/state lifecycle or
     /// grant send authority. It reserves no other transaction outputs.
@@ -317,7 +353,12 @@ impl FiniteSurvivalBindings {
         if stamp != publication.publication() {
             return Err(SurvivalProjectionError::PublicationStamp);
         }
-        Self::stage_bound_projection(self.project_current(view)?, stamp, limits)
+        let projection = if stamp.kind() == ControlledMenuKind::Recovery {
+            self.project_recovery_current(view)?
+        } else {
+            self.project_current(view)?
+        };
+        Self::stage_bound_projection(projection, stamp, limits)
     }
     /// Borrow BOTH candidates without committing either. Content encoding is
     /// not complete model/history/output admission; discard/retry stays with
@@ -332,7 +373,12 @@ impl FiniteSurvivalBindings {
         if stamp != publication.publication() {
             return Err(SurvivalProjectionError::PublicationStamp);
         }
-        Self::stage_bound_projection(self.project_prepared(candidate)?, stamp, limits)
+        let projection = if stamp.kind() == ControlledMenuKind::Recovery {
+            self.project_recovery_prepared(candidate)?
+        } else {
+            self.project_prepared(candidate)?
+        };
+        Self::stage_bound_projection(projection, stamp, limits)
     }
     fn stage_bound_projection(
         projection: ControlledMenuProjection,
@@ -371,6 +417,17 @@ impl FiniteSurvivalBindings {
         context: ControlledMenuContext,
         result: Option<MatchedRecipe>,
     ) -> Result<ControlledMenuProjection, SurvivalProjectionError> {
+        self.project_menu_inner(inventory, cursor, table, context, result, false)
+    }
+    fn project_menu_inner(
+        &self,
+        inventory: &Inventory,
+        cursor: Option<Stack>,
+        table: &OwnedTableInputs,
+        context: ControlledMenuContext,
+        result: Option<MatchedRecipe>,
+        recovery: bool,
+    ) -> Result<ControlledMenuProjection, SurvivalProjectionError> {
         if inventory.slots().len() != 41 || inventory.max_count() != self.profile.stack_limit() {
             return Err(SurvivalProjectionError::InventoryShape);
         }
@@ -389,7 +446,10 @@ impl FiniteSurvivalBindings {
                 }
                 ControlledMenuKind::Player
             }
-            ControlledMenuContext::Table(_) => {
+            ControlledMenuContext::Table(_) | ControlledMenuContext::RetainedTable => {
+                if context == ControlledMenuContext::RetainedTable && !recovery {
+                    return Err(SurvivalProjectionError::MenuContext);
+                }
                 if inventory.slots()[36..40].iter().any(Option::is_some) {
                     return Err(SurvivalProjectionError::InventoryShape);
                 }
@@ -407,10 +467,7 @@ impl FiniteSurvivalBindings {
                         .transpose()?;
                 }
                 // The owner's offhand is retained, but has no table wire slot.
-                ControlledMenuKind::Table
-            }
-            ControlledMenuContext::RetainedTable => {
-                return Err(SurvivalProjectionError::MenuContext);
+                if recovery { ControlledMenuKind::Recovery } else { ControlledMenuKind::Table }
             }
         };
         slots[0] = result.map(|m| self.stack(m.output)).transpose()?;

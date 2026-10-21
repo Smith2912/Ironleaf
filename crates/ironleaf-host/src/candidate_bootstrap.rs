@@ -1,5 +1,6 @@
 //! One original trusted-host bootstrap/action assembly; no network admission.
 //! Ordered payload custody is not a verified client bootstrap or write receipt.
+use crate::session_authority::{SessionAuthority, OwnedSliceAuthority};
 use crate::{
     candidate_chunk::{
         CandidateChunkContext, CandidateChunkError, CandidateChunkLimits,
@@ -104,9 +105,9 @@ pub enum BootstrapReport {
     Gameplay(GameplayReport),
 }
 #[derive(Debug)]
-pub struct CandidateBootstrap {
+pub struct CandidateBootstrap<A: SessionAuthority = OwnedSliceAuthority> {
     player_entity_id: i32,
-    gameplay: GameplaySlice,
+    gameplay: GameplaySlice<A>,
     packets: Vec<BootstrapPacket>,
     initial_bytes: usize,
     staged_bytes: usize,
@@ -507,14 +508,16 @@ impl CandidateBootstrap {
             loaded: false,
         })
     }
+}
+impl<A: SessionAuthority> CandidateBootstrap<A> {
     pub fn policy(&self) -> ironleaf_session_policy::SessionPolicy {
-        self.gameplay.host().policy()
+        self.gameplay.session_policy()
     }
     /// Immutable server-issued wire identity from the same Join bootstrap.
     pub fn player_entity_id(&self) -> i32 {
         self.player_entity_id
     }
-    pub fn gameplay(&self) -> &GameplaySlice {
+    pub fn gameplay(&self) -> &GameplaySlice<A> {
         &self.gameplay
     }
     pub fn initial_bytes(&self) -> usize {

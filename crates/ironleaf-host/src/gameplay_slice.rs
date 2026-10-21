@@ -599,6 +599,9 @@ impl GameplaySlice {
     pub fn host(&self) -> &SliceHost { &self.host }
 }
 impl<A: SessionAuthority> GameplaySlice<A> {
+    pub(crate) fn session_policy(&self) -> ironleaf_session_policy::SessionPolicy {
+        self.host.policy()
+    }
     fn build(
         host: A,
         mapping: GameplayMapping,

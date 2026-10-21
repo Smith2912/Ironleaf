@@ -201,6 +201,21 @@ impl ControlledMenuBinding {
         &mut self,
         expected: ControlledMenuPublication,
     ) -> Result<PreparedMenuPublication<'_>, MenuBindingError> {
+        self.prepare_open_kind(expected, ControlledMenuKind::Table)
+    }
+    /// A retained table uses its own identity and an empty result slot. This
+    /// publication grants no insertion or recipe permission to the model.
+    pub fn prepare_open_recovery(
+        &mut self,
+        expected: ControlledMenuPublication,
+    ) -> Result<PreparedMenuPublication<'_>, MenuBindingError> {
+        self.prepare_open_kind(expected, ControlledMenuKind::Recovery)
+    }
+    fn prepare_open_kind(
+        &mut self,
+        expected: ControlledMenuPublication,
+        kind: ControlledMenuKind,
+    ) -> Result<PreparedMenuPublication<'_>, MenuBindingError> {
         self.check_publication(expected)?;
         if expected.kind() != ControlledMenuKind::Player {
             return Err(MenuBindingError::MenuKind);
@@ -217,7 +232,7 @@ impl ControlledMenuBinding {
                 binding: self.binding,
                 lifecycle,
                 container_id,
-                kind: ControlledMenuKind::Table,
+                kind,
             },
             state_id: self.next_state(expected.state_id)?,
         };
@@ -236,8 +251,23 @@ impl ControlledMenuBinding {
         &mut self,
         expected: ControlledMenuPublication,
     ) -> Result<PreparedMenuPublication<'_>, MenuBindingError> {
+        self.prepare_close_kind(expected, ControlledMenuKind::Table)
+    }
+    /// The connection must separately prove retained inputs have drained before
+    /// committing this close; metadata alone cannot discard item custody.
+    pub fn prepare_close_recovery(
+        &mut self,
+        expected: ControlledMenuPublication,
+    ) -> Result<PreparedMenuPublication<'_>, MenuBindingError> {
+        self.prepare_close_kind(expected, ControlledMenuKind::Recovery)
+    }
+    fn prepare_close_kind(
+        &mut self,
+        expected: ControlledMenuPublication,
+        kind: ControlledMenuKind,
+    ) -> Result<PreparedMenuPublication<'_>, MenuBindingError> {
         self.check_publication(expected)?;
-        if expected.kind() != ControlledMenuKind::Table {
+        if expected.kind() != kind {
             return Err(MenuBindingError::MenuKind);
         }
         let lifecycle = self.next_lifecycle()?;
