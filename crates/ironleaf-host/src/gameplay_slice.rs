@@ -3451,12 +3451,15 @@ mod history_storage_tests {
         // The full16-entry value stays intact on the heap. Its parent controller
         // must not regain that array's previous by-value return/copy footprint.
         assert!(std::mem::size_of::<GameplaySlice>() <= 12_288);
-        assert!(std::mem::size_of::<InventoryClickHistoryOwner>() <= 3 * std::mem::size_of::<usize>());
+        assert!(
+            std::mem::size_of::<InventoryClickHistoryOwner>() <= 3 * std::mem::size_of::<usize>()
+        );
         assert!(matches!(
             InventoryClickHistoryOwner::try_with_reservation(usize::MAX),
             Err(GameplaySliceError::AllocationCapacity)
         ));
-        let mut history = InventoryClickHistoryOwner::try_new().expect("bounded replay reservation");
+        let mut history =
+            InventoryClickHistoryOwner::try_new().expect("bounded replay reservation");
         assert_eq!(history.stored.len(), 1);
         let pointer = history.stored.as_ptr();
         let capacity = history.stored.capacity();
@@ -3465,12 +3468,16 @@ mod history_storage_tests {
         let mut staged = *history;
         for index in 0..MAXIMUM_PIPELINED_INVENTORY_CLICKS {
             let mut slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
-            slots[index] = Some(Stack::tool(ItemId(1037),
-                ironleaf_sim::inventory::ToolWear::new(index as u32, 131).expect("finite wear")));
+            slots[index] = Some(Stack::tool(
+                ItemId(1037),
+                ironleaf_sim::inventory::ToolWear::new(index as u32, 131).expect("finite wear"),
+            ));
             staged.entries[index] = Some(InventoryClickEntry {
                 key: InventoryClickKey {
                     base_state: 0,
-                    action: InventoryClickAction::Transaction(InventoryAction::QuickMove { slot: index }),
+                    action: InventoryClickAction::Transaction(InventoryAction::QuickMove {
+                        slot: index,
+                    }),
                     owned_slots: MAXIMUM_OWNED_INVENTORY_SLOTS as u8,
                     slots,
                     cursor: None,

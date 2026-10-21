@@ -1436,26 +1436,45 @@ mod tests {
         let root = Root::new()?;
         let mut store = SessionStore::open(&root.0, None).map_err(|e| format!("{e:?}"))?;
         let saved = motion_fixture()?;
-        let before = saved.record(crate::config::WORLD_NAMESPACE).map_err(|e| format!("{e:?}"))?;
+        let before = saved
+            .record(crate::config::WORLD_NAMESPACE)
+            .map_err(|e| format!("{e:?}"))?;
         let count = saved.item_count();
         store.resumed = Some(saved);
         let reached = std::cell::Cell::new(false);
-        let failure = store.prepare_projection(|borrowed| {
-            assert_eq!(borrowed.record(crate::config::WORLD_NAMESPACE).map_err(|e| format!("{e:?}"))?, before);
-            reached.set(true);
-            // Same new constructor error and existing bootstrap/String boundary
-            // as a failed disposable projection. The host unit test separately
-            // exercises a real safe try_reserve capacity-overflow error.
-            Err(format!("{:?}", ironleaf_host::candidate_bootstrap::BootstrapError::Gameplay(
-                ironleaf_host::gameplay_slice::GameplaySliceError::AllocationCapacity)))
-        }).err().ok_or("injected allocation projection accepted")?;
+        let failure = store
+            .prepare_projection(|borrowed| {
+                assert_eq!(
+                    borrowed
+                        .record(crate::config::WORLD_NAMESPACE)
+                        .map_err(|e| format!("{e:?}"))?,
+                    before
+                );
+                reached.set(true);
+                // Same new constructor error and existing bootstrap/String boundary
+                // as a failed disposable projection. The host unit test separately
+                // exercises a real safe try_reserve capacity-overflow error.
+                Err(format!(
+                    "{:?}",
+                    ironleaf_host::candidate_bootstrap::BootstrapError::Gameplay(
+                        ironleaf_host::gameplay_slice::GameplaySliceError::AllocationCapacity
+                    )
+                ))
+            })
+            .err()
+            .ok_or("injected allocation projection accepted")?;
         assert!(reached.get());
         assert_eq!(failure.error, CustodyStoreError::Projection);
         assert!(failure.custody.is_none());
         let owner = failure.owner.as_ref().ok_or("writer owner lost")?;
         assert!(owner.frozen);
         let retained = owner.resumed().ok_or("resumed authority lost")?;
-        assert_eq!(retained.record(crate::config::WORLD_NAMESPACE).map_err(|e| format!("{e:?}"))?, before);
+        assert_eq!(
+            retained
+                .record(crate::config::WORLD_NAMESPACE)
+                .map_err(|e| format!("{e:?}"))?,
+            before
+        );
         assert_eq!(retained.item_count(), count);
         assert!(!root.0.join("playable.ilpf").exists());
         assert!(!root.0.join("playable.ilpf.tmp").exists());
@@ -1464,5 +1483,4 @@ mod tests {
         assert!(SessionStore::open(&root.0, None).is_err());
         Ok(())
     }
-
 }
