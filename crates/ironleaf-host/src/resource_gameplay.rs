@@ -23,6 +23,10 @@ pub struct MiningActionTrace {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "fixed bounded same-owner action state stays inline to avoid allocation on custody/output paths"
+)]
 pub(super) enum ActionTracking {
     Legacy(ActionSequence),
     Resource(MiningProgress),

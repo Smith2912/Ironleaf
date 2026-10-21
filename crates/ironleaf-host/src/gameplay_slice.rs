@@ -29,6 +29,10 @@ use ironleaf_sim::inventory::{
 mod resources;
 use resources::ActionTracking;
 pub use resources::MiningActionTrace;
+#[expect(
+    clippy::large_enum_variant,
+    reason = "borrowed same-owner prepared guards stay inline so output admission and discard need no heap allocation"
+)]
 enum PreparedGameplayMotion<'a> {
     Plain(ironleaf_integration::fractional_survival::PreparedSurvivalMotion<'a>),
     Resource(ironleaf_integration::fractional_survival::PreparedSurvivalMiningMotion<'a>),
