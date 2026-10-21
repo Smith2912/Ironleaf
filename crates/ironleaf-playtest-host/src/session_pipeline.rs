@@ -657,8 +657,9 @@ pub enum ControlledSocketEntryError {
     Preparation(crate::launch::LaunchError),
 }
 
-/// Prepare the actual socket before borrowing the separately owned resident,
-/// then return the complete existing controlled outcome without flattening it.
+/// Prepare the actual socket before authenticated attachment to the separately
+/// owned resident, then return the complete existing controlled outcome without
+/// flattening it.
 /// ROOT must retain the existing prelaunch/native-construction supervision.
 /// This library entry does not enable the production frontend or listener, and
 /// the native binding factory still refuses unqualified mappings.
