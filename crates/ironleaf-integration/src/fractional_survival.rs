@@ -34,7 +34,6 @@ mod drops;
 pub use drops::{PreparedResourceDrop, ResourceDropIntent, ResourceDropReport};
 #[path = "survival_transactions.rs"]
 mod controlled;
-pub(crate) use controlled::{ControlledMotionCapability, ControlledPickupCapability};
 pub use controlled::{
     ControlledAction, ControlledBreakability, ControlledError, ControlledHeldClass,
     ControlledMenuContext, ControlledMiningCell, ControlledMiningPolicy,
@@ -42,6 +41,7 @@ pub use controlled::{
     ControlledSessionParts, ControlledSnapshot, ControlledSurvivalConfig,
     PreparedControlledInventory,
 };
+pub(crate) use controlled::{ControlledMotionCapability, ControlledPickupCapability};
 
 pub const MAXIMUM_ACTIONS: u16 = 256;
 #[derive(Debug)]

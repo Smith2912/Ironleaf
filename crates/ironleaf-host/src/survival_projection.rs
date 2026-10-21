@@ -96,9 +96,15 @@ impl ControlledMenuProjection {
             (ControlledMenuKind::Player, 9..=35) => Some(R::Storage(slot)),
             (ControlledMenuKind::Player, 36..=44) => Some(R::Hotbar(slot - 36)),
             (ControlledMenuKind::Player, 45) => Some(R::Offhand),
-            (ControlledMenuKind::Table | ControlledMenuKind::Recovery, 1..=9) => Some(R::TableInput(slot - 1)),
-            (ControlledMenuKind::Table | ControlledMenuKind::Recovery, 10..=36) => Some(R::Storage(slot - 1)),
-            (ControlledMenuKind::Table | ControlledMenuKind::Recovery, 37..=45) => Some(R::Hotbar(slot - 37)),
+            (ControlledMenuKind::Table | ControlledMenuKind::Recovery, 1..=9) => {
+                Some(R::TableInput(slot - 1))
+            }
+            (ControlledMenuKind::Table | ControlledMenuKind::Recovery, 10..=36) => {
+                Some(R::Storage(slot - 1))
+            }
+            (ControlledMenuKind::Table | ControlledMenuKind::Recovery, 37..=45) => {
+                Some(R::Hotbar(slot - 37))
+            }
             _ => None,
         }
     }
@@ -285,7 +291,12 @@ impl FiniteSurvivalBindings {
         if view.config().profile() != self.profile {
             return Err(SurvivalProjectionError::ProfileMismatch);
         }
-        self.project_recovery(view.actor().inventory, view.menu().cursor(), view.table(), view.context())
+        self.project_recovery(
+            view.actor().inventory,
+            view.menu().cursor(),
+            view.table(),
+            view.context(),
+        )
     }
     pub fn project_recovery_prepared(
         &self,
@@ -295,7 +306,10 @@ impl FiniteSurvivalBindings {
             return Err(SurvivalProjectionError::ProfileMismatch);
         }
         self.project_recovery(
-            candidate.inventory(), candidate.cursor(), candidate.table(), candidate.context(),
+            candidate.inventory(),
+            candidate.cursor(),
+            candidate.table(),
+            candidate.context(),
         )
     }
     fn project_recovery(
@@ -467,7 +481,11 @@ impl FiniteSurvivalBindings {
                         .transpose()?;
                 }
                 // The owner's offhand is retained, but has no table wire slot.
-                if recovery { ControlledMenuKind::Recovery } else { ControlledMenuKind::Table }
+                if recovery {
+                    ControlledMenuKind::Recovery
+                } else {
+                    ControlledMenuKind::Table
+                }
             }
         };
         slots[0] = result.map(|m| self.stack(m.output)).transpose()?;

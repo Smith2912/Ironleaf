@@ -546,9 +546,16 @@ impl FractionalSurvival {
     /// cannot fail and changes neither materials, actor nor scheduler state.
     pub fn end_controlled_connection(&mut self) -> Result<(), ControlledError> {
         let owned = self.controlled.as_mut().ok_or(ControlledError::Mode)?;
-        let revision = owned.state.context_revision.checked_add(1).ok_or(ControlledError::Overflow)?;
-        let context = if owned.state.table.is_empty() { ControlledMenuContext::Player }
-            else { ControlledMenuContext::RetainedTable };
+        let revision = owned
+            .state
+            .context_revision
+            .checked_add(1)
+            .ok_or(ControlledError::Overflow)?;
+        let context = if owned.state.table.is_empty() {
+            ControlledMenuContext::Player
+        } else {
+            ControlledMenuContext::RetainedTable
+        };
         let next = connection()?;
         owned.connection = next;
         owned.state.context_revision = revision;
@@ -1148,7 +1155,10 @@ impl FractionalSurvival {
         sequence: i32,
         target: BlockPos,
     ) -> Result<PreparedMiningChange<'a>, ControlledError> {
-        let grounded = self.motion_snapshot().ok_or(ControlledError::Mode)?.grounded;
+        let grounded = self
+            .motion_snapshot()
+            .ok_or(ControlledError::Mode)?
+            .grounded;
         self.prepare_controlled_start_context(progress, sequence, target, grounded)
     }
     fn prepare_controlled_start_context<'a>(
@@ -1174,10 +1184,20 @@ impl FractionalSurvival {
         }
         let state = &self.controlled.as_ref().ok_or(ControlledError::Mode)?.state;
         if grounded {
-            return progress.prepare_bound_start(
-                sequence, target, &self.actors, self.handle, &self.editor,
-                &state.ground, self.context, binding.profile, binding.timing, true,
-            ).map_err(ControlledError::Sequence);
+            return progress
+                .prepare_bound_start(
+                    sequence,
+                    target,
+                    &self.actors,
+                    self.handle,
+                    &self.editor,
+                    &state.ground,
+                    self.context,
+                    binding.profile,
+                    binding.timing,
+                    true,
+                )
+                .map_err(ControlledError::Sequence);
         }
         progress
             .prepare_bound_start_in_motion(
@@ -1208,16 +1228,31 @@ impl FractionalSurvival {
         controls: Option<ironleaf_sim::ground_locomotion::GroundControls>,
     ) -> Result<PreparedSurvivalMiningMotion<'a>, ControlledError> {
         self.check_controlled_progress(progress)?;
-        let ground = &self.controlled.as_ref().ok_or(ControlledError::Mode)?.state.ground;
+        let ground = &self
+            .controlled
+            .as_ref()
+            .ok_or(ControlledError::Mode)?
+            .state
+            .ground;
         if self.motion_tick() != Some(ground.tick()) {
             return Err(ControlledError::Mode);
         }
         let witness = progress.pickup_witness(&self.actors, &self.editor, ground);
-        let movement = self.prepare_motion_step_inner(
-            revisions.0, revisions.1, next_tick, horizontal, maximum_queries, controls,
-        ).map_err(ControlledError::Fractional)?;
-        let capability = ControlledMotionCapability { movement: &movement };
-        let mining = progress.prepare_controlled_motion_continuity(witness, &capability)
+        let movement = self
+            .prepare_motion_step_inner(
+                revisions.0,
+                revisions.1,
+                next_tick,
+                horizontal,
+                maximum_queries,
+                controls,
+            )
+            .map_err(ControlledError::Fractional)?;
+        let capability = ControlledMotionCapability {
+            movement: &movement,
+        };
+        let mining = progress
+            .prepare_controlled_motion_continuity(witness, &capability)
             .map_err(ControlledError::Mining)?;
         Ok(PreparedSurvivalMiningMotion { movement, mining })
     }

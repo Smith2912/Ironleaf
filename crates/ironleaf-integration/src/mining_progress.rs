@@ -323,11 +323,10 @@ impl MiningProgress {
         } else {
             None
         };
-        let sequence = self.sequence.stage_motion_continuity(
-            witness.attempt.custody,
-            movement,
-            allow_airborne,
-        ).map_err(MiningRefusal::Sequence)?;
+        let sequence = self
+            .sequence
+            .stage_motion_continuity(witness.attempt.custody, movement, allow_airborne)
+            .map_err(MiningRefusal::Sequence)?;
         Ok(Some(PreparedMiningMotion {
             sequence,
             active: &mut self.active,

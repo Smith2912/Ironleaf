@@ -1252,7 +1252,10 @@ pub struct ControlledConnectionPlan {
 /// synthetic lower-codec declarations can activate this native route.
 #[cfg(feature = "native-http")]
 pub(crate) fn qualified_controlled_bindings() -> Result<
-    (ironleaf_host::survival_projection::FiniteSurvivalBindings, MenuWireDeclaration),
+    (
+        ironleaf_host::survival_projection::FiniteSurvivalBindings,
+        MenuWireDeclaration,
+    ),
     ironleaf_auth_admission_candidate::AdmissionError,
 > {
     Err(ironleaf_auth_admission_candidate::AdmissionError::Refused)

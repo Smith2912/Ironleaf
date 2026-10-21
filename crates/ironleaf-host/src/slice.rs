@@ -143,7 +143,8 @@ impl SliceHost {
         sequence: i32,
         target: BlockPos,
     ) -> Result<PreparedMiningChange<'a>, ControlledError> {
-        self.owner.prepare_controlled_start_in_motion(progress, sequence, target)
+        self.owner
+            .prepare_controlled_start_in_motion(progress, sequence, target)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -157,7 +158,12 @@ impl SliceHost {
         controls: Option<GroundControls>,
     ) -> Result<PreparedSurvivalMiningMotion<'a>, ControlledError> {
         self.owner.prepare_controlled_motion_step_with_mining(
-            progress, revisions, next_tick, horizontal, maximum_queries, controls,
+            progress,
+            revisions,
+            next_tick,
+            horizontal,
+            maximum_queries,
+            controls,
         )
     }
 

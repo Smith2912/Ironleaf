@@ -1,8 +1,8 @@
 //! Original caller-transport drivers. These facades never authenticate or admit a peer.
 //! Callbacks must be nonblocking. Deadline checks use the local monotonic clock;
 //! expiry is cooperative, not a timer or process-containment guarantee.
-use crate::session_authority::{SessionAuthority, OwnedSliceAuthority};
 use crate::candidate_bootstrap::{BootstrapError, CandidateBootstrap, MAXIMUM_BOOTSTRAP_BYTES};
+use crate::session_authority::{OwnedSliceAuthority, SessionAuthority};
 use crate::slice::NetworkRefusal;
 use ironleaf_java::{
     configuration_exchange::{ConfigurationExchange, ExchangeError, ExchangePhase},
@@ -442,8 +442,12 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
     /// An open driver is returned intact and retains all transport/model custody.
     #[allow(clippy::result_large_err)]
     pub fn release_closed(mut self) -> Result<(), (Self, Option<BootstrapError>)> {
-        if !self.is_closed() { return Err((self, None)); }
-        if let Err(error) = self.inner.bootstrap.end_controlled_connection() { return Err((self, Some(error))); }
+        if !self.is_closed() {
+            return Err((self, None));
+        }
+        if let Err(error) = self.inner.bootstrap.end_controlled_connection() {
+            return Err((self, Some(error)));
+        }
         Ok(())
     }
     /// Deadline must be the whole-session deadline declared before authentication.
@@ -1061,7 +1065,10 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                     .accept(packet.payload, self.control_now())
                     .map_err(DiagnosticError::Control)?;
             } else {
-                if self.play_started && !self.bootstrap.ready_for_actions() && packet.id == self.bootstrap.close_packet_id() {
+                if self.play_started
+                    && !self.bootstrap.ready_for_actions()
+                    && packet.id == self.bootstrap.close_packet_id()
+                {
                     self.bootstrap.trusted_correction_close(packet.payload)
                 } else if self.play_started
                     && !self.bootstrap.ready_for_actions()

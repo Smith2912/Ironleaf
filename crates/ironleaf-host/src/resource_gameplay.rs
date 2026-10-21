@@ -113,10 +113,18 @@ impl ActionTracking {
 
 impl<A: SessionAuthority> GameplaySlice<A> {
     pub fn mining_attempt(&self) -> Option<ironleaf_integration::mining_progress::TimedAttempt> {
-        match &self.sequence { ActionTracking::Resource(progress) => progress.attempt(), ActionTracking::Legacy(_) => None }
+        match &self.sequence {
+            ActionTracking::Resource(progress) => progress.attempt(),
+            ActionTracking::Legacy(_) => None,
+        }
     }
-    pub fn pending_mining_finish(&self) -> Option<(i32, ironleaf_integration::mining_progress::TimedAttempt)> {
-        match &self.sequence { ActionTracking::Resource(progress) => progress.pending_finish(), ActionTracking::Legacy(_) => None }
+    pub fn pending_mining_finish(
+        &self,
+    ) -> Option<(i32, ironleaf_integration::mining_progress::TimedAttempt)> {
+        match &self.sequence {
+            ActionTracking::Resource(progress) => progress.pending_finish(),
+            ActionTracking::Legacy(_) => None,
+        }
     }
     pub fn last_mining_action(&self) -> Option<MiningActionTrace> {
         self.last_mining_action
@@ -124,7 +132,6 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     pub fn mining_actions(&self) -> u16 {
         self.mining_actions
     }
-
 }
 impl GameplaySlice {
     /// Complete original resource controller with explicit tool and stationary
@@ -171,7 +178,6 @@ impl GameplaySlice {
         owner.player_entity = player_entity;
         Ok(owner)
     }
-
 }
 impl<A: SessionAuthority> GameplaySlice<A> {
     /// Original stable per-ground-ID identity in this single-player chunk. The
@@ -218,7 +224,13 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     /// changes nothing and cannot block the ordinary motion clock indefinitely.
     pub(super) fn resource_entities_tick(&mut self) -> Result<bool, GameplaySliceError> {
         use ironleaf_java::item_entities::ItemEntityPacket as E;
-        for item in self.host.ground_items().map_err(authority_motion)?.iter().copied() {
+        for item in self
+            .host
+            .ground_items()
+            .map_err(authority_motion)?
+            .iter()
+            .copied()
+        {
             if !self.visible_drops[..self.visible_count].contains(&item.id) {
                 if self.visible_count >= self.visible_drops.len() {
                     return Err(GameplaySliceError::Mapping);
@@ -233,7 +245,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         }
         let mut ids = [0u64; 256];
         let n = self.host.ground_items().map_err(authority_motion)?.len();
-        for (slot, item) in ids.iter_mut().zip(self.host.ground_items().map_err(authority_motion)?) {
+        for (slot, item) in ids
+            .iter_mut()
+            .zip(self.host.ground_items().map_err(authority_motion)?)
+        {
             *slot = item.id;
         }
         for ground_id in ids[..n].iter().copied() {
@@ -359,7 +374,6 @@ impl GameplaySlice {
             None,
         )
     }
-
 }
 impl<A: SessionAuthority> GameplaySlice<A> {
     /// Both packet and trusted-tick finishes publish the same completely
@@ -620,7 +634,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                                 .commit()
                                 .map(|_| None)
                                 .map_err(ActionRefusal::Mining),
-                            Err(error) => Err(ActionRefusal::Model(authority_legacy_failure(error, position))),
+                            Err(error) => Err(ActionRefusal::Model(authority_legacy_failure(
+                                error, position,
+                            ))),
                         }
                     }
                 }
@@ -645,7 +661,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                         .commit()
                         .map(|_| None)
                         .map_err(ActionRefusal::Mining),
-                    Err(error) => Err(ActionRefusal::Model(authority_legacy_failure(error, position))),
+                    Err(error) => Err(ActionRefusal::Model(authority_legacy_failure(
+                        error, position,
+                    ))),
                 },
                 1 => match progress.prepare_direction(value.sequence, target, ar, wr) {
                     Ok(candidate) => candidate
@@ -663,7 +681,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                         .map(|_| None)
                         .map_err(ActionRefusal::Mining),
                     Err(AuthorityError::Sequence(error)) => Err(ActionRefusal::Sequence(error)),
-                    Err(error) => Err(ActionRefusal::Model(authority_legacy_failure(error, position))),
+                    Err(error) => Err(ActionRefusal::Model(authority_legacy_failure(
+                        error, position,
+                    ))),
                 },
                 _ => Err(ActionRefusal::Sequence(SequenceError::UnsupportedAction)),
             }
@@ -721,59 +741,127 @@ impl<A: SessionAuthority> GameplaySlice<A> {
 }
 
 fn client_mining_refusal(error: ironleaf_integration::mining_progress::MiningRefusal) -> bool {
-    use ironleaf_integration::{mining_progress::MiningRefusal as M, action_sequence::SequenceError as S};
-    matches!(error, M::HeldItem | M::Boundary | M::Reach | M::Target | M::MissingAttempt | M::NotReady | M::DelayedUnavailable
-        | M::Sequence(S::MissingAttempt | S::TargetMismatch))
+    use ironleaf_integration::{
+        action_sequence::SequenceError as S, mining_progress::MiningRefusal as M,
+    };
+    matches!(
+        error,
+        M::HeldItem
+            | M::Boundary
+            | M::Reach
+            | M::Target
+            | M::MissingAttempt
+            | M::NotReady
+            | M::DelayedUnavailable
+            | M::Sequence(S::MissingAttempt | S::TargetMismatch)
+    )
 }
-fn client_controlled_action_refusal(error: &ironleaf_integration::fractional_survival::ControlledError) -> bool {
+fn client_controlled_action_refusal(
+    error: &ironleaf_integration::fractional_survival::ControlledError,
+) -> bool {
     use ironleaf_integration::fractional_survival::{ControlledError as C, FractionalError as F};
     match error {
         C::Reach | C::Target | C::Tool | C::Table | C::Context => true,
-        C::Fractional(F::Reach | F::Boundary | F::Collision | F::Occupied | F::GroundHeight | F::ActionLimit) => true,
+        C::Fractional(
+            F::Reach | F::Boundary | F::Collision | F::Occupied | F::GroundHeight | F::ActionLimit,
+        ) => true,
         C::Mining(error) => client_mining_refusal(*error),
         _ => false,
     }
 }
-fn commit_controlled_mining(candidate: ironleaf_integration::mining_progress::PreparedMiningChange<'_>)
-    -> Result<Result<(), ironleaf_integration::mining_progress::MiningRefusal>, GameplaySliceError> {
+fn commit_controlled_mining(
+    candidate: ironleaf_integration::mining_progress::PreparedMiningChange<'_>,
+) -> Result<Result<(), ironleaf_integration::mining_progress::MiningRefusal>, GameplaySliceError> {
     if let Err(error) = candidate.outcome() {
         if !client_mining_refusal(error) {
-            return Err(GameplaySliceError::Controlled(ironleaf_integration::fractional_survival::ControlledError::Mining(error)));
+            return Err(GameplaySliceError::Controlled(
+                ironleaf_integration::fractional_survival::ControlledError::Mining(error),
+            ));
         }
     }
     Ok(candidate.commit().map(|_| ()))
 }
 #[derive(Clone, Copy)]
 enum ControlledEffect {
-    Harvest { sequence: Option<i32>, target: BlockPos },
-    Placement { sequence: i32, support: BlockPos, face: u8, offhand: bool },
+    Harvest {
+        sequence: Option<i32>,
+        target: BlockPos,
+    },
+    Placement {
+        sequence: i32,
+        support: BlockPos,
+        face: u8,
+        offhand: bool,
+    },
     Pickup(u64),
 }
 impl<A: SessionAuthority> GameplaySlice<A> {
     /// Original model guard, one menu publication and the existing outbox. All
     /// world/inventory/entity bytes precede either consuming owner commit.
-    fn controlled_effect(&mut self, effect: ControlledEffect)
-        -> Result<Option<ironleaf_integration::fractional_survival::FractionalAction>, GameplaySliceError> {
+    fn controlled_effect(
+        &mut self,
+        effect: ControlledEffect,
+    ) -> Result<
+        Option<ironleaf_integration::fractional_survival::FractionalAction>,
+        GameplaySliceError,
+    > {
         use ironleaf_java::item_entities::ItemEntityPacket as E;
         let request = self.host.controlled_request().map_err(authority_motion)?;
-        let view = self.host.borrow_controlled_snapshot().map_err(authority_motion)?;
+        let view = self
+            .host
+            .borrow_controlled_snapshot()
+            .map_err(authority_motion)?;
         let mut before = [None; 256];
-        if view.ground().items().len() > before.len() { return Err(GameplaySliceError::Mapping); }
-        for (slot, item) in before.iter_mut().zip(view.ground().items()) { *slot = Some(*item); }
+        if view.ground().items().len() > before.len() {
+            return Err(GameplaySliceError::Mapping);
+        }
+        for (slot, item) in before.iter_mut().zip(view.ground().items()) {
+            *slot = Some(*item);
+        }
         let old_position = self.host.position();
-        let tick = self.host.motion_tick().ok_or(GameplaySliceError::Unsupported)?;
+        let tick = self
+            .host
+            .motion_tick()
+            .ok_or(GameplaySliceError::Unsupported)?;
         drop(view);
-        let controlled = self.controlled.as_mut().ok_or(GameplaySliceError::Unsupported)?;
-        let stamp = controlled.binding.current().map_err(|_| GameplaySliceError::Mapping)?;
-        let ActionTracking::Resource(progress) = &mut self.sequence else { return Err(GameplaySliceError::Unsupported); };
+        let controlled = self
+            .controlled
+            .as_mut()
+            .ok_or(GameplaySliceError::Unsupported)?;
+        let stamp = controlled
+            .binding
+            .current()
+            .map_err(|_| GameplaySliceError::Mapping)?;
+        let ActionTracking::Resource(progress) = &mut self.sequence else {
+            return Err(GameplaySliceError::Unsupported);
+        };
         let candidate = match effect {
-            ControlledEffect::Harvest { sequence, target } => self.host.prepare_controlled_harvest(progress, request, sequence, target),
-            ControlledEffect::Placement { sequence, support, face, offhand } => self.host.prepare_controlled_placement(progress, request, sequence, support, face, offhand),
-            ControlledEffect::Pickup(id) => self.host.prepare_controlled_pickup(progress, request, id),
-        }.map_err(authority_motion)?;
-        let projection = if stamp.kind() == ControlledMenuKind::Recovery { controlled.bindings.project_recovery_prepared(&candidate) }
-            else { controlled.bindings.project_prepared(&candidate) }.map_err(|_| GameplaySliceError::Mapping)?;
-        let publication = controlled.binding.prepare_publication(stamp).map_err(|_| GameplaySliceError::Mapping)?;
+            ControlledEffect::Harvest { sequence, target } => self
+                .host
+                .prepare_controlled_harvest(progress, request, sequence, target),
+            ControlledEffect::Placement {
+                sequence,
+                support,
+                face,
+                offhand,
+            } => self
+                .host
+                .prepare_controlled_placement(progress, request, sequence, support, face, offhand),
+            ControlledEffect::Pickup(id) => {
+                self.host.prepare_controlled_pickup(progress, request, id)
+            }
+        }
+        .map_err(authority_motion)?;
+        let projection = if stamp.kind() == ControlledMenuKind::Recovery {
+            controlled.bindings.project_recovery_prepared(&candidate)
+        } else {
+            controlled.bindings.project_prepared(&candidate)
+        }
+        .map_err(|_| GameplaySliceError::Mapping)?;
+        let publication = controlled
+            .binding
+            .prepare_publication(stamp)
+            .map_err(|_| GameplaySliceError::Mapping)?;
         let next = publication.publication();
         let mut packets = [OutputPacket::EMPTY; OUTBOX_SLOTS];
         packets[0] = OutputPacket::entity(E::Bundle)?;
@@ -781,10 +869,22 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let mut count = 2;
         let event = candidate.block_event();
         if let Some(event) = event {
-            let ironleaf_sim::BlockOutcome::Applied { current, .. } = event.outcome else { return Err(GameplaySliceError::Mapping); };
-            let packed = packed_position::pack(event.position.x, event.position.y, event.position.z).map_err(|_| GameplaySliceError::Mapping)?;
-            packets[count] = OutputPacket::gameplay(ClientboundGameplay::BlockUpdate { packed_position: packed,
-                state_id: controlled.bindings.block_id(current).map_err(|_| GameplaySliceError::Mapping)? }, self.limits.gameplay)?;
+            let ironleaf_sim::BlockOutcome::Applied { current, .. } = event.outcome else {
+                return Err(GameplaySliceError::Mapping);
+            };
+            let packed =
+                packed_position::pack(event.position.x, event.position.y, event.position.z)
+                    .map_err(|_| GameplaySliceError::Mapping)?;
+            packets[count] = OutputPacket::gameplay(
+                ClientboundGameplay::BlockUpdate {
+                    packed_position: packed,
+                    state_id: controlled
+                        .bindings
+                        .block_id(current)
+                        .map_err(|_| GameplaySliceError::Mapping)?,
+                },
+                self.limits.gameplay,
+            )?;
             count += 1;
         }
         let mut visible = self.visible_drops;
@@ -792,163 +892,413 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let mut changed = 0;
         for old in before.iter().flatten() {
             let after = candidate.ground().iter().find(|item| item.id == old.id);
-            if after == Some(old) { continue; }
+            if after == Some(old) {
+                continue;
+            }
             changed += 1;
-            if !visible[..visible_count].contains(&old.id) { continue; }
+            if !visible[..visible_count].contains(&old.id) {
+                continue;
+            }
             let (id, _) = Self::drop_identity(old.id, self.player_entity)?;
             if let Some(after) = after {
-                packets[count] = OutputPacket::entity(E::Stack { id, stack: controlled.bindings.stack(after.stack).map_err(|_| GameplaySliceError::Mapping)? })?;
+                packets[count] = OutputPacket::entity(E::Stack {
+                    id,
+                    stack: controlled
+                        .bindings
+                        .stack(after.stack)
+                        .map_err(|_| GameplaySliceError::Mapping)?,
+                })?;
                 count += 1;
             } else {
-                packets[count] = OutputPacket::entity(E::Collect { id, collector: self.player_entity,
-                    amount: u8::try_from(old.stack.count()).map_err(|_| GameplaySliceError::Mapping)? })?;
-                packets[count+1] = OutputPacket::entity(E::Remove { id })?; count += 2;
-                let index = visible[..visible_count].iter().position(|value| *value == old.id).ok_or(GameplaySliceError::Mapping)?;
-                visible_count -= 1; visible[index] = visible[visible_count]; visible[visible_count] = 0;
+                packets[count] = OutputPacket::entity(E::Collect {
+                    id,
+                    collector: self.player_entity,
+                    amount: u8::try_from(old.stack.count())
+                        .map_err(|_| GameplaySliceError::Mapping)?,
+                })?;
+                packets[count + 1] = OutputPacket::entity(E::Remove { id })?;
+                count += 2;
+                let index = visible[..visible_count]
+                    .iter()
+                    .position(|value| *value == old.id)
+                    .ok_or(GameplaySliceError::Mapping)?;
+                visible_count -= 1;
+                visible[index] = visible[visible_count];
+                visible[visible_count] = 0;
             }
         }
         for item in candidate.ground() {
-            if before.iter().flatten().any(|old| old.id == item.id) { continue; }
+            if before.iter().flatten().any(|old| old.id == item.id) {
+                continue;
+            }
             changed += 1;
-            if visible_count >= visible.len() || visible[..visible_count].contains(&item.id) { return Err(GameplaySliceError::Mapping); }
+            if visible_count >= visible.len() || visible[..visible_count].contains(&item.id) {
+                return Err(GameplaySliceError::Mapping);
+            }
             let (id, uuid) = Self::drop_identity(item.id, self.player_entity)?;
-            packets[count] = OutputPacket::entity(E::Spawn { id, uuid,
-                position: [f64::from(item.position.x)+0.5, f64::from(item.position.y)+0.25, f64::from(item.position.z)+0.5] })?;
-            packets[count+1] = OutputPacket::entity(E::Stack { id, stack: controlled.bindings.stack(item.stack).map_err(|_| GameplaySliceError::Mapping)? })?;
-            count += 2; visible[visible_count] = item.id; visible_count += 1;
+            packets[count] = OutputPacket::entity(E::Spawn {
+                id,
+                uuid,
+                position: [
+                    f64::from(item.position.x) + 0.5,
+                    f64::from(item.position.y) + 0.25,
+                    f64::from(item.position.z) + 0.5,
+                ],
+            })?;
+            packets[count + 1] = OutputPacket::entity(E::Stack {
+                id,
+                stack: controlled
+                    .bindings
+                    .stack(item.stack)
+                    .map_err(|_| GameplaySliceError::Mapping)?,
+            })?;
+            count += 2;
+            visible[visible_count] = item.id;
+            visible_count += 1;
         }
         // Each supported semantic operation may affect at most one ground item.
-        if changed > 1 || count >= OUTBOX_SLOTS { return Err(GameplaySliceError::Mapping); }
-        packets[count] = OutputPacket::entity(E::Bundle)?; count += 1;
+        if changed > 1 || count >= OUTBOX_SLOTS {
+            return Err(GameplaySliceError::Mapping);
+        }
+        packets[count] = OutputPacket::entity(E::Bundle)?;
+        count += 1;
         let motion = candidate.motion();
-        if motion.is_some_and(|motion| motion.position.map(f64::to_bits) != old_position.map(f64::to_bits)) {
+        if motion.is_some_and(|motion| {
+            motion.position.map(f64::to_bits) != old_position.map(f64::to_bits)
+        }) {
             return Err(GameplaySliceError::Unsupported);
         }
-        let remaining_items = candidate.inventory().slots()[usize::from(self.selected)].map_or(0, Stack::count);
+        let remaining_items =
+            candidate.inventory().slots()[usize::from(self.selected)].map_or(0, Stack::count);
         let actor_revision = candidate.actor_report().revision;
-        candidate.commit(); publication.commit();
-        if let (Some(snapshot), Locomotion::Motion(ingress)) = (motion, &mut self.locomotion) { ingress.remember(MotionStamp { snapshot, tick }); }
-        self.visible_drops = visible; self.visible_count = visible_count;
-        self.inventory_state = next.state_id(); self.inventory_clicks = InventoryClickHistory::EMPTY;
+        candidate.commit();
+        publication.commit();
+        if let (Some(snapshot), Locomotion::Motion(ingress)) = (motion, &mut self.locomotion) {
+            ingress.remember(MotionStamp { snapshot, tick });
+        }
+        self.visible_drops = visible;
+        self.visible_count = visible_count;
+        self.inventory_state = next.state_id();
+        self.inventory_clicks = InventoryClickHistory::EMPTY;
         self.install(&packets[..count]);
-        Ok(event.map(|world| ironleaf_integration::fractional_survival::FractionalAction { world, actor_revision, remaining_items }))
+        Ok(event.map(
+            |world| ironleaf_integration::fractional_survival::FractionalAction {
+                world,
+                actor_revision,
+                remaining_items,
+            },
+        ))
     }
     pub(super) fn controlled_entities_tick(&mut self) -> Result<bool, GameplaySliceError> {
         use ironleaf_java::item_entities::ItemEntityPacket as E;
-        let view = self.host.borrow_controlled_snapshot().map_err(authority_motion)?;
+        let view = self
+            .host
+            .borrow_controlled_snapshot()
+            .map_err(authority_motion)?;
         let mut ids = [0; 256];
         let count = view.ground().items().len();
-        if count > ids.len() { return Err(GameplaySliceError::Mapping); }
-        for (slot, item) in ids.iter_mut().zip(view.ground().items()) { *slot = item.id; }
+        if count > ids.len() {
+            return Err(GameplaySliceError::Mapping);
+        }
+        for (slot, item) in ids.iter_mut().zip(view.ground().items()) {
+            *slot = item.id;
+        }
         for item in view.ground().items() {
-            if self.visible_drops[..self.visible_count].contains(&item.id) { continue; }
-            if self.visible_count >= self.visible_drops.len() { return Err(GameplaySliceError::Mapping); }
+            if self.visible_drops[..self.visible_count].contains(&item.id) {
+                continue;
+            }
+            if self.visible_count >= self.visible_drops.len() {
+                return Err(GameplaySliceError::Mapping);
+            }
             let (id, uuid) = Self::drop_identity(item.id, self.player_entity)?;
-            let stack = self.controlled.as_ref().ok_or(GameplaySliceError::Unsupported)?.bindings.stack(item.stack).map_err(|_| GameplaySliceError::Mapping)?;
-            let packets = [OutputPacket::entity(E::Bundle)?, OutputPacket::entity(E::Spawn { id, uuid,
-                position: [f64::from(item.position.x)+0.5, f64::from(item.position.y)+0.25, f64::from(item.position.z)+0.5] })?,
-                OutputPacket::entity(E::Stack { id, stack })?, OutputPacket::entity(E::Bundle)?];
-            let ground_id = item.id; drop(view);
-            self.visible_drops[self.visible_count] = ground_id; self.visible_count += 1; self.install(&packets); return Ok(true);
+            let stack = self
+                .controlled
+                .as_ref()
+                .ok_or(GameplaySliceError::Unsupported)?
+                .bindings
+                .stack(item.stack)
+                .map_err(|_| GameplaySliceError::Mapping)?;
+            let packets = [
+                OutputPacket::entity(E::Bundle)?,
+                OutputPacket::entity(E::Spawn {
+                    id,
+                    uuid,
+                    position: [
+                        f64::from(item.position.x) + 0.5,
+                        f64::from(item.position.y) + 0.25,
+                        f64::from(item.position.z) + 0.5,
+                    ],
+                })?,
+                OutputPacket::entity(E::Stack { id, stack })?,
+                OutputPacket::entity(E::Bundle)?,
+            ];
+            let ground_id = item.id;
+            drop(view);
+            self.visible_drops[self.visible_count] = ground_id;
+            self.visible_count += 1;
+            self.install(&packets);
+            return Ok(true);
         }
         drop(view);
         for id in ids[..count].iter().copied() {
             match self.controlled_effect(ControlledEffect::Pickup(id)) {
                 Ok(_) => return Ok(true),
-                Err(GameplaySliceError::Controlled(ironleaf_integration::fractional_survival::ControlledError::Reach
-                    | ironleaf_integration::fractional_survival::ControlledError::Inventory(ironleaf_sim::inventory::InventoryError::CountCapacity)
-                    | ironleaf_integration::fractional_survival::ControlledError::Ground(ironleaf_sim::ground_items::GroundItemError::PickupDelayed { .. }))) => {},
+                Err(GameplaySliceError::Controlled(
+                    ironleaf_integration::fractional_survival::ControlledError::Reach
+                    | ironleaf_integration::fractional_survival::ControlledError::Inventory(
+                        ironleaf_sim::inventory::InventoryError::CountCapacity,
+                    )
+                    | ironleaf_integration::fractional_survival::ControlledError::Ground(
+                        ironleaf_sim::ground_items::GroundItemError::PickupDelayed { .. },
+                    ),
+                )) => {}
                 Err(error) => return Err(error),
             }
         }
         Ok(false)
     }
     pub(super) fn controlled_mining_tick(&mut self) -> Result<bool, GameplaySliceError> {
-        let ActionTracking::Resource(progress) = &self.sequence else { return Ok(false); };
-        let Some((_, attempt)) = progress.pending_finish() else { return Ok(false); };
-        if attempt.completion_at().is_none_or(|at| self.host.motion_tick().is_none_or(|tick| tick < at)) { return Ok(false); }
-        match self.controlled_effect(ControlledEffect::Harvest { sequence: None, target: attempt.custody().target }) {
+        let ActionTracking::Resource(progress) = &self.sequence else {
+            return Ok(false);
+        };
+        let Some((_, attempt)) = progress.pending_finish() else {
+            return Ok(false);
+        };
+        if attempt
+            .completion_at()
+            .is_none_or(|at| self.host.motion_tick().is_none_or(|tick| tick < at))
+        {
+            return Ok(false);
+        }
+        match self.controlled_effect(ControlledEffect::Harvest {
+            sequence: None,
+            target: attempt.custody().target,
+        }) {
             Ok(_) => Ok(true),
-            Err(GameplaySliceError::Controlled(error)) if client_controlled_action_refusal(&error)
-                && !matches!(error, ironleaf_integration::fractional_survival::ControlledError::Mining(ironleaf_integration::mining_progress::MiningRefusal::NotReady)) =>
-                { self.sequence.cancel_mining(); Ok(false) },
+            Err(GameplaySliceError::Controlled(error))
+                if client_controlled_action_refusal(&error)
+                    && !matches!(
+                        error,
+                        ironleaf_integration::fractional_survival::ControlledError::Mining(
+                            ironleaf_integration::mining_progress::MiningRefusal::NotReady
+                        )
+                    ) =>
+            {
+                self.sequence.cancel_mining();
+                Ok(false)
+            }
             Err(error) => Err(error),
         }
     }
-    pub(super) fn controlled_action(&mut self, value: gameplay::PlayerAction) -> Result<GameplayReport, GameplaySliceError> {
-        let p = packed_position::unpack(value.packed_position); let target = BlockPos { x:p.x,y:p.y,z:p.z };
-        let current = self.block_id(target).map(|id| self.update(value.packed_position,id)).transpose()?;
+    pub(super) fn controlled_action(
+        &mut self,
+        value: gameplay::PlayerAction,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let p = packed_position::unpack(value.packed_position);
+        let target = BlockPos {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+        };
+        let current = self
+            .block_id(target)
+            .map(|id| self.update(value.packed_position, id))
+            .transpose()?;
         let result = if value.action == 3 {
-            match self.controlled_effect(ControlledEffect::Harvest { sequence: Some(value.sequence), target }) {
+            match self.controlled_effect(ControlledEffect::Harvest {
+                sequence: Some(value.sequence),
+                target,
+            }) {
                 Ok(action) => Ok(action.map(SliceOutcome::Broken)),
-                Err(GameplaySliceError::Controlled(ironleaf_integration::fractional_survival::ControlledError::Mining(
-                    ironleaf_integration::mining_progress::MiningRefusal::NotReady))) => {
-                    let ActionTracking::Resource(progress) = &mut self.sequence else { return Err(GameplaySliceError::Unsupported); };
-                    let candidate = self.host.prepare_controlled_pending_finish(progress,value.sequence,target).map_err(authority_motion)?;
-                    commit_controlled_mining(candidate)?.map(|_| None).map_err(ActionRefusal::Mining)
-                },
-                Err(GameplaySliceError::Controlled(error)) if client_controlled_action_refusal(&error) => Err(ActionRefusal::Controlled(error)),
+                Err(GameplaySliceError::Controlled(
+                    ironleaf_integration::fractional_survival::ControlledError::Mining(
+                        ironleaf_integration::mining_progress::MiningRefusal::NotReady,
+                    ),
+                )) => {
+                    let ActionTracking::Resource(progress) = &mut self.sequence else {
+                        return Err(GameplaySliceError::Unsupported);
+                    };
+                    let candidate = self
+                        .host
+                        .prepare_controlled_pending_finish(progress, value.sequence, target)
+                        .map_err(authority_motion)?;
+                    commit_controlled_mining(candidate)?
+                        .map(|_| None)
+                        .map_err(ActionRefusal::Mining)
+                }
+                Err(GameplaySliceError::Controlled(error))
+                    if client_controlled_action_refusal(&error) =>
+                {
+                    Err(ActionRefusal::Controlled(error))
+                }
                 Err(error) => return Err(error),
             }
-        } else if matches!(value.action,0..=2) {
-            let ar = self.host.actor().map_err(authority_motion)?.revision; let wr = self.host.editor().revision();
-            let ActionTracking::Resource(progress) = &mut self.sequence else { return Err(GameplaySliceError::Unsupported); };
+        } else if matches!(value.action, 0..=2) {
+            let ar = self.host.actor().map_err(authority_motion)?.revision;
+            let wr = self.host.editor().revision();
+            let ActionTracking::Resource(progress) = &mut self.sequence else {
+                return Err(GameplaySliceError::Unsupported);
+            };
             match value.action {
-                0 => commit_controlled_mining(self.host.prepare_controlled_start_in_motion(progress,value.sequence,target).map_err(authority_motion)?)?.map(|_|None).map_err(ActionRefusal::Mining),
-                1 => commit_controlled_mining(progress.prepare_direction(value.sequence,target,ar,wr).map_err(GameplaySliceError::Sequence)?)?.map(|_|None).map_err(ActionRefusal::Mining),
-                2 => commit_controlled_mining(self.host.prepare_controlled_cancel(progress,value.sequence,target).map_err(authority_motion)?)?.map(|_|None).map_err(ActionRefusal::Mining),
+                0 => commit_controlled_mining(
+                    self.host
+                        .prepare_controlled_start_in_motion(progress, value.sequence, target)
+                        .map_err(authority_motion)?,
+                )?
+                .map(|_| None)
+                .map_err(ActionRefusal::Mining),
+                1 => commit_controlled_mining(
+                    progress
+                        .prepare_direction(value.sequence, target, ar, wr)
+                        .map_err(GameplaySliceError::Sequence)?,
+                )?
+                .map(|_| None)
+                .map_err(ActionRefusal::Mining),
+                2 => commit_controlled_mining(
+                    self.host
+                        .prepare_controlled_cancel(progress, value.sequence, target)
+                        .map_err(authority_motion)?,
+                )?
+                .map(|_| None)
+                .map_err(ActionRefusal::Mining),
                 _ => unreachable!(),
             }
-        } else { Err(ActionRefusal::UnsupportedItemUse) };
+        } else {
+            Err(ActionRefusal::UnsupportedItemUse)
+        };
         if result.is_err() {
             let receipted = matches!(&self.sequence, ActionTracking::Resource(progress) if progress.last_sequence() == Some(value.sequence));
             if value.sequence > 0 && !receipted {
-                self.sequence.stage_receipt(value.sequence).map_err(GameplaySliceError::Sequence)?.commit();
+                self.sequence
+                    .stage_receipt(value.sequence)
+                    .map_err(GameplaySliceError::Sequence)?
+                    .commit();
             }
-            if let Some(packet) = current { self.install(&[packet]); }
+            if let Some(packet) = current {
+                self.install(&[packet]);
+            }
         }
-        Ok(GameplayReport::Action { sequence:value.sequence,result })
+        Ok(GameplayReport::Action {
+            sequence: value.sequence,
+            result,
+        })
     }
-    pub(super) fn controlled_placement(&mut self, value: gameplay::UseItemOn) -> Result<GameplayReport, GameplaySliceError> {
-        drop(self.sequence.stage_placement(value.sequence).map_err(GameplaySliceError::Sequence)?);
-        let p = packed_position::unpack(value.packed_position); let support=BlockPos{x:p.x,y:p.y,z:p.z};
-        if value.hand > 1 || value.world_border_hit { return Err(GameplaySliceError::Unsupported); }
-        let view = self.host.borrow_controlled_snapshot().map_err(authority_motion)?;
-        let either_held = [usize::from(self.selected),40].iter().any(|slot| view.actor().inventory.slots()[*slot].is_some());
-        let opens = value.hand == 0 && !(self.locomotion.controls().crouching && either_held)
+    pub(super) fn controlled_placement(
+        &mut self,
+        value: gameplay::UseItemOn,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        drop(
+            self.sequence
+                .stage_placement(value.sequence)
+                .map_err(GameplaySliceError::Sequence)?,
+        );
+        let p = packed_position::unpack(value.packed_position);
+        let support = BlockPos {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+        };
+        if value.hand > 1 || value.world_border_hit {
+            return Err(GameplaySliceError::Unsupported);
+        }
+        let view = self
+            .host
+            .borrow_controlled_snapshot()
+            .map_err(authority_motion)?;
+        let either_held = [usize::from(self.selected), 40]
+            .iter()
+            .any(|slot| view.actor().inventory.slots()[*slot].is_some());
+        let opens = value.hand == 0
+            && !(self.locomotion.controls().crouching && either_held)
             && view.world().block(support).ok() == Some(view.config().profile().states()[5])
             && view.context() == ControlledMenuContext::Player;
         drop(view);
-        if opens { return self.controlled_open_table(support,value.sequence); }
-        match self.controlled_effect(ControlledEffect::Placement { sequence:value.sequence,support,face:value.face,offhand:value.hand==1 }) {
-            Ok(action) => Ok(GameplayReport::Action { sequence:value.sequence,result:Ok(action.map(SliceOutcome::Placed)) }),
-            Err(GameplaySliceError::Controlled(error)) if client_controlled_action_refusal(&error) => {
+        if opens {
+            return self.controlled_open_table(support, value.sequence);
+        }
+        match self.controlled_effect(ControlledEffect::Placement {
+            sequence: value.sequence,
+            support,
+            face: value.face,
+            offhand: value.hand == 1,
+        }) {
+            Ok(action) => Ok(GameplayReport::Action {
+                sequence: value.sequence,
+                result: Ok(action.map(SliceOutcome::Placed)),
+            }),
+            Err(GameplaySliceError::Controlled(error))
+                if client_controlled_action_refusal(&error) =>
+            {
                 // Correction derives from current authoritative cells, never the
                 // intended replacement. Sequence publication follows encoding.
-                let inventory=self.snapshot(self.inventory_state,self.count()?)?;
-                let hit=self.block_id(support).map(|id|self.update(value.packed_position,id)).transpose()?;
-                self.sequence.stage_receipt(value.sequence).map_err(GameplaySliceError::Sequence)?.commit();
-                if let Some(hit)=hit {self.install(&[hit,inventory]);} else {self.install(&[inventory]);}
-                Ok(GameplayReport::Action{sequence:value.sequence,result:Err(ActionRefusal::Controlled(error))})
-            },
-            Err(error)=>Err(error),
+                let inventory = self.snapshot(self.inventory_state, self.count()?)?;
+                let hit = self
+                    .block_id(support)
+                    .map(|id| self.update(value.packed_position, id))
+                    .transpose()?;
+                self.sequence
+                    .stage_receipt(value.sequence)
+                    .map_err(GameplaySliceError::Sequence)?
+                    .commit();
+                if let Some(hit) = hit {
+                    self.install(&[hit, inventory]);
+                } else {
+                    self.install(&[inventory]);
+                }
+                Ok(GameplayReport::Action {
+                    sequence: value.sequence,
+                    result: Err(ActionRefusal::Controlled(error)),
+                })
+            }
+            Err(error) => Err(error),
         }
     }
-    fn controlled_open_table(&mut self, target:BlockPos, sequence:i32)->Result<GameplayReport,GameplaySliceError>{
-        let request=self.host.controlled_request().map_err(authority_motion)?;
-        let controlled=self.controlled.as_mut().ok_or(GameplaySliceError::Unsupported)?;
-        let stamp=controlled.binding.current().map_err(|_|GameplaySliceError::Mapping)?;
-        if stamp.kind()!=ControlledMenuKind::Player{return Err(GameplaySliceError::Unsupported);}
-        let candidate=self.host.prepare_controlled_inventory(request,ControlledAction::OpenTable(target)).map_err(authority_motion)?;
-        let projection=controlled.bindings.project_prepared(&candidate).map_err(|_|GameplaySliceError::Mapping)?;
-        let publication=controlled.binding.prepare_open_table(stamp).map_err(|_|GameplaySliceError::Mapping)?;
-        let next=publication.publication();
-        let open=controlled.wire.lifecycle(next,true)?;
-        let inventory=Self::controlled_content(&projection,next,self.limits.inventory)?;
-        let receipt=self.sequence.stage_receipt(sequence).map_err(GameplaySliceError::Sequence)?;
-        candidate.commit();publication.commit();receipt.commit();
-        self.sequence.cancel_mining();self.inventory_state=next.state_id();self.inventory_clicks=InventoryClickHistory::EMPTY;
-        self.install(&[open,inventory]);
-        Ok(GameplayReport::Action{sequence,result:Ok(None)})
+    fn controlled_open_table(
+        &mut self,
+        target: BlockPos,
+        sequence: i32,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let request = self.host.controlled_request().map_err(authority_motion)?;
+        let controlled = self
+            .controlled
+            .as_mut()
+            .ok_or(GameplaySliceError::Unsupported)?;
+        let stamp = controlled
+            .binding
+            .current()
+            .map_err(|_| GameplaySliceError::Mapping)?;
+        if stamp.kind() != ControlledMenuKind::Player {
+            return Err(GameplaySliceError::Unsupported);
+        }
+        let candidate = self
+            .host
+            .prepare_controlled_inventory(request, ControlledAction::OpenTable(target))
+            .map_err(authority_motion)?;
+        let projection = controlled
+            .bindings
+            .project_prepared(&candidate)
+            .map_err(|_| GameplaySliceError::Mapping)?;
+        let publication = controlled
+            .binding
+            .prepare_open_table(stamp)
+            .map_err(|_| GameplaySliceError::Mapping)?;
+        let next = publication.publication();
+        let open = controlled.wire.lifecycle(next, true)?;
+        let inventory = Self::controlled_content(&projection, next, self.limits.inventory)?;
+        let receipt = self
+            .sequence
+            .stage_receipt(sequence)
+            .map_err(GameplaySliceError::Sequence)?;
+        candidate.commit();
+        publication.commit();
+        receipt.commit();
+        self.sequence.cancel_mining();
+        self.inventory_state = next.state_id();
+        self.inventory_clicks = InventoryClickHistory::EMPTY;
+        self.install(&[open, inventory]);
+        Ok(GameplayReport::Action {
+            sequence,
+            result: Ok(None),
+        })
     }
 }
