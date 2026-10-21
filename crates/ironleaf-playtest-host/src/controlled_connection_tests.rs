@@ -1604,6 +1604,8 @@ mod fault_authority {
         fault: Fault,
         armed: Rc<Cell<bool>>,
         requests: Rc<Cell<usize>>,
+        #[cfg(feature = "native-http")]
+        retirement_request: Option<Rc<Cell<Option<ControlledRequest>>>>,
     }
     impl<A: SessionAuthority> Gate<A> {
         pub(super) fn new(
@@ -1619,7 +1621,17 @@ mod fault_authority {
                 fault,
                 armed,
                 requests,
+                #[cfg(feature = "native-http")]
+                retirement_request: None,
             }
+        }
+        #[cfg(feature = "native-http")]
+        pub(super) fn observe_retirement_request(
+            mut self,
+            request: Rc<Cell<Option<ControlledRequest>>>,
+        ) -> Self {
+            self.retirement_request = Some(request);
+            self
         }
     }
     impl<A: SessionAuthority> SessionAuthority for Gate<A> {
@@ -1634,6 +1646,10 @@ mod fault_authority {
             SessionAuthority::legacy_intent(&mut self.inner, intent)
         }
         fn borrow_controlled_snapshot(&self) -> Result<ControlledSnapshot<'_>, AE> {
+            #[cfg(feature = "native-http")]
+            if let Some(request) = &self.retirement_request {
+                request.set(Some(SessionAuthority::controlled_request(&self.inner)?));
+            }
             SessionAuthority::borrow_controlled_snapshot(&self.inner)
         }
         fn controlled_request(&self) -> Result<ControlledRequest, AE> {
@@ -2164,6 +2180,10 @@ fn source_frozen_and_internal_preparation_faults_after_request_publish_nothing()
                         .map_err(show)?
                         .as_bytes(),
                     )
+                }
+                #[cfg(feature = "native-http")]
+                Point::Retirement => {
+                    return Err("retirement belongs to the closed-release fault matrix".into());
                 }
             };
             assert!(result.is_err(), "{point:?}/{fault:?}");
@@ -3921,6 +3941,7 @@ fn retirement_connection<'a>(
     armed: Rc<std::cell::Cell<bool>>,
     drops: Rc<std::cell::Cell<usize>>,
     io: Rc<std::cell::Cell<usize>>,
+    request: Rc<std::cell::Cell<Option<ControlledRequest>>>,
 ) -> Result<
     BoundedConnection<RetirementTransport, fault_authority::Gate<ResidentAuthority<'a>>>,
     String,
@@ -3945,7 +3966,8 @@ fn retirement_connection<'a>(
         Fault::Frozen,
         armed,
         Rc::new(std::cell::Cell::new(0)),
-    );
+    )
+    .observe_retirement_request(request);
     let bootstrap = CandidateBootstrap::new_controlled_motion(
         gate,
         bindings,
@@ -4006,16 +4028,19 @@ fn typed_release_open_and_retirement_failure_retain_complete_earned_custody_and_
             let armed = Rc::new(Cell::new(true));
             let drops = Rc::new(Cell::new(0));
             let io = Rc::new(Cell::new(0));
-            let mut connection =
-                retirement_connection(&mut resident, armed.clone(), drops.clone(), io.clone())?;
+            let observed_request = Rc::new(Cell::new(None));
+            let mut connection = retirement_connection(
+                &mut resident,
+                armed.clone(),
+                drops.clone(),
+                io.clone(),
+                observed_request.clone(),
+            )?;
             let physical =
                 retirement_physical!(connection.bootstrap().gameplay().controlled_snapshot());
-            let request = connection
-                .bootstrap()
-                .gameplay()
-                .host()
-                .controlled_request()
-                .map_err(show)?;
+            let request = observed_request
+                .get()
+                .ok_or("initial actual authority request was not observed")?;
             if closed {
                 connection.close();
             }
@@ -4060,19 +4085,12 @@ fn typed_release_open_and_retirement_failure_retain_complete_earned_custody_and_
             );
             assert_eq!(drops.get(), usize::from(closed));
             assert_eq!(io.get(), 0);
+            observed_request.set(None);
             assert_eq!(
                 retirement_physical!(connection.bootstrap().gameplay().controlled_snapshot()),
                 physical
             );
-            assert_eq!(
-                connection
-                    .bootstrap()
-                    .gameplay()
-                    .host()
-                    .controlled_request()
-                    .map_err(show)?,
-                request
-            );
+            assert_eq!(observed_request.get(), Some(request));
             // Only the explicit test fault is disarmed. Legitimate custody was
             // never repaired, reloaded, refilled or replaced to allow release.
             armed.set(false);
