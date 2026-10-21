@@ -986,13 +986,22 @@ impl<T: CandidateTransport> DiagnosticConnection<T> {
                     self.bootstrap.player_entity_id(),
                 )
                 .map_err(DiagnosticError::PlayControl)?;
-                if self.play_started {
-                    if let ironleaf_java::play_controls::AdvisoryControl::Sprint { active } =
-                        control
-                    {
+                if let ironleaf_java::play_controls::AdvisoryControl::Sprint { active } = control {
+                    if self.play_started {
                         self.bootstrap
                             .trusted_sprint(active)
                             .map_err(DiagnosticError::Bootstrap)?;
+                    } else if self.bootstrap.loaded() {
+                        // The client is loaded, but initial admission still
+                        // owns physical state. Merge only ordered intent into the
+                        // same bounded advisory slot used by PlayerInput. A later
+                        // full input replaces it; a later sprint changes one bit.
+                        let controls = self.bootstrap.gameplay().ground_controls();
+                        let current = (u8::from(controls.jump_requested) << 4)
+                            | (u8::from(controls.crouching) << 5)
+                            | (u8::from(controls.sprinting) << 6);
+                        let flags = self.initial_player_input.get_or_insert(current);
+                        *flags = (*flags & !64) | if active { 64 } else { 0 };
                     }
                 }
             } else if packet.id == 0x0d {
