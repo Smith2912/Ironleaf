@@ -998,15 +998,40 @@ fn framed_empty_inventory_earns_both_pickaxes_builds_and_reconnects_same_residen
     let mut bytes = &output.output[placement_output_start..];
     let mut updates = Vec::new();
     while !bytes.is_empty() {
-        let frame = decode_uncompressed(bytes, FrameLimits { maximum_body_bytes:262144, maximum_length_prefix_bytes:5 }).map_err(show)?.ok_or("partial placement frame")?;
+        let frame = decode_uncompressed(
+            bytes,
+            FrameLimits {
+                maximum_body_bytes: 262144,
+                maximum_length_prefix_bytes: 5,
+            },
+        )
+        .map_err(show)?
+        .ok_or("partial placement frame")?;
         if frame.id == 0x08 {
-            if let gameplay::ClientboundGameplay::BlockUpdate { packed_position, state_id } = gameplay::decode_clientbound(frame.id, frame.payload, GameplayLimits { maximum_payload_bytes:64 }).map_err(show)? {
-                updates.push((packed_position,state_id));
+            if let gameplay::ClientboundGameplay::BlockUpdate {
+                packed_position,
+                state_id,
+            } = gameplay::decode_clientbound(
+                frame.id,
+                frame.payload,
+                GameplayLimits {
+                    maximum_payload_bytes: 64,
+                },
+            )
+            .map_err(show)?
+            {
+                updates.push((packed_position, state_id));
             }
         }
         bytes = &bytes[frame.consumed..];
     }
-    assert_eq!(updates, vec![(ironleaf_java::packed_position::pack(target.x,target.y,target.z).map_err(show)?,12)]);
+    assert_eq!(
+        updates,
+        vec![(
+            ironleaf_java::packed_position::pack(target.x, target.y, target.z).map_err(show)?,
+            12
+        )]
+    );
     drop(output);
     let view = connection
         .bootstrap()
