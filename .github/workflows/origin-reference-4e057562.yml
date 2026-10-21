@@ -154,6 +154,12 @@ jobs:
                   print(base64.b64encode(data[offset:offset + 24576]).decode("ascii"), flush=True)
               print(marker + "_END " + str(len(data)) + " " + sha, flush=True)
           
+          def export_transfer(result, code, present):
+              transfer = (result.get("controller") or {}).get("export", {}).get("transfer")
+              require(not (code == 0 and result.get("passed") is True)
+                      or (present and type(transfer) is dict), "successful_export_present_and_bound_required")
+              return transfer
+          
           def stream_file(path, cap, marker, deadline, expected=None):
               # All writer processes have exited before this transfer; no extraction/copy.
               before = path.lstat()
@@ -268,9 +274,8 @@ jobs:
                       stream_file(record, 8388608 if (name, marker) in diagnostics else 1048576,
                                   "IRONLEAF_REFERENCE_" + marker + "_V1", transport_end)
               export = path.parent / "origin-export.tar"
+              transfer = export_transfer(result, code, export.exists())
               if export.exists():
-                  transfer = (result.get("controller") or {}).get("export", {}).get("transfer")
-                  require(result.get("passed") is not True or type(transfer) is dict, "successful_export_transfer_required")
                   stream_file(export, 16777216, "IRONLEAF_REFERENCE_TAR_V1", transport_end, transfer)
               require(code == 0 and result.get("passed") is True, "original_worker_not_successful")
               return 0
