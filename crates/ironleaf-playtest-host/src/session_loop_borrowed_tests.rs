@@ -33,6 +33,10 @@ fn show(error: impl fmt::Debug) -> String {
 }
 fn resident() -> Result<ResidentSurvivalSession, String> {
     let (owner, policy) = saved_stamp_tests::fixture()?;
+    let owner = owner
+        .with_policy(ironleaf_session_policy::SessionPolicy::Railway60)
+        .map_err(show)?;
+    assert_eq!(owner.policy(), ironleaf_session_policy::SessionPolicy::Railway60);
     for _ in 0..32 {
         let root = std::env::temp_dir().join(format!(
             "ironleaf-driver-{}-{}",
