@@ -245,7 +245,8 @@ fn framed_empty_inventory_earns_both_pickaxes_builds_and_reconnects_same_residen
     click(&mut connection,&trace,41,0,0,&[(41,item(107,1))],None)?;close_menu(&mut connection,&trace)?;
     gameplay(&mut connection,&trace,ServerboundGameplay::SelectedSlot(4))?;
     mine(&mut connection,&trace,position(3,1,1),&mut sequence)?;
-    gameplay(&mut connection,&trace,ServerboundGameplay::SelectedSlot(2))?;
+    assert_eq!(content(&trace)?.content.slots[37],item(105,1));
+    gameplay(&mut connection,&trace,ServerboundGameplay::SelectedSlot(1))?;
     let support=position(2,0,4);let target=position(2,1,4);
     let before_world=connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?.world().capture_projection_source(4096).map_err(show)?;
     place(&mut connection,&trace,support,&mut sequence)?;
@@ -254,6 +255,7 @@ fn framed_empty_inventory_earns_both_pickaxes_builds_and_reconnects_same_residen
     let after_world=view.world().capture_projection_source(4096).map_err(show)?;
     assert_eq!(after_world.entries.len(),before_world.entries.len()+1);
     for &(cell,state) in &before_world.entries{assert_eq!(after_world.entries.iter().find(|entry|entry.0==cell).map(|entry|entry.1),Some(state));}
+    assert_eq!(view.actor().inventory.slots()[1],None);
     assert_eq!(view.actor().inventory.slots()[2],None);
     assert_eq!(view.actor().inventory.slots()[3].and_then(|stack|stack.wear()).map(|wear|wear.damage()),Some(3));
     assert_eq!(view.actor().inventory.slots()[4].and_then(|stack|stack.wear()).map(|wear|wear.damage()),Some(1));
