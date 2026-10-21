@@ -1,0 +1,67 @@
+# LOCAL PROPOSAL ONLY. Publishing the reviewed fresh branch would trigger ONE job.
+name: Ironleaf exact socketentryfbc446a8 Linux qualification
+on:
+  push:
+    branches: [codex/actions-qualification-controlledsocketentryfbc446a8-20261021-01]
+permissions:
+  contents: read
+cache-mode: none
+concurrency:
+  group: ironleaf-controlledsocketentryfbc446a8-one-qualification-20261021
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event.created == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout the reviewed automation commit
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: automation
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Checkout only the exact accepted original source
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: fbc446a88797634d94b739a892d64521ae1e3412
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the immutable proposal manifest and helper bytes
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, json, pathlib
+          root = pathlib.Path('automation')
+          raw = (root / '.github/scripts/socketentryfbc446a8-run-manifest.json').read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == '19d33114bd8bc715554877bc7638bc514ff500c03b525ec3a94bcf840f42e8f5'
+          data = json.loads(raw)
+          assert data['status'] == 'PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_NEW_APPROVAL'
+          assert data['source'] == 'fbc446a88797634d94b739a892d64521ae1e3412'
+          assert data['source_tree'] == '6cadee8e3bf62adff84fc4b851435c375cf96fc2'
+          assert data['job_count'] == 1 and data['job_timeout_minutes'] == 45
+          for item in data['helpers']:
+              raw = (root / item['path']).read_bytes()
+              assert len(raw) == item['bytes']
+              assert hashlib.sha256(raw).hexdigest() == item['sha256']
+          print('Exact proposed helper bytes verified; original source and activation gates unchanged.')
+          PYTHON
+      - name: Bounded setup and exact source native qualification
+        timeout-minutes: 40
+        shell: bash
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -u automation/.github/scripts/qualify_socketentryfbc446a8.py
+# No dispatch, schedule, matrix, services, environment secrets, uploads, cache,
+# package registry publication, self-hosted runner, automatic retry or deployment.
+# One 45-minute JOB cap includes checkout, verification, setup, checks and post-job work.
