@@ -626,3 +626,37 @@ fn internal_delayed_harvest_tick_failure_keeps_pending_attempt_and_clock()->Resu
         assert_eq!(SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?),before);
     }Ok(())
 }
+
+#[test]
+fn framed_partial_output_failure_keeps_committed_ground_item_for_reconnect_pickup()->Result<(),String>{
+    let mut resident=earned_resident()?;let(mut connection,trace)=connect(&mut resident)?;
+    let target=position(1,1,2);let packed=ironleaf_java::packed_position::pack(target.x,target.y,target.z).map_err(show)?;
+    gameplay(&mut connection,&trace,ServerboundGameplay::Action(PlayerAction{action:0,packed_position:packed,face:1,sequence:1}))?;
+    connection.tick().map_err(show)?;pump(&mut connection)?;
+    let finish=ServerboundGameplay::Action(PlayerAction{action:3,packed_position:packed,face:1,sequence:2});
+    let bytes=gameplay::encode_serverbound(&finish,GameplayLimits{maximum_payload_bytes:64}).map_err(show)?;
+    let framed=encode_uncompressed(finish.id(),bytes.as_bytes(),FrameLimits{maximum_body_bytes:4096,maximum_length_prefix_bytes:5}).map_err(show)?;
+    let drained=trace.borrow().output.len();trace.borrow_mut().write_cap=1;trace.borrow_mut().incoming.push_back(framed);
+    // Stop after the semantic effect and one byte of the original output plan.
+    for _ in 0..64{
+        connection.poll().map_err(show)?;
+        if connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?.world().block(target).map_err(show)?==BlockState(0){break;}
+    }
+    trace.borrow_mut().write_cap=0;
+    let view=connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
+    assert_eq!(view.world().block(target).map_err(show)?,BlockState(0));assert_eq!(view.ground().items().len(),1);
+    assert!(view.actor().inventory.slots().iter().all(Option::is_none));let committed=SavedSourceStamp::observe(&view);drop(view);
+    for _ in 0..8{connection.poll().map_err(show)?;}
+    assert!(connection.observation().pending_output_bytes>0);assert!(trace.borrow().output.len()-drained<64);
+    assert_eq!(SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?),committed);
+    trace.borrow_mut().fail_writes=true;
+    assert!(connection.poll().is_err());assert!(connection.is_closed());connection.release_closed().map_err(|(_,error)|show(error))?;
+    assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?),committed);
+    let(mut resumed,retrace)=connect(&mut resident)?;
+    for _ in 0..3{resumed.tick().map_err(show)?;pump(&mut resumed)?;}
+    let view=resumed.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
+    assert_eq!(view.world().block(target).map_err(show)?,BlockState(0));assert!(view.ground().items().is_empty());
+    assert_eq!(view.actor().inventory.slots().iter().flatten().map(|stack|stack.count()).sum::<u32>(),1);
+    assert_eq!(content(&retrace)?.content.slots[36],item(101,1));drop(view);
+    resumed.close();resumed.release_closed().map_err(|(_,error)|show(error))?;Ok(())
+}
