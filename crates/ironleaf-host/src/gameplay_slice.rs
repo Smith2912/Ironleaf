@@ -3447,8 +3447,7 @@ mod history_storage_tests {
     use super::*;
 
     #[test]
-    fn replay_owner_bounds_by_value_layout_and_reserves_fallibly_before_use()
-    -> Result<(), String>
+    fn replay_owner_bounds_by_value_layout_and_reserves_fallibly_before_use() -> Result<(), String>
     {
         // The full16-entry value stays intact on the heap. Its parent controller
         // must not regain that array's previous by-value return/copy footprint.
@@ -3492,7 +3491,8 @@ mod history_storage_tests {
         staged.length = MAXIMUM_PIPELINED_INVENTORY_CLICKS;
         // Discarding a staged copy leaves the sole owner's full metadata intact.
         assert_eq!(history.length, 0);
-        let last = staged.entries[MAXIMUM_PIPELINED_INVENTORY_CLICKS - 1].ok_or("full candidate")?;
+        let last =
+            staged.entries[MAXIMUM_PIPELINED_INVENTORY_CLICKS - 1].ok_or("full candidate")?;
         let complete = format!("{staged:?}");
         *history = staged;
         assert_eq!(history.length, MAXIMUM_PIPELINED_INVENTORY_CLICKS);
