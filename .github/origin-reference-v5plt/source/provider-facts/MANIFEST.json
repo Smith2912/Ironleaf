@@ -1,0 +1,122 @@
+{
+  "candidate_packet": {
+    "bytes": 2149,
+    "directory": "REF_HOST_PYTHON_AMD64_PLT_CANDIDATE-20261021",
+    "payloads": [
+      {
+        "bytes": 24790,
+        "path": "elf_inventory.py",
+        "sha256": "52d5e2b7ea60aef55b0f245d8a0dd67a371aba68fe4e84d60332e56684e50339"
+      },
+      {
+        "bytes": 2190,
+        "path": "FIXED_CHECK_PLAN.json",
+        "sha256": "75ba6928bd2252b54842c337304472bfe69135ceed45f6b2e352c692f3d7f735"
+      },
+      {
+        "bytes": 39639,
+        "path": "host_python_collector.py",
+        "sha256": "df7784890b42a5778a072ff1c53ba3fd8324b430fa766766a77bafc293a80df9"
+      },
+      {
+        "bytes": 40701,
+        "path": "profile_contract.py",
+        "sha256": "bc8dbb55a90e3f33d0c9e2e3a9e0a43527b43e645b56f15fe4d18d3021d068eb"
+      },
+      {
+        "bytes": 15029,
+        "path": "provider_view.py",
+        "sha256": "ce1de8b1a98ef08a68548517822cf3c7199e9ed599472256c103e8ea3206a2e3"
+      },
+      {
+        "bytes": 7164,
+        "path": "README.md",
+        "sha256": "e8e3256d3aa6a99cf58c79fc71f8a856da4ced854db8074d1386c03addcf4ddb"
+      },
+      {
+        "bytes": 5081,
+        "path": "STATIC_SOURCE_PROOF.json",
+        "sha256": "219c2450464f23423339fedbbcfcd97342eea7597ff8ea9689f96a88bd7ea587"
+      },
+      {
+        "bytes": 5626,
+        "path": "static_source_review.py",
+        "sha256": "ca3d86fa3b77a4daca4fae9b707ec4b9e1015e97fbe5bb28154d6d233ea0cdba"
+      },
+      {
+        "bytes": 16223,
+        "path": "test_amd64_plt.py",
+        "sha256": "80f4930e1a583b298556a9815678f686e140e16f72ffab65e8fddc7b85a23fd5"
+      }
+    ],
+    "sha256": "4412b4f20a354dcd32083af78169229cca211247c1d1d8942c8bf45b73727f91"
+  },
+  "destination": "Same7provider-facts namesinNEWcapture-v7 ONLY; requiredWorldgenJREv2/worker/capsulederivative remainsseparate.",
+  "execution_authority": "None; ROOTreviewsnewfocused10/consumermodel/runpacket",
+  "facts_files": [
+    {
+      "bytes": 5732,
+      "path": "CONSUMER_API.json",
+      "sha256": "e2efe9391bfba57b7126587581bf1286c4186d0509655a85eab948b573e074c6"
+    },
+    {
+      "bytes": 1362,
+      "path": "CONTAINER_VIEW_MANIFEST.json",
+      "sha256": "2c777b780edc6aa4ff79acd6d6ebd97fd454a93bd95887cb2724b4ef5d4794f8"
+    },
+    {
+      "bytes": 4000,
+      "path": "ELF_READER_CONTRACT.json",
+      "sha256": "209b0421fff1aad0b3f1eaa449cf4cdba9be78e83d081dcbe11ae137dcf2c27e"
+    },
+    {
+      "bytes": 3150,
+      "path": "INTEGRATION_CONTRACT.json",
+      "sha256": "5a8a5f07f8cdb5cc67aff7df78c2caa4a5f8db1a89bb59597ff3438124d260a5"
+    },
+    {
+      "bytes": 1702,
+      "path": "LIVE_BIND_CONTRACT.json",
+      "sha256": "ef9ce137350e6a20012d91061f5354c16280fa5af6d8e569aca9b2f57165aa04"
+    },
+    {
+      "bytes": 4299,
+      "path": "SOURCE_CONTRACT.json",
+      "sha256": "86fde71ae60e3526f634423e8b70dc9ddaf371c0ddf47dd906dcac956379723b"
+    }
+  ],
+  "facts_payload_bytes_excluding_self": 20245,
+  "loader_compatibility_attested": false,
+  "manifest_self_excluded": true,
+  "owner": "01a15ebd-410a-7002-a231-018f44633775",
+  "predecessor_facts_manifest_sha256": "7784bf0d45aebc3d67f5d75f03f8b8c703d06e2d66feff0ab751e19167c73b1c",
+  "production_files": [
+    {
+      "bytes": 24790,
+      "path": "elf_inventory.py",
+      "sha256": "52d5e2b7ea60aef55b0f245d8a0dd67a371aba68fe4e84d60332e56684e50339",
+      "worker_path": "elf_inventory.py"
+    },
+    {
+      "bytes": 39639,
+      "path": "host_python_collector.py",
+      "sha256": "df7784890b42a5778a072ff1c53ba3fd8324b430fa766766a77bafc293a80df9",
+      "worker_path": "provider/host_python_collector.py"
+    },
+    {
+      "bytes": 40701,
+      "path": "profile_contract.py",
+      "sha256": "bc8dbb55a90e3f33d0c9e2e3a9e0a43527b43e645b56f15fe4d18d3021d068eb",
+      "worker_path": "provider/profile_contract.py"
+    },
+    {
+      "bytes": 15029,
+      "path": "provider_view.py",
+      "sha256": "ce1de8b1a98ef08a68548517822cf3c7199e9ed599472256c103e8ea3206a2e3",
+      "worker_path": "provider/provider_view.py"
+    }
+  ],
+  "runtime_admitted": false,
+  "schema": "ironleaf-provider-V5-facts-handoff-manifest-v1",
+  "status": "SOURCE_ONLY_NEW10_UNRUN"
+}

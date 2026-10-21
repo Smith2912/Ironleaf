@@ -1,0 +1,62 @@
+{
+  "constructor": "HostPythonCollector(elf_inventory.parse_elf_reader, started_monotonic=ORIGINAL_STARTED, relocatable_parser=elf_inventory.parse_relocatable_data_reader)",
+  "constructor_keyword_required": "relocatable_parser; no default or fallback",
+  "diagnostic_reuse": "Existingv6 result_bytes cachedcontext<=8192 within128KiBworkerreport remains; no reread/search/reset, fullbasefailuretakespriority. ActualV4failedlibmcontext retained; no provider/runtime admission.",
+  "loading": "Copy exact4production modules from4412 packet; verify every source length/hash before explicit own-module loading. Both parser callbacks and shared PLT validator come from same pinned fullELF module. No finder/package install/unpinned import.",
+  "mandatory_callers_from_prior408278": {
+    "jre_inventory.py": "NEWowned derivative: schema ironleaf-staged-jre-inventory-v2, exact11 ELFkeys includingamd64_plt; sharedvalidator(value,actualsize), chainElfErrorasInventoryError. Propagateactualsize at _validate_rows and _hash_and_elf; retainwholecertificateinJREmanifest. Do notdropfield/acceptarbitraryextras/substituteNone.",
+    "provider-facts": "Copyexact7V5facts; preserve priorV4 facts andworker408 freeze.",
+    "run_worker.py": "Existing mandatoryrelocatable callback and sameSTARTED remain. Exactcodec make_spec suppliesV5; source manifest/entrycontroller binding regenerated.",
+    "worker_callbacks.py": "Samecollector/spec/augment/snapshot/view APIs. Bothcapsules embed fullnewELF/newview and requiredJREderivative; fresh modulehashes/AST/compressed sizes."
+  },
+  "producer_lifecycle": [
+    "Use original caller hardwatchdog and absolute start; one collector only.",
+    "inspect_docker_tool FIRST, inspect_python(spec), optional augment_native(new_spec), snapshot; same instance, deadline and ledger throughout.",
+    "No reset, pause, retry, fallback, skip, widened resource or competing timer.",
+    "Capture initial provider guard qualifies before first Docker mutation/artifact download/Java; no separate new profile job. Actual container view must be proved before Java."
+  ],
+  "profile_wire": {
+    "PLT_certificate": "Exact3tag values, entrycount, mappedfileoffset/filebytes, all boundedLOADdescriptors(index/offset/vaddr/filesz/memsz/permissions/alignment). Numeric fields exactint; adds_provider_edges/instruction_relocation_validation/loader_compatibility_attested allfalse. Structureonly, no instruction/relocation/loader proof.",
+    "certificate": "Full file SHA/bytes, bounded raw header+hash, section descriptors/table hash, bounded section-name table bytes+hash, four initial FD/name identities and strict nine-integer file-late identity, held parent before/after and directory-inventory late identities.",
+    "certificate_list": "Zero or one certificate; complete set exactly matches DATA file rows. Empty is valid only when literal DATA source is absent.",
+    "elf_objects": "Every runtime ELFrow now requires amd64_plt=None|typedstructuralcertificate; existing graph fields unchanged. DATA never becomes a runtime object.",
+    "flags": "runtime_admitted=false, provenance_attested=false, reference_attempt_started=false",
+    "identity_order": [
+      "dev",
+      "ino",
+      "mode(fullstat)",
+      "uid",
+      "gid",
+      "nlink",
+      "size",
+      "mtime_ns",
+      "ctime_ns"
+    ],
+    "literal_data_source": "/usr/lib/python3.12/config-3.12-x86_64-linux-gnu/python.o",
+    "new_file_kind": "stdlib_relocatable_data",
+    "new_required_fields": [
+      "nonloader_data_policy",
+      "relocatable_data_certificates",
+      "amd64_plt_policy"
+    ],
+    "policy_binding": "Both new flat policy dictionaries use exactkeys/scalar types+canonicalJSON at codec spec/profile and producer spec ingress; no bool/int/float substitutions.",
+    "role": "nonloader_relocatable_data",
+    "runtime_objects": "DATA is excluded; strict ELF2/3 graph and reachability remain unchanged.",
+    "schema": "ironleaf-host-python-profile-v5",
+    "status": "COLLECTED_DECLARED_ELF_CLOSURE"
+  },
+  "pure_exports": {
+    "elf_edges": "Only validated runtime DT_NEEDED/PT_INTERP and JRE external seed edges. DATA never contributes an edge or seed.",
+    "elf_inventory.validate_amd64_plt_metadata": "(value,size)->None or ElfError; value is explicitNone or exact typed PLTcertificate, sizeactualELFfilebytes. Pure/noIO/no mutation. JREmusttranslate ElfError to InventoryError.",
+    "live_mount_plan": "Existing (profile,spec,*,provider_bind_budget) signature; one complete readonly/nonrecursive STD directory, finite native file binds, zero regular payload copies. DATA is retained inside the STD group.",
+    "make_spec": "Existing signature unchanged; explicitV5 adds typed flat amd64_plt_policy and retains nonloader_data_policy/fullnewELF SHA. Regenerate initial/augmented specs through exactcodec.",
+    "profile_sha256": "Existing canonical metadata digest excluding manifest_sha256.",
+    "provider_view.make_view": "Existing signature; requiresV5 profile. View schema remainsv1; actual namespace verifier/helpers unchanged.",
+    "spec_sha256": "Existing canonical metadata digest.",
+    "staging_bindings": "Metadata compatibility API only. Use live_mount_plan for mounts; never expand stdlib into per-file binds.",
+    "validate_profile": "Existing signature; validatesV5 metadata, both exacttyped policies, DATA and AMD64PLT certificates and separate runtimegraph; no external truth/loader attestation."
+  },
+  "schema": "ironleaf-live-provider-consumer-API-v5",
+  "status": "SOURCE_ONLY_FOCUSED10_UNRUN",
+  "unproved": "All10newmodels UNRUN. ActualPLTtuple/mapping/fullSHA, completeprovider/DATAcertificate, JREv2/fullworkerqualification, namespace, Java/capture/generation/clientacceptance unproved."
+}

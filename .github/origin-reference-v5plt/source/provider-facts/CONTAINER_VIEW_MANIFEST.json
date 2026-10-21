@@ -1,0 +1,27 @@
+{
+  "API": "make_view(profile,plan); digest(view); verify_view(view,expected_digest,deadline,mount_rows)",
+  "allocation": {
+    "compilers": 0,
+    "host_collection": 0,
+    "new_runtime": 0
+  },
+  "changes": "Onlymake_view hostschemaV4->V5/errorlabel andmoduledoc updated fromb634view; actualverifier/helpers byteidentical. DATA/completeSTDinventory retained, PLTcertificate boundthroughwholeprofiledigest.",
+  "legacy_tests": "Old13view/20providerresults remainboundtooldsource; new10PLTmethodsincludeV5projection modelsUNRUN. No actualhost/containerproof.",
+  "original_module": {
+    "bytes": 14948,
+    "sha256": "097b0d22d78b553324f8b153ef3b2daeb0fb02621ed42e7532ba080a7a717bed"
+  },
+  "predecessor_module": {
+    "bytes": 15029,
+    "sha256": "e4747229e6e57831cc15b2f4b258746cf2d85a1af766c8f0af5237d853338ef2"
+  },
+  "production_file": {
+    "bytes": 15029,
+    "sha256": "ce1de8b1a98ef08a68548517822cf3c7199e9ed599472256c103e8ea3206a2e3",
+    "worker_path": "provider/provider_view.py"
+  },
+  "proof_boundary": "Caller suppliesvalidatedV5profile/plan/originaldeadline/boundedmountinfo; actualnamespacechecksunchanged/no payloadread/newtimer/provenance/runtimeadmission.",
+  "schema": "ironleaf-container-provider-view-source-seal-v3",
+  "status": "V5_GUARD_FOCUSED10_UNRUN_ACTUAL_VIEW_UNPROVED",
+  "view_schema": "ironleaf-container-provider-view-v1"
+}

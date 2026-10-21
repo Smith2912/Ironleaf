@@ -1,0 +1,216 @@
+{
+  "schema": "ironleaf-origin-whole-worker-v1",
+  "resource_profile": "ironleaf-origin-one512MiB-2cpu2304MiB64pids300s-v1",
+  "comparison_domain_sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2",
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 7471,
+      "sha256": "8a3e48eed1915805edfc1340f62e7514c4f32c6d78bfc0e6919e69206ae3eb3a"
+    },
+    {
+      "path": "capsule_sources.py",
+      "bytes": 8181,
+      "sha256": "9cc8d74738d6b376c25c2a9095b9ab4c1c9adca0194a89735b4e0b4c7448f279"
+    },
+    {
+      "path": "capture_controller.py",
+      "bytes": 43884,
+      "sha256": "32648933e375b05adb7522e81a2072054304aa5f583cb3081dcf6f459afe8483"
+    },
+    {
+      "path": "capture_engine.py",
+      "bytes": 20432,
+      "sha256": "d29b5817960f3d22a6d5957eae4cec2ff5a762e38de5293197eb38a6e97f0f15"
+    },
+    {
+      "path": "capture_profile.py",
+      "bytes": 11753,
+      "sha256": "aab01051595246e5177f20237f0324dd77263fd65c470ca78df54ce69766381f"
+    },
+    {
+      "path": "comparison/ONE_ORIGIN_DOMAIN.json",
+      "bytes": 2228,
+      "sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2"
+    },
+    {
+      "path": "container_bootstrap.py",
+      "bytes": 6260,
+      "sha256": "e1b4e0d0d3048c92112497920a4804b65b0816d6ae15ac7e0ab46d6c387b341a"
+    },
+    {
+      "path": "container_checks.py",
+      "bytes": 7507,
+      "sha256": "f8e10bdb12e304a5fdb64fe637da50293bd80d344f1d3a606e802101c17c19da"
+    },
+    {
+      "path": "control_accounting.py",
+      "bytes": 2699,
+      "sha256": "4e9e959ff67ea8baee93a4b6788034f5f5c8c56c0812c2ca2cb25530dc878128"
+    },
+    {
+      "path": "elf_inventory.py",
+      "bytes": 24790,
+      "sha256": "52d5e2b7ea60aef55b0f245d8a0dd67a371aba68fe4e84d60332e56684e50339"
+    },
+    {
+      "path": "host_sender.py",
+      "bytes": 3738,
+      "sha256": "8c90b5ed167719d7fd5f597ffa96a0bd82cc2f4d3dcb902fa4b639d19132484f"
+    },
+    {
+      "path": "jre_inventory.py",
+      "bytes": 29477,
+      "sha256": "aa883f6972b5c963cf57d26ba18112dfa124846e9ba8e5aa92973abdb185b62d"
+    },
+    {
+      "path": "provider-facts/CONSUMER_API.json",
+      "bytes": 5732,
+      "sha256": "e2efe9391bfba57b7126587581bf1286c4186d0509655a85eab948b573e074c6"
+    },
+    {
+      "path": "provider-facts/CONTAINER_VIEW_MANIFEST.json",
+      "bytes": 1362,
+      "sha256": "2c777b780edc6aa4ff79acd6d6ebd97fd454a93bd95887cb2724b4ef5d4794f8"
+    },
+    {
+      "path": "provider-facts/ELF_READER_CONTRACT.json",
+      "bytes": 4000,
+      "sha256": "209b0421fff1aad0b3f1eaa449cf4cdba9be78e83d081dcbe11ae137dcf2c27e"
+    },
+    {
+      "path": "provider-facts/INTEGRATION_CONTRACT.json",
+      "bytes": 3150,
+      "sha256": "5a8a5f07f8cdb5cc67aff7df78c2caa4a5f8db1a89bb59597ff3438124d260a5"
+    },
+    {
+      "path": "provider-facts/LIVE_BIND_CONTRACT.json",
+      "bytes": 1702,
+      "sha256": "ef9ce137350e6a20012d91061f5354c16280fa5af6d8e569aca9b2f57165aa04"
+    },
+    {
+      "path": "provider-facts/MANIFEST.json",
+      "bytes": 4143,
+      "sha256": "172bcd20e928c2f422300c33ea5849dd18fe5a32bc60b620f93323278ae54086"
+    },
+    {
+      "path": "provider-facts/SOURCE_CONTRACT.json",
+      "bytes": 4299,
+      "sha256": "86fde71ae60e3526f634423e8b70dc9ddaf371c0ddf47dd906dcac956379723b"
+    },
+    {
+      "path": "provider/host_python_collector.py",
+      "bytes": 39639,
+      "sha256": "df7784890b42a5778a072ff1c53ba3fd8324b430fa766766a77bafc293a80df9"
+    },
+    {
+      "path": "provider/profile_contract.py",
+      "bytes": 40701,
+      "sha256": "bc8dbb55a90e3f33d0c9e2e3a9e0a43527b43e645b56f15fe4d18d3021d068eb"
+    },
+    {
+      "path": "provider/provider_view.py",
+      "bytes": 15029,
+      "sha256": "ce1de8b1a98ef08a68548517822cf3c7199e9ed599472256c103e8ea3206a2e3"
+    },
+    {
+      "path": "reused-v6/acceptance.py",
+      "bytes": 3573,
+      "sha256": "a727c2f9558b74320cac3f3e1c1834d467d3b2a629ecb9cb9992663209fd178f"
+    },
+    {
+      "path": "reused-v6/capture_protocol.py",
+      "bytes": 12891,
+      "sha256": "b2c688b88373a9972fa78ffc11d3c38169d6d032880f874e0d71407262e49f57"
+    },
+    {
+      "path": "reused-v6/inner_console.py",
+      "bytes": 19234,
+      "sha256": "9014a35c67f28ed02d1c12633b385535d23389de7eaf7e776cba263ca45da3af"
+    },
+    {
+      "path": "reused-v6/runtime_probe_v5.py",
+      "bytes": 12734,
+      "sha256": "89531f5809225a6e6336be7f558bf9b8381601877444d3b125de7d8e5d0137b6"
+    },
+    {
+      "path": "run_worker.py",
+      "bytes": 16712,
+      "sha256": "5df09c6453532638288a2a4e98762d4adc2f923671a8dcc83ae6bd569f546f3d"
+    },
+    {
+      "path": "runtime_stage.py",
+      "bytes": 18052,
+      "sha256": "2022335cbe5c7a02da37ba45c0f2e8474ddfa5b7e4e532fa3fedd0651b8894d8"
+    },
+    {
+      "path": "runtime_stage_v2.py",
+      "bytes": 5929,
+      "sha256": "78105d4f42628538edeb5d140befec227c884ffb1680dbb918341a5b1b04bd2d"
+    },
+    {
+      "path": "worker_callbacks.py",
+      "bytes": 17727,
+      "sha256": "786bcefdead65061449bc0db6ba916e11c464cf49bac53f2e0171730e0292f3d"
+    },
+    {
+      "path": "worker_watchdog.py",
+      "bytes": 2542,
+      "sha256": "a7ecf01c043027fa95fc9e2f3e291f33159451219e95cc34707b5ece2ff09efe"
+    }
+  ],
+  "source_bytes": 397571,
+  "required_imports": [
+    "ast",
+    "base64",
+    "contextlib",
+    "dataclasses",
+    "datetime",
+    "errno",
+    "gzip",
+    "hashlib",
+    "ipaddress",
+    "json",
+    "math",
+    "os",
+    "pathlib",
+    "re",
+    "resource",
+    "selectors",
+    "signal",
+    "socket",
+    "stat",
+    "struct",
+    "subprocess",
+    "sys",
+    "tarfile",
+    "time",
+    "types",
+    "urllib.parse",
+    "urllib.request",
+    "zlib"
+  ],
+  "predecessor_source_manifest_sha256": "408278ce421f902802da67ad501fae077577ccb3848f93b738ce342f7e22c02c",
+  "provider_candidate_manifest_sha256": "4412b4f20a354dcd32083af78169229cca211247c1d1d8942c8bf45b73727f91",
+  "provider_facts_manifest_sha256": "172bcd20e928c2f422300c33ea5849dd18fe5a32bc60b620f93323278ae54086",
+  "jre_inventory_schema": "ironleaf-staged-jre-inventory-v2",
+  "example_capsule_transport": {
+    "status": "PENDING_FOCUSED_SOURCE_CHECK_NO_NEW_EXECUTION",
+    "stage": {
+      "module_count": 8,
+      "uncompressed_source_bytes": null,
+      "command_source_bytes": null,
+      "all_source_AST_parsed": null
+    },
+    "capture": {
+      "module_count": 9,
+      "uncompressed_source_bytes": null,
+      "command_source_bytes": null,
+      "all_source_AST_parsed": null
+    }
+  },
+  "status": "SOURCE_ONLY_PENDING_ROOT_FOCUSED_CONSUMER_JRE_CHECK",
+  "genuine_comparisons": 0,
+  "native_runtime_executed": false,
+  "vanilla_parity": false
+}

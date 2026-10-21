@@ -1,0 +1,51 @@
+{
+  "changed_consumers": [
+    "V5hostcodec/producer/view guard andfullELFsourcehash",
+    "WorldgenJREv2 exactrowshape/helperactualsize/errortranslation",
+    "sevenfacts/newworkerREADME/outermanifest/controller/importbinding",
+    "bothgeneratedcapsules fullnewELF/view/JREsourcepins andfreshsizing"
+  ],
+  "diagnostic_boundary": "Initialize collector=None before try if exporting context; only copy its existing _diagnostic_failure_context on failure. Do not import/run old diagnostic entry or use its separate runner/timer. No extra provider body pass.",
+  "historical_b634_model_evidence": {
+    "methods_passed": 20,
+    "provider_lane_rerun": false,
+    "raw_receipt_bytes": 21963,
+    "raw_receipt_sha256": "1b6ac898a9fa2600f17d06c3010b77b8f95bcbb6f37b81ea2d78e0f2d26dc448",
+    "receipt_directory": "RELOCATABLE_DATA_MODELS-20261021",
+    "reported_by": "ROOT",
+    "source_manifest_sha256": "b63420973a1bc3389e1f774db209d25db31272d37c1bb139aafd211cf64dedaf"
+  },
+  "lifecycle": [
+    "Copyexact4production/7facts intoNEWworker; preservealloldfreezes andfailedcaptures.",
+    "Sameoriginalwatchdog/STARTED/mandatoryrelocatablecallback, solecollector. inspect_docker_toolFIRST thenV5codec.make_spec/inspect_python; noreset/retry orseparatehostjob.",
+    "NewJREv2 exact11-keyELFmetadata/sharedPLTvalidator(actualbytes)/publicerrortranslation; retaincertificateinentriesandmanifestdigest. No arbitraryextras/dropping.",
+    "Initial/augmentedV5specs preservebothtypedpolicies/fullELFhash; sameledger/clock. PLTmetadata addsno graph edge; DATA remainscompleteSTDgroup.",
+    "Bothcapsules usefullnewELF/view/JREbytes and freshmodulepins/AST/compressedtransportbounds. Existingactualreadonly/nonrecursive/source+target/namespaceproof beforeJava remains.",
+    "Existingcachedfailureexport unchanged8192/128KiB, originalfailure/cleanupresult preserved. ROOTreviews exactnewcheck/run packet; no autoJVM/reference admission."
+  ],
+  "new_models": {
+    "methods": 10,
+    "plan": "FIXED_CHECK_PLAN.json innewproviderpacket; one30s/1MiBproposedpurebatch",
+    "source_manifest_sha256": "4412b4f20a354dcd32083af78169229cca211247c1d1d8942c8bf45b73727f91",
+    "status": "UNRUN"
+  },
+  "next_proposed_check": "ROOT reviews/admitsexact10providerbatch; Worldgen separatelyproposesnarrowJREv2/capsuleconsumerchecks. No prior20/101rerun or genericframework.",
+  "remaining": [
+    "Tennewprovider models notrun",
+    "RequiredJREv2/newworker/capsuleclosure notqualified",
+    "Actualhostmaystillrefuseunsupportedtuple orlaterprovider; existingruntimeproofneeded onlyafterROOTadmission"
+  ],
+  "runtime_flags": {
+    "provenance_attested": false,
+    "reference_attempt_started": false,
+    "runtime_admitted": false
+  },
+  "schema": "ironleaf-live-provider-integration-contract-v5",
+  "status": "SOURCE_HANDOFF_FOCUSED10_UNRUN_NOT_RUNTIME_ADMISSION",
+  "unchanged_interfaces": [
+    "HostPythonCollector constructor includingmandatoryrelocatable_parser",
+    "inspect_docker_tool/inspect_python/augment_native/snapshot",
+    "make_spec signature/live_mount_plan plan schema/graph APIs",
+    "provider_view signatures/schema andactualverifierhelpers"
+  ]
+}
