@@ -2473,10 +2473,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     // staged until their actual complete output is ready.
                     Ok(Some(SliceOutcome::Placed(prepared.commit())))
                 }
-                Err(error) => Err(ActionRefusal::Model(FractionalFailure {
-                    error,
-                    correction: position,
-                })),
+                Err(error) => Err(ActionRefusal::Model(authority_legacy_failure(error, position))),
             },
             None => self
                 .host

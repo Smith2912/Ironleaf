@@ -312,6 +312,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         }
         Ok(false)
     }
+}
+impl GameplaySlice {
     /// Private trusted staging, using only the existing component-free item and
     /// block projectors. This cannot grant general resource/native admission.
     pub fn new_resource_hand_motion(
@@ -352,6 +354,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         )
     }
 
+}
+impl<A: SessionAuthority> GameplaySlice<A> {
     /// Both packet and trusted-tick finishes publish the same completely
     /// encoded transaction. Output admission precedes every world/item effect.
     fn publish_resource_harvest(
@@ -610,14 +614,11 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                                 .commit()
                                 .map(|_| None)
                                 .map_err(ActionRefusal::Mining),
-                            Err(error) => Err(ActionRefusal::Model(FractionalFailure {
-                                error,
-                                correction: position,
-                            })),
+                            Err(error) => Err(ActionRefusal::Model(authority_legacy_failure(error, position))),
                         }
                     }
                 }
-                Err(authority_motion(error)) => {
+                Err(GameplaySliceError::Motion(error)) => {
                     Err(ActionRefusal::Model(FractionalFailure {
                         error,
                         correction: position,
@@ -638,10 +639,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                         .commit()
                         .map(|_| None)
                         .map_err(ActionRefusal::Mining),
-                    Err(error) => Err(ActionRefusal::Model(FractionalFailure {
-                        error,
-                        correction: position,
-                    })),
+                    Err(error) => Err(ActionRefusal::Model(authority_legacy_failure(error, position))),
                 },
                 1 => match progress.prepare_direction(value.sequence, target, ar, wr) {
                     Ok(candidate) => candidate
@@ -658,7 +656,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                         .commit()
                         .map(|_| None)
                         .map_err(ActionRefusal::Mining),
-                    Err(error) => Err(ActionRefusal::Sequence(error)),
+                    Err(AuthorityError::Sequence(error)) => Err(ActionRefusal::Sequence(error)),
+                    Err(error) => Err(ActionRefusal::Model(authority_legacy_failure(error, position))),
                 },
                 _ => Err(ActionRefusal::Sequence(SequenceError::UnsupportedAction)),
             }

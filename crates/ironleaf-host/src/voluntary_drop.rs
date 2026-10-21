@@ -130,11 +130,11 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .map_err(authority_inventory)?;
         let candidate = match self.host.prepare_resource_drop(intent) {
             Ok(candidate) => candidate,
-            Err(FractionalError::Ground(
+            Err(AuthorityError::Model(FractionalError::Ground(
                 ironleaf_sim::ground_items::GroundItemError::ItemCapacity
                 | ironleaf_sim::ground_items::GroundItemError::CountCapacity,
-            )) => return self.refuse_inventory(InventoryRefusal::DropUnavailable),
-            Err(error) => return Err(GameplaySliceError::InventoryTransaction(error)),
+            ))) => return self.refuse_inventory(InventoryRefusal::DropUnavailable),
+            Err(error) => return Err(authority_inventory(error)),
         };
         let item = candidate.item();
         if candidate.inventory().slots().len() != owned_slots
