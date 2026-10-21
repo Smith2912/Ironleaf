@@ -599,7 +599,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             return Err(DiagnosticError::InvalidDeadline);
         }
         if !configuration.is_initial_output_boundary()
-            || bootstrap.queued_bootstrap() != crate::candidate_bootstrap::BOOTSTRAP_PACKETS
+            || bootstrap.queued_bootstrap() != bootstrap.initial_packet_count()
             || bootstrap.loaded()
             || bootstrap.batch_received()
         {
@@ -1060,7 +1060,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                     .accept(packet.payload, self.control_now())
                     .map_err(DiagnosticError::Control)?;
             } else {
-                if self.play_started && !self.bootstrap.ready_for_actions() && packet.id == 0x13 {
+                if self.play_started && !self.bootstrap.ready_for_actions() && packet.id == self.bootstrap.close_packet_id() {
                     self.bootstrap.trusted_correction_close(packet.payload)
                 } else if self.play_started
                     && !self.bootstrap.ready_for_actions()

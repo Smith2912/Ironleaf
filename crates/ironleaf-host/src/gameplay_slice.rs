@@ -2791,6 +2791,17 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
+        if self.controlled.is_some() {
+            let projection = self.controlled_projection()?;
+            let controlled = self.controlled.as_mut().ok_or(GameplaySliceError::Unsupported)?;
+            let stamp = controlled.binding.current().map_err(|_| GameplaySliceError::Mapping)?;
+            let publication = controlled.binding.prepare_publication(stamp).map_err(|_| GameplaySliceError::Mapping)?;
+            let next = publication.publication();
+            let packet = Self::controlled_content(&projection, next, self.limits.inventory)?;
+            publication.commit(); self.inventory_state = next.state_id();
+            self.inventory_clicks = InventoryClickHistory::EMPTY; self.install(&[packet]);
+            return Ok(());
+        }
         let state = self
             .inventory_state
             .checked_add(1)

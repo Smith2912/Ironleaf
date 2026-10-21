@@ -7,7 +7,7 @@ use crate::{
         render_candidate_chunk_with_fill_id, render_loading_neighbors,
     },
     gameplay_slice::{
-        GameplayMapping, GameplayReport, GameplaySlice, GameplaySliceError, GameplaySliceLimits,
+        GameplayMapping, GameplayReport, GameplaySlice, GameplaySliceError, GameplaySliceLimits, MenuWireDeclaration,
         MovementDeferral, OutputPacket, ToolProjection,
     },
     slice::{NetworkRefusal, SliceHost},
@@ -108,6 +108,7 @@ pub enum BootstrapReport {
 pub struct CandidateBootstrap<A: SessionAuthority = OwnedSliceAuthority> {
     player_entity_id: i32,
     gameplay: GameplaySlice<A>,
+    initial_packet_count: usize,
     packets: Vec<BootstrapPacket>,
     initial_bytes: usize,
     staged_bytes: usize,
@@ -204,27 +205,48 @@ impl CandidateBootstrap {
         )
     }
     fn build(
-        host: SliceHost,
-        mapping: GameplayMapping,
-        spec: BootstrapSpec,
-        limits: BootstrapLimits,
+        host: SliceHost, mapping: GameplayMapping, spec: BootstrapSpec,
+        limits: BootstrapLimits, credits: &mut ProjectionCredits, mode: BootstrapMode,
+    ) -> Result<Self, BootstrapError> {
+        let qualified = match mode {
+            BootstrapMode::ResourceMotion(tool) => mapping.fill_id == 14 && mapping.item_id == 62
+                && tool.item_id == ToolProjection::STONE_PICKAXE_26_3_ITEM_ID && tool.durability == 131,
+            _ => mapping.fill_id == 1 && mapping.item_id == 1,
+        };
+        if mapping.default_id != 0 || !qualified { return Err(BootstrapError::Mapping); }
+        Self::build_shared(host, mapping, spec, limits, credits, None, |host| match mode {
+            BootstrapMode::Ground => GameplaySlice::new(host, mapping, limits.gameplay),
+            BootstrapMode::Motion => GameplaySlice::new_motion(host, mapping, limits.gameplay),
+            BootstrapMode::ResourceHandMotion => GameplaySlice::new_resource_hand_motion(host, mapping, limits.gameplay),
+            BootstrapMode::ResourceMotion(tool) => GameplaySlice::new_resource_motion(host, mapping, tool, limits.gameplay, spec.player_id),
+        })
+    }
+}
+impl<A: SessionAuthority> CandidateBootstrap<A> {
+    /// Same original bootstrap and driver using the finite original renderer.
+    /// The supplied codec declarations remain unqualified trusted-host words.
+    pub fn new_controlled_motion(
+        host: A, bindings: crate::survival_projection::FiniteSurvivalBindings,
+        wire: MenuWireDeclaration, spec: BootstrapSpec, limits: BootstrapLimits,
+        finite: crate::candidate_chunk::FiniteCandidateChunkLimits,
         credits: &mut ProjectionCredits,
-        mode: BootstrapMode,
+    ) -> Result<Self, BootstrapError> {
+        let mapping = GameplayMapping {
+            default_state: host.editor().default_state(), default_id: bindings.block_id(host.editor().default_state()).map_err(|_| BootstrapError::Mapping)?,
+            fill_state: host.fill_state(), fill_id: bindings.block_id(host.fill_state()).map_err(|_| BootstrapError::Mapping)?,
+            item: host.starter_item(), item_id: bindings.stack(ironleaf_sim::inventory::Stack::new(host.starter_item(),1).map_err(|_|BootstrapError::Mapping)?)
+                .map_err(|_|BootstrapError::Mapping)?.item_id,
+        };
+        Self::build_shared(host, mapping, spec, limits, credits, Some((bindings,wire,finite)), |_| Err(GameplaySliceError::Unsupported))
+    }
+    fn build_shared(
+        host: A, mapping: GameplayMapping, spec: BootstrapSpec, limits: BootstrapLimits,
+        credits: &mut ProjectionCredits,
+        controlled: Option<(crate::survival_projection::FiniteSurvivalBindings, MenuWireDeclaration, crate::candidate_chunk::FiniteCandidateChunkLimits)>,
+        legacy: impl FnOnce(A) -> Result<GameplaySlice<A>, GameplaySliceError>,
     ) -> Result<Self, BootstrapError> {
         if limits.maximum_bytes > MAXIMUM_BOOTSTRAP_BYTES {
             return Err(BootstrapError::InvalidLimits);
-        }
-        let qualified = match mode {
-            BootstrapMode::ResourceMotion(tool) => {
-                mapping.fill_id == 14
-                    && mapping.item_id == 62
-                    && tool.item_id == ToolProjection::STONE_PICKAXE_26_3_ITEM_ID
-                    && tool.durability == 131
-            }
-            _ => mapping.fill_id == 1 && mapping.item_id == 1,
-        };
-        if mapping.default_id != 0 || !qualified {
-            return Err(BootstrapError::Mapping);
         }
         let context = host.context();
         if context.dimension_id != 0
@@ -324,7 +346,12 @@ impl CandidateBootstrap {
         let tick_steps =
             encode_level(&LevelSetup::TickSteps(0), level_limits).map_err(BootstrapError::Level)?;
         let mut staged_credits = *credits;
-        let chunk = render_candidate_chunk_with_fill_id(
+        let chunk = if let Some((bindings,_,finite)) = controlled.as_ref() {
+            crate::candidate_chunk::render_candidate_chunk_with_catalogue(host.editor(), CandidateChunkContext {
+                minimum_y: -64, height: 384, dimension, biome, fill_state: mapping.fill_state,
+            }, bindings, *finite, &mut staged_credits)
+        } else {
+            render_candidate_chunk_with_fill_id(
             host.editor(),
             CandidateChunkContext {
                 minimum_y: -64,
@@ -337,7 +364,8 @@ impl CandidateBootstrap {
             limits.chunk,
             &mut staged_credits,
         )
-        .map_err(BootstrapError::Chunk)?;
+
+        }.map_err(BootstrapError::Chunk)?;
         let neighbors =
             render_loading_neighbors(center, limits.chunk).map_err(BootstrapError::Chunk)?;
         let join = encode_join(
@@ -375,26 +403,15 @@ impl CandidateBootstrap {
             },
         )
         .map_err(BootstrapError::Join)?;
-        let mut gameplay = match mode {
-            BootstrapMode::Ground => GameplaySlice::new(host, mapping, limits.gameplay),
-            BootstrapMode::Motion => GameplaySlice::new_motion(host, mapping, limits.gameplay),
-            BootstrapMode::ResourceHandMotion => {
-                GameplaySlice::new_resource_hand_motion(host, mapping, limits.gameplay)
-            }
-            BootstrapMode::ResourceMotion(tool) => GameplaySlice::new_resource_motion(
-                host,
-                mapping,
-                tool,
-                limits.gameplay,
-                spec.player_id,
-            ),
-        }
-        .map_err(BootstrapError::Gameplay)?;
-        let inventory = gameplay.pop_output().ok_or(BootstrapError::Mapping)?;
+        let mut gameplay = if let Some((bindings,wire,_)) = controlled {
+            GameplaySlice::new_controlled_motion(host,bindings,wire,limits.gameplay,spec.player_id)
+        } else { legacy(host) }.map_err(BootstrapError::Gameplay)?;
+        let first = gameplay.pop_output().ok_or(BootstrapError::Mapping)?;
+        let (open, inventory) = if first.id != 0x12 {
+            (Some(first), gameplay.pop_output().ok_or(BootstrapError::Mapping)?)
+        } else { (None, first) };
         let selected = gameplay.pop_output().ok_or(BootstrapError::Mapping)?;
-        if inventory.id != 0x12 || selected.id != 0x6b || gameplay.queued_outputs() != 0 {
-            return Err(BootstrapError::Mapping);
-        }
+        if inventory.id != 0x12 || selected.id != 0x6b || gameplay.queued_outputs() != 0 { return Err(BootstrapError::Mapping); }
         gameplay
             .queue_initial_position()
             .map_err(BootstrapError::Gameplay)?;
@@ -416,7 +433,6 @@ impl CandidateBootstrap {
             state_limits,
         )
         .map_err(BootstrapError::State)?;
-        let center = gameplay.host().editor().position();
         let cache = encode_state(
             &BootstrapState::CacheCenter {
                 x: center.x,
@@ -453,6 +469,7 @@ impl CandidateBootstrap {
                 tick_steps.as_bytes().len(),
                 cache.as_bytes().len(),
                 inventory.as_bytes().len(),
+                open.as_ref().map_or(0, |packet| packet.as_bytes().len()),
                 0,
                 chunk.payload().len(),
                 finish.len(),
@@ -467,7 +484,7 @@ impl CandidateBootstrap {
         let health = BootstrapPacket::copy(0x6a, health.as_bytes())?;
         let mut packets = Vec::new();
         packets
-            .try_reserve_exact(BOOTSTRAP_PACKETS)
+            .try_reserve_exact(BOOTSTRAP_PACKETS + usize::from(open.is_some()))
             .map_err(|_| BootstrapError::AllocationCapacity)?;
         packets.push(BootstrapPacket {
             id: 0x32,
@@ -485,6 +502,7 @@ impl CandidateBootstrap {
         packets.push(BootstrapPacket::copy(0x82, tick_rate.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x83, tick_steps.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x60, cache.as_bytes())?);
+        if let Some(open) = open { packets.push(BootstrapPacket::copy(open.id, open.as_bytes())?); }
         packets.push(BootstrapPacket::copy(0x12, inventory.as_bytes())?);
         packets.push(BootstrapPacket::copy(0x0c, &[])?);
         packets.push(BootstrapPacket {
@@ -499,6 +517,7 @@ impl CandidateBootstrap {
         Ok(Self {
             player_entity_id: spec.player_id,
             gameplay,
+            initial_packet_count: packets.len(),
             packets,
             initial_bytes: bytes,
             staged_bytes,
@@ -508,8 +527,8 @@ impl CandidateBootstrap {
             loaded: false,
         })
     }
-}
-impl<A: SessionAuthority> CandidateBootstrap<A> {
+    pub fn initial_packet_count(&self) -> usize { self.initial_packet_count }
+    pub(crate) fn close_packet_id(&self) -> i32 { self.gameplay.close_packet_id() }
     pub fn policy(&self) -> ironleaf_session_policy::SessionPolicy {
         self.gameplay.session_policy()
     }

@@ -769,3 +769,318 @@ mod saved_stamp_tests {
         Ok(())
     }
 }
+
+/// Opaque exclusive borrow of the original resident host. Store/lock, frozen
+/// state and immutable source policy stay borrowed from that same resident.
+/// No public constructor, mutable host getter or consuming host extraction.
+pub use connection_authority::ResidentAuthority;
+mod connection_authority {
+use super::{HostStore, SurvivalSessionPolicy};
+use ironleaf_host::{slice::{SliceHost, NetworkRefusal, OperatorIntent, SliceOutcome}, motion_transaction as MT};
+use ironleaf_integration::{
+    actors::{ActorError, ActorView}, edit_owner::ChunkEditor, flat_initialization::FlatContext,
+    fractional_survival::{self as F, ControlledAction, ControlledError, ControlledRequest,
+        ControlledSnapshot, FractionalAction, FractionalError, FractionalFailure,
+        PreparedControlledInventory, PreparedSurvivalInventory, PreparedSurvivalMotion,
+        PreparedSurvivalMiningMotion},
+    mining_progress::{self as MP, MiningProgress, PreparedMiningChange},
+    action_sequence as Seq, mining_harvest as MH, ground_pickup as GP,
+    teleport_pending as TP,
+};
+use ironleaf_model::{BlockPos, BlockState};
+use ironleaf_sim::{crafting::MatchedRecipe, ground_items::GroundItem,
+    ground_locomotion::GroundControls,
+    inventory::{InventoryAction, InventoryLayout, ItemId, Stack},
+    player_motion::{MotionProfile, MotionSnapshot, PreparedMotionChange}};
+
+use ironleaf_host::session_authority::{SessionAuthority, AuthorityError as AE};
+
+pub struct ResidentAuthority<'a> {
+    host: &'a mut SliceHost,
+    policy: &'a SurvivalSessionPolicy,
+    frozen: &'a bool,
+    identity: [u8; 16],
+    _store: &'a HostStore,
+}
+impl core::fmt::Debug for ResidentAuthority<'_> {
+    fn fmt(&self, f:&mut core::fmt::Formatter<'_>)->core::fmt::Result { f.write_str("ResidentAuthority { retained_custody: borrowed }") }
+}
+impl SessionAuthority for ResidentAuthority<'_> {
+    fn legacy_intent(&mut self, intent: OperatorIntent) -> Result<SliceOutcome, AE> {
+        let _ = intent;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn borrow_controlled_snapshot(&self) -> Result<ControlledSnapshot<'_>,AE> {
+        self.check_mutation()?;
+        SliceHost::borrow_controlled_snapshot(self.host).map_err(AE::Controlled)
+    }
+    fn controlled_request(&self) -> Result<ControlledRequest,AE> {
+        self.check_mutation()?;
+        SliceHost::controlled_request(self.host).map_err(AE::Controlled)
+    }
+    fn controlled_recipe_preview( &self, ) -> Result<Option<MatchedRecipe>,AE> {
+        self.check_mutation()?;
+        SliceHost::controlled_recipe_preview(self.host).map_err(AE::Controlled)
+    }
+    fn prepare_controlled_inventory( &mut self, request: ControlledRequest, action: ControlledAction, ) -> Result<PreparedControlledInventory<'_>,AE> {
+        self.check_mutation()?;
+        SliceHost::prepare_controlled_inventory(self.host , request, action).map_err(AE::Controlled)
+    }
+    fn controlled_mining_progress(&self) -> Result<MiningProgress,AE> {
+        self.check_mutation()?;
+        SliceHost::controlled_mining_progress(self.host).map_err(AE::Controlled)
+    }
+    fn prepare_controlled_start<'a>( &'a self, progress: &'a mut MiningProgress, sequence: i32, target: BlockPos, ) -> Result<PreparedMiningChange<'a>,AE> {
+        let _ = progress;
+        let _ = sequence;
+        let _ = target;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn prepare_controlled_pending_finish<'a>( &'a self, progress: &'a mut MiningProgress, sequence: i32, target: BlockPos, ) -> Result<PreparedMiningChange<'a>,AE> {
+        self.check_mutation()?;
+        SliceHost::prepare_controlled_pending_finish(self.host , progress, sequence, target).map_err(AE::Controlled)
+    }
+    fn prepare_controlled_cancel<'a>( &'a self, progress: &'a mut MiningProgress, sequence: i32, target: BlockPos, ) -> Result<PreparedMiningChange<'a>,AE> {
+        self.check_mutation()?;
+        SliceHost::prepare_controlled_cancel(self.host , progress, sequence, target).map_err(AE::Controlled)
+    }
+    fn prepare_controlled_harvest<'a>( &'a mut self, progress: &'a mut MiningProgress, request: ControlledRequest, sequence: Option<i32>, target: BlockPos, ) -> Result<PreparedControlledInventory<'a>,AE> {
+        self.check_mutation()?;
+        SliceHost::prepare_controlled_harvest(self.host , progress, request, sequence, target).map_err(AE::Controlled)
+    }
+    fn prepare_controlled_pickup<'a>( &'a mut self, progress: &'a mut MiningProgress, request: ControlledRequest, id: u64, ) -> Result<PreparedControlledInventory<'a>,AE> {
+        self.check_mutation()?;
+        SliceHost::prepare_controlled_pickup(self.host , progress, request, id).map_err(AE::Controlled)
+    }
+    fn prepare_controlled_placement<'a>( &'a mut self, progress: &'a mut MiningProgress, request: ControlledRequest, sequence: i32, support: BlockPos, face: u8, offhand: bool, ) -> Result<PreparedControlledInventory<'a>,AE> {
+        self.check_mutation()?;
+        SliceHost::prepare_controlled_placement(self.host , progress, request, sequence, support, face, offhand).map_err(AE::Controlled)
+    }
+    fn resource_config( &self, ) -> Option<F::ResourceModeConfig> {
+        None
+    }
+    fn ground_items(&self) -> Result<&[GroundItem],AE> {
+        self.check_mutation()?;
+        Ok(self.host.borrow_controlled_snapshot().map_err(AE::Controlled)?.ground().items())
+    }
+    fn prepare_mining_start<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, sequence: i32, target: BlockPos, ) -> Result<MP::PreparedMiningChange<'a>,AE> {
+        let _ = progress;
+        let _ = sequence;
+        let _ = target;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn prepare_mining_cancel<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, sequence: i32, target: BlockPos, ) -> Result<MP::PreparedMiningChange<'a>,AE> {
+        let _ = progress;
+        let _ = sequence;
+        let _ = target;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn harvest_intent( &self, sequence: i32, target: BlockPos, ) -> Result<MH::HarvestIntent,AE> {
+        let _ = sequence;
+        let _ = target;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn prepare_pending_mining_finish<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, sequence: i32, target: BlockPos, ) -> Result<MP::PreparedMiningChange<'a>,AE> {
+        let _ = progress;
+        let _ = sequence;
+        let _ = target;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn prepare_resource_harvest<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, intent: MH::HarvestIntent, ) -> Result<F::PreparedResourceHarvest<'a>,AE> {
+        let _ = progress;
+        let _ = intent;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn prepare_delayed_resource_harvest<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, intent: MH::HarvestIntent, ) -> Result<F::PreparedResourceHarvest<'a>,AE> {
+        let _ = progress;
+        let _ = intent;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn pickup_intent( &self, id: u64, ) -> Result<GP::PickupIntent,AE> {
+        let _ = id;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn prepare_resource_pickup( &mut self, intent: GP::PickupIntent, ) -> Result<F::PreparedResourcePickup<'_>,AE> {
+        let _ = intent;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn prepare_resource_pickup_with_mining<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, intent: GP::PickupIntent, ) -> Result<F::PreparedResourcePickup<'a>,AE> {
+        let _ = progress;
+        let _ = intent;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn drop_intent( &self, source: ironleaf_sim::inventory::InventorySource, count: u32, ) -> Result<F::ResourceDropIntent,AE> {
+        let _ = source;
+        let _ = count;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn prepare_resource_drop( &mut self, intent: F::ResourceDropIntent, ) -> Result<F::PreparedResourceDrop<'_>,AE> {
+        let _ = intent;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn prepare_resource_placement( &mut self, actor_revision: u64, world_revision: u64, p: BlockPos, expected: BlockState, slot: usize, ) -> Result<F::PreparedResourcePlacement<'_>,AE> {
+        let _ = actor_revision;
+        let _ = world_revision;
+        let _ = p;
+        let _ = expected;
+        let _ = slot;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn motion_snapshot(&self) -> Option<MotionSnapshot> {
+        SliceHost::motion_snapshot(self.host)
+    }
+    fn motion_profile(&self) -> Option<MotionProfile> {
+        SliceHost::motion_profile(self.host)
+    }
+    fn motion_tick(&self) -> Option<u64> {
+        SliceHost::motion_tick(self.host)
+    }
+    fn prepare_motion_controls( &mut self, controls: GroundControls, ) -> Result<PreparedMotionChange<'_>,AE> {
+        self.check_mutation()?;
+        SliceHost::prepare_motion_controls(self.host , controls).map_err(AE::Model)
+    }
+    fn prepare_motion_step( &mut self, expected_actor: u64, expected_world: u64, next_tick: u64, horizontal: [f64; 2], maximum_queries: usize, ) -> Result<PreparedSurvivalMotion<'_>,AE> {
+        let _ = expected_actor;
+        let _ = expected_world;
+        let _ = next_tick;
+        let _ = horizontal;
+        let _ = maximum_queries;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn prepare_ordered_motion_step( &mut self, expected_actor: u64, expected_world: u64, next_tick: u64, horizontal: [f64; 2], maximum_queries: usize, controls: GroundControls, ) -> Result<PreparedSurvivalMotion<'_>,AE> {
+        let _ = expected_actor;
+        let _ = expected_world;
+        let _ = next_tick;
+        let _ = horizontal;
+        let _ = maximum_queries;
+        let _ = controls;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn prepare_motion_step_with_mining<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, revisions: (u64, u64), next_tick: u64, horizontal: [f64; 2], maximum_queries: usize, controls: Option<GroundControls>, ) -> Result<PreparedSurvivalMiningMotion<'a>,AE> {
+        let _ = progress;
+        let _ = revisions;
+        let _ = next_tick;
+        let _ = horizontal;
+        let _ = maximum_queries;
+        let _ = controls;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn policy(&self) -> ironleaf_session_policy::SessionPolicy {
+        SliceHost::policy(self.host)
+    }
+    fn editor(&self) -> &ChunkEditor {
+        SliceHost::editor(self.host)
+    }
+    fn context(&self) -> FlatContext {
+        SliceHost::context(self.host)
+    }
+    fn actor(&self) -> Result<ActorView<'_>,AE> {
+        self.check_mutation()?;
+
+        SliceHost::actor(self.host).map_err(AE::Actor)
+    }
+    fn cursor(&self) -> Option<Stack> {
+        SliceHost::cursor(self.host)
+    }
+    fn inventory_layout(&self) -> InventoryLayout {
+        SliceHost::inventory_layout(self.host)
+    }
+    fn inventory_session_revision(&self) -> u64 {
+        SliceHost::inventory_session_revision(self.host)
+    }
+    fn prepare_inventory( &mut self, action: InventoryAction, ) -> Result<PreparedSurvivalInventory<'_>,AE> {
+        let _ = action;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn place_from_slot( &mut self, actor_revision: u64, world_revision: u64, p: BlockPos, expected: BlockState, slot: usize, ) -> Result<FractionalAction,AE> {
+        let _ = actor_revision;
+        let _ = world_revision;
+        let _ = p;
+        let _ = expected;
+        let _ = slot;
+        self.check_mutation()?;
+        Err(AE::Mode)
+    }
+    fn position(&self) -> [f64; 3] {
+        SliceHost::position(self.host)
+    }
+    fn fill_state(&self) -> BlockState {
+        SliceHost::fill_state(self.host)
+    }
+    fn starter_item(&self) -> ItemId {
+        SliceHost::starter_item(self.host)
+    }
+    fn network_input(&self, _input: &[u8]) -> Result<(),AE> {
+        SliceHost::network_input(self.host , _input).map_err(AE::Network)
+    }
+    fn check_mutation(&self) -> Result<(), AE> {
+        if *self.frozen { return Err(AE::Frozen); }
+        if self.identity != self.policy.input.identity { return Err(AE::Identity); }
+        self.policy.check_owner(self.host).map_err(|_| AE::Policy)?;
+        let view = self.host.borrow_controlled_snapshot().map_err(AE::Controlled)?;
+        if view.world().position() != self.policy.input.chunk
+            || view.resources().ledger.source != self.policy.input.source_budget {
+            return Err(AE::Source);
+        }
+        Ok(())
+    }
+    fn prepare_current_correction<'op>(&'op self, pending: &'op mut TP::TeleportPending, rotation: [f32; 2], intent: MT::CurrentCorrection) -> Result<MT::PreparedCurrentCorrection<'op>, AE> {
+        self.check_mutation()?;
+        MT::prepare_current_correction(self.host, pending, rotation, intent).map_err(AE::Correction)
+    }
+    fn prepare_motion_ack<'op>(&'op self, pending: &'op mut TP::TeleportPending, value: ironleaf_java::teleport::TeleportAccept) -> Result<MT::PreparedMotionAck<'op>, AE> {
+        self.check_mutation()?;
+        MT::prepare_motion_ack(self.host, pending, value).map_err(AE::Correction)
+    }
+    fn prepare_controlled_start_in_motion<'op>(&'op self, progress: &'op mut MP::MiningProgress, sequence: i32, target: BlockPos) -> Result<MP::PreparedMiningChange<'op>, AE> {
+        self.check_mutation()?;
+        SliceHost::prepare_controlled_start_in_motion(self.host, progress, sequence, target).map_err(AE::Controlled)
+    }
+    fn prepare_controlled_motion_step_with_mining<'op>(&'op mut self, progress: &'op mut MP::MiningProgress, revisions: (u64, u64), next_tick: u64, horizontal: [f64; 2], maximum_queries: usize, controls: Option<GroundControls>) -> Result<F::PreparedSurvivalMiningMotion<'op>, AE> {
+        self.check_mutation()?;
+        SliceHost::prepare_controlled_motion_step_with_mining(self.host, progress, revisions, next_tick, horizontal, maximum_queries, controls).map_err(AE::Controlled)
+    }
+}
+
+impl super::ResidentSurvivalSession {
+    #[cfg(any(feature = "native-http", test))]
+    fn borrow_checked(&mut self, identity: [u8;16], profile: ironleaf_session_policy::SessionPolicy)
+        -> Result<ResidentAuthority<'_>, AE> {
+        let parts = &mut self.parts;
+        if parts.frozen { return Err(AE::Frozen); }
+        if identity != parts.policy.input.identity { return Err(AE::Identity); }
+        let host = parts.owner.as_mut().ok_or(AE::Frozen)?;
+        if host.policy() != profile { return Err(AE::Policy); }
+        let authority = ResidentAuthority { host, policy:&parts.policy, frozen:&parts.frozen,
+            identity, _store:&parts.store };
+        authority.check_mutation()?;
+        Ok(authority)
+    }
+    #[cfg(feature = "native-http")]
+    pub(crate) fn borrow_authenticated<'a>(&'a mut self,
+        evidence: &ironleaf_auth_admission_candidate::BoundedSessionOwner<'_>) -> Result<ResidentAuthority<'a>, AE> {
+        evidence.check().map_err(|_|AE::Identity)?;
+        let identity = evidence.uuid().map_err(|_|AE::Identity)?;
+        let profile = evidence.profile().map_err(|_|AE::Policy)?;
+        self.borrow_checked(identity,profile)
+    }
+}
+}
