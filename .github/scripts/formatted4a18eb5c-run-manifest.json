@@ -1,0 +1,66 @@
+{
+  "schema": "ironleaf-controlled-milestone-proposed-run-manifest-v1",
+  "status": "PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_NEW_APPROVAL",
+  "source": "4a18eb5c83e51e2368466ab688932f1f4ac1964a",
+  "source_tree": "f0fc5cc07be982946ed064986848efac31e84d7d",
+  "job_count": 1,
+  "job_timeout_minutes": 45,
+  "helpers": [
+    {
+      "path": ".github/scripts/qualify_formatted4a18eb5c.py",
+      "bytes": 63581,
+      "sha256": "67a4479f3064a7c94539ad5c757520b682c4e25a565291c7b01245552acac227"
+    },
+    {
+      "path": ".github/scripts/bootstrap_formatted4a18eb5c.sh",
+      "bytes": 5281,
+      "sha256": "8e7ed9c24d662d4d0f20a515e10191b6f730869a88c662d7b2856a2a26b51649"
+    },
+    {
+      "path": ".github/scripts/test_headroom_mock.py",
+      "bytes": 7295,
+      "sha256": "732936c595d8404e7f1870e61bbdf7819720bc9b355a2f686b0ca9ea8c72a480"
+    },
+    {
+      "path": ".github/scripts/test_supervision_mock.py",
+      "bytes": 11353,
+      "sha256": "e5c5d9786320f506b1769e7ef810aae776e2d5e528030a3c103f142bf2abd0a2"
+    }
+  ],
+  "native_factory": "Unchanged reviewed source always Refused; no activation by qualification",
+  "limits": {
+    "fresh_owned_source_and_scratch_bytes": 8589934592,
+    "evidence_bytes": 33554432,
+    "raw_console_bytes": 31457280,
+    "memory_admission_headroom_bytes": 536870912,
+    "memory_stop_headroom_bytes": 134217728,
+    "disk_free_stop_bytes": 536870912,
+    "bootstrap_seconds": 900,
+    "models_seconds": 60,
+    "aggregate_rust_checks_seconds": 1320,
+    "per_command_max_seconds": 1200,
+    "wall60_seconds": 120,
+    "jobs": 1,
+    "rust_build_jobs": 1
+  },
+  "not_claimed": [
+    "Hard RAM allocation limit or CPU quota",
+    "Remote source availability or permission to publish",
+    "Billing availability at execution time",
+    "Native activation/client/parity proof"
+  ],
+  "rust_command_count": 16,
+  "early_regression": {
+    "after": [
+      "native-check",
+      "native-provider"
+    ],
+    "before": "workspace",
+    "exact_test": "session_custody::resource_hand_tests::resource_yard_tests::resource_stack_capacity_yard_tests::held_item_placement_yard_tests::unix_offhand_placement_checkpoint_reopen_and_failed_checkpoint_retain_full_owner_and_fence",
+    "original_test_unchanged": true,
+    "must_execute": "exactly1passed/0failed/0ignored"
+  },
+  "source_role": "FROZEN_FINAL_SOURCE_PREPARED_PENDING_ROOT_REVIEW_FRESH_ADMISSION",
+  "release_branding": "Exact bounded PNG decode; streaming actual ELF full literal presence and SHA256; no binary output",
+  "native_doc_evidence": "show-output; exact four named compiler diagnostic sections; intended class required in each; unrelated errors fail closed; actual CI evidence still unrun"
+}

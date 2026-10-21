@@ -1,0 +1,67 @@
+# LOCAL PROPOSAL ONLY. Publishing the reviewed fresh branch would trigger ONE job.
+name: Ironleaf exact formatted4a18eb5c Linux qualification
+on:
+  push:
+    branches: [codex/actions-qualification-controlledformatted4a18eb5c-20261021-01]
+permissions:
+  contents: read
+cache-mode: none
+concurrency:
+  group: ironleaf-controlledformatted4a18eb5c-one-qualification-20261021
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event.created == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout the reviewed automation commit
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: automation
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Checkout only the exact accepted original source
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4a18eb5c83e51e2368466ab688932f1f4ac1964a
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the immutable proposal manifest and helper bytes
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, json, pathlib
+          root = pathlib.Path('automation')
+          raw = (root / '.github/scripts/formatted4a18eb5c-run-manifest.json').read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == '9599a3fca11268c19c12d7cb755623f499cee5cae8de2d0b6d1f19b623a84e4b'
+          data = json.loads(raw)
+          assert data['status'] == 'PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_NEW_APPROVAL'
+          assert data['source'] == '4a18eb5c83e51e2368466ab688932f1f4ac1964a'
+          assert data['source_tree'] == 'f0fc5cc07be982946ed064986848efac31e84d7d'
+          assert data['job_count'] == 1 and data['job_timeout_minutes'] == 45
+          for item in data['helpers']:
+              raw = (root / item['path']).read_bytes()
+              assert len(raw) == item['bytes']
+              assert hashlib.sha256(raw).hexdigest() == item['sha256']
+          print('Exact proposed helper bytes verified; original source and activation gates unchanged.')
+          PYTHON
+      - name: Bounded setup and exact source native qualification
+        timeout-minutes: 40
+        shell: bash
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -u automation/.github/scripts/qualify_formatted4a18eb5c.py
+# No dispatch, schedule, matrix, services, environment secrets, uploads, cache,
+# package registry publication, self-hosted runner, automatic retry or deployment.
+# One 45-minute JOB cap includes checkout, verification, setup, checks and post-job work.
