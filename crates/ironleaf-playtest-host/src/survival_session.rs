@@ -557,7 +557,7 @@ mod saved_stamp_tests {
 
     // Fresh zero-material fixture isolates real control-only mutation. There are
     // no grants or acquired-item claims in this physics/stamp regression.
-    fn fixture() -> Result<(SliceHost, SurvivalSessionPolicy), String> {
+    pub(super) fn fixture() -> Result<(SliceHost, SurvivalSessionPolicy), String> {
         let protected: Vec<_> = (0..4)
             .flat_map(|x| (0..4).map(move |z| (LocalBlockPos { x, y: 0, z }, BlockState(99))))
             .collect();
@@ -776,15 +776,15 @@ mod saved_stamp_tests {
 pub use connection_authority::ResidentAuthority;
 mod connection_authority {
 use super::{HostStore, SurvivalSessionPolicy};
-use ironleaf_host::{slice::{SliceHost, NetworkRefusal, OperatorIntent, SliceOutcome}, motion_transaction as MT};
+use ironleaf_host::{slice::{SliceHost, OperatorIntent, SliceOutcome}, motion_transaction as MT};
 use ironleaf_integration::{
-    actors::{ActorError, ActorView}, edit_owner::ChunkEditor, flat_initialization::FlatContext,
-    fractional_survival::{self as F, ControlledAction, ControlledError, ControlledRequest,
-        ControlledSnapshot, FractionalAction, FractionalError, FractionalFailure,
+    actors::ActorView, edit_owner::ChunkEditor, flat_initialization::FlatContext,
+    fractional_survival::{self as F, ControlledAction, ControlledRequest,
+        ControlledSnapshot, FractionalAction,
         PreparedControlledInventory, PreparedSurvivalInventory, PreparedSurvivalMotion,
         PreparedSurvivalMiningMotion},
     mining_progress::{self as MP, MiningProgress, PreparedMiningChange},
-    action_sequence as Seq, mining_harvest as MH, ground_pickup as GP,
+    mining_harvest as MH, ground_pickup as GP,
     teleport_pending as TP,
 };
 use ironleaf_model::{BlockPos, BlockState};
@@ -1037,7 +1037,7 @@ impl SessionAuthority for ResidentAuthority<'_> {
         self.policy.check_owner(self.host).map_err(|_| AE::Policy)?;
         let view = self.host.borrow_controlled_snapshot().map_err(AE::Controlled)?;
         if view.world().position() != self.policy.input.chunk
-            || view.resources().ledger.source != self.policy.input.source_budget {
+            || view.resources().source != self.policy.input.source_budget {
             return Err(AE::Source);
         }
         Ok(())
@@ -1062,7 +1062,7 @@ impl SessionAuthority for ResidentAuthority<'_> {
 
 impl super::ResidentSurvivalSession {
     #[cfg(any(feature = "native-http", test))]
-    fn borrow_checked(&mut self, identity: [u8;16], profile: ironleaf_session_policy::SessionPolicy)
+    pub(super) fn borrow_checked(&mut self, identity: [u8;16], profile: ironleaf_session_policy::SessionPolicy)
         -> Result<ResidentAuthority<'_>, AE> {
         let parts = &mut self.parts;
         if parts.frozen { return Err(AE::Frozen); }
@@ -1084,3 +1084,7 @@ impl super::ResidentSurvivalSession {
     }
 }
 }
+
+#[cfg(test)]
+#[path = "controlled_connection_tests.rs"]
+mod controlled_connection_tests;
