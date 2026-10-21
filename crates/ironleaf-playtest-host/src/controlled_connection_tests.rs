@@ -2279,6 +2279,15 @@ fn framed_partial_output_failure_keeps_committed_ground_item_for_reconnect_picku
             break;
         }
     }
+    // Dispatch can commit before the next poll stages output. Independently
+    // require a positive partial write, not only pending output or world state.
+    for _ in 0..64 {
+        if trace.borrow().output.len() > drained {
+            break;
+        }
+        connection.poll().map_err(show)?;
+    }
+    assert_eq!(trace.borrow().output.len() - drained, 1);
     trace.borrow_mut().write_cap = 0;
     let view = connection
         .bootstrap()
