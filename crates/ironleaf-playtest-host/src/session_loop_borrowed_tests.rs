@@ -264,8 +264,10 @@ fn actual_driver_output_failure_returns_same_resident_and_preserves_refusal() ->
     let before = SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?);
     let trace = Rc::new(Trace::default());
     let started = Instant::now();
-    let until = started + Duration::from_secs(30);
+    let until = started
+        + Duration::from_secs(ironleaf_session_policy::SessionPolicy::Railway60.whole_seconds());
     let connection = connection(&mut resident, trace.clone(), until)?;
+    assert!(connection.work_deadline() > Instant::now());
     let (connection, outcome) = ready(crate::session_loop::drive_connection(
         connection,
         started,
@@ -273,6 +275,7 @@ fn actual_driver_output_failure_returns_same_resident_and_preserves_refusal() ->
         None,
         || trace.reports.set(trace.reports.get() + 1),
     ))?;
+    assert!(trace.io.get() > 0);
     assert_eq!(
         outcome,
         Err(crate::launch::LaunchError::Runtime(
