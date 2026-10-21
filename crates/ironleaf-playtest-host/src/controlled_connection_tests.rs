@@ -3051,3 +3051,228 @@ fn framed_controlled_drag_partial_output_failure_reconnect_retains_exact_committ
     resumed.release_closed().map_err(|(_, e)| show(e))?;
     Ok(())
 }
+
+// D02 is Ironleaf's declared16-entry semantic window, not a claimed universal
+// vanilla queue capacity. Every packet below uses the original bounded driver.
+fn drag_history_intent(
+    connection: &mut Connection<'_>,
+    trace: &Rc<RefCell<Trace>>,
+    base: i32,
+    slot: i16,
+    button: i8,
+) -> Result<(), String> {
+    let current = content(trace)?;
+    let stamp = drag_stamp(connection)?;
+    let output = trace.borrow().output.len();
+    let mut old = current.clone();
+    old.content.state_id = base;
+    let packet = predicted_click(&old, slot, button, 5, &[], current.content.carried).0;
+    inject(connection, trace, 0x12, &packet)?;
+    assert_eq!(drag_stamp(connection)?, stamp);
+    assert_eq!(content(trace)?, current);
+    assert_eq!(trace.borrow().output.len(), output);
+    Ok(())
+}
+#[test]
+fn framed_controlled_drag_history_fifteen_sixteen_seventeen_and_failed_end_keep_earned_item()
+-> Result<(), String> {
+    use ironleaf_host::gameplay_slice::InventoryRefusal as R;
+    for case in 0..3 {
+        let mut resident = earned_resident()?;
+        let (mut connection, trace) = connect(&mut resident)?;
+        mine(&mut connection, &trace, position(1, 1, 2), &mut 0)?;
+        assert_eq!(content(&trace)?.content.slots[36], item(101, 1));
+        click(
+            &mut connection,
+            &trace,
+            36,
+            0,
+            0,
+            &[(36, None)],
+            item(101, 1),
+        )?;
+        let base = content(&trace)?.content.state_id;
+        let menu_base = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?
+            .menu()
+            .revision();
+        let transactions = if case == 1 { 16 } else { 15 };
+        // Distinct legitimate empty-slot hotbar swaps keep the one earned log
+        // on the cursor, while retaining all old-base semantic history entries.
+        for index in 0..transactions {
+            let mut old = content(&trace)?;
+            old.content.state_id = base;
+            let packet = predicted_click(&old, 9 + index as i16, 1, 2, &[], item(101, 1)).0;
+            inject(&mut connection, &trace, 0x12, &packet)?;
+            assert_eq!(
+                connection.bootstrap().gameplay().inventory_state(),
+                base + index + 1
+            );
+            let view = connection
+                .bootstrap()
+                .gameplay()
+                .controlled_snapshot()
+                .map_err(show)?;
+            assert!(view.actor().inventory.slots().iter().all(Option::is_none));
+            assert_eq!(
+                view.menu().cursor().map(|s| (s.item(), s.count())),
+                Some((ItemId(101), 1))
+            );
+            assert_eq!(view.menu().revision(), menu_base + index as u64 + 1);
+        }
+        let (failed_packet, expected_refusal) = if case == 1 {
+            // Old-base START itself is request17 after16 actual transactions.
+            let mut old = content(&trace)?;
+            old.content.state_id = base;
+            (
+                predicted_click(&old, -999, 4, 5, &[], item(101, 1)).0,
+                R::HistoryExhausted,
+            )
+        } else {
+            let inputs = connection.bootstrap().gameplay().accepted_inputs();
+            let before = drag_stamp(&connection)?;
+            drag_history_intent(&mut connection, &trace, base, -999, 4)?;
+            drag_history_intent(&mut connection, &trace, base, 9, 5)?;
+            drag_history_intent(&mut connection, &trace, base, 9, 5)?;
+            assert_eq!(
+                connection.bootstrap().gameplay().accepted_inputs(),
+                inputs + 3
+            );
+            assert_eq!(
+                connection.bootstrap().gameplay().inventory_state(),
+                base + 15
+            );
+            assert_eq!(drag_stamp(&connection)?, before);
+            let mut old = content(&trace)?;
+            old.content.state_id = base;
+            if case == 0 {
+                let end = predicted_click(&old, -999, 6, 5, &[(9, item(101, 1))], None).0;
+                inject(&mut connection, &trace, 0x12, &end)?;
+                assert_eq!(
+                    connection.bootstrap().gameplay().accepted_inputs(),
+                    inputs + 4
+                );
+                assert_eq!(
+                    connection.bootstrap().gameplay().inventory_state(),
+                    base + 16
+                );
+                let view = connection
+                    .bootstrap()
+                    .gameplay()
+                    .controlled_snapshot()
+                    .map_err(show)?;
+                assert_eq!(view.menu().revision(), menu_base + 16);
+                assert_eq!(view.menu().cursor(), None);
+                assert_eq!(
+                    view.actor().inventory.slots()[9].map(|s| (s.item(), s.count())),
+                    Some((ItemId(101), 1))
+                );
+                // Repeated END is semantic attempt17, separately from phase packets.
+                // No history key is evicted.
+                (end, R::HistoryExhausted)
+            } else {
+                // Correct target, deliberately wrong END prediction at15:
+                // candidate discard must keep every legitimate prior state.
+                (
+                    predicted_click(&old, -999, 6, 5, &[], item(101, 1)).0,
+                    R::PredictionMismatch,
+                )
+            }
+        };
+        let stamp = drag_stamp(&connection)?;
+        let wire_state = connection.bootstrap().gameplay().inventory_state();
+        let inputs = connection.bootstrap().gameplay().accepted_inputs();
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
+        let inventory = view.actor().inventory.clone();
+        let menu = view.menu().clone();
+        let table = view.table().clone();
+        let resources = view.resources();
+        let ground = view.ground().try_snapshot().map_err(show)?;
+        let world = view.world().capture_projection_source(4096).map_err(show)?;
+        let motion = view.motion();
+        drop(view);
+        inject(&mut connection, &trace, 0x12, &failed_packet)?;
+        assert_eq!(
+            connection.bootstrap().gameplay().last_inventory_refusal(),
+            Some(expected_refusal),
+            "D02case{case}"
+        );
+        assert_eq!(
+            connection.bootstrap().gameplay().accepted_inputs(),
+            inputs + 1
+        );
+        // Correction publishes a new wire state, without a model transaction.
+        assert_eq!(
+            connection.bootstrap().gameplay().inventory_state(),
+            wire_state + 1
+        );
+        assert_eq!(drag_stamp(&connection)?, stamp);
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
+        assert_eq!(view.actor().inventory, &inventory);
+        assert_eq!(view.menu(), &menu);
+        assert_eq!(view.table(), &table);
+        assert_eq!(view.resources(), resources);
+        assert_eq!(view.ground().try_snapshot().map_err(show)?, ground);
+        assert_eq!(
+            view.world().capture_projection_source(4096).map_err(show)?,
+            world
+        );
+        assert_eq!(view.motion(), motion);
+        drop(view);
+        if case != 0 {
+            // A legitimate new publication/window remains usable. Cursor and
+            // inventory were preserved; no reset/refill makes this possible.
+            drag_intent(&mut connection, &trace, -999, 4)?;
+            for _ in 0..2 {
+                drag_intent(&mut connection, &trace, 9, 5)?;
+            }
+            click(
+                &mut connection,
+                &trace,
+                -999,
+                6,
+                5,
+                &[(9, item(101, 1))],
+                None,
+            )?;
+        }
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
+        assert_eq!(view.menu().cursor(), None);
+        assert!(view.table().is_empty());
+        assert!(view.ground().items().is_empty());
+        assert_eq!(
+            view.actor()
+                .inventory
+                .slots()
+                .iter()
+                .flatten()
+                .map(|s| s.count())
+                .sum::<u32>(),
+            1
+        );
+        assert_eq!(
+            view.actor().inventory.slots()[9].map(|s| (s.item(), s.count())),
+            Some((ItemId(101), 1))
+        );
+        assert_eq!(view.menu().revision(), menu_base + transactions as u64 + 1);
+        drop(view);
+        connection.close();
+        connection.release_closed().map_err(|(_, e)| show(e))?;
+    }
+    Ok(())
+}
