@@ -1,0 +1,21 @@
+# Original hand-authored path-only lockfile; no Cargo setup was invoked.
+version = 4
+
+[[package]]
+name = "ironleaf-model"
+version = "0.1.0"
+
+[[package]]
+name = "ironleaf-vanilla-comparison-producer-candidate"
+version = "0.1.0"
+dependencies = [
+ "ironleaf-model",
+ "ironleaf-world",
+]
+
+[[package]]
+name = "ironleaf-world"
+version = "0.1.0"
+dependencies = [
+ "ironleaf-model",
+]
