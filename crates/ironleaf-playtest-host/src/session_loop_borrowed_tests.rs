@@ -2,28 +2,61 @@
 //! No authentication evidence, registry qualification or durable save is made.
 use super::*;
 use ironleaf_host::{
-    candidate_bootstrap::{BootstrapLimits, BootstrapSpec, CandidateBootstrap, MAXIMUM_BOOTSTRAP_BYTES},
-    candidate_chunk::{CandidateChunkLimits, FiniteCandidateChunkLimits, CHUNK_CELLS, FINITE_CHUNK_COMPARISONS},
+    candidate_bootstrap::{
+        BootstrapLimits, BootstrapSpec, CandidateBootstrap, MAXIMUM_BOOTSTRAP_BYTES,
+    },
+    candidate_chunk::{
+        CHUNK_CELLS, CandidateChunkLimits, FINITE_CHUNK_COMPARISONS, FiniteCandidateChunkLimits,
+    },
     diagnostic_connection::BoundedConnection,
     gameplay_slice::{GameplaySliceLimits, MenuWireDeclaration},
     survival_projection::FiniteSurvivalBindings,
 };
 use ironleaf_integration::section_projection::{ProjectionCredits, StateMapping};
-use ironleaf_java::driver::{BoundedTransport, CandidateTransport, ReadResult, TransportFault, WriteResult};
-use std::{cell::Cell, fs, future::Future, pin::pin, rc::Rc, sync::atomic::{AtomicU64, Ordering}, task::{Context, Poll, Waker}, time::Duration};
+use ironleaf_java::driver::{
+    BoundedTransport, CandidateTransport, ReadResult, TransportFault, WriteResult,
+};
+use std::{
+    cell::Cell,
+    fs,
+    future::Future,
+    pin::pin,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
-fn show(error: impl fmt::Debug) -> String { format!("{error:?}") }
+fn show(error: impl fmt::Debug) -> String {
+    format!("{error:?}")
+}
 fn resident() -> Result<ResidentSurvivalSession, String> {
     let (owner, policy) = saved_stamp_tests::fixture()?;
     for _ in 0..32 {
-        let root = std::env::temp_dir().join(format!("ironleaf-driver-{}-{}", std::process::id(), NEXT_ROOT.fetch_add(1, Ordering::Relaxed)));
+        let root = std::env::temp_dir().join(format!(
+            "ironleaf-driver-{}-{}",
+            std::process::id(),
+            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+        ));
         match fs::create_dir(&root) {
-            Ok(()) => return ResidentSurvivalSession::adopt_initial(
-                HostStore::open(&root, ironleaf_storage::RecordLimits { maximum_bytes: 1_048_576, maximum_entries: 4096 }).map_err(show)?,
-                owner, policy, Instant::now() + Duration::from_secs(20),
-            ).map_err(show),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
+            Ok(()) => {
+                return ResidentSurvivalSession::adopt_initial(
+                    HostStore::open(
+                        &root,
+                        ironleaf_storage::RecordLimits {
+                            maximum_bytes: 1_048_576,
+                            maximum_entries: 4096,
+                        },
+                    )
+                    .map_err(show)?,
+                    owner,
+                    policy,
+                    Instant::now() + Duration::from_secs(20),
+                )
+                .map_err(show);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(show(error)),
         }
     }
@@ -31,89 +64,234 @@ fn resident() -> Result<ResidentSurvivalSession, String> {
 }
 
 #[derive(Default)]
-struct Trace { drops: Cell<usize>, io: Cell<usize>, reports: Cell<usize> }
+struct Trace {
+    drops: Cell<usize>,
+    io: Cell<usize>,
+    reports: Cell<usize>,
+}
 struct FaultTransport(Rc<Trace>);
-impl Drop for FaultTransport { fn drop(&mut self) { self.0.drops.set(self.0.drops.get() + 1); } }
+impl Drop for FaultTransport {
+    fn drop(&mut self) {
+        self.0.drops.set(self.0.drops.get() + 1);
+    }
+}
 impl CandidateTransport for FaultTransport {
-    fn read(&mut self, _: &mut [u8]) -> Result<ReadResult, TransportFault> { self.0.io.set(self.0.io.get() + 1); Err(TransportFault) }
-    fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> { self.0.io.set(self.0.io.get() + 1); Err(TransportFault) }
+    fn read(&mut self, _: &mut [u8]) -> Result<ReadResult, TransportFault> {
+        self.0.io.set(self.0.io.get() + 1);
+        Err(TransportFault)
+    }
+    fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> {
+        self.0.io.set(self.0.io.get() + 1);
+        Err(TransportFault)
+    }
 }
 impl BoundedTransport for FaultTransport {
-    fn stage_shutdown(&mut self, _: &[u8]) -> Result<(), TransportFault> { self.0.io.set(self.0.io.get() + 1); Err(TransportFault) }
-    fn write_shutdown(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> { self.0.io.set(self.0.io.get() + 1); Err(TransportFault) }
-    fn begin_play(&mut self) -> Result<(), TransportFault> { self.0.io.set(self.0.io.get() + 1); Err(TransportFault) }
-    fn before_action(&mut self) -> Result<(), TransportFault> { self.0.io.set(self.0.io.get() + 1); Err(TransportFault) }
+    fn stage_shutdown(&mut self, _: &[u8]) -> Result<(), TransportFault> {
+        self.0.io.set(self.0.io.get() + 1);
+        Err(TransportFault)
+    }
+    fn write_shutdown(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> {
+        self.0.io.set(self.0.io.get() + 1);
+        Err(TransportFault)
+    }
+    fn begin_play(&mut self) -> Result<(), TransportFault> {
+        self.0.io.set(self.0.io.get() + 1);
+        Err(TransportFault)
+    }
+    fn before_action(&mut self) -> Result<(), TransportFault> {
+        self.0.io.set(self.0.io.get() + 1);
+        Err(TransportFault)
+    }
 }
-fn connection<'a>(resident: &'a mut ResidentSurvivalSession, trace: Rc<Trace>, until: Instant) -> Result<BoundedConnection<FaultTransport, ResidentAuthority<'a>>, String> {
+fn connection<'a>(
+    resident: &'a mut ResidentSurvivalSession,
+    trace: Rc<Trace>,
+    until: Instant,
+) -> Result<BoundedConnection<FaultTransport, ResidentAuthority<'a>>, String> {
     let profile = resident.shared_snapshot().map_err(show)?.config().profile();
-    let mapping: Vec<_> = [0, 10, 11, 12, 13, 14, 99].map(|state| StateMapping { state: BlockState(state), external_id: state as i32 }).into();
-    let bindings = FiniteSurvivalBindings::new(profile, [101,102,103,104,105,106,107], &mapping).map_err(show)?;
-    let authority = resident.borrow_checked([92;16], ironleaf_session_policy::SessionPolicy::Railway60).map_err(show)?;
+    let mapping: Vec<_> = [0, 10, 11, 12, 13, 14, 99]
+        .map(|state| StateMapping {
+            state: BlockState(state),
+            external_id: state as i32,
+        })
+        .into();
+    let bindings =
+        FiniteSurvivalBindings::new(profile, [101, 102, 103, 104, 105, 106, 107], &mapping)
+            .map_err(show)?;
+    let authority = resident
+        .borrow_checked([92; 16], ironleaf_session_policy::SessionPolicy::Railway60)
+        .map_err(show)?;
     let bootstrap = CandidateBootstrap::new_controlled_motion(
-        authority, bindings, MenuWireDeclaration::new(0x7e, 0x7f, 0x13, 9).map_err(show)?,
-        BootstrapSpec { player_id: 1, seed: 0, sea_level: 0 },
+        authority,
+        bindings,
+        MenuWireDeclaration::new(0x7e, 0x7f, 0x13, 9).map_err(show)?,
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 0,
+        },
         BootstrapLimits {
             maximum_bytes: MAXIMUM_BOOTSTRAP_BYTES,
-            chunk: CandidateChunkLimits { maximum_output_bytes: 131072, maximum_cells: CHUNK_CELLS, maximum_comparisons: 196608 },
+            chunk: CandidateChunkLimits {
+                maximum_output_bytes: 131072,
+                maximum_cells: CHUNK_CELLS,
+                maximum_comparisons: 196608,
+            },
             gameplay: GameplaySliceLimits {
-                gameplay: ironleaf_java::gameplay::GameplayLimits { maximum_payload_bytes: 64 },
-                inventory: ironleaf_java::gameplay_inventory::InventoryLimits { maximum_payload_bytes: 512 },
+                gameplay: ironleaf_java::gameplay::GameplayLimits {
+                    maximum_payload_bytes: 64,
+                },
+                inventory: ironleaf_java::gameplay_inventory::InventoryLimits {
+                    maximum_payload_bytes: 512,
+                },
             },
         },
-        FiniteCandidateChunkLimits { maximum_output_bytes: 131072, maximum_cells: CHUNK_CELLS, maximum_comparisons: FINITE_CHUNK_COMPARISONS },
-        &mut ProjectionCredits { cells: CHUNK_CELLS, comparisons: FINITE_CHUNK_COMPARISONS },
-    ).map_err(show)?;
+        FiniteCandidateChunkLimits {
+            maximum_output_bytes: 131072,
+            maximum_cells: CHUNK_CELLS,
+            maximum_comparisons: FINITE_CHUNK_COMPARISONS,
+        },
+        &mut ProjectionCredits {
+            cells: CHUNK_CELLS,
+            comparisons: FINITE_CHUNK_COMPARISONS,
+        },
+    )
+    .map_err(show)?;
     let (configuration, _) = crate::assembly::assemble()?;
-    BoundedConnection::new_bounded(FaultTransport(trace), configuration, bootstrap, until).map_err(show)
+    BoundedConnection::new_bounded(FaultTransport(trace), configuration, bootstrap, until)
+        .map_err(show)
 }
 fn ready<F: Future>(future: F) -> Result<F::Output, String> {
     let mut future = pin!(future);
-    match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
         Poll::Ready(value) => Ok(value),
         Poll::Pending => Err("immediate custody case unexpectedly waited".into()),
     }
 }
 
 #[test]
-fn actual_driver_cancel_retains_open_resident_then_quiescence_closes_and_releases() -> Result<(), String> {
+fn actual_driver_cancel_retains_open_resident_then_quiescence_closes_and_releases()
+-> Result<(), String> {
     let mut resident = resident()?;
     let before = SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?);
     let trace = Rc::new(Trace::default());
-    let started = Instant::now(); let until = started + Duration::from_secs(30);
+    let started = Instant::now();
+    let until = started + Duration::from_secs(30);
     let connection = connection(&mut resident, trace.clone(), until)?;
-    let stop = ironleaf_attempt_budget_candidate::Cancellation::new(); stop.cancel();
-    let (connection, outcome) = ready(crate::session_loop::drive_connection(connection, started, until, Some(&stop), || trace.reports.set(trace.reports.get()+1)))?;
-    assert!(outcome.is_ok()); assert!(!connection.is_closed());
-    assert_eq!((trace.io.get(), trace.drops.get(), trace.reports.get()), (0,0,0));
-    assert_eq!(SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?), before);
+    let stop = ironleaf_attempt_budget_candidate::Cancellation::new();
+    stop.cancel();
+    let (connection, outcome) = ready(crate::session_loop::drive_connection(
+        connection,
+        started,
+        until,
+        Some(&stop),
+        || trace.reports.set(trace.reports.get() + 1),
+    ))?;
+    assert!(outcome.is_ok());
+    assert!(!connection.is_closed());
+    assert_eq!(
+        (trace.io.get(), trace.drops.get(), trace.reports.get()),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        SavedSourceStamp::observe(
+            &connection
+                .bootstrap()
+                .gameplay()
+                .controlled_snapshot()
+                .map_err(show)?
+        ),
+        before
+    );
     // An open release refuses with the complete same connection and borrow.
-    let connection = match connection.release_closed() { Err((connection, None)) => connection, _ => return Err("open borrowed release lost custody".into()) };
+    let connection = match connection.release_closed() {
+        Err((connection, None)) => connection,
+        _ => return Err("open borrowed release lost custody".into()),
+    };
     let cancel = ironleaf_attempt_budget_candidate::Cancellation::new();
-    let (connection, outcome) = ready(crate::session_loop::quiesce_connection(connection, until, &[], outcome, Some(&stop), &cancel))?;
-    assert!(outcome.is_ok()); assert!(connection.is_closed()); assert!(cancel.is_cancelled());
-    assert_eq!((trace.io.get(), trace.drops.get()), (0,1));
-    connection.release_closed().map_err(|(_, error)| show(error))?;
-    assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?), before);
+    let (connection, outcome) = ready(crate::session_loop::quiesce_connection(
+        connection,
+        until,
+        &[],
+        outcome,
+        Some(&stop),
+        &cancel,
+    ))?;
+    assert!(outcome.is_ok());
+    assert!(connection.is_closed());
+    assert!(cancel.is_cancelled());
+    assert_eq!((trace.io.get(), trace.drops.get()), (0, 1));
+    connection
+        .release_closed()
+        .map_err(|(_, error)| show(error))?;
+    assert_eq!(
+        SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?),
+        before
+    );
     assert_eq!(resident.parts.confirmed_generation, None);
     Ok(())
 }
 
 #[test]
-fn actual_driver_output_failure_returns_same_resident_and_preserves_refusal() -> Result<(), String> {
+fn actual_driver_output_failure_returns_same_resident_and_preserves_refusal() -> Result<(), String>
+{
     let mut resident = resident()?;
     let before = SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?);
     let trace = Rc::new(Trace::default());
-    let started = Instant::now(); let until = started + Duration::from_secs(30);
+    let started = Instant::now();
+    let until = started + Duration::from_secs(30);
     let connection = connection(&mut resident, trace.clone(), until)?;
-    let (connection, outcome) = ready(crate::session_loop::drive_connection(connection, started, until, None, || trace.reports.set(trace.reports.get()+1)))?;
-    assert_eq!(outcome, Err(crate::launch::LaunchError::Runtime("bounded connection refused; see session diagnostic")));
-    assert!(connection.is_closed()); assert_eq!(trace.reports.get(),1); assert_eq!(trace.drops.get(),1);
-    assert_eq!(SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?), before);
+    let (connection, outcome) = ready(crate::session_loop::drive_connection(
+        connection,
+        started,
+        until,
+        None,
+        || trace.reports.set(trace.reports.get() + 1),
+    ))?;
+    assert_eq!(
+        outcome,
+        Err(crate::launch::LaunchError::Runtime(
+            "bounded connection refused; see session diagnostic"
+        ))
+    );
+    assert!(connection.is_closed());
+    assert_eq!(trace.reports.get(), 1);
+    assert_eq!(trace.drops.get(), 1);
+    assert_eq!(
+        SavedSourceStamp::observe(
+            &connection
+                .bootstrap()
+                .gameplay()
+                .controlled_snapshot()
+                .map_err(show)?
+        ),
+        before
+    );
     let cancel = ironleaf_attempt_budget_candidate::Cancellation::new();
-    let (connection, outcome) = ready(crate::session_loop::quiesce_connection(connection, until, &[], outcome, None, &cancel))?;
-    assert_eq!(outcome, Err(crate::launch::LaunchError::Runtime("bounded connection refused; see session diagnostic")));
-    connection.release_closed().map_err(|(_, error)| show(error))?;
-    assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?), before);
+    let (connection, outcome) = ready(crate::session_loop::quiesce_connection(
+        connection,
+        until,
+        &[],
+        outcome,
+        None,
+        &cancel,
+    ))?;
+    assert_eq!(
+        outcome,
+        Err(crate::launch::LaunchError::Runtime(
+            "bounded connection refused; see session diagnostic"
+        ))
+    );
+    connection
+        .release_closed()
+        .map_err(|(_, error)| show(error))?;
+    assert_eq!(
+        SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?),
+        before
+    );
     assert_eq!(resident.parts.confirmed_generation, None);
     Ok(())
 }
@@ -122,17 +300,38 @@ fn actual_driver_output_failure_returns_same_resident_and_preserves_refusal() ->
 fn actual_quiescence_output_failure_returns_resident_without_a_save_claim() -> Result<(), String> {
     let mut resident = resident()?;
     let before = SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?);
-    for prior in [Ok(()), Err(crate::launch::LaunchError::Runtime("prior refusal"))] {
+    for prior in [
+        Ok(()),
+        Err(crate::launch::LaunchError::Runtime("prior refusal")),
+    ] {
         let trace = Rc::new(Trace::default());
         let until = Instant::now() + Duration::from_secs(30);
         let connection = connection(&mut resident, trace.clone(), until)?;
-        let expected = if prior.is_ok() { "terminal retained output drain unconfirmed" } else { "prior refusal" };
+        let expected = if prior.is_ok() {
+            "terminal retained output drain unconfirmed"
+        } else {
+            "prior refusal"
+        };
         let cancel = ironleaf_attempt_budget_candidate::Cancellation::new();
-        let (connection, outcome) = ready(crate::session_loop::quiesce_connection(connection, until, &[], prior, None, &cancel))?;
+        let (connection, outcome) = ready(crate::session_loop::quiesce_connection(
+            connection,
+            until,
+            &[],
+            prior,
+            None,
+            &cancel,
+        ))?;
         assert_eq!(outcome, Err(crate::launch::LaunchError::Runtime(expected)));
-        assert!(connection.is_closed()); assert!(cancel.is_cancelled()); assert_eq!(trace.drops.get(),1);
-        connection.release_closed().map_err(|(_, error)| show(error))?;
-        assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?), before);
+        assert!(connection.is_closed());
+        assert!(cancel.is_cancelled());
+        assert_eq!(trace.drops.get(), 1);
+        connection
+            .release_closed()
+            .map_err(|(_, error)| show(error))?;
+        assert_eq!(
+            SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?),
+            before
+        );
         assert_eq!(resident.parts.confirmed_generation, None);
     }
     Ok(())

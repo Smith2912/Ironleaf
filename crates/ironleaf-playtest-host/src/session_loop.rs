@@ -329,7 +329,11 @@ where
                 .map_err(|_| LaunchError::Runtime("scheduler timestamp overflow"))?;
             let ready = connection.scheduling_ready();
             let decision = scheduler
-                .poll(elapsed_ns, ready, connection.bootstrap().gameplay().ground_tick())
+                .poll(
+                    elapsed_ns,
+                    ready,
+                    connection.bootstrap().gameplay().ground_tick(),
+                )
                 .map_err(|_| LaunchError::Runtime("session scheduler refused"))?;
             if decision == TickDecision::Expired {
                 return Err(LaunchError::Runtime("original deadline expired"));
@@ -401,8 +405,14 @@ async fn finish_connection<T: ironleaf_java::driver::BoundedTransport>(
     LaunchError,
 > {
     let (connection, result) = quiesce_connection(
-        connection, whole_deadline, shutdown_frame, result, stop, cancellation,
-    ).await;
+        connection,
+        whole_deadline,
+        shutdown_frame,
+        result,
+        stop,
+        cancellation,
+    )
+    .await;
     let custody = terminal_custody(connection, verified_uuid)?;
     Ok((custody, result))
 }
