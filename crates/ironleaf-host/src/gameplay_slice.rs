@@ -70,6 +70,10 @@ fn authority_motion(error: AuthorityError) -> GameplaySliceError {
         AuthorityError::Sequence(error) => GameplaySliceError::Sequence(error),
         AuthorityError::Correction(error) => motion_transaction_error(error),
         AuthorityError::Actor(_) => GameplaySliceError::ActorUnavailable,
+        AuthorityError::Frozen => GameplaySliceError::AuthorityFrozen,
+        AuthorityError::Identity => GameplaySliceError::AuthorityIdentity,
+        AuthorityError::Policy => GameplaySliceError::AuthorityPolicy,
+        AuthorityError::Source => GameplaySliceError::AuthoritySource,
         _ => GameplaySliceError::Unsupported,
     }
 }
@@ -269,6 +273,10 @@ pub struct GameplaySliceLimits {
 }
 #[derive(Debug)]
 pub enum GameplaySliceError {
+    AuthorityFrozen,
+    AuthorityIdentity,
+    AuthorityPolicy,
+    AuthoritySource,
     Mapping,
     OutputPending,
     InputLimit,
@@ -784,7 +792,13 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let stamp = controlled.binding.current().map_err(|_| GameplaySliceError::Mapping)?;
         let candidate = match self.host.prepare_controlled_inventory(model_request, action) {
             Ok(candidate) => candidate,
-            Err(_) => return self.refuse_inventory(InventoryRefusal::UnsupportedMode),
+            Err(AuthorityError::Controlled(ironleaf_integration::fractional_survival::ControlledError::Transaction(_)
+                | ironleaf_integration::fractional_survival::ControlledError::Recipe(_)
+                | ironleaf_integration::fractional_survival::ControlledError::Inventory(_)
+                | ironleaf_integration::fractional_survival::ControlledError::Table
+                | ironleaf_integration::fractional_survival::ControlledError::Context)) =>
+                    return self.refuse_inventory(InventoryRefusal::UnsupportedMode),
+            Err(error) => return Err(authority_inventory(error)),
         };
         let projection = if stamp.kind() == ControlledMenuKind::Recovery {
             controlled.bindings.project_recovery_prepared(&candidate)
