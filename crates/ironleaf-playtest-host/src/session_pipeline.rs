@@ -695,6 +695,25 @@ pub enum ControlledSocketEntryError {
 ///     run_controlled_socket(&mut local, resident, input, membership, credits, None).await
 /// }
 /// ```
+/// Resident authority cannot escape a resident owner local to this call:
+/// ```compile_fail
+/// use ironleaf_playtest_host::{
+///     session_pipeline::{run_controlled_socket, BoundedEncryptedTransport,
+///         ControlledConnectionOutcome, ControlledSocketEntryError, ControlledSocketInput,
+///         DeclaredAdmission},
+///     survival_session::{ResidentAuthority, ResidentSurvivalSession},
+/// };
+/// async fn cannot_escape_local_resident<'a>(
+///     slot: &'a mut Option<DeclaredAdmission>,
+///     mut local: ResidentSurvivalSession,
+///     input: ControlledSocketInput,
+///     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+///     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+/// ) -> Result<ControlledConnectionOutcome<BoundedEncryptedTransport<'a>,
+///     ResidentAuthority<'static>>, ControlledSocketEntryError> {
+///     run_controlled_socket(slot, &mut local, input, membership, credits, None).await
+/// }
+/// ```
 /// The pending future exclusively borrows the outer slot before its first poll:
 /// ```compile_fail
 /// use ironleaf_playtest_host::{
