@@ -1293,3 +1293,7 @@ mod connection_authority {
 #[cfg(test)]
 #[path = "controlled_connection_tests.rs"]
 mod controlled_connection_tests;
+
+#[cfg(all(test, feature = "native-http"))]
+#[path = "session_loop_borrowed_tests.rs"]
+mod session_loop_borrowed_tests;

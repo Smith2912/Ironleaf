@@ -83,7 +83,6 @@ pub(crate) async fn run(
         policy.cipher_bytes()
     );
     check_stop(stop)?;
-    let play_deadline = whole_deadline - crate::config::TERMINAL_SAVE_RESERVE;
     let body = ironleaf_java::play_disconnect::encode_literal("Private playtest finished")
         .map_err(|_| LaunchError::Runtime("fixed disconnect literal rejected"))?;
     let shutdown_frame = ironleaf_wire::frame::encode_uncompressed(
@@ -195,7 +194,7 @@ pub(crate) async fn run(
     } else {
         transfer.await
     };
-    let (mut connection, verified_uuid) = transferred.map_err(|error| {
+    let (connection, verified_uuid) = transferred.map_err(|error| {
         eprintln!(
             "Original login diagnostic stage=bounded-session-transfer category={}",
             session_pipeline::admission_category(error)
@@ -208,20 +207,71 @@ pub(crate) async fn run(
         .ok_or(LaunchError::Runtime("transport missing"))?;
     let usage_witness = transport.usage_witness();
     let failure_witness = transport.failure_witness();
-    let deadline_ns = u64::try_from(whole_deadline.duration_since(started).as_nanos())
-        .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;
-    let mut scheduler = SessionTickDriver::new(0, deadline_ns, 50_000_000)
-        .map_err(|_| LaunchError::Runtime("finite scheduler rejected"))?;
-    eprintln!(
-        "{}",
-        crate::session_diagnostics::line(
-            "session-entered",
-            None,
-            connection.observation(),
-            connection.diagnostics()
-        )
-    );
+    let (connection, result) = drive_connection(
+        connection,
+        started,
+        whole_deadline,
+        stop,
+        || {
+            let usage = usage_witness.get();
+            let (operation, category) = failure_witness.labels();
+            eprintln!(
+                "Original transport diagnostic operation={} category={} usage=last-observed incoming_updates={} incoming_bytes={} outgoing_updates={} outgoing_bytes={}",
+                operation, category,
+                usage.incoming().updates(), usage.incoming().bytes(),
+                usage.outgoing().updates(), usage.outgoing().bytes(),
+            );
+        },
+    )
+    .await;
+    let finished = finish_connection(
+        connection,
+        whole_deadline,
+        &shutdown_frame,
+        result,
+        stop,
+        &cancellation,
+        verified_uuid,
+    )
+    .await;
+    drop(owner);
+    finished
+}
+
+/// Drive an already admitted connection without taking over its authority.
+/// Every run outcome returns the complete same typed connection for terminal
+/// handling. Neither a protocol failure nor cancellation retires its model.
+pub(crate) async fn drive_connection<T, A, F>(
+    mut connection: ironleaf_host::diagnostic_connection::BoundedConnection<T, A>,
+    started: Instant,
+    whole_deadline: Instant,
+    stop: Option<&Cancellation>,
+    report_transport_failure: F,
+) -> (
+    ironleaf_host::diagnostic_connection::BoundedConnection<T, A>,
+    Result<(), LaunchError>,
+)
+where
+    T: ironleaf_java::driver::BoundedTransport,
+    A: ironleaf_host::session_authority::SessionAuthority,
+    F: Fn(),
+{
+    let policy = connection.bootstrap().policy();
+    let play_deadline = whole_deadline - crate::config::TERMINAL_SAVE_RESERVE;
     let result = async {
+        let deadline_ns = u64::try_from(whole_deadline.duration_since(started).as_nanos())
+            .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;
+        let mut scheduler = SessionTickDriver::new(0, deadline_ns, 50_000_000)
+            .map_err(|_| LaunchError::Runtime("finite scheduler rejected"))?;
+        eprintln!(
+            "{}",
+            crate::session_diagnostics::line(
+                "session-entered",
+                None,
+                connection.observation(),
+                connection.diagnostics()
+            )
+        );
         for _ in 0..policy.polls() {
             if stop.is_some_and(Cancellation::is_cancelled) {
                 eprintln!(
@@ -259,14 +309,7 @@ pub(crate) async fn run(
                         connection.diagnostics()
                     )
                 );
-                let usage = usage_witness.get();
-                let (operation, category) = failure_witness.labels();
-                eprintln!(
-                    "Original transport diagnostic operation={} category={} usage=last-observed incoming_updates={} incoming_bytes={} outgoing_updates={} outgoing_bytes={}",
-                    operation, category,
-                    usage.incoming().updates(), usage.incoming().bytes(),
-                    usage.outgoing().updates(), usage.outgoing().bytes(),
-                );
+                report_transport_failure();
                 LaunchError::Runtime("bounded connection refused; see session diagnostic")
             })?;
             let after = (connection.observation(), connection.diagnostics());
@@ -339,25 +382,14 @@ pub(crate) async fn run(
         Err(LaunchError::Runtime("whole-session poll budget exhausted"))
     }
     .await;
-    let finished = finish_connection(
-        connection,
-        whole_deadline,
-        &shutdown_frame,
-        result,
-        stop,
-        &cancellation,
-        verified_uuid,
-    )
-    .await;
-    drop(owner);
-    finished
+    (connection, result)
 }
 
 async fn finish_connection<T: ironleaf_java::driver::BoundedTransport>(
-    mut connection: ironleaf_host::diagnostic_connection::BoundedConnection<T>,
+    connection: ironleaf_host::diagnostic_connection::BoundedConnection<T>,
     whole_deadline: Instant,
     shutdown_frame: &[u8],
-    mut result: Result<(), LaunchError>,
+    result: Result<(), LaunchError>,
     stop: Option<&Cancellation>,
     cancellation: &Cancellation,
     verified_uuid: [u8; 16],
@@ -368,11 +400,34 @@ async fn finish_connection<T: ironleaf_java::driver::BoundedTransport>(
     ),
     LaunchError,
 > {
+    let (connection, result) = quiesce_connection(
+        connection, whole_deadline, shutdown_frame, result, stop, cancellation,
+    ).await;
+    let custody = terminal_custody(connection, verified_uuid)?;
+    Ok((custody, result))
+}
+
+/// Output drain and transport close preserve typed authority on every outcome.
+/// A drained/closed connection is not a resident-release or checkpoint receipt.
+pub(crate) async fn quiesce_connection<T, A>(
+    mut connection: ironleaf_host::diagnostic_connection::BoundedConnection<T, A>,
+    whole_deadline: Instant,
+    shutdown_frame: &[u8],
+    mut result: Result<(), LaunchError>,
+    stop: Option<&Cancellation>,
+    cancellation: &Cancellation,
+) -> (
+    ironleaf_host::diagnostic_connection::BoundedConnection<T, A>,
+    Result<(), LaunchError>,
+)
+where
+    T: ironleaf_java::driver::BoundedTransport,
+    A: ironleaf_host::session_authority::SessionAuthority,
+{
     if stop.is_some_and(Cancellation::is_cancelled) && !connection.observation().play_started {
         connection.close();
         cancellation.cancel();
-        let custody = terminal_custody(connection, verified_uuid)?;
-        return Ok((custody, result));
+        return (connection, result);
     }
     // At most one second inside the existing three-second terminal window;
     // no reads/ticks/new control requests, and no fabricated final packet.
@@ -434,8 +489,7 @@ async fn finish_connection<T: ironleaf_java::driver::BoundedTransport>(
     // Actual output count is not peer receipt, world save or worker cleanup.
     connection.close();
     cancellation.cancel();
-    let custody = terminal_custody(connection, verified_uuid)?;
-    Ok((custody, result))
+    (connection, result)
 }
 
 fn terminal_custody<T: ironleaf_java::driver::BoundedTransport>(
