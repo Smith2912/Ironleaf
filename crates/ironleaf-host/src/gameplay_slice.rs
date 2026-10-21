@@ -366,6 +366,7 @@ pub enum GameplayReport {
 #[derive(Debug)]
 pub enum ActionRefusal {
     Mining(ironleaf_integration::mining_progress::MiningRefusal),
+    Controlled(ironleaf_integration::fractional_survival::ControlledError),
     Sequence(SequenceError),
     UnsupportedHand,
     UnsupportedItemUse,
@@ -1688,7 +1689,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .map_err(|_| GameplaySliceError::ActorUnavailable)?
             .revision;
         let wr = self.host.editor().revision();
-        let ordered = self.host.resource_config().is_some();
+        let ordered = self.controlled.is_some() || self.host.resource_config().is_some();
         let queued_origin = if ordered {
             match &self.locomotion {
                 Locomotion::Motion(ingress) => ingress.last_position(),
@@ -1815,7 +1816,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             Locomotion::Ground(_) => None,
         };
         let requested = intent.map(|intent| intent.position());
-        let retained_controls = if self.host.resource_config().is_some() {
+        let retained_controls = if self.controlled.is_some() || self.host.resource_config().is_some() {
             intent.map(|intent| intent.controls())
         } else {
             None
@@ -1855,6 +1856,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let movement = match &mut self.sequence {
+            ActionTracking::Resource(progress) if self.controlled.is_some() => self.host.prepare_controlled_motion_step_with_mining(
+                progress, (ar, wr), next_tick, horizontal, 256, retained_controls,
+            ).map(PreparedGameplayMotion::Resource),
             ActionTracking::Resource(progress) => self
                 .host
                 .prepare_motion_step_with_mining(
@@ -1961,16 +1965,16 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         };
         if !self.close_pending
             && self.teleport.pending().is_none()
-            && self.resource_mining_tick()?
+            && if self.controlled.is_some() { self.controlled_mining_tick()? } else { self.resource_mining_tick()? }
         {
             if let (Locomotion::Motion(ingress), Some(next)) = (&mut self.locomotion, next) {
                 ingress.owe_tick(next);
             }
             return Ok(true);
         }
-        if self.tool.is_some()
+        if (self.controlled.is_some() || self.tool.is_some())
             && self.teleport.pending().is_none()
-            && self.resource_entities_tick()?
+            && if self.controlled.is_some() { self.controlled_entities_tick()? } else { self.resource_entities_tick()? }
         {
             if let (Locomotion::Motion(ingress), Some(next)) = (&mut self.locomotion, next) {
                 ingress.owe_tick(next);
@@ -2313,6 +2317,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         &mut self,
         value: gameplay::PlayerAction,
     ) -> Result<GameplayReport, GameplaySliceError> {
+        if self.controlled.is_some() { return self.controlled_action(value); }
         if matches!(self.sequence, ActionTracking::Resource(_)) {
             return self.resource_action(value);
         }
@@ -2590,6 +2595,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         &mut self,
         value: gameplay::UseItemOn,
     ) -> Result<GameplayReport, GameplaySliceError> {
+        if self.controlled.is_some() { return self.controlled_placement(value); }
         // Negative/stale requests cannot cause output, receipts, counters or work.
         drop(
             self.sequence
@@ -2796,6 +2802,12 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         Ok(())
     }
     fn use_item(&mut self, value: gameplay::UseItem) -> Result<GameplayReport, GameplaySliceError> {
+        if self.controlled.is_some() {
+            let packet = self.snapshot(self.inventory_state,self.count()?)?;
+            self.sequence.stage_receipt(value.sequence).map_err(GameplaySliceError::Sequence)?.commit();
+            self.install(&[packet]);
+            return Ok(GameplayReport::Action { sequence:value.sequence,result:Err(ActionRefusal::UnsupportedItemUse) });
+        }
         // No usable item behavior exists in this milestone. Preencode complete
         // correction before receipt state: finite rotation is not movement.
         let state = self
