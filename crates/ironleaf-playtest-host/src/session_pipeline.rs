@@ -635,6 +635,160 @@ pub async fn run_controlled_session<'a, 'r>(
     .await
 }
 
+/// Actual accepted socket and native login, with the original server clocks.
+/// These inputs cannot construct an authenticated identity or resident authority.
+/// The profile comes from `login`; there is no independent policy override.
+pub struct ControlledSocketInput {
+    pub stream: std::net::TcpStream,
+    pub login: ironleaf_native_offline_candidate::NativeLogin,
+    pub configuration: ConfigurationExchange,
+    pub started: std::time::Instant,
+    pub auth_deadline: std::time::Instant,
+    pub whole_deadline: std::time::Instant,
+    pub plan: crate::assembly::ControlledConnectionPlan,
+}
+
+/// Only failures before the controlled connection transfer are outer errors.
+/// The preparation error retains its actual type and any existing owned state.
+#[derive(Debug)]
+pub enum ControlledSocketEntryError {
+    Occupied,
+    Reservation(String),
+    Preparation(crate::launch::LaunchError),
+}
+
+/// Prepare the actual socket before borrowing the separately owned resident,
+/// then return the complete existing controlled outcome without flattening it.
+/// ROOT must retain the existing prelaunch/native-construction supervision.
+/// This library entry does not enable the production frontend or listener, and
+/// the native binding factory still refuses unqualified mappings.
+///
+/// `slot` belongs to the outer caller. An occupied slot is refused before any
+/// preparation or resident mutation. Every pre-connection error drops the unused
+/// incoming socket/login under their existing ownership rules. Successful
+/// preparation stores one opaque admission in the previously empty slot, which
+/// stays occupied after *all* delegated outcomes, including admission refusal.
+/// Occupancy alone is not authenticated identity, Play or save evidence. There
+/// is no automatic clear, replacement or reconnect retry.
+///
+/// Both outer owners must outlive the complete returned outcome, especially a
+/// retained `ReleaseBlocked` connection. Poll the connected tail to a consistent
+/// outcome; do not wrap it in a timeout that drops the connection-owning future.
+/// No legacy store, save conversion or persistence-root selection occurs here.
+///
+/// A connection cannot escape an admission slot local to this call:
+/// ```compile_fail
+/// use ironleaf_playtest_host::{
+///     session_pipeline::{run_controlled_socket, BoundedEncryptedTransport,
+///         ControlledConnectionOutcome, ControlledSocketEntryError, ControlledSocketInput},
+///     survival_session::{ResidentAuthority, ResidentSurvivalSession},
+/// };
+/// async fn cannot_escape_local<'r>(
+///     resident: &'r mut ResidentSurvivalSession,
+///     input: ControlledSocketInput,
+///     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+///     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+/// ) -> Result<ControlledConnectionOutcome<BoundedEncryptedTransport<'static>,
+///     ResidentAuthority<'r>>, ControlledSocketEntryError> {
+///     let mut local = None;
+///     run_controlled_socket(&mut local, resident, input, membership, credits, None).await
+/// }
+/// ```
+/// The pending future exclusively borrows the outer slot before its first poll:
+/// ```compile_fail
+/// use ironleaf_playtest_host::{
+///     session_pipeline::{run_controlled_socket, ControlledSocketInput, DeclaredAdmission},
+///     survival_session::ResidentSurvivalSession,
+/// };
+/// async fn cannot_reset_pending(
+///     slot: &mut Option<DeclaredAdmission>,
+///     resident: &mut ResidentSurvivalSession,
+///     input: ControlledSocketInput,
+///     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+///     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+/// ) {
+///     let pending = run_controlled_socket(slot, resident, input, membership, credits, None);
+///     *slot = None;
+///     let _ = pending.await;
+/// }
+/// ```
+/// A retained blocked connection also keeps that exclusive borrow:
+/// ```compile_fail
+/// use ironleaf_playtest_host::{
+///     session_pipeline::{run_controlled_socket, ControlledConnectionOutcome,
+///         ControlledSocketInput, DeclaredAdmission},
+///     survival_session::ResidentSurvivalSession,
+/// };
+/// async fn cannot_reset_blocked(
+///     slot: &mut Option<DeclaredAdmission>,
+///     resident: &mut ResidentSurvivalSession,
+///     input: ControlledSocketInput,
+///     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+///     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+/// ) {
+///     if let Ok(ControlledConnectionOutcome::ReleaseBlocked { connection, .. }) =
+///         run_controlled_socket(slot, resident, input, membership, credits, None).await {
+///         *slot = None;
+///         drop(connection);
+///     }
+/// }
+/// ```
+pub async fn run_controlled_socket<'a, 'r>(
+    slot: &'a mut Option<DeclaredAdmission>,
+    resident: &'r mut crate::survival_session::ResidentSurvivalSession,
+    input: ControlledSocketInput,
+    membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+    credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+    stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+) -> Result<
+    ControlledConnectionOutcome<
+        BoundedEncryptedTransport<'a>,
+        crate::survival_session::ResidentAuthority<'r>,
+    >,
+    ControlledSocketEntryError,
+> {
+    if slot.is_some() {
+        return Err(ControlledSocketEntryError::Occupied);
+    }
+    let policy = input.login.policy();
+    let reservation = crate::assembly::controlled_session_plan(
+        input.started,
+        input.auth_deadline,
+        input.whole_deadline,
+        policy,
+        &input.configuration,
+        &input.plan,
+    )
+    .map_err(ControlledSocketEntryError::Reservation)?;
+    let admission = crate::session_loop::prepare_declared_admission(
+        crate::session_loop::AdmissionInput {
+            stream: input.stream,
+            login: input.login,
+            plan: reservation,
+            policy,
+            started: input.started,
+            auth_deadline: input.auth_deadline,
+            whole_deadline: input.whole_deadline,
+        },
+        stop,
+    )
+    .await
+    .map_err(ControlledSocketEntryError::Preparation)?;
+    // The exclusive slot borrow spans preparation: the checked None cannot
+    // change while awaiting. Insert exactly once, and retain Some on all paths.
+    let admission = slot.insert(admission);
+    Ok(crate::session_loop::run_declared_controlled(
+        admission,
+        input.configuration,
+        resident,
+        membership,
+        input.plan,
+        credits,
+        stop,
+    )
+    .await)
+}
+
 /// Only fixed category labels; never format an owner, identity, HTTP error or body.
 pub(crate) fn admission_category(error: AdmissionError) -> &'static str {
     match error {
