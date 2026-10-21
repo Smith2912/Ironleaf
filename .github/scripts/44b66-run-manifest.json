@@ -1,0 +1,63 @@
+{
+  "schema": "ironleaf-exact44b66-proposed-run-manifest-v1",
+  "status": "PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_NEW_APPROVAL",
+  "source": "44b66ce157a58529b3df8fdd3d1ea78b70cecb08",
+  "source_tree": "16b0be9783846c250ccbc77c58d1ad7f7a03e6d9",
+  "job_count": 1,
+  "job_timeout_minutes": 45,
+  "helpers": [
+    {
+      "path": ".github/scripts/qualify_44b66.py",
+      "bytes": 30462,
+      "sha256": "d9ccb9a5d4a2517e606d4b15cfba2b51e7e46eb774be1a60f21d5ab745e519bf"
+    },
+    {
+      "path": ".github/scripts/bootstrap_44b66.sh",
+      "bytes": 5197,
+      "sha256": "d48f6a8e030d54ab8a2ebdf2194ad9aced443714104ee96d42275714afb12157"
+    },
+    {
+      "path": ".github/scripts/test_headroom_mock.py",
+      "bytes": 7283,
+      "sha256": "13c96c7b976e9f68cf91578884d8dc42df31832ec3a23836821ef212f67fe82d"
+    },
+    {
+      "path": ".github/scripts/test_supervision_mock.py",
+      "bytes": 11341,
+      "sha256": "72869cac0af326b8d321393a877b9532568672588e480d0778ea85e5828968af"
+    }
+  ],
+  "native_factory": "Unchanged reviewed source always Refused; no activation by qualification",
+  "limits": {
+    "fresh_owned_source_and_scratch_bytes": 8589934592,
+    "evidence_bytes": 33554432,
+    "raw_console_bytes": 31457280,
+    "memory_admission_headroom_bytes": 536870912,
+    "memory_stop_headroom_bytes": 134217728,
+    "disk_free_stop_bytes": 536870912,
+    "bootstrap_seconds": 900,
+    "models_seconds": 60,
+    "aggregate_rust_checks_seconds": 1320,
+    "per_command_max_seconds": 1200,
+    "wall60_seconds": 120,
+    "jobs": 1,
+    "rust_build_jobs": 1
+  },
+  "not_claimed": [
+    "Hard RAM allocation limit or CPU quota",
+    "Remote source availability or permission to publish",
+    "Billing availability at execution time",
+    "Native activation/client/parity proof"
+  ],
+  "rust_command_count": 14,
+  "early_regression": {
+    "after": [
+      "native-check",
+      "native-provider"
+    ],
+    "before": "workspace",
+    "exact_test": "session_custody::resource_hand_tests::resource_yard_tests::resource_stack_capacity_yard_tests::held_item_placement_yard_tests::unix_offhand_placement_checkpoint_reopen_and_failed_checkpoint_retain_full_owner_and_fence",
+    "original_test_unchanged": true,
+    "must_execute": "exactly1passed/0failed/0ignored"
+  }
+}
