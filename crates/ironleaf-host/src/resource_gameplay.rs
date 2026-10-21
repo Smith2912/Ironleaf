@@ -979,7 +979,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         self.visible_drops = visible;
         self.visible_count = visible_count;
         self.inventory_state = next.state_id();
-        self.inventory_clicks = InventoryClickHistory::EMPTY;
+        *self.inventory_clicks = InventoryClickHistory::EMPTY;
         self.install(&packets[..count]);
         Ok(event.map(
             |world| ironleaf_integration::fractional_survival::FractionalAction {
@@ -1294,7 +1294,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         receipt.commit();
         self.sequence.cancel_mining();
         self.inventory_state = next.state_id();
-        self.inventory_clicks = InventoryClickHistory::EMPTY;
+        *self.inventory_clicks = InventoryClickHistory::EMPTY;
         self.install(&[open, inventory]);
         Ok(GameplayReport::Action {
             sequence,
