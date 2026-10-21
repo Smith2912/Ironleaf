@@ -94,11 +94,11 @@ fn exchange()->Result<ConfigurationExchange,String>{
     ConfigurationExchange::new(&[CandidateConfigurationPayload::Nested(packet)],limits).map_err(show)
 }
 #[derive(Default)]
-struct Trace{incoming:VecDeque<Vec<u8>>,output:Vec<u8>,write_cap:usize,fail_writes:bool,actions:usize,play:usize}
+struct Trace{incoming:VecDeque<Vec<u8>>,output:Vec<u8>,write_cap:usize,fail_writes:bool,eof:bool,actions:usize,play:usize}
 struct Script(Rc<RefCell<Trace>>);
 impl CandidateTransport for Script{
     fn read(&mut self,to:&mut[u8])->Result<ReadResult,TransportFault>{
-        let mut trace=self.0.borrow_mut();let Some(mut bytes)=trace.incoming.pop_front()else{return Ok(ReadResult::Pending)};
+        let mut trace=self.0.borrow_mut();let Some(mut bytes)=trace.incoming.pop_front()else{return Ok(if trace.eof {ReadResult::Eof}else{ReadResult::Pending})};
         let n=to.len().min(bytes.len()).min(3);to[..n].copy_from_slice(&bytes[..n]);bytes.drain(..n);
         if !bytes.is_empty(){trace.incoming.push_front(bytes);}Ok(ReadResult::Bytes(n))
     }
@@ -188,36 +188,40 @@ fn close_menu(connection:&mut Connection<'_>,trace:&Rc<RefCell<Trace>>)->Result<
     let mut bytes=Vec::new();varint(&mut bytes,content(trace)?.container_id);inject(connection,trace,0x13,&bytes)
 }
 
+fn earn_table(connection:&mut Connection<'_>,trace:&Rc<RefCell<Trace>>,sequence:&mut i32)->Result<(),String>{
+    for p in [position(1,1,2),position(1,2,2),position(2,1,1)]{mine(connection,trace,p,sequence)?;}
+    assert_eq!(content(trace)?.content.slots[36],item(101,3));
+    click(connection,trace,36,0,0,&[(36,None)],item(101,3))?;
+    click(connection,trace,1,0,0,&[(1,item(101,3)),(0,item(102,4))],None)?;
+    for remaining in [2,1,0]{
+        click(connection,trace,0,0,0,&[(1,if remaining==0{None}else{item(101,remaining)}),
+            (0,if remaining==0{None}else{item(102,4)})],item(102,(3-remaining)*4))?;
+    }
+    click(connection,trace,36,0,0,&[(36,item(102,12))],None)?;
+    // Two planks -> four sticks. Four further planks -> one table.
+    click(connection,trace,36,0,0,&[(36,None)],item(102,12))?;
+    click(connection,trace,1,1,0,&[(1,item(102,1))],item(102,11))?;
+    click(connection,trace,3,1,0,&[(3,item(102,1)),(0,item(103,4))],item(102,10))?;
+    click(connection,trace,36,0,0,&[(36,item(102,10))],None)?;
+    click(connection,trace,0,0,0,&[(1,None),(3,None),(0,None)],item(103,4))?;
+    click(connection,trace,37,0,0,&[(37,item(103,4))],None)?;
+    click(connection,trace,36,0,0,&[(36,None)],item(102,10))?;
+    for cell in 1..=4 {let mut edits=vec![(cell,item(102,1))];if cell==4{edits.push((0,item(104,1)));}
+        click(connection,trace,cell as i16,1,0,&edits,item(102,10-cell as u8))?;}
+    click(connection,trace,36,0,0,&[(36,item(102,6))],None)?;
+    click(connection,trace,0,0,0,&[(0,None),(1,None),(2,None),(3,None),(4,None)],item(104,1))?;
+    click(connection,trace,38,0,0,&[(38,item(104,1))],None)?;
+    gameplay(connection,trace,ServerboundGameplay::SelectedSlot(2))?;
+    place(connection,trace,position(2,0,3),sequence)?;
+    assert_eq!(connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?.world().block(position(2,1,3)).map_err(show)?,BlockState(14));
+    Ok(())
+}
 #[test]
 fn framed_empty_inventory_earns_both_pickaxes_builds_and_reconnects_same_resident()->Result<(),String>{
     let mut resident=earned_resident()?;let mut sequence=0;
     let (mut connection,trace)=connect(&mut resident)?;
     assert!(connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?.actor().inventory.slots().iter().all(Option::is_none));
-    for p in [position(1,1,2),position(1,2,2),position(2,1,1)]{mine(&mut connection,&trace,p,&mut sequence)?;}
-    assert_eq!(content(&trace)?.content.slots[36],item(101,3));
-    click(&mut connection,&trace,36,0,0,&[(36,None)],item(101,3))?;
-    click(&mut connection,&trace,1,0,0,&[(1,item(101,3)),(0,item(102,4))],None)?;
-    for remaining in [2,1,0]{
-        click(&mut connection,&trace,0,0,0,&[(1,if remaining==0{None}else{item(101,remaining)}),
-            (0,if remaining==0{None}else{item(102,4)})],item(102,(3-remaining)*4))?;
-    }
-    click(&mut connection,&trace,36,0,0,&[(36,item(102,12))],None)?;
-    // Two planks -> four sticks. Four further planks -> one table.
-    click(&mut connection,&trace,36,0,0,&[(36,None)],item(102,12))?;
-    click(&mut connection,&trace,1,1,0,&[(1,item(102,1))],item(102,11))?;
-    click(&mut connection,&trace,3,1,0,&[(3,item(102,1)),(0,item(103,4))],item(102,10))?;
-    click(&mut connection,&trace,36,0,0,&[(36,item(102,10))],None)?;
-    click(&mut connection,&trace,0,0,0,&[(1,None),(3,None),(0,None)],item(103,4))?;
-    click(&mut connection,&trace,37,0,0,&[(37,item(103,4))],None)?;
-    click(&mut connection,&trace,36,0,0,&[(36,None)],item(102,10))?;
-    for cell in 1..=4 {let mut edits=vec![(cell,item(102,1))];if cell==4{edits.push((0,item(104,1)));}
-        click(&mut connection,&trace,cell as i16,1,0,&edits,item(102,10-cell as u8))?;}
-    click(&mut connection,&trace,36,0,0,&[(36,item(102,6))],None)?;
-    click(&mut connection,&trace,0,0,0,&[(0,None),(1,None),(2,None),(3,None),(4,None)],item(104,1))?;
-    click(&mut connection,&trace,38,0,0,&[(38,item(104,1))],None)?;
-    gameplay(&mut connection,&trace,ServerboundGameplay::SelectedSlot(2))?;
-    place(&mut connection,&trace,position(2,0,3),&mut sequence)?;
-    assert_eq!(connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?.world().block(position(2,1,3)).map_err(show)?,BlockState(14));
+    earn_table(&mut connection,&trace,&mut sequence)?;
     // Empty main hand opens the actual placed table, then consumes a 3x3 recipe.
     place(&mut connection,&trace,position(2,1,3),&mut sequence)?;
     assert!(content(&trace)?.container_id>0);
@@ -274,4 +278,65 @@ fn framed_empty_inventory_earns_both_pickaxes_builds_and_reconnects_same_residen
     #[cfg(windows)]{assert!(matches!(checkpoint,Err(SessionError::Unconfirmed)));assert!(resident.is_frozen());}
     #[cfg(not(windows))]{checkpoint.map_err(show)?;}
     Ok(())
+}
+
+fn unchanged_click(content:&ContainerContentEnvelope,slot:i16,state:i32)->Vec<u8>{
+    let mut bytes=Vec::new();varint(&mut bytes,content.container_id);varint(&mut bytes,state);
+    bytes.extend_from_slice(&slot.to_be_bytes());bytes.push(0);varint(&mut bytes,0);varint(&mut bytes,0);hashed(&mut bytes,content.content.carried);bytes
+}
+#[test]
+fn framed_refusal_replay_and_future_state_resync_without_model_mutation()->Result<(),String>{
+    let mut resident=earned_resident()?;let(mut connection,trace)=connect(&mut resident)?;
+    let initial=SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?);
+    // Deliberately wrong full prediction: empty hotbar cannot provide a log.
+    let before=content(&trace)?;let mut wrong=Vec::new();varint(&mut wrong,0);varint(&mut wrong,before.content.state_id);
+    wrong.extend_from_slice(&36i16.to_be_bytes());wrong.push(0);varint(&mut wrong,0);varint(&mut wrong,0);hashed(&mut wrong,item(101,1));
+    inject(&mut connection,&trace,0x12,&wrong)?;
+    assert_eq!(connection.bootstrap().gameplay().last_inventory_refusal(),Some(ironleaf_host::gameplay_slice::InventoryRefusal::PredictionMismatch));
+    assert_eq!(SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?),initial);
+    let refused=content(&trace)?;assert!(refused.content.state_id>before.content.state_id);
+    // A legitimate empty click establishes the original bounded replay key.
+    let packet=unchanged_click(&refused,36,refused.content.state_id);inject(&mut connection,&trace,0x12,&packet)?;
+    let committed=SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?);
+    inject(&mut connection,&trace,0x12,&packet)?;
+    assert_eq!(connection.bootstrap().gameplay().last_inventory_refusal(),Some(ironleaf_host::gameplay_slice::InventoryRefusal::Replay));
+    assert_eq!(SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?),committed);
+    let current=content(&trace)?;let future=unchanged_click(&current,36,current.content.state_id+10);
+    inject(&mut connection,&trace,0x12,&future)?;
+    assert_eq!(connection.bootstrap().gameplay().last_inventory_refusal(),Some(ironleaf_host::gameplay_slice::InventoryRefusal::FutureState));
+    assert_eq!(SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?),committed);
+    connection.close();connection.release_closed().map_err(|(_,error)|show(error))?;Ok(())
+}
+#[test]
+fn framed_eof_retains_table_and_cursor_then_recovery_only_withdraws_before_close()->Result<(),String>{
+    let mut resident=earned_resident()?;let mut sequence=0;
+    let(mut connection,trace)=connect(&mut resident)?;earn_table(&mut connection,&trace,&mut sequence)?;
+    place(&mut connection,&trace,position(2,1,3),&mut sequence)?;
+    click(&mut connection,&trace,37,0,0,&[(37,None)],item(102,6))?;
+    for (index,cell) in [1,2,4,5].into_iter().enumerate(){
+        let mut edits=vec![(cell,item(102,1))];if cell==5{edits.push((0,item(104,1)));}
+        click(&mut connection,&trace,cell as i16,1,0,&edits,item(102,5-index as u8))?;
+    }
+    let request=connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?.menu().revision();
+    let before=SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?);
+    trace.borrow_mut().eof=true;for _ in 0..16{if connection.is_closed(){break;}connection.poll().map_err(show)?;}
+    assert!(connection.is_closed());connection.release_closed().map_err(|(_,error)|show(error))?;
+    let retained=resident.shared_snapshot().map_err(show)?;
+    assert_eq!(retained.context(),ironleaf_integration::fractional_survival::ControlledMenuContext::RetainedTable);
+    assert_eq!(retained.menu().revision(),request);assert_eq!(SavedSourceStamp::observe(&retained),before);drop(retained);
+    let(mut recovery,retrace)=connect(&mut resident)?;
+    let initial=content(&retrace)?;assert!(initial.container_id>0);assert_eq!(initial.content.slots[0],None);
+    assert_eq!(initial.content.carried,item(102,2));
+    for cell in [1,2,4,5]{assert_eq!(initial.content.slots[cell],item(102,1));}
+    // Result extraction, cursor insertion and premature close all preserve
+    // retained custody and publish a bounded authoritative recovery snapshot.
+    for slot in [0,1]{let body=unchanged_click(&content(&retrace)?,slot,recovery.bootstrap().gameplay().inventory_state());inject(&mut recovery,&retrace,0x12,&body)?;
+        assert_eq!(SavedSourceStamp::observe(&recovery.bootstrap().gameplay().controlled_snapshot().map_err(show)?),before);}
+    close_menu(&mut recovery,&retrace)?;assert!(content(&retrace)?.container_id>0);
+    for (index,cell) in [1,2,4,5].into_iter().enumerate(){click(&mut recovery,&retrace,cell,0,0,&[(cell as usize,None)],item(102,3+index as u8))?;}
+    click(&mut recovery,&retrace,37,0,0,&[(37,item(102,6))],None)?;close_menu(&mut recovery,&retrace)?;
+    assert_eq!(content(&retrace)?.container_id,0);
+    let view=recovery.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
+    assert!(view.table().is_empty());assert!(view.menu().cursor().is_none());assert_eq!(view.actor().inventory.slots()[0].map(|stack|stack.count()),Some(6));drop(view);
+    recovery.close();recovery.release_closed().map_err(|(_,error)|show(error))?;Ok(())
 }
