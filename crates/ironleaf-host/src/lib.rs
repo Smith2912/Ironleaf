@@ -2,6 +2,7 @@
 //! Caller-owned trusted payload routes and finite assembly check; no authenticated network gameplay.
 pub mod candidate_bootstrap;
 pub mod candidate_chunk;
+pub mod controlled_menu_binding;
 pub mod diagnostic_connection;
 pub mod gameplay_slice;
 pub mod motion_checkpoint;
@@ -12,6 +13,7 @@ mod resource_checkpoint;
 pub mod runner;
 pub mod session_custody;
 pub mod slice;
+pub mod survival_projection;
 use ironleaf_integration::lifecycle::{LifecycleError, UnloadPolicy, UnloadReport};
 use ironleaf_model::{BlockState, ChunkPos};
 use ironleaf_sim::{BlockCommand, BlockEvent};

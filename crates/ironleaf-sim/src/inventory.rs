@@ -560,6 +560,48 @@ pub struct InventorySession {
     origin: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecipeTakeError {
+    Transaction(InventoryTransactionError),
+    Recipe(crate::crafting::CraftError),
+    GridRole,
+    UnmappedInput,
+    CursorItem,
+    OutputCapacity,
+    Inventory(InventoryError),
+}
+
+#[must_use = "encode/admit complete grid and cursor output before commit, or discard unchanged"]
+pub struct PreparedRecipeTake<'a> {
+    prepared: PreparedInventoryTransaction<'a>,
+    matched: crate::crafting::MatchedRecipe,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecipeTakeReport {
+    pub transaction: InventoryTransactionReport,
+    pub matched: crate::crafting::MatchedRecipe,
+}
+impl PreparedRecipeTake<'_> {
+    pub fn inventory(&self) -> &Inventory {
+        self.prepared.inventory()
+    }
+    pub fn cursor(&self) -> Option<Stack> {
+        self.prepared.cursor()
+    }
+    pub fn revision(&self) -> u64 {
+        self.prepared.revision()
+    }
+    pub fn matched(&self) -> crate::crafting::MatchedRecipe {
+        self.matched
+    }
+    pub fn commit(self) -> RecipeTakeReport {
+        RecipeTakeReport {
+            transaction: self.prepared.commit(),
+            matched: self.matched,
+        }
+    }
+}
+
 /// Trusted external inventory effects stage their revision alongside the actual
 /// resource transaction. This guard alone creates or moves no items.
 #[must_use = "commit with the external custody transaction or discard unchanged"]
@@ -579,6 +621,96 @@ impl PreparedInventoryRevision<'_> {
 }
 
 impl InventorySession {
+    /// One server-derived recipe result to the owned cursor. This supplies no
+    /// table admission, actor/resource ledger or native menu/prediction authority.
+    /// Hosts must compose those guards with this complete preencoded transaction.
+    pub fn prepare_recipe_take<'a>(
+        &'a mut self,
+        inventory: &'a mut Inventory,
+        layout: InventoryLayout,
+        expected_revision: u64,
+        spec: crate::crafting::RecipeTakeSpec,
+        maximum_staged_slots: usize,
+    ) -> Result<PreparedRecipeTake<'a>, RecipeTakeError> {
+        let (mut candidate, revision) = self
+            .stage_inventory(inventory, layout, expected_revision, maximum_staged_slots)
+            .map_err(RecipeTakeError::Transaction)?;
+        let grid = spec
+            .grid
+            .read(&candidate)
+            .map_err(RecipeTakeError::Recipe)?;
+        if spec
+            .grid
+            .slots
+            .iter()
+            .flatten()
+            .any(|&slot| layout.role(slot) != Some(InventorySlotRole::CraftingInput))
+        {
+            return Err(RecipeTakeError::GridRole);
+        }
+        if layout
+            .crafting_inputs()
+            .any(|slot| !spec.grid.slots.contains(&Some(slot)) && candidate.slots[slot].is_some())
+        {
+            return Err(RecipeTakeError::UnmappedInput);
+        }
+        let matched = spec
+            .items
+            .match_grid_with_rules(grid, spec.rules)
+            .map_err(RecipeTakeError::Recipe)?;
+        let count = match self.cursor {
+            None => matched.output.count(),
+            Some(stack) if stack.same_item(matched.output) => stack
+                .count()
+                .checked_add(matched.output.count())
+                .ok_or(RecipeTakeError::OutputCapacity)?,
+            Some(_) => return Err(RecipeTakeError::CursorItem),
+        };
+        if count > matched.output.effective_max_count(inventory.max_count) {
+            return Err(RecipeTakeError::OutputCapacity);
+        }
+        let cursor = Some(
+            matched
+                .output
+                .with_count(count)
+                .map_err(RecipeTakeError::Inventory)?,
+        );
+        for (index, consumed) in matched.consumed.iter().copied().enumerate() {
+            if !consumed {
+                continue;
+            }
+            let slot = spec.grid.slots[index].ok_or(RecipeTakeError::GridRole)?;
+            let stack = candidate.slots[slot].ok_or(RecipeTakeError::GridRole)?;
+            let remaining = if stack.count() == 1 {
+                None
+            } else {
+                Some(
+                    stack
+                        .with_count(stack.count() - 1)
+                        .map_err(RecipeTakeError::Inventory)?,
+                )
+            };
+            candidate
+                .set_slot(slot, remaining)
+                .map_err(RecipeTakeError::Inventory)?;
+        }
+        let origin = if self.cursor.is_some() {
+            self.origin
+        } else {
+            None
+        };
+        Ok(PreparedRecipeTake {
+            prepared: PreparedInventoryTransaction {
+                session: self,
+                inventory,
+                candidate,
+                cursor,
+                origin,
+                revision,
+            },
+            matched,
+        })
+    }
     pub fn new() -> Self {
         Self::default()
     }

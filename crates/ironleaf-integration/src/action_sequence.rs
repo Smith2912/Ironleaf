@@ -158,6 +158,25 @@ impl ActionSequence {
             },
         })
     }
+    pub(crate) fn stage_survival_pickup_rebase<'a>(
+        &'a mut self,
+        expected: BreakAttempt,
+        pickup: &crate::fractional_survival::ControlledPickupCapability<'_, '_>,
+    ) -> Result<PreparedPickupAttempt<'a>, SequenceError> {
+        if self.attempt != Some(expected)
+            || !pickup.valid_decrement()
+            || expected.actor_revision.checked_add(1) != Some(pickup.report().revision)
+        {
+            return Err(SequenceError::RevisionMismatch);
+        }
+        Ok(PreparedPickupAttempt {
+            owner: self,
+            next: BreakAttempt {
+                actor_revision: pickup.report().revision,
+                ..expected
+            },
+        })
+    }
     /// Trusted completion of an already-received finish. This cannot advance a
     /// client sequence or mint another receipt; the original attempt must match.
     pub(crate) fn stage_completion(

@@ -1,8 +1,9 @@
 //! Finite candidate palette layouts from the parent relay; no direct-width,
 //! registry-membership, dimension, lighting, authentication or send authority.
 //! Structural palettes use opaque nonnegative IDs. The section adapter alone
-//! restricts blocks to air0/stone1, or explicit air0/cobblestone14, and derives
-//! zero-fluid counts without admitting arbitrary palette IDs as block states.
+//! legacy wrappers restrict blocks to air0/stone1 or explicit air0/cobblestone14.
+//! A separate checked finite-catalogue entry derives original zero-fluid counts;
+//! neither route qualifies native registry membership or material properties.
 use ironleaf_wire::{
     WireError,
     primitive::{decode_varint, encode_varint},
@@ -357,3 +358,130 @@ pub fn decode_section_with_fill_id(
     })
 }
 const _: () = assert!(core::mem::size_of::<SectionData>() <= 16648);
+
+/// Explicit original caller-declared air/solid, nonfluid catalogue. These IDs
+/// carry no registry-membership, material-property or lighting qualification.
+/// Existing air0/1|14 wrappers remain unchanged.
+pub const MAXIMUM_FINITE_STATES: usize = 14;
+pub const MAXIMUM_FINITE_SECTION_BYTES: usize =
+    4 + (2 + MAXIMUM_FINITE_STATES * 5 + 256 * 8) + (2 + 8 * 5 + 4 * 8);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FiniteBlockCatalogue {
+    ids: [i32; MAXIMUM_FINITE_STATES],
+    length: usize,
+    air: i32,
+}
+impl FiniteBlockCatalogue {
+    pub fn new(air: i32, ids: &[i32]) -> Result<Self, SectionError> {
+        if ids.is_empty() || ids.len() > MAXIMUM_FINITE_STATES {
+            return Err(SectionError::PaletteLimit);
+        }
+        if air < 0 || ids.iter().any(|&id| id < 0) {
+            return Err(SectionError::NegativeId);
+        }
+        if !ids.contains(&air) {
+            return Err(SectionError::UnsupportedBlock);
+        }
+        for (index, id) in ids.iter().enumerate() {
+            if ids[..index].contains(id) {
+                return Err(SectionError::DuplicateId);
+            }
+        }
+        let mut result = Self {
+            ids: [0; MAXIMUM_FINITE_STATES],
+            length: ids.len(),
+            air,
+        };
+        result.ids[..ids.len()].copy_from_slice(ids);
+        Ok(result)
+    }
+    pub fn ids(&self) -> &[i32] {
+        &self.ids[..self.length]
+    }
+    pub fn air(&self) -> i32 {
+        self.air
+    }
+    /// Covers membership/replanning and palette searches for both directions.
+    /// Constructor's at-most14 squared identity comparisons are separate.
+    pub fn comparison_ceiling(&self) -> usize {
+        3 * BLOCK_CELLS * self.length
+            + 2 * BIOME_CELLS * 8
+            + MAXIMUM_FINITE_STATES * MAXIMUM_FINITE_STATES
+            + 8 * 8
+    }
+    fn nonair(&self, blocks: &[i32; BLOCK_CELLS]) -> Result<u16, SectionError> {
+        let mut count = 0;
+        for &id in blocks {
+            if !self.ids().contains(&id) {
+                return Err(SectionError::UnsupportedBlock);
+            }
+            if id != self.air {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+}
+/// New finite entry, not a widening of the old restricted section wrappers.
+/// Counts and complete plans precede the sole output allocation.
+pub fn encode_section_with_catalogue(
+    input: SectionInput<'_>,
+    catalogue: &FiniteBlockCatalogue,
+    policy: SectionLimits,
+) -> Result<Vec<u8>, SectionError> {
+    limits(policy, MAXIMUM_CELLS, catalogue.comparison_ceiling())?;
+    let nonair = catalogue.nonair(input.blocks)?;
+    let blocks = stage(input.blocks, catalogue.length, 4)?;
+    let biomes = stage(input.biomes, 8, 1)?;
+    let mut output = reserve(4 + blocks.bytes + biomes.bytes, policy)?;
+    output.extend_from_slice(&(nonair as i16).to_be_bytes());
+    output.extend_from_slice(&0_i16.to_be_bytes());
+    render(&blocks, &mut output);
+    render(&biomes, &mut output);
+    Ok(output)
+}
+/// Canonical finite decoding includes exact first-use palette order and no
+/// unused palette entries. A bounded private re-encoding checks this condition;
+/// unlike the old decoder, this new entry can allocate that private byte vector.
+pub fn decode_section_with_catalogue(
+    payload: &[u8],
+    catalogue: &FiniteBlockCatalogue,
+    policy: SectionLimits,
+) -> Result<SectionData, SectionError> {
+    limits(policy, MAXIMUM_CELLS, catalogue.comparison_ceiling())?;
+    if payload.len() > policy.maximum_bytes {
+        return Err(SectionError::ByteLimit);
+    }
+    let mut input = payload;
+    let bytes = take(&mut input, 4)?;
+    let count = i16::from_be_bytes([bytes[0], bytes[1]]);
+    let fluid = i16::from_be_bytes([bytes[2], bytes[3]]);
+    if !(0..=4096).contains(&count) || fluid != 0 {
+        return Err(SectionError::Count);
+    }
+    let blocks = decode(&mut input, catalogue.length, 4, 4)?;
+    let biomes = decode(&mut input, 8, 1, 3)?;
+    if !input.is_empty() {
+        return Err(SectionError::TrailingPayload);
+    }
+    if catalogue.nonair(&blocks)? != count as u16 {
+        return Err(SectionError::Count);
+    }
+    let canonical = encode_section_with_catalogue(
+        SectionInput {
+            blocks: &blocks,
+            biomes: &biomes,
+        },
+        catalogue,
+        policy,
+    )?;
+    if canonical != payload {
+        return Err(SectionError::NonCanonical);
+    }
+    Ok(SectionData {
+        nonair_count: count as u16,
+        fluid_count: 0,
+        blocks,
+        biomes,
+    })
+}

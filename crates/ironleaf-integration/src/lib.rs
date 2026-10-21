@@ -305,3 +305,4 @@ pub mod collision_motion_queue;
 
 pub mod body_actor_frame;
 pub mod body_actor_intents;
+pub mod survival_resources;

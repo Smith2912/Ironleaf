@@ -112,6 +112,7 @@ pub enum MiningRefusal {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimedAttempt {
+    profile: MiningResourceProfile,
     actor: ActorHandle,
     custody: BreakAttempt,
     selected: u8,
@@ -295,7 +296,7 @@ impl MiningProgress {
         let attempt = self.checked_attempt(target, actors, editor, ground).ok()?;
         Some(PickupWitness {
             attempt,
-            profile: self.profile,
+            profile: attempt.profile,
             selected: self.selected,
             sequence: self.sequence.last_sequence(),
             acknowledgement: self.sequence.pending_ack(),
@@ -353,6 +354,45 @@ impl MiningProgress {
     }
     pub fn profile(&self) -> MiningResourceProfile {
         self.profile
+    }
+    pub(crate) fn prepare_survival_pickup_rebase<'a>(
+        &'a mut self,
+        witness: Option<PickupWitness>,
+        pickup: &crate::fractional_survival::ControlledPickupCapability<'_, '_>,
+    ) -> Result<Option<PreparedMiningPickup<'a>>, MiningRefusal> {
+        let Some(witness) = witness else {
+            return Ok(None);
+        };
+        if pickup.removed().wear().is_some()
+            || pickup.held(usize::from(self.selected)) != Some(witness.attempt.held)
+        {
+            return Ok(None);
+        }
+        if self.active != Some(witness.attempt)
+            || witness.attempt.profile != witness.profile
+            || self.selected != witness.selected
+            || self.sequence.last_sequence() != witness.sequence
+            || self.sequence.pending_ack() != witness.acknowledgement
+            || self.pending_finish != witness.pending_finish
+            || pickup.report().handle != witness.attempt.actor
+            || witness.attempt.custody.world_revision != pickup.world_revision()
+            || witness.attempt.custody.actor_revision.checked_add(1)
+                != Some(pickup.report().revision)
+            || !pickup.valid_decrement()
+        {
+            return Err(MiningRefusal::Sequence(SequenceError::RevisionMismatch));
+        }
+        let mut next = witness.attempt;
+        next.custody.actor_revision = pickup.report().revision;
+        let sequence = self
+            .sequence
+            .stage_survival_pickup_rebase(witness.attempt.custody, pickup)
+            .map_err(MiningRefusal::Sequence)?;
+        Ok(Some(PreparedMiningPickup {
+            sequence,
+            active: &mut self.active,
+            next,
+        }))
     }
     pub fn timing(&self) -> MiningTiming {
         self.timing
@@ -499,6 +539,65 @@ impl MiningProgress {
         context: FlatContext,
         grounded: bool,
     ) -> Result<PreparedMiningChange<'_>, SequenceError> {
+        self.prepare_bound_start_in_motion(
+            sequence,
+            target,
+            actors,
+            actor,
+            editor,
+            ground,
+            context,
+            self.profile,
+            self.timing,
+            false,
+            grounded,
+        )
+    }
+    /// Trusted multi-material compositor only. Retains its original grounded
+    /// contract while sharing the context-aware kernel with existing motion.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_bound_start(
+        &mut self,
+        sequence: i32,
+        target: BlockPos,
+        actors: &Actors,
+        actor: ActorHandle,
+        editor: &ChunkEditor,
+        ground: &GroundItems,
+        context: FlatContext,
+        profile: MiningResourceProfile,
+        timing: MiningTiming,
+        other_held_materials: bool,
+    ) -> Result<PreparedMiningChange<'_>, SequenceError> {
+        self.prepare_bound_start_in_motion(
+            sequence,
+            target,
+            actors,
+            actor,
+            editor,
+            ground,
+            context,
+            profile,
+            timing,
+            other_held_materials,
+            true,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_bound_start_in_motion(
+        &mut self,
+        sequence: i32,
+        target: BlockPos,
+        actors: &Actors,
+        actor: ActorHandle,
+        editor: &ChunkEditor,
+        ground: &GroundItems,
+        context: FlatContext,
+        profile: MiningResourceProfile,
+        timing: MiningTiming,
+        other_held_materials: bool,
+        grounded: bool,
+    ) -> Result<PreparedMiningChange<'_>, SequenceError> {
         // Negative/replayed predictions refuse before world, inventory or clock work.
         drop(self.sequence.stage_receipt(sequence)?);
         let candidate = (|| {
@@ -517,8 +616,8 @@ impl MiningProgress {
             if distance.iter().any(|value| value.abs() > 3) {
                 return Err(MiningRefusal::Reach);
             }
-            if editor.default_state() == self.profile.material()
-                || editor.block(target).ok() != Some(self.profile.material())
+            if editor.default_state() == profile.material()
+                || editor.block(target).ok() != Some(profile.material())
             {
                 return Err(MiningRefusal::Target);
             }
@@ -531,26 +630,28 @@ impl MiningProgress {
             let suitable_tool = match held {
                 None => false,
                 Some(stack)
-                    if stack.item() == self.profile.resource()
+                    if stack.item() == profile.resource()
                         && stack.wear().is_none()
-                        && stack.count() <= self.profile.resource_stack_limit() =>
+                        && stack.count() <= profile.resource_stack_limit() =>
                 {
                     false
                 }
                 Some(stack)
-                    if stack.item() == self.profile.tool()
+                    if stack.item() == profile.tool()
                         && stack.count() == 1
-                        && stack.wear().is_some_and(|wear| {
-                            wear.maximum() == self.profile.tool_durability()
-                        }) =>
+                        && stack
+                            .wear()
+                            .is_some_and(|wear| wear.maximum() == profile.tool_durability()) =>
                 {
                     true
                 }
+                Some(_) if other_held_materials => false,
                 _ => return Err(MiningRefusal::HeldItem),
             };
             let started = ground.tick();
-            let (ready, completion) = self.timing.deadlines(started, suitable_tool, grounded)?;
+            let (ready, completion) = timing.deadlines(started, suitable_tool, grounded)?;
             Ok(TimedAttempt {
+                profile,
                 actor,
                 custody: BreakAttempt {
                     target,
@@ -618,7 +719,7 @@ impl MiningProgress {
         if ground.tick() < attempt.started {
             return Err(MiningRefusal::ClockRegression);
         }
-        if editor.block(target).ok() != Some(self.profile.material()) {
+        if editor.block(target).ok() != Some(attempt.profile.material()) {
             return Err(MiningRefusal::Target);
         }
         Ok(attempt)
@@ -682,7 +783,7 @@ impl MiningProgress {
         }
         let proof = MiningProof {
             attempt,
-            profile: self.profile,
+            profile: attempt.profile,
             observed_tick: ground.tick(),
         };
         let guard = self
@@ -717,7 +818,7 @@ impl MiningProgress {
             }
             Ok(MiningProof {
                 attempt,
-                profile: self.profile,
+                profile: attempt.profile,
                 observed_tick: ground.tick(),
             })
         })();

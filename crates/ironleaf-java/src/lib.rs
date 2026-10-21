@@ -20,6 +20,7 @@ pub mod join;
 pub mod level_setup;
 pub mod login;
 pub mod login_gate;
+pub mod menu_lifecycle;
 pub mod packed_position;
 pub mod profile;
 pub mod section_wire;

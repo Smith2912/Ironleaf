@@ -5,10 +5,13 @@ use ironleaf_integration::{
     edit_owner::ChunkEditor,
     flat_initialization::FlatContext,
     fractional_survival::{
-        FractionalAction, FractionalError, FractionalFailure, FractionalMove,
+        ControlledAction, ControlledError, ControlledRequest, ControlledSessionParts,
+        ControlledSnapshot, FractionalAction, FractionalError, FractionalFailure, FractionalMove,
         FractionalRetirementFailure, FractionalSessionParts, FractionalSurvival,
-        PreparedSurvivalInventory, PreparedSurvivalMiningMotion, PreparedSurvivalMotion,
+        PreparedControlledInventory, PreparedSurvivalInventory, PreparedSurvivalMiningMotion,
+        PreparedSurvivalMotion,
     },
+    mining_progress::{MiningProgress, PreparedMiningChange},
 };
 use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::inventory::{InventoryAction, InventoryLayout, InventorySession, ItemId, Stack};
@@ -71,6 +74,122 @@ pub struct SliceHost {
 }
 
 impl SliceHost {
+    /// Adopt the already validated controlled owner without replacing its actor,
+    /// connection, source budget or custody. Wrong-mode refusal returns it whole.
+    #[allow(clippy::result_large_err)]
+    pub fn from_controlled_owner(owner: FractionalSurvival) -> Result<Self, FractionalSurvival> {
+        if owner.borrow_controlled_snapshot().is_err() {
+            return Err(owner);
+        }
+        Ok(Self { owner })
+    }
+
+    /// Retain this same live owner through fallible bounded checkpoint work.
+    pub fn borrow_controlled_snapshot(&self) -> Result<ControlledSnapshot<'_>, ControlledError> {
+        self.owner.borrow_controlled_snapshot()
+    }
+
+    pub fn controlled_request(&self) -> Result<ControlledRequest, ControlledError> {
+        self.owner.controlled_request()
+    }
+
+    /// Derived preview only; taking it requires the original prepared guard.
+    pub fn controlled_recipe_preview(
+        &self,
+    ) -> Result<Option<ironleaf_sim::crafting::MatchedRecipe>, ControlledError> {
+        self.owner.controlled_recipe_preview()
+    }
+
+    /// The returned integration guard borrows this owner. Admit required output
+    /// before its original commit(self); dropping it publishes no candidate state.
+    pub fn prepare_controlled_inventory(
+        &mut self,
+        request: ControlledRequest,
+        action: ControlledAction,
+    ) -> Result<PreparedControlledInventory<'_>, ControlledError> {
+        self.owner.prepare_controlled_inventory(request, action)
+    }
+
+    /// Complete terminal handback; refusal retains the same usable wrapper.
+    #[allow(clippy::result_large_err)]
+    pub fn into_controlled_parts(self) -> Result<ControlledSessionParts, Self> {
+        self.owner
+            .into_controlled_parts()
+            .map_err(|owner| Self { owner })
+    }
+
+    /// Trusted connection initialization only. Retain the same progress across
+    /// actions; recreating it per packet would discard sequence/deadline state.
+    pub fn controlled_mining_progress(&self) -> Result<MiningProgress, ControlledError> {
+        self.owner.controlled_mining_progress()
+    }
+
+    pub fn prepare_controlled_start<'a>(
+        &self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<PreparedMiningChange<'a>, ControlledError> {
+        self.owner
+            .prepare_controlled_start(progress, sequence, target)
+    }
+
+    pub fn prepare_controlled_pending_finish<'a>(
+        &self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<PreparedMiningChange<'a>, ControlledError> {
+        self.owner
+            .prepare_controlled_pending_finish(progress, sequence, target)
+    }
+
+    pub fn prepare_controlled_cancel<'a>(
+        &self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<PreparedMiningChange<'a>, ControlledError> {
+        self.owner
+            .prepare_controlled_cancel(progress, sequence, target)
+    }
+
+    /// Original combined custody/sequence guard; reserve all required output
+    /// before its commit(self), or drop it without publishing candidate state.
+    pub fn prepare_controlled_harvest<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        request: ControlledRequest,
+        sequence: Option<i32>,
+        target: BlockPos,
+    ) -> Result<PreparedControlledInventory<'a>, ControlledError> {
+        self.owner
+            .prepare_controlled_harvest(progress, request, sequence, target)
+    }
+
+    pub fn prepare_controlled_pickup<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        request: ControlledRequest,
+        id: u64,
+    ) -> Result<PreparedControlledInventory<'a>, ControlledError> {
+        self.owner.prepare_controlled_pickup(progress, request, id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_controlled_placement<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        request: ControlledRequest,
+        sequence: i32,
+        support: BlockPos,
+        face: u8,
+        offhand: bool,
+    ) -> Result<PreparedControlledInventory<'a>, ControlledError> {
+        self.owner
+            .prepare_controlled_placement(progress, request, sequence, support, face, offhand)
+    }
+
     pub fn restore_resource_mode(
         parts: FractionalSessionParts,
         context: FlatContext,
