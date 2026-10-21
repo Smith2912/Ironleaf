@@ -1,0 +1,110 @@
+{
+  "schema": "ironleaf-controlled-milestone-proposed-run-manifest-v1",
+  "status": "PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_NEW_APPROVAL",
+  "source": "fbc446a88797634d94b739a892d64521ae1e3412",
+  "source_tree": "6cadee8e3bf62adff84fc4b851435c375cf96fc2",
+  "job_count": 1,
+  "job_timeout_minutes": 45,
+  "helpers": [
+    {
+      "path": ".github/scripts/qualify_socketentryfbc446a8tail6.py",
+      "bytes": 74998,
+      "sha256": "1276d583b8ffc17d08e34aaa4698d5821a1cb931f1159cf2bc5e69db7665c33e"
+    },
+    {
+      "path": ".github/scripts/bootstrap_socketentryfbc446a8tail6.sh",
+      "bytes": 5330,
+      "sha256": "d8ab61019d67e14197bb1aa0fc2942fca7c2dd8105d916de1d1abeaa39395616"
+    },
+    {
+      "path": ".github/scripts/test_headroom_mock.py",
+      "bytes": 7302,
+      "sha256": "233fb97e4709c53767b3407106921767d9a41c8cdbfa04c75c6564b5657e48ed"
+    },
+    {
+      "path": ".github/scripts/test_supervision_mock.py",
+      "bytes": 11360,
+      "sha256": "9bfb5e58c33571d7163f1107ef6f82ee2859d29511242e9f860dfd6b113c1f66"
+    }
+  ],
+  "native_factory": "Unchanged reviewed source always Refused; no activation by qualification",
+  "limits": {
+    "fresh_owned_source_and_scratch_bytes": 8589934592,
+    "evidence_bytes": 33554432,
+    "raw_console_bytes": 31457280,
+    "memory_admission_headroom_bytes": 536870912,
+    "memory_stop_headroom_bytes": 134217728,
+    "disk_free_stop_bytes": 536870912,
+    "bootstrap_seconds": 900,
+    "models_seconds": 60,
+    "aggregate_rust_checks_seconds": 1320,
+    "per_command_max_seconds": 1200,
+    "wall60_seconds": 120,
+    "jobs": 1,
+    "rust_build_jobs": 1
+  },
+  "not_claimed": [
+    "Hard RAM allocation limit or CPU quota",
+    "Remote source availability or permission to publish",
+    "Billing availability at execution time",
+    "Native activation/client/parity proof"
+  ],
+  "rust_command_count": 6,
+  "source_role": "SOURCE_ONLY_TAIL6_PENDING_ROOT_REVIEW_AND_SEPARATE_FRESH_PUBLICATION_ADMISSION",
+  "release_branding": "Exact bounded PNG decode; streaming actual ELF full literal presence and SHA256; no binary output",
+  "native_doc_evidence": "Tail6 starts with exactoriginal native-api-docs argv and8strictsource-boundcases. Original4parser unchanged; E0515 retained, new2local E0597 accepted only exactlocalmessage+API/&mutlocal+staticborrow+dropstillborrowed. PendingblockedE0506 unchanged. ROOT actualexpression review pinned separately.",
+  "native_doc_source_expectations": {
+    "count": 8,
+    "source_path": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+    "expectations_sha256": "214d852eccd8e0ef5e94830dc4c2eac9d116504b91fdc46bdcb3800585c81c58",
+    "old4_parser_unchanged": true,
+    "new4_actual_error_classes": [
+      [
+        "E0515",
+        "E0597+allanchors"
+      ],
+      [
+        "E0515",
+        "E0597+allanchors"
+      ],
+      [
+        "E0506"
+      ],
+      [
+        "E0506"
+      ]
+    ]
+  },
+  "ROOT_equivalence_review": {
+    "path": "C:/Users/theso/Documents/ChatGPT/Ironleaf/ACTUAL_SOCKETENTRYFBC_ACTIONS-20261021/ROOT_DIAGNOSTIC_EQUIVALENCE_REVIEW.json",
+    "bytes": 2362,
+    "sha256": "535ca75d04f4a57bf019c21ac7fe241c4b6fbb99c7b583789eb0840677d914ed"
+  },
+  "qualification_scope": "Only diagnostic recheck plus previouslyNOTRUN clippy-default/clippy-native/release-railway/format/wall60. Does not claim prior10/docqualification or change failedoriginalrun.",
+  "prior_evidence_custody": {
+    "source": "fbc446a88797634d94b739a892d64521ae1e3412",
+    "tree": "6cadee8e3bf62adff84fc4b851435c375cf96fc2",
+    "run": 39663047487,
+    "automation": "ae3bd2feadf1a04fc93e18d93a0224e6f066f39a",
+    "original_run_status": "FAILED",
+    "original_gate": "native-api-docs strict E0515 prediction rejected actual E0597",
+    "actual10_gates_PASS": true,
+    "diagnostic_revalidation": "ROOTsame-expressionreview complete; new95puremodelvalidation and freshcompiled tail6 docs pending.",
+    "review": {
+      "path": "C:/Users/theso/Documents/ChatGPT/Ironleaf/ACTUAL_SOCKETENTRYFBC_ACTIONS-20261021/observer/ACTUAL_QUALIFICATION_REVIEW.json",
+      "bytes": 80995,
+      "sha256": "498c137e79621f87271af11cbe8be2513edb8bfa111948356c8541e8a4b6fce2"
+    },
+    "manifest": {
+      "path": "C:/Users/theso/Documents/ChatGPT/Ironleaf/ACTUAL_SOCKETENTRYFBC_ACTIONS-20261021/observer/EVIDENCE_MANIFEST.json",
+      "bytes": 10330,
+      "sha256": "9d9de99d852268337bbec0dd5f4abad7dd4f0e8b86583365131dc2542932fa1c"
+    },
+    "actual8_hashlinked": {
+      "path": "C:/Users/theso/Documents/ChatGPT/Ironleaf/ACTUAL_SOCKETENTRYFBC_ACTIONS-20261021/EXACT_EIGHT_DIAGNOSTICS_FOR_ROOT.json",
+      "bytes": 29527,
+      "sha256": "cbf49321e42c95d8599a82fed5dba9f8afe76240e68109b79ab8128025195f90"
+    },
+    "reuse": "No binary/cache/nativecontext copied. Prior metadata proof only; fresh isolated setup for new6 commands."
+  }
+}
