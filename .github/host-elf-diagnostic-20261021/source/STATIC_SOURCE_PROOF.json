@@ -1,0 +1,58 @@
+{
+  "status": "AST_STATIC_ONLY_NEW_SOURCE_AND5MODELS_UNRUN",
+  "Python_AST": true,
+  "imports": {
+    "diagnostic_entry.py": [
+      "hashlib",
+      "json",
+      "os",
+      "signal",
+      "stat",
+      "sys",
+      "time",
+      "types"
+    ],
+    "elf_inventory.py": [
+      "re",
+      "struct"
+    ],
+    "host_python_collector.py": [
+      "hashlib",
+      "json",
+      "os",
+      "profile_contract",
+      "re",
+      "stat",
+      "time"
+    ],
+    "profile_contract.py": [
+      "hashlib",
+      "json",
+      "re",
+      "stat"
+    ],
+    "test_failure_context.py": [
+      "hashlib",
+      "json",
+      "stat",
+      "sys",
+      "types",
+      "unittest"
+    ]
+  },
+  "whole_original_collector_restored_by_reversing_only3hunks": true,
+  "all_original_guard_methods_and_window_unchanged": true,
+  "parser_and_codec_byte_identical": true,
+  "additional_body_reads": 0,
+  "header_cache_bytes_max": 64,
+  "metadata_on_existing_held_FD_only": true,
+  "same_original_refusal_reraised": true,
+  "original_58soft_60hard_already_present": true,
+  "entry_min_clamps_only_documentary": true,
+  "initial_strict_collection_calls": 1,
+  "entry_actual_source_manifest_SHA_output": true,
+  "source_control_read_cap": 131072,
+  "no_second_source_body_pass": true,
+  "source_imports_models_host_probe_publication_or_runtime_executed": false,
+  "model_sources": 5
+}

@@ -1,0 +1,84 @@
+{
+  "schema": "ironleaf-host-provider-diagnostic-source-v1",
+  "status": "FROZEN_SOURCE_ONLY_PENDING_ROOT_REVIEW_NO_EXECUTION",
+  "files": [
+    {
+      "path": "diagnostic_entry.py",
+      "bytes": 7811,
+      "sha256": "0fe5d8dc8b8d5122d58d16c147418061a4ece90301d7cab8e61011a7627e8268"
+    },
+    {
+      "path": "elf_inventory.py",
+      "bytes": 12225,
+      "sha256": "3eab7267dbbe31ea1c1b0d78f1364077463455f5610cb81b331b3b4beb7391bd"
+    },
+    {
+      "path": "host_python_collector.py",
+      "bytes": 36007,
+      "sha256": "e869928ac9c5416effe474778a63022d4b65afec6932822d2730258595fccee1"
+    },
+    {
+      "path": "profile_contract.py",
+      "bytes": 25434,
+      "sha256": "2d080cd131a543386308b5f255c14cfdc2992e84520aba08badc4f3f85b19944"
+    },
+    {
+      "path": "README.md",
+      "bytes": 2919,
+      "sha256": "602efb0adfc2650e6578b0f58ae01da0e058da3c5fcd47dcd5958625ba56604d"
+    },
+    {
+      "path": "STATIC_SOURCE_PROOF.json",
+      "bytes": 1364,
+      "sha256": "0358af13b519bb98d981eee700ddeed7f636eab17c7215c550aac46344f9bddd"
+    },
+    {
+      "path": "test_failure_context.py",
+      "bytes": 6300,
+      "sha256": "8d33948f8d510f43a56570c703f57b9eabba37eed70063d9668bb2c36a47906b"
+    }
+  ],
+  "total_payload_bytes": 92060,
+  "inputs": [
+    {
+      "path": "../REF_HOST_PYTHON_PROFILE-20261021/zero-copy-v3/host_python_collector.py",
+      "bytes": 31448,
+      "sha256": "2f9d74a69fd06e14885dca69b55748164c39225bbb2475bbbac645b5851bad67"
+    },
+    {
+      "path": "../REF_HOST_PYTHON_PROFILE-20261021/zero-copy-v3/MANIFEST.json",
+      "bytes": 3365,
+      "sha256": "a3fac637d986d3cf2eaa4673f274581cfb78a4f56bbdf84a8c6dd14526bb45d6"
+    },
+    {
+      "path": "../ACTUAL_ORIGIN_REFERENCE_ACTIONS-20261021/sole-observer/ACTUAL_WORKER_RESULT_EXACT.json",
+      "bytes": 600,
+      "sha256": "451faa089e0d31a63cbe7a43628c765bcf0b95585870383e45d9dc84a7632754"
+    },
+    {
+      "path": "../ACTUAL_ORIGIN_REFERENCE_ACTIONS-20261021/sole-observer/EVIDENCE_MANIFEST.json",
+      "bytes": 6467,
+      "sha256": "17ab2561e9a0507594deb5a6fd4e3e8cdf3996339ac169cfba996d8d75606c41"
+    }
+  ],
+  "limits": {
+    "provider_entries": 2048,
+    "provider_body_read_bytes": 536870912,
+    "depth": 16,
+    "soft_work_seconds": 58,
+    "absolute_hard_seconds": 60,
+    "header_prefix_bytes": 64,
+    "additional_diagnostic_body_reads": 0,
+    "owned_control_read_bytes": 131072,
+    "stdout_JSON_bytes": 65536
+  },
+  "scope": "One unchanged strict initial collection with bounded failure context; no process/network/Docker/JVM/alternate-root/guard relaxation",
+  "model_source_count": 5,
+  "models_executed": false,
+  "allocations": {
+    "compilers": 0,
+    "JVM": 0,
+    "CI": 0,
+    "host_probe": 0
+  }
+}
