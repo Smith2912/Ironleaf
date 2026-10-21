@@ -161,13 +161,18 @@ fn hashed(bytes:&mut Vec<u8>,stack:Option<InventoryStack>){
 fn item(id:i32,count:u8)->Option<InventoryStack>{Some(InventoryStack{item_id:id,count,damage:None})}
 fn click(connection:&mut Connection<'_>,trace:&Rc<RefCell<Trace>>,slot:i16,button:i8,mode:i32,
     edits:&[(usize,Option<InventoryStack>)],cursor:Option<InventoryStack>)->Result<Vec<u8>,String>{
-    let before=content(trace)?;let mut expected=before.content.clone();for &(slot,stack)in edits{expected.slots[slot]=stack;}expected.carried=cursor;
-    let mut bytes=Vec::new();varint(&mut bytes,before.container_id);varint(&mut bytes,before.content.state_id);bytes.extend_from_slice(&slot.to_be_bytes());bytes.push(button as u8);varint(&mut bytes,mode);
-    let changed:Vec<_>=before.content.slots.iter().zip(expected.slots).enumerate().filter(|(_, (a,b))|**a!=*b).map(|(slot,(_,stack))|(slot,stack)).collect();
-    varint(&mut bytes,changed.len()as i32);for(slot,stack)in changed{bytes.extend_from_slice(&(slot as i16).to_be_bytes());hashed(&mut bytes,stack);}hashed(&mut bytes,cursor);
+    let before=content(trace)?;let(bytes,expected)=predicted_click(&before,slot,button,mode,edits,cursor);
     inject(connection,trace,0x12,&bytes)?;let actual=content(trace)?;
     assert_eq!(actual.container_id,before.container_id);assert_eq!(actual.content.slots,expected.slots,"click slot{slot} mode{mode}");assert_eq!(actual.content.carried,cursor);
     Ok(bytes)
+}
+fn predicted_click(before:&ContainerContentEnvelope,slot:i16,button:i8,mode:i32,
+    edits:&[(usize,Option<InventoryStack>)],cursor:Option<InventoryStack>)->(Vec<u8>,gameplay_inventory::ContainerContent){
+    let mut expected=before.content.clone();for &(slot,stack)in edits{expected.slots[slot]=stack;}expected.carried=cursor;
+    let mut bytes=Vec::new();varint(&mut bytes,before.container_id);varint(&mut bytes,before.content.state_id);bytes.extend_from_slice(&slot.to_be_bytes());bytes.push(button as u8);varint(&mut bytes,mode);
+    let changed:Vec<_>=before.content.slots.iter().zip(expected.slots).enumerate().filter(|(_, (a,b))|**a!=*b).map(|(slot,(_,stack))|(slot,stack)).collect();
+    varint(&mut bytes,changed.len()as i32);for(slot,stack)in changed{bytes.extend_from_slice(&(slot as i16).to_be_bytes());hashed(&mut bytes,stack);}hashed(&mut bytes,cursor);
+    (bytes,expected)
 }
 fn gameplay(connection:&mut Connection<'_>,trace:&Rc<RefCell<Trace>>,value:ServerboundGameplay)->Result<(),String>{
     let payload=gameplay::encode_serverbound(&value,GameplayLimits{maximum_payload_bytes:64}).map_err(show)?;
@@ -332,14 +337,23 @@ fn framed_eof_retains_table_and_cursor_then_recovery_only_withdraws_before_close
     let initial=content(&retrace)?;assert!(initial.container_id>0);assert_eq!(initial.content.slots[0],None);
     assert_eq!(initial.content.carried,item(102,2));
     for cell in [1,2,4,5]{assert_eq!(initial.content.slots[cell],item(102,1));}
-    // Result extraction, cursor insertion and premature close all preserve
-    // retained custody and publish a bounded authoritative recovery snapshot.
-    for slot in [0,1]{let body=unchanged_click(&content(&retrace)?,slot,recovery.bootstrap().gameplay().inventory_state());inject(&mut recovery,&retrace,0x12,&body)?;
-        assert_eq!(SavedSourceStamp::observe(&recovery.bootstrap().gameplay().controlled_snapshot().map_err(show)?),before);}
-    close_menu(&mut recovery,&retrace)?;assert!(content(&retrace)?.container_id>0);
-    // Store the retained cursor first: left-clicking an occupied matching
-    // input while carrying planks would insert, so recovery correctly refuses.
+    // Correct would-be insertion prediction: ordinary left click would merge
+    // cursor2 into input1 to make3. Recovery itself must refuse that candidate.
+    let insertion=predicted_click(&content(&retrace)?,1,0,0,&[(1,item(102,3))],None).0;
+    inject(&mut recovery,&retrace,0x12,&insertion)?;
+    assert_eq!(recovery.bootstrap().gameplay().last_inventory_refusal(),Some(ironleaf_host::gameplay_slice::InventoryRefusal::RecoveryPolicy));
+    assert_eq!(SavedSourceStamp::observe(&recovery.bootstrap().gameplay().controlled_snapshot().map_err(show)?),before);
+    // Remove cursor incompatibility from the recipe-denial oracle. These four
+    // inputs would make a table in an ordinary live table with an empty cursor.
     click(&mut recovery,&retrace,37,0,0,&[(37,item(102,2))],None)?;
+    let before_recipe=SavedSourceStamp::observe(&recovery.bootstrap().gameplay().controlled_snapshot().map_err(show)?);
+    let recipe=predicted_click(&content(&retrace)?,0,0,0,&[(1,None),(2,None),(4,None),(5,None)],item(104,1)).0;
+    inject(&mut recovery,&retrace,0x12,&recipe)?;
+    assert_eq!(recovery.bootstrap().gameplay().last_inventory_refusal(),Some(ironleaf_host::gameplay_slice::InventoryRefusal::RecoveryPolicy));
+    let view=recovery.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
+    assert_eq!(view.context(),ironleaf_integration::fractional_survival::ControlledMenuContext::RetainedTable);
+    assert_eq!(SavedSourceStamp::observe(&view),before_recipe);drop(view);assert_eq!(content(&retrace)?.content.slots[0],None);
+    close_menu(&mut recovery,&retrace)?;assert!(content(&retrace)?.container_id>0);
     for (index,cell) in [1,2,4,5].into_iter().enumerate(){
         click(&mut recovery,&retrace,cell,0,1,&[(cell as usize,None),(37,item(102,3+index as u8))],None)?;
     }
@@ -359,6 +373,13 @@ fn framed_early_finish_without_delayed_policy_consumes_one_receipt_and_keeps_nex
     gameplay(&mut connection,&trace,ServerboundGameplay::Action(PlayerAction{action:3,packed_position:packed,face:1,sequence:2}))?;
     assert_eq!(connection.bootstrap().gameplay().pending_ack(),Some(2));
     assert_eq!(SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?),initial);
+    connection.tick().map_err(show)?;pump(&mut connection)?;
+    let output=trace.borrow();let mut bytes=&output.output[..];let mut received=0;
+    while !bytes.is_empty(){let frame=decode_uncompressed(bytes,FrameLimits{maximum_body_bytes:262144,maximum_length_prefix_bytes:5}).map_err(show)?.ok_or("partial ACK frame")?;
+        if frame.id==gameplay::ClientboundGameplay::Acknowledgement(2).id()
+            && matches!(gameplay::decode_clientbound(frame.id,frame.payload,GameplayLimits{maximum_payload_bytes:64}).map_err(show)?,gameplay::ClientboundGameplay::Acknowledgement(2)){received+=1;}
+        bytes=&bytes[frame.consumed..];}
+    assert_eq!(received,1);drop(output);
     gameplay(&mut connection,&trace,ServerboundGameplay::Action(PlayerAction{action:0,packed_position:packed,face:1,sequence:3}))?;
     assert_eq!(connection.bootstrap().gameplay().pending_ack(),Some(3));
     connection.tick().map_err(show)?;pump(&mut connection)?;

@@ -129,6 +129,7 @@ pub const MAXIMUM_OWNED_INVENTORY_SLOTS: usize = 41;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryRefusal {
     DeferredClose,
+    RecoveryPolicy,
     UnsupportedSlot,
     UnsupportedMode,
     UnsupportedComponents,
@@ -146,6 +147,7 @@ impl InventoryRefusal {
     pub fn label(self) -> &'static str {
         match self {
             Self::DeferredClose => "deferred-close",
+            Self::RecoveryPolicy => "recovery-policy",
             Self::UnsupportedSlot => "unsupported-slot",
             Self::UnsupportedMode => "unsupported-mode",
             Self::UnsupportedComponents => "unsupported-components",
@@ -807,7 +809,13 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let stamp = controlled.binding.current().map_err(|_| GameplaySliceError::Mapping)?;
         let candidate = match self.host.prepare_controlled_inventory(model_request, action) {
             Ok(candidate) => candidate,
-            Err(error) if client_crafting_refusal(&error) => return self.refuse_inventory(InventoryRefusal::UnsupportedMode),
+            Err(error) if client_crafting_refusal(&error) => {
+                let reason = if stamp.kind() == ControlledMenuKind::Recovery
+                    && matches!(error, AuthorityError::Controlled(ironleaf_integration::fractional_survival::ControlledError::Table)) {
+                    InventoryRefusal::RecoveryPolicy
+                } else { InventoryRefusal::UnsupportedMode };
+                return self.refuse_inventory(reason);
+            },
             Err(error) => return Err(authority_inventory(error)),
         };
         let projection = if stamp.kind() == ControlledMenuKind::Recovery {
