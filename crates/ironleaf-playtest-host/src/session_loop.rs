@@ -413,15 +413,20 @@ mod admission_preparation_tests {
             SessionPolicy::Diagnostic => SessionPlan::new(
                 auth,
                 whole,
-                std::array::from_fn(|_| StageSegments { incoming: &[], outgoing: &[] }),
+                std::array::from_fn(|_| StageSegments {
+                    incoming: &[],
+                    outgoing: &[],
+                }),
                 CompressionPolicy::NoCompression,
             ),
             SessionPolicy::Railway60 => SessionPlan::railway60(auth, whole),
-        }.map_err(|error| format!("{error:?}"))
+        }
+        .map_err(|error| format!("{error:?}"))
     }
 
     #[test]
-    fn original_pre_auth_plan_binding_preserves_both_policy_windows_without_admission() -> Result<(), String> {
+    fn original_pre_auth_plan_binding_preserves_both_policy_windows_without_admission()
+    -> Result<(), String> {
         for profile in [SessionPolicy::Diagnostic, SessionPolicy::Railway60] {
             let started = Instant::now();
             let auth = started + Duration::from_secs(9);
@@ -445,13 +450,23 @@ mod admission_preparation_tests {
         let whole = started + Duration::from_secs(29);
         let plan = metadata_plan(SessionPolicy::Diagnostic, auth, whole)?;
         for (auth, whole, profile) in [
-            (auth + Duration::from_nanos(1), whole, SessionPolicy::Diagnostic),
-            (auth, whole + Duration::from_nanos(1), SessionPolicy::Diagnostic),
+            (
+                auth + Duration::from_nanos(1),
+                whole,
+                SessionPolicy::Diagnostic,
+            ),
+            (
+                auth,
+                whole + Duration::from_nanos(1),
+                SessionPolicy::Diagnostic,
+            ),
             (auth, whole, SessionPolicy::Railway60),
         ] {
             assert!(matches!(
                 OriginalSessionContext::new(started, auth, whole, profile, &plan),
-                Err(LaunchError::Runtime("original session plan/window mismatch"))
+                Err(LaunchError::Runtime(
+                    "original session plan/window mismatch"
+                ))
             ));
         }
         Ok(())

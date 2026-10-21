@@ -753,7 +753,8 @@ fn controlled_reservation_bounds(
     if maximum_bootstrap_bytes == 0 || maximum_bootstrap_bytes > MAXIMUM_BOOTSTRAP_BYTES {
         return Err("controlled bootstrap byte bound rejected");
     }
-    let configuration_bytes = output.offer_bytes
+    let configuration_bytes = output
+        .offer_bytes
         .checked_add(output.data_bytes)
         .and_then(|n| n.checked_add(output.finish_bytes))
         .ok_or("controlled configuration byte bound overflow")?;
@@ -764,13 +765,17 @@ fn controlled_reservation_bounds(
     // and the separately staged health packet. No ground-entity packet is
     // admitted in its initial queue. Include10 framing bytes for each, then
     // one4096-byte update for the actual bounded LoginFinished frame.
-    let packets = BOOTSTRAP_PACKETS.checked_add(2)
+    let packets = BOOTSTRAP_PACKETS
+        .checked_add(2)
         .ok_or("controlled bootstrap packet bound overflow")?;
-    let framing_bytes = packets.checked_mul(10)
+    let framing_bytes = packets
+        .checked_mul(10)
         .ok_or("controlled bootstrap framing bound overflow")?;
-    let framed = maximum_bootstrap_bytes.checked_add(framing_bytes)
+    let framed = maximum_bootstrap_bytes
+        .checked_add(framing_bytes)
         .ok_or("controlled bootstrap byte bound overflow")?;
-    let outgoing_bytes = framed.checked_add(configuration_bytes)
+    let outgoing_bytes = framed
+        .checked_add(configuration_bytes)
         .and_then(|n| n.checked_add(4096))
         .ok_or("controlled outgoing byte bound overflow")?;
     // Both current profiles have the same fixed256KiB bootstrap phase cap;
@@ -778,13 +783,17 @@ fn controlled_reservation_bounds(
     if outgoing_bytes > 256 * 1024 {
         return Err("controlled bootstrap exceeds fixed byte reservation");
     }
-    let chunks = framed.checked_add(4095)
-        .ok_or("controlled bootstrap chunk bound overflow")? / 4096;
-    let configuration_updates = output.maximum_cipher_updates(4096)
+    let chunks = framed
+        .checked_add(4095)
+        .ok_or("controlled bootstrap chunk bound overflow")?
+        / 4096;
+    let configuration_updates = output
+        .maximum_cipher_updates(4096)
         .map_err(|_| "controlled configuration update bound overflow")?;
     // One extra update per separately staged packet bounds segment tails;
     // partial socket writes retain the same pending native update.
-    let outgoing_updates = chunks.checked_add(packets)
+    let outgoing_updates = chunks
+        .checked_add(packets)
         .and_then(|n| n.checked_add(1))
         .and_then(|n| n.checked_add(configuration_updates))
         .ok_or("controlled outgoing update bound overflow")?;
@@ -816,9 +825,15 @@ pub fn controlled_session_plan(
         return Err("controlled configuration is not at its original boundary".into());
     }
     crate::session_window::SessionWindow::checked(
-        started, auth_deadline, whole_deadline, profile, std::time::Instant::now(),
-    ).map_err(|_| "controlled original session window rejected")?;
-    let original_auth = auth_deadline.checked_duration_since(started)
+        started,
+        auth_deadline,
+        whole_deadline,
+        profile,
+        std::time::Instant::now(),
+    )
+    .map_err(|_| "controlled original session window rejected")?;
+    let original_auth = auth_deadline
+        .checked_duration_since(started)
         .ok_or("controlled original auth window rejected")?;
     if original_auth > crate::config::FinitePolicy::FIXED.auth_limit {
         return Err("controlled original auth window exceeds fixed limit".into());
@@ -838,14 +853,18 @@ pub fn controlled_session_plan(
         || finite.maximum_comparisons == 0
         || finite.maximum_comparisons > caps.chunk.maximum_comparisons
         || declared.limits.gameplay.gameplay.maximum_payload_bytes == 0
-        || declared.limits.gameplay.gameplay.maximum_payload_bytes > caps.gameplay.gameplay.maximum_payload_bytes
+        || declared.limits.gameplay.gameplay.maximum_payload_bytes
+            > caps.gameplay.gameplay.maximum_payload_bytes
         || declared.limits.gameplay.inventory.maximum_payload_bytes == 0
-        || declared.limits.gameplay.inventory.maximum_payload_bytes > caps.gameplay.inventory.maximum_payload_bytes
+        || declared.limits.gameplay.inventory.maximum_payload_bytes
+            > caps.gameplay.inventory.maximum_payload_bytes
     {
         return Err("controlled work limits exceed original finite caps".into());
     }
     let outgoing_updates = controlled_reservation_bounds(
-        profile, declared.limits.maximum_bytes, configuration.output_plan(),
+        profile,
+        declared.limits.maximum_bytes,
+        configuration.output_plan(),
     )?;
     if profile == ironleaf_session_policy::SessionPolicy::Railway60 {
         return SessionPlan::railway60(auth_deadline, whole_deadline).map_err(show);
@@ -857,13 +876,26 @@ pub fn controlled_session_plan(
         auth_deadline,
         whole_deadline,
         [
-            StageSegments { incoming: &[4096; 2], outgoing: &[] },
-            StageSegments { incoming: &[4096; 32], outgoing: &bootstrap_out[..outgoing_updates] },
-            StageSegments { incoming: &[4096; 16], outgoing: &[4096; 16] },
-            StageSegments { incoming: &[], outgoing: &[512] },
+            StageSegments {
+                incoming: &[4096; 2],
+                outgoing: &[],
+            },
+            StageSegments {
+                incoming: &[4096; 32],
+                outgoing: &bootstrap_out[..outgoing_updates],
+            },
+            StageSegments {
+                incoming: &[4096; 16],
+                outgoing: &[4096; 16],
+            },
+            StageSegments {
+                incoming: &[],
+                outgoing: &[512],
+            },
         ],
         CompressionPolicy::NoCompression,
-    ).map_err(show)
+    )
+    .map_err(show)
 }
 
 /// Retained facts have not qualified all native packet/menu/item/block words.
@@ -900,15 +932,27 @@ mod controlled_reservation_tests {
         //26 packet tails, one Finished update, three configuration updates,
         // and17 full chunks exactly consume the existing47-update allowance.
         let exact = 17 * 4096 - 260;
-        assert_eq!(controlled_reservation_bounds(SessionPolicy::Diagnostic, exact, output(1, 1, 1)), Ok(47));
-        assert_eq!(controlled_reservation_bounds(SessionPolicy::Diagnostic, exact + 1, output(1, 1, 1)), Err("controlled bootstrap exceeds fixed update reservation"));
+        assert_eq!(
+            controlled_reservation_bounds(SessionPolicy::Diagnostic, exact, output(1, 1, 1)),
+            Ok(47)
+        );
+        assert_eq!(
+            controlled_reservation_bounds(SessionPolicy::Diagnostic, exact + 1, output(1, 1, 1)),
+            Err("controlled bootstrap exceeds fixed update reservation")
+        );
     }
 
     #[test]
     fn railway_exact_64_updates_and_one_more_byte_refuse_phase_borrowing() {
         let exact = 34 * 4096 - 260;
-        assert_eq!(controlled_reservation_bounds(SessionPolicy::Railway60, exact, output(1, 1, 1)), Ok(64));
-        assert_eq!(controlled_reservation_bounds(SessionPolicy::Railway60, exact + 1, output(1, 1, 1)), Err("controlled bootstrap exceeds fixed update reservation"));
+        assert_eq!(
+            controlled_reservation_bounds(SessionPolicy::Railway60, exact, output(1, 1, 1)),
+            Ok(64)
+        );
+        assert_eq!(
+            controlled_reservation_bounds(SessionPolicy::Railway60, exact + 1, output(1, 1, 1)),
+            Err("controlled bootstrap exceeds fixed update reservation")
+        );
     }
 
     #[test]
@@ -920,14 +964,24 @@ mod controlled_reservation_tests {
             (4097, 0, 0, 30),
             (4096, 4096, 4096, 31),
         ] {
-            assert_eq!(controlled_reservation_bounds(SessionPolicy::Diagnostic, 1, output(offer, data, finish)), Ok(updates));
+            assert_eq!(
+                controlled_reservation_bounds(
+                    SessionPolicy::Diagnostic,
+                    1,
+                    output(offer, data, finish)
+                ),
+                Ok(updates)
+            );
         }
     }
 
     #[test]
     fn payload_zero_and_one_over_existing_maximum_are_rejected() {
         for bytes in [0, MAXIMUM_BOOTSTRAP_BYTES + 1, usize::MAX] {
-            assert_eq!(controlled_reservation_bounds(SessionPolicy::Railway60, bytes, output(1, 1, 1)), Err("controlled bootstrap byte bound rejected"));
+            assert_eq!(
+                controlled_reservation_bounds(SessionPolicy::Railway60, bytes, output(1, 1, 1)),
+                Err("controlled bootstrap byte bound rejected")
+            );
         }
     }
 
@@ -936,27 +990,73 @@ mod controlled_reservation_tests {
         // Independently reach the byte boundary; it cannot waive the stricter
         // update bound. One more byte must fail the byte bound itself.
         let exact = 256 * 1024 - 260 - 4096 - 3;
-        assert_eq!(controlled_reservation_bounds(SessionPolicy::Railway60, exact, output(1, 1, 1)), Err("controlled bootstrap exceeds fixed update reservation"));
-        assert_eq!(controlled_reservation_bounds(SessionPolicy::Railway60, exact + 1, output(1, 1, 1)), Err("controlled bootstrap exceeds fixed byte reservation"));
+        assert_eq!(
+            controlled_reservation_bounds(SessionPolicy::Railway60, exact, output(1, 1, 1)),
+            Err("controlled bootstrap exceeds fixed update reservation")
+        );
+        assert_eq!(
+            controlled_reservation_bounds(SessionPolicy::Railway60, exact + 1, output(1, 1, 1)),
+            Err("controlled bootstrap exceeds fixed byte reservation")
+        );
     }
 
     #[test]
     fn configuration_total_and_both_checked_additions_reject_incoherent_or_overflowing_bounds() {
         for (plan, error) in [
-            (ExchangeOutputPlan { offer_bytes: 1, data_bytes: 1, finish_bytes: 1, total_bytes: 2 }, "controlled configuration byte total mismatch"),
-            (ExchangeOutputPlan { offer_bytes: usize::MAX, data_bytes: 1, finish_bytes: 0, total_bytes: 0 }, "controlled configuration byte bound overflow"),
-            (ExchangeOutputPlan { offer_bytes: usize::MAX, data_bytes: 0, finish_bytes: 0, total_bytes: usize::MAX }, "controlled outgoing byte bound overflow"),
+            (
+                ExchangeOutputPlan {
+                    offer_bytes: 1,
+                    data_bytes: 1,
+                    finish_bytes: 1,
+                    total_bytes: 2,
+                },
+                "controlled configuration byte total mismatch",
+            ),
+            (
+                ExchangeOutputPlan {
+                    offer_bytes: usize::MAX,
+                    data_bytes: 1,
+                    finish_bytes: 0,
+                    total_bytes: 0,
+                },
+                "controlled configuration byte bound overflow",
+            ),
+            (
+                ExchangeOutputPlan {
+                    offer_bytes: usize::MAX,
+                    data_bytes: 0,
+                    finish_bytes: 0,
+                    total_bytes: usize::MAX,
+                },
+                "controlled outgoing byte bound overflow",
+            ),
         ] {
-            assert_eq!(controlled_reservation_bounds(SessionPolicy::Railway60, 1, plan), Err(error));
+            assert_eq!(
+                controlled_reservation_bounds(SessionPolicy::Railway60, 1, plan),
+                Err(error)
+            );
         }
     }
 
     #[test]
     fn railway_play_allowance_cannot_expand_bootstrap_or_diagnostic_credit() {
         let next_chunk = 17 * 4096 - 260 + 1;
-        assert_eq!(controlled_reservation_bounds(SessionPolicy::Railway60, next_chunk, output(1, 1, 1)), Ok(48));
-        assert!(controlled_reservation_bounds(SessionPolicy::Diagnostic, next_chunk, output(1, 1, 1)).is_err());
-        assert!(controlled_reservation_bounds(SessionPolicy::Railway60, MAXIMUM_BOOTSTRAP_BYTES, output(1, 1, 1)).is_err());
+        assert_eq!(
+            controlled_reservation_bounds(SessionPolicy::Railway60, next_chunk, output(1, 1, 1)),
+            Ok(48)
+        );
+        assert!(
+            controlled_reservation_bounds(SessionPolicy::Diagnostic, next_chunk, output(1, 1, 1))
+                .is_err()
+        );
+        assert!(
+            controlled_reservation_bounds(
+                SessionPolicy::Railway60,
+                MAXIMUM_BOOTSTRAP_BYTES,
+                output(1, 1, 1)
+            )
+            .is_err()
+        );
     }
 
     #[cfg(feature = "native-http")]
@@ -966,7 +1066,11 @@ mod controlled_reservation_tests {
         // Actual construction/finish still independently enforce this bound.
         limits.maximum_bytes = 4096;
         ControlledConnectionPlan {
-            spec: BootstrapSpec { player_id: 1, seed: 0, sea_level: 0 },
+            spec: BootstrapSpec {
+                player_id: 1,
+                seed: 0,
+                sea_level: 0,
+            },
             finite: ironleaf_host::candidate_chunk::FiniteCandidateChunkLimits {
                 maximum_output_bytes: limits.chunk.maximum_output_bytes,
                 maximum_cells: limits.chunk.maximum_cells,
@@ -978,14 +1082,22 @@ mod controlled_reservation_tests {
 
     #[cfg(feature = "native-http")]
     #[test]
-    fn actual_configuration_metadata_preserves_both_original_plan_profiles_and_deadlines() -> Result<(), String> {
+    fn actual_configuration_metadata_preserves_both_original_plan_profiles_and_deadlines()
+    -> Result<(), String> {
         use std::time::{Duration, Instant};
         let configuration = exchange()?;
         for profile in [SessionPolicy::Diagnostic, SessionPolicy::Railway60] {
             let started = Instant::now();
             let auth = started + Duration::from_secs(9);
             let whole = started + Duration::from_secs(profile.whole_seconds() - 1);
-            let plan = controlled_session_plan(started, auth, whole, profile, &configuration, &declared())?;
+            let plan = controlled_session_plan(
+                started,
+                auth,
+                whole,
+                profile,
+                &configuration,
+                &declared(),
+            )?;
             assert_eq!(plan.profile(), profile);
             assert_eq!(plan.auth_deadline(), auth);
             assert_eq!(plan.whole_deadline(), whole);
@@ -996,7 +1108,8 @@ mod controlled_reservation_tests {
 
     #[cfg(feature = "native-http")]
     #[test]
-    fn progressed_configuration_and_one_over_finite_work_caps_refuse_before_native_setup() -> Result<(), String> {
+    fn progressed_configuration_and_one_over_finite_work_caps_refuse_before_native_setup()
+    -> Result<(), String> {
         use std::time::{Duration, Instant};
         let mut configuration = exchange()?;
         let started = Instant::now();
@@ -1004,27 +1117,79 @@ mod controlled_reservation_tests {
         let whole = started + Duration::from_secs(29);
         let mut declaration = declared();
         declaration.finite.maximum_cells += 1;
-        assert!(controlled_session_plan(started, auth, whole, SessionPolicy::Diagnostic, &configuration, &declaration).is_err());
+        assert!(
+            controlled_session_plan(
+                started,
+                auth,
+                whole,
+                SessionPolicy::Diagnostic,
+                &configuration,
+                &declaration
+            )
+            .is_err()
+        );
         let at = Instant::now();
-        let past_started = at.checked_sub(Duration::from_secs(6))
+        let past_started = at
+            .checked_sub(Duration::from_secs(6))
             .ok_or("past-start test instant unavailable")?;
         let long_auth = past_started + Duration::from_secs(15);
         let original_whole = past_started + Duration::from_secs(29);
-        assert_eq!(long_auth.checked_duration_since(past_started), Some(Duration::from_secs(15)));
-        assert_eq!(long_auth.checked_duration_since(at), Some(Duration::from_secs(9)));
+        assert_eq!(
+            long_auth.checked_duration_since(past_started),
+            Some(Duration::from_secs(15))
+        );
+        assert_eq!(
+            long_auth.checked_duration_since(at),
+            Some(Duration::from_secs(9))
+        );
         assert!(long_auth > Instant::now());
-        assert_eq!(controlled_session_plan(past_started, long_auth, original_whole, SessionPolicy::Diagnostic, &configuration, &declared()).err().as_deref(), Some("controlled original auth window exceeds fixed limit"));
+        assert_eq!(
+            controlled_session_plan(
+                past_started,
+                long_auth,
+                original_whole,
+                SessionPolicy::Diagnostic,
+                &configuration,
+                &declared()
+            )
+            .err()
+            .as_deref(),
+            Some("controlled original auth window exceeds fixed limit")
+        );
         configuration.consume_written(1).map_err(show)?;
         assert!(!configuration.is_initial_output_boundary());
-        assert!(controlled_session_plan(started, auth, whole, SessionPolicy::Diagnostic, &configuration, &declared()).is_err());
-        assert!(controlled_session_plan(started, auth, whole + Duration::from_secs(2), SessionPolicy::Diagnostic, &exchange()?, &declared()).is_err());
+        assert!(
+            controlled_session_plan(
+                started,
+                auth,
+                whole,
+                SessionPolicy::Diagnostic,
+                &configuration,
+                &declared()
+            )
+            .is_err()
+        );
+        assert!(
+            controlled_session_plan(
+                started,
+                auth,
+                whole + Duration::from_secs(2),
+                SessionPolicy::Diagnostic,
+                &exchange()?,
+                &declared()
+            )
+            .is_err()
+        );
         Ok(())
     }
 
     #[cfg(feature = "native-http")]
     #[test]
     fn initialized_binding_absence_still_refuses_without_an_identity_or_model() {
-        assert!(matches!(qualified_controlled_bindings(), Err(ironleaf_auth_admission_candidate::AdmissionError::Refused)));
+        assert!(matches!(
+            qualified_controlled_bindings(),
+            Err(ironleaf_auth_admission_candidate::AdmissionError::Refused)
+        ));
     }
 }
 
