@@ -3,7 +3,10 @@
 //! The 16-cell horizontal partition is an original policy, not a claim of
 //! compatibility with a particular game release or persisted world format.
 
+pub mod admitted_snapshot_export;
 pub mod amplitude_plan;
+pub mod chunk_output;
+pub mod chunk_output_envelope;
 pub mod compensated_sum;
 pub mod flat;
 pub mod generation;

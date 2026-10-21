@@ -13,7 +13,9 @@ use crate::{
     motion_ingress::MotionIngress,
     motion_transaction::{CurrentCorrection, MotionTransactionError},
 };
-use ironleaf_integration::fractional_survival::{ControlledAction, ControlledMenuContext};
+use ironleaf_integration::fractional_survival::{
+    ControlledAction, ControlledMenuContext, ControlledRequest,
+};
 use ironleaf_integration::{
     action_sequence::{ActionDecision, ActionSequence, SequenceError},
     fractional_survival::{FractionalError, FractionalFailure},
@@ -332,6 +334,18 @@ struct InventoryDrag {
     wire_state: i32,
     cursor: Stack,
     started_tick: u64,
+    controlled: Option<(ControlledRequest, ControlledContainerIdentity)>,
+}
+
+// Intent grows by one small token, never by the complete replay history.
+const _: () = assert!(core::mem::size_of::<InventoryDrag>() <= 256);
+
+fn inventory_drag_phase(button: i8) -> Option<(DistributionPolicy, i8)> {
+    match button {
+        0..=2 => Some((DistributionPolicy::EvenEach, button)),
+        4..=6 => Some((DistributionPolicy::OneEach, button - 4)),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1004,18 +1018,16 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             return self.refuse_inventory(reason);
         }
         let before = self.controlled_projection()?;
+        if request.mode == 5 {
+            return self.controlled_drag_request(request, &before);
+        }
+        if self.inventory_drag.is_some() {
+            return self.refuse_inventory(InventoryRefusal::DragInterrupted);
+        }
         let role = usize::try_from(request.slot)
             .ok()
             .and_then(|slot| before.role(slot));
-        let slot = match role {
-            Some(ControlledMenuRole::PlayerInput(cell)) => Some(36 + cell),
-            Some(ControlledMenuRole::TableInput(cell)) => Some(41 + cell),
-            Some(ControlledMenuRole::Storage(slot) | ControlledMenuRole::Hotbar(slot)) => {
-                Some(slot)
-            }
-            Some(ControlledMenuRole::Offhand) => Some(40),
-            _ => None,
-        };
+        let slot = Self::controlled_inventory_slot(role);
         let action = if role == Some(ControlledMenuRole::Result) {
             match (request.mode, request.button) {
                 (0, 0..=1) => Some(ControlledAction::TakeRecipe),
@@ -1053,6 +1065,144 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let Some(action) = action else {
             return self.refuse_inventory(InventoryRefusal::UnsupportedMode);
         };
+        self.controlled_transact_click(action, request, &before)
+    }
+    fn controlled_inventory_slot(role: Option<ControlledMenuRole>) -> Option<usize> {
+        match role {
+            Some(ControlledMenuRole::PlayerInput(cell)) => Some(36 + cell),
+            Some(ControlledMenuRole::TableInput(cell)) => Some(41 + cell),
+            Some(ControlledMenuRole::Storage(slot) | ControlledMenuRole::Hotbar(slot)) => {
+                Some(slot)
+            }
+            Some(ControlledMenuRole::Offhand) => Some(40),
+            _ => None,
+        }
+    }
+    fn controlled_prediction(
+        stack: Option<InventoryStack>,
+    ) -> Option<play_inventory_request::PredictedStack> {
+        stack.map(|stack| play_inventory_request::PredictedStack {
+            item_id: stack.item_id,
+            count: u32::from(stack.count),
+            damage_hash: stack.damage.map(play_inventory_request::damage_hash),
+        })
+    }
+    /// Retains only item-free intent. All custody changes use the existing
+    /// controlled transaction/publication suffix, including derived recipe output.
+    fn controlled_drag_request(
+        &mut self,
+        request: &play_inventory_request::InventoryRequest,
+        before: &ControlledMenuProjection,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let Some((policy, phase)) = inventory_drag_phase(request.button) else {
+            return self.refuse_inventory(InventoryRefusal::UnsupportedMode);
+        };
+        let model_request = self.host.controlled_request().map_err(authority_motion)?;
+        let identity = self
+            .controlled
+            .as_ref()
+            .ok_or(GameplaySliceError::Unsupported)?
+            .binding
+            .current()
+            .map_err(|_| GameplaySliceError::Mapping)?
+            .identity();
+        let view = self
+            .host
+            .borrow_controlled_snapshot()
+            .map_err(authority_motion)?;
+        let cursor = view.menu().cursor();
+        drop(view);
+        let Some(cursor) = cursor else {
+            return self.refuse_inventory(InventoryRefusal::DragPhase);
+        };
+        let unchanged = request.changed_mask == 0
+            && request.carried == Self::controlled_prediction(before.cursor());
+        if phase == 0 {
+            if self.inventory_drag.is_some() || !unchanged {
+                return self.refuse_inventory(InventoryRefusal::DragPhase);
+            }
+            self.inventory_drag = Some(InventoryDrag {
+                policy,
+                targets: DistributionTargets::EMPTY,
+                inventory_revision: model_request.menu_revision,
+                wire_state: self.inventory_state,
+                cursor,
+                started_tick: self.locomotion.tick(),
+                controlled: Some((model_request, identity)),
+            });
+            return Ok(GameplayReport::InventoryDragCollected { targets: 0 });
+        }
+        let Some(mut drag) = self.inventory_drag else {
+            return self.refuse_inventory(InventoryRefusal::DragPhase);
+        };
+        if drag.policy != policy
+            || drag.controlled != Some((model_request, identity))
+            || drag.inventory_revision != model_request.menu_revision
+            || drag.wire_state != self.inventory_state
+            || drag.cursor != cursor
+            || self.locomotion.tick().saturating_sub(drag.started_tick)
+                > MAXIMUM_INVENTORY_DRAG_TICKS
+        {
+            return self.refuse_inventory(InventoryRefusal::DragInterrupted);
+        }
+        if phase == 1 {
+            if !unchanged {
+                return self.refuse_inventory(InventoryRefusal::PredictionMismatch);
+            }
+            let role = usize::try_from(request.slot)
+                .ok()
+                .and_then(|slot| before.role(slot));
+            let Some(slot) = Self::controlled_inventory_slot(role) else {
+                return self.refuse_inventory(InventoryRefusal::DragTarget);
+            };
+            if before.kind() == ControlledMenuKind::Recovery
+                && matches!(role, Some(ControlledMenuRole::TableInput(_)))
+            {
+                return self.refuse_inventory(InventoryRefusal::RecoveryPolicy);
+            }
+            let view = self
+                .host
+                .borrow_controlled_snapshot()
+                .map_err(authority_motion)?;
+            let target = if slot < 41 {
+                view.actor().inventory.slots()[slot]
+            } else {
+                view.table().cells()[slot - 41]
+            };
+            let maximum = view.actor().inventory.max_count();
+            let eligible = target.is_none_or(|stack| {
+                stack.same_item(cursor) && stack.count() < cursor.effective_max_count(maximum)
+            });
+            drop(view);
+            if !eligible || (!drag.targets.contains(slot) && drag.targets.len() >= cursor.count()) {
+                return self.refuse_inventory(InventoryRefusal::DragTarget);
+            }
+            drag.targets
+                .insert(slot)
+                .map_err(|_| GameplaySliceError::Mapping)?;
+            self.inventory_drag = Some(drag);
+            return Ok(GameplayReport::InventoryDragCollected {
+                targets: drag.targets.len() as u8,
+            });
+        }
+        if drag.targets.is_empty() {
+            return self.refuse_inventory(InventoryRefusal::DragTarget);
+        }
+        self.controlled_transact_click(
+            ControlledAction::Inventory(InventoryAction::Distribute {
+                targets: drag.targets,
+                policy,
+            }),
+            request,
+            before,
+        )
+    }
+    fn controlled_transact_click(
+        &mut self,
+        action: ControlledAction,
+        request: &play_inventory_request::InventoryRequest,
+        before: &ControlledMenuProjection,
+    ) -> Result<GameplayReport, GameplaySliceError> {
         let current = request.state_id == self.inventory_state;
         let mut history = if current {
             InventoryClickHistory::EMPTY
@@ -1115,13 +1265,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     .map(|recipe| recipe.output),
             }),
         };
-        let predicted = |stack: Option<InventoryStack>| {
-            stack.map(|stack| play_inventory_request::PredictedStack {
-                item_id: stack.item_id,
-                count: u32::from(stack.count),
-                damage_hash: stack.damage.map(play_inventory_request::damage_hash),
-            })
-        };
+        let predicted = Self::controlled_prediction;
         let mut mask = 0u64;
         let mut matches = request.carried == predicted(projection.cursor());
         for (slot, (before, after)) in before.slots().iter().zip(projection.slots()).enumerate() {
@@ -1732,10 +1876,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         &mut self,
         request: &play_inventory_request::InventoryRequest,
     ) -> Result<GameplayReport, GameplaySliceError> {
-        let (policy, phase) = match request.button {
-            0..=2 => (DistributionPolicy::EvenEach, request.button),
-            4..=6 => (DistributionPolicy::OneEach, request.button - 4),
-            _ => return self.refuse_inventory(InventoryRefusal::UnsupportedMode),
+        let Some((policy, phase)) = inventory_drag_phase(request.button) else {
+            return self.refuse_inventory(InventoryRefusal::UnsupportedMode);
         };
         if self.unsupported_components(request) {
             return self.refuse_inventory(InventoryRefusal::UnsupportedComponents);
@@ -1761,6 +1903,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 wire_state: self.inventory_state,
                 cursor,
                 started_tick: self.locomotion.tick(),
+                controlled: None,
             });
             return Ok(GameplayReport::InventoryDragCollected { targets: 0 });
         }

@@ -17,8 +17,10 @@ MAX_TOTAL_BYTES = 134217728
 MAX_REPORT_BYTES = 4194304
 MAX_REASON_CHARS = 512
 SOURCES = {
+    'candidate-observation-export/validate_admitted_evidence.py':
+        'a5e21affe3c016791ab919927afed81bc0672ec23ec5ba32735b59889aa32038',
     'candidate-observation-export/export_observation.py':
-        'bdb9734edf94cfecc97f2bcdf5209e18f29923031434ba4b55c437f9b564bfbf',
+        '4502d512fec5631bdecd0be1a72e5fe91bd6a9bba51c125ef1ec830e9c3258c3',
     'vanilla-observation-compare/compare_observations.py':
         'e49e8a7561cc9d0f73a0d870a66bb012e168e1472a61f287f073f6abd7589002',
     'worldgen-parity-matrix/run_matrix.py':
@@ -70,7 +72,7 @@ def load_helpers():
                 'original helper identity mismatch: ' + relative)
         sources.append({'path': relative, 'bytes': len(raw),
                         'raw_sha256': hashlib.sha256(raw).hexdigest(), 'lf_sha256': actual})
-        if relative.startswith('candidate-observation-export/'):
+        if relative == 'candidate-observation-export/export_observation.py':
             exporter_source = normalized
     path = ROOT / 'candidate-observation-export/export_observation.py'
     module = types.ModuleType('original_readiness_exporter')
@@ -150,12 +152,17 @@ def finish(report):
 def export_read_reservation(exporter, manifest):
     """Account for upstream declared reads only; no new semantic/count engine."""
     exporter.keys(manifest, {'schema', 'domain', 'scope', 'mapping', 'snapshots'}, 'export manifest')
+    require(manifest['schema'] in ('ironleaf-candidate-observation-export-v1',
+                                   'ironleaf-candidate-observation-export-v2'), 'export manifest schema')
+    linked = manifest['schema'] == 'ironleaf-candidate-observation-export-v2'
     rows = manifest['snapshots']
     require(type(rows) is list and 0 < len(rows) <= 36, 'upstream snapshot inventory bound')
     records = [manifest[key] for key in ('domain', 'scope', 'mapping')]
     for row in rows:
-        exporter.keys(row, {'position', 'snapshot', 'view', 'exporter_receipt'}, 'snapshot inventory row')
-        records.extend(row[key] for key in ('snapshot', 'view', 'exporter_receipt'))
+        row_fields = {'position', 'snapshot', 'view', 'exporter_receipt'}
+        extra = ('admitted_evidence', 'admission_requirements') if linked else ()
+        exporter.keys(row, row_fields | set(extra), 'snapshot inventory row')
+        records.extend(row[key] for key in ('snapshot', 'view', 'exporter_receipt', *extra))
     total = 0
     for record in records:
         exporter.matrix.validate_artifact(record, MAX_ARTIFACT_BYTES)

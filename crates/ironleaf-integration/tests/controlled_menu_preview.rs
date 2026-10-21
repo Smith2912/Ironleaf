@@ -548,3 +548,220 @@ fn candidate_world_table_removal_revokes_preview_before_commit_and_discard_resto
     assert_eq!(seen(&owner)?, after);
     Ok(())
 }
+
+// Earn the cursor from the existing finite source and real recipe transactions.
+fn drag_planks() -> Result<FractionalSurvival, String> {
+    let (mut owner, _, _) = earned_logs()?;
+    player_logs(&mut owner)?;
+    act(&mut owner, ControlledAction::QuickTakeRecipe)?;
+    act(&mut owner, ControlledAction::QuickTakeRecipe)?;
+    click(&mut owner, 0, ClickButton::Left)?;
+    assert_eq!(
+        owner
+            .borrow_controlled_snapshot()
+            .map_err(show)?
+            .menu()
+            .cursor()
+            .map(|s| (s.item(), s.count())),
+        Some((items().planks, 8))
+    );
+    Ok(owner)
+}
+fn distribution(
+    slots: &[usize],
+    policy: ironleaf_sim::inventory::DistributionPolicy,
+) -> Result<ControlledAction, String> {
+    let mut targets = ironleaf_sim::inventory::DistributionTargets::EMPTY;
+    for &slot in slots {
+        targets.insert(slot).map_err(show)?;
+    }
+    Ok(ControlledAction::Inventory(InventoryAction::Distribute {
+        targets,
+        policy,
+    }))
+}
+#[test]
+fn controlled_drag_player_distribution_discard_duplicate_targets_recipe_and_stale_token()
+-> Result<(), String> {
+    use ironleaf_sim::inventory::DistributionPolicy::{EvenEach, OneEach};
+    for (policy, portion, remainder) in [(EvenEach, 2, 2), (OneEach, 1, 5)] {
+        let mut owner = drag_planks()?;
+        let before = seen(&owner)?;
+        // Duplicate36 cannot acquire a second share; three unique destinations.
+        let action = distribution(&[36, 38, 40, 36], policy)?;
+        let candidate = owner
+            .prepare_controlled_inventory(before.request, action)
+            .map_err(show)?;
+        for slot in [36, 38, 40] {
+            assert_eq!(
+                candidate.inventory().slots()[slot].map(|s| (s.item(), s.count())),
+                Some((items().planks, portion))
+            );
+        }
+        assert_eq!(candidate.cursor().map(Stack::count), Some(remainder));
+        assert_eq!(candidate.matched(), None);
+        assert_eq!(
+            candidate
+                .recipe_preview()
+                .map_err(show)?
+                .map(|m| (m.recipe, m.output.count())),
+            Some((Recipe::Sticks, 4))
+        );
+        drop(candidate);
+        assert_eq!(seen(&owner)?, before);
+        owner
+            .prepare_controlled_inventory(before.request, action)
+            .map_err(show)?
+            .commit();
+        let after = seen(&owner)?;
+        let mut expected_resources = before.resources;
+        expected_resources.revision += 1;
+        assert_eq!(after.resources, expected_resources);
+        assert_eq!(after.world, before.world);
+        assert_eq!(after.ground, before.ground);
+        assert_eq!(after.menu.cursor().map(Stack::count), Some(remainder));
+        assert!(matches!(
+            owner.prepare_controlled_inventory(before.request, action),
+            Err(ControlledError::Stale)
+        ));
+        assert_eq!(seen(&owner)?, after);
+    }
+    Ok(())
+}
+#[test]
+fn controlled_drag_table_recipe_is_preview_only_and_recovery_refuses_insertion()
+-> Result<(), String> {
+    use ironleaf_sim::inventory::DistributionPolicy::{EvenEach, OneEach};
+    for (policy, portion, remainder) in [(EvenEach, 2, None), (OneEach, 1, Some(4))] {
+        let mut owner = drag_planks()?;
+        // Opening normally returns the existing cursor, never grants materials.
+        act(&mut owner, ControlledAction::OpenTable(pos(8, 1, 9)))?;
+        click(&mut owner, 0, ClickButton::Left)?;
+        let before = seen(&owner)?;
+        let action = distribution(&[41, 42, 44, 45, 41], policy)?;
+        let candidate = owner
+            .prepare_controlled_inventory(before.request, action)
+            .map_err(show)?;
+        for cell in [0, 1, 3, 4] {
+            assert_eq!(
+                candidate.table().cells()[cell].map(Stack::count),
+                Some(portion)
+            );
+        }
+        assert_eq!(candidate.cursor().map(Stack::count), remainder);
+        assert!(
+            candidate.inventory().slots()[36..40]
+                .iter()
+                .all(Option::is_none)
+        );
+        assert_eq!(candidate.matched(), None);
+        assert_eq!(
+            candidate
+                .recipe_preview()
+                .map_err(show)?
+                .map(|m| (m.recipe, m.output.count())),
+            Some((Recipe::Table, 1))
+        );
+        drop(candidate);
+        assert_eq!(seen(&owner)?, before);
+        owner
+            .prepare_controlled_inventory(before.request, action)
+            .map_err(show)?
+            .commit();
+        let after = seen(&owner)?;
+        let mut expected_resources = before.resources;
+        expected_resources.revision += 1;
+        assert_eq!(after.resources, expected_resources);
+        assert_eq!(after.menu.cursor().map(Stack::count), remainder);
+        owner.end_controlled_connection().map_err(show)?;
+        let recovered = seen(&owner)?;
+        assert_eq!(recovered.context, ControlledMenuContext::RetainedTable);
+        assert_eq!(recovered.preview, None);
+        if remainder.is_some() {
+            assert!(matches!(
+                owner
+                    .prepare_controlled_inventory(recovered.request, distribution(&[41], OneEach)?),
+                Err(ControlledError::Table)
+            ));
+            assert_eq!(seen(&owner)?, recovered);
+            act(&mut owner, distribution(&[0], OneEach)?)?;
+            let stored = seen(&owner)?;
+            assert_eq!(stored.table, recovered.table);
+            assert_eq!(stored.menu.cursor().map(Stack::count), Some(3));
+            assert_eq!(stored.inventory.slots()[0].map(Stack::count), Some(1));
+            let mut expected_resources = recovered.resources;
+            expected_resources.revision += 1;
+            assert_eq!(stored.resources, expected_resources);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn controlled_drag_earned_tools_refuse_full_target_and_keep_typed_wear_and_budgets()
+-> Result<(), String> {
+    use ironleaf_sim::inventory::{
+        DistributionPolicy::{EvenEach, OneEach},
+        InventoryTransactionError,
+    };
+    let mut owner = drag_planks()?;
+    for slot in [36, 38] {
+        click(&mut owner, slot, ClickButton::Right)?;
+    }
+    click(&mut owner, 0, ClickButton::Left)?;
+    act(&mut owner, ControlledAction::QuickTakeRecipe)?;
+    act(&mut owner, ControlledAction::OpenTable(pos(8, 1, 9)))?;
+    for index in 0..2 {
+        click(&mut owner, 0, ClickButton::Left)?;
+        for slot in [41, 42, 43] {
+            click(&mut owner, slot, ClickButton::Right)?;
+        }
+        if index == 0 {
+            click(&mut owner, 0, ClickButton::Left)?;
+        }
+        click(&mut owner, 1, ClickButton::Left)?;
+        for slot in [45, 48] {
+            click(&mut owner, slot, ClickButton::Right)?;
+        }
+        if index == 0 {
+            click(&mut owner, 1, ClickButton::Left)?;
+        }
+        act(&mut owner, ControlledAction::TakeRecipe)?;
+        if index == 0 {
+            click(&mut owner, 2, ClickButton::Left)?;
+        }
+    }
+    let before = seen(&owner)?;
+    let tool = before.menu.cursor().ok_or("earned second tool cursor")?;
+    assert_eq!(tool.item(), items().wooden_pickaxe);
+    assert_eq!(tool.count(), 1);
+    assert_eq!(
+        tool.wear().map(|w| (w.damage(), w.maximum())),
+        Some((0, 11))
+    );
+    assert_eq!(before.inventory.slots()[2], Some(tool));
+    for (targets, error) in [
+        (
+            &[2][..],
+            InventoryTransactionError::IneligibleDistributionTarget,
+        ),
+        (
+            &[3, 4][..],
+            InventoryTransactionError::DistributionTargetCount,
+        ),
+    ] {
+        let refused =
+            owner.prepare_controlled_inventory(before.request, distribution(targets, EvenEach)?);
+        assert!(matches!(refused, Err(ControlledError::Transaction(actual)) if actual == error));
+        assert_eq!(seen(&owner)?, before);
+    }
+    act(&mut owner, distribution(&[3, 3], OneEach)?)?;
+    let after = seen(&owner)?;
+    assert_eq!(after.menu.cursor(), None);
+    assert_eq!(after.inventory.slots()[2], Some(tool));
+    assert_eq!(after.inventory.slots()[3], Some(tool));
+    let mut expected = before.resources;
+    expected.revision += 1;
+    assert_eq!(after.resources, expected);
+    Ok(())
+}

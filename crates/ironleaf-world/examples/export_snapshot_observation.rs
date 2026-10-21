@@ -1,13 +1,13 @@
 //! Offline view of original ILCS snapshots, using the existing public decoder.
 //! This selects no generator, semantic registry, phase, biome or vanilla identity.
 use std::env;
-use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
 use ironleaf_world::ChunkSnapshot;
-use ironleaf_world::snapshot::{SnapshotLimits, decode_snapshot, validate_snapshot};
+use ironleaf_world::admitted_snapshot_export::render_snapshot_view;
+use ironleaf_world::snapshot::{SnapshotLimits, decode_snapshot};
 
 const MAX_ENTRIES: usize = 131_072;
 const MAX_INPUT_BYTES: usize = 24 + MAX_ENTRIES * 10;
@@ -57,40 +57,8 @@ fn plain_path(path: &Path, file: bool) -> io::Result<()> {
 }
 
 fn render(snapshot: &ChunkSnapshot) -> io::Result<String> {
-    validate_snapshot(snapshot, LIMITS).map_err(|error| invalid(format!("{error:?}")))?;
-    let bound = snapshot
-        .entries
-        .len()
-        .checked_mul(64)
-        .and_then(|value| value.checked_add(256))
-        .filter(|value| *value <= MAX_OUTPUT_BYTES)
-        .ok_or_else(|| invalid("output byte bound"))?;
-    let mut output = String::new();
-    output
-        .try_reserve_exact(bound)
-        .map_err(|_| invalid("output allocation capacity"))?;
-    write!(
-        output,
-        "{{\"schema\":\"ironleaf-candidate-snapshot-view-v1\",\"position\":[{},{}],\"default_state\":{},\"entries\":[",
-        snapshot.position.x, snapshot.position.z, snapshot.default_state.0
-    )
-    .map_err(|_| invalid("JSON formatting"))?;
-    for (index, (position, state)) in snapshot.entries.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        write!(
-            output,
-            "[{},{},{},{}]",
-            position.x, position.y, position.z, state.0
-        )
-        .map_err(|_| invalid("JSON formatting"))?;
-    }
-    output.push_str("]}\n");
-    if output.len() > MAX_OUTPUT_BYTES {
-        return Err(invalid("output byte bound"));
-    }
-    Ok(output)
+    render_snapshot_view(snapshot, LIMITS, MAX_OUTPUT_BYTES)
+        .map_err(|error| invalid(format!("original snapshot view refused: {error:?}")))
 }
 
 fn output_leaf(path: &Path) -> io::Result<()> {

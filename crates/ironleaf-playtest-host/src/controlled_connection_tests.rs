@@ -690,22 +690,19 @@ fn earn_table(
     click(connection, trace, 36, 0, 0, &[(36, item(102, 12))], None)?;
     // Two planks -> four sticks. Four further planks -> one table.
     click(connection, trace, 36, 0, 0, &[(36, None)], item(102, 12))?;
+    // The earned full progression now uses an actual right-drag recipe input
+    // transaction: intent packets own nothing, END inserts exactly two planks.
+    drag_intent(connection, trace, -999, 4)?;
+    for slot in [1, 3] {
+        drag_intent(connection, trace, slot, 5)?;
+    }
     click(
         connection,
         trace,
-        1,
-        1,
-        0,
-        &[(1, item(102, 1))],
-        item(102, 11),
-    )?;
-    click(
-        connection,
-        trace,
-        3,
-        1,
-        0,
-        &[(3, item(102, 1)), (0, item(103, 4))],
+        -999,
+        6,
+        5,
+        &[(1, item(102, 1)), (3, item(102, 1)), (0, item(103, 4))],
         item(102, 10),
     )?;
     click(connection, trace, 36, 0, 0, &[(36, item(102, 10))], None)?;
@@ -2460,5 +2457,597 @@ fn framed_full_sixteen_entry_pipeline_preserves_one_earned_item_and_refuses_seve
     connection
         .release_closed()
         .map_err(|(_, error)| show(error))?;
+    Ok(())
+}
+
+fn drag_stamp(connection: &Connection<'_>) -> Result<SavedSourceStamp, String> {
+    Ok(SavedSourceStamp::observe(
+        &connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?,
+    ))
+}
+/// Exercise genuine framed phase packets and prove they stage no custody or
+/// publication. Repeating a target is intentional and must remain item-free.
+fn drag_intent(
+    connection: &mut Connection<'_>,
+    trace: &Rc<RefCell<Trace>>,
+    slot: i16,
+    button: i8,
+) -> Result<(), String> {
+    let before = content(trace)?;
+    let stamp = drag_stamp(connection)?;
+    let output = trace.borrow().output.len();
+    let packet = predicted_click(&before, slot, button, 5, &[], before.content.carried).0;
+    inject(connection, trace, 0x12, &packet)?;
+    assert_eq!(drag_stamp(connection)?, stamp);
+    assert_eq!(content(trace)?, before);
+    assert_eq!(trace.borrow().output.len(), output);
+    Ok(())
+}
+#[test]
+fn framed_controlled_drag_left_right_inputs_offhand_duplicate_and_replayed_end()
+-> Result<(), String> {
+    use ironleaf_host::gameplay_slice::InventoryRefusal;
+    for (button, portion, remainder) in [(0, 2, None), (4, 1, item(102, 3))] {
+        let mut resident = earned_resident()?;
+        let (mut connection, trace) = connect(&mut resident)?;
+        earn_table(&mut connection, &trace, &mut 0)?;
+        click(
+            &mut connection,
+            &trace,
+            36,
+            0,
+            0,
+            &[(36, None)],
+            item(102, 6),
+        )?;
+        drag_intent(&mut connection, &trace, -999, button)?;
+        for slot in [1, 3, 45, 1] {
+            drag_intent(&mut connection, &trace, slot, button + 1)?;
+        }
+        let before = connection.bootstrap().gameplay().inventory_state();
+        let end = click(
+            &mut connection,
+            &trace,
+            -999,
+            button + 2,
+            5,
+            &[
+                (1, item(102, portion)),
+                (3, item(102, portion)),
+                (45, item(102, portion)),
+                (0, item(103, 4)),
+            ],
+            remainder,
+        )?;
+        assert_eq!(
+            connection.bootstrap().gameplay().inventory_state(),
+            before + 1
+        );
+        let committed = drag_stamp(&connection)?;
+        // Old END cannot distribute a second time even with a remaining cursor.
+        inject(&mut connection, &trace, 0x12, &end)?;
+        assert_eq!(
+            connection.bootstrap().gameplay().last_inventory_refusal(),
+            Some(InventoryRefusal::DragPhase)
+        );
+        assert_eq!(drag_stamp(&connection)?, committed);
+        close_menu(&mut connection, &trace)?;
+        assert_eq!(content(&trace)?.content.carried, None);
+        let inventory = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?
+            .actor()
+            .inventory
+            .clone();
+        connection.close();
+        connection.release_closed().map_err(|(_, e)| show(e))?;
+        let (mut resumed, retrace) = connect(&mut resident)?;
+        assert_eq!(
+            resumed
+                .bootstrap()
+                .gameplay()
+                .controlled_snapshot()
+                .map_err(show)?
+                .actor()
+                .inventory,
+            &inventory
+        );
+        assert_eq!(content(&retrace)?.content.carried, None);
+        resumed.close();
+        resumed.release_closed().map_err(|(_, e)| show(e))?;
+    }
+    Ok(())
+}
+#[test]
+fn framed_controlled_drag_table_preview_eof_unfinished_intent_and_recovery() -> Result<(), String> {
+    use ironleaf_host::gameplay_slice::InventoryRefusal;
+    let mut resident = earned_resident()?;
+    let (mut connection, trace) = connect(&mut resident)?;
+    let mut sequence = 0;
+    earn_table(&mut connection, &trace, &mut sequence)?;
+    place(&mut connection, &trace, position(2, 1, 3), &mut sequence)?;
+    click(
+        &mut connection,
+        &trace,
+        37,
+        0,
+        0,
+        &[(37, None)],
+        item(102, 6),
+    )?;
+    drag_intent(&mut connection, &trace, -999, 0)?;
+    for slot in [1, 2, 4, 5, 1] {
+        drag_intent(&mut connection, &trace, slot, 1)?;
+    }
+    click(
+        &mut connection,
+        &trace,
+        -999,
+        2,
+        5,
+        &[
+            (1, item(102, 1)),
+            (2, item(102, 1)),
+            (4, item(102, 1)),
+            (5, item(102, 1)),
+            (0, item(104, 1)),
+        ],
+        item(102, 2),
+    )?;
+    // EOF discards this next item-free gesture, retaining cursor/table custody.
+    drag_intent(&mut connection, &trace, -999, 4)?;
+    drag_intent(&mut connection, &trace, 10, 5)?;
+    let before = drag_stamp(&connection)?;
+    trace.borrow_mut().eof = true;
+    for _ in 0..16 {
+        if connection.is_closed() {
+            break;
+        }
+        match connection.poll() {
+            Ok(_) | Err(ironleaf_host::diagnostic_connection::DiagnosticError::Eof) => {}
+            Err(e) => return Err(show(e)),
+        }
+    }
+    assert!(connection.is_closed());
+    connection.release_closed().map_err(|(_, e)| show(e))?;
+    assert_eq!(
+        SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?),
+        before
+    );
+    let (mut recovery, retrace) = connect(&mut resident)?;
+    let initial = content(&retrace)?;
+    assert!(initial.container_id > 0);
+    assert_eq!(initial.content.slots[0], None);
+    assert_eq!(initial.content.carried, item(102, 2));
+    for slot in [1, 2, 4, 5] {
+        assert_eq!(initial.content.slots[slot], item(102, 1));
+    }
+    // Unfinished old gesture does not survive the new connection.
+    let end = predicted_click(&initial, -999, 6, 5, &[], item(102, 2)).0;
+    inject(&mut recovery, &retrace, 0x12, &end)?;
+    assert_eq!(
+        recovery.bootstrap().gameplay().last_inventory_refusal(),
+        Some(InventoryRefusal::DragPhase)
+    );
+    assert_eq!(drag_stamp(&recovery)?, before);
+    drag_intent(&mut recovery, &retrace, -999, 4)?;
+    let collect = predicted_click(&content(&retrace)?, 1, 5, 5, &[], item(102, 2)).0;
+    inject(&mut recovery, &retrace, 0x12, &collect)?;
+    assert_eq!(
+        recovery.bootstrap().gameplay().last_inventory_refusal(),
+        Some(InventoryRefusal::RecoveryPolicy)
+    );
+    assert_eq!(drag_stamp(&recovery)?, before);
+    drag_intent(&mut recovery, &retrace, -999, 4)?;
+    drag_intent(&mut recovery, &retrace, 10, 5)?;
+    click(
+        &mut recovery,
+        &retrace,
+        -999,
+        6,
+        5,
+        &[(10, item(102, 1))],
+        item(102, 1),
+    )?;
+    for slot in [1, 2, 4, 5] {
+        assert_eq!(content(&retrace)?.content.slots[slot], item(102, 1));
+    }
+    recovery.close();
+    recovery.release_closed().map_err(|(_, e)| show(e))?;
+    Ok(())
+}
+#[test]
+fn framed_controlled_drag_refusals_interruption_expiry_prediction_and_close_conserve()
+-> Result<(), String> {
+    use ironleaf_host::gameplay_slice::InventoryRefusal as R;
+    let mut resident = earned_resident()?;
+    let (mut connection, trace) = connect(&mut resident)?;
+    earn_table(&mut connection, &trace, &mut 0)?;
+    click(
+        &mut connection,
+        &trace,
+        36,
+        0,
+        0,
+        &[(36, None)],
+        item(102, 6),
+    )?;
+    for (begin, button, slot, expected) in [
+        (false, 8, -999, R::UnsupportedMode),
+        (false, 9, 9, R::UnsupportedMode),
+        (false, 10, -999, R::UnsupportedMode),
+        (false, 1, 9, R::DragPhase),
+        (false, 2, -999, R::DragPhase),
+        (true, 0, -999, R::DragPhase),
+        (true, 5, 9, R::DragInterrupted),
+        (true, 1, 0, R::DragTarget),
+        (true, 1, 5, R::DragTarget),
+        (true, 1, 37, R::DragTarget),
+        (true, 2, -999, R::DragTarget),
+    ] {
+        let before = drag_stamp(&connection)?;
+        if begin {
+            drag_intent(&mut connection, &trace, -999, 0)?;
+        }
+        let packet = predicted_click(&content(&trace)?, slot, button, 5, &[], item(102, 6)).0;
+        inject(&mut connection, &trace, 0x12, &packet)?;
+        assert_eq!(
+            connection.bootstrap().gameplay().last_inventory_refusal(),
+            Some(expected)
+        );
+        assert_eq!(drag_stamp(&connection)?, before);
+    }
+    // The placement fixture owes a real receipt. An ACK publication deliberately
+    // cancels intent; isolate that event before testing ordinary idle time.
+    let receipt = connection
+        .bootstrap()
+        .gameplay()
+        .pending_ack()
+        .ok_or("placement receipt")?;
+    let view = connection
+        .bootstrap()
+        .gameplay()
+        .controlled_snapshot()
+        .map_err(show)?;
+    let custody = (
+        view.actor().inventory.clone(),
+        view.menu().clone(),
+        view.table().clone(),
+        view.resources(),
+        view.ground().items().to_vec(),
+        view.world().capture_projection_source(4096).map_err(show)?,
+    );
+    drop(view);
+    drag_intent(&mut connection, &trace, -999, 0)?;
+    drag_intent(&mut connection, &trace, 9, 1)?;
+    let output_start = trace.borrow().output.len();
+    assert!(connection.tick().map_err(show)?);
+    pump(&mut connection)?;
+    assert_eq!(connection.bootstrap().gameplay().pending_ack(), None);
+    let output = trace.borrow();
+    let mut bytes = &output.output[output_start..];
+    let mut acknowledgements = 0;
+    while !bytes.is_empty() {
+        let frame = decode_uncompressed(
+            bytes,
+            FrameLimits {
+                maximum_body_bytes: 4096,
+                maximum_length_prefix_bytes: 5,
+            },
+        )
+        .map_err(show)?
+        .ok_or("partial drag-interruption ACK")?;
+        assert_eq!(
+            frame.id,
+            gameplay::ClientboundGameplay::Acknowledgement(receipt).id()
+        );
+        assert!(
+            matches!(gameplay::decode_clientbound(frame.id, frame.payload,
+            GameplayLimits { maximum_payload_bytes: 64 }).map_err(show)?,
+            gameplay::ClientboundGameplay::Acknowledgement(value) if value == receipt)
+        );
+        acknowledgements += 1;
+        bytes = &bytes[frame.consumed..];
+    }
+    assert_eq!(acknowledgements, 1);
+    drop(output);
+    let end = predicted_click(&content(&trace)?, -999, 2, 5, &[], item(102, 6)).0;
+    inject(&mut connection, &trace, 0x12, &end)?;
+    assert_eq!(
+        connection.bootstrap().gameplay().last_inventory_refusal(),
+        Some(R::DragPhase)
+    );
+    let view = connection
+        .bootstrap()
+        .gameplay()
+        .controlled_snapshot()
+        .map_err(show)?;
+    assert_eq!(
+        (
+            view.actor().inventory.clone(),
+            view.menu().clone(),
+            view.table().clone(),
+            view.resources(),
+            view.ground().items().to_vec(),
+            view.world().capture_projection_source(4096).map_err(show)?
+        ),
+        custody
+    );
+    drop(view);
+
+    // Normal stationary intervals publish nothing and retain the exact actor,
+    // menu and resource revisions. A full200 ticks is still a valid gesture.
+    assert!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .pending_teleport()
+            .is_none()
+    );
+    assert_eq!(connection.bootstrap().gameplay().pending_ack(), None);
+    drag_intent(&mut connection, &trace, -999, 0)?;
+    for slot in [9, 10] {
+        drag_intent(&mut connection, &trace, slot, 1)?;
+    }
+    let output_start = trace.borrow().output.len();
+    let view = connection
+        .bootstrap()
+        .gameplay()
+        .controlled_snapshot()
+        .map_err(show)?;
+    let actor_revision = view.actor().revision;
+    let tick_before = view.ground().tick();
+    let motion_before = view.motion();
+    let custody = (
+        view.actor().inventory.clone(),
+        view.menu().clone(),
+        view.table().clone(),
+        view.resources(),
+        view.ground().items().to_vec(),
+        view.world().capture_projection_source(4096).map_err(show)?,
+    );
+    drop(view);
+    for tick in 1..=200 {
+        assert!(
+            !connection.tick().map_err(show)?,
+            "idle drag tick{tick} published output"
+        );
+        pump(&mut connection)?;
+    }
+    assert_eq!(trace.borrow().output.len(), output_start);
+    let view = connection
+        .bootstrap()
+        .gameplay()
+        .controlled_snapshot()
+        .map_err(show)?;
+    assert_eq!(view.actor().revision, actor_revision);
+    assert_eq!(view.ground().tick(), tick_before + 200);
+    assert_eq!(view.motion(), motion_before);
+    assert_eq!(
+        (
+            view.actor().inventory.clone(),
+            view.menu().clone(),
+            view.table().clone(),
+            view.resources(),
+            view.ground().items().to_vec(),
+            view.world().capture_projection_source(4096).map_err(show)?
+        ),
+        custody
+    );
+    drop(view);
+    click(
+        &mut connection,
+        &trace,
+        -999,
+        2,
+        5,
+        &[(9, item(102, 3)), (10, item(102, 3))],
+        None,
+    )?;
+    // Recover the same six earned planks by legitimate clicks for refusal cases.
+    click(&mut connection, &trace, 9, 0, 0, &[(9, None)], item(102, 3))?;
+    click(
+        &mut connection,
+        &trace,
+        10,
+        0,
+        0,
+        &[(10, item(102, 6))],
+        None,
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        10,
+        0,
+        0,
+        &[(10, None)],
+        item(102, 6),
+    )?;
+
+    for fault in 0..5 {
+        drag_intent(&mut connection, &trace, -999, 0)?;
+        drag_intent(&mut connection, &trace, 9, 1)?;
+        let before = drag_stamp(&connection)?;
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
+        let tick_before = view.ground().tick();
+        let custody = (
+            view.actor().inventory.clone(),
+            view.menu().clone(),
+            view.table().clone(),
+            view.resources(),
+            view.ground().items().to_vec(),
+            view.world().capture_projection_source(4096).map_err(show)?,
+        );
+        drop(view);
+        let mut snapshot = content(&trace)?;
+        let expected = match fault {
+            0 => R::PredictionMismatch,
+            1 => {
+                snapshot.content.state_id += 1;
+                R::FutureState
+            }
+            2 => R::DragInterrupted,
+            4 => {
+                snapshot.content.state_id = 0;
+                R::UnknownOrExpiredState
+            }
+            _ => {
+                for _ in 0..201 {
+                    connection.tick().map_err(show)?;
+                    pump(&mut connection)?;
+                }
+                R::DragInterrupted
+            }
+        };
+        let (slot, button, mode) = if fault == 2 { (9, 0, 0) } else { (-999, 2, 5) };
+        let packet = predicted_click(&snapshot, slot, button, mode, &[], item(102, 6)).0;
+        inject(&mut connection, &trace, 0x12, &packet)?;
+        assert_eq!(
+            connection.bootstrap().gameplay().last_inventory_refusal(),
+            Some(expected),
+            "controlled drag fault{fault}"
+        );
+        // Scheduler time can advance in the expiry case; physical owned custody
+        // and resource state remain unchanged there as well.
+        if fault != 3 {
+            assert_eq!(drag_stamp(&connection)?, before);
+        }
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
+        assert_eq!(
+            view.menu().cursor().map(|s| (s.item(), s.count())),
+            Some((ItemId(102), 6))
+        );
+        assert!(view.actor().inventory.slots()[9].is_none());
+        assert_eq!(
+            view.ground().tick(),
+            tick_before + if fault == 3 { 201 } else { 0 }
+        );
+        assert_eq!(
+            (
+                view.actor().inventory.clone(),
+                view.menu().clone(),
+                view.table().clone(),
+                view.resources(),
+                view.ground().items().to_vec(),
+                view.world().capture_projection_source(4096).map_err(show)?
+            ),
+            custody
+        );
+    }
+    drag_intent(&mut connection, &trace, -999, 4)?;
+    drag_intent(&mut connection, &trace, 9, 5)?;
+    close_menu(&mut connection, &trace)?;
+    assert_eq!(content(&trace)?.content.carried, None);
+    let before = drag_stamp(&connection)?;
+    let packet = predicted_click(&content(&trace)?, -999, 6, 5, &[], None).0;
+    inject(&mut connection, &trace, 0x12, &packet)?;
+    assert_eq!(
+        connection.bootstrap().gameplay().last_inventory_refusal(),
+        Some(R::DragPhase)
+    );
+    assert_eq!(drag_stamp(&connection)?, before);
+    connection.close();
+    connection.release_closed().map_err(|(_, e)| show(e))?;
+    Ok(())
+}
+#[test]
+fn framed_controlled_drag_partial_output_failure_reconnect_retains_exact_committed_distribution()
+-> Result<(), String> {
+    let mut resident = earned_resident()?;
+    let (mut connection, trace) = connect(&mut resident)?;
+    earn_table(&mut connection, &trace, &mut 0)?;
+    click(
+        &mut connection,
+        &trace,
+        36,
+        0,
+        0,
+        &[(36, None)],
+        item(102, 6),
+    )?;
+    drag_intent(&mut connection, &trace, -999, 4)?;
+    for slot in [9, 10] {
+        drag_intent(&mut connection, &trace, slot, 5)?;
+    }
+    let end = predicted_click(
+        &content(&trace)?,
+        -999,
+        6,
+        5,
+        &[(9, item(102, 1)), (10, item(102, 1))],
+        item(102, 4),
+    )
+    .0;
+    let frame = encode_uncompressed(
+        0x12,
+        &end,
+        FrameLimits {
+            maximum_body_bytes: 4096,
+            maximum_length_prefix_bytes: 5,
+        },
+    )
+    .map_err(show)?;
+    let drained = trace.borrow().output.len();
+    trace.borrow_mut().write_cap = 1;
+    trace.borrow_mut().incoming.push_back(frame);
+    for _ in 0..64 {
+        if trace.borrow().output.len() > drained {
+            break;
+        }
+        connection.poll().map_err(show)?;
+    }
+    assert_eq!(trace.borrow().output.len() - drained, 1);
+    trace.borrow_mut().write_cap = 0;
+    let committed = drag_stamp(&connection)?;
+    let view = connection
+        .bootstrap()
+        .gameplay()
+        .controlled_snapshot()
+        .map_err(show)?;
+    assert_eq!(
+        view.actor().inventory.slots()[9].map(|s| (s.item(), s.count())),
+        Some((ItemId(102), 1))
+    );
+    assert_eq!(
+        view.actor().inventory.slots()[10].map(|s| (s.item(), s.count())),
+        Some((ItemId(102), 1))
+    );
+    assert_eq!(
+        view.menu().cursor().map(|s| (s.item(), s.count())),
+        Some((ItemId(102), 4))
+    );
+    drop(view);
+    trace.borrow_mut().fail_writes = true;
+    assert!(connection.poll().is_err());
+    assert!(connection.is_closed());
+    connection.release_closed().map_err(|(_, e)| show(e))?;
+    assert_eq!(
+        SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?),
+        committed
+    );
+    let (mut resumed, retrace) = connect(&mut resident)?;
+    assert_eq!(content(&retrace)?.content.slots[9], item(102, 1));
+    assert_eq!(content(&retrace)?.content.slots[10], item(102, 1));
+    assert_eq!(content(&retrace)?.content.carried, item(102, 4));
+    let before = drag_stamp(&resumed)?;
+    inject(&mut resumed, &retrace, 0x12, &end)?;
+    assert_eq!(drag_stamp(&resumed)?, before);
+    resumed.close();
+    resumed.release_closed().map_err(|(_, e)| show(e))?;
     Ok(())
 }

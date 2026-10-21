@@ -127,3 +127,20 @@ comparisons were both zero, and generation mismatches were unknown. Synthetic
 inputs, passing tests, a report, or equal measured samples do not change that
 status. Actual envelope/output activation and genuine vanilla fixture comparison
 remain later owner-assigned milestones.
+
+
+## Linked candidate inputs
+
+The reused exporter now accepts an explicit v2 candidate manifest. Its separate
+full admitted evidence and small admission-requirements artifacts are charged in
+`input_budget` before export. A malformed or inconsistent link refuses in
+`candidate_export` before reference comparison; no mismatch count is invented.
+The exporter and new validator are both source-pinned with the existing comparator
+helpers. V1 inputs retain their original behavior.
+
+A successful structural v2 link is visible inside `candidate_export_receipt`.
+This wrapper still cannot authenticate Rust execution or admit actual singleton
+neighbor fixtures: `rust_envelope_admitted`, complete-neighbor, genuine vanilla
+and parity flags remain false/not-attempted. Retained opaque biome words and
+metadata are not promoted to semantic sample observations. Existing16MiB artifact,
+128MiB total-read and4MiB report bounds remain unchanged.

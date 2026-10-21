@@ -19,10 +19,10 @@ STAGES = ('helper_identity', 'control_manifest', 'export_manifest', 'input_budge
           'candidate_export', 'domain_contract', 'reference_observation', 'partial_comparison')
 
 
-def load_original_fixtures():
+def load_original_fixtures(filename='test_export_observation.py'):
     """Reuse the existing invented packet builder without collecting its tests."""
     directory = REPOSITORY / 'scratch' / 'candidate-observation-export'
-    path = directory / 'test_export_observation.py'
+    path = directory / filename
     spec = importlib.util.spec_from_file_location('original_readiness_fixtures', path)
     module = importlib.util.module_from_spec(spec)
     previous = list(sys.path)
@@ -35,6 +35,7 @@ def load_original_fixtures():
 
 
 ORIGINAL_FIXTURES = load_original_fixtures()
+ADMITTED_FIXTURES = load_original_fixtures('test_admitted_evidence.py')
 
 
 def encoded(value):
@@ -43,6 +44,83 @@ def encoded(value):
 
 
 class CandidateOutputReadinessTests(unittest.TestCase):
+    def test_pinned_loader_selects_exporter_with_sibling_validator_present(self):
+        exporter, sources = preflight.load_helpers()
+        self.assertIsNone(exporter.initialization_error)
+        self.assertTrue(callable(exporter.export_observation))
+        self.assertTrue(callable(exporter.admitted.validate_link))
+        self.assertEqual(sum(row['path'].startswith('candidate-observation-export/')
+                             for row in sources), 2)
+
+    def admitted_packet(self):
+        fixture = ADMITTED_FIXTURES.AdmittedEvidenceTests(
+            'test_literal_negative_chunk_projection_preserves_full_input_evidence')
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        packet = fixture.packet()
+        control = {'schema': 'ironleaf-candidate-output-readiness-control-v1',
+                   'export_manifest': fixture.fixture.artifact(
+                       'export-manifest.json', encoded(packet['manifest'])), 'reference': None}
+        return fixture, packet, control
+
+    def test_v2_full_evidence_read_reservation_and_export_only_qualifications(self):
+        fixture, packet, control = self.admitted_packet()
+        report = preflight.preflight(control, fixture.bundle)
+        self.assertEqual(report['status'], 'export-only')
+        receipt = report['candidate_export_receipt']
+        self.assertIs(receipt['qualifications']['admitted_envelope_link_validated'], True)
+        self.assertIs(report['qualifications']['rust_envelope_admitted'], False)
+        self.assertIs(report['qualifications']['worldgen_parity'], False)
+        self.assertEqual(report['full_admission']['complete_neighbor_bundle'], 'not-attempted')
+        self.assertIsNone(report['measured_sample_mismatches'])
+        inventory = {row['path'] for row in report['inputs']}
+        self.assertTrue({'evidence.json', 'requirements.json'} <= inventory)
+        expected = sum(row['bytes'] for row in receipt['inputs'])
+        self.assertEqual(receipt['admitted_bytes'], expected)
+
+    def test_v2_complete_hex_boundaries_pass_through_actual_preflight(self):
+        for field, count in (('snapshot', 202), ('snapshot', 203),
+                             ('opaque', 2048), ('opaque', 2049), ('flags', 4096)):
+            with self.subTest(field=field, count=count):
+                fixture, packet, control = self.admitted_packet()
+                if field == 'snapshot':
+                    fixture.replace_snapshot(packet, count)
+                elif field == 'opaque':
+                    packet['evidence']['metadata']['lighting']['payload_hex'] = 'ab' * count
+                    fixture.save_link(packet)
+                else:
+                    fixture.replace_flags(packet, count)
+                control['export_manifest'] = fixture.fixture.artifact(
+                    'export-manifest.json', encoded(packet['manifest']))
+                report = preflight.preflight(control, fixture.bundle)
+                self.assertEqual(report['status'], 'export-only', report['refusal'])
+                self.assertIs(report['candidate_export_receipt']['qualifications']
+                              ['admitted_envelope_link_validated'], True)
+                self.assertIs(report['qualifications']['worldgen_parity'], False)
+
+    def test_v2_changed_actual_link_refuses_before_reference_or_comparison(self):
+        fixture, packet, control = self.admitted_packet()
+        packet['evidence']['witness']['revision'] = 99
+        fixture.save_link(packet)
+        control['export_manifest'] = fixture.fixture.artifact(
+            'export-manifest.json', encoded(packet['manifest']))
+        report = preflight.preflight(control, fixture.bundle)
+        self.assertEqual(report['status'], 'refused')
+        self.assertEqual(report['refusal']['stage'], 'candidate_export')
+        self.assertIn('witness', report['refusal']['reason'])
+        self.assertEqual(report['stages']['reference_observation']['status'], 'not-run')
+        self.assertIsNone(report['comparison'])
+
+    def test_v2_declared_full_evidence_budget_is_reserved_before_artifact_read(self):
+        fixture, packet, control = self.admitted_packet()
+        packet['manifest']['snapshots'][0]['admitted_evidence']['bytes'] = 16777217
+        control['export_manifest'] = fixture.fixture.artifact(
+            'export-manifest.json', encoded(packet['manifest']))
+        report = preflight.preflight(control, fixture.bundle)
+        self.assertEqual(report['status'], 'refused')
+        self.assertEqual(report['refusal']['stage'], 'input_budget')
+        self.assertIsNone(report['candidate_export_receipt'])
+
     def setUp(self):
         self.fixture = ORIGINAL_FIXTURES.CandidateObservationExportTests(
             'test_literal_negative_coordinates_default_explicit_and_unknown_statuses')

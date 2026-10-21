@@ -95,3 +95,45 @@ The Python tests use owned temporary roots and original fictional values only.
 They do not execute Rust, the game, a JVM, a reference capture or the network.
 Rust compilation, actual CLI tests and source qualification are recorded
 separately for the exact commit. No synthetic result is a genuine vanilla result.
+
+
+## Structurally linked admitted output (v2)
+
+The optional `ironleaf-candidate-observation-export-v2` manifest keeps the v1
+fields. Every snapshot row additionally requires two ordinary hash/size-bound
+artifacts: `admitted_evidence` (at most16MiB) and `admission_requirements` (at
+most262144bytes). Its `ironleaf-candidate-snapshot-scope-v2` scope adds the complete
+`admitted_identity` from the original Rust envelope; the reduced identity and
+vertical interval must agree. The observation remains blocks-only.
+
+Evidence uses `ironleaf-admitted-snapshot-evidence-v1` from the original Rust
+producer. Requirements use `ironleaf-admitted-snapshot-requirements-v1` with exact
+fields `identity`, `position`, `heightmap_names`, `revision`, `receipt_sha256` and
+the full eight expanded `dependencies`. The required identity includes version,
+protocol, data version, signed seed, dimension, generator, vertical limits,
+settings/registry/data-pack digests and complete opaque generation flag bytes.
+This bounded route supports the envelope's fixed26.3 normal Overworld layout.
+
+The validator checks the entire original ILCS header/length/order/entries against
+the numeric view and complete evidence bytes; all1536 biome words, declared sorted
+heightmaps, seven explicit metadata domains and center/eight-neighbor witness
+fields must be present and agree with caller-supplied requirements. Missing or
+malformed inputs refuse without falling back to v1. The existing file/tree/read
+budgets apply to all additional reads. Full data remains in the separately retained
+evidence artifact; the small result receipt references its exact artifact record.
+
+A v2 receipt reports `raw_snapshot_to_view_link_validated` and
+`admitted_envelope_link_validated`. Authentication flags stay false. These are
+structural byte/declaration checks, not authenticated producer execution, semantic
+biome/metadata measurement, actual neighboring-chunk closure, native phase proof
+or vanilla parity. A supplied receipt or digest cannot establish those facts.
+V1 remains unchanged and explicitly unlinked. Synthetic tests are not game captures.
+# Complete binary fields in v2
+
+The v2 scope, evidence and admission-requirements artifacts use a schema-specific
+JSON tree validator. Complete snapshot bytes, generation flags and opaque metadata
+may exceed the legacy 4096-character scalar limit only at their exact declared hex
+paths. Their existing field byte limits still apply. Ordinary strings remain
+limited to 4096 characters, keys to 256 characters, depth to 20 and nodes to
+2,000,000. Duplicate keys, floats and nonfinite values are refused. The v1 decoder
+and shared comparison helpers retain their original limits.

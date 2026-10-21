@@ -37,6 +37,8 @@ try:
                            '4fb84a42f2f92181099f0a817b4bfc8e61e8e838723ee46160c50703cbdb6751')
     partial = load_original('vanilla-observation-compare/compare_observations.py',
                             'e49e8a7561cc9d0f73a0d870a66bb012e168e1472a61f287f073f6abd7589002')
+    admitted = load_original('candidate-observation-export/validate_admitted_evidence.py',
+                             'a5e21affe3c016791ab919927afed81bc0672ec23ec5ba32735b59889aa32038')
     matrix.ready()
 except (OSError, ValueError) as error:
     initialization_error = str(error)
@@ -122,20 +124,27 @@ def _export_observation(manifest, bundle_root):
     require(initialization_error is None, 'original helper unavailable: ' + str(initialization_error))
     matrix.core.bounded_tree(manifest)
     keys(manifest, {'schema', 'domain', 'scope', 'mapping', 'snapshots'}, 'export manifest')
-    require(manifest['schema'] == 'ironleaf-candidate-observation-export-v1', 'export manifest schema')
+    require(manifest['schema'] in ('ironleaf-candidate-observation-export-v1',
+                                   'ironleaf-candidate-observation-export-v2'), 'export manifest schema')
+    linked = manifest['schema'] == 'ironleaf-candidate-observation-export-v2'
     bundle = matrix.FrozenBundle(bundle_root)
 
-    def artifact(record, maximum, decode=True):
+    def artifact(record, maximum, decode=True, admitted_kind=None):
         matrix.validate_artifact(record, maximum)
         raw = bundle.read(record)
+        if admitted_kind is not None:
+            return admitted.decode_json(raw, admitted_kind)
         return matrix.decode_json(raw) if decode else raw
 
     domain = artifact(manifest['domain'], MAX_BYTES)
     partial.validate_contract(domain)
     require(domain['phase_relation'] == 'generation-versus-saved', 'candidate generation phase required')
-    scope = artifact(manifest['scope'], 262144)
-    keys(scope, {'schema', 'identity', 'vertical', 'snapshot_semantics', 'qualification_sha256', 'provenance'}, 'candidate scope')
-    require(scope['schema'] == 'ironleaf-candidate-snapshot-scope-v1', 'candidate scope schema')
+    scope = artifact(manifest['scope'], 262144, admitted_kind='scope' if linked else None)
+    scope_fields = {'schema', 'identity', 'vertical', 'snapshot_semantics',
+                    'qualification_sha256', 'provenance'}
+    keys(scope, scope_fields | ({'admitted_identity'} if linked else set()), 'candidate scope')
+    require(scope['schema'] == ('ironleaf-candidate-snapshot-scope-v2' if linked else
+                               'ironleaf-candidate-snapshot-scope-v1'), 'candidate scope schema')
     require(matrix.core.strict_equal(scope['identity'], domain['identity']), 'candidate effective identity')
     vertical = scope['vertical']
     require(type(vertical) is list and len(vertical) == 2 and
@@ -152,9 +161,11 @@ def _export_observation(manifest, bundle_root):
     mapping = validate_mapping(mapping_value, scope['identity'])
     rows = manifest['snapshots']
     require(type(rows) is list and 0 < len(rows) <= 36, 'snapshot inventory bound')
-    positions, views, used_states = [], {}, set()
+    positions, views, used_states, links = [], {}, set(), []
     for row in rows:
-        keys(row, {'position', 'snapshot', 'view', 'exporter_receipt'}, 'snapshot inventory row')
+        row_fields = {'position', 'snapshot', 'view', 'exporter_receipt'}
+        keys(row, row_fields | ({'admitted_evidence', 'admission_requirements'} if linked else set()),
+             'snapshot inventory row')
         view = artifact(row['view'], MAX_BYTES)
         validate_view(view)
         require(matrix.core.strict_equal(row['position'], view['position']), 'declared snapshot position')
@@ -163,6 +174,14 @@ def _export_observation(manifest, bundle_root):
         source = artifact(row['snapshot'], 24 + 131072 * 10, decode=False)
         require(source.startswith(b'ILCS'), 'original snapshot source marker')
         artifact(row['exporter_receipt'], 262144, decode=False)
+        if linked:
+            evidence = artifact(row['admitted_evidence'], MAX_BYTES, admitted_kind='evidence')
+            requirements = artifact(row['admission_requirements'], 262144,
+                                    admitted_kind='requirements')
+            link = admitted.validate_link(evidence, source, view, requirements,
+                                          scope['admitted_identity'], scope['identity'], vertical)
+            links.append({'position': list(position), 'evidence': row['admitted_evidence'],
+                          'requirements': row['admission_requirements'], **link})
         used_states.add(view['default_state'])
         entries = {tuple(item[:3]): item[3] for item in view['entries']}
         used_states.update(entries.values())
@@ -207,6 +226,11 @@ def _export_observation(manifest, bundle_root):
                                   'generation_attribution': 'external-evidence-required',
                                   'genuine_vanilla_comparison_established_by_tool': False,
                                   'worldgen_parity': False}}
+    if linked:
+        receipt['schema'] = 'ironleaf-candidate-observation-export-receipt-v2'
+        receipt['structural_links'] = links
+        receipt['qualifications']['raw_snapshot_to_view_link_validated'] = True
+        receipt['qualifications']['admitted_envelope_link_validated'] = True
     bounded_encode(receipt, 262144)
     return observation, receipt
 
