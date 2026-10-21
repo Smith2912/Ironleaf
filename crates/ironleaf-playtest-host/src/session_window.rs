@@ -36,21 +36,36 @@ impl SessionWindow {
         if now.checked_duration_since(started).is_none() {
             return Err(WindowError::FutureOrigin);
         }
-        let auth_duration = auth_deadline.checked_duration_since(started)
-            .filter(|d| !d.is_zero()).ok_or(WindowError::Order)?;
-        let duration = whole_deadline.checked_duration_since(started)
-            .filter(|d| !d.is_zero()).ok_or(WindowError::Order)?;
+        let auth_duration = auth_deadline
+            .checked_duration_since(started)
+            .filter(|d| !d.is_zero())
+            .ok_or(WindowError::Order)?;
+        let duration = whole_deadline
+            .checked_duration_since(started)
+            .filter(|d| !d.is_zero())
+            .ok_or(WindowError::Order)?;
         if duration < auth_duration {
             return Err(WindowError::Order);
         }
         if duration > Duration::from_secs(policy.whole_seconds()) {
             return Err(WindowError::PolicyDuration);
         }
-        let play_deadline = whole_deadline.checked_sub(crate::config::TERMINAL_SAVE_RESERVE)
-            .filter(|&until| until > auth_deadline).ok_or(WindowError::TerminalReserve)?;
+        let play_deadline = whole_deadline
+            .checked_sub(crate::config::TERMINAL_SAVE_RESERVE)
+            .filter(|&until| until > auth_deadline)
+            .ok_or(WindowError::TerminalReserve)?;
         scheduler_nanoseconds(duration)?;
-        scheduler_nanoseconds(play_deadline.checked_duration_since(started).ok_or(WindowError::Order)?)?;
-        let result = Self { started, auth_deadline, whole_deadline, policy };
+        scheduler_nanoseconds(
+            play_deadline
+                .checked_duration_since(started)
+                .ok_or(WindowError::Order)?,
+        )?;
+        let result = Self {
+            started,
+            auth_deadline,
+            whole_deadline,
+            policy,
+        };
         result.check_live(now)?;
         Ok(result)
     }
@@ -62,19 +77,35 @@ impl SessionWindow {
         if self.whole_deadline <= now {
             return Err(WindowError::Expired);
         }
-        scheduler_nanoseconds(now.checked_duration_since(self.started).ok_or(WindowError::Order)?)?;
+        scheduler_nanoseconds(
+            now.checked_duration_since(self.started)
+                .ok_or(WindowError::Order)?,
+        )?;
         Ok(())
     }
-    pub(crate) fn check_actual(self, deadline: Instant, policy: SessionPolicy, now: Instant) -> Result<(), WindowError> {
+    pub(crate) fn check_actual(
+        self,
+        deadline: Instant,
+        policy: SessionPolicy,
+        now: Instant,
+    ) -> Result<(), WindowError> {
         if deadline != self.whole_deadline || policy != self.policy() {
             return Err(WindowError::ActualMismatch);
         }
         self.check_live(now)
     }
-    pub(crate) fn started(self) -> Instant { self.started }
-    pub(crate) fn auth_deadline(self) -> Instant { self.auth_deadline }
-    pub(crate) fn whole_deadline(self) -> Instant { self.whole_deadline }
-    pub(crate) fn policy(self) -> SessionPolicy { self.policy }
+    pub(crate) fn started(self) -> Instant {
+        self.started
+    }
+    pub(crate) fn auth_deadline(self) -> Instant {
+        self.auth_deadline
+    }
+    pub(crate) fn whole_deadline(self) -> Instant {
+        self.whole_deadline
+    }
+    pub(crate) fn policy(self) -> SessionPolicy {
+        self.policy
+    }
 }
 
 #[cfg(test)]
@@ -82,9 +113,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fixed_policy_windows_preserve_original_instants_and_shorter_valid_duration() -> Result<(), WindowError> {
+    fn fixed_policy_windows_preserve_original_instants_and_shorter_valid_duration()
+    -> Result<(), WindowError> {
         let started = Instant::now();
-        for (policy, seconds) in [(SessionPolicy::Diagnostic, 30), (SessionPolicy::Railway60, 78), (SessionPolicy::Railway60, 30)] {
+        for (policy, seconds) in [
+            (SessionPolicy::Diagnostic, 30),
+            (SessionPolicy::Railway60, 78),
+            (SessionPolicy::Railway60, 30),
+        ] {
             let auth = started + Duration::from_secs(10);
             let whole = started + Duration::from_secs(seconds);
             let window = SessionWindow::checked(started, auth, whole, policy, started)?;
@@ -93,9 +129,19 @@ mod tests {
             assert_eq!(window.whole_deadline(), whole);
             assert_eq!(window.policy(), policy);
             window.check_actual(whole, policy, started)?;
-            assert_eq!(window.check_actual(whole - Duration::from_nanos(1), policy, started), Err(WindowError::ActualMismatch));
-            let other = if policy == SessionPolicy::Diagnostic { SessionPolicy::Railway60 } else { SessionPolicy::Diagnostic };
-            assert_eq!(window.check_actual(whole, other, started), Err(WindowError::ActualMismatch));
+            assert_eq!(
+                window.check_actual(whole - Duration::from_nanos(1), policy, started),
+                Err(WindowError::ActualMismatch)
+            );
+            let other = if policy == SessionPolicy::Diagnostic {
+                SessionPolicy::Railway60
+            } else {
+                SessionPolicy::Diagnostic
+            };
+            assert_eq!(
+                window.check_actual(whole, other, started),
+                Err(WindowError::ActualMismatch)
+            );
             window.check_live(whole - Duration::from_nanos(1))?;
             assert_eq!(window.check_live(whole), Err(WindowError::Expired));
         }
@@ -107,10 +153,34 @@ mod tests {
         let now = Instant::now();
         let auth = now + Duration::from_secs(10);
         let whole = now + Duration::from_secs(30);
-        assert!(matches!(SessionWindow::checked(now + Duration::from_nanos(1), auth, whole, SessionPolicy::Diagnostic, now), Err(WindowError::FutureOrigin)));
-        assert!(matches!(SessionWindow::checked(now, now, whole, SessionPolicy::Diagnostic, now), Err(WindowError::Order)));
-        assert!(matches!(SessionWindow::checked(now, auth, now + Duration::from_secs(9), SessionPolicy::Diagnostic, now), Err(WindowError::Order)));
-        assert!(matches!(SessionWindow::checked(now, auth, now, SessionPolicy::Diagnostic, now), Err(WindowError::Order)));
+        assert!(matches!(
+            SessionWindow::checked(
+                now + Duration::from_nanos(1),
+                auth,
+                whole,
+                SessionPolicy::Diagnostic,
+                now
+            ),
+            Err(WindowError::FutureOrigin)
+        ));
+        assert!(matches!(
+            SessionWindow::checked(now, now, whole, SessionPolicy::Diagnostic, now),
+            Err(WindowError::Order)
+        ));
+        assert!(matches!(
+            SessionWindow::checked(
+                now,
+                auth,
+                now + Duration::from_secs(9),
+                SessionPolicy::Diagnostic,
+                now
+            ),
+            Err(WindowError::Order)
+        ));
+        assert!(matches!(
+            SessionWindow::checked(now, auth, now, SessionPolicy::Diagnostic, now),
+            Err(WindowError::Order)
+        ));
     }
 
     #[test]
@@ -118,15 +188,51 @@ mod tests {
         let start = Instant::now();
         let auth = start + Duration::from_secs(10);
         let whole = start + Duration::from_secs(30);
-        assert!(matches!(SessionWindow::checked(start, auth, whole, SessionPolicy::Diagnostic, whole), Err(WindowError::Expired)));
-        assert!(matches!(SessionWindow::checked(start, auth, whole + Duration::from_nanos(1), SessionPolicy::Diagnostic, start), Err(WindowError::PolicyDuration)));
-        assert!(matches!(SessionWindow::checked(start, auth, start + Duration::from_secs(13), SessionPolicy::Diagnostic, start), Err(WindowError::TerminalReserve)));
-        assert!(matches!(SessionWindow::checked(start, auth, start + Duration::from_secs(12), SessionPolicy::Diagnostic, start), Err(WindowError::TerminalReserve)));
+        assert!(matches!(
+            SessionWindow::checked(start, auth, whole, SessionPolicy::Diagnostic, whole),
+            Err(WindowError::Expired)
+        ));
+        assert!(matches!(
+            SessionWindow::checked(
+                start,
+                auth,
+                whole + Duration::from_nanos(1),
+                SessionPolicy::Diagnostic,
+                start
+            ),
+            Err(WindowError::PolicyDuration)
+        ));
+        assert!(matches!(
+            SessionWindow::checked(
+                start,
+                auth,
+                start + Duration::from_secs(13),
+                SessionPolicy::Diagnostic,
+                start
+            ),
+            Err(WindowError::TerminalReserve)
+        ));
+        assert!(matches!(
+            SessionWindow::checked(
+                start,
+                auth,
+                start + Duration::from_secs(12),
+                SessionPolicy::Diagnostic,
+                start
+            ),
+            Err(WindowError::TerminalReserve)
+        ));
     }
 
     #[test]
     fn scheduler_conversion_refuses_overflow_instead_of_rebasing() {
-        assert_eq!(scheduler_nanoseconds(Duration::from_nanos(u64::MAX)), Ok(u64::MAX));
-        assert_eq!(scheduler_nanoseconds(Duration::from_secs(u64::MAX)), Err(WindowError::Nanoseconds));
+        assert_eq!(
+            scheduler_nanoseconds(Duration::from_nanos(u64::MAX)),
+            Ok(u64::MAX)
+        );
+        assert_eq!(
+            scheduler_nanoseconds(Duration::from_secs(u64::MAX)),
+            Err(WindowError::Nanoseconds)
+        );
     }
 }

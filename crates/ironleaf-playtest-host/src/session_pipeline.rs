@@ -165,13 +165,26 @@ impl BoundedEncryptedTransport<'_> {
         &self,
         window: crate::session_window::SessionWindow,
     ) -> Result<(CipherUsageWitness, TransportFailureWitness), crate::launch::LaunchError> {
-        self.session.deadline()
+        self.session
+            .deadline()
             .map_err(|_| crate::launch::LaunchError::Runtime("sealed whole deadline unavailable"))
-            .and_then(|deadline| self.session.profile()
-                .map_err(|_| crate::launch::LaunchError::Runtime("sealed session policy unavailable"))
-                .and_then(|profile| window.check_actual(deadline, profile, std::time::Instant::now())
-                    .map_err(|_| crate::launch::LaunchError::Runtime("sealed original window expired or mismatched"))
-                    .map(|()| (self.usage_witness(), self.failure_witness()))))
+            .and_then(|deadline| {
+                self.session
+                    .profile()
+                    .map_err(|_| {
+                        crate::launch::LaunchError::Runtime("sealed session policy unavailable")
+                    })
+                    .and_then(|profile| {
+                        window
+                            .check_actual(deadline, profile, std::time::Instant::now())
+                            .map_err(|_| {
+                                crate::launch::LaunchError::Runtime(
+                                    "sealed original window expired or mismatched",
+                                )
+                            })
+                            .map(|()| (self.usage_witness(), self.failure_witness()))
+                    })
+            })
     }
     fn refresh_usage_witness(&self) -> Result<(), AdmissionError> {
         self.usage_witness.0.set(self.session.cipher_usage()?);
@@ -606,10 +619,20 @@ pub async fn run_controlled_session<'a, 'r>(
     plan: crate::assembly::ControlledConnectionPlan,
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
-) -> ControlledConnectionOutcome<BoundedEncryptedTransport<'a>, crate::survival_session::ResidentAuthority<'r>> {
+) -> ControlledConnectionOutcome<
+    BoundedEncryptedTransport<'a>,
+    crate::survival_session::ResidentAuthority<'r>,
+> {
     crate::session_loop::run_declared_controlled(
-        context, configuration, resident, membership, plan, credits, stop,
-    ).await
+        context,
+        configuration,
+        resident,
+        membership,
+        plan,
+        credits,
+        stop,
+    )
+    .await
 }
 
 /// Only fixed category labels; never format an owner, identity, HTTP error or body.

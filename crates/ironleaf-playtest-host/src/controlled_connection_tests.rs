@@ -3821,11 +3821,17 @@ macro_rules! retirement_physical {
     ($snapshot:expr) => {{
         let view = $snapshot.map_err(show)?;
         (
-            SavedSourceStamp::observe(&view), view.actor().position,
-            view.actor().inventory.clone(), view.menu().clone(), view.table().clone(),
-            view.resources(), view.ground().try_snapshot().map_err(show)?,
+            SavedSourceStamp::observe(&view),
+            view.actor().position,
+            view.actor().inventory.clone(),
+            view.menu().clone(),
+            view.table().clone(),
+            view.resources(),
+            view.ground().try_snapshot().map_err(show)?,
             view.world().capture_projection_source(4096).map_err(show)?,
-            view.motion(), view.config(), view.context(),
+            view.motion(),
+            view.config(),
+            view.context(),
         )
     }};
 }
@@ -3837,21 +3843,29 @@ struct RetirementTransport {
 }
 #[cfg(feature = "native-http")]
 impl Drop for RetirementTransport {
-    fn drop(&mut self) { self.drops.set(self.drops.get() + 1); }
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+    }
 }
 #[cfg(feature = "native-http")]
 impl CandidateTransport for RetirementTransport {
     fn read(&mut self, _: &mut [u8]) -> Result<ReadResult, TransportFault> {
-        self.io.set(self.io.get() + 1); Err(TransportFault)
+        self.io.set(self.io.get() + 1);
+        Err(TransportFault)
     }
     fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> {
-        self.io.set(self.io.get() + 1); Err(TransportFault)
+        self.io.set(self.io.get() + 1);
+        Err(TransportFault)
     }
 }
 #[cfg(feature = "native-http")]
 impl BoundedTransport for RetirementTransport {
-    fn begin_play(&mut self) -> Result<(), TransportFault> { Err(TransportFault) }
-    fn before_action(&mut self) -> Result<(), TransportFault> { Err(TransportFault) }
+    fn begin_play(&mut self) -> Result<(), TransportFault> {
+        Err(TransportFault)
+    }
+    fn before_action(&mut self) -> Result<(), TransportFault> {
+        Err(TransportFault)
+    }
 }
 
 #[cfg(feature = "native-http")]
@@ -3861,15 +3875,42 @@ fn earned_retirement_resident() -> Result<ResidentSurvivalSession, String> {
     let mut sequence = 0;
     earn_table(&mut connection, &trace, &mut sequence)?;
     place(&mut connection, &trace, position(2, 1, 3), &mut sequence)?;
-    click(&mut connection, &trace, 37, 0, 0, &[(37, None)], item(102, 6))?;
-    click(&mut connection, &trace, 1, 1, 0, &[(1, item(102, 1))], item(102, 5))?;
+    click(
+        &mut connection,
+        &trace,
+        37,
+        0,
+        0,
+        &[(37, None)],
+        item(102, 6),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        1,
+        1,
+        0,
+        &[(1, item(102, 1))],
+        item(102, 5),
+    )?;
     assert_drag_count_materials(&connection, MaterialUnits { wood: 24, stone: 4 })?;
     connection.close();
-    connection.release_closed().map_err(|(_, error)| show(error))?;
+    connection
+        .release_closed()
+        .map_err(|(_, error)| show(error))?;
     let view = resident.shared_snapshot().map_err(show)?;
-    assert_eq!(view.context(), ironleaf_integration::fractional_survival::ControlledMenuContext::RetainedTable);
-    assert_eq!(view.table().cells()[0].map(|s| (s.item(), s.count())), Some((ItemId(102), 1)));
-    assert_eq!(view.menu().cursor().map(|s| (s.item(), s.count())), Some((ItemId(102), 5)));
+    assert_eq!(
+        view.context(),
+        ironleaf_integration::fractional_survival::ControlledMenuContext::RetainedTable
+    );
+    assert_eq!(
+        view.table().cells()[0].map(|s| (s.item(), s.count())),
+        Some((ItemId(102), 1))
+    );
+    assert_eq!(
+        view.menu().cursor().map(|s| (s.item(), s.count())),
+        Some((ItemId(102), 5))
+    );
     drop(view);
     Ok(resident)
 }
@@ -3880,36 +3921,84 @@ fn retirement_connection<'a>(
     armed: Rc<std::cell::Cell<bool>>,
     drops: Rc<std::cell::Cell<usize>>,
     io: Rc<std::cell::Cell<usize>>,
-) -> Result<BoundedConnection<RetirementTransport, fault_authority::Gate<ResidentAuthority<'a>>>, String> {
+) -> Result<
+    BoundedConnection<RetirementTransport, fault_authority::Gate<ResidentAuthority<'a>>>,
+    String,
+> {
     use fault_authority::{Fault, Gate, Point};
     let profile = resident.shared_snapshot().map_err(show)?.config().profile();
-    let states: Vec<_> = [0, 10, 11, 12, 13, 14, 99].map(|state| StateMapping {
-        state: BlockState(state), external_id: state as i32,
-    }).into();
-    let bindings = FiniteSurvivalBindings::new(profile, [101, 102, 103, 104, 105, 106, 107], &states).map_err(show)?;
-    let authority = resident.borrow_checked([92; 16], ironleaf_session_policy::SessionPolicy::Railway60).map_err(show)?;
-    let gate = Gate::new(authority, Point::Retirement, Fault::Frozen, armed, Rc::new(std::cell::Cell::new(0)));
+    let states: Vec<_> = [0, 10, 11, 12, 13, 14, 99]
+        .map(|state| StateMapping {
+            state: BlockState(state),
+            external_id: state as i32,
+        })
+        .into();
+    let bindings =
+        FiniteSurvivalBindings::new(profile, [101, 102, 103, 104, 105, 106, 107], &states)
+            .map_err(show)?;
+    let authority = resident
+        .borrow_checked([92; 16], ironleaf_session_policy::SessionPolicy::Railway60)
+        .map_err(show)?;
+    let gate = Gate::new(
+        authority,
+        Point::Retirement,
+        Fault::Frozen,
+        armed,
+        Rc::new(std::cell::Cell::new(0)),
+    );
     let bootstrap = CandidateBootstrap::new_controlled_motion(
-        gate, bindings, MenuWireDeclaration::new(0x7e, 0x7f, 0x13, 9).map_err(show)?,
-        BootstrapSpec { player_id: 1, seed: 0, sea_level: 0 },
+        gate,
+        bindings,
+        MenuWireDeclaration::new(0x7e, 0x7f, 0x13, 9).map_err(show)?,
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 0,
+        },
         BootstrapLimits {
             maximum_bytes: MAXIMUM_BOOTSTRAP_BYTES,
-            chunk: CandidateChunkLimits { maximum_output_bytes: 131072, maximum_cells: CHUNK_CELLS, maximum_comparisons: 196608 },
-            gameplay: GameplaySliceLimits { gameplay: GameplayLimits { maximum_payload_bytes: 64 }, inventory: inventory_limits() },
+            chunk: CandidateChunkLimits {
+                maximum_output_bytes: 131072,
+                maximum_cells: CHUNK_CELLS,
+                maximum_comparisons: 196608,
+            },
+            gameplay: GameplaySliceLimits {
+                gameplay: GameplayLimits {
+                    maximum_payload_bytes: 64,
+                },
+                inventory: inventory_limits(),
+            },
         },
-        FiniteCandidateChunkLimits { maximum_output_bytes: 131072, maximum_cells: CHUNK_CELLS, maximum_comparisons: FINITE_CHUNK_COMPARISONS },
-        &mut ProjectionCredits { cells: CHUNK_CELLS, comparisons: FINITE_CHUNK_COMPARISONS },
-    ).map_err(show)?;
+        FiniteCandidateChunkLimits {
+            maximum_output_bytes: 131072,
+            maximum_cells: CHUNK_CELLS,
+            maximum_comparisons: FINITE_CHUNK_COMPARISONS,
+        },
+        &mut ProjectionCredits {
+            cells: CHUNK_CELLS,
+            comparisons: FINITE_CHUNK_COMPARISONS,
+        },
+    )
+    .map_err(show)?;
     BoundedConnection::new_bounded(
-        RetirementTransport { drops, io }, exchange()?, bootstrap,
-        Instant::now() + Duration::from_secs(ironleaf_session_policy::SessionPolicy::Railway60.whole_seconds()),
-    ).map_err(show)
+        RetirementTransport { drops, io },
+        exchange()?,
+        bootstrap,
+        Instant::now()
+            + Duration::from_secs(
+                ironleaf_session_policy::SessionPolicy::Railway60.whole_seconds(),
+            ),
+    )
+    .map_err(show)
 }
 
 #[cfg(feature = "native-http")]
 #[test]
-fn typed_release_open_and_retirement_failure_retain_complete_earned_custody_and_prior_result() -> Result<(), String> {
-    use crate::session_loop::{ControlledConnectionOutcome as Outcome, release_controlled_connection};
+fn typed_release_open_and_retirement_failure_retain_complete_earned_custody_and_prior_result()
+-> Result<(), String> {
+    use crate::session_loop::{
+        ControlledConnectionOutcome as Outcome, release_controlled_connection,
+    };
     use std::cell::Cell;
     for closed in [false, true] {
         for prior_refused in [false, true] {
@@ -3917,32 +4006,73 @@ fn typed_release_open_and_retirement_failure_retain_complete_earned_custody_and_
             let armed = Rc::new(Cell::new(true));
             let drops = Rc::new(Cell::new(0));
             let io = Rc::new(Cell::new(0));
-            let mut connection = retirement_connection(&mut resident, armed.clone(), drops.clone(), io.clone())?;
-            let physical = retirement_physical!(connection.bootstrap().gameplay().controlled_snapshot());
-            let request = connection.bootstrap().gameplay().host().controlled_request().map_err(show)?;
-            if closed { connection.close(); }
+            let mut connection =
+                retirement_connection(&mut resident, armed.clone(), drops.clone(), io.clone())?;
+            let physical =
+                retirement_physical!(connection.bootstrap().gameplay().controlled_snapshot());
+            let request = connection
+                .bootstrap()
+                .gameplay()
+                .host()
+                .controlled_request()
+                .map_err(show)?;
+            if closed {
+                connection.close();
+            }
             let protocol = (connection.observation(), connection.diagnostics());
-            let prior = if prior_refused { Err(crate::launch::LaunchError::Runtime("prior semantic refusal")) } else { Ok(()) };
+            let prior = if prior_refused {
+                Err(crate::launch::LaunchError::Runtime(
+                    "prior semantic refusal",
+                ))
+            } else {
+                Ok(())
+            };
             let (mut connection, result) = match release_controlled_connection(connection, prior) {
-                Outcome::ReleaseBlocked { connection, error, result } => {
+                Outcome::ReleaseBlocked {
+                    connection,
+                    error,
+                    result,
+                } => {
                     if closed {
                         assert!(matches!(error, Some(ironleaf_host::candidate_bootstrap::BootstrapError::Gameplay(
                             ironleaf_host::gameplay_slice::GameplaySliceError::AuthorityFrozen
                         ))));
-                    } else { assert!(error.is_none()); }
+                    } else {
+                        assert!(error.is_none());
+                    }
                     (connection, result)
                 }
                 _ => return Err("release failure did not retain complete connection".into()),
             };
-            let expected = if prior_refused { Err(crate::launch::LaunchError::Runtime("prior semantic refusal")) } else { Ok(()) };
+            let expected = if prior_refused {
+                Err(crate::launch::LaunchError::Runtime(
+                    "prior semantic refusal",
+                ))
+            } else {
+                Ok(())
+            };
             assert_eq!(result, expected);
             assert_eq!(connection.is_closed(), closed);
             assert_eq!(connection.transport().is_some(), !closed);
-            assert_eq!((connection.observation(), connection.diagnostics()), protocol);
+            assert_eq!(
+                (connection.observation(), connection.diagnostics()),
+                protocol
+            );
             assert_eq!(drops.get(), usize::from(closed));
             assert_eq!(io.get(), 0);
-            assert_eq!(retirement_physical!(connection.bootstrap().gameplay().controlled_snapshot()), physical);
-            assert_eq!(connection.bootstrap().gameplay().host().controlled_request().map_err(show)?, request);
+            assert_eq!(
+                retirement_physical!(connection.bootstrap().gameplay().controlled_snapshot()),
+                physical
+            );
+            assert_eq!(
+                connection
+                    .bootstrap()
+                    .gameplay()
+                    .host()
+                    .controlled_request()
+                    .map_err(show)?,
+                request
+            );
             // Only the explicit test fault is disarmed. Legitimate custody was
             // never repaired, reloaded, refilled or replaced to allow release.
             armed.set(false);

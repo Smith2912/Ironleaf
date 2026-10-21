@@ -6,7 +6,9 @@ use crate::{
     session_pipeline,
 };
 use ironleaf_attempt_budget_candidate::Cancellation;
-use ironleaf_auth_admission_candidate::{AdmissionError, HelloStep, ListenerSessionOwner, PendingSocketLogin};
+use ironleaf_auth_admission_candidate::{
+    AdmissionError, HelloStep, ListenerSessionOwner, PendingSocketLogin,
+};
 use ironleaf_host::{
     candidate_bootstrap::{BootstrapError, CandidateBootstrap},
     diagnostic_connection::{DiagnosticError, DiagnosticProgress},
@@ -43,16 +45,35 @@ impl OriginalSessionContext {
         policy: ironleaf_session_policy::SessionPolicy,
         plan: &ironleaf_cipher_cutover_candidate::SessionPlan,
     ) -> Result<Self, LaunchError> {
-        if plan.auth_deadline() != auth_deadline || plan.whole_deadline() != whole_deadline || plan.profile() != policy {
-            return Err(LaunchError::Runtime("original session plan/window mismatch"));
+        if plan.auth_deadline() != auth_deadline
+            || plan.whole_deadline() != whole_deadline
+            || plan.profile() != policy
+        {
+            return Err(LaunchError::Runtime(
+                "original session plan/window mismatch",
+            ));
         }
         let window = crate::session_window::SessionWindow::checked(
-            started, auth_deadline, whole_deadline, policy, Instant::now(),
-        ).map_err(|_| LaunchError::Runtime("original session window rejected"))?;
-        Ok(Self { window, cancellation: Cancellation::new() })
+            started,
+            auth_deadline,
+            whole_deadline,
+            policy,
+            Instant::now(),
+        )
+        .map_err(|_| LaunchError::Runtime("original session window rejected"))?;
+        Ok(Self {
+            window,
+            cancellation: Cancellation::new(),
+        })
     }
-    fn complete(self, owner: ironleaf_auth_admission_candidate::ConnectionAdmissionOwner) -> DeclaredAdmission {
-        DeclaredAdmission { owner, declared: self }
+    fn complete(
+        self,
+        owner: ironleaf_auth_admission_candidate::ConnectionAdmissionOwner,
+    ) -> DeclaredAdmission {
+        DeclaredAdmission {
+            owner,
+            declared: self,
+        }
     }
 }
 
@@ -62,7 +83,9 @@ impl OriginalSessionContext {
 #[allow(clippy::large_enum_variant)]
 pub enum ControlledConnectionOutcome<T: BoundedTransport, A: SessionAuthority> {
     AdmissionRefused(AdmissionError),
-    Released { result: Result<(), LaunchError> },
+    Released {
+        result: Result<(), LaunchError>,
+    },
     ReleaseBlocked {
         connection: ironleaf_host::diagnostic_connection::BoundedConnection<T, A>,
         error: Option<BootstrapError>,
@@ -76,7 +99,11 @@ pub(crate) fn release_controlled_connection<T: BoundedTransport, A: SessionAutho
 ) -> ControlledConnectionOutcome<T, A> {
     match connection.release_closed() {
         Ok(()) => ControlledConnectionOutcome::Released { result },
-        Err((connection, error)) => ControlledConnectionOutcome::ReleaseBlocked { connection, error, result },
+        Err((connection, error)) => ControlledConnectionOutcome::ReleaseBlocked {
+            connection,
+            error,
+            result,
+        },
     }
 }
 
@@ -88,14 +115,28 @@ pub(crate) async fn drive_controlled_connection<T, A, F>(
     cancellation: &Cancellation,
     report_transport_failure: F,
 ) -> ControlledConnectionOutcome<T, A>
-where T: BoundedTransport, A: SessionAuthority, F: Fn(),
+where
+    T: BoundedTransport,
+    A: SessionAuthority,
+    F: Fn(),
 {
     let (connection, result) = drive_connection(
-        connection, window.started(), window.whole_deadline(), stop, report_transport_failure,
-    ).await;
+        connection,
+        window.started(),
+        window.whole_deadline(),
+        stop,
+        report_transport_failure,
+    )
+    .await;
     let (connection, result) = quiesce_connection(
-        connection, window.whole_deadline(), shutdown_frame, result, stop, cancellation,
-    ).await;
+        connection,
+        window.whole_deadline(),
+        shutdown_frame,
+        result,
+        stop,
+        cancellation,
+    )
+    .await;
     release_controlled_connection(connection, result)
 }
 
@@ -107,7 +148,10 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     plan: crate::assembly::ControlledConnectionPlan,
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
-) -> ControlledConnectionOutcome<session_pipeline::BoundedEncryptedTransport<'a>, crate::survival_session::ResidentAuthority<'r>> {
+) -> ControlledConnectionOutcome<
+    session_pipeline::BoundedEncryptedTransport<'a>,
+    crate::survival_session::ResidentAuthority<'r>,
+> {
     let DeclaredAdmission { owner, declared } = admission;
     let window = declared.window;
     let cancellation = &declared.cancellation;
@@ -130,9 +174,19 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     // Only the authentication transfer keeps the existing dropping supervision.
     // Once a connection is returned, every ordinary error retains it through
     // explicit close/release; never supervise the connection-owning tail.
-    let transfer = session_pipeline::run_bounded_controlled(owner, configuration, resident, membership, plan, credits);
+    let transfer = session_pipeline::run_bounded_controlled(
+        owner,
+        configuration,
+        resident,
+        membership,
+        plan,
+        credits,
+    );
     let transferred = if let Some(stop) = stop {
-        match ironleaf_attempt_budget_candidate::AttemptBudget::new(window.auth_deadline(), stop.clone()) {
+        match ironleaf_attempt_budget_candidate::AttemptBudget::new(
+            window.auth_deadline(),
+            stop.clone(),
+        ) {
             Ok(budget) => match budget.supervise(transfer).await {
                 Ok(result) => result,
                 Err(error) => Err(transfer_budget_error(error)),
@@ -155,7 +209,8 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     // work_deadline() is phase-dependent and cannot establish this equality.
     // All fallible metadata operations borrow the complete connection; no ?
     // can discard it after the actual entry has returned it.
-    let checked = connection.transport()
+    let checked = connection
+        .transport()
         .ok_or(LaunchError::Runtime("controlled transport missing"))
         .and_then(|transport| transport.checked_original_window(window));
     let (usage_witness, failure_witness) = match checked {
@@ -195,8 +250,12 @@ pub(crate) fn fixed_shutdown_frame() -> Result<Vec<u8>, LaunchError> {
     ironleaf_wire::frame::encode_uncompressed(
         ironleaf_java::play_disconnect::PACKET_ID,
         &body,
-        ironleaf_wire::frame::FrameLimits { maximum_body_bytes: 511, maximum_length_prefix_bytes: 5 },
-    ).map_err(|_| LaunchError::Runtime("fixed disconnect framing rejected"))
+        ironleaf_wire::frame::FrameLimits {
+            maximum_body_bytes: 511,
+            maximum_length_prefix_bytes: 5,
+        },
+    )
+    .map_err(|_| LaunchError::Runtime("fixed disconnect framing rejected"))
 }
 fn fresh(deadline: Instant) -> Result<(), LaunchError> {
     if Instant::now() >= deadline {
@@ -262,7 +321,8 @@ pub(crate) async fn run(
     check_stop(stop)?;
     let shutdown_frame = fixed_shutdown_frame()?;
     let listener_session = ListenerSessionOwner::new();
-    let declared = OriginalSessionContext::new(started, auth_deadline, whole_deadline, policy, &plan)?;
+    let declared =
+        OriginalSessionContext::new(started, auth_deadline, whole_deadline, policy, &plan)?;
     let mut pending = PendingSocketLogin::new_with_plan(
         stream,
         login,
@@ -330,7 +390,11 @@ pub(crate) async fn run(
             }
             Ok(HandshakeProgress::Pending) => {
                 tokio::time::sleep(
-                    PAUSE.min(window.auth_deadline().saturating_duration_since(Instant::now())),
+                    PAUSE.min(
+                        window
+                            .auth_deadline()
+                            .saturating_duration_since(Instant::now()),
+                    ),
                 )
                 .await;
             }
@@ -357,9 +421,11 @@ pub(crate) async fn run(
         maximum_bootstrap_bytes,
     );
     let transferred = if let Some(stop) = stop {
-        let budget =
-            ironleaf_attempt_budget_candidate::AttemptBudget::new(window.auth_deadline(), stop.clone())
-                .map_err(|_| LaunchError::Runtime("development stop requested"))?;
+        let budget = ironleaf_attempt_budget_candidate::AttemptBudget::new(
+            window.auth_deadline(),
+            stop.clone(),
+        )
+        .map_err(|_| LaunchError::Runtime("development stop requested"))?;
         budget
             .supervise(transfer)
             .await
