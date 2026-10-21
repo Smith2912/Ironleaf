@@ -806,6 +806,10 @@ impl core::fmt::Debug for ResidentAuthority<'_> {
     fn fmt(&self, f:&mut core::fmt::Formatter<'_>)->core::fmt::Result { f.write_str("ResidentAuthority { retained_custody: borrowed }") }
 }
 impl SessionAuthority for ResidentAuthority<'_> {
+    fn end_controlled_connection(&mut self) -> Result<(), AE> {
+        self.check_mutation()?;
+        self.host.end_controlled_connection().map_err(AE::Controlled)
+    }
     fn legacy_intent(&mut self, intent: OperatorIntent) -> Result<SliceOutcome, AE> {
         let _ = intent;
         self.check_mutation()?;

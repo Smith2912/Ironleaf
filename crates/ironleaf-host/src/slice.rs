@@ -89,6 +89,9 @@ impl SliceHost {
         self.owner.borrow_controlled_snapshot()
     }
 
+    pub fn end_controlled_connection(&mut self) -> Result<(), ControlledError> {
+        self.owner.end_controlled_connection()
+    }
     pub fn controlled_request(&self) -> Result<ControlledRequest, ControlledError> {
         self.owner.controlled_request()
     }

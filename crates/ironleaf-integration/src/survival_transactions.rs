@@ -541,6 +541,20 @@ fn withdrawal_only(before: &OwnedTableInputs, after: &OwnedTableInputs) -> bool 
         })
 }
 impl FractionalSurvival {
+    /// Revoke a closed connection's menu permission without moving custody.
+    /// Every fallible check precedes the private nonce allocation; the suffix
+    /// cannot fail and changes neither materials, actor nor scheduler state.
+    pub fn end_controlled_connection(&mut self) -> Result<(), ControlledError> {
+        let owned = self.controlled.as_mut().ok_or(ControlledError::Mode)?;
+        let revision = owned.state.context_revision.checked_add(1).ok_or(ControlledError::Overflow)?;
+        let context = if owned.state.table.is_empty() { ControlledMenuContext::Player }
+            else { ControlledMenuContext::RetainedTable };
+        let next = connection()?;
+        owned.connection = next;
+        owned.state.context_revision = revision;
+        owned.state.context = context;
+        Ok(())
+    }
     pub fn borrow_controlled_snapshot(&self) -> Result<ControlledSnapshot<'_>, ControlledError> {
         let state = &self.controlled.as_ref().ok_or(ControlledError::Mode)?.state;
         let actor = self

@@ -441,8 +441,9 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
     /// Consume a closed borrowed connection, releasing the resident borrow.
     /// An open driver is returned intact and retains all transport/model custody.
     #[allow(clippy::result_large_err)]
-    pub fn release_closed(self) -> Result<(), Self> {
-        if !self.is_closed() { return Err(self); }
+    pub fn release_closed(mut self) -> Result<(), (Self, Option<BootstrapError>)> {
+        if !self.is_closed() { return Err((self, None)); }
+        if let Err(error) = self.inner.bootstrap.end_controlled_connection() { return Err((self, Some(error))); }
         Ok(())
     }
     /// Deadline must be the whole-session deadline declared before authentication.

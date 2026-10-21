@@ -527,6 +527,9 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             loaded: false,
         })
     }
+    pub(crate) fn end_controlled_connection(&mut self) -> Result<(), BootstrapError> {
+        self.gameplay.end_controlled_connection().map_err(BootstrapError::Gameplay)
+    }
     pub fn initial_packet_count(&self) -> usize { self.initial_packet_count }
     pub(crate) fn close_packet_id(&self) -> i32 { self.gameplay.close_packet_id() }
     pub fn policy(&self) -> ironleaf_session_policy::SessionPolicy {

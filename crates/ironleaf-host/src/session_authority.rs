@@ -30,6 +30,7 @@ type AE = AuthorityError;
 /// Implementations expose no mutable host, replacement or snapshot-adoption API.
 /// The driver alone owns time, framing, replay and complete output reservation.
 pub trait SessionAuthority: core::fmt::Debug {
+    fn end_controlled_connection(&mut self) -> Result<(), AE>;
     /// Existing ground/legacy controller only. Borrowed controlled residents
     /// refuse this route; it is not a mutable-host accessor.
     fn legacy_intent(&mut self, intent: OperatorIntent) -> Result<SliceOutcome, AE>;
@@ -86,6 +87,7 @@ pub trait SessionAuthority: core::fmt::Debug {
 }
 
 impl SessionAuthority for SliceHost {
+    fn end_controlled_connection(&mut self) -> Result<(), AE> { Ok(()) }
     fn legacy_intent(&mut self, intent: OperatorIntent) -> Result<SliceOutcome, AE> {
         self.check_mutation()?;
         SliceHost::handle(self, intent).map_err(AE::Action)

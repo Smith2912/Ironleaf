@@ -83,6 +83,21 @@ fn authority_inventory(error: AuthorityError) -> GameplaySliceError {
         other => authority_motion(other),
     }
 }
+fn client_crafting_refusal(error: &AuthorityError) -> bool {
+    use ironleaf_integration::fractional_survival::ControlledError as C;
+    use ironleaf_sim::{crafting::CraftError as R, inventory::{InventoryTransactionError as T, InventoryError as I, RecipeTakeError as K}};
+    let transaction = |error: &T| matches!(error, T::CursorReturnCapacity | T::CursorCountCapacity | T::EmptyCursor | T::CraftingReturnCapacity);
+    let inventory = |error: &I| matches!(error, I::EmptySource | I::InsufficientCount | I::ItemMismatch | I::CountCapacity | I::ToolCountCapacity);
+    match error {
+        AuthorityError::Controlled(C::Table | C::Context) => true,
+        AuthorityError::Controlled(C::Transaction(error)) => transaction(error),
+        AuthorityError::Controlled(C::Inventory(error)) => inventory(error),
+        AuthorityError::Controlled(C::Recipe(K::CursorItem | K::OutputCapacity | K::Recipe(R::NoRecipe | R::OutputCapacity))) => true,
+        AuthorityError::Controlled(C::Recipe(K::Transaction(error))) => transaction(error),
+        AuthorityError::Controlled(C::Recipe(K::Inventory(error) | K::Recipe(R::Inventory(error)))) => inventory(error),
+        _ => false,
+    }
+}
 fn authority_legacy_failure(error: AuthorityError, correction: [f64; 3]) -> FractionalFailure {
     match error {
         AuthorityError::Action(error) => error,
@@ -792,12 +807,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let stamp = controlled.binding.current().map_err(|_| GameplaySliceError::Mapping)?;
         let candidate = match self.host.prepare_controlled_inventory(model_request, action) {
             Ok(candidate) => candidate,
-            Err(AuthorityError::Controlled(ironleaf_integration::fractional_survival::ControlledError::Transaction(_)
-                | ironleaf_integration::fractional_survival::ControlledError::Recipe(_)
-                | ironleaf_integration::fractional_survival::ControlledError::Inventory(_)
-                | ironleaf_integration::fractional_survival::ControlledError::Table
-                | ironleaf_integration::fractional_survival::ControlledError::Context)) =>
-                    return self.refuse_inventory(InventoryRefusal::UnsupportedMode),
+            Err(error) if client_crafting_refusal(&error) => return self.refuse_inventory(InventoryRefusal::UnsupportedMode),
             Err(error) => return Err(authority_inventory(error)),
         };
         let projection = if stamp.kind() == ControlledMenuKind::Recovery {
@@ -831,6 +841,14 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         self.sequence.cancel_mining(); self.inventory_clicks = history;
         self.inventory_state = next.state_id(); self.install(&[packet]);
         Ok(GameplayReport::InventoryApplied { state_id: next.state_id() })
+    }
+    /// Borrow actual controlled custody for bounded trusted-host observation.
+    /// This grants no mutation, identity, checkpoint or publication permission.
+    pub fn controlled_snapshot(&self) -> Result<ironleaf_integration::fractional_survival::ControlledSnapshot<'_>, GameplaySliceError> {
+        self.host.borrow_controlled_snapshot().map_err(authority_motion)
+    }
+    pub(crate) fn end_controlled_connection(&mut self) -> Result<(), GameplaySliceError> {
+        self.host.end_controlled_connection().map_err(authority_motion)
     }
     pub(crate) fn session_policy(&self) -> ironleaf_session_policy::SessionPolicy {
         self.host.policy()
