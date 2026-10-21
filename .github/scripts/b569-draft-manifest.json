@@ -1,0 +1,52 @@
+{
+  "schema": "ironleaf-reviewed-local-actions-draft-v2",
+  "status": "REVIEWED_LOCAL_DRAFT_NOT_EXECUTED",
+  "source": "b5694281a1e8c7dd65c86ec6367d20a19c72cad3",
+  "source_tree": "d56486fd33143d8e339351a59e5a5c606b44b971",
+  "job_count": 1,
+  "job_timeout_minutes": 45,
+  "helpers": [
+    {
+      "path": ".github/scripts/qualify_b569.py",
+      "bytes": 22086,
+      "sha256": "4a5c6dd620dc3f836b71e158a1cb4f2e64c62d749e80793aa72b1a385a3879c8"
+    },
+    {
+      "path": ".github/scripts/bootstrap_b569.sh",
+      "bytes": 5120,
+      "sha256": "52c7ad219ad2f040e32d0a5990a384e1a89860678c2d752146dc11b0d512f8fa"
+    },
+    {
+      "path": ".github/scripts/test_headroom_mock.py",
+      "bytes": 6365,
+      "sha256": "c99f1025940b20ea7419dff75363282709d6ec7cbcd910d79b3df2ddc64a8736"
+    }
+  ],
+  "workflow": {
+    "path": "B569_ACTIONS_DRAFT_V2/.github/workflows/b569-qualification.yml",
+    "bytes": 2714,
+    "sha256": "e6f34a4639aff8aa0f9cbe8f2466de67c3781a823d35e2e58f55c595918384ca"
+  },
+  "independent_static_review": {
+    "path": "B569_ACTIONS_V2_STATIC_REVIEW-20261020.json",
+    "bytes": 7549,
+    "sha256": "f8318cf9777acfa8427d895c32fb69eb41b27ed950eb330f3aa7580f7bf8d742"
+  },
+  "local_regression": "9 methods/29 fixture variations PASS independently; AST-extracted pure cgroup reader only, not helper main or native qualification",
+  "runtime_status": "NOT_RUN; separate corrected free-job approval pending",
+  "limits": {
+    "fresh_owned_total_bytes": 8589934592,
+    "evidence_bytes": 33554432,
+    "raw_console_bytes": 31457280,
+    "memory_admission_bytes": 536870912,
+    "memory_stop_bytes": 134217728,
+    "disk_stop_free_bytes": 536870912,
+    "per_command_max_seconds": 1200,
+    "bootstrap_max_seconds": 900,
+    "checks_max_seconds": 1685.9167,
+    "wall60_max_seconds": 120,
+    "jobs": 1
+  },
+  "scope": "One proposed new private branch codex/actions-qualification-b569-20261020-02; no automatic retry, paid fallback, merge, deployment, save or reference run",
+  "prior_attempt": "39534520610 terminal beforebootstrap; preserved, source1286blobsverified; exactmissingfilename NOT_RETAINED"
+}
