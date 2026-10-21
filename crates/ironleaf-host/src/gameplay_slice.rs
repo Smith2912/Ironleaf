@@ -1,9 +1,10 @@
 //! Original trusted-host payload/model bridge. This is not network admission.
 //! Fixed payload handoff is not framing, socket delivery or authenticated send authority.
+use crate::session_authority::{SessionAuthority, OwnedSliceAuthority, AuthorityError};
 use crate::slice::{NetworkRefusal, OperatorIntent, SliceHost, SliceOutcome};
 use crate::{
     motion_ingress::MotionIngress,
-    motion_transaction::{CurrentCorrection, MotionTransactionError, prepare_current_correction},
+    motion_transaction::{CurrentCorrection, MotionTransactionError},
 };
 use ironleaf_integration::{
     action_sequence::{ActionDecision, ActionSequence, SequenceError},
@@ -58,6 +59,31 @@ impl PreparedGameplayMotion<'_> {
 }
 #[path = "voluntary_drop.rs"]
 mod voluntary_drop;
+
+fn authority_motion(error: AuthorityError) -> GameplaySliceError {
+    match error {
+        AuthorityError::Model(error) => GameplaySliceError::Motion(error),
+        AuthorityError::Controlled(error) => GameplaySliceError::Controlled(error),
+        AuthorityError::Sequence(error) => GameplaySliceError::Sequence(error),
+        AuthorityError::Correction(error) => motion_transaction_error(error),
+        AuthorityError::Actor(_) => GameplaySliceError::ActorUnavailable,
+        _ => GameplaySliceError::Unsupported,
+    }
+}
+fn authority_inventory(error: AuthorityError) -> GameplaySliceError {
+    match error {
+        AuthorityError::Model(error) => GameplaySliceError::InventoryTransaction(error),
+        other => authority_motion(other),
+    }
+}
+fn authority_legacy_failure(error: AuthorityError, correction: [f64; 3]) -> FractionalFailure {
+    match error {
+        AuthorityError::Action(error) => error,
+        AuthorityError::Model(error) => FractionalFailure { error, correction },
+        AuthorityError::Actor(error) => FractionalFailure { error: FractionalError::Actor(error), correction },
+        _ => FractionalFailure { error: FractionalError::Unsupported, correction },
+    }
+}
 
 fn motion_transaction_error(error: MotionTransactionError) -> GameplaySliceError {
     match error {
@@ -251,6 +277,7 @@ pub enum GameplaySliceError {
     Control(ironleaf_java::play_controls::ControlError),
     GroundMotion(GroundMotionError),
     Motion(FractionalError),
+    Controlled(ironleaf_integration::fractional_survival::ControlledError),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MovementDeferral {
@@ -444,13 +471,13 @@ impl OutputPacket {
 }
 
 #[derive(Debug)]
-pub struct GameplaySlice {
+pub struct GameplaySlice<A: SessionAuthority = OwnedSliceAuthority> {
     // Historical witness: later success does not erase the last refusal; this
     // need not identify the most recent frame or a later terminal error.
     last_movement_refusal: Option<MovementRefusal>,
     last_mining_action: Option<MiningActionTrace>,
     mining_actions: u16,
-    host: SliceHost,
+    host: A,
     locomotion: Locomotion,
     mapping: GameplayMapping,
     tool: Option<ToolProjection>,
@@ -569,8 +596,11 @@ impl GameplaySlice {
             None,
         )
     }
+    pub fn host(&self) -> &SliceHost { &self.host }
+}
+impl<A: SessionAuthority> GameplaySlice<A> {
     fn build(
-        host: SliceHost,
+        host: A,
         mapping: GameplayMapping,
         limits: GameplaySliceLimits,
         locomotion: Locomotion,
@@ -618,7 +648,7 @@ impl GameplaySlice {
         Ok(owner)
     }
     fn validate_mapping(
-        host: &SliceHost,
+        host: &A,
         mapping: GameplayMapping,
     ) -> Result<(), GameplaySliceError> {
         if mapping.default_state != host.editor().default_state()
@@ -639,9 +669,6 @@ impl GameplaySlice {
     pub fn tool_projection(&self) -> Option<ToolProjection> {
         self.tool
     }
-    pub fn host(&self) -> &SliceHost {
-        &self.host
-    }
     pub fn ground_controls(&self) -> GroundControls {
         self.locomotion.controls()
     }
@@ -649,6 +676,7 @@ impl GameplaySlice {
         self.locomotion.tick()
     }
     pub(crate) fn trusted_ground_input(&mut self, flags: u8) -> Result<(), GameplaySliceError> {
+        self.host.check_mutation().map_err(authority_motion)?;
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
@@ -668,6 +696,7 @@ impl GameplaySlice {
         Ok(())
     }
     pub(crate) fn trusted_sprint(&mut self, active: bool) -> Result<(), GameplaySliceError> {
+        self.host.check_mutation().map_err(authority_motion)?;
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
@@ -707,7 +736,7 @@ impl GameplaySlice {
                     let report = self
                         .host
                         .prepare_motion_controls(controls)
-                        .map_err(GameplaySliceError::Motion)?
+                        .map_err(authority_motion)?
                         .commit();
                     owner.remember(MotionStamp {
                         snapshot: report.snapshot,
@@ -789,7 +818,10 @@ impl GameplaySlice {
         Some(first)
     }
     pub fn network_input(&self, input: &[u8]) -> Result<(), NetworkRefusal> {
-        self.host.network_input(input)
+        match self.host.network_input(input) {
+            Err(AuthorityError::Network(error)) => Err(error),
+            _ => Err(NetworkRefusal::AuthenticationUnavailable),
+        }
     }
     fn install(&mut self, packets: &[OutputPacket]) {
         // Private callers only: empty queue and fixed <=8 packet plans preflighted.
@@ -934,7 +966,7 @@ impl GameplaySlice {
         let candidate = self
             .host
             .prepare_inventory(action)
-            .map_err(GameplaySliceError::InventoryTransaction)?;
+            .map_err(authority_inventory)?;
         let packet = Self::snapshot_for(
             mapping,
             tool,
@@ -1192,7 +1224,7 @@ impl GameplaySlice {
         let candidate = self
             .host
             .prepare_inventory(action)
-            .map_err(GameplaySliceError::InventoryTransaction)?;
+            .map_err(authority_inventory)?;
         if candidate.inventory().slots().len() != owned_slots {
             return Err(GameplaySliceError::Mapping);
         }
@@ -1308,8 +1340,8 @@ impl GameplaySlice {
     ) -> Result<i32, GameplaySliceError> {
         self.owned_motion_stamp()?;
         let (packet, pending) =
-            prepare_current_correction(&self.host, &mut self.teleport, self.rotation, intent)
-                .map_err(motion_transaction_error)?
+            self.host.prepare_current_correction(&mut self.teleport, self.rotation, intent)
+                .map_err(authority_motion)?
                 .commit();
         if let Locomotion::Motion(ingress) = &mut self.locomotion {
             ingress.clear_horizontal();
@@ -1346,7 +1378,7 @@ impl GameplaySlice {
             let controls = deferred
                 .map(|controls| self.host.prepare_motion_controls(controls))
                 .transpose()
-                .map_err(GameplaySliceError::Motion)?;
+                .map_err(authority_motion)?;
             // Both the exact ACK and retained input are staged before either
             // publishes. Failed stance validation leaves all owners unchanged.
             let report = controls.map(|candidate| candidate.commit());
@@ -1585,7 +1617,7 @@ impl GameplaySlice {
                 .prepare_motion_step(ar, wr, next_tick, horizontal, 256)
                 .map(PreparedGameplayMotion::Plain),
         }
-        .map_err(GameplaySliceError::Motion)?;
+        .map_err(authority_motion)?;
         let report = movement.preview();
         let vertical_matches = requested.is_none_or(|target| match &self.locomotion {
             Locomotion::Motion(ingress) => {
@@ -1732,6 +1764,7 @@ impl GameplaySlice {
     /// preencoded by the existing motion transaction against the committed world.
     /// Refusal keeps the token and motion unchanged; success consumes it once.
     pub fn continue_tick(&mut self) -> Result<bool, GameplaySliceError> {
+        self.host.check_mutation().map_err(authority_motion)?;
         let owed = match &self.locomotion {
             Locomotion::Motion(ingress) => ingress.owed_tick(),
             Locomotion::Ground(_) => None,
@@ -1759,6 +1792,7 @@ impl GameplaySlice {
     /// Queue the current authoritative position as an absolute correction. This
     /// is caller-owned payload custody, not proof of delivery or login admission.
     pub fn queue_initial_position(&mut self) -> Result<i32, GameplaySliceError> {
+        self.host.check_mutation().map_err(authority_motion)?;
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
@@ -1879,11 +1913,12 @@ impl GameplaySlice {
                     Ok(prepared) => {
                         let result = self
                             .host
-                            .handle(OperatorIntent::Move {
+                            .legacy_intent(OperatorIntent::Move {
                                 actor_revision: revision,
                                 position,
                             })
-                            .map(Some);
+                            .map(Some)
+                            .map_err(|error| authority_legacy_failure(error, self.host.position()));
                         if result.is_ok() {
                             prepared.commit();
                         }
@@ -1974,10 +2009,10 @@ impl GameplaySlice {
             });
         let result = match staged {
             Ok(prepared) => {
-                let result = self.host.handle(OperatorIntent::Move {
+                let result = self.host.legacy_intent(OperatorIntent::Move {
                     actor_revision,
                     position: value.position,
-                });
+                }).map_err(|error| authority_legacy_failure(error, self.host.position()));
                 if result.is_ok() {
                     prepared.commit();
                 }
@@ -2148,14 +2183,14 @@ impl GameplaySlice {
             }
             ActionDecision::Break(_) => self
                 .host
-                .handle(OperatorIntent::Break {
+                .legacy_intent(OperatorIntent::Break {
                     actor_revision,
                     world_revision,
                     position: target,
                     expected: self.mapping.fill_state,
                 })
                 .map(Some)
-                .map_err(ActionRefusal::Model),
+                .map_err(|error| ActionRefusal::Model(authority_legacy_failure(error, self.host.position()))),
             ActionDecision::Started
             | ActionDecision::Aborted
             | ActionDecision::DirectionChanged => Ok(None),
@@ -2454,7 +2489,7 @@ impl GameplaySlice {
                 )
                 .map(SliceOutcome::Placed)
                 .map(Some)
-                .map_err(ActionRefusal::Model),
+                .map_err(|error| ActionRefusal::Model(authority_legacy_failure(error, self.host.position()))),
         };
         let changed = matches!(&result, Ok(Some(SliceOutcome::Placed(_))));
         candidate.commit();
@@ -2554,6 +2589,7 @@ impl GameplaySlice {
         id: i32,
         payload: &[u8],
     ) -> Result<GameplayReport, GameplaySliceError> {
+        self.host.check_mutation().map_err(authority_motion)?;
         if self.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }

@@ -1,6 +1,6 @@
 //! Original narrow preparation interface for the existing gameplay owner.
 //! This interface grants neither authentication nor clock/output admission.
-use crate::{slice::{SliceHost, NetworkRefusal}, motion_transaction as MT};
+use crate::{slice::{SliceHost, NetworkRefusal, OperatorIntent, SliceOutcome}, motion_transaction as MT};
 use ironleaf_integration::{
     actors::{ActorError, ActorView}, edit_owner::ChunkEditor, flat_initialization::FlatContext,
     fractional_survival::{self as F, ControlledAction, ControlledError, ControlledRequest,
@@ -30,6 +30,9 @@ type AE = AuthorityError;
 /// Implementations expose no mutable host, replacement or snapshot-adoption API.
 /// The driver alone owns time, framing, replay and complete output reservation.
 pub trait SessionAuthority: core::fmt::Debug {
+    /// Existing ground/legacy controller only. Borrowed controlled residents
+    /// refuse this route; it is not a mutable-host accessor.
+    fn legacy_intent(&mut self, intent: OperatorIntent) -> Result<SliceOutcome, AE>;
     fn borrow_controlled_snapshot(&self) -> Result<ControlledSnapshot<'_>,AE>;
     fn controlled_request(&self) -> Result<ControlledRequest,AE>;
     fn controlled_recipe_preview( &self, ) -> Result<Option<MatchedRecipe>,AE>;
@@ -83,6 +86,10 @@ pub trait SessionAuthority: core::fmt::Debug {
 }
 
 impl SessionAuthority for SliceHost {
+    fn legacy_intent(&mut self, intent: OperatorIntent) -> Result<SliceOutcome, AE> {
+        self.check_mutation()?;
+        SliceHost::handle(self, intent).map_err(AE::Action)
+    }
     fn borrow_controlled_snapshot(&self) -> Result<ControlledSnapshot<'_>,AE> {
         self.check_mutation()?;
         SliceHost::borrow_controlled_snapshot(self).map_err(AE::Controlled)

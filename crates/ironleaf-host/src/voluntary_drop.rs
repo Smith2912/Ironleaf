@@ -2,7 +2,7 @@
 //! No packet target, predicted stack or peer clock grants custody authority.
 use super::*;
 
-impl GameplaySlice {
+impl<A: SessionAuthority> GameplaySlice<A> {
     pub(super) fn drop_request(
         &mut self,
         request: &play_inventory_request::InventoryRequest,
@@ -127,7 +127,7 @@ impl GameplaySlice {
         let intent = self
             .host
             .drop_intent(source, count)
-            .map_err(GameplaySliceError::InventoryTransaction)?;
+            .map_err(authority_inventory)?;
         let candidate = match self.host.prepare_resource_drop(intent) {
             Ok(candidate) => candidate,
             Err(FractionalError::Ground(

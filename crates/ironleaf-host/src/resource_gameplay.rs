@@ -111,7 +111,7 @@ impl ActionTracking {
     }
 }
 
-impl GameplaySlice {
+impl<A: SessionAuthority> GameplaySlice<A> {
     pub fn last_mining_action(&self) -> Option<MiningActionTrace> {
         self.last_mining_action
     }
@@ -119,6 +119,8 @@ impl GameplaySlice {
         self.mining_actions
     }
 
+}
+impl GameplaySlice {
     /// Complete original resource controller with explicit tool and stationary
     /// dropped-item projection. Native selection remains an independent choice.
     pub fn new_resource_motion(
@@ -164,6 +166,8 @@ impl GameplaySlice {
         Ok(owner)
     }
 
+}
+impl<A: SessionAuthority> GameplaySlice<A> {
     /// Original stable per-ground-ID identity in this single-player chunk. The
     /// namespace UUID uses a custom-version nibble; it is not account identity.
     fn drop_identity(id: u64, player: i32) -> Result<(i32, [u8; 16]), GameplaySliceError> {
@@ -208,7 +212,7 @@ impl GameplaySlice {
     /// changes nothing and cannot block the ordinary motion clock indefinitely.
     pub(super) fn resource_entities_tick(&mut self) -> Result<bool, GameplaySliceError> {
         use ironleaf_java::item_entities::ItemEntityPacket as E;
-        for item in self.host.ground_items().iter().copied() {
+        for item in self.host.ground_items().map_err(authority_motion)?.iter().copied() {
             if !self.visible_drops[..self.visible_count].contains(&item.id) {
                 if self.visible_count >= self.visible_drops.len() {
                     return Err(GameplaySliceError::Mapping);
@@ -222,15 +226,15 @@ impl GameplaySlice {
             }
         }
         let mut ids = [0u64; 256];
-        let n = self.host.ground_items().len();
-        for (slot, item) in ids.iter_mut().zip(self.host.ground_items()) {
+        let n = self.host.ground_items().map_err(authority_motion)?.len();
+        for (slot, item) in ids.iter_mut().zip(self.host.ground_items().map_err(authority_motion)?) {
             *slot = item.id;
         }
         for ground_id in ids[..n].iter().copied() {
             let intent = self
                 .host
                 .pickup_intent(ground_id)
-                .map_err(GameplaySliceError::Motion)?;
+                .map_err(authority_motion)?;
             let state = self
                 .inventory_state
                 .checked_add(1)
@@ -244,22 +248,22 @@ impl GameplaySlice {
             };
             let candidate = match prepared {
                 Ok(value) => value,
-                Err(FractionalError::Reach) => continue,
-                Err(FractionalError::Harvest(
+                Err(AuthorityError::Model(FractionalError::Reach)) => continue,
+                Err(AuthorityError::Model(FractionalError::Harvest(
                     ironleaf_integration::mining_harvest::HarvestError::Pickup(
                         ironleaf_integration::ground_pickup::PickupError::Ground(
                             ironleaf_sim::ground_items::GroundItemError::PickupDelayed { .. },
                         ),
                     ),
-                )) => continue,
-                Err(FractionalError::Harvest(
+                ))) => continue,
+                Err(AuthorityError::Model(FractionalError::Harvest(
                     ironleaf_integration::mining_harvest::HarvestError::Pickup(
                         ironleaf_integration::ground_pickup::PickupError::Inventory(
                             ironleaf_integration::actors::ActorPickupError::Full,
                         ),
                     ),
-                )) => continue,
-                Err(error) => return Err(GameplaySliceError::Motion(error)),
+                ))) => continue,
+                Err(error) => return Err(authority_motion(error)),
             };
             let report = candidate.report();
             let inventory = Self::snapshot_for(
@@ -361,7 +365,7 @@ impl GameplaySlice {
         let intent = self
             .host
             .harvest_intent(sequence, target)
-            .map_err(GameplaySliceError::Motion)?;
+            .map_err(authority_motion)?;
         let packed = packed_position::pack(target.x, target.y, target.z)
             .map_err(|_| GameplaySliceError::Mapping)?;
         let block = OutputPacket::gameplay(
@@ -389,7 +393,7 @@ impl GameplaySlice {
         } else {
             self.host.prepare_resource_harvest(progress, intent)
         }
-        .map_err(GameplaySliceError::Motion)?;
+        .map_err(authority_motion)?;
         let report = candidate.report();
         if self.tool.is_none() && (report.drop.is_some() || report.tool.is_some()) {
             return Err(GameplaySliceError::Mapping);
@@ -613,7 +617,7 @@ impl GameplaySlice {
                         }
                     }
                 }
-                Err(GameplaySliceError::Motion(error)) => {
+                Err(authority_motion(error)) => {
                     Err(ActionRefusal::Model(FractionalFailure {
                         error,
                         correction: position,
