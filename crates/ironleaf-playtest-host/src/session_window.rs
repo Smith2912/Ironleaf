@@ -33,7 +33,7 @@ impl SessionWindow {
         policy: SessionPolicy,
         now: Instant,
     ) -> Result<Self, WindowError> {
-        if now.checked_duration_since(started).is_none() {
+        if now < started {
             return Err(WindowError::FutureOrigin);
         }
         let auth_duration = auth_deadline
@@ -71,7 +71,7 @@ impl SessionWindow {
     }
 
     pub(crate) fn check_live(self, now: Instant) -> Result<(), WindowError> {
-        if now.checked_duration_since(self.started).is_none() {
+        if now < self.started {
             return Err(WindowError::FutureOrigin);
         }
         if self.whole_deadline <= now {
@@ -149,10 +149,16 @@ mod tests {
     }
 
     #[test]
-    fn future_origin_zero_auth_and_inverted_order_are_refused() {
+    fn future_origin_zero_auth_and_inverted_order_are_refused() -> Result<(), WindowError> {
         let now = Instant::now();
         let auth = now + Duration::from_secs(10);
         let whole = now + Duration::from_secs(30);
+        let tiny_future = now + Duration::from_nanos(1);
+        assert!(tiny_future > now);
+        assert_eq!(
+            tiny_future.checked_duration_since(now),
+            Some(Duration::from_nanos(1))
+        );
         assert!(matches!(
             SessionWindow::checked(
                 now + Duration::from_nanos(1),
@@ -163,6 +169,41 @@ mod tests {
             ),
             Err(WindowError::FutureOrigin)
         ));
+        let window = SessionWindow::checked(now, auth, whole, SessionPolicy::Diagnostic, now)?;
+        let tiny_past = now
+            .checked_sub(Duration::from_nanos(1))
+            .ok_or(WindowError::Order)?;
+        assert!(tiny_past < now);
+        assert_eq!(
+            now.checked_duration_since(tiny_past),
+            Some(Duration::from_nanos(1))
+        );
+        assert_eq!(window.check_live(tiny_past), Err(WindowError::FutureOrigin));
+        assert_eq!(
+            window.check_actual(whole, SessionPolicy::Diagnostic, tiny_past),
+            Err(WindowError::FutureOrigin)
+        );
+        let portable_gap = Duration::from_millis(1);
+        let portable_future = now + portable_gap;
+        assert!(portable_future > now);
+        assert_eq!(portable_future.checked_duration_since(now), Some(portable_gap));
+        assert!(matches!(
+            SessionWindow::checked(
+                portable_future,
+                auth,
+                whole,
+                SessionPolicy::Diagnostic,
+                now
+            ),
+            Err(WindowError::FutureOrigin)
+        ));
+        let portable_past = now.checked_sub(portable_gap).ok_or(WindowError::Order)?;
+        assert!(portable_past < now);
+        assert_eq!(now.checked_duration_since(portable_past), Some(portable_gap));
+        assert_eq!(
+            window.check_live(portable_past),
+            Err(WindowError::FutureOrigin)
+        );
         assert!(matches!(
             SessionWindow::checked(now, now, whole, SessionPolicy::Diagnostic, now),
             Err(WindowError::Order)
@@ -181,6 +222,7 @@ mod tests {
             SessionWindow::checked(now, auth, now, SessionPolicy::Diagnostic, now),
             Err(WindowError::Order)
         ));
+        Ok(())
     }
 
     #[test]
