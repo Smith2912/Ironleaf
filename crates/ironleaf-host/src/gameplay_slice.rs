@@ -3447,7 +3447,9 @@ mod history_storage_tests {
     use super::*;
 
     #[test]
-    fn replay_owner_bounds_by_value_layout_and_reserves_fallibly_before_use() {
+    fn replay_owner_bounds_by_value_layout_and_reserves_fallibly_before_use()
+    -> Result<(), String>
+    {
         // The full16-entry value stays intact on the heap. Its parent controller
         // must not regain that array's previous by-value return/copy footprint.
         assert!(std::mem::size_of::<GameplaySlice>() <= 12_288);
@@ -3459,7 +3461,7 @@ mod history_storage_tests {
             Err(GameplaySliceError::AllocationCapacity)
         ));
         let mut history =
-            InventoryClickHistoryOwner::try_new().expect("bounded replay reservation");
+            InventoryClickHistoryOwner::try_new().map_err(|error| format!("{error:?}"))?;
         assert_eq!(history.stored.len(), 1);
         let pointer = history.stored.as_ptr();
         let capacity = history.stored.capacity();
@@ -3470,7 +3472,8 @@ mod history_storage_tests {
             let mut slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
             slots[index] = Some(Stack::tool(
                 ItemId(1037),
-                ironleaf_sim::inventory::ToolWear::new(index as u32, 131).expect("finite wear"),
+                ironleaf_sim::inventory::ToolWear::new(index as u32, 131)
+                    .map_err(|error| format!("{error:?}"))?,
             ));
             staged.entries[index] = Some(InventoryClickEntry {
                 key: InventoryClickKey {
@@ -3489,7 +3492,7 @@ mod history_storage_tests {
         staged.length = MAXIMUM_PIPELINED_INVENTORY_CLICKS;
         // Discarding a staged copy leaves the sole owner's full metadata intact.
         assert_eq!(history.length, 0);
-        let last = staged.entries[MAXIMUM_PIPELINED_INVENTORY_CLICKS - 1].expect("full candidate");
+        let last = staged.entries[MAXIMUM_PIPELINED_INVENTORY_CLICKS - 1].ok_or("full candidate")?;
         let complete = format!("{staged:?}");
         *history = staged;
         assert_eq!(history.length, MAXIMUM_PIPELINED_INVENTORY_CLICKS);
@@ -3499,5 +3502,6 @@ mod history_storage_tests {
         assert_eq!(history.stored.as_ptr(), pointer);
         assert_eq!(history.stored.capacity(), capacity);
         assert_eq!(format!("{history:?}"), expected);
+        Ok(())
     }
 }
