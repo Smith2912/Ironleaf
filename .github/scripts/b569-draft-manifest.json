@@ -1,0 +1,57 @@
+{
+  "schema": "ironleaf-reviewed-local-actions-draft-v3",
+  "status": "REVIEWED_LOCAL_DRAFT_NOT_EXECUTED",
+  "source": "b5694281a1e8c7dd65c86ec6367d20a19c72cad3",
+  "source_tree": "d56486fd33143d8e339351a59e5a5c606b44b971",
+  "job_count": 1,
+  "job_timeout_minutes": 45,
+  "helpers": [
+    {
+      "path": ".github/scripts/qualify_b569.py",
+      "bytes": 25932,
+      "sha256": "af570016ea756c8ec4b88700ced99d2f9ded24ae60ee5e53faf7dd433384430f"
+    },
+    {
+      "path": ".github/scripts/bootstrap_b569.sh",
+      "bytes": 5120,
+      "sha256": "52c7ad219ad2f040e32d0a5990a384e1a89860678c2d752146dc11b0d512f8fa"
+    },
+    {
+      "path": ".github/scripts/test_headroom_mock.py",
+      "bytes": 7282,
+      "sha256": "c1d27dd0cc435376941366770a6f9998fb167f40b5aa1240d94d917abcdb8151"
+    },
+    {
+      "path": ".github/scripts/test_supervision_mock.py",
+      "bytes": 11340,
+      "sha256": "68e7a3d6d20b9d629a3006dd38dde303f38d77338a1a38e7be751819e2ba4228"
+    }
+  ],
+  "workflow": {
+    "path": "B569_ACTIONS_DRAFT_V3/.github/workflows/b569-qualification.yml",
+    "bytes": 2714,
+    "sha256": "685efb1353addd91c2aa8564b1e428ea7c6fc1eae6ba51fa32cda89ca186410a"
+  },
+  "independent_static_review": {
+    "path": "B569_ACTIONS_V3_STATIC_REVIEW-20261020.json",
+    "bytes": 10155,
+    "sha256": "9065bc1f8f49f73a807efccfa0d5de75f97b0bf425b2b2ac044a9a5f776b9aec"
+  },
+  "local_regression": "26 pure model methods PASS:9 cgroup +17 allocation/process supervision; portable frozen original reader regression. No real Linux process/native/helper-main execution.",
+  "runtime_status": "NOT_RUN; third hosted job explicitly requires new approval",
+  "limits": {
+    "fresh_owned_total_bytes": 8589934592,
+    "evidence_bytes": 33554432,
+    "raw_console_bytes": 31457280,
+    "memory_admission_bytes": 536870912,
+    "memory_stop_bytes": 134217728,
+    "disk_stop_free_bytes": 536870912,
+    "per_command_max_seconds": 1200,
+    "bootstrap_max_seconds": 900,
+    "checks_max_seconds": 1685.9167,
+    "wall60_max_seconds": 120,
+    "jobs": 1
+  },
+  "scope": "One proposed new private branch codex/actions-qualification-b569-20261020-03; no automatic retry, paid fallback, merge, deployment, save or reference run",
+  "prior_attempt": "39535781180 terminal runner temp-file race and cleanup refusal; source/Rust/archive checks PASS, no product/native qualification started"
+}
