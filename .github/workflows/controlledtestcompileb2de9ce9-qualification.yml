@@ -1,22 +1,22 @@
-# LOCAL PROPOSAL ONLY. Publishing the reviewed fresh branch would trigger ONE job.
-name: Ironleaf exact testcompileb2de9ce9 Linux qualification
+# PROPOSAL ONLY: ROOT admission and fresh branch publication required.
+name: Ironleaf bounded executor metadata V2
 on:
   push:
-    branches: [codex/actions-qualification-controlledtestcompileb2de9ce9-20261021-01]
+    branches: [codex/actions-qualification-refmetadata-v2-20261021-01]
 permissions:
   contents: read
 cache-mode: none
 concurrency:
-  group: ironleaf-controlledtestcompileb2de9ce9-one-qualification-20261021
+  group: ironleaf-refmetadata-v2-one-job-20261021-01
   cancel-in-progress: false
 jobs:
-  qualification:
-    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event.created == true && github.run_attempt == 1 }}
+  metadata:
+    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event_name == 'push' && github.event.created == true && github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 5
     steps:
-      - name: Checkout the reviewed automation commit
-        timeout-minutes: 2
+      - name: Sparse checkout only the original metadata source and helpers
+        timeout-minutes: 1
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
@@ -25,43 +25,47 @@ jobs:
           persist-credentials: false
           submodules: false
           lfs: false
-      - name: Checkout only the exact accepted original source
-        timeout-minutes: 2
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: b2de9ce9e0228df5adc7d644bd7689f5dfd5226e
-          path: source
-          fetch-depth: 1
-          persist-credentials: false
-          submodules: false
-          lfs: false
-      - name: Verify the immutable proposal manifest and helper bytes
-        timeout-minutes: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/refmetadata-v2/probe_executor_metadata.py
+            /.github/scripts/refmetadata-v2/guard_models.py
+            /.github/scripts/refmetadata-v2/output_reserve_model.py
+            /.github/scripts/refmetadata-v2/run_metadata_job.py
+            /.github/scripts/refmetadata-v2/run-manifest.json
+      - name: Verify pins then run tiny models before bounded metadata collection
+        timeout-minutes: 4
         shell: bash
         run: |
-          python3 - <<'PYTHON'
-          import hashlib, json, pathlib
-          root = pathlib.Path('automation')
-          raw = (root / '.github/scripts/testcompileb2de9ce9-run-manifest.json').read_bytes()
-          assert hashlib.sha256(raw).hexdigest() == 'ff177f4adc799c0aa07d3f078add09eadcf02d6fe7100714500561a202fc43f8'
+          set -euo pipefail
+          /usr/bin/python3 -I -B - <<'PYTHON'
+          import hashlib, json
+          from pathlib import Path
+          root = Path('automation/.github/scripts/refmetadata-v2')
+          for directory, names in [(Path('automation'), {'.git', '.github'}),
+              (Path('automation/.github'), {'scripts'}),
+              (Path('automation/.github/scripts'), {'refmetadata-v2'}),
+              (root, {'probe_executor_metadata.py', 'guard_models.py', 'output_reserve_model.py', 'run_metadata_job.py', 'run-manifest.json'})]:
+              assert not directory.is_symlink() and directory.is_dir()
+              assert {item.name for item in directory.iterdir()} == names
+          assert all(not item.is_symlink() and item.is_file() for item in root.iterdir())
+          with (root / 'run-manifest.json').open('rb') as source:
+              raw = source.read(16385)
+          assert len(raw) == 1966
+          assert hashlib.sha256(raw).hexdigest() == '699c72e463b9c669b0f070ccbd02505128b2aa91ed6df94e772f85d99ae3856a'
           data = json.loads(raw)
-          assert data['status'] == 'PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_NEW_APPROVAL'
-          assert data['source'] == 'b2de9ce9e0228df5adc7d644bd7689f5dfd5226e'
-          assert data['source_tree'] == '11ddf2ad72f59d6ebc2867ae48ea0c618960da3b'
-          assert data['job_count'] == 1 and data['job_timeout_minutes'] == 45
+          assert data['status'] == 'PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_ROOT_ADMISSION'
+          assert data['job_count'] == 1 and data['job_timeout_minutes'] == 5
+          assert data['source_base_commit'] == '3f736152ebd7e020ba5619c22bb4ae3211d5f907'
+          assert data['branch'] == 'codex/actions-qualification-refmetadata-v2-20261021-01'
+          assert {x['name'] for x in data['helpers']} == {'probe_executor_metadata.py', 'guard_models.py', 'output_reserve_model.py', 'run_metadata_job.py'}
           for item in data['helpers']:
-              raw = (root / item['path']).read_bytes()
-              assert len(raw) == item['bytes']
-              assert hashlib.sha256(raw).hexdigest() == item['sha256']
-          print('Exact proposed helper bytes verified; original source and activation gates unchanged.')
+              with (root / item['name']).open('rb') as source:
+                  content = source.read(item['bytes'] + 1)
+              assert len(content) == item['bytes']
+              assert hashlib.sha256(content).hexdigest() == item['sha256']
+          print('Exact original metadata source/helper pins verified; collector not yet started.')
           PYTHON
-      - name: Bounded setup and exact source native qualification
-        timeout-minutes: 40
-        shell: bash
-        env:
-          SOURCE_DIR: ${{ github.workspace }}/source
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 -u automation/.github/scripts/qualify_testcompileb2de9ce9.py
-# No dispatch, schedule, matrix, services, environment secrets, uploads, cache,
-# package registry publication, self-hosted runner, automatic retry or deployment.
-# One 45-minute JOB cap includes checkout, verification, setup, checks and post-job work.
+          /usr/bin/python3 -I -B automation/.github/scripts/refmetadata-v2/run_metadata_job.py
+# One fresh-branch job only; no dispatch, schedule, matrix, services, environment
+# secrets, installs, actions upload, cache, runtime/reference launch or retry.
+# Five-minute JOB limit covers checkout, models, collection and post-job work.

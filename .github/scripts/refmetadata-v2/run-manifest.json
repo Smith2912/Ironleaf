@@ -1,0 +1,59 @@
+{
+  "schema": "ironleaf-metadata-job-run-manifest-v2",
+  "status": "PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_ROOT_ADMISSION",
+  "source_base_commit": "3f736152ebd7e020ba5619c22bb4ae3211d5f907",
+  "source_base_tree": "a2be60a9e2abf4639024f3ce82db049146cfc67f",
+  "branch": "codex/actions-qualification-refmetadata-v2-20261021-01",
+  "repository": "Smith2912/Ironleaf",
+  "probe_sha256": "e2730f5dea6f1a9ed77a95e0d2160a79fd3b572943d2c6f51113dfd81742e940",
+  "job_count": 1,
+  "runner": "ubuntu-24.04",
+  "job_timeout_minutes": 5,
+  "job_helper_seconds": 210,
+  "models_aggregate_seconds": 120,
+  "probe_supervisor_seconds": 70,
+  "probe_work_seconds": 58,
+  "probe_alarm_seconds": 60,
+  "helpers": [
+    {
+      "name": "probe_executor_metadata.py",
+      "bytes": 25473,
+      "sha256": "e2730f5dea6f1a9ed77a95e0d2160a79fd3b572943d2c6f51113dfd81742e940"
+    },
+    {
+      "name": "guard_models.py",
+      "bytes": 16371,
+      "sha256": "e4a8da49dd5b0e3caecdc58d6bf6ef6c59f4df19f2e62d678f22404eefa91d3b"
+    },
+    {
+      "name": "output_reserve_model.py",
+      "bytes": 7752,
+      "sha256": "e4952dda926523259b9a3fe4f3adc1295cd0d16874490fcc5c95dc860147a32d"
+    },
+    {
+      "name": "run_metadata_job.py",
+      "bytes": 8068,
+      "sha256": "d2ebec19ba05f392fbcde835edebf84efe28dafadf28becb793077800afa5c6a"
+    }
+  ],
+  "model_counts": {
+    "guards_pure": 14,
+    "guards_POSIX": 9,
+    "envelope_pure": 7,
+    "required_total": 30
+  },
+  "limits": {
+    "fixture_body_bytes_per_test": 65536,
+    "probe_stdout_bytes": 1048576,
+    "model_stdout_bytes_each": 131072,
+    "stderr_bytes_each": 16384,
+    "owned_framed_stdout_bytes": 2097152,
+    "frame_raw_chunk_bytes": 4096
+  },
+  "authority": "ROOT admission required before fresh branch creation/publication. No dispatch, runtime/reference attempt or retry permission.",
+  "qualifications": {
+    "runtime_admitted": false,
+    "provenance_attested": false,
+    "reference_attempt_started": false
+  }
+}
