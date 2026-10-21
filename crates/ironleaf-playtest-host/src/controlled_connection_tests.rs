@@ -130,7 +130,7 @@ fn connect(resident:&mut ResidentSurvivalSession)->Result<(Connection<'_>,Rc<Ref
     let bootstrap=CandidateBootstrap::new_controlled_motion(authority,bindings,MenuWireDeclaration::new(0x7e,0x7f,0x13,9).map_err(show)?,
         BootstrapSpec{player_id:1,seed:0,sea_level:0},BootstrapLimits{maximum_bytes:MAXIMUM_BOOTSTRAP_BYTES,
             chunk:CandidateChunkLimits{maximum_output_bytes:131072,maximum_cells:CHUNK_CELLS,maximum_comparisons:196608},
-            gameplay:GameplaySliceLimits{gameplay:GameplayLimits{maximum_payload_bytes:80},inventory:inventory_limits()}},
+            gameplay:GameplaySliceLimits{gameplay:GameplayLimits{maximum_payload_bytes:64},inventory:inventory_limits()}},
         FiniteCandidateChunkLimits{maximum_output_bytes:131072,maximum_cells:CHUNK_CELLS,maximum_comparisons:FINITE_CHUNK_COMPARISONS},
         &mut ProjectionCredits{cells:CHUNK_CELLS,comparisons:FINITE_CHUNK_COMPARISONS}).map_err(show)?;
     let trace=Rc::new(RefCell::new(Trace{write_cap:257,..Trace::default()}));
@@ -167,7 +167,7 @@ fn click(connection:&mut Connection<'_>,trace:&Rc<RefCell<Trace>>,slot:i16,butto
     Ok(bytes)
 }
 fn gameplay(connection:&mut Connection<'_>,trace:&Rc<RefCell<Trace>>,value:ServerboundGameplay)->Result<(),String>{
-    let payload=gameplay::encode_serverbound(&value,GameplayLimits{maximum_payload_bytes:80}).map_err(show)?;
+    let payload=gameplay::encode_serverbound(&value,GameplayLimits{maximum_payload_bytes:64}).map_err(show)?;
     inject(connection,trace,value.id(),payload.as_bytes())
 }
 fn mine(connection:&mut Connection<'_>,trace:&Rc<RefCell<Trace>>,target:BlockPos,sequence:&mut i32)->Result<(),String>{
