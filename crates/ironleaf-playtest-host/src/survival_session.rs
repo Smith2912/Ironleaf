@@ -558,6 +558,12 @@ mod saved_stamp_tests {
     // Fresh zero-material fixture isolates real control-only mutation. There are
     // no grants or acquired-item claims in this physics/stamp regression.
     pub(super) fn fixture() -> Result<(SliceHost, SurvivalSessionPolicy), String> {
+        fixture_with_config(|config| config)
+    }
+
+    pub(super) fn fixture_with_config(
+        configure: impl FnOnce(ControlledSurvivalConfig) -> ControlledSurvivalConfig,
+    ) -> Result<(SliceHost, SurvivalSessionPolicy), String> {
         let protected: Vec<_> = (0..4)
             .flat_map(|x| (0..4).map(move |z| (LocalBlockPos { x, y: 0, z }, BlockState(99))))
             .collect();
@@ -579,7 +585,7 @@ mod saved_stamp_tests {
         .map_err(show)?
         .with_protected_solid(BlockState(99))
         .map_err(show)?;
-        let config = ControlledSurvivalConfig::new(profile);
+        let config = configure(ControlledSurvivalConfig::new(profile));
         let context = FlatContext {
             dimension_id: 0,
             biome_id: 0,

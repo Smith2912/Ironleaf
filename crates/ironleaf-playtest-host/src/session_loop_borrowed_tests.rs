@@ -12,7 +12,11 @@ use ironleaf_host::{
     gameplay_slice::{GameplaySliceLimits, MenuWireDeclaration},
     survival_projection::FiniteSurvivalBindings,
 };
-use ironleaf_integration::section_projection::{ProjectionCredits, StateMapping};
+use ironleaf_integration::{
+    fractional_survival::ControlledMiningRules,
+    mining_progress::MiningTiming,
+    section_projection::{ProjectionCredits, StateMapping},
+};
 use ironleaf_java::driver::{
     BoundedTransport, CandidateTransport, ReadResult, TransportFault, WriteResult,
 };
@@ -32,7 +36,15 @@ fn show(error: impl fmt::Debug) -> String {
     format!("{error:?}")
 }
 fn resident() -> Result<ResidentSurvivalSession, String> {
-    let (owner, policy) = saved_stamp_tests::fixture()?;
+    let timing = MiningTiming::new(1, 1).map_err(show)?;
+    let (owner, policy) = saved_stamp_tests::fixture_with_config(|config| {
+        config.with_mining(ControlledMiningRules {
+            log: timing,
+            wooden_stone: timing,
+            stone_stone: timing,
+            pickup_delay: 0,
+        })
+    })?;
     let owner = owner
         .with_policy(ironleaf_session_policy::SessionPolicy::Railway60)
         .map_err(show)?;
@@ -40,6 +52,9 @@ fn resident() -> Result<ResidentSurvivalSession, String> {
         owner.policy(),
         ironleaf_session_policy::SessionPolicy::Railway60
     );
+    owner
+        .controlled_mining_progress()
+        .map_err(|error| format!("driver fixture mining progress: {error:?}"))?;
     for _ in 0..32 {
         let root = std::env::temp_dir().join(format!(
             "ironleaf-driver-{}-{}",
