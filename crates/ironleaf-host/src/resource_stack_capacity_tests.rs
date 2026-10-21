@@ -306,7 +306,7 @@ fn sixty_four_boundary_keeps_remainder_and_failed_output_or_forged_claims_keep_c
     let before = physical(&owner)?;
     let wire = owner.inventory_state();
     let inputs = owner.accepted_inputs();
-    let history = owner.inventory_clicks;
+    let history = *owner.inventory_clicks;
     owner.limits.inventory.maximum_payload_bytes = 1;
     assert!(matches!(
         owner.trusted_payload(0x12, &bytes),

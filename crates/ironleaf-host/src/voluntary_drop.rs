@@ -74,7 +74,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let mut history = if current {
             InventoryClickHistory::EMPTY
         } else {
-            self.inventory_clicks
+            *self.inventory_clicks
         };
         let mapping = self.mapping;
         let tool = self.tool;
@@ -117,7 +117,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 });
                 history.length += 1;
             }
-            self.inventory_clicks = history;
+            *self.inventory_clicks = history;
             self.inventory_state = state;
             self.install(&[packet]);
             return Ok(GameplayReport::InventoryApplied { state_id: state });
@@ -196,7 +196,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         self.visible_drops[self.visible_count] = item.id;
         self.visible_count += 1;
         self.sequence.cancel_mining();
-        self.inventory_clicks = history;
+        *self.inventory_clicks = history;
         self.inventory_state = state;
         self.install(&packets);
         Ok(GameplayReport::InventoryApplied { state_id: state })

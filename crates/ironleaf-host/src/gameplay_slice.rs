@@ -278,6 +278,44 @@ impl InventoryClickHistory {
             .any(|entry| entry.key == key)
     }
 }
+/// One complete bounded replay history, allocated once before controller
+/// publication. The Vec always has exactly one element; only the existing Copy
+/// history is staged per action. No transaction allocates or replaces this owner.
+struct InventoryClickHistoryOwner {
+    stored: Vec<InventoryClickHistory>,
+}
+impl InventoryClickHistoryOwner {
+    fn try_new() -> Result<Self, GameplaySliceError> {
+        Self::try_with_reservation(1)
+    }
+    // Production requests exactly one element. The private test supplies an
+    // impossible reservation to exercise the allocator's fallible error path.
+    fn try_with_reservation(reservation: usize) -> Result<Self, GameplaySliceError> {
+        let mut stored = Vec::new();
+        stored
+            .try_reserve_exact(reservation.max(1))
+            .map_err(|_| GameplaySliceError::AllocationCapacity)?;
+        stored.push(InventoryClickHistory::EMPTY);
+        Ok(Self { stored })
+    }
+}
+impl std::ops::Deref for InventoryClickHistoryOwner {
+    type Target = InventoryClickHistory;
+    fn deref(&self) -> &Self::Target {
+        &self.stored[0]
+    }
+}
+impl std::ops::DerefMut for InventoryClickHistoryOwner {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.stored[0]
+    }
+}
+impl std::fmt::Debug for InventoryClickHistoryOwner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.stored[0], f)
+    }
+}
+
 // Keep all 16 complete semantic entries, including typed wear in each of 41 slots.
 // No hashing, eviction or weakened replay identity substitutes for this bound.
 // The explicit authored value-width budget grows from10 to20KiB; no queue count
@@ -325,6 +363,7 @@ pub struct GameplaySliceLimits {
 }
 #[derive(Debug)]
 pub enum GameplaySliceError {
+    AllocationCapacity,
     AuthorityFrozen,
     AuthorityIdentity,
     AuthorityPolicy,
@@ -656,7 +695,7 @@ pub struct GameplaySlice<A: SessionAuthority = OwnedSliceAuthority> {
     flags: u8,
     selected: u8,
     inventory_state: i32,
-    inventory_clicks: InventoryClickHistory,
+    inventory_clicks: InventoryClickHistoryOwner,
     inventory_drag: Option<InventoryDrag>,
     last_inventory_refusal: Option<InventoryRefusal>,
     last_inventory_refusal_request: Option<InventoryRefusalRequest>,
@@ -940,7 +979,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         publication.commit();
         self.sequence.cancel_mining();
         self.inventory_state = next.state_id();
-        self.inventory_clicks = InventoryClickHistory::EMPTY;
+        *self.inventory_clicks = InventoryClickHistory::EMPTY;
         self.close_pending = false;
         if let Some(close) = close {
             self.install(&[close, content]);
@@ -1018,7 +1057,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let mut history = if current {
             InventoryClickHistory::EMPTY
         } else {
-            self.inventory_clicks
+            *self.inventory_clicks
         };
         if history.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
             return self.refuse_inventory(InventoryRefusal::HistoryExhausted);
@@ -1119,7 +1158,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         candidate.commit();
         publication.commit();
         self.sequence.cancel_mining();
-        self.inventory_clicks = history;
+        *self.inventory_clicks = history;
         self.inventory_state = next.state_id();
         self.install(&[packet]);
         Ok(GameplayReport::InventoryApplied {
@@ -1164,6 +1203,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         controlled: Option<ControlledProtocol>,
     ) -> Result<Self, GameplaySliceError> {
         Self::validate_mapping(&host, mapping)?;
+        let inventory_clicks = InventoryClickHistoryOwner::try_new()?;
         let owner = Self {
             host,
             controlled,
@@ -1186,7 +1226,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             flags: 0,
             selected: 0,
             inventory_state: 0,
-            inventory_clicks: InventoryClickHistory::EMPTY,
+            inventory_clicks,
             inventory_drag: None,
             last_inventory_refusal: None,
             last_inventory_refusal_request: None,
@@ -1825,7 +1865,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let mut history = if current {
             InventoryClickHistory::EMPTY
         } else {
-            self.inventory_clicks
+            *self.inventory_clicks
         };
         let candidate = self
             .host
@@ -1879,7 +1919,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         history.length += 1;
         // All output and history admission preceded either publication.
         candidate.commit();
-        self.inventory_clicks = history;
+        *self.inventory_clicks = history;
         self.inventory_state = state;
         self.install(&[packet]);
         Ok(GameplayReport::InventoryApplied { state_id: state })
@@ -2904,7 +2944,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             // encodes its complete snapshot before committing any custody.
             self.transact_inventory(InventoryAction::SwapOffhand { slot })?;
             self.sequence.cancel_mining();
-            self.inventory_clicks = InventoryClickHistory::EMPTY;
+            *self.inventory_clicks = InventoryClickHistory::EMPTY;
             return Ok(GameplayReport::Action {
                 sequence: 0,
                 result: Ok(None),
@@ -3195,7 +3235,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             let packet = Self::controlled_content(&projection, next, self.limits.inventory)?;
             publication.commit();
             self.inventory_state = next.state_id();
-            self.inventory_clicks = InventoryClickHistory::EMPTY;
+            *self.inventory_clicks = InventoryClickHistory::EMPTY;
             self.install(&[packet]);
             return Ok(());
         }
@@ -3205,7 +3245,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let packet = self.snapshot(state, self.count()?)?;
         self.inventory_state = state;
-        self.inventory_clicks = InventoryClickHistory::EMPTY;
+        *self.inventory_clicks = InventoryClickHistory::EMPTY;
         self.install(&[packet]);
         Ok(())
     }
@@ -3401,3 +3441,56 @@ mod motion_controller_tests;
 #[cfg(test)]
 #[path = "resource_controller_tests.rs"]
 mod resource_controller_tests;
+
+#[cfg(test)]
+mod history_storage_tests {
+    use super::*;
+
+    #[test]
+    fn replay_owner_bounds_by_value_layout_and_reserves_fallibly_before_use() {
+        // The full16-entry value stays intact on the heap. Its parent controller
+        // must not regain that array's previous by-value return/copy footprint.
+        assert!(std::mem::size_of::<GameplaySlice>() <= 12_288);
+        assert!(std::mem::size_of::<InventoryClickHistoryOwner>() <= 3 * std::mem::size_of::<usize>());
+        assert!(matches!(
+            InventoryClickHistoryOwner::try_with_reservation(usize::MAX),
+            Err(GameplaySliceError::AllocationCapacity)
+        ));
+        let mut history = InventoryClickHistoryOwner::try_new().expect("bounded replay reservation");
+        assert_eq!(history.stored.len(), 1);
+        let pointer = history.stored.as_ptr();
+        let capacity = history.stored.capacity();
+        let expected = format!("{:?}", InventoryClickHistory::EMPTY);
+        assert_eq!(format!("{history:?}"), expected);
+        let mut staged = *history;
+        for index in 0..MAXIMUM_PIPELINED_INVENTORY_CLICKS {
+            let mut slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
+            slots[index] = Some(Stack::tool(ItemId(1037),
+                ironleaf_sim::inventory::ToolWear::new(index as u32, 131).expect("finite wear")));
+            staged.entries[index] = Some(InventoryClickEntry {
+                key: InventoryClickKey {
+                    base_state: 0,
+                    action: InventoryClickAction::Transaction(InventoryAction::QuickMove { slot: index }),
+                    owned_slots: MAXIMUM_OWNED_INVENTORY_SLOTS as u8,
+                    slots,
+                    cursor: None,
+                    controlled: None,
+                },
+                published_state: index as i32 + 1,
+            });
+        }
+        staged.length = MAXIMUM_PIPELINED_INVENTORY_CLICKS;
+        // Discarding a staged copy leaves the sole owner's full metadata intact.
+        assert_eq!(history.length, 0);
+        let last = staged.entries[MAXIMUM_PIPELINED_INVENTORY_CLICKS - 1].expect("full candidate");
+        let complete = format!("{staged:?}");
+        *history = staged;
+        assert_eq!(history.length, MAXIMUM_PIPELINED_INVENTORY_CLICKS);
+        assert!(history.contains(last.key));
+        assert_eq!(format!("{history:?}"), complete);
+        *history = InventoryClickHistory::EMPTY;
+        assert_eq!(history.stored.as_ptr(), pointer);
+        assert_eq!(history.stored.capacity(), capacity);
+        assert_eq!(format!("{history:?}"), expected);
+    }
+}

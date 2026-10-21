@@ -173,7 +173,7 @@ fn drop_output_failure_keeps_all_owners_history_drag_and_mining_unchanged() -> R
     success(act(&mut owner, 0, 5)?)?;
     drain(&mut owner);
     let before = state(&owner)?;
-    let history = owner.inventory_clicks;
+    let history = *owner.inventory_clicks;
     let complete_history = format!("{history:?}");
     owner.limits.inventory.maximum_payload_bytes = 0;
     assert!(send(&mut owner, action(4, 0)?).is_err());

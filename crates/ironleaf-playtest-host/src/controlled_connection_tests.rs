@@ -2352,3 +2352,48 @@ fn framed_partial_output_failure_keeps_committed_ground_item_for_reconnect_picku
     resumed.release_closed().map_err(|(_, error)| show(error))?;
     Ok(())
 }
+
+#[test]
+fn framed_full_sixteen_entry_pipeline_preserves_one_earned_item_and_refuses_seventeenth() -> Result<(), String> {
+    let mut resident = earned_resident()?;
+    let (mut connection, trace) = connect(&mut resident)?;
+    let mut sequence = 0;
+    mine(&mut connection, &trace, position(1, 1, 2), &mut sequence)?;
+    let base_state = content(&trace)?.content.state_id;
+    let mut occupied = 36i16;
+    for step in 0..16 {
+        let mut before = content(&trace)?;
+        before.content.state_id = base_state; // One original pipelined window.
+        let (slot, edits, cursor) = if step % 2 == 0 {
+            (occupied, vec![(occupied as usize, None)], item(101, 1))
+        } else {
+            occupied = 9 + (step / 2) as i16;
+            (occupied, vec![(occupied as usize, item(101, 1))], None)
+        };
+        let packet = predicted_click(&before, slot, 0, 0, &edits, cursor).0;
+        inject(&mut connection, &trace, 0x12, &packet)?;
+        assert_eq!(connection.bootstrap().gameplay().inventory_state(), base_state + step + 1);
+        let view = connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
+        assert_eq!(view.actor().inventory.slots().iter().flatten().map(|stack| stack.count()).sum::<u32>()
+            + view.menu().cursor().map_or(0, |stack| stack.count()), 1);
+    }
+    let before = SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?);
+    let mut old = content(&trace)?;
+    old.content.state_id = base_state;
+    let packet = predicted_click(&old, occupied, 0, 0, &[(occupied as usize, None)], item(101, 1)).0;
+    inject(&mut connection, &trace, 0x12, &packet)?;
+    assert_eq!(connection.bootstrap().gameplay().last_inventory_refusal(),
+        Some(ironleaf_host::gameplay_slice::InventoryRefusal::HistoryExhausted));
+    assert_eq!(SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?), before);
+    // A fresh publication starts the next valid window; no key was evicted to
+    // accept the old seventeenth request and no earned item was duplicated.
+    click(&mut connection, &trace, occupied, 0, 0, &[(occupied as usize, None)], item(101, 1))?;
+    close_menu(&mut connection, &trace)?;
+    let view = connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
+    assert!(view.menu().cursor().is_none());
+    assert_eq!(view.actor().inventory.slots().iter().flatten().map(|stack| stack.count()).sum::<u32>(), 1);
+    drop(view);
+    connection.close();
+    connection.release_closed().map_err(|(_, error)| show(error))?;
+    Ok(())
+}
