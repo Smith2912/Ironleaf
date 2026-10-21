@@ -870,7 +870,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             }
         } else { Err(ActionRefusal::UnsupportedItemUse) };
         if result.is_err() {
-            if value.sequence > 0 {
+            let receipted = matches!(&self.sequence, ActionTracking::Resource(progress) if progress.last_sequence() == Some(value.sequence));
+            if value.sequence > 0 && !receipted {
                 self.sequence.stage_receipt(value.sequence).map_err(GameplaySliceError::Sequence)?.commit();
             }
             if let Some(packet) = current { self.install(&[packet]); }

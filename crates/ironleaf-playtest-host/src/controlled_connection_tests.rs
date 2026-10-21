@@ -319,7 +319,9 @@ fn framed_eof_retains_table_and_cursor_then_recovery_only_withdraws_before_close
     }
     let request=connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?.menu().revision();
     let before=SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?);
-    trace.borrow_mut().eof=true;for _ in 0..16{if connection.is_closed(){break;}connection.poll().map_err(show)?;}
+    trace.borrow_mut().eof=true;for _ in 0..16{if connection.is_closed(){break;}
+        match connection.poll(){Ok(_)=>{},Err(ironleaf_host::diagnostic_connection::DiagnosticError::Eof)=>{},Err(error)=>return Err(show(error))}}
+
     assert!(connection.is_closed());connection.release_closed().map_err(|(_,error)|show(error))?;
     let retained=resident.shared_snapshot().map_err(show)?;
     assert_eq!(retained.context(),ironleaf_integration::fractional_survival::ControlledMenuContext::RetainedTable);
@@ -339,4 +341,23 @@ fn framed_eof_retains_table_and_cursor_then_recovery_only_withdraws_before_close
     let view=recovery.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
     assert!(view.table().is_empty());assert!(view.menu().cursor().is_none());assert_eq!(view.actor().inventory.slots()[0].map(|stack|stack.count()),Some(6));drop(view);
     recovery.close();recovery.release_closed().map_err(|(_,error)|show(error))?;Ok(())
+}
+
+#[test]
+fn framed_early_finish_without_delayed_policy_consumes_one_receipt_and_keeps_next_sequence_usable()->Result<(),String>{
+    let mut resident=earned_resident()?;let(mut connection,trace)=connect(&mut resident)?;
+    let target=position(1,1,2);let packed=ironleaf_java::packed_position::pack(target.x,target.y,target.z).map_err(show)?;
+    let initial=SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?);
+    gameplay(&mut connection,&trace,ServerboundGameplay::Action(PlayerAction{action:0,packed_position:packed,face:1,sequence:1}))?;
+    gameplay(&mut connection,&trace,ServerboundGameplay::Action(PlayerAction{action:3,packed_position:packed,face:1,sequence:2}))?;
+    assert_eq!(connection.bootstrap().gameplay().pending_ack(),Some(2));
+    assert_eq!(SavedSourceStamp::observe(&connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?),initial);
+    gameplay(&mut connection,&trace,ServerboundGameplay::Action(PlayerAction{action:0,packed_position:packed,face:1,sequence:3}))?;
+    assert_eq!(connection.bootstrap().gameplay().pending_ack(),Some(3));
+    connection.tick().map_err(show)?;pump(&mut connection)?;
+    gameplay(&mut connection,&trace,ServerboundGameplay::Action(PlayerAction{action:3,packed_position:packed,face:1,sequence:4}))?;
+    connection.tick().map_err(show)?;pump(&mut connection)?;
+    assert_eq!(content(&trace)?.content.slots[36],item(101,1));
+    assert_eq!(trace.borrow().actions,4);
+    connection.close();connection.release_closed().map_err(|(_,error)|show(error))?;Ok(())
 }
