@@ -123,6 +123,17 @@ fn earned_resident() -> Result<ResidentSurvivalSession, String> {
     earned_resident_with_delayed(false)
 }
 fn earned_resident_with_delayed(delayed: bool) -> Result<ResidentSurvivalSession, String> {
+    earned_resident_from_source(
+        delayed,
+        &[(1, 1, 2), (1, 2, 2), (2, 1, 1)],
+        &[(3, 1, 2), (3, 2, 2), (3, 1, 3), (3, 1, 1)],
+    )
+}
+fn earned_resident_from_source(
+    delayed: bool,
+    logs: &[(u8, i32, u8)],
+    stone: &[(u8, i32, u8)],
+) -> Result<ResidentSurvivalSession, String> {
     let items = SurvivalItems {
         log: ItemId(101),
         planks: ItemId(102),
@@ -161,17 +172,34 @@ fn earned_resident_with_delayed(delayed: bool) -> Result<ResidentSurvivalSession
     };
     let protected: Vec<_> = (0..16)
         .flat_map(|x| (0..16).map(move |z| (LocalBlockPos { x, y: 0, z }, BlockState(99))))
+        .filter(|(p, _)| !logs.contains(&(p.x, p.y, p.z)))
         .collect();
     let mut entries = protected.clone();
     entries.extend(
-        [(1, 1, 2), (1, 2, 2), (2, 1, 1)]
-            .map(|(x, y, z)| (LocalBlockPos { x, y, z }, BlockState(10))),
+        logs.iter()
+            .map(|&(x, y, z)| (LocalBlockPos { x, y, z }, BlockState(10))),
     );
     entries.extend(
-        [(3, 1, 2), (3, 2, 2), (3, 1, 3), (3, 1, 1)]
-            .map(|(x, y, z)| (LocalBlockPos { x, y, z }, BlockState(11))),
+        stone
+            .iter()
+            .map(|&(x, y, z)| (LocalBlockPos { x, y, z }, BlockState(11))),
     );
     entries.sort_by_key(|entry| entry.0);
+    let source_budget = entries
+        .iter()
+        .try_fold(MaterialUnits::default(), |sum, (_, state)| {
+            let units = profile.block_units(*state);
+            Ok::<_, String>(MaterialUnits {
+                wood: sum
+                    .wood
+                    .checked_add(units.wood)
+                    .ok_or("source wood overflow")?,
+                stone: sum
+                    .stone
+                    .checked_add(units.stone)
+                    .ok_or("source stone overflow")?,
+            })
+        })?;
     let editor = ChunkEditor::new(
         ironleaf_world::ChunkSnapshot {
             position: ChunkPos { x: 0, z: 0 },
@@ -206,7 +234,7 @@ fn earned_resident_with_delayed(delayed: bool) -> Result<ResidentSurvivalSession
             config,
             context,
             chunk: ChunkPos { x: 0, z: 0 },
-            source_budget: MaterialUnits { wood: 24, stone: 4 },
+            source_budget,
         },
         &protected,
         template.limits,
@@ -219,7 +247,7 @@ fn earned_resident_with_delayed(delayed: bool) -> Result<ResidentSurvivalSession
             .map_err(show)?
             .resources()
             .source,
-        MaterialUnits { wood: 24, stone: 4 }
+        source_budget
     );
     ResidentSurvivalSession::adopt_initial(
         store()?,
@@ -3274,5 +3302,508 @@ fn framed_controlled_drag_history_fifteen_sixteen_seventeen_and_failed_end_keep_
         connection.close();
         connection.release_closed().map_err(|(_, e)| show(e))?;
     }
+    Ok(())
+}
+
+// D01 count oracles. Authored world cells are the only material source; each
+// resulting stack is earned through the existing framed mining/crafting driver.
+fn assert_drag_count_materials(
+    connection: &Connection<'_>,
+    expected: MaterialUnits,
+) -> Result<(), String> {
+    let view = connection
+        .bootstrap()
+        .gameplay()
+        .controlled_snapshot()
+        .map_err(show)?;
+    let resources = view.resources();
+    assert_eq!(resources.source, expected);
+    assert_eq!(resources.destroyed, MaterialUnits::default());
+    assert_eq!(resources.tools, [Default::default(); 2]);
+    assert_eq!(view.actor().inventory.max_count(), 64);
+    let world = view.world().capture_projection_source(4096).map_err(show)?;
+    assert_eq!(world.default_state, BlockState(0));
+    let mut actual = MaterialUnits::default();
+    let mut add = |units: MaterialUnits| -> Result<(), String> {
+        actual.wood = actual
+            .wood
+            .checked_add(units.wood)
+            .ok_or("wood sum overflow")?;
+        actual.stone = actual
+            .stone
+            .checked_add(units.stone)
+            .ok_or("stone sum overflow")?;
+        Ok(())
+    };
+    for (_, state) in world.entries {
+        add(resources.profile.block_units(state))?;
+    }
+    for stack in view
+        .actor()
+        .inventory
+        .slots()
+        .iter()
+        .copied()
+        .chain([view.menu().cursor()])
+        .chain(view.table().cells().iter().copied())
+        .chain(
+            view.ground()
+                .items()
+                .iter()
+                .map(|ground| Some(ground.stack)),
+        )
+        .flatten()
+    {
+        add(resources.profile.stack_units(stack).map_err(show)?)?;
+    }
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
+fn framed_controlled_drag_source_variant_preserves_original_default_fixture() -> Result<(), String>
+{
+    // Independent original literals: the source parameterization must not
+    // change any of the old fourteen tests' default source or protected floor.
+    let mut entries: Vec<_> = (0..16)
+        .flat_map(|x| (0..16).map(move |z| (LocalBlockPos { x, y: 0, z }, BlockState(99))))
+        .collect();
+    entries.extend(
+        [(1, 1, 2), (1, 2, 2), (2, 1, 1)]
+            .map(|(x, y, z)| (LocalBlockPos { x, y, z }, BlockState(10))),
+    );
+    entries.extend(
+        [(3, 1, 2), (3, 2, 2), (3, 1, 3), (3, 1, 1)]
+            .map(|(x, y, z)| (LocalBlockPos { x, y, z }, BlockState(11))),
+    );
+    entries.sort_by_key(|entry| entry.0);
+    let expected = ironleaf_world::ChunkSnapshot {
+        position: ChunkPos { x: 0, z: 0 },
+        default_state: BlockState(0),
+        entries,
+    };
+    for delayed in [false, true] {
+        let mut resident = earned_resident_with_delayed(delayed)?;
+        let (mut connection, trace) = connect(&mut resident)?;
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
+        assert_eq!(
+            view.world().capture_projection_source(4096).map_err(show)?,
+            expected
+        );
+        assert_eq!(view.actor().position, position(2, 1, 2));
+        assert_eq!(
+            view.actor().inventory,
+            &Inventory::new(41, 41, 64).map_err(show)?
+        );
+        assert_eq!(view.menu().cursor(), None);
+        assert!(view.table().is_empty());
+        assert!(view.ground().items().is_empty());
+        assert!(view.motion().is_some());
+        let timing = MiningTiming::new(1, 1).map_err(show)?;
+        let timing = if delayed {
+            timing.with_delayed_completion(2, 2).map_err(show)?
+        } else {
+            timing
+        };
+        assert_eq!(
+            view.config(),
+            ControlledSurvivalConfig::new(view.resources().profile).with_mining(
+                ControlledMiningRules {
+                    log: timing,
+                    wooden_stone: timing,
+                    stone_stone: timing,
+                    pickup_delay: 0
+                }
+            )
+        );
+        drop(view);
+        assert!(content(&trace)?.content.slots.iter().all(Option::is_none));
+        assert_drag_count_materials(&connection, MaterialUnits { wood: 24, stone: 4 })?;
+        connection.close();
+        connection.release_closed().map_err(|(_, e)| show(e))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn framed_controlled_drag_five_over_three_keeps_literal_remainder() -> Result<(), String> {
+    for button in [0, 4] {
+        let mut resident = earned_resident()?;
+        let (mut connection, trace) = connect(&mut resident)?;
+        assert_drag_count_materials(&connection, MaterialUnits { wood: 24, stone: 4 })?;
+        earn_table(&mut connection, &trace, &mut 0)?;
+        click(
+            &mut connection,
+            &trace,
+            36,
+            0,
+            0,
+            &[(36, None)],
+            item(102, 6),
+        )?;
+        click(
+            &mut connection,
+            &trace,
+            9,
+            1,
+            0,
+            &[(9, item(102, 1))],
+            item(102, 5),
+        )?;
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
+        let world = view.world().capture_projection_source(4096).map_err(show)?;
+        let ground = view.ground().try_snapshot().map_err(show)?;
+        let table = view.table().clone();
+        let resources = view.resources();
+        drop(view);
+        drag_intent(&mut connection, &trace, -999, button)?;
+        for slot in [1, 3, 45] {
+            drag_intent(&mut connection, &trace, slot, button + 1)?;
+        }
+        click(
+            &mut connection,
+            &trace,
+            -999,
+            button + 2,
+            5,
+            &[
+                (1, item(102, 1)),
+                (3, item(102, 1)),
+                (45, item(102, 1)),
+                (0, item(103, 4)),
+            ],
+            item(102, 2),
+        )?;
+        let wire = content(&trace)?;
+        assert_eq!(wire.content.slots[9], item(102, 1));
+        assert_eq!(wire.content.slots[37], item(103, 4));
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
+        assert_eq!(
+            view.world().capture_projection_source(4096).map_err(show)?,
+            world
+        );
+        assert_eq!(view.ground().try_snapshot().map_err(show)?, ground);
+        assert_eq!(view.table(), &table);
+        assert_eq!(view.resources().source, resources.source);
+        assert_eq!(view.resources().destroyed, resources.destroyed);
+        assert_eq!(view.resources().tools, resources.tools);
+        assert_eq!(
+            view.actor()
+                .inventory
+                .slots()
+                .iter()
+                .flatten()
+                .filter(|s| s.item() == ItemId(102))
+                .map(|s| s.count())
+                .sum::<u32>(),
+            4
+        );
+        assert_eq!(
+            view.menu().cursor().map(|s| (s.item(), s.count())),
+            Some((ItemId(102), 2))
+        );
+        drop(view);
+        assert_drag_count_materials(&connection, MaterialUnits { wood: 24, stone: 4 })?;
+        connection.close();
+        connection.release_closed().map_err(|(_, e)| show(e))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn framed_controlled_drag_earned_sixty_eight_planks_clips_without_redistribution()
+-> Result<(), String> {
+    let mut logs = Vec::new();
+    for y in 0..=1 {
+        for x in 1..=3 {
+            for z in 1..=3 {
+                if (x, z) != (2, 2) {
+                    logs.push((x, y, z));
+                }
+            }
+        }
+    }
+    logs.push((1, 2, 2));
+    assert_eq!(logs.len(), 17);
+    let mut resident = earned_resident_from_source(false, &logs, &[])?;
+    let (mut connection, trace) = connect(&mut resident)?;
+    assert_drag_count_materials(
+        &connection,
+        MaterialUnits {
+            wood: 136,
+            stone: 0,
+        },
+    )?;
+    let view = connection
+        .bootstrap()
+        .gameplay()
+        .controlled_snapshot()
+        .map_err(show)?;
+    assert_eq!(view.actor().position, position(2, 1, 2));
+    assert!(view.actor().inventory.slots().iter().all(Option::is_none));
+    assert_eq!(
+        view.motion().ok_or("source motion")?.position,
+        [2.5, 1.0, 2.5]
+    );
+    assert_eq!(view.menu().cursor(), None);
+    assert!(view.table().is_empty());
+    assert!(view.ground().items().is_empty());
+    assert_eq!(
+        view.world().block(position(2, 0, 2)).map_err(show)?,
+        BlockState(99)
+    );
+    let initial_world = view.world().capture_projection_source(4096).map_err(show)?;
+    assert_eq!(
+        initial_world
+            .entries
+            .iter()
+            .filter(|(_, s)| *s == BlockState(10))
+            .count(),
+        17
+    );
+    assert_eq!(
+        initial_world
+            .entries
+            .iter()
+            .filter(|(_, s)| *s == BlockState(99))
+            .count(),
+        248
+    );
+    drop(view);
+    let mut sequence = 0;
+    for &(x, y, z) in &logs {
+        // Existing pickup radius is 2 from fractional spawn [2.5, 1.0, 2.5].
+        let d2 = (f64::from(x) - 2.0).powi(2)
+            + (f64::from(y) - 0.5).powi(2)
+            + (f64::from(z) - 2.0).powi(2);
+        assert!(d2 <= 3.25);
+        mine(
+            &mut connection,
+            &trace,
+            position(i32::from(x), y, i32::from(z)),
+            &mut sequence,
+        )?;
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
+        assert_eq!(
+            view.motion().ok_or("mining motion")?.position,
+            [2.5, 1.0, 2.5]
+        );
+    }
+    assert_eq!(content(&trace)?.content.slots[36], item(101, 17));
+    assert_drag_count_materials(
+        &connection,
+        MaterialUnits {
+            wood: 136,
+            stone: 0,
+        },
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        36,
+        0,
+        0,
+        &[(36, None)],
+        item(101, 17),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        1,
+        0,
+        0,
+        &[(1, item(101, 17)), (0, item(102, 4))],
+        None,
+    )?;
+    for remaining in (1..=16).rev() {
+        click(
+            &mut connection,
+            &trace,
+            0,
+            0,
+            0,
+            &[(1, item(101, remaining))],
+            item(102, (17 - remaining) * 4),
+        )?;
+    }
+    // Sixteen genuine recipe takes fill the cursor to64. Store that before the
+    // seventeenth take: neither packet prediction nor owner ever holds68 in one cell.
+    click(
+        &mut connection,
+        &trace,
+        36,
+        0,
+        0,
+        &[(36, item(102, 64))],
+        None,
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        0,
+        0,
+        0,
+        &[(1, None), (0, None)],
+        item(102, 4),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        37,
+        0,
+        0,
+        &[(37, item(102, 4))],
+        None,
+    )?;
+    assert_drag_count_materials(
+        &connection,
+        MaterialUnits {
+            wood: 136,
+            stone: 0,
+        },
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        36,
+        1,
+        0,
+        &[(36, item(102, 32))],
+        item(102, 32),
+    )?;
+    for count in 33..=63 {
+        click(
+            &mut connection,
+            &trace,
+            36,
+            1,
+            0,
+            &[(36, item(102, count))],
+            item(102, 64 - count),
+        )?;
+    }
+    click(
+        &mut connection,
+        &trace,
+        37,
+        0,
+        0,
+        &[(37, item(102, 5))],
+        None,
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        37,
+        0,
+        0,
+        &[(37, None)],
+        item(102, 5),
+    )?;
+    let wire = content(&trace)?;
+    assert_eq!(wire.content.slots[36], item(102, 63));
+    assert_eq!(wire.content.carried, item(102, 5));
+    assert!(
+        wire.content
+            .slots
+            .iter()
+            .enumerate()
+            .all(|(slot, stack)| slot == 36 || stack.is_none())
+    );
+    let view = connection
+        .bootstrap()
+        .gameplay()
+        .controlled_snapshot()
+        .map_err(show)?;
+    let resources = view.resources();
+    let world = view.world().capture_projection_source(4096).map_err(show)?;
+    assert!(world.entries.iter().all(|(_, s)| *s == BlockState(99)));
+    assert_eq!(world.entries.len(), 248);
+    drop(view);
+    drag_intent(&mut connection, &trace, -999, 0)?;
+    for slot in [36, 38] {
+        drag_intent(&mut connection, &trace, slot, 1)?;
+    }
+    // floor(5/2)=2 per target. The63 stack accepts only1; that clipped1 is
+    // retained on the cursor, never redistributed to the other target.
+    click(
+        &mut connection,
+        &trace,
+        -999,
+        2,
+        5,
+        &[(36, item(102, 64)), (38, item(102, 2))],
+        item(102, 2),
+    )?;
+    let wire = content(&trace)?;
+    assert_eq!(wire.content.slots[36], item(102, 64));
+    assert_eq!(wire.content.slots[38], item(102, 2));
+    assert_eq!(wire.content.carried, item(102, 2));
+    let view = connection
+        .bootstrap()
+        .gameplay()
+        .controlled_snapshot()
+        .map_err(show)?;
+    assert_eq!(
+        view.actor().inventory.slots()[0].map(|s| (s.item(), s.count())),
+        Some((ItemId(102), 64))
+    );
+    assert_eq!(
+        view.actor().inventory.slots()[2].map(|s| (s.item(), s.count())),
+        Some((ItemId(102), 2))
+    );
+    assert_eq!(
+        view.actor()
+            .inventory
+            .slots()
+            .iter()
+            .flatten()
+            .map(|s| s.count())
+            .sum::<u32>(),
+        66
+    );
+    assert_eq!(
+        view.menu().cursor().map(|s| (s.item(), s.count())),
+        Some((ItemId(102), 2))
+    );
+    assert!(view.table().is_empty());
+    assert!(view.ground().items().is_empty());
+    assert_eq!(view.resources().source, resources.source);
+    assert_eq!(view.resources().destroyed, resources.destroyed);
+    assert_eq!(view.resources().tools, resources.tools);
+    assert_eq!(
+        view.world().capture_projection_source(4096).map_err(show)?,
+        world
+    );
+    assert_eq!(
+        view.world().block(position(2, 0, 2)).map_err(show)?,
+        BlockState(99)
+    );
+    drop(view);
+    assert_drag_count_materials(
+        &connection,
+        MaterialUnits {
+            wood: 136,
+            stone: 0,
+        },
+    )?;
+    connection.close();
+    connection.release_closed().map_err(|(_, e)| show(e))?;
     Ok(())
 }
