@@ -1094,6 +1094,11 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         &mut self,
         value: gameplay::PlayerAction,
     ) -> Result<GameplayReport, GameplaySliceError> {
+        // This hand control has no block prediction/receipt. In particular its
+        // packet position cannot select an inventory slot or earn a dig ACK.
+        if value.action == 7 && value.sequence == 0 {
+            return self.controlled_hand_swap();
+        }
         let p = packed_position::unpack(value.packed_position);
         let target = BlockPos {
             x: p.x,
@@ -1181,6 +1186,45 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         Ok(GameplayReport::Action {
             sequence: value.sequence,
             result,
+        })
+    }
+    fn controlled_hand_swap(&mut self) -> Result<GameplayReport, GameplaySliceError> {
+        let player = self
+            .controlled
+            .as_ref()
+            .ok_or(GameplaySliceError::Unsupported)?
+            .binding
+            .current()
+            .map_err(|_| GameplaySliceError::Mapping)?
+            .kind()
+            == ControlledMenuKind::Player;
+        let context = self
+            .host
+            .borrow_controlled_snapshot()
+            .map_err(authority_motion)?
+            .context();
+        if !player
+            || context != ControlledMenuContext::Player
+            || self.teleport.pending().is_some()
+            || self.close_pending
+            || self.inventory_drag.is_some()
+        {
+            // Preserve the pending correction/menu/gesture and all legitimate
+            // inventory, mining and sequence custody. No publication on refusal.
+            return Ok(GameplayReport::Action {
+                sequence: 0,
+                result: Err(ActionRefusal::UnsupportedItemUse),
+            });
+        }
+        self.controlled_transact_inventory(
+            ControlledAction::Inventory(InventoryAction::SwapOffhand {
+                slot: usize::from(self.selected),
+            }),
+            None,
+        )?;
+        Ok(GameplayReport::Action {
+            sequence: 0,
+            result: Ok(None),
         })
     }
     pub(super) fn controlled_placement(

@@ -1203,13 +1203,22 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         request: &play_inventory_request::InventoryRequest,
         before: &ControlledMenuProjection,
     ) -> Result<GameplayReport, GameplaySliceError> {
-        let current = request.state_id == self.inventory_state;
+        self.controlled_transact_inventory(action, Some((request, before)))
+    }
+    /// A hand control has no container prediction. Both input paths still borrow
+    /// the same inventory/publication guards through the complete encoded output.
+    fn controlled_transact_inventory(
+        &mut self,
+        action: ControlledAction,
+        click: Option<(&play_inventory_request::InventoryRequest, &ControlledMenuProjection)>,
+    ) -> Result<GameplayReport, GameplaySliceError> {
+        let current = click.is_none_or(|(request, _)| request.state_id == self.inventory_state);
         let mut history = if current {
             InventoryClickHistory::EMPTY
         } else {
             *self.inventory_clicks
         };
-        if history.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
+        if click.is_some() && history.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
             return self.refuse_inventory(InventoryRefusal::HistoryExhausted);
         }
         let model_request = self.host.controlled_request().map_err(authority_motion)?;
@@ -1226,7 +1235,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .prepare_controlled_inventory(model_request, action)
         {
             Ok(candidate) => candidate,
-            Err(error) if client_crafting_refusal(&error) => {
+            Err(error) if click.is_some() && client_crafting_refusal(&error) => {
                 let reason = if stamp.kind() == ControlledMenuKind::Recovery
                     && matches!(
                         error,
@@ -1248,60 +1257,68 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             controlled.bindings.project_prepared(&candidate)
         }
         .map_err(|_| GameplaySliceError::Mapping)?;
-        let mut slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
-        slots.copy_from_slice(candidate.inventory().slots());
-        let key = InventoryClickKey {
-            base_state: request.state_id,
-            action: InventoryClickAction::Controlled(action),
-            owned_slots: 41,
-            slots,
-            cursor: candidate.cursor(),
-            controlled: Some(ControlledClickIdentity {
-                identity: stamp.identity(),
-                table: *candidate.table().cells(),
-                result: candidate
-                    .recipe_preview()
-                    .map_err(|_| GameplaySliceError::Mapping)?
-                    .map(|recipe| recipe.output),
-            }),
-        };
-        let predicted = Self::controlled_prediction;
-        let mut mask = 0u64;
-        let mut matches = request.carried == predicted(projection.cursor());
-        for (slot, (before, after)) in before.slots().iter().zip(projection.slots()).enumerate() {
-            if before != after {
-                mask |= 1u64 << slot;
-                matches &= request.predicted_slots[slot] == predicted(*after);
+        let key = if let Some((request, before)) = click {
+            let mut slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
+            slots.copy_from_slice(candidate.inventory().slots());
+            let key = InventoryClickKey {
+                base_state: request.state_id,
+                action: InventoryClickAction::Controlled(action),
+                owned_slots: 41,
+                slots,
+                cursor: candidate.cursor(),
+                controlled: Some(ControlledClickIdentity {
+                    identity: stamp.identity(),
+                    table: *candidate.table().cells(),
+                    result: candidate
+                        .recipe_preview()
+                        .map_err(|_| GameplaySliceError::Mapping)?
+                        .map(|recipe| recipe.output),
+                }),
+            };
+            let predicted = Self::controlled_prediction;
+            let mut mask = 0u64;
+            let mut matches = request.carried == predicted(projection.cursor());
+            for (slot, (before, after)) in before.slots().iter().zip(projection.slots()).enumerate() {
+                if before != after {
+                    mask |= 1u64 << slot;
+                    matches &= request.predicted_slots[slot] == predicted(*after);
+                }
             }
-        }
-        matches &= request.changed_mask == mask;
-        let refused = if !current && history.contains(key) {
-            Some(InventoryRefusal::Replay)
-        } else if !matches {
-            Some(InventoryRefusal::PredictionMismatch)
+            matches &= request.changed_mask == mask;
+            let refused = if !current && history.contains(key) {
+                Some(InventoryRefusal::Replay)
+            } else if !matches {
+                Some(InventoryRefusal::PredictionMismatch)
+            } else {
+                None
+            };
+            if let Some(reason) = refused {
+                drop(candidate);
+                return self.refuse_inventory(reason);
+            }
+            Some(key)
         } else {
             None
         };
-        if let Some(reason) = refused {
-            drop(candidate);
-            return self.refuse_inventory(reason);
-        }
         let publication = controlled
             .binding
             .prepare_publication(stamp)
             .map_err(|_| GameplaySliceError::Mapping)?;
         let next = publication.publication();
         let packet = Self::controlled_content(&projection, next, self.limits.inventory)?;
-        history.entries[history.length] = Some(InventoryClickEntry {
-            key,
-            published_state: next.state_id(),
-        });
-        history.length += 1;
+        if let Some(key) = key {
+            history.entries[history.length] = Some(InventoryClickEntry {
+                key,
+                published_state: next.state_id(),
+            });
+            history.length += 1;
+        }
         // Infallible synchronous suffix: no encoding/allocation/checkpoint after
         // the first owner commit; both guards still borrow the original owners.
         candidate.commit();
         publication.commit();
         self.sequence.cancel_mining();
+        self.inventory_drag = None;
         *self.inventory_clicks = history;
         self.inventory_state = next.state_id();
         self.install(&[packet]);
