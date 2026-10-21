@@ -6,6 +6,11 @@
 //! registry dataset. Callers must resolve those inputs and retain interaction,
 //! lifecycle, drops, durability and output authority separately.
 
+use ironleaf_sim::mining_tools::{
+    BlockMiningBehavior, ComponentProfile, HeldTool, KnownFlag, MiningTarget, TargetToolTags,
+    ToolFamily, ToolProfileError, ToolTier, resolve_mining_tool,
+};
+
 /// Every integer credit within this bound has an exact binary32 representation.
 pub const MAX_CREDITED_TICKS: u32 = 1 << 24;
 
@@ -72,6 +77,7 @@ impl Default for MiningModifiers {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MiningRateError {
+    ToolProfile(ToolProfileError),
     NonFiniteInput,
     NegativeInput,
     InvalidTimedHardness,
@@ -121,6 +127,31 @@ fn validate_nonnegative(value: f32) -> Result<(), MiningRateError> {
     } else {
         Ok(())
     }
+}
+
+/// Join the finite stock-tool resolver to the existing ordinary numerical policy.
+///
+/// Target/component/tag facts remain caller assertions, not native registry or
+/// effective-pack certificates. Profile refusal is returned before numerical
+/// evaluation, including instant/unbreakable cases. No silent fallback occurs.
+pub fn ordinary_profile_mining_rate(
+    hardness: OrdinaryHardness,
+    held: HeldTool,
+    target: MiningTarget,
+    modifiers: MiningModifiers,
+) -> Result<MiningRate, MiningRateError> {
+    let profile = resolve_mining_tool(held, target).map_err(MiningRateError::ToolProfile)?;
+    let harvest = if profile.harvest_eligible {
+        HarvestEligibility::Eligible
+    } else {
+        HarvestEligibility::Ineligible
+    };
+    ordinary_mining_rate(
+        hardness,
+        harvest,
+        ResolvedToolSpeed::new(profile.base_speed)?,
+        modifiers,
+    )
 }
 
 /// Calculate ordinary progress only. Concrete block/item overrides are outside
@@ -262,14 +293,33 @@ pub fn cobblestone_rate(
     tool: CobblestoneTool,
     grounded: bool,
 ) -> Result<MiningRate, MiningRateError> {
-    let (speed, harvest) = match tool {
-        CobblestoneTool::Hand => (1.0, HarvestEligibility::Ineligible),
-        CobblestoneTool::StonePickaxe => (4.0, HarvestEligibility::Eligible),
+    let held = match tool {
+        CobblestoneTool::Hand => HeldTool::Hand,
+        CobblestoneTool::StonePickaxe => HeldTool::Stock {
+            family: ToolFamily::Pickaxe,
+            tier: ToolTier::Stone,
+            components: ComponentProfile::UnmodifiedStock,
+        },
     };
-    ordinary_mining_rate(
+    // Existing closed cobblestone-policy facts only. These do not establish a
+    // loaded tag closure, native item/block ID or a broader supported inventory.
+    let target = MiningTarget {
+        behavior: BlockMiningBehavior::Ordinary,
+        requires_correct_tool: KnownFlag::Yes,
+        tags: match tool {
+            CobblestoneTool::Hand => None,
+            CobblestoneTool::StonePickaxe => Some(TargetToolTags {
+                family: ToolFamily::Pickaxe,
+                tier: ToolTier::Stone,
+                mineable: KnownFlag::Yes,
+                incorrect_for_tier: KnownFlag::No,
+            }),
+        },
+    };
+    ordinary_profile_mining_rate(
         OrdinaryHardness::Timed(2.0),
-        harvest,
-        ResolvedToolSpeed(speed),
+        held,
+        target,
         MiningModifiers {
             grounded,
             ..MiningModifiers::default()
