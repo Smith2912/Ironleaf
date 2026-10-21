@@ -186,20 +186,20 @@ mod tests {
         let portable_gap = Duration::from_millis(1);
         let portable_future = now + portable_gap;
         assert!(portable_future > now);
-        assert_eq!(portable_future.checked_duration_since(now), Some(portable_gap));
+        assert_eq!(
+            portable_future.checked_duration_since(now),
+            Some(portable_gap)
+        );
         assert!(matches!(
-            SessionWindow::checked(
-                portable_future,
-                auth,
-                whole,
-                SessionPolicy::Diagnostic,
-                now
-            ),
+            SessionWindow::checked(portable_future, auth, whole, SessionPolicy::Diagnostic, now),
             Err(WindowError::FutureOrigin)
         ));
         let portable_past = now.checked_sub(portable_gap).ok_or(WindowError::Order)?;
         assert!(portable_past < now);
-        assert_eq!(now.checked_duration_since(portable_past), Some(portable_gap));
+        assert_eq!(
+            now.checked_duration_since(portable_past),
+            Some(portable_gap)
+        );
         assert_eq!(
             window.check_live(portable_past),
             Err(WindowError::FutureOrigin)
