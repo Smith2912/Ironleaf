@@ -1,0 +1,46 @@
+{
+  "schema": "ironleaf-reviewed-local-actions-draft-v1",
+  "status": "REVIEWED_LOCAL_DRAFT_NOT_EXECUTED",
+  "source": "b5694281a1e8c7dd65c86ec6367d20a19c72cad3",
+  "source_tree": "d56486fd33143d8e339351a59e5a5c606b44b971",
+  "job_count": 1,
+  "job_timeout_minutes": 45,
+  "helpers": [
+    {
+      "path": ".github/scripts/qualify_b569.py",
+      "bytes": 17285,
+      "sha256": "4f57d41bd8e2557f4299171aa724f46ebcb42b2effc11c5ba2bc12aa0729bf9e"
+    },
+    {
+      "path": ".github/scripts/bootstrap_b569.sh",
+      "bytes": 5120,
+      "sha256": "52c7ad219ad2f040e32d0a5990a384e1a89860678c2d752146dc11b0d512f8fa"
+    }
+  ],
+  "workflow": {
+    "path": "B569_ACTIONS_DRAFT/.github/workflows/b569-qualification.yml",
+    "bytes": 2711,
+    "sha256": "e5fc3b05c50bb92ea8fae3affc4285dbf02c68cbaf5ab851bd63b8aafb7371d3"
+  },
+  "independent_static_review": {
+    "path": "B569_ACTIONS_DRAFT_STATIC_REVIEW-20261020.json",
+    "bytes": 8013,
+    "sha256": "05386b07ca31856d0d53f950339f0b3cb60b27980bab037c88b597e99a973666"
+  },
+  "runtime_status": "NOT_RUN; no publication or launch authorized",
+  "scope": "One future new private branch creation; no retry, merge, deploy, server, save or vanilla action",
+  "limits": {
+    "fresh_owned_total_bytes": 8589934592,
+    "evidence_bytes": 33554432,
+    "raw_console_bytes": 31457280,
+    "memory_admission_bytes": 536870912,
+    "memory_stop_bytes": 134217728,
+    "disk_stop_free_bytes": 536870912,
+    "per_command_max_seconds": 1200,
+    "bootstrap_max_seconds": 900,
+    "checks_max_seconds": 1685.9167,
+    "wall60_max_seconds": 120,
+    "jobs": 1
+  },
+  "approval_required": "Human approval of one new execution environment and up to US$0.36 compute before tax; manifest is static review evidence, not execution approval"
+}
