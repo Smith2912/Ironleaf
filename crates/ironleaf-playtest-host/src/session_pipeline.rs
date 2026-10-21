@@ -14,6 +14,8 @@ use ironleaf_java::{
 use ironleaf_wire::frame::{FrameLimits, decode_uncompressed, encode_uncompressed};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
+pub use crate::session_loop::{ControlledConnectionOutcome, DeclaredAdmission};
+
 const SEGMENT: usize = 4096;
 // Explicit first-slice NoCompression framing; no SetCompression transition.
 fn canonical_ack(bytes: &[u8]) -> bool {
@@ -158,6 +160,18 @@ impl BoundedEncryptedTransport<'_> {
     }
     pub fn usage_witness(&self) -> CipherUsageWitness {
         self.usage_witness.clone()
+    }
+    pub(crate) fn checked_original_window(
+        &self,
+        window: crate::session_window::SessionWindow,
+    ) -> Result<(CipherUsageWitness, TransportFailureWitness), crate::launch::LaunchError> {
+        self.session.deadline()
+            .map_err(|_| crate::launch::LaunchError::Runtime("sealed whole deadline unavailable"))
+            .and_then(|deadline| self.session.profile()
+                .map_err(|_| crate::launch::LaunchError::Runtime("sealed session policy unavailable"))
+                .and_then(|profile| window.check_actual(deadline, profile, std::time::Instant::now())
+                    .map_err(|_| crate::launch::LaunchError::Runtime("sealed original window expired or mismatched"))
+                    .map(|()| (self.usage_witness(), self.failure_witness()))))
     }
     fn refresh_usage_witness(&self) -> Result<(), AdmissionError> {
         self.usage_witness.0.set(self.session.cipher_usage()?);
@@ -547,6 +561,55 @@ pub async fn run_bounded_controlled<'a, 'r>(
     )
     .map_err(|_| AdmissionError::Input)?;
     finish_bounded(evidence, configuration, bootstrap, maximum).await
+}
+
+/// Compose the actual sealed controlled entry with the original shared driver
+/// and terminal release. The native mapping factory remains refused; this is
+/// not a listener or an authenticated fixture/registry override.
+///
+/// The context is issued only at the original pre-authentication boundary. Its
+/// public name does not expose a clock, cancellation or identity constructor.
+/// ```compile_fail
+/// use ironleaf_playtest_host::session_pipeline::DeclaredAdmission;
+/// fn cannot_clone(context: DeclaredAdmission) { let _ = context.clone(); }
+/// ```
+/// ```compile_fail
+/// use ironleaf_playtest_host::session_pipeline::DeclaredAdmission;
+/// fn cannot_construct() { let _ = DeclaredAdmission { }; }
+/// ```
+/// ```compile_fail
+/// use ironleaf_playtest_host::session_pipeline::DeclaredAdmission;
+/// fn cannot_extract(admission: &mut DeclaredAdmission) { let _ = &mut admission.owner; }
+/// ```
+/// ```compile_fail
+/// use ironleaf_playtest_host::{
+///     assembly::ControlledConnectionPlan,
+///     session_pipeline::{run_controlled_session, BoundedEncryptedTransport, ControlledConnectionOutcome, DeclaredAdmission},
+///     survival_session::{ResidentAuthority, ResidentSurvivalSession},
+/// };
+/// async fn cannot_escape_local<'r>(
+///     mut local: DeclaredAdmission,
+///     configuration: ironleaf_java::configuration_exchange::ConfigurationExchange,
+///     resident: &'r mut ResidentSurvivalSession,
+///     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+///     plan: ControlledConnectionPlan,
+///     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+/// ) -> ControlledConnectionOutcome<BoundedEncryptedTransport<'static>, ResidentAuthority<'r>> {
+///     run_controlled_session(&mut local, configuration, resident, membership, plan, credits, None).await
+/// }
+/// ```
+pub async fn run_controlled_session<'a, 'r>(
+    context: &'a mut DeclaredAdmission,
+    configuration: ConfigurationExchange,
+    resident: &'r mut crate::survival_session::ResidentSurvivalSession,
+    membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+    plan: crate::assembly::ControlledConnectionPlan,
+    credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+    stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+) -> ControlledConnectionOutcome<BoundedEncryptedTransport<'a>, crate::survival_session::ResidentAuthority<'r>> {
+    crate::session_loop::run_declared_controlled(
+        context, configuration, resident, membership, plan, credits, stop,
+    ).await
 }
 
 /// Only fixed category labels; never format an owner, identity, HTTP error or body.

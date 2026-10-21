@@ -361,3 +361,73 @@ fn actual_quiescence_output_failure_returns_resident_without_a_save_claim() -> R
     }
     Ok(())
 }
+
+// Native caller seam: synthetic transport, actual shared terminal composition.
+// This never constructs a DeclaredAdmission or sealed service/native evidence.
+#[test]
+fn shared_controlled_tail_stopped_before_play_releases_original_resident() -> Result<(), String> {
+    let mut resident = resident()?;
+    let before = SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?);
+    let request = resident.controlled_request().map_err(show)?;
+    let trace = Rc::new(Trace::default());
+    let started = Instant::now();
+    let policy = ironleaf_session_policy::SessionPolicy::Railway60;
+    let until = started + Duration::from_secs(policy.whole_seconds());
+    let window = crate::session_window::SessionWindow::checked(
+        started, started + Duration::from_secs(10), until, policy, started,
+    ).map_err(show)?;
+    let connection = connection(&mut resident, trace.clone(), until)?;
+    let stop = ironleaf_attempt_budget_candidate::Cancellation::new();
+    stop.cancel();
+    let cancellation = ironleaf_attempt_budget_candidate::Cancellation::new();
+    let frame = crate::session_loop::fixed_shutdown_frame().map_err(show)?;
+    let outcome = ready(crate::session_loop::drive_controlled_connection(
+        connection, window, &frame, Some(&stop), &cancellation,
+        || trace.reports.set(trace.reports.get() + 1),
+    ))?;
+    match outcome {
+        crate::session_loop::ControlledConnectionOutcome::Released { result } => assert!(result.is_ok()),
+        _ => return Err("shared stopped tail did not release".into()),
+    }
+    assert_eq!((trace.io.get(), trace.drops.get(), trace.reports.get()), (0, 1, 0));
+    assert!(cancellation.is_cancelled());
+    assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?), before);
+    assert_ne!(resident.controlled_request().map_err(show)?, request);
+    assert_eq!(resident.parts.confirmed_generation, None);
+    Ok(())
+}
+
+#[test]
+fn shared_controlled_tail_output_failure_preserves_original_semantic_result() -> Result<(), String> {
+    let mut resident = resident()?;
+    let before = SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?);
+    let request = resident.controlled_request().map_err(show)?;
+    let trace = Rc::new(Trace::default());
+    let started = Instant::now();
+    let policy = ironleaf_session_policy::SessionPolicy::Railway60;
+    let until = started + Duration::from_secs(policy.whole_seconds());
+    let window = crate::session_window::SessionWindow::checked(
+        started, started + Duration::from_secs(10), until, policy, started,
+    ).map_err(show)?;
+    let connection = connection(&mut resident, trace.clone(), until)?;
+    assert!(connection.work_deadline() > Instant::now());
+    let cancellation = ironleaf_attempt_budget_candidate::Cancellation::new();
+    let frame = crate::session_loop::fixed_shutdown_frame().map_err(show)?;
+    let outcome = ready(crate::session_loop::drive_controlled_connection(
+        connection, window, &frame, None, &cancellation,
+        || trace.reports.set(trace.reports.get() + 1),
+    ))?;
+    match outcome {
+        crate::session_loop::ControlledConnectionOutcome::Released { result } => assert_eq!(
+            result, Err(crate::launch::LaunchError::Runtime("bounded connection refused; see session diagnostic")),
+        ),
+        _ => return Err("shared refused tail did not release".into()),
+    }
+    assert!(trace.io.get() > 0);
+    assert_eq!((trace.drops.get(), trace.reports.get()), (1, 1));
+    assert!(cancellation.is_cancelled());
+    assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?), before);
+    assert_ne!(resident.controlled_request().map_err(show)?, request);
+    assert_eq!(resident.parts.confirmed_generation, None);
+    Ok(())
+}

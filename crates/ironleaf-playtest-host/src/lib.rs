@@ -31,6 +31,8 @@ pub mod development;
 mod session_diagnostics;
 #[cfg(feature = "native-http")]
 mod session_loop;
+#[cfg(any(feature = "native-http", test))]
+mod session_window;
 
 pub mod railway_config;
 #[cfg(feature = "railway-playtest")]
