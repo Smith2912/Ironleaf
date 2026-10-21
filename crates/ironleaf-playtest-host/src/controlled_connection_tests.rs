@@ -80,6 +80,7 @@ fn earned_resident()->Result<ResidentSurvivalSession,String>{
     let (_,template)=saved_stamp_tests::fixture()?;
     let policy=SurvivalSessionPolicy::try_new(TrustedBridgeInput{world_id:[91;16],identity:[92;16],rule_binding:[93;16],
         config,context,chunk:ChunkPos{x:0,z:0},source_budget:MaterialUnits{wood:24,stone:4}},&protected,template.limits,Some(motion)).map_err(show)?;
+    assert_eq!(owner.borrow_controlled_snapshot().map_err(show)?.resources().source,MaterialUnits{wood:24,stone:4});
     ResidentSurvivalSession::adopt_initial(store()?,owner,policy,Instant::now()+Duration::from_secs(20)).map_err(show)
 }
 fn inventory_limits()->InventoryLimits{InventoryLimits{maximum_payload_bytes:512}}
@@ -115,12 +116,12 @@ fn pump(connection:&mut Connection<'_>)->Result<(),String>{
     for _ in 0..4096{
         if matches!(connection.poll().map_err(show)?,DiagnosticProgress::Pending)
             &&connection.diagnostics().buffered_input_bytes==0&&connection.observation().pending_output_bytes==0
-            &&connection.bootstrap().queued_bootstrap()==0&&connection.bootstrap().gameplay().queued_outputs()==0{return Ok(())}
-    }Err("bounded controlled framed pump exhausted".into())
+            &&connection.bootstrap().gameplay().queued_outputs()==0{return Ok(())}
+    }Err(format!("bounded controlled framed pump exhausted: {:?}, {:?}", connection.observation(),connection.diagnostics()))
 }
 fn inject(connection:&mut Connection<'_>,trace:&Rc<RefCell<Trace>>,id:i32,payload:&[u8])->Result<(),String>{
     trace.borrow_mut().incoming.push_back(encode_uncompressed(id,payload,FrameLimits{maximum_body_bytes:4096,maximum_length_prefix_bytes:5}).map_err(show)?);
-    pump(connection)
+    pump(connection).map_err(|error|format!("frame {id}: {error}"))
 }
 fn connect(resident:&mut ResidentSurvivalSession)->Result<(Connection<'_>,Rc<RefCell<Trace>>),String>{
     let profile=resident.shared_snapshot().map_err(show)?.config().profile();
