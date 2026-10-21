@@ -271,55 +271,35 @@ fn check_stop(stop: Option<&Cancellation>) -> Result<(), LaunchError> {
         Ok(())
     }
 }
-pub(crate) struct SessionInput<'a> {
+/// Original socket/window inputs only; none supplies service identity or admission.
+pub(crate) struct AdmissionInput {
     pub stream: TcpStream,
     pub login: NativeLogin,
     pub plan: ironleaf_cipher_cutover_candidate::SessionPlan,
-    pub configuration: ConfigurationExchange,
-    pub bootstrap: CandidateBootstrap,
-    pub membership: &'a UuidAllowlist,
+    pub policy: ironleaf_session_policy::SessionPolicy,
     pub started: Instant,
     pub auth_deadline: Instant,
     pub whole_deadline: Instant,
-    pub resumed: Option<&'a ironleaf_host::session_custody::SessionCustody>,
-    pub maximum_bootstrap_bytes: usize,
 }
-pub(crate) async fn run(
-    input: SessionInput<'_>,
+
+/// Prepare the actual same-socket owner before any resident borrow. The returned
+/// opaque value is owned by the outer caller, beyond every later borrowed
+/// controlled connection. This performs no service UUID membership decision,
+/// model attachment, Play output, checkpoint or native-binding qualification.
+pub(crate) async fn prepare_declared_admission(
+    input: AdmissionInput,
     stop: Option<&Cancellation>,
-) -> Result<
-    (
-        ironleaf_host::session_custody::SessionCustody,
-        Result<(), LaunchError>,
-    ),
-    LaunchError,
-> {
-    let SessionInput {
+) -> Result<DeclaredAdmission, LaunchError> {
+    let AdmissionInput {
         stream,
         login,
         plan,
-        configuration,
-        bootstrap,
-        membership,
+        policy,
         started,
         auth_deadline,
         whole_deadline,
-        resumed,
-        maximum_bootstrap_bytes,
     } = input;
-    let policy = bootstrap.policy();
-    eprintln!(
-        "Original session policy profile={} whole_seconds={} envelopes={} frames={} polls={} cipher_updates={} cipher_bytes_per_direction={}",
-        policy.label(),
-        policy.whole_seconds(),
-        policy.envelopes(),
-        policy.frames(),
-        policy.polls(),
-        policy.cipher_updates(),
-        policy.cipher_bytes()
-    );
     check_stop(stop)?;
-    let shutdown_frame = fixed_shutdown_frame()?;
     let listener_session = ListenerSessionOwner::new();
     let declared =
         OriginalSessionContext::new(started, auth_deadline, whole_deadline, policy, &plan)?;
@@ -412,6 +392,137 @@ pub(crate) async fn run(
             }
         }
     }
+    Ok(context)
+}
+
+#[cfg(test)]
+mod admission_preparation_tests {
+    use super::*;
+    use ironleaf_cipher_cutover_candidate::{CompressionPolicy, SessionPlan, StageSegments};
+    use ironleaf_session_policy::SessionPolicy;
+
+    fn metadata_plan(
+        profile: SessionPolicy,
+        auth: Instant,
+        whole: Instant,
+    ) -> Result<SessionPlan, String> {
+        // These zero-budget metadata plans never enter a pending login, native
+        // I/O, service admission or resident. They test only the original
+        // declared window's binding to the plan before any socket is attached.
+        match profile {
+            SessionPolicy::Diagnostic => SessionPlan::new(
+                auth,
+                whole,
+                std::array::from_fn(|_| StageSegments { incoming: &[], outgoing: &[] }),
+                CompressionPolicy::NoCompression,
+            ),
+            SessionPolicy::Railway60 => SessionPlan::railway60(auth, whole),
+        }.map_err(|error| format!("{error:?}"))
+    }
+
+    #[test]
+    fn original_pre_auth_plan_binding_preserves_both_policy_windows_without_admission() -> Result<(), String> {
+        for profile in [SessionPolicy::Diagnostic, SessionPolicy::Railway60] {
+            let started = Instant::now();
+            let auth = started + Duration::from_secs(9);
+            let whole = started + Duration::from_secs(profile.whole_seconds() - 1);
+            let plan = metadata_plan(profile, auth, whole)?;
+            let declared = OriginalSessionContext::new(started, auth, whole, profile, &plan)
+                .map_err(|error| format!("{error:?}"))?;
+            assert_eq!(declared.window.started(), started);
+            assert_eq!(declared.window.auth_deadline(), auth);
+            assert_eq!(declared.window.whole_deadline(), whole);
+            assert_eq!(declared.window.policy(), profile);
+            assert!(!declared.cancellation.is_cancelled());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn substituted_auth_whole_or_policy_cannot_rebind_the_pre_auth_plan() -> Result<(), String> {
+        let started = Instant::now();
+        let auth = started + Duration::from_secs(9);
+        let whole = started + Duration::from_secs(29);
+        let plan = metadata_plan(SessionPolicy::Diagnostic, auth, whole)?;
+        for (auth, whole, profile) in [
+            (auth + Duration::from_nanos(1), whole, SessionPolicy::Diagnostic),
+            (auth, whole + Duration::from_nanos(1), SessionPolicy::Diagnostic),
+            (auth, whole, SessionPolicy::Railway60),
+        ] {
+            assert!(matches!(
+                OriginalSessionContext::new(started, auth, whole, profile, &plan),
+                Err(LaunchError::Runtime("original session plan/window mismatch"))
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct SessionInput<'a> {
+    pub stream: TcpStream,
+    pub login: NativeLogin,
+    pub plan: ironleaf_cipher_cutover_candidate::SessionPlan,
+    pub configuration: ConfigurationExchange,
+    pub bootstrap: CandidateBootstrap,
+    pub membership: &'a UuidAllowlist,
+    pub started: Instant,
+    pub auth_deadline: Instant,
+    pub whole_deadline: Instant,
+    pub resumed: Option<&'a ironleaf_host::session_custody::SessionCustody>,
+    pub maximum_bootstrap_bytes: usize,
+}
+pub(crate) async fn run(
+    input: SessionInput<'_>,
+    stop: Option<&Cancellation>,
+) -> Result<
+    (
+        ironleaf_host::session_custody::SessionCustody,
+        Result<(), LaunchError>,
+    ),
+    LaunchError,
+> {
+    let SessionInput {
+        stream,
+        login,
+        plan,
+        configuration,
+        bootstrap,
+        membership,
+        started,
+        auth_deadline,
+        whole_deadline,
+        resumed,
+        maximum_bootstrap_bytes,
+    } = input;
+    let policy = bootstrap.policy();
+    eprintln!(
+        "Original session policy profile={} whole_seconds={} envelopes={} frames={} polls={} cipher_updates={} cipher_bytes_per_direction={}",
+        policy.label(),
+        policy.whole_seconds(),
+        policy.envelopes(),
+        policy.frames(),
+        policy.polls(),
+        policy.cipher_updates(),
+        policy.cipher_bytes()
+    );
+    check_stop(stop)?;
+    let shutdown_frame = fixed_shutdown_frame()?;
+    let mut context = prepare_declared_admission(
+        AdmissionInput {
+            stream,
+            login,
+            plan,
+            policy,
+            started,
+            auth_deadline,
+            whole_deadline,
+        },
+        stop,
+    )
+    .await?;
+    let DeclaredAdmission { owner, declared } = &mut context;
+    let window = declared.window;
+    let cancellation = &declared.cancellation;
     let transfer = session_pipeline::run_bounded(
         owner,
         configuration,
