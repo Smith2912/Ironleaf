@@ -1,0 +1,129 @@
+{
+  "candidate_packet": {
+    "bytes": 2429,
+    "directory": "REF_HOST_PYTHON_RELOCATABLE_DATA_CANDIDATE-20261021",
+    "payloads": [
+      {
+        "bytes": 19050,
+        "path": "elf_inventory.py",
+        "sha256": "1aaa211b205295e46c9c3411cf61aedc72679d99e38ce240b8e8f288df479d2a"
+      },
+      {
+        "bytes": 2157,
+        "path": "FIXED_CHECK_PLAN.json",
+        "sha256": "9b3faf402d52f60482dbea8ef2aade2da3b81b577a0e391e86527ac03c671cf0"
+      },
+      {
+        "bytes": 39298,
+        "path": "host_python_collector.py",
+        "sha256": "1dc55603e52d42952b5b439603cea69017cca062e3b0d34a5abf2f4fa1772357"
+      },
+      {
+        "bytes": 36642,
+        "path": "profile_contract.py",
+        "sha256": "2cb8ddd1888490c1e7491414b0c9a41a82dd0ce22e4f36edeb3456e533a975bd"
+      },
+      {
+        "bytes": 15029,
+        "path": "provider_view.py",
+        "sha256": "e4747229e6e57831cc15b2f4b258746cf2d85a1af766c8f0af5237d853338ef2"
+      },
+      {
+        "bytes": 7899,
+        "path": "README.md",
+        "sha256": "7274cb3428d220b1ba6b14d980a5606ccbe64b685eecb05aa20cca7c90b7f313"
+      },
+      {
+        "bytes": 4067,
+        "path": "STATIC_SOURCE_PROOF.json",
+        "sha256": "344597f8929ad300098a2b8aa60ca94813996f193430399c940796dce5726464"
+      },
+      {
+        "bytes": 5229,
+        "path": "static_source_review.py",
+        "sha256": "d0b236ed9ab8609e2f3f174298f20249d5fb166d6d5af5e04656d42655f4e78c"
+      },
+      {
+        "bytes": 22468,
+        "path": "test_relocatable_data.py",
+        "sha256": "a0e4b369cafcc13f3d13226451ce301951410f1a1d3e1464d2c199dd6fa25b8d"
+      },
+      {
+        "bytes": 3620,
+        "path": "TYPE_BINDING_DELTA.json",
+        "sha256": "73a55da21d759dbc6c63f721490c9a88523aa915ba3d346240e09f943ad46635"
+      }
+    ],
+    "sha256": "b63420973a1bc3389e1f774db209d25db31272d37c1bb139aafd211cf64dedaf"
+  },
+  "destination": "Replace same7provider-facts filenames in NEWcapture-v6 assembly; production worker_paths above. Do not edit oldfreezes or originalb634packet.",
+  "execution_authority": "None new; ROOT reviews/admitsexactnewworker/check/run packet",
+  "facts_files": [
+    {
+      "bytes": 5327,
+      "path": "CONSUMER_API.json",
+      "sha256": "e3b52460b28bc3d05b9d413a4cf40c7bb9545c8a66ac9334133c54650ac8da6a"
+    },
+    {
+      "bytes": 1416,
+      "path": "CONTAINER_VIEW_MANIFEST.json",
+      "sha256": "c4d7bf1fea26e7ddf7abbce1ac7e9e95965c4a43f03fa60349cf3e14820fc34d"
+    },
+    {
+      "bytes": 2762,
+      "path": "ELF_READER_CONTRACT.json",
+      "sha256": "b73536516894c98cb3d10d4137f9fa993f82723819d5e239d7e56321967a0e9e"
+    },
+    {
+      "bytes": 3264,
+      "path": "INTEGRATION_CONTRACT.json",
+      "sha256": "b0931d482f6ffea6b775bb9b84e3388f64ce4cce3a585818596129ff01123868"
+    },
+    {
+      "bytes": 1702,
+      "path": "LIVE_BIND_CONTRACT.json",
+      "sha256": "27cd6be416a38695720cfbbd034714efaa997ee25144b0a0a61ba8fc1aa15a41"
+    },
+    {
+      "bytes": 4404,
+      "path": "SOURCE_CONTRACT.json",
+      "sha256": "62f0eb4171b7494a77b163fa22be3a1fb686883d5c2398a101212f1a618a1b23"
+    }
+  ],
+  "facts_payload_bytes_excluding_self": 18875,
+  "manifest_self_excluded": true,
+  "models": "ROOT one20PASS raw21963/1b6ac898a9fa2600f17d06c3010b77b8f95bcbb6f37b81ea2d78e0f2d26dc448; no provider lane rerun.",
+  "old_worker_source_manifest_sha256": "4e057562a484e49c07869fac2ab7d8d1b2c88e0902007fea4995afe5d19560c7",
+  "owner": "01a15ebd-410a-7002-a231-018f44633775",
+  "production_files": [
+    {
+      "bytes": 19050,
+      "path": "elf_inventory.py",
+      "sha256": "1aaa211b205295e46c9c3411cf61aedc72679d99e38ce240b8e8f288df479d2a",
+      "worker_path": "elf_inventory.py"
+    },
+    {
+      "bytes": 39298,
+      "path": "host_python_collector.py",
+      "sha256": "1dc55603e52d42952b5b439603cea69017cca062e3b0d34a5abf2f4fa1772357",
+      "worker_path": "provider/host_python_collector.py"
+    },
+    {
+      "bytes": 36642,
+      "path": "profile_contract.py",
+      "sha256": "2cb8ddd1888490c1e7491414b0c9a41a82dd0ce22e4f36edeb3456e533a975bd",
+      "worker_path": "provider/profile_contract.py"
+    },
+    {
+      "bytes": 15029,
+      "path": "provider_view.py",
+      "sha256": "e4747229e6e57831cc15b2f4b258746cf2d85a1af766c8f0af5237d853338ef2",
+      "worker_path": "provider/provider_view.py"
+    }
+  ],
+  "provenance_attested": false,
+  "reference_attempt_started": false,
+  "runtime_admitted": false,
+  "schema": "ironleaf-provider-V4-facts-handoff-manifest-v1",
+  "status": "SOURCE_HANDOFF_ROOT_REPORTED20_PASS_HOST_AND_COMPLETE_WORKER_UNPROVED"
+}

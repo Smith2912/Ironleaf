@@ -1,0 +1,20 @@
+{
+  "schema": "ironleaf-live-provider-integration-contract-v4",
+  "status": "SOURCE_HANDOFF_NOT_RUNTIME_ADMISSION",
+  "lifecycle": [
+    "Seal exact4production modules/fullELFhash and7facts in new31file worker; explicitly preload own modules. Preserve all old freezes and failed evidence.",
+    "Arm original hardwatchdog once; use original STARTED and mandatory relocatable_parser callback when constructing sole HostPythonCollector. No new timer/reset/retry.",
+    "inspect_docker_tool FIRST then inspect_python(codec.make_spec(...)); initial V4 provider validation and live_mount_plan BEFORE first Docker mutation/download/Java. No separate profile job.",
+    "JRE external augmentation regenerates V4 spec via exactcodec.make_spec and same collector.augment_native/snapshot; same cumulative meter/absolute clock.",
+    "Use exact validated complete group plan, readonly/nonrecursive config/source+target identities and actual container namespace/view proof BEFORE Java. Full updated ELF/view sources must be sealed into both capsules and all command/frame/metadata limits rechecked.",
+    "New DATA kind remains inside complete STD bind; no runtime graph edge, individual DATA bind, extra copying, dropping, graph weakening or larger caps.",
+    "Collector terminal failure still ends work; optionally export already-cached c3 context within old128KiB report limit. Preserve exception/failure and cleanup semantics. ROOT admits exact final source/check/run packet separately."
+  ],
+  "changed_consumers": ["run_worker.py constructor and optional cached failure-context result", "worker_callbacks.py / capsule source binding and example transport sizes", "source manifest / normalized import AST / controller hash", "all7provider-facts"],
+  "unchanged_interfaces": ["make_spec signature", "inspect_docker_tool / inspect_python / augment_native / snapshot signatures", "live_mount_plan signature and plan schema", "provider_view.make_view signature and view schema", "strict parse_elf_reader runtime API and original prefix"],
+  "diagnostic_boundary": "Initialize collector=None before try if exporting context; only copy its existing _diagnostic_failure_context on failure. Do not import/run old diagnostic entry or use its separate runner/timer. No extra provider body pass.",
+  "model_evidence": {"reported_by": "ROOT", "source_manifest_sha256": "b63420973a1bc3389e1f774db209d25db31272d37c1bb139aafd211cf64dedaf", "methods_passed": 20, "raw_receipt_bytes": 21963, "raw_receipt_sha256": "1b6ac898a9fa2600f17d06c3010b77b8f95bcbb6f37b81ea2d78e0f2d26dc448", "receipt_directory": "RELOCATABLE_DATA_MODELS-20261021", "provider_lane_rerun": false},
+  "next_proposed_check": "Worldgen proposes focused changed-consumer source/capsule models, ROOT reviews/adopts exact packet. Prior101models are historical old-worker evidence, not V4 worker qualification.",
+  "runtime_flags": {"runtime_admitted": false, "provenance_attested": false, "reference_attempt_started": false},
+  "remaining": ["Exact new worker/capsule/import/controller binding and reviewed focused validation", "Actual initial host profile may still refuse unsupported data sections or later tree entries", "Actual unchanged resource/cleanup/namespace/reference proof only under ROOT final admission"]
+}

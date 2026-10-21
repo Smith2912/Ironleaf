@@ -1,0 +1,45 @@
+{
+  "schema": "ironleaf-live-provider-consumer-API-v4",
+  "status": "ROOT_REPORTED_ACTUAL20_MODELS_PASS_HOST_UNPROVED",
+  "loading": "Copy exact four production modules from b634 packet. Verify all module bytes before explicit types.ModuleType/exec loading; profile_contract precedes host_python_collector. No finder, package install or unpinned source import. Both parser callbacks come from the same full SHA-pinned elf_inventory module.",
+  "constructor": "HostPythonCollector(elf_inventory.parse_elf_reader, started_monotonic=ORIGINAL_STARTED, relocatable_parser=elf_inventory.parse_relocatable_data_reader)",
+  "constructor_keyword_required": "relocatable_parser; no default or fallback",
+  "pure_exports": {
+    "make_spec": "Existing signature unchanged; returns explicit V4 spec including new nonloader_data_policy and full ELF module SHA. Regenerate both initial and JRE-augmented spec through exact codec.",
+    "validate_profile": "Existing (profile,spec) signature; validates V4 metadata, exact typed new policy, data certificate and runtime graph separately. Does not attest external report truth.",
+    "profile_sha256": "Existing canonical metadata digest excluding manifest_sha256.",
+    "spec_sha256": "Existing canonical metadata digest.",
+    "staging_bindings": "Metadata compatibility API only. Use live_mount_plan for mounts; never expand stdlib into per-file binds.",
+    "elf_edges": "Only validated runtime DT_NEEDED/PT_INTERP and JRE external seed edges. DATA never contributes an edge or seed.",
+    "live_mount_plan": "Existing (profile,spec,*,provider_bind_budget) signature; one complete readonly/nonrecursive STD directory, finite native file binds, zero regular payload copies. DATA is retained inside the STD group.",
+    "provider_view.make_view": "Existing (profile,plan) signature; requires V4 profile and includes DATA leaf identity. Actual view verifier/helper bytes unchanged. View schema remains v1."
+  },
+  "producer_lifecycle": [
+    "Use original caller hardwatchdog and absolute start; one collector only.",
+    "inspect_docker_tool FIRST, inspect_python(spec), optional augment_native(new_spec), snapshot; same instance, deadline and ledger throughout.",
+    "No reset, pause, retry, fallback, skip, widened resource or competing timer.",
+    "Capture initial provider guard qualifies before first Docker mutation/artifact download/Java; no separate new profile job. Actual container view must be proved before Java."
+  ],
+  "profile_wire": {
+    "schema": "ironleaf-host-python-profile-v4",
+    "status": "COLLECTED_DECLARED_ELF_CLOSURE",
+    "new_required_fields": ["nonloader_data_policy", "relocatable_data_certificates"],
+    "policy_binding": "Exact flat keys/scalar types plus canonical JSON at codec spec/profile and producer spec ingress; bool/int/float numerical equality is not accepted.",
+    "certificate_list": "Zero or one certificate; complete set exactly matches DATA file rows. Empty is valid only when literal DATA source is absent.",
+    "new_file_kind": "stdlib_relocatable_data",
+    "literal_data_source": "/usr/lib/python3.12/config-3.12-x86_64-linux-gnu/python.o",
+    "role": "nonloader_relocatable_data",
+    "certificate": "Full file SHA/bytes, bounded raw header+hash, section descriptors/table hash, bounded section-name table bytes+hash, four initial FD/name identities and strict nine-integer file-late identity, held parent before/after and directory-inventory late identities.",
+    "identity_order": ["dev", "ino", "mode(fullstat)", "uid", "gid", "nlink", "size", "mtime_ns", "ctime_ns"],
+    "runtime_objects": "DATA is excluded; strict ELF2/3 graph and reachability remain unchanged.",
+    "flags": "runtime_admitted=false, provenance_attested=false, reference_attempt_started=false"
+  },
+  "mandatory_callers_in_prior4e057": {
+    "run_worker.py": "Sole HostPythonCollector constructor adds mandatory callback; same STARTED. Initial make_spec obtains V4 automatically from exact codec. Refresh whole source manifest/import AST and entry SHA.",
+    "worker_callbacks.py": "Uses exact contract.make_spec for augmented spec, same collector.augment_native/snapshot and view.make_view. Preserve existing flows; no hand-authored V3 profile/spec. _common embeds full updated ELF and view sources into BOTH capsules; rederive transport bytes, hashes and caps.",
+    "provider-facts": "Replace all seven old fact files coherently using this handoff; old V3 facts stay immutable in prior worker freeze.",
+    "JRE/runtime consumers": "Full ELF module hash changes; strict parse_elf_reader original 12225-byte prefix remains byte-identical. Never select DATA API for JRE/native runtime files."
+  },
+  "diagnostic_reuse": "Collector preserves c3 _diagnostic_failure_context. Worker may export only that already-cached context (initialize collector=None before try); no reread, reopen, search or extra body read. Context exception still propagates/poisons collector, full-hash-complete remains false on parser failure. Keep existing final worker128KiB cap and absolute deadlines; this is failure evidence, not admission.",
+  "unproved": "No V4 actual host collection, complete stdlib success, namespace proof, complete worker qualification, successful capture, reference equivalence or real-client acceptance follows from the 20 synthetic/mocked models."
+}

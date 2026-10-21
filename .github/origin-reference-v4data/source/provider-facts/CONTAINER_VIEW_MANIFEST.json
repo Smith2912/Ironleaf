@@ -1,0 +1,12 @@
+{
+  "schema": "ironleaf-container-provider-view-source-seal-v2",
+  "status": "V4_PROJECTION_ROOT_REPORTED20_MODELS_PASS_ACTUAL_VIEW_UNPROVED",
+  "production_file": {"worker_path": "provider/provider_view.py", "bytes": 15029, "sha256": "e4747229e6e57831cc15b2f4b258746cf2d85a1af766c8f0af5237d853338ef2"},
+  "API": "make_view(profile,plan); digest(view); verify_view(view,expected_digest,deadline,mount_rows)",
+  "view_schema": "ironleaf-container-provider-view-v1",
+  "changes": "make_view requires host profileV4 and includes stdlib_relocatable_data in complete STD inventory/excludes it from native individual file binds. Module documentation updated. Actual verifier and helpers byte-identical to original097b module.",
+  "original_module": {"bytes": 14948, "sha256": "097b0d22d78b553324f8b153ef3b2daeb0fb02621ed42e7532ba080a7a717bed"},
+  "proof_boundary": "Metadata-only actual namespace enumeration/bookends/RO/nested-mount checks; no body reads or new clock, no runtime/provenance/admission. Caller supplies validated V4 profile/plan, original absolute deadline and bounded parsed mountinfo.",
+  "legacy_tests": "Original13view model suite is historical old-source evidence, not rewritten or claimed to qualify V4 complete worker. New20provider methods include synthetic V4 projection/tampering tests; actual host/container unproved.",
+  "allocation": {"new_runtime": 0, "compilers": 0, "host_collection": 0}
+}

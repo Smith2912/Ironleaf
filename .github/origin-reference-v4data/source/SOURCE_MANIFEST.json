@@ -1,0 +1,215 @@
+{
+  "schema": "ironleaf-origin-whole-worker-v1",
+  "resource_profile": "ironleaf-origin-one512MiB-2cpu2304MiB64pids300s-v1",
+  "comparison_domain_sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2",
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 6919,
+      "sha256": "629d15e254d1ffebedc6b51a9e7993b27426287c38bc03aa2b4b86ffd54cf702"
+    },
+    {
+      "path": "capsule_sources.py",
+      "bytes": 8181,
+      "sha256": "9cc8d74738d6b376c25c2a9095b9ab4c1c9adca0194a89735b4e0b4c7448f279"
+    },
+    {
+      "path": "capture_controller.py",
+      "bytes": 43884,
+      "sha256": "32648933e375b05adb7522e81a2072054304aa5f583cb3081dcf6f459afe8483"
+    },
+    {
+      "path": "capture_engine.py",
+      "bytes": 20432,
+      "sha256": "d29b5817960f3d22a6d5957eae4cec2ff5a762e38de5293197eb38a6e97f0f15"
+    },
+    {
+      "path": "capture_profile.py",
+      "bytes": 11753,
+      "sha256": "aab01051595246e5177f20237f0324dd77263fd65c470ca78df54ce69766381f"
+    },
+    {
+      "path": "comparison/ONE_ORIGIN_DOMAIN.json",
+      "bytes": 2228,
+      "sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2"
+    },
+    {
+      "path": "container_bootstrap.py",
+      "bytes": 6260,
+      "sha256": "e1b4e0d0d3048c92112497920a4804b65b0816d6ae15ac7e0ab46d6c387b341a"
+    },
+    {
+      "path": "container_checks.py",
+      "bytes": 7507,
+      "sha256": "f8e10bdb12e304a5fdb64fe637da50293bd80d344f1d3a606e802101c17c19da"
+    },
+    {
+      "path": "control_accounting.py",
+      "bytes": 2699,
+      "sha256": "4e9e959ff67ea8baee93a4b6788034f5f5c8c56c0812c2ca2cb25530dc878128"
+    },
+    {
+      "path": "elf_inventory.py",
+      "bytes": 19050,
+      "sha256": "1aaa211b205295e46c9c3411cf61aedc72679d99e38ce240b8e8f288df479d2a"
+    },
+    {
+      "path": "host_sender.py",
+      "bytes": 3738,
+      "sha256": "8c90b5ed167719d7fd5f597ffa96a0bd82cc2f4d3dcb902fa4b639d19132484f"
+    },
+    {
+      "path": "jre_inventory.py",
+      "bytes": 29040,
+      "sha256": "fa354098a692d569b1226cb2a40ca51b8cc55a62738eec410266cd89514f9c4c"
+    },
+    {
+      "path": "provider-facts/CONSUMER_API.json",
+      "bytes": 5327,
+      "sha256": "e3b52460b28bc3d05b9d413a4cf40c7bb9545c8a66ac9334133c54650ac8da6a"
+    },
+    {
+      "path": "provider-facts/CONTAINER_VIEW_MANIFEST.json",
+      "bytes": 1416,
+      "sha256": "c4d7bf1fea26e7ddf7abbce1ac7e9e95965c4a43f03fa60349cf3e14820fc34d"
+    },
+    {
+      "path": "provider-facts/ELF_READER_CONTRACT.json",
+      "bytes": 2762,
+      "sha256": "b73536516894c98cb3d10d4137f9fa993f82723819d5e239d7e56321967a0e9e"
+    },
+    {
+      "path": "provider-facts/INTEGRATION_CONTRACT.json",
+      "bytes": 3264,
+      "sha256": "b0931d482f6ffea6b775bb9b84e3388f64ce4cce3a585818596129ff01123868"
+    },
+    {
+      "path": "provider-facts/LIVE_BIND_CONTRACT.json",
+      "bytes": 1702,
+      "sha256": "27cd6be416a38695720cfbbd034714efaa997ee25144b0a0a61ba8fc1aa15a41"
+    },
+    {
+      "path": "provider-facts/MANIFEST.json",
+      "bytes": 4566,
+      "sha256": "7784bf0d45aebc3d67f5d75f03f8b8c703d06e2d66feff0ab751e19167c73b1c"
+    },
+    {
+      "path": "provider-facts/SOURCE_CONTRACT.json",
+      "bytes": 4404,
+      "sha256": "62f0eb4171b7494a77b163fa22be3a1fb686883d5c2398a101212f1a618a1b23"
+    },
+    {
+      "path": "provider/host_python_collector.py",
+      "bytes": 39298,
+      "sha256": "1dc55603e52d42952b5b439603cea69017cca062e3b0d34a5abf2f4fa1772357"
+    },
+    {
+      "path": "provider/profile_contract.py",
+      "bytes": 36642,
+      "sha256": "2cb8ddd1888490c1e7491414b0c9a41a82dd0ce22e4f36edeb3456e533a975bd"
+    },
+    {
+      "path": "provider/provider_view.py",
+      "bytes": 15029,
+      "sha256": "e4747229e6e57831cc15b2f4b258746cf2d85a1af766c8f0af5237d853338ef2"
+    },
+    {
+      "path": "reused-v6/acceptance.py",
+      "bytes": 3573,
+      "sha256": "a727c2f9558b74320cac3f3e1c1834d467d3b2a629ecb9cb9992663209fd178f"
+    },
+    {
+      "path": "reused-v6/capture_protocol.py",
+      "bytes": 12891,
+      "sha256": "b2c688b88373a9972fa78ffc11d3c38169d6d032880f874e0d71407262e49f57"
+    },
+    {
+      "path": "reused-v6/inner_console.py",
+      "bytes": 19234,
+      "sha256": "9014a35c67f28ed02d1c12633b385535d23389de7eaf7e776cba263ca45da3af"
+    },
+    {
+      "path": "reused-v6/runtime_probe_v5.py",
+      "bytes": 12734,
+      "sha256": "89531f5809225a6e6336be7f558bf9b8381601877444d3b125de7d8e5d0137b6"
+    },
+    {
+      "path": "run_worker.py",
+      "bytes": 16712,
+      "sha256": "5df09c6453532638288a2a4e98762d4adc2f923671a8dcc83ae6bd569f546f3d"
+    },
+    {
+      "path": "runtime_stage.py",
+      "bytes": 18052,
+      "sha256": "2022335cbe5c7a02da37ba45c0f2e8474ddfa5b7e4e532fa3fedd0651b8894d8"
+    },
+    {
+      "path": "runtime_stage_v2.py",
+      "bytes": 5929,
+      "sha256": "78105d4f42628538edeb5d140befec227c884ffb1680dbb918341a5b1b04bd2d"
+    },
+    {
+      "path": "worker_callbacks.py",
+      "bytes": 17727,
+      "sha256": "786bcefdead65061449bc0db6ba916e11c464cf49bac53f2e0171730e0292f3d"
+    },
+    {
+      "path": "worker_watchdog.py",
+      "bytes": 2542,
+      "sha256": "a7ecf01c043027fa95fc9e2f3e291f33159451219e95cc34707b5ece2ff09efe"
+    }
+  ],
+  "source_bytes": 385495,
+  "required_imports": [
+    "ast",
+    "base64",
+    "contextlib",
+    "dataclasses",
+    "datetime",
+    "errno",
+    "gzip",
+    "hashlib",
+    "ipaddress",
+    "json",
+    "math",
+    "os",
+    "pathlib",
+    "re",
+    "resource",
+    "selectors",
+    "signal",
+    "socket",
+    "stat",
+    "struct",
+    "subprocess",
+    "sys",
+    "tarfile",
+    "time",
+    "types",
+    "urllib.parse",
+    "urllib.request",
+    "zlib"
+  ],
+  "predecessor_source_manifest_sha256": "4e057562a484e49c07869fac2ab7d8d1b2c88e0902007fea4995afe5d19560c7",
+  "provider_candidate_manifest_sha256": "b63420973a1bc3389e1f774db209d25db31272d37c1bb139aafd211cf64dedaf",
+  "provider_facts_manifest_sha256": "7784bf0d45aebc3d67f5d75f03f8b8c703d06e2d66feff0ab751e19167c73b1c",
+  "example_capsule_transport": {
+    "status": "PENDING_FOCUSED_SOURCE_CHECK_NO_NEW_EXECUTION",
+    "stage": {
+      "module_count": 8,
+      "expected_uncompressed_source_bytes": 107430,
+      "command_source_bytes": null,
+      "all_source_AST_parsed": null
+    },
+    "capture": {
+      "module_count": 9,
+      "expected_uncompressed_source_bytes": 119635,
+      "command_source_bytes": null,
+      "all_source_AST_parsed": null
+    }
+  },
+  "status": "SOURCE_ONLY_PENDING_ROOT_FOCUSED_CONSUMER_CHECK",
+  "genuine_comparisons": 0,
+  "native_runtime_executed": false,
+  "vanilla_parity": false
+}

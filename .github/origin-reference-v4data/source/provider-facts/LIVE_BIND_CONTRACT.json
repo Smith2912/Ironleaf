@@ -1,0 +1,15 @@
+{
+  "schema": "ironleaf-live-provider-bind-contract-v2",
+  "status": "V4_DATA_ROLE_HANDOFF_ACTUAL_NAMESPACE_UNPROVED",
+  "API": "live_mount_plan(profile,spec,*,provider_bind_budget)",
+  "rules": [
+    "One canonical Python file, one complete qualified root-owned STD directory readonly/nonrecursive bind, finite individual native files for declared SONAME and interpreter destinations. Never wholeOSlib.",
+    "DATA is retained as ordinary leaf inside complete STD group; no separate DATA bind, no copy, no skip or narrowing stdlib imports/tree.",
+    "All STDfiles/dirs/links and ancestors root-owned, safe mode, stable complete identities, closed alias graph. Host root remains same trust root as file binds, not hostile-root/write-lock attestation.",
+    "Caller verifies exact Engine config and source/target identities before+after binds, same complete namespace view, readonly and no nested mounts beforeJava.",
+    "Provider budget explicit<=256, provider/total mountpoint nodes<=128, combinedargv<=262144, mountinfo<=65536, existing inspect/metadata bounds. Excess refuses, no widening.",
+    "Zero provider payload copies does not exempt image/config/writable-layer/mountpoint metadata; retain existing8MiBcontrol/512MiBwhole accounting and caller resource envelope."
+  ],
+  "no_fallback": ["No copy-group on qualification refusal", "No per-file STD explosion/drop", "No chmod/chown/root-mode exceptions", "No JDK/localbin alternative route", "No reset/retry/newjob"],
+  "view": "V4 profile digest binds DATA certificate and whole profile; v1 view inventory includes DATA identity, actual verifier unchanged. Structural metadata/view result does not attest provenance or runtime admission."
+}

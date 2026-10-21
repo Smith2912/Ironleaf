@@ -1,0 +1,15 @@
+{
+  "schema": "ironleaf-held-FD-ELF-reader-contract-v2",
+  "status": "ADDITIVE_DATA_API_ROOT_REPORTED20_MODELS_PASS_HOST_UNPROVED",
+  "full_module": {"worker_path": "elf_inventory.py", "bytes": 19050, "sha256": "1aaa211b205295e46c9c3411cf61aedc72679d99e38ce240b8e8f288df479d2a"},
+  "strict_runtime_prefix": {"bytes": 12225, "sha256": "3eab7267dbbe31ea1c1b0d78f1364077463455f5610cb81b331b3b4beb7391bd", "byte_equal": true},
+  "runtime_callback": "parse_elf_reader(read_at,size); original strict ELF64LE/machine62/type2or3/flags0. ET_REL still refuses. No loader/OS I/O or symbol/ABI/dlopen completeness claim.",
+  "data_callback": "parse_relocatable_data_reader(read_at,size); pure bounded section-layout data only. Caller alone authorizes one literal path and root/nonexec/single-link owner policy; same held FD then full hash/bookends. Never executes or links.",
+  "DATA_header": "ELF64LE/version1/OSABI0or3/ABI-version0, ET_REL1/machine62/flags0/entry0, header64, phoff=phentsize=phnum=0, section-entry64/count2..128, ordinary nonextended in-range names index; section0 all zero.",
+  "DATA_sections": "Finite PROGBITS/SYMTAB/STRTAB/RELA/NOTE/NOBITS/REL subset, only defined admitted flags, address0, power-of-two alignment, bounded nonoverlapping file spans, valid section link/info/table-entry shapes, no extended/group/dynamic/dynsym/compressed/unknown forms. Names <=32768 bytes, ASCII names<=256 bytes. NOBITS has no file payload. Unsupported shapes refuse without widening.",
+  "DATA_certificate_scope": "Header/table/name-layout consistency only; symbol values and relocation instructions are not validated. Full file hash is performed by producer, not parser.",
+  "callback_accounting": "All read_at calls route through original held-FD _window: integers, <=1MiB, within one file, short-read refusal, each actual read byte on existing aggregate512MiB and absolute58/60clock. DATA header/table/names reads plus later FULL file hash are all charged. ELF files<=64MiB unchanged; runtime+DATA combined128.",
+  "metadata_projection": "DATA explicitly returns raw64 header and bounded name-table hex in certificate plus hashes/descriptors. No full payload export or new payload copy. Profile report cap1MiB remains unchanged.",
+  "observed_current_metadata_host": "Exact literal python.o4912B root0644/nlink1, header SHA049c16bd63e08238011151f22a336189519beab7ea337c0efb0e6c8159b7f258, shoff3184/shentsize64/shnum27/shstrndx26. Whole-file SHA and section contents remain unknown. Earlier failed capture path remains unknown; no same-host inference.",
+  "actual_model_evidence": "ROOT reports one bounded20-model PASS on b634 provider source; no rerun by provider lane. Existing strict-runtime suites and complete V4 worker checks remain separate evidence."
+}

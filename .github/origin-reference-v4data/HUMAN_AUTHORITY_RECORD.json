@@ -1,0 +1,41 @@
+{
+  "actual_generation_or_parity_claim": false,
+  "approved_scope": "Exactly one newly reviewed bounded first genuine vanilla comparison and official pinned vendor-runtime staging, on the private GitHub free-only route. No automatic retry; old consumed attempts confer no authority.",
+  "basis": "Trusted human continuation and approval relays retained by the existing coordinator and current ownership ledger; this record summarizes authority, not a new approval.",
+  "comparison_domain_sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2",
+  "current_ledger": "INTEGRATION_LOCAL_CURRENT-20261021.json",
+  "eula_acceptance_retained": true,
+  "exclusions": [
+    "main merge",
+    "deployment",
+    "live saves",
+    "spending",
+    "new resources",
+    "security or host-policy changes",
+    "external container networking",
+    "ports",
+    "players",
+    "private reference upload",
+    "automatic retry"
+  ],
+  "expires_utc": "2026-10-22T04:00:00Z",
+  "first_JVM_budget": {
+    "actual_started": 0,
+    "approved_executions": 1,
+    "prior_outcome": "Initial host qualification refused before Docker, vendor download or Java; the approved first actual capture remains unstarted.",
+    "prior_worker": 39677965009
+  },
+  "recorded_by": "ROOT 01a15207-287d-7dc1-87f3-59ede6a8aa72",
+  "resource_limits": {
+    "capture_memory_MiB": 1792,
+    "container_memory_envelope_MiB": 2304,
+    "cpu": 2,
+    "file_descriptors": 128,
+    "pids_threads": 64,
+    "retired_stage_memory_reserve_MiB": 512,
+    "seconds": 300,
+    "temporary_partition_MiB": 512
+  },
+  "schema": "ironleaf-retained-human-authority-record-v1",
+  "source_manifest_sha256": "408278ce421f902802da67ad501fae077577ccb3848f93b738ce342f7e22c02c"
+}
