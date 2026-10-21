@@ -1,5 +1,8 @@
 //! Original trusted-host payload/model bridge. This is not network admission.
 //! Fixed payload handoff is not framing, socket delivery or authenticated send authority.
+use crate::controlled_menu_binding::{ControlledMenuBinding, ControlledMenuPublication, MenuBindingLimits, ControlledContainerIdentity};
+use crate::survival_projection::{ControlledMenuKind, ControlledMenuProjection, ControlledMenuRole, FiniteSurvivalBindings};
+use ironleaf_integration::fractional_survival::{ControlledAction, ControlledMenuContext};
 use crate::session_authority::{SessionAuthority, OwnedSliceAuthority, AuthorityError};
 use crate::slice::{NetworkRefusal, OperatorIntent, SliceHost, SliceOutcome};
 use crate::{
@@ -169,6 +172,7 @@ impl InventoryStateRelation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InventoryClickAction {
     Transaction(InventoryAction),
+    Controlled(ControlledAction),
     Drop { source: InventorySource, count: u32 },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +182,13 @@ struct InventoryClickKey {
     owned_slots: u8,
     slots: [Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS],
     cursor: Option<Stack>,
+    controlled: Option<ControlledClickIdentity>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ControlledClickIdentity {
+    identity: ControlledContainerIdentity,
+    table: [Option<Stack>; 9],
+    result: Option<Stack>,
 }
 #[derive(Debug, Clone, Copy)]
 struct InventoryClickEntry {
@@ -387,6 +398,13 @@ impl OutputPacket {
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.length]
     }
+    fn declared(id: i32, bytes: &[u8]) -> Result<Self, GameplaySliceError> {
+        if id < 0 || bytes.len() > 512 { return Err(GameplaySliceError::Mapping); }
+        let mut packet = Self { id, ..Self::EMPTY };
+        packet.bytes[..bytes.len()].copy_from_slice(bytes);
+        packet.length = bytes.len();
+        Ok(packet)
+    }
     fn inventory(
         value: &InventoryPayload,
         limits: InventoryLimits,
@@ -470,6 +488,45 @@ impl OutputPacket {
     }
 }
 
+/// Explicit unqualified wire words for trusted-host composition. These words
+/// establish no native registry, authentication or compatibility certificate.
+#[derive(Debug, Clone, Copy)]
+pub struct MenuWireDeclaration {
+    open_clientbound: i32,
+    close_clientbound: i32,
+    close_serverbound: i32,
+    table_menu_type: i32,
+}
+impl MenuWireDeclaration {
+    pub fn new(open_clientbound: i32, close_clientbound: i32,
+        close_serverbound: i32, table_menu_type: i32) -> Result<Self, GameplaySliceError> {
+        if open_clientbound < 0 || close_clientbound < 0 || table_menu_type < 0
+            || open_clientbound == close_clientbound
+            || [0x12, 0x49, 0x6b].contains(&open_clientbound)
+            || [0x12, 0x49, 0x6b].contains(&close_clientbound)
+            || close_serverbound < 0
+            || [0, 0x0b, 0x12, 0x1e, 0x1f, 0x20, 0x21, 0x28, 0x29, 0x2a, 0x2c, 0x2e, 0x2f, 0x3b, 0x3c, 0x3d, 0x40].contains(&close_serverbound)
+        { return Err(GameplaySliceError::Mapping); }
+        Ok(Self { open_clientbound, close_clientbound, close_serverbound, table_menu_type })
+    }
+    fn lifecycle(self, publication: ControlledMenuPublication, open: bool) -> Result<OutputPacket, GameplaySliceError> {
+        use ironleaf_java::menu_lifecycle::{self as codec, MenuLifecycleLimits, OpenScreen, CloseContainer};
+        let limits = MenuLifecycleLimits { maximum_payload_bytes: 512 };
+        let bytes = if open {
+            codec::encode_open_screen(OpenScreen { container_id: publication.container_id(),
+                menu_type_id: self.table_menu_type, literal_title: "Crafting" }, limits)
+        } else {
+            codec::encode_close_container(CloseContainer { container_id: publication.container_id() }, limits)
+        }.map_err(|_| GameplaySliceError::Mapping)?;
+        OutputPacket::declared(if open { self.open_clientbound } else { self.close_clientbound }, &bytes)
+    }
+}
+#[derive(Debug)]
+struct ControlledProtocol {
+    binding: ControlledMenuBinding,
+    bindings: FiniteSurvivalBindings,
+    wire: MenuWireDeclaration,
+}
 #[derive(Debug)]
 pub struct GameplaySlice<A: SessionAuthority = OwnedSliceAuthority> {
     // Historical witness: later success does not erase the last refusal; this
@@ -478,6 +535,7 @@ pub struct GameplaySlice<A: SessionAuthority = OwnedSliceAuthority> {
     last_mining_action: Option<MiningActionTrace>,
     mining_actions: u16,
     host: A,
+    controlled: Option<ControlledProtocol>,
     locomotion: Locomotion,
     mapping: GameplayMapping,
     tool: Option<ToolProjection>,
@@ -599,6 +657,166 @@ impl GameplaySlice {
     pub fn host(&self) -> &SliceHost { &self.host }
 }
 impl<A: SessionAuthority> GameplaySlice<A> {
+    /// Trusted lower composition only. All external IDs remain explicit
+    /// declarations; the native factory must separately qualify its bindings.
+    pub fn new_controlled_motion(
+        host: A, bindings: FiniteSurvivalBindings, wire: MenuWireDeclaration,
+        limits: GameplaySliceLimits, player_entity: i32,
+    ) -> Result<Self, GameplaySliceError> {
+        host.check_mutation().map_err(authority_motion)?;
+        if player_entity <= 0 { return Err(GameplaySliceError::Mapping); }
+        let view = host.borrow_controlled_snapshot().map_err(authority_motion)?;
+        if view.config().profile() != bindings.profile() || view.ground().items().len() > 256 {
+            return Err(GameplaySliceError::Mapping);
+        }
+        let retained = view.context() == ControlledMenuContext::RetainedTable;
+        if !matches!(view.context(), ControlledMenuContext::Player | ControlledMenuContext::RetainedTable) {
+            return Err(GameplaySliceError::Mapping);
+        }
+        let states = bindings.profile().states();
+        let mapping = GameplayMapping { default_state: states[0], fill_state: host.fill_state(),
+            default_id: bindings.block_id(states[0]).map_err(|_| GameplaySliceError::Mapping)?,
+            fill_id: bindings.block_id(host.fill_state()).map_err(|_| GameplaySliceError::Mapping)?,
+            item: host.starter_item(), item_id: bindings.stack(Stack::new(host.starter_item(), 1)
+                .map_err(|_| GameplaySliceError::Mapping)?).map_err(|_| GameplaySliceError::Mapping)?.item_id };
+        let progress = host.controlled_mining_progress().map_err(authority_motion)?;
+        let snapshot = host.motion_snapshot().ok_or(GameplaySliceError::Unsupported)?;
+        let tick = host.motion_tick().ok_or(GameplaySliceError::Unsupported)?;
+        drop(view);
+        let mut binding = ControlledMenuBinding::new(MenuBindingLimits::default()).map_err(|_| GameplaySliceError::Mapping)?;
+        let initial = binding.current().map_err(|_| GameplaySliceError::Mapping)?;
+        let recovery_open = if retained {
+            let publication = binding.prepare_open_recovery(initial).map_err(|_| GameplaySliceError::Mapping)?;
+            let packet = wire.lifecycle(publication.publication(), true)?;
+            // This new connection is not visible yet; construction failure drops
+            // metadata without changing the resident model or retained custody.
+            publication.commit(); Some(packet)
+        } else { None };
+        let mut owner = Self::build_mode(host, mapping, limits,
+            Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
+            Some(progress), None, Some(ControlledProtocol { binding, bindings, wire }))?;
+        owner.player_entity = player_entity;
+        if let Some(open) = recovery_open {
+            let inventory = owner.outbox[0]; let selected = owner.outbox[1];
+            owner.install(&[open, inventory, selected]);
+        }
+        Ok(owner)
+    }
+    fn controlled_content(projection: &ControlledMenuProjection, stamp: ControlledMenuPublication,
+        limits: InventoryLimits) -> Result<OutputPacket, GameplaySliceError> {
+        let bytes = gameplay_inventory::encode_container_content(&gameplay_inventory::ContainerContentEnvelope {
+            container_id: stamp.container_id(), content: ContainerContent { state_id: stamp.state_id(),
+                slots: *projection.slots(), carried: projection.cursor() } }, limits)
+            .map_err(GameplaySliceError::Inventory)?;
+        OutputPacket::declared(0x12, &bytes)
+    }
+    fn controlled_projection(&self) -> Result<ControlledMenuProjection, GameplaySliceError> {
+        let controlled = self.controlled.as_ref().ok_or(GameplaySliceError::Unsupported)?;
+        let stamp = controlled.binding.current().map_err(|_| GameplaySliceError::Mapping)?;
+        let view = self.host.borrow_controlled_snapshot().map_err(authority_motion)?;
+        if stamp.kind() == ControlledMenuKind::Recovery { controlled.bindings.project_recovery_current(&view) }
+        else { controlled.bindings.project_current(&view) }.map_err(|_| GameplaySliceError::Mapping)
+    }
+    pub(crate) fn close_packet_id(&self) -> i32 {
+        self.controlled.as_ref().map_or(0x13, |controlled| controlled.wire.close_serverbound)
+    }
+    fn controlled_close(&mut self) -> Result<GameplayReport, GameplaySliceError> {
+        let view = self.host.borrow_controlled_snapshot().map_err(authority_motion)?;
+        if view.context() == ControlledMenuContext::RetainedTable && !view.table().is_empty() {
+            drop(view); return self.refuse_inventory(InventoryRefusal::DeferredClose);
+        }
+        drop(view);
+        let request = self.host.controlled_request().map_err(authority_motion)?;
+        let controlled = self.controlled.as_mut().ok_or(GameplaySliceError::Unsupported)?;
+        let stamp = controlled.binding.current().map_err(|_| GameplaySliceError::Mapping)?;
+        let candidate = self.host.prepare_controlled_inventory(request, ControlledAction::Close).map_err(authority_inventory)?;
+        let projection = controlled.bindings.project_prepared(&candidate).map_err(|_| GameplaySliceError::Mapping)?;
+        let publication = match stamp.kind() {
+            ControlledMenuKind::Player => controlled.binding.prepare_publication(stamp),
+            ControlledMenuKind::Table => controlled.binding.prepare_close_table(stamp),
+            ControlledMenuKind::Recovery => controlled.binding.prepare_close_recovery(stamp),
+        }.map_err(|_| GameplaySliceError::Mapping)?;
+        let next = publication.publication();
+        let content = Self::controlled_content(&projection, next, self.limits.inventory)?;
+        let close = if stamp.kind() != ControlledMenuKind::Player { Some(controlled.wire.lifecycle(stamp, false)?) } else { None };
+        candidate.commit(); publication.commit();
+        self.sequence.cancel_mining(); self.inventory_state = next.state_id();
+        self.inventory_clicks = InventoryClickHistory::EMPTY; self.close_pending = false;
+        if let Some(close) = close { self.install(&[close, content]); } else { self.install(&[content]); }
+        Ok(GameplayReport::InventoryApplied { state_id: next.state_id() })
+    }
+    fn controlled_click(&mut self, request: &play_inventory_request::InventoryRequest)
+        -> Result<GameplayReport, GameplaySliceError> {
+        if self.close_pending { return self.refuse_inventory(InventoryRefusal::DeferredClose); }
+        if request.opaque_components { return self.refuse_inventory(InventoryRefusal::UnsupportedComponents); }
+        if let Some(reason) = self.inventory_base_refusal(request.state_id) { return self.refuse_inventory(reason); }
+        let before = self.controlled_projection()?;
+        let role = usize::try_from(request.slot).ok().and_then(|slot| before.role(slot));
+        let slot = match role {
+            Some(ControlledMenuRole::PlayerInput(cell)) => Some(36 + cell),
+            Some(ControlledMenuRole::TableInput(cell)) => Some(41 + cell),
+            Some(ControlledMenuRole::Storage(slot) | ControlledMenuRole::Hotbar(slot)) => Some(slot),
+            Some(ControlledMenuRole::Offhand) => Some(40),
+            _ => None,
+        };
+        let action = if role == Some(ControlledMenuRole::Result) {
+            match (request.mode, request.button) {
+                (0, 0..=1) => Some(ControlledAction::TakeRecipe),
+                (1, 0..=1) => Some(ControlledAction::QuickTakeRecipe), _ => None,
+            }
+        } else { slot.and_then(|slot| match (request.mode, request.button) {
+            (0, 0) => Some(InventoryAction::Click { slot, button: ClickButton::Left }),
+            (0, 1) => Some(InventoryAction::Click { slot, button: ClickButton::Right }),
+            (1, 0..=1) => Some(InventoryAction::QuickMove { slot }),
+            (2, hotbar @ 0..=8) => Some(InventoryAction::SwapHotbar { slot, hotbar: hotbar as usize }),
+            (2, 40) => Some(InventoryAction::SwapOffhand { slot }),
+            (6, button @ 0..=1) => Some(InventoryAction::CollectToCursor { slot,
+                direction: if button == 0 { CollectionDirection::Forward } else { CollectionDirection::Reverse } }),
+            _ => None,
+        }).map(ControlledAction::Inventory) };
+        let Some(action) = action else { return self.refuse_inventory(InventoryRefusal::UnsupportedMode); };
+        let current = request.state_id == self.inventory_state;
+        let mut history = if current { InventoryClickHistory::EMPTY } else { self.inventory_clicks };
+        if history.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS { return self.refuse_inventory(InventoryRefusal::HistoryExhausted); }
+        let model_request = self.host.controlled_request().map_err(authority_motion)?;
+        let controlled = self.controlled.as_mut().ok_or(GameplaySliceError::Unsupported)?;
+        let stamp = controlled.binding.current().map_err(|_| GameplaySliceError::Mapping)?;
+        let candidate = match self.host.prepare_controlled_inventory(model_request, action) {
+            Ok(candidate) => candidate,
+            Err(_) => return self.refuse_inventory(InventoryRefusal::UnsupportedMode),
+        };
+        let projection = if stamp.kind() == ControlledMenuKind::Recovery {
+            controlled.bindings.project_recovery_prepared(&candidate)
+        } else { controlled.bindings.project_prepared(&candidate) }.map_err(|_| GameplaySliceError::Mapping)?;
+        let mut slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
+        slots.copy_from_slice(candidate.inventory().slots());
+        let key = InventoryClickKey { base_state: request.state_id,
+            action: InventoryClickAction::Controlled(action), owned_slots: 41, slots, cursor: candidate.cursor(),
+            controlled: Some(ControlledClickIdentity { identity: stamp.identity(),
+                table: *candidate.table().cells(), result: candidate.recipe_preview().map_err(|_| GameplaySliceError::Mapping)?.map(|recipe| recipe.output) }) };
+        let predicted = |stack: Option<InventoryStack>| stack.map(|stack| play_inventory_request::PredictedStack {
+            item_id: stack.item_id, count: u32::from(stack.count), damage_hash: stack.damage.map(play_inventory_request::damage_hash) });
+        let mut mask = 0u64;
+        let mut matches = request.carried == predicted(projection.cursor());
+        for (slot, (before, after)) in before.slots().iter().zip(projection.slots()).enumerate() {
+            if before != after { mask |= 1u64 << slot; matches &= request.predicted_slots[slot] == predicted(*after); }
+        }
+        matches &= request.changed_mask == mask;
+        let refused = if !current && history.contains(key) { Some(InventoryRefusal::Replay) }
+            else if !matches { Some(InventoryRefusal::PredictionMismatch) } else { None };
+        if let Some(reason) = refused { drop(candidate); return self.refuse_inventory(reason); }
+        let publication = controlled.binding.prepare_publication(stamp).map_err(|_| GameplaySliceError::Mapping)?;
+        let next = publication.publication();
+        let packet = Self::controlled_content(&projection, next, self.limits.inventory)?;
+        history.entries[history.length] = Some(InventoryClickEntry { key, published_state: next.state_id() });
+        history.length += 1;
+        // Infallible synchronous suffix: no encoding/allocation/checkpoint after
+        // the first owner commit; both guards still borrow the original owners.
+        candidate.commit(); publication.commit();
+        self.sequence.cancel_mining(); self.inventory_clicks = history;
+        self.inventory_state = next.state_id(); self.install(&[packet]);
+        Ok(GameplayReport::InventoryApplied { state_id: next.state_id() })
+    }
     pub(crate) fn session_policy(&self) -> ironleaf_session_policy::SessionPolicy {
         self.host.policy()
     }
@@ -610,9 +828,18 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         mining: Option<ironleaf_integration::mining_progress::MiningProgress>,
         tool: Option<ToolProjection>,
     ) -> Result<Self, GameplaySliceError> {
+        Self::build_mode(host, mapping, limits, locomotion, mining, tool, None)
+    }
+    fn build_mode(
+        host: A, mapping: GameplayMapping, limits: GameplaySliceLimits,
+        locomotion: Locomotion,
+        mining: Option<ironleaf_integration::mining_progress::MiningProgress>,
+        tool: Option<ToolProjection>, controlled: Option<ControlledProtocol>,
+    ) -> Result<Self, GameplaySliceError> {
         Self::validate_mapping(&host, mapping)?;
         let owner = Self {
             host,
+            controlled,
             locomotion,
             mapping,
             tool,
@@ -643,10 +870,13 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             queued: 0,
         };
         let count = owner.count()?;
-        let snapshot = owner.snapshot(0, count)?;
+        let initial_state = owner.controlled.as_ref().map(|controlled| controlled.binding.current()
+            .map(|stamp| stamp.state_id()).map_err(|_| GameplaySliceError::Mapping)).transpose()?.unwrap_or(0);
+        let snapshot = owner.snapshot(initial_state, count)?;
         let selected = OutputPacket::inventory(&InventoryPayload::Selected(0), limits.inventory)?;
         OutputPacket::gameplay(ClientboundGameplay::Acknowledgement(0), limits.gameplay)?;
         let mut owner = owner;
+        owner.inventory_state = initial_state;
         owner.install(&[snapshot, selected]);
         Ok(owner)
     }
@@ -835,6 +1065,12 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         self.queued = packets.len();
     }
     fn count(&self) -> Result<u8, GameplaySliceError> {
+        if let Some(controlled) = &self.controlled {
+            let actor = self.host.actor().map_err(authority_motion)?;
+            return actor.inventory.slots()[usize::from(self.selected)]
+                .map(|stack| controlled.bindings.stack(stack).map(|stack| stack.count)
+                    .map_err(|_| GameplaySliceError::Mapping)).unwrap_or(Ok(0));
+        }
         let actor = self
             .host
             .actor()
@@ -942,6 +1178,16 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         )
     }
     fn snapshot(&self, state: i32, _count: u8) -> Result<OutputPacket, GameplaySliceError> {
+        if let Some(controlled) = &self.controlled {
+            let stamp = controlled.binding.current().map_err(|_| GameplaySliceError::Mapping)?;
+            if stamp.state_id() != state { return Err(GameplaySliceError::Mapping); }
+            let view = self.host.borrow_controlled_snapshot().map_err(authority_motion)?;
+            let projection = if stamp.kind() == ControlledMenuKind::Recovery {
+                controlled.bindings.project_recovery_current(&view)
+            } else { controlled.bindings.project_current(&view) }
+                .map_err(|_| GameplaySliceError::Mapping)?;
+            return Self::controlled_content(&projection, stamp, self.limits.inventory);
+        }
         let actor = self
             .host
             .actor()
@@ -959,6 +1205,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         &mut self,
         action: InventoryAction,
     ) -> Result<GameplayReport, GameplaySliceError> {
+        if self.controlled.is_some() {
+            return if action == InventoryAction::Close { self.controlled_close() }
+                else { Err(GameplaySliceError::Unsupported) };
+        }
         let state = self
             .inventory_state
             .checked_add(1)
@@ -1239,6 +1489,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             owned_slots: owned_slots as u8,
             slots,
             cursor: candidate.cursor(),
+            controlled: None,
         };
         let refused = if !current && history.contains(key) {
             Some(InventoryRefusal::Replay)
@@ -1854,6 +2105,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             && f64::from(target.y) + 1.0 > p[1]
     }
     fn block_id(&self, target: BlockPos) -> Option<i32> {
+        if let Some(controlled) = &self.controlled {
+            return controlled.bindings.block_id(self.host.editor().block(target).ok()?).ok();
+        }
         let context = self.host.context();
         if target.y < context.minimum_y || target.y > context.maximum_y {
             return None;
@@ -2602,7 +2856,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             return Err(GameplaySliceError::InputLimit);
         }
         let report = if id == play_inventory_request::PACKET_ID {
-            let request = play_inventory_request::decode(payload)
+            let container = self.controlled.as_ref().map(|controlled| controlled.binding.current()
+                .map(|stamp| stamp.container_id()).map_err(|_| GameplaySliceError::Mapping))
+                .transpose()?.unwrap_or(0);
+            let request = play_inventory_request::decode_for_container(payload, container)
                 .map_err(GameplaySliceError::InventoryRequest)?;
             if self.teleport.pending().is_some() {
                 return Err(GameplaySliceError::PendingPosition);
@@ -2618,14 +2875,22 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     core::cmp::Ordering::Greater => InventoryStateRelation::Future,
                 },
             };
-            let report = self.inventory_request(request)?;
+            let report = if self.controlled.is_some() { self.controlled_click(&request)? } else { self.inventory_request(request)? };
             if matches!(report, GameplayReport::InventoryRefused { .. }) {
                 self.last_inventory_refusal_request = Some(metadata);
             }
             report
-        } else if id == 0x13 {
-            ironleaf_java::play_controls::decode(id, payload, 0)
-                .map_err(GameplaySliceError::Control)?;
+        } else if id == self.close_packet_id() {
+            if let Some(controlled) = &self.controlled {
+                let close = ironleaf_java::menu_lifecycle::decode_close_container(payload,
+                    ironleaf_java::menu_lifecycle::MenuLifecycleLimits { maximum_payload_bytes: 512 })
+                    .map_err(|_| GameplaySliceError::Mapping)?;
+                if close.container_id != controlled.binding.current().map_err(|_| GameplaySliceError::Mapping)?.container_id() {
+                    return Err(GameplaySliceError::Mapping);
+                }
+            } else {
+                ironleaf_java::play_controls::decode(id, payload, 0).map_err(GameplaySliceError::Control)?;
+            }
             if self.teleport.pending().is_some() {
                 self.inventory_drag = None;
                 self.close_pending = true;

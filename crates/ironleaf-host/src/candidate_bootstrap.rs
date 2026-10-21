@@ -677,7 +677,7 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             return Err(BootstrapError::LoadingPending);
         }
         self.gameplay
-            .trusted_payload(0x13, payload)
+            .trusted_payload(self.gameplay.close_packet_id(), payload)
             .map(BootstrapReport::Gameplay)
             .map_err(BootstrapError::Gameplay)
     }

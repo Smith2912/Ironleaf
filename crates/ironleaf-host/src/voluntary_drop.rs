@@ -85,6 +85,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 owned_slots: owned_slots as u8,
                 slots: before_slots,
                 cursor,
+                controlled: None,
             };
             if let Some(request) = request {
                 if !current && history.contains(key) {
@@ -150,6 +151,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             owned_slots: owned_slots as u8,
             slots,
             cursor: candidate.cursor(),
+            controlled: None,
         };
         let refusal = request.and_then(|request| {
             if !current && history.contains(key) {
