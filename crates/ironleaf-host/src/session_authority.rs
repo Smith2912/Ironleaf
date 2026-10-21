@@ -12,10 +12,9 @@ use ironleaf_integration::{
     teleport_pending as TP,
 };
 use ironleaf_model::{BlockPos, BlockState};
-use ironleaf_session_policy::SessionPolicy;
 use ironleaf_sim::{crafting::MatchedRecipe, ground_items::GroundItem,
     ground_locomotion::GroundControls,
-    inventory::{InventoryAction, InventoryLayout, InventorySource, ItemId, Stack},
+    inventory::{InventoryAction, InventoryLayout, ItemId, Stack},
     player_motion::{MotionProfile, MotionSnapshot, PreparedMotionChange}};
 
 pub type OwnedSliceAuthority = SliceHost;
