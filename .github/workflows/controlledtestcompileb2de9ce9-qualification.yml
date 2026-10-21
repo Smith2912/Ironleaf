@@ -1,13 +1,13 @@
 # PROPOSAL ONLY: ROOT admission and fresh branch publication required.
-name: Ironleaf bounded executor metadata V2
+name: Ironleaf bounded executor metadata V3
 on:
   push:
-    branches: [codex/actions-qualification-refmetadata-v2-20261021-01]
+    branches: [codex/actions-qualification-refmetadata-v3-20261021-01]
 permissions:
   contents: read
 cache-mode: none
 concurrency:
-  group: ironleaf-refmetadata-v2-one-job-20261021-01
+  group: ironleaf-refmetadata-v3-one-job-20261021-01
   cancel-in-progress: false
 jobs:
   metadata:
@@ -27,11 +27,11 @@ jobs:
           lfs: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /.github/scripts/refmetadata-v2/probe_executor_metadata.py
-            /.github/scripts/refmetadata-v2/guard_models.py
-            /.github/scripts/refmetadata-v2/output_reserve_model.py
-            /.github/scripts/refmetadata-v2/run_metadata_job.py
-            /.github/scripts/refmetadata-v2/run-manifest.json
+            /.github/scripts/refmetadata-v3/probe_executor_metadata.py
+            /.github/scripts/refmetadata-v3/guard_models.py
+            /.github/scripts/refmetadata-v3/output_reserve_model.py
+            /.github/scripts/refmetadata-v3/run_metadata_job.py
+            /.github/scripts/refmetadata-v3/run-manifest.json
       - name: Verify pins then run tiny models before bounded metadata collection
         timeout-minutes: 4
         shell: bash
@@ -40,23 +40,23 @@ jobs:
           /usr/bin/python3 -I -B - <<'PYTHON'
           import hashlib, json
           from pathlib import Path
-          root = Path('automation/.github/scripts/refmetadata-v2')
+          root = Path('automation/.github/scripts/refmetadata-v3')
           for directory, names in [(Path('automation'), {'.git', '.github'}),
               (Path('automation/.github'), {'scripts'}),
-              (Path('automation/.github/scripts'), {'refmetadata-v2'}),
+              (Path('automation/.github/scripts'), {'refmetadata-v3'}),
               (root, {'probe_executor_metadata.py', 'guard_models.py', 'output_reserve_model.py', 'run_metadata_job.py', 'run-manifest.json'})]:
               assert not directory.is_symlink() and directory.is_dir()
               assert {item.name for item in directory.iterdir()} == names
           assert all(not item.is_symlink() and item.is_file() for item in root.iterdir())
           with (root / 'run-manifest.json').open('rb') as source:
               raw = source.read(16385)
-          assert len(raw) == 1966
-          assert hashlib.sha256(raw).hexdigest() == '699c72e463b9c669b0f070ccbd02505128b2aa91ed6df94e772f85d99ae3856a'
+          assert len(raw) == 2254
+          assert hashlib.sha256(raw).hexdigest() == 'ed9d7c077853997c11295c2b19d5053f2e6715ef8ef2b2e4652f5858f8716eb6'
           data = json.loads(raw)
           assert data['status'] == 'PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_ROOT_ADMISSION'
           assert data['job_count'] == 1 and data['job_timeout_minutes'] == 5
-          assert data['source_base_commit'] == '3f736152ebd7e020ba5619c22bb4ae3211d5f907'
-          assert data['branch'] == 'codex/actions-qualification-refmetadata-v2-20261021-01'
+          assert data['source_base_commit'] == '486eb49e7f06205af205d1036776f75d846400b2'
+          assert data['branch'] == 'codex/actions-qualification-refmetadata-v3-20261021-01'
           assert {x['name'] for x in data['helpers']} == {'probe_executor_metadata.py', 'guard_models.py', 'output_reserve_model.py', 'run_metadata_job.py'}
           for item in data['helpers']:
               with (root / item['name']).open('rb') as source:
@@ -65,7 +65,7 @@ jobs:
               assert hashlib.sha256(content).hexdigest() == item['sha256']
           print('Exact original metadata source/helper pins verified; collector not yet started.')
           PYTHON
-          /usr/bin/python3 -I -B automation/.github/scripts/refmetadata-v2/run_metadata_job.py
+          /usr/bin/python3 -I -B automation/.github/scripts/refmetadata-v3/run_metadata_job.py
 # One fresh-branch job only; no dispatch, schedule, matrix, services, environment
 # secrets, installs, actions upload, cache, runtime/reference launch or retry.
 # Five-minute JOB limit covers checkout, models, collection and post-job work.

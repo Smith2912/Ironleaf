@@ -1,0 +1,69 @@
+{
+  "schema": "ironleaf-metadata-job-run-manifest-v3-canonical-only",
+  "status": "PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_ROOT_ADMISSION",
+  "source_base_commit": "486eb49e7f06205af205d1036776f75d846400b2",
+  "source_base_tree": "f31294398c2200f72549f524ea848fe7aef8636c",
+  "branch": "codex/actions-qualification-refmetadata-v3-20261021-01",
+  "repository": "Smith2912/Ironleaf",
+  "probe_sha256": "5558fde347cfe57e4bf993886deb3c618afce730f89a0bed115f885d2aa41755",
+  "job_count": 1,
+  "runner": "ubuntu-24.04",
+  "job_timeout_minutes": 5,
+  "job_helper_seconds": 210,
+  "models_aggregate_seconds": 120,
+  "probe_supervisor_seconds": 70,
+  "probe_work_seconds": 58,
+  "probe_alarm_seconds": 60,
+  "helpers": [
+    {
+      "name": "probe_executor_metadata.py",
+      "bytes": 26318,
+      "sha256": "5558fde347cfe57e4bf993886deb3c618afce730f89a0bed115f885d2aa41755"
+    },
+    {
+      "name": "guard_models.py",
+      "bytes": 20327,
+      "sha256": "73a9f85d04e37aae744af0c43f023efaf422693ac4fd03306d664e877e4a4f2a"
+    },
+    {
+      "name": "output_reserve_model.py",
+      "bytes": 7779,
+      "sha256": "7b6f8923b921d1d9bcf225593080bb7ccd708c65895317a5e10ffbf9fe555469"
+    },
+    {
+      "name": "run_metadata_job.py",
+      "bytes": 9226,
+      "sha256": "99f3d51b3837e78f7e6add9c020f82abb18fbef6ce077cdbc1430f79f31354c5"
+    }
+  ],
+  "model_counts": {
+    "guards_pure": 20,
+    "guards_POSIX": 9,
+    "envelope_pure": 7,
+    "canonical_cases_merged_into_guards": 6,
+    "required_total": 36
+  },
+  "limits": {
+    "fixture_body_bytes_per_test": 65536,
+    "probe_stdout_bytes": 1048576,
+    "model_stdout_bytes_each": 131072,
+    "stderr_bytes_each": 16384,
+    "owned_framed_stdout_bytes": 2097152,
+    "frame_raw_chunk_bytes": 4096
+  },
+  "authority": "ROOT admission required before fresh branch creation/publication. No dispatch, runtime/reference attempt or retry permission.",
+  "qualifications": {
+    "runtime_admitted": false,
+    "provenance_attested": false,
+    "reference_attempt_started": false
+  },
+  "docker_scope": {
+    "allowed_only": "/usr/bin/docker",
+    "excluded_aliases_NOT_INSPECTED": [
+      "/usr/local/bin/docker",
+      "/bin/docker"
+    ],
+    "fallback_allowed": false,
+    "all_aliases_inspected": false
+  }
+}
