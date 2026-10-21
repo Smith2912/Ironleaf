@@ -79,7 +79,7 @@ fn earned_resident()->Result<ResidentSurvivalSession,String>{
         .with_policy(ironleaf_session_policy::SessionPolicy::Railway60).map_err(show)?;
     let (_,template)=saved_stamp_tests::fixture()?;
     let policy=SurvivalSessionPolicy::try_new(TrustedBridgeInput{world_id:[91;16],identity:[92;16],rule_binding:[93;16],
-        config,context,chunk:ChunkPos{x:0,z:0},source_budget:MaterialUnits{wood:3,stone:4}},&protected,template.limits,Some(motion)).map_err(show)?;
+        config,context,chunk:ChunkPos{x:0,z:0},source_budget:MaterialUnits{wood:24,stone:4}},&protected,template.limits,Some(motion)).map_err(show)?;
     ResidentSurvivalSession::adopt_initial(store()?,owner,policy,Instant::now()+Duration::from_secs(20)).map_err(show)
 }
 fn inventory_limits()->InventoryLimits{InventoryLimits{maximum_payload_bytes:512}}
