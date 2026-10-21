@@ -134,6 +134,30 @@ impl SliceHost {
             .prepare_controlled_start(progress, sequence, target)
     }
 
+    pub fn prepare_controlled_start_in_motion<'a>(
+        &self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<PreparedMiningChange<'a>, ControlledError> {
+        self.owner.prepare_controlled_start_in_motion(progress, sequence, target)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_controlled_motion_step_with_mining<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        revisions: (u64, u64),
+        next_tick: u64,
+        horizontal: [f64; 2],
+        maximum_queries: usize,
+        controls: Option<GroundControls>,
+    ) -> Result<PreparedSurvivalMiningMotion<'a>, ControlledError> {
+        self.owner.prepare_controlled_motion_step_with_mining(
+            progress, revisions, next_tick, horizontal, maximum_queries, controls,
+        )
+    }
+
     pub fn prepare_controlled_pending_finish<'a>(
         &self,
         progress: &'a mut MiningProgress,

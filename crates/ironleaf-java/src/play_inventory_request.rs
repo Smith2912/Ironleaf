@@ -159,11 +159,19 @@ fn hashed_stack(
 /// opaque component hashes are discarded and flagged, never treated as state.
 /// Payload and structural caps are local refusal policy, not protocol maxima.
 pub fn decode(payload: &[u8]) -> Result<InventoryRequest, InventoryRequestError> {
+    decode_for_container(payload, 0)
+}
+/// One parser; expected identity comes from the server's current publication.
+/// Parsing grants no lifecycle, replay, item or semantic authority.
+pub fn decode_for_container(
+    payload: &[u8],
+    expected_container_id: i32,
+) -> Result<InventoryRequest, InventoryRequestError> {
     if payload.len() > MAXIMUM_PAYLOAD_BYTES {
         return Err(InventoryRequestError::PayloadLimit);
     }
     let mut r = Reader::new(payload);
-    if varint(&mut r)? != 0 {
+    if expected_container_id < 0 || varint(&mut r)? != expected_container_id {
         return Err(InventoryRequestError::Container);
     }
     let state_id = varint(&mut r)?;

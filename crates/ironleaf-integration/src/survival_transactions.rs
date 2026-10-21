@@ -19,6 +19,17 @@ use ironleaf_sim::{
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_MENU: AtomicU64 = AtomicU64::new(1);
 
+/// Minted only after the actual controlled owner stages its movement and clock.
+/// Neither a caller revision nor a detached snapshot can construct this proof.
+pub(crate) struct ControlledMotionCapability<'view, 'motion> {
+    movement: &'view PreparedSurvivalMotion<'motion>,
+}
+impl<'motion> ControlledMotionCapability<'_, 'motion> {
+    pub(crate) fn movement(&self) -> &PreparedSurvivalMotion<'motion> {
+        self.movement
+    }
+}
+
 #[path = "controlled_mining_policy.rs"]
 mod mining_policy;
 pub use mining_policy::{
@@ -1113,6 +1124,26 @@ impl FractionalSurvival {
         sequence: i32,
         target: BlockPos,
     ) -> Result<PreparedMiningChange<'a>, ControlledError> {
+        self.prepare_controlled_start_context(progress, sequence, target, true)
+    }
+    /// Network motion uses the real owner state, never the standalone grounded
+    /// contract or a client-supplied timing/grounded override.
+    pub fn prepare_controlled_start_in_motion<'a>(
+        &self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+    ) -> Result<PreparedMiningChange<'a>, ControlledError> {
+        let grounded = self.motion_snapshot().ok_or(ControlledError::Mode)?.grounded;
+        self.prepare_controlled_start_context(progress, sequence, target, grounded)
+    }
+    fn prepare_controlled_start_context<'a>(
+        &self,
+        progress: &'a mut MiningProgress,
+        sequence: i32,
+        target: BlockPos,
+        grounded: bool,
+    ) -> Result<PreparedMiningChange<'a>, ControlledError> {
         self.check_controlled_progress(progress)?;
         let actor = self.actor().map_err(ControlledError::ActorOwner)?;
         self.target(actor.revision, self.editor.revision(), target)
@@ -1124,9 +1155,18 @@ impl FractionalSurvival {
             .copied()
             .ok_or(ControlledError::Tool)?;
         let binding = self.controlled_binding(target, held)?;
+        if !grounded && !binding.timing.supports_airborne() {
+            return Err(ControlledError::Mining(MiningRefusal::InvalidTiming));
+        }
         let state = &self.controlled.as_ref().ok_or(ControlledError::Mode)?.state;
+        if grounded {
+            return progress.prepare_bound_start(
+                sequence, target, &self.actors, self.handle, &self.editor,
+                &state.ground, self.context, binding.profile, binding.timing, true,
+            ).map_err(ControlledError::Sequence);
+        }
         progress
-            .prepare_bound_start(
+            .prepare_bound_start_in_motion(
                 sequence,
                 target,
                 &self.actors,
@@ -1137,8 +1177,35 @@ impl FractionalSurvival {
                 binding.profile,
                 binding.timing,
                 true,
+                grounded,
             )
             .map_err(ControlledError::Sequence)
+    }
+    /// One real scheduler interval stages the same controlled actor, world,
+    /// ground clock and target-bound mining intent before any publication.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_controlled_motion_step_with_mining<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        revisions: (u64, u64),
+        next_tick: u64,
+        horizontal: [f64; 2],
+        maximum_queries: usize,
+        controls: Option<ironleaf_sim::ground_locomotion::GroundControls>,
+    ) -> Result<PreparedSurvivalMiningMotion<'a>, ControlledError> {
+        self.check_controlled_progress(progress)?;
+        let ground = &self.controlled.as_ref().ok_or(ControlledError::Mode)?.state.ground;
+        if self.motion_tick() != Some(ground.tick()) {
+            return Err(ControlledError::Mode);
+        }
+        let witness = progress.pickup_witness(&self.actors, &self.editor, ground);
+        let movement = self.prepare_motion_step_inner(
+            revisions.0, revisions.1, next_tick, horizontal, maximum_queries, controls,
+        ).map_err(ControlledError::Fractional)?;
+        let capability = ControlledMotionCapability { movement: &movement };
+        let mining = progress.prepare_controlled_motion_continuity(witness, &capability)
+            .map_err(ControlledError::Mining)?;
+        Ok(PreparedSurvivalMiningMotion { movement, mining })
     }
     pub fn prepare_controlled_pending_finish<'a>(
         &self,

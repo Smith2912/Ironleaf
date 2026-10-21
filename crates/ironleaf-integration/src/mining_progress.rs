@@ -113,6 +113,7 @@ pub enum MiningRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimedAttempt {
     profile: MiningResourceProfile,
+    timing: MiningTiming,
     actor: ActorHandle,
     custody: BreakAttempt,
     selected: u8,
@@ -278,6 +279,55 @@ impl MiningProgress {
             .sequence
             .stage_motion_continuity(witness.attempt.custody, movement, allow_airborne)
             .map_err(MiningRefusal::Sequence)?;
+        Ok(Some(PreparedMiningMotion {
+            sequence,
+            active: &mut self.active,
+            next,
+            pending_finish: &mut self.pending_finish,
+            next_pending: if keep { witness.pending_finish } else { None },
+        }))
+    }
+    /// Only the actual controlled movement compositor can supply this capability.
+    /// The legacy global-policy path above deliberately remains unchanged.
+    pub(crate) fn prepare_controlled_motion_continuity<'a>(
+        &'a mut self,
+        witness: Option<PickupWitness>,
+        capability: &crate::fractional_survival::ControlledMotionCapability<'_, '_>,
+    ) -> Result<Option<PreparedMiningMotion<'a>>, MiningRefusal> {
+        let Some(witness) = witness else {
+            return Ok(None);
+        };
+        let movement = capability.movement();
+        if self.active != Some(witness.attempt)
+            || witness.attempt.profile != witness.profile
+            || self.selected != witness.selected
+            || self.sequence.last_sequence() != witness.sequence
+            || self.sequence.pending_ack() != witness.acknowledgement
+            || self.pending_finish != witness.pending_finish
+            || !movement.matches_mining_actor(witness.attempt.actor)
+            || !movement.matches_mining_source(witness.attempt.custody)
+        {
+            return Err(MiningRefusal::Sequence(SequenceError::RevisionMismatch));
+        }
+        let allow_airborne = witness.attempt.timing.supports_airborne();
+        let keep = movement.preserves_mining_target(witness.attempt.custody.target, allow_airborne);
+        let next = if keep {
+            let mut next = witness.attempt;
+            next.custody.actor_revision = movement.preview().actor_revision;
+            (next.ready, next.completion) = next.timing.deadlines(
+                next.started,
+                next.suitable_tool,
+                movement.preview().motion.snapshot.grounded,
+            )?;
+            Some(next)
+        } else {
+            None
+        };
+        let sequence = self.sequence.stage_motion_continuity(
+            witness.attempt.custody,
+            movement,
+            allow_airborne,
+        ).map_err(MiningRefusal::Sequence)?;
         Ok(Some(PreparedMiningMotion {
             sequence,
             active: &mut self.active,
@@ -584,7 +634,7 @@ impl MiningProgress {
         )
     }
     #[allow(clippy::too_many_arguments)]
-    fn prepare_bound_start_in_motion(
+    pub(crate) fn prepare_bound_start_in_motion(
         &mut self,
         sequence: i32,
         target: BlockPos,
@@ -652,6 +702,7 @@ impl MiningProgress {
             let (ready, completion) = timing.deadlines(started, suitable_tool, grounded)?;
             Ok(TimedAttempt {
                 profile,
+                timing,
                 actor,
                 custody: BreakAttempt {
                     target,
