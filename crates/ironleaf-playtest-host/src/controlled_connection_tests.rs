@@ -58,12 +58,14 @@ use ironleaf_wire::{frame::{FrameLimits, encode_uncompressed, decode_uncompresse
 use std::{cell::RefCell, rc::Rc, collections::VecDeque};
 type Connection<'a> = BoundedConnection<Script,ResidentAuthority<'a>>;
 fn position(x:i32,y:i32,z:i32)->BlockPos{BlockPos{x,y,z}}
-fn earned_resident()->Result<ResidentSurvivalSession,String>{
+fn earned_resident()->Result<ResidentSurvivalSession,String>{ earned_resident_with_delayed(false) }
+fn earned_resident_with_delayed(delayed:bool)->Result<ResidentSurvivalSession,String>{
     let items=SurvivalItems{log:ItemId(101),planks:ItemId(102),stick:ItemId(103),table:ItemId(104),
         cobblestone:ItemId(105),wooden_pickaxe:ItemId(106),stone_pickaxe:ItemId(107)};
     let profile=SurvivalResourceProfile::new(items,[0,10,11,12,13,14].map(BlockState),RecipeRules::new(11,19,23).map_err(show)?,64)
         .map_err(show)?.with_protected_solid(BlockState(99)).map_err(show)?;
     let timing=MiningTiming::new(1,1).map_err(show)?;
+    let timing=if delayed{timing.with_delayed_completion(2,2).map_err(show)?}else{timing};
     let config=ControlledSurvivalConfig::new(profile).with_mining(ControlledMiningRules{
         log:timing,wooden_stone:timing,stone_stone:timing,pickup_delay:0});
     let context=FlatContext{dimension_id:0,biome_id:0,minimum_y:0,maximum_y:15};
@@ -365,4 +367,262 @@ fn framed_early_finish_without_delayed_policy_consumes_one_receipt_and_keeps_nex
     assert_eq!(content(&trace)?.content.slots[36],item(101,1));
     assert_eq!(trace.borrow().actions,4);
     connection.close();connection.release_closed().map_err(|(_,error)|show(error))?;Ok(())
+}
+
+mod fault_authority {
+use ironleaf_host::{slice::{OperatorIntent, SliceOutcome}, motion_transaction as MT};
+use ironleaf_integration::{
+    actors::ActorView, edit_owner::ChunkEditor, flat_initialization::FlatContext,
+    fractional_survival::{self as F, ControlledAction, ControlledError, ControlledRequest,
+        ControlledSnapshot, FractionalAction,
+        PreparedControlledInventory, PreparedSurvivalInventory, PreparedSurvivalMotion,
+        PreparedSurvivalMiningMotion},
+    mining_progress::{self as MP, MiningProgress, PreparedMiningChange},
+    mining_harvest as MH, ground_pickup as GP,
+    teleport_pending as TP,
+};
+use ironleaf_model::{BlockPos, BlockState};
+use ironleaf_sim::{crafting::MatchedRecipe, ground_items::GroundItem,
+    ground_locomotion::GroundControls,
+    inventory::{InventoryAction, InventoryLayout, ItemId, Stack},
+    player_motion::{MotionProfile, MotionSnapshot, PreparedMotionChange}};
+
+use ironleaf_host::session_authority::{SessionAuthority, AuthorityError as AE};
+
+use std::{cell::Cell,rc::Rc};
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub(super) enum Point { Inventory,Placement,Harvest }
+#[derive(Debug,Clone,Copy)]
+pub(super) enum Fault { Source,Frozen,Stale,Overflow,Allocation,Revision }
+impl Fault {
+    fn error(self)->AE {
+        use ironleaf_sim::inventory::{InventoryError,InventoryTransactionError};
+        match self { Self::Source=>AE::Source,Self::Frozen=>AE::Frozen,
+            Self::Stale=>AE::Controlled(ControlledError::Stale),Self::Overflow=>AE::Controlled(ControlledError::Overflow),
+            Self::Allocation=>AE::Controlled(ControlledError::Inventory(InventoryError::AllocationCapacity)),
+            Self::Revision=>AE::Controlled(ControlledError::Transaction(InventoryTransactionError::StaleRevision{expected:1,actual:2})) }
+    }
+}
+#[derive(Debug)]
+pub(super) struct Gate<A:SessionAuthority>{inner:A,point:Point,fault:Fault,armed:Rc<Cell<bool>>,requests:Rc<Cell<usize>>}
+impl<A:SessionAuthority> Gate<A>{
+    pub(super) fn new(inner:A,point:Point,fault:Fault,armed:Rc<Cell<bool>>,requests:Rc<Cell<usize>>)->Self{Self{inner,point,fault,armed,requests}}
+}
+impl<A:SessionAuthority> SessionAuthority for Gate<A>{
+
+    fn end_controlled_connection(&mut self) -> Result<(), AE> {
+        SessionAuthority::end_controlled_connection(&mut self.inner)
+    }
+    fn legacy_intent(&mut self, intent: OperatorIntent) -> Result<SliceOutcome, AE> {
+        SessionAuthority::legacy_intent(&mut self.inner, intent)
+    }
+    fn borrow_controlled_snapshot(&self) -> Result<ControlledSnapshot<'_>,AE> {
+        SessionAuthority::borrow_controlled_snapshot(&self.inner)
+    }
+    fn controlled_request(&self) -> Result<ControlledRequest,AE> {
+        let result=SessionAuthority::controlled_request(&self.inner); if result.is_ok(){self.requests.set(self.requests.get()+1);} result
+    }
+    fn controlled_recipe_preview( &self, ) -> Result<Option<MatchedRecipe>,AE> {
+        SessionAuthority::controlled_recipe_preview(&self.inner)
+    }
+    fn prepare_controlled_inventory( &mut self, request: ControlledRequest, action: ControlledAction, ) -> Result<PreparedControlledInventory<'_>,AE> {
+        if self.armed.get() && self.point==Point::Inventory {return Err(self.fault.error());} SessionAuthority::prepare_controlled_inventory(&mut self.inner, request, action)
+    }
+    fn controlled_mining_progress(&self) -> Result<MiningProgress,AE> {
+        SessionAuthority::controlled_mining_progress(&self.inner)
+    }
+    fn prepare_controlled_start<'a>( &'a self, progress: &'a mut MiningProgress, sequence: i32, target: BlockPos, ) -> Result<PreparedMiningChange<'a>,AE> {
+        SessionAuthority::prepare_controlled_start(&self.inner, progress, sequence, target)
+    }
+    fn prepare_controlled_pending_finish<'a>( &'a self, progress: &'a mut MiningProgress, sequence: i32, target: BlockPos, ) -> Result<PreparedMiningChange<'a>,AE> {
+        SessionAuthority::prepare_controlled_pending_finish(&self.inner, progress, sequence, target)
+    }
+    fn prepare_controlled_cancel<'a>( &'a self, progress: &'a mut MiningProgress, sequence: i32, target: BlockPos, ) -> Result<PreparedMiningChange<'a>,AE> {
+        SessionAuthority::prepare_controlled_cancel(&self.inner, progress, sequence, target)
+    }
+    fn prepare_controlled_harvest<'a>( &'a mut self, progress: &'a mut MiningProgress, request: ControlledRequest, sequence: Option<i32>, target: BlockPos, ) -> Result<PreparedControlledInventory<'a>,AE> {
+        if self.armed.get() && self.point==Point::Harvest {return Err(self.fault.error());} SessionAuthority::prepare_controlled_harvest(&mut self.inner, progress, request, sequence, target)
+    }
+    fn prepare_controlled_pickup<'a>( &'a mut self, progress: &'a mut MiningProgress, request: ControlledRequest, id: u64, ) -> Result<PreparedControlledInventory<'a>,AE> {
+        SessionAuthority::prepare_controlled_pickup(&mut self.inner, progress, request, id)
+    }
+    fn prepare_controlled_placement<'a>( &'a mut self, progress: &'a mut MiningProgress, request: ControlledRequest, sequence: i32, support: BlockPos, face: u8, offhand: bool, ) -> Result<PreparedControlledInventory<'a>,AE> {
+        if self.armed.get() && self.point==Point::Placement {return Err(self.fault.error());} SessionAuthority::prepare_controlled_placement(&mut self.inner, progress, request, sequence, support, face, offhand)
+    }
+    fn resource_config( &self, ) -> Option<F::ResourceModeConfig> {
+        SessionAuthority::resource_config(&self.inner)
+    }
+    fn ground_items(&self) -> Result<&[GroundItem],AE> {
+        SessionAuthority::ground_items(&self.inner)
+    }
+    fn prepare_mining_start<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, sequence: i32, target: BlockPos, ) -> Result<MP::PreparedMiningChange<'a>,AE> {
+        SessionAuthority::prepare_mining_start(&mut self.inner, progress, sequence, target)
+    }
+    fn prepare_mining_cancel<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, sequence: i32, target: BlockPos, ) -> Result<MP::PreparedMiningChange<'a>,AE> {
+        SessionAuthority::prepare_mining_cancel(&mut self.inner, progress, sequence, target)
+    }
+    fn harvest_intent( &self, sequence: i32, target: BlockPos, ) -> Result<MH::HarvestIntent,AE> {
+        SessionAuthority::harvest_intent(&self.inner, sequence, target)
+    }
+    fn prepare_pending_mining_finish<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, sequence: i32, target: BlockPos, ) -> Result<MP::PreparedMiningChange<'a>,AE> {
+        SessionAuthority::prepare_pending_mining_finish(&mut self.inner, progress, sequence, target)
+    }
+    fn prepare_resource_harvest<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, intent: MH::HarvestIntent, ) -> Result<F::PreparedResourceHarvest<'a>,AE> {
+        SessionAuthority::prepare_resource_harvest(&mut self.inner, progress, intent)
+    }
+    fn prepare_delayed_resource_harvest<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, intent: MH::HarvestIntent, ) -> Result<F::PreparedResourceHarvest<'a>,AE> {
+        SessionAuthority::prepare_delayed_resource_harvest(&mut self.inner, progress, intent)
+    }
+    fn pickup_intent( &self, id: u64, ) -> Result<GP::PickupIntent,AE> {
+        SessionAuthority::pickup_intent(&self.inner, id)
+    }
+    fn prepare_resource_pickup( &mut self, intent: GP::PickupIntent, ) -> Result<F::PreparedResourcePickup<'_>,AE> {
+        SessionAuthority::prepare_resource_pickup(&mut self.inner, intent)
+    }
+    fn prepare_resource_pickup_with_mining<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, intent: GP::PickupIntent, ) -> Result<F::PreparedResourcePickup<'a>,AE> {
+        SessionAuthority::prepare_resource_pickup_with_mining(&mut self.inner, progress, intent)
+    }
+    fn drop_intent( &self, source: ironleaf_sim::inventory::InventorySource, count: u32, ) -> Result<F::ResourceDropIntent,AE> {
+        SessionAuthority::drop_intent(&self.inner, source, count)
+    }
+    fn prepare_resource_drop( &mut self, intent: F::ResourceDropIntent, ) -> Result<F::PreparedResourceDrop<'_>,AE> {
+        SessionAuthority::prepare_resource_drop(&mut self.inner, intent)
+    }
+    fn prepare_resource_placement( &mut self, actor_revision: u64, world_revision: u64, p: BlockPos, expected: BlockState, slot: usize, ) -> Result<F::PreparedResourcePlacement<'_>,AE> {
+        SessionAuthority::prepare_resource_placement(&mut self.inner, actor_revision, world_revision, p, expected, slot)
+    }
+    fn motion_snapshot(&self) -> Option<MotionSnapshot> {
+        SessionAuthority::motion_snapshot(&self.inner)
+    }
+    fn motion_profile(&self) -> Option<MotionProfile> {
+        SessionAuthority::motion_profile(&self.inner)
+    }
+    fn motion_tick(&self) -> Option<u64> {
+        SessionAuthority::motion_tick(&self.inner)
+    }
+    fn prepare_motion_controls( &mut self, controls: GroundControls, ) -> Result<PreparedMotionChange<'_>,AE> {
+        SessionAuthority::prepare_motion_controls(&mut self.inner, controls)
+    }
+    fn prepare_motion_step( &mut self, expected_actor: u64, expected_world: u64, next_tick: u64, horizontal: [f64; 2], maximum_queries: usize, ) -> Result<PreparedSurvivalMotion<'_>,AE> {
+        SessionAuthority::prepare_motion_step(&mut self.inner, expected_actor, expected_world, next_tick, horizontal, maximum_queries)
+    }
+    fn prepare_ordered_motion_step( &mut self, expected_actor: u64, expected_world: u64, next_tick: u64, horizontal: [f64; 2], maximum_queries: usize, controls: GroundControls, ) -> Result<PreparedSurvivalMotion<'_>,AE> {
+        SessionAuthority::prepare_ordered_motion_step(&mut self.inner, expected_actor, expected_world, next_tick, horizontal, maximum_queries, controls)
+    }
+    fn prepare_motion_step_with_mining<'a>( &'a mut self, progress: &'a mut MP::MiningProgress, revisions: (u64, u64), next_tick: u64, horizontal: [f64; 2], maximum_queries: usize, controls: Option<GroundControls>, ) -> Result<PreparedSurvivalMiningMotion<'a>,AE> {
+        SessionAuthority::prepare_motion_step_with_mining(&mut self.inner, progress, revisions, next_tick, horizontal, maximum_queries, controls)
+    }
+    fn policy(&self) -> ironleaf_session_policy::SessionPolicy {
+        SessionAuthority::policy(&self.inner)
+    }
+    fn editor(&self) -> &ChunkEditor {
+        SessionAuthority::editor(&self.inner)
+    }
+    fn context(&self) -> FlatContext {
+        SessionAuthority::context(&self.inner)
+    }
+    fn actor(&self) -> Result<ActorView<'_>,AE> {
+        SessionAuthority::actor(&self.inner)
+    }
+    fn cursor(&self) -> Option<Stack> {
+        SessionAuthority::cursor(&self.inner)
+    }
+    fn inventory_layout(&self) -> InventoryLayout {
+        SessionAuthority::inventory_layout(&self.inner)
+    }
+    fn inventory_session_revision(&self) -> u64 {
+        SessionAuthority::inventory_session_revision(&self.inner)
+    }
+    fn prepare_inventory( &mut self, action: InventoryAction, ) -> Result<PreparedSurvivalInventory<'_>,AE> {
+        SessionAuthority::prepare_inventory(&mut self.inner, action)
+    }
+    fn place_from_slot( &mut self, actor_revision: u64, world_revision: u64, p: BlockPos, expected: BlockState, slot: usize, ) -> Result<FractionalAction,AE> {
+        SessionAuthority::place_from_slot(&mut self.inner, actor_revision, world_revision, p, expected, slot)
+    }
+    fn position(&self) -> [f64; 3] {
+        SessionAuthority::position(&self.inner)
+    }
+    fn fill_state(&self) -> BlockState {
+        SessionAuthority::fill_state(&self.inner)
+    }
+    fn starter_item(&self) -> ItemId {
+        SessionAuthority::starter_item(&self.inner)
+    }
+    fn network_input(&self, _input: &[u8]) -> Result<(),AE> {
+        SessionAuthority::network_input(&self.inner, _input)
+    }
+    fn check_mutation(&self) -> Result<(), AE> {
+        SessionAuthority::check_mutation(&self.inner)
+    }
+    fn prepare_current_correction<'op>(&'op self, pending: &'op mut TP::TeleportPending, rotation: [f32; 2], intent: MT::CurrentCorrection) -> Result<MT::PreparedCurrentCorrection<'op>, AE> {
+        SessionAuthority::prepare_current_correction(&self.inner, pending, rotation, intent)
+    }
+    fn prepare_motion_ack<'op>(&'op self, pending: &'op mut TP::TeleportPending, value: ironleaf_java::teleport::TeleportAccept) -> Result<MT::PreparedMotionAck<'op>, AE> {
+        SessionAuthority::prepare_motion_ack(&self.inner, pending, value)
+    }
+    fn prepare_controlled_start_in_motion<'op>(&'op self, progress: &'op mut MP::MiningProgress, sequence: i32, target: BlockPos) -> Result<MP::PreparedMiningChange<'op>, AE> {
+        SessionAuthority::prepare_controlled_start_in_motion(&self.inner, progress, sequence, target)
+    }
+    fn prepare_controlled_motion_step_with_mining<'op>(&'op mut self, progress: &'op mut MP::MiningProgress, revisions: (u64, u64), next_tick: u64, horizontal: [f64; 2], maximum_queries: usize, controls: Option<GroundControls>) -> Result<F::PreparedSurvivalMiningMotion<'op>, AE> {
+        SessionAuthority::prepare_controlled_motion_step_with_mining(&mut self.inner, progress, revisions, next_tick, horizontal, maximum_queries, controls)
+    }
+}
+}
+
+fn lower_fault_controller<'a>(resident:&'a mut ResidentSurvivalSession,point:fault_authority::Point,fault:fault_authority::Fault,
+    armed:Rc<std::cell::Cell<bool>>,requests:Rc<std::cell::Cell<usize>>)
+    ->Result<ironleaf_host::gameplay_slice::GameplaySlice<fault_authority::Gate<ResidentAuthority<'a>>>,String>{
+    let profile=resident.shared_snapshot().map_err(show)?.config().profile();
+    let states:Vec<_>=[0,10,11,12,13,14,99].map(|state|StateMapping{state:BlockState(state),external_id:state as i32}).into();
+    let bindings=FiniteSurvivalBindings::new(profile,[101,102,103,104,105,106,107],&states).map_err(show)?;
+    let authority=resident.borrow_checked([92;16],ironleaf_session_policy::SessionPolicy::Railway60).map_err(show)?;
+    let mut controller=ironleaf_host::gameplay_slice::GameplaySlice::new_controlled_motion(fault_authority::Gate::new(authority,point,fault,armed,requests),bindings,
+        MenuWireDeclaration::new(0x7e,0x7f,0x13,9).map_err(show)?,GameplaySliceLimits{gameplay:GameplayLimits{maximum_payload_bytes:64},inventory:inventory_limits()},1).map_err(show)?;
+    while controller.pop_output().is_some(){}Ok(controller)
+}
+#[test]
+fn source_frozen_and_internal_preparation_faults_after_request_publish_nothing()->Result<(),String>{
+    use fault_authority::{Point,Fault};use std::cell::Cell;
+    for point in [Point::Inventory,Point::Placement,Point::Harvest]{for fault in [Fault::Source,Fault::Frozen,Fault::Stale,Fault::Overflow,Fault::Allocation,Fault::Revision]{
+        let mut resident=earned_resident()?;let armed=Rc::new(Cell::new(false));let requests=Rc::new(Cell::new(0));
+        let mut controller=lower_fault_controller(&mut resident,point,fault,armed.clone(),requests.clone())?;
+        let packed=ironleaf_java::packed_position::pack(1,1,2).map_err(show)?;
+        if point==Point::Harvest{
+            let start=ServerboundGameplay::Action(PlayerAction{action:0,packed_position:packed,face:1,sequence:1});
+            controller.trusted_payload(start.id(),gameplay::encode_serverbound(&start,GameplayLimits{maximum_payload_bytes:64}).map_err(show)?.as_bytes()).map_err(show)?;
+            controller.tick().map_err(show)?;while controller.pop_output().is_some(){}
+        }
+        let before=SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?);
+        let state=controller.inventory_state();let inputs=controller.accepted_inputs();let ack=controller.pending_ack();let attempt=controller.mining_attempt();
+        armed.set(true);
+        let result=match point{
+            Point::Inventory=>controller.trusted_payload(0x12,&unchanged_click(&ContainerContentEnvelope{container_id:0,content:gameplay_inventory::ContainerContent{
+                state_id:state,slots:[None;46],carried:None}},36,state)),
+            Point::Placement=>{let value=ServerboundGameplay::UseItemOn(UseItemOn{hand:0,packed_position:ironleaf_java::packed_position::pack(2,0,3).map_err(show)?,face:1,relative_hit:[0.5;3],inside:false,world_border_hit:false,sequence:1});
+                controller.trusted_payload(value.id(),gameplay::encode_serverbound(&value,GameplayLimits{maximum_payload_bytes:64}).map_err(show)?.as_bytes())},
+            Point::Harvest=>{let value=ServerboundGameplay::Action(PlayerAction{action:3,packed_position:packed,face:1,sequence:2});
+                controller.trusted_payload(value.id(),gameplay::encode_serverbound(&value,GameplayLimits{maximum_payload_bytes:64}).map_err(show)?.as_bytes())},
+        };
+        assert!(result.is_err(),"{point:?}/{fault:?}");assert_eq!(requests.get(),1);
+        assert_eq!(controller.inventory_state(),state);assert_eq!(controller.accepted_inputs(),inputs);assert_eq!(controller.pending_ack(),ack);assert_eq!(controller.mining_attempt(),attempt);assert_eq!(controller.queued_outputs(),0);
+        assert_eq!(SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?),before);
+    }}Ok(())
+}
+#[test]
+fn internal_delayed_harvest_tick_failure_keeps_pending_attempt_and_clock()->Result<(),String>{
+    use fault_authority::{Point,Fault};use std::cell::Cell;
+    for fault in [Fault::Stale,Fault::Overflow,Fault::Allocation,Fault::Revision]{
+        let mut resident=earned_resident_with_delayed(true)?;let armed=Rc::new(Cell::new(false));let requests=Rc::new(Cell::new(0));
+        let mut controller=lower_fault_controller(&mut resident,Point::Harvest,fault,armed.clone(),requests)?;
+        let packed=ironleaf_java::packed_position::pack(1,1,2).map_err(show)?;
+        for (action,sequence)in[(0,1),(3,2)]{let value=ServerboundGameplay::Action(PlayerAction{action,packed_position:packed,face:1,sequence});
+            controller.trusted_payload(value.id(),gameplay::encode_serverbound(&value,GameplayLimits{maximum_payload_bytes:64}).map_err(show)?.as_bytes()).map_err(show)?;while controller.pop_output().is_some(){}}
+        assert!(controller.pending_mining_finish().is_some());
+        for _ in 0..2{controller.tick().map_err(show)?;while controller.pop_output().is_some(){}}
+        armed.set(true);let before=SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?);
+        let attempt=controller.mining_attempt();let pending=controller.pending_mining_finish();let ack=controller.pending_ack();let state=controller.inventory_state();
+        assert!(controller.tick().is_err());assert_eq!(controller.queued_outputs(),0);assert_eq!(controller.mining_attempt(),attempt);
+        assert_eq!(controller.pending_mining_finish(),pending);assert_eq!(controller.pending_ack(),ack);assert_eq!(controller.inventory_state(),state);
+        assert_eq!(SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?),before);
+    }Ok(())
 }

@@ -362,7 +362,7 @@ pub async fn run_bounded<'a>(
     AdmissionError,
 > {
     if !configuration.is_initial_output_boundary()
-        || bootstrap.queued_bootstrap() != ironleaf_host::candidate_bootstrap::BOOTSTRAP_PACKETS
+        || bootstrap.queued_bootstrap() != bootstrap.initial_packet_count()
         || bootstrap.loaded()
         || bootstrap.batch_received()
     {
@@ -396,6 +396,16 @@ pub async fn run_bounded<'a>(
     } else {
         bootstrap
     };
+    finish_bounded(evidence, configuration, bootstrap, maximum_bootstrap_bytes).await
+}
+/// Same original authenticated LoginFinished/actual ACK/cipher handoff for both
+/// owned and borrowed controllers. Policy hooks never manufacture admission.
+async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthority>(
+    evidence: BoundedSessionOwner<'a>, configuration: ConfigurationExchange,
+    bootstrap: CandidateBootstrap<A>, maximum_bootstrap_bytes: usize,
+) -> Result<(ironleaf_host::diagnostic_connection::BoundedConnection<BoundedEncryptedTransport<'a>, A>, [u8;16]), AdmissionError> {
+    evidence.check()?;
+    let uuid = evidence.uuid()?;
     if bootstrap.staged_bytes() > maximum_bootstrap_bytes {
         return Err(AdmissionError::Input);
     }
@@ -483,6 +493,29 @@ pub async fn run_bounded<'a>(
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     Err(AdmissionError::Exhausted)
+}
+
+/// Actual service admission precedes resident attachment. The factory currently
+/// refuses missing qualified native bindings before any model borrow, Play or
+/// output. Callers cannot pass registry words or a claimed service identity.
+pub async fn run_bounded_controlled<'a, 'r>(
+    owner: &'a mut ConnectionAdmissionOwner,
+    configuration: ConfigurationExchange,
+    resident: &'r mut crate::survival_session::ResidentSurvivalSession,
+    membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+    plan: crate::assembly::ControlledConnectionPlan,
+    credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+) -> Result<(ironleaf_host::diagnostic_connection::BoundedConnection<BoundedEncryptedTransport<'a>, crate::survival_session::ResidentAuthority<'r>>, [u8;16]), AdmissionError> {
+    if !configuration.is_initial_output_boundary() { return Err(AdmissionError::Input); }
+    let evidence = owner.obtain_bounded_session().await?;
+    evidence.check()?;
+    if !membership.contains(&evidence.uuid()?) { return Err(AdmissionError::Refused); }
+    let (bindings, wire) = crate::assembly::qualified_controlled_bindings()?;
+    let authority = resident.borrow_authenticated(&evidence).map_err(|_| AdmissionError::Mismatch)?;
+    let maximum = plan.limits.maximum_bytes;
+    let bootstrap = CandidateBootstrap::new_controlled_motion(authority, bindings, wire,
+        plan.spec, plan.limits, plan.finite, credits).map_err(|_| AdmissionError::Input)?;
+    finish_bounded(evidence, configuration, bootstrap, maximum).await
 }
 
 /// Only fixed category labels; never format an owner, identity, HTTP error or body.

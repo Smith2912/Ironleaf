@@ -112,6 +112,12 @@ impl ActionTracking {
 }
 
 impl<A: SessionAuthority> GameplaySlice<A> {
+    pub fn mining_attempt(&self) -> Option<ironleaf_integration::mining_progress::TimedAttempt> {
+        match &self.sequence { ActionTracking::Resource(progress) => progress.attempt(), ActionTracking::Legacy(_) => None }
+    }
+    pub fn pending_mining_finish(&self) -> Option<(i32, ironleaf_integration::mining_progress::TimedAttempt)> {
+        match &self.sequence { ActionTracking::Resource(progress) => progress.pending_finish(), ActionTracking::Legacy(_) => None }
+    }
     pub fn last_mining_action(&self) -> Option<MiningActionTrace> {
         self.last_mining_action
     }

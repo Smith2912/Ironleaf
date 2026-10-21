@@ -1239,3 +1239,21 @@ mod tests {
         Ok(())
     }
 }
+
+/// Bounded host display/work policy only. No registry IDs or account identity.
+#[cfg(feature = "native-http")]
+pub struct ControlledConnectionPlan {
+    pub spec: BootstrapSpec,
+    pub limits: BootstrapLimits,
+    pub finite: ironleaf_host::candidate_chunk::FiniteCandidateChunkLimits,
+}
+/// Retained facts have not qualified all native packet/menu/item/block words.
+/// Keep that absence explicit: no defaults, caller registry words, fixtures or
+/// synthetic lower-codec declarations can activate this native route.
+#[cfg(feature = "native-http")]
+pub(crate) fn qualified_controlled_bindings() -> Result<
+    (ironleaf_host::survival_projection::FiniteSurvivalBindings, MenuWireDeclaration),
+    ironleaf_auth_admission_candidate::AdmissionError,
+> {
+    Err(ironleaf_auth_admission_candidate::AdmissionError::Refused)
+}
