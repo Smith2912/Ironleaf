@@ -818,6 +818,11 @@ pub fn controlled_session_plan(
     crate::session_window::SessionWindow::checked(
         started, auth_deadline, whole_deadline, profile, std::time::Instant::now(),
     ).map_err(|_| "controlled original session window rejected")?;
+    let original_auth = auth_deadline.checked_duration_since(started)
+        .ok_or("controlled original auth window rejected")?;
+    if original_auth > crate::config::FinitePolicy::FIXED.auth_limit {
+        return Err("controlled original auth window exceeds fixed limit".into());
+    }
     let caps = limits();
     let finite = declared.finite;
     if declared.limits.chunk.maximum_output_bytes == 0
@@ -1000,6 +1005,15 @@ mod controlled_reservation_tests {
         let mut declaration = declared();
         declaration.finite.maximum_cells += 1;
         assert!(controlled_session_plan(started, auth, whole, SessionPolicy::Diagnostic, &configuration, &declaration).is_err());
+        let at = Instant::now();
+        let past_started = at.checked_sub(Duration::from_secs(6))
+            .ok_or("past-start test instant unavailable")?;
+        let long_auth = past_started + Duration::from_secs(15);
+        let original_whole = past_started + Duration::from_secs(29);
+        assert_eq!(long_auth.checked_duration_since(past_started), Some(Duration::from_secs(15)));
+        assert_eq!(long_auth.checked_duration_since(at), Some(Duration::from_secs(9)));
+        assert!(long_auth > Instant::now());
+        assert_eq!(controlled_session_plan(past_started, long_auth, original_whole, SessionPolicy::Diagnostic, &configuration, &declared()).err().as_deref(), Some("controlled original auth window exceeds fixed limit"));
         configuration.consume_written(1).map_err(show)?;
         assert!(!configuration.is_initial_output_boundary());
         assert!(controlled_session_plan(started, auth, whole, SessionPolicy::Diagnostic, &configuration, &declared()).is_err());
