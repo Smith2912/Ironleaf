@@ -1,0 +1,74 @@
+{
+  "ROOT_independent_review": {
+    "path": "V18_ROOT_SOURCE_AND_ACTUAL_MODELS_REVIEW-20261022.json",
+    "sha256": "7816b37c68efdf1b72ce041b303cd7a8a53e058b224674695713d971637650e4"
+  },
+  "actual_focused_models": {
+    "groups": 2,
+    "real_proc_signal_or_Java": false,
+    "receipt_bytes": 52800,
+    "receipt_sha256": "bcd8b15bfbb1f8ac9289cd7512403bb371818a49e307d54dcd4a315335fafedd"
+  },
+  "actual_generation_or_parity_claim": false,
+  "approved_scope": "Reviewed V18 first-help scheduling source and conditional publication preparation only. Separate concrete user approval and ROOT actual admission precede any push/capture.",
+  "authority_reconciliation": {
+    "evidence_limit": "ROOT actual latest direct userMessage readback from existing authorized chats; no guessed clock end. Older reconciliation and04Z records are retained unchanged.",
+    "path": "REFERENCE_AUTHORITY_RENEWAL-20261022.json",
+    "sha256": "c71ec04fb56ea30351dc2788462fa60327e22bfd43adfc3aacd916dffc66a99b"
+  },
+  "basis": "V17 specific approved run completed without an export. ROOT assigned the reviewed V18 first-help scheduling correction and conditional packet; two focused groups passed. No V18 runtime approval or guessed human clock end.",
+  "candidate_attempt_budget": {
+    "actual_Java_starts_for_this_candidate": 0,
+    "maximum_Java_starts_for_this_candidate": 1,
+    "no_automatic_retry": true,
+    "prior_actual_Minecraft_Java_starts": 5,
+    "prior_actual_runs": [
+      39712708295,
+      39715964488,
+      39718670163,
+      39725348822,
+      39727470937
+    ],
+    "prior_result": "Five actual Java starts and no accepted export/comparison. V17 resolved spawn timing with mixed JIT then initial help failed generically; exception class remains unproved. Failure and contained cleanup preserved."
+  },
+  "comparison_domain_sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2",
+  "conditional_execution": "NEXT_CAPTURE_NOT_APPROVED. V17 specific one-run authority is consumed. This is conditional preparation only. Draft protocol consent values describe a possible future ROOT admission, not actual V18 human consent. No push, discovery, observer or capture before separate concrete approval and ROOT admission.",
+  "current_ledger": "INTEGRATION_LOCAL_CURRENT-20261021.json",
+  "diagnostic_delta": "V18 delays only the same initial help until the exact retained26.3 Server-thread INFO three-decimal Done hint. The actual positive help response still supplies readiness; exact8/ticks/writerexit/export remain mandatory. Startup waiting and help share the original absolute readiness_end with no reset/reserve increase. Malformed/wrong-thread/fatal output cannot open the gate; duplicates cannot earn protocol credit or reissue pending help. JAVA/mixed JIT, diagnostics, seed/settings/structures, native/security/resource/output caps are unchanged. V17 reached Done then generic initial-help command failure; early captured null-level source is a precise retained-source hypothesis, not observed exception-class proof.",
+  "eula_acceptance_retained": true,
+  "exclusions": [
+    "main merge",
+    "deployment",
+    "live saves",
+    "spending",
+    "new resources",
+    "broad security or host-policy changes",
+    "external container networking",
+    "ports",
+    "players",
+    "private reference upload",
+    "automatic retry"
+  ],
+  "expires_utc": "2026-10-22T06:36:36Z",
+  "expiry_classification": "ROOT internal per-candidate finite stale-start validity; NOT a human-stated window end or runtime/resource increase.",
+  "human_hold": "NEXT_CAPTURE_NOT_APPROVED. V17 specific one-run authority is consumed. This is conditional preparation only. Draft protocol consent values describe a possible future ROOT admission, not actual V18 human consent. No push, discovery, observer or capture before separate concrete approval and ROOT admission.",
+  "internal_stale_start_window": {
+    "expires_utc_epoch": 1792650996,
+    "path": "V18_INTERNAL_STALE_START_WINDOW-20261022.json",
+    "sha256": "05f6cd740d0657777d295e00859da911ab4d280232cfc5ad8634812b8083d2f8"
+  },
+  "recorded_by": "Worldgen conditional source preparer under ROOT assignment; pending ROOT actual V18 authority record.",
+  "resource_limits": {
+    "capture_memory_MiB": 1792,
+    "container_memory_envelope_MiB": 2304,
+    "cpu": 2,
+    "file_descriptors": 128,
+    "pids_threads": 64,
+    "retired_stage_memory_reserve_MiB": 512,
+    "seconds": 300,
+    "temporary_partition_MiB": 512
+  },
+  "schema": "ironleaf-retained-human-authority-record-v1",
+  "selected_dependency_authority": "ROOT explicitly selected the V6 finite libpython alias and ONE exact /etc/python3.12/sitecustomize.py Python SOURCE dependency under the existing read-only setup authority. No /etc directory trust, scan, chmod, elevation or runtime limit increase.",
+  "source_manifest_sha256": "0821d120f0818715f7462b49778881d0959ba39cb7d1aa4615ea05bc7d139029"
+}
