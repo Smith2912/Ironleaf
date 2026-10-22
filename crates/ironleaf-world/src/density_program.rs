@@ -73,7 +73,9 @@ pub enum DensityNode {
     },
     /// Selected normal-Overworld peaks-and-valleys formula. Its final ordinary
     /// constant multiply preserves -0, unlike the general Multiply node.
-    RidgesFolded { input: usize },
+    RidgesFolded {
+        input: usize,
+    },
     RangeChoice {
         input: usize,
         minimum: f32,
@@ -168,7 +170,10 @@ impl DensityProgram {
                     child(input)?;
                     minimum.is_finite() && maximum.is_finite() && minimum <= maximum
                 }
-                DensityNode::RidgesFolded { input } => { child(input)?; true }
+                DensityNode::RidgesFolded { input } => {
+                    child(input)?;
+                    true
+                }
                 DensityNode::RangeChoice {
                     input,
                     minimum,
