@@ -1,0 +1,73 @@
+{
+  "ROOT_independent_review": {
+    "path": "V17_ROOT_SOURCE_AND_ACTUAL_MODELS_REVIEW-20261022.json",
+    "sha256": "4db164f5f0a877a507924379c6a423ac27186394435cdfe27a82a33d81f9ef2e"
+  },
+  "actual_focused_models": {
+    "groups": 2,
+    "real_proc_signal_or_Java": false,
+    "receipt_bytes": 52814,
+    "receipt_sha256": "6cc3863800b1e9bc3e14cc7748b376ea21ddf01750f9d04e4416774804cdd2e1"
+  },
+  "actual_generation_or_parity_claim": false,
+  "approved_scope": "Reviewed V17 one-flag mixed-JIT source and conditional publication preparation only. Separate concrete user approval and ROOT actual admission precede any push/capture.",
+  "authority_reconciliation": {
+    "evidence_limit": "ROOT actual latest direct userMessage readback from existing authorized chats; no guessed clock end. Older reconciliation and04Z records are retained unchanged.",
+    "path": "REFERENCE_AUTHORITY_RENEWAL-20261022.json",
+    "sha256": "c71ec04fb56ea30351dc2788462fa60327e22bfd43adfc3aacd916dffc66a99b"
+  },
+  "basis": "V16 specific approved diagnostic completed without an export. ROOT assigned the reviewed one-flag V17 source follow-up and conditional packet; two focused groups passed. No V17 runtime approval or guessed human clock end.",
+  "candidate_attempt_budget": {
+    "actual_Java_starts_for_this_candidate": 0,
+    "maximum_Java_starts_for_this_candidate": 1,
+    "no_automatic_retry": true,
+    "prior_actual_Minecraft_Java_starts": 4,
+    "prior_actual_runs": [
+      39712708295,
+      39715964488,
+      39718670163,
+      39725348822
+    ],
+    "prior_result": "Four actual Java starts, no accepted export or genuine comparison. V16 readiness timeout with active interpreted biome-ring computation and clean contained cleanup."
+  },
+  "comparison_domain_sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2",
+  "conditional_execution": "NEXT_CAPTURE_NOT_APPROVED. V16 specific one-run authority is consumed. This is conditional preparation only. Draft protocol consent values describe a possible future ROOT admission, not actual V17 human consent. No push, discovery, observer or capture before separate concrete approval and ROOT admission.",
+  "current_ledger": "INTEGRATION_LOCAL_CURRENT-20261021.json",
+  "diagnostic_delta": "V17 deletes only-Xint from fixed JAVA to permit normal mixed JIT. Preserve V16 shared readiness/headroom, CPU60/85/110 and owned SIGQUIT90/110 diagnostics, all other arguments, seed/settings/structures, native policy, resources/security/clocks and full output/export guards. V16 stacks showed active biome-noise/structure-ring computation; no accepted export. JIT compiler/code-cache/thread/late-load/ABI/resource behavior stays unproved under unchanged caps; no known missing provider or closure update is established.",
+  "eula_acceptance_retained": true,
+  "exclusions": [
+    "main merge",
+    "deployment",
+    "live saves",
+    "spending",
+    "new resources",
+    "broad security or host-policy changes",
+    "external container networking",
+    "ports",
+    "players",
+    "private reference upload",
+    "automatic retry"
+  ],
+  "expires_utc": "2026-10-22T06:11:56Z",
+  "expiry_classification": "ROOT internal per-candidate finite stale-start validity; NOT a human-stated window end or runtime/resource increase.",
+  "human_hold": "NEXT_CAPTURE_NOT_APPROVED. V16 specific one-run authority is consumed. This is conditional preparation only. Draft protocol consent values describe a possible future ROOT admission, not actual V17 human consent. No push, discovery, observer or capture before separate concrete approval and ROOT admission.",
+  "internal_stale_start_window": {
+    "expires_utc_epoch": 1792649516,
+    "path": "V17_INTERNAL_STALE_START_WINDOW-20261022.json",
+    "sha256": "497536f6bb1df7f7a12732e9467d33205911ab042da631b5ad0348ca0f2adfe4"
+  },
+  "recorded_by": "Worldgen conditional source preparer under ROOT assignment; pending ROOT actual V17 authority record.",
+  "resource_limits": {
+    "capture_memory_MiB": 1792,
+    "container_memory_envelope_MiB": 2304,
+    "cpu": 2,
+    "file_descriptors": 128,
+    "pids_threads": 64,
+    "retired_stage_memory_reserve_MiB": 512,
+    "seconds": 300,
+    "temporary_partition_MiB": 512
+  },
+  "schema": "ironleaf-retained-human-authority-record-v1",
+  "selected_dependency_authority": "ROOT explicitly selected the V6 finite libpython alias and ONE exact /etc/python3.12/sitecustomize.py Python SOURCE dependency under the existing read-only setup authority. No /etc directory trust, scan, chmod, elevation or runtime limit increase.",
+  "source_manifest_sha256": "0dbbbaf9e2249edd46f022922b38c5eefe2c98319fa8ca4942e7a3e9277bb3fa"
+}
