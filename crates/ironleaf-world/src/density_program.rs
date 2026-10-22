@@ -133,7 +133,11 @@ impl DensityProgram {
                     xz_scale, y_scale, ..
                 } => xz_scale.is_finite() && y_scale.is_finite(),
                 DensityNode::ShiftedXzNoise {
-                    xz_scale, y_scale, shift_x, shift_z, ..
+                    xz_scale,
+                    y_scale,
+                    shift_x,
+                    shift_z,
+                    ..
                 } => {
                     child(shift_x)?;
                     child(shift_z)?;
@@ -285,7 +289,11 @@ impl BoundDensityProgram<'_> {
                     .map_err(DensityError::Noise)?
             }
             DensityNode::ShiftedXzNoise {
-                key, xz_scale, y_scale, shift_x, shift_z,
+                key,
+                xz_scale,
+                y_scale,
+                shift_x,
+                shift_z,
             } => {
                 let offset_x = self.evaluate(shift_x, point, memo, remaining)?;
                 let noise_x = f64::from(point[0]) * xz_scale + f64::from(offset_x);
@@ -294,10 +302,18 @@ impl BoundDensityProgram<'_> {
                 let noise_z = f64::from(point[2]) * xz_scale + f64::from(offset_z);
                 let mut zero = WorkCredits {
                     resource_hashes: 0,
-                    construction: ConstructionCredits { parent_draws: 0, child_draws: 0, named_hashes: 0 },
+                    construction: ConstructionCredits {
+                        parent_draws: 0,
+                        child_draws: 0,
+                        named_hashes: 0,
+                    },
                 };
-                self.state.noise(key, &mut zero).map_err(DensityError::State)?.sampler
-                    .sample([noise_x, noise_y, noise_z]).map_err(DensityError::Noise)?
+                self.state
+                    .noise(key, &mut zero)
+                    .map_err(DensityError::State)?
+                    .sampler
+                    .sample([noise_x, noise_y, noise_z])
+                    .map_err(DensityError::Noise)?
             }
             DensityNode::Add { left, right } => {
                 let a = self.evaluate(left, point, memo, remaining)?;
