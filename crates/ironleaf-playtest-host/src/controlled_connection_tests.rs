@@ -1003,7 +1003,11 @@ fn framed_empty_inventory_earns_both_pickaxes_builds_and_reconnects_same_residen
     mine(&mut connection, &trace, position(3, 1, 1), &mut sequence)?;
     assert_eq!(content(&trace)?.content.slots[37], item(105, 1));
     assert_two_hand_swaps(&mut connection, &trace)?;
-    gameplay(&mut connection, &trace, ServerboundGameplay::SelectedSlot(3))?;
+    gameplay(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(3),
+    )?;
     assert_two_hand_swaps(&mut connection, &trace)?;
     gameplay(
         &mut connection,
@@ -2042,7 +2046,14 @@ fn lower_fault_controller<'a>(
     ironleaf_host::gameplay_slice::GameplaySlice<fault_authority::Gate<ResidentAuthority<'a>>>,
     String,
 > {
-    lower_fault_controller_with_inventory_limit(resident, point, fault, armed, requests, inventory_limits())
+    lower_fault_controller_with_inventory_limit(
+        resident,
+        point,
+        fault,
+        armed,
+        requests,
+        inventory_limits(),
+    )
 }
 fn lower_fault_controller_with_inventory_limit<'a>(
     resident: &'a mut ResidentSurvivalSession,
@@ -4146,10 +4157,17 @@ fn assert_two_hand_swaps(
     assert_eq!(before.container_id, 0);
     let selected = connection.bootstrap().gameplay().selected();
     let (world_revision, world, ground, resources, table, position, tick) = {
-        let view = connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
         (
             view.world().revision(),
-            view.world().capture_projection_source(4096).map_err(show)?.entries,
+            view.world()
+                .capture_projection_source(4096)
+                .map_err(show)?
+                .entries,
             view.ground().items().to_vec(),
             view.resources(),
             *view.table().cells(),
@@ -4170,9 +4188,19 @@ fn assert_two_hand_swaps(
     assert_eq!(restored.content.slots, before.content.slots);
     assert_eq!(restored.content.carried, before.content.carried);
     assert_eq!(restored.content.state_id, swapped.content.state_id + 1);
-    let view = connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
+    let view = connection
+        .bootstrap()
+        .gameplay()
+        .controlled_snapshot()
+        .map_err(show)?;
     assert_eq!(view.world().revision(), world_revision);
-    assert_eq!(view.world().capture_projection_source(4096).map_err(show)?.entries, world);
+    assert_eq!(
+        view.world()
+            .capture_projection_source(4096)
+            .map_err(show)?
+            .entries,
+        world
+    );
     assert_eq!(view.ground().items(), ground);
     let after_resources = view.resources();
     assert_eq!(after_resources.revision, resources.revision + 2);
@@ -4193,38 +4221,77 @@ fn framed_controlled_hand_swap_two_controls_cursor_counts_and_old_clicks() -> Re
     assert_two_hand_swaps(&mut connection, &trace)?; // both empty, complete publication
     let mut sequence = 0;
     earn_table(&mut connection, &trace, &mut sequence)?;
-    gameplay(&mut connection, &trace, ServerboundGameplay::SelectedSlot(0))?;
+    gameplay(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(0),
+    )?;
     // Reuse the real inventory offhand click, then retain a different cursor stack.
-    click(&mut connection, &trace, 37, 40, 2,
-        &[(37, None), (45, item(103, 4))], None)?;
-    click(&mut connection, &trace, 36, 1, 0,
-        &[(36, item(102, 3))], item(102, 3))?;
+    click(
+        &mut connection,
+        &trace,
+        37,
+        40,
+        2,
+        &[(37, None), (45, item(103, 4))],
+        None,
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        36,
+        1,
+        0,
+        &[(36, item(102, 3))],
+        item(102, 3),
+    )?;
     let before = content(&trace)?;
     let old = unchanged_click(&before, 9, before.content.state_id);
     assert_two_hand_swaps(&mut connection, &trace)?;
     // F moves the selected planks into the real offhand placement source.
     swap_hands(&mut connection, &trace)?;
     sequence += 1;
-    gameplay(&mut connection, &trace, ServerboundGameplay::UseItemOn(UseItemOn {
-        hand: 1,
-        packed_position: ironleaf_java::packed_position::pack(2, 0, 4).map_err(show)?,
-        face: 1, relative_hit: [0.5; 3], inside: false,
-        world_border_hit: false, sequence,
-    }))?;
+    gameplay(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::UseItemOn(UseItemOn {
+            hand: 1,
+            packed_position: ironleaf_java::packed_position::pack(2, 0, 4).map_err(show)?,
+            face: 1,
+            relative_hit: [0.5; 3],
+            inside: false,
+            world_border_hit: false,
+            sequence,
+        }),
+    )?;
     assert_eq!(content(&trace)?.content.slots[36], item(103, 4));
     assert_eq!(content(&trace)?.content.slots[45], item(102, 2));
     assert_eq!(content(&trace)?.content.carried, item(102, 3));
-    assert_eq!(connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?
-        .world().block(position(2, 1, 4)).map_err(show)?, BlockState(13));
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?
+            .world()
+            .block(position(2, 1, 4))
+            .map_err(show)?,
+        BlockState(13)
+    );
     let stamp = drag_stamp(&connection)?;
     inject(&mut connection, &trace, 0x12, &old)?;
-    assert_eq!(connection.bootstrap().gameplay().last_inventory_refusal(),
-        Some(R::UnknownOrExpiredState));
+    assert_eq!(
+        connection.bootstrap().gameplay().last_inventory_refusal(),
+        Some(R::UnknownOrExpiredState)
+    );
     assert_eq!(drag_stamp(&connection)?, stamp);
     let current = content(&trace)?;
     let future = unchanged_click(&current, 9, current.content.state_id + 1);
     inject(&mut connection, &trace, 0x12, &future)?;
-    assert_eq!(connection.bootstrap().gameplay().last_inventory_refusal(), Some(R::FutureState));
+    assert_eq!(
+        connection.bootstrap().gameplay().last_inventory_refusal(),
+        Some(R::FutureState)
+    );
     assert_eq!(drag_stamp(&connection)?, stamp);
     assert_two_hand_swaps(&mut connection, &trace)?;
     connection.close();
@@ -4232,12 +4299,21 @@ fn framed_controlled_hand_swap_two_controls_cursor_counts_and_old_clicks() -> Re
     Ok(())
 }
 #[test]
-fn framed_controlled_hand_swap_refuses_drag_correction_close_table_and_recovery() -> Result<(), String> {
+fn framed_controlled_hand_swap_refuses_drag_correction_close_table_and_recovery()
+-> Result<(), String> {
     let mut resident = earned_resident()?;
     let (mut connection, trace) = connect(&mut resident)?;
     let mut sequence = 0;
     earn_table(&mut connection, &trace, &mut sequence)?;
-    click(&mut connection, &trace, 36, 0, 0, &[(36, None)], item(102, 6))?;
+    click(
+        &mut connection,
+        &trace,
+        36,
+        0,
+        0,
+        &[(36, None)],
+        item(102, 6),
+    )?;
     drag_intent(&mut connection, &trace, -999, 4)?;
     let stamp = drag_stamp(&connection)?;
     let before = content(&trace)?;
@@ -4248,12 +4324,38 @@ fn framed_controlled_hand_swap_refuses_drag_correction_close_table_and_recovery(
     assert_eq!(trace.borrow().output.len(), output);
     // The rejected F did not erase the legitimate unfinished gesture.
     drag_intent(&mut connection, &trace, 9, 5)?;
-    click(&mut connection, &trace, -999, 6, 5, &[(9, item(102, 1))], item(102, 5))?;
-    click(&mut connection, &trace, 36, 0, 0, &[(36, item(102, 5))], None)?;
-    gameplay(&mut connection, &trace, ServerboundGameplay::Move(gameplay::Movement {
-        position: Some([2.5, 100.0, 2.5]), rotation: None, flags: 0,
-    }))?;
-    let pending = connection.bootstrap().gameplay().pending_teleport().ok_or("correction")?;
+    click(
+        &mut connection,
+        &trace,
+        -999,
+        6,
+        5,
+        &[(9, item(102, 1))],
+        item(102, 5),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        36,
+        0,
+        0,
+        &[(36, item(102, 5))],
+        None,
+    )?;
+    gameplay(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::Move(gameplay::Movement {
+            position: Some([2.5, 100.0, 2.5]),
+            rotation: None,
+            flags: 0,
+        }),
+    )?;
+    let pending = connection
+        .bootstrap()
+        .gameplay()
+        .pending_teleport()
+        .ok_or("correction")?;
     let stamp = drag_stamp(&connection)?;
     let before = content(&trace)?;
     let output = trace.borrow().output.len();
@@ -4261,14 +4363,26 @@ fn framed_controlled_hand_swap_refuses_drag_correction_close_table_and_recovery(
     assert_eq!(drag_stamp(&connection)?, stamp);
     assert_eq!(content(&trace)?, before);
     assert_eq!(trace.borrow().output.len(), output);
-    assert_eq!(connection.bootstrap().gameplay().pending_teleport(), Some(pending));
+    assert_eq!(
+        connection.bootstrap().gameplay().pending_teleport(),
+        Some(pending)
+    );
     close_menu(&mut connection, &trace)?; // close is deferred while the correction is owned
     swap_hands(&mut connection, &trace)?;
     assert_eq!(drag_stamp(&connection)?, stamp);
     assert_eq!(content(&trace)?, before);
-    let ack = teleport::encode_accept(TeleportAccept {
-        id: pending.id(), position: pending.position(), yaw: 0.0, pitch: 0.0,
-    }, TeleportLimits { maximum_payload_bytes: 80 }).map_err(show)?;
+    let ack = teleport::encode_accept(
+        TeleportAccept {
+            id: pending.id(),
+            position: pending.position(),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
     inject(&mut connection, &trace, teleport::ACCEPT_ID, ack.as_bytes())?;
     place(&mut connection, &trace, position(2, 1, 3), &mut sequence)?;
     assert!(content(&trace)?.container_id > 0);
@@ -4280,8 +4394,24 @@ fn framed_controlled_hand_swap_refuses_drag_correction_close_table_and_recovery(
     assert_eq!(content(&trace)?, before);
     assert_eq!(trace.borrow().output.len(), output);
     // Retain a real cursor and table input through EOF, then exercise recovery refusal.
-    click(&mut connection, &trace, 37, 0, 0, &[(37, None)], item(102, 5))?;
-    click(&mut connection, &trace, 1, 1, 0, &[(1, item(102, 1))], item(102, 4))?;
+    click(
+        &mut connection,
+        &trace,
+        37,
+        0,
+        0,
+        &[(37, None)],
+        item(102, 5),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        1,
+        1,
+        0,
+        &[(1, item(102, 1))],
+        item(102, 4),
+    )?;
     connection.close();
     connection.release_closed().map_err(|(_, e)| show(e))?;
     let (mut resumed, retrace) = connect(&mut resident)?;
@@ -4297,41 +4427,68 @@ fn framed_controlled_hand_swap_refuses_drag_correction_close_table_and_recovery(
     Ok(())
 }
 #[test]
-fn controlled_hand_swap_encoding_capacity_failure_preserves_mining_and_every_owner() -> Result<(), String> {
+fn controlled_hand_swap_encoding_capacity_failure_preserves_mining_and_every_owner()
+-> Result<(), String> {
     use fault_authority::{Fault, Point};
     use std::cell::Cell;
     let empty = ContainerContentEnvelope {
         container_id: 0,
         content: gameplay_inventory::ContainerContent {
-            state_id: 127, slots: [None; 46], carried: None,
+            state_id: 127,
+            slots: [None; 46],
+            carried: None,
         },
     };
-    let maximum_payload_bytes = gameplay_inventory::encode_container_content(&empty, inventory_limits())
-        .map_err(show)?.len();
+    let maximum_payload_bytes =
+        gameplay_inventory::encode_container_content(&empty, inventory_limits())
+            .map_err(show)?
+            .len();
     let mut resident = earned_resident()?;
     let mut controller = lower_fault_controller_with_inventory_limit(
-        &mut resident, Point::Inventory, Fault::Source,
-        Rc::new(Cell::new(false)), Rc::new(Cell::new(0)),
-        InventoryLimits { maximum_payload_bytes },
+        &mut resident,
+        Point::Inventory,
+        Fault::Source,
+        Rc::new(Cell::new(false)),
+        Rc::new(Cell::new(0)),
+        InventoryLimits {
+            maximum_payload_bytes,
+        },
     )?;
-    let swap = gameplay::encode_serverbound(&hand_control(), GameplayLimits {
-        maximum_payload_bytes: 64,
-    }).map_err(show)?;
+    let swap = gameplay::encode_serverbound(
+        &hand_control(),
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
     // State127 fits. State128 needs one more real VarInt byte: encoding must fail
     // after preparation, before inventory/publication/mining/history commits.
     for _ in 0..128 {
-        if controller.inventory_state() == 127 { break; }
-        controller.trusted_payload(hand_control().id(), swap.as_bytes()).map_err(show)?;
+        if controller.inventory_state() == 127 {
+            break;
+        }
+        controller
+            .trusted_payload(hand_control().id(), swap.as_bytes())
+            .map_err(show)?;
         while controller.pop_output().is_some() {}
     }
     assert_eq!(controller.inventory_state(), 127);
     let start = ServerboundGameplay::Action(PlayerAction {
-        action: 0, sequence: 1, face: 1,
+        action: 0,
+        sequence: 1,
+        face: 1,
         packed_position: ironleaf_java::packed_position::pack(1, 1, 2).map_err(show)?,
     });
-    let bytes = gameplay::encode_serverbound(&start, GameplayLimits { maximum_payload_bytes: 64 })
+    let bytes = gameplay::encode_serverbound(
+        &start,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    controller
+        .trusted_payload(start.id(), bytes.as_bytes())
         .map_err(show)?;
-    controller.trusted_payload(start.id(), bytes.as_bytes()).map_err(show)?;
     while controller.pop_output().is_some() {}
     assert!(controller.mining_attempt().is_some());
     let before = SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?);
@@ -4339,27 +4496,46 @@ fn controlled_hand_swap_encoding_capacity_failure_preserves_mining_and_every_own
     let ack = controller.pending_ack();
     let inputs = controller.accepted_inputs();
     let tick = controller.ground_tick();
-    assert!(controller.trusted_payload(hand_control().id(), swap.as_bytes()).is_err());
+    assert!(
+        controller
+            .trusted_payload(hand_control().id(), swap.as_bytes())
+            .is_err()
+    );
     assert_eq!(controller.inventory_state(), 127);
     assert_eq!(controller.accepted_inputs(), inputs);
     assert_eq!(controller.mining_attempt(), attempt);
     assert_eq!(controller.pending_ack(), ack);
     assert_eq!(controller.ground_tick(), tick);
     assert_eq!(controller.queued_outputs(), 0);
-    assert_eq!(SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?), before);
+    assert_eq!(
+        SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?),
+        before
+    );
     Ok(())
 }
 #[test]
-fn controlled_hand_swap_preparation_faults_do_not_use_legacy_or_mutate_custody() -> Result<(), String> {
+fn controlled_hand_swap_preparation_faults_do_not_use_legacy_or_mutate_custody()
+-> Result<(), String> {
     use fault_authority::{Fault, Point};
     use std::cell::Cell;
-    for fault in [Fault::Source, Fault::Frozen, Fault::Stale, Fault::Overflow,
-        Fault::Allocation, Fault::Revision] {
+    for fault in [
+        Fault::Source,
+        Fault::Frozen,
+        Fault::Stale,
+        Fault::Overflow,
+        Fault::Allocation,
+        Fault::Revision,
+    ] {
         let mut resident = earned_resident()?;
         let armed = Rc::new(Cell::new(false));
         let requests = Rc::new(Cell::new(0));
-        let mut controller = lower_fault_controller(&mut resident, Point::Inventory,
-            fault, armed.clone(), requests.clone())?;
+        let mut controller = lower_fault_controller(
+            &mut resident,
+            Point::Inventory,
+            fault,
+            armed.clone(),
+            requests.clone(),
+        )?;
         let before = SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?);
         let inputs = controller.accepted_inputs();
         let state = controller.inventory_state();
@@ -4367,56 +4543,102 @@ fn controlled_hand_swap_preparation_faults_do_not_use_legacy_or_mutate_custody()
         let tick = controller.ground_tick();
         let count = requests.get();
         armed.set(true);
-        let bytes = gameplay::encode_serverbound(&hand_control(), GameplayLimits {
-            maximum_payload_bytes: 64,
-        }).map_err(show)?;
-        assert!(controller.trusted_payload(hand_control().id(), bytes.as_bytes()).is_err());
+        let bytes = gameplay::encode_serverbound(
+            &hand_control(),
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
+        assert!(
+            controller
+                .trusted_payload(hand_control().id(), bytes.as_bytes())
+                .is_err()
+        );
         assert!(requests.get() > count);
         assert_eq!(controller.accepted_inputs(), inputs);
         assert_eq!(controller.inventory_state(), state);
         assert_eq!(controller.pending_ack(), ack);
         assert_eq!(controller.ground_tick(), tick);
         assert_eq!(controller.queued_outputs(), 0);
-        assert_eq!(SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?), before);
+        assert_eq!(
+            SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?),
+            before
+        );
     }
     Ok(())
 }
 #[test]
-fn framed_controlled_hand_swap_partial_output_failure_reconnect_keeps_exact_hands() -> Result<(), String> {
+fn framed_controlled_hand_swap_partial_output_failure_reconnect_keeps_exact_hands()
+-> Result<(), String> {
     let mut resident = earned_resident()?;
     let (mut connection, trace) = connect(&mut resident)?;
     earn_table(&mut connection, &trace, &mut 0)?;
-    gameplay(&mut connection, &trace, ServerboundGameplay::SelectedSlot(0))?;
-    click(&mut connection, &trace, 37, 40, 2,
-        &[(37, None), (45, item(103, 4))], None)?;
-    let payload = gameplay::encode_serverbound(&hand_control(), GameplayLimits {
-        maximum_payload_bytes: 64,
-    }).map_err(show)?;
-    let frame = encode_uncompressed(hand_control().id(), payload.as_bytes(), FrameLimits {
-        maximum_body_bytes: 4096, maximum_length_prefix_bytes: 5,
-    }).map_err(show)?;
+    gameplay(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(0),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        37,
+        40,
+        2,
+        &[(37, None), (45, item(103, 4))],
+        None,
+    )?;
+    let payload = gameplay::encode_serverbound(
+        &hand_control(),
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    let frame = encode_uncompressed(
+        hand_control().id(),
+        payload.as_bytes(),
+        FrameLimits {
+            maximum_body_bytes: 4096,
+            maximum_length_prefix_bytes: 5,
+        },
+    )
+    .map_err(show)?;
     let drained = trace.borrow().output.len();
     trace.borrow_mut().write_cap = 1;
     trace.borrow_mut().incoming.push_back(frame);
     for _ in 0..64 {
-        if trace.borrow().output.len() > drained { break; }
+        if trace.borrow().output.len() > drained {
+            break;
+        }
         connection.poll().map_err(show)?;
     }
     assert_eq!(trace.borrow().output.len() - drained, 1);
     trace.borrow_mut().write_cap = 0;
     let committed = drag_stamp(&connection)?;
     {
-        let view = connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
-        assert_eq!(view.actor().inventory.slots()[0].map(|s| (s.item(), s.count())),
-            Some((ItemId(103), 4)));
-        assert_eq!(view.actor().inventory.slots()[40].map(|s| (s.item(), s.count())),
-            Some((ItemId(102), 6)));
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
+        assert_eq!(
+            view.actor().inventory.slots()[0].map(|s| (s.item(), s.count())),
+            Some((ItemId(103), 4))
+        );
+        assert_eq!(
+            view.actor().inventory.slots()[40].map(|s| (s.item(), s.count())),
+            Some((ItemId(102), 6))
+        );
     }
     trace.borrow_mut().fail_writes = true;
     assert!(connection.poll().is_err());
     assert!(connection.is_closed());
     connection.release_closed().map_err(|(_, e)| show(e))?;
-    assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?), committed);
+    assert_eq!(
+        SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?),
+        committed
+    );
     let (mut resumed, retrace) = connect(&mut resident)?;
     assert_eq!(content(&retrace)?.content.slots[36], item(103, 4));
     assert_eq!(content(&retrace)?.content.slots[45], item(102, 6));
@@ -4426,48 +4648,104 @@ fn framed_controlled_hand_swap_partial_output_failure_reconnect_keeps_exact_hand
     Ok(())
 }
 
-
 #[test]
-fn controlled_hand_swap_success_cancels_mining_without_time_or_prediction_receipts() -> Result<(), String> {
+fn controlled_hand_swap_success_cancels_mining_without_time_or_prediction_receipts()
+-> Result<(), String> {
     use fault_authority::{Fault, Point};
     use std::cell::Cell;
     let mut resident = earned_resident()?;
-    let mut controller = lower_fault_controller(&mut resident, Point::Inventory, Fault::Source,
-        Rc::new(Cell::new(false)), Rc::new(Cell::new(0)))?;
+    let mut controller = lower_fault_controller(
+        &mut resident,
+        Point::Inventory,
+        Fault::Source,
+        Rc::new(Cell::new(false)),
+        Rc::new(Cell::new(0)),
+    )?;
     let target = ironleaf_java::packed_position::pack(1, 1, 2).map_err(show)?;
     let start = ServerboundGameplay::Action(PlayerAction {
-        action: 0, sequence: 1, face: 1, packed_position: target,
+        action: 0,
+        sequence: 1,
+        face: 1,
+        packed_position: target,
     });
-    let bytes = gameplay::encode_serverbound(&start, GameplayLimits { maximum_payload_bytes: 64 })
+    let bytes = gameplay::encode_serverbound(
+        &start,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    controller
+        .trusted_payload(start.id(), bytes.as_bytes())
         .map_err(show)?;
-    controller.trusted_payload(start.id(), bytes.as_bytes()).map_err(show)?;
     while controller.pop_output().is_some() {}
     assert!(controller.mining_attempt().is_some());
     let tick = controller.ground_tick();
     let ack = controller.pending_ack();
-    let world = controller.controlled_snapshot().map_err(show)?.world().revision();
-    let swap = gameplay::encode_serverbound(&hand_control(), GameplayLimits {
-        maximum_payload_bytes: 64,
-    }).map_err(show)?;
-    controller.trusted_payload(hand_control().id(), swap.as_bytes()).map_err(show)?;
+    let world = controller
+        .controlled_snapshot()
+        .map_err(show)?
+        .world()
+        .revision();
+    let swap = gameplay::encode_serverbound(
+        &hand_control(),
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    controller
+        .trusted_payload(hand_control().id(), swap.as_bytes())
+        .map_err(show)?;
     assert!(controller.mining_attempt().is_none());
     assert_eq!(controller.pending_ack(), ack);
     assert_eq!(controller.ground_tick(), tick);
-    assert_eq!(controller.controlled_snapshot().map_err(show)?.world().revision(), world);
+    assert_eq!(
+        controller
+            .controlled_snapshot()
+            .map_err(show)?
+            .world()
+            .revision(),
+        world
+    );
     while controller.pop_output().is_some() {}
     let finish = ServerboundGameplay::Action(PlayerAction {
-        action: 3, sequence: 2, face: 1, packed_position: target,
+        action: 3,
+        sequence: 2,
+        face: 1,
+        packed_position: target,
     });
-    let bytes = gameplay::encode_serverbound(&finish, GameplayLimits { maximum_payload_bytes: 64 })
+    let bytes = gameplay::encode_serverbound(
+        &finish,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    controller
+        .trusted_payload(finish.id(), bytes.as_bytes())
         .map_err(show)?;
-    controller.trusted_payload(finish.id(), bytes.as_bytes()).map_err(show)?;
-    assert_eq!(controller.controlled_snapshot().map_err(show)?.world().revision(), world);
+    assert_eq!(
+        controller
+            .controlled_snapshot()
+            .map_err(show)?
+            .world()
+            .revision(),
+        world
+    );
     assert_eq!(controller.ground_tick(), tick);
     while controller.pop_output().is_some() {}
     let selected = ServerboundGameplay::SelectedSlot(1);
-    let bytes = gameplay::encode_serverbound(&selected, GameplayLimits { maximum_payload_bytes: 64 })
+    let bytes = gameplay::encode_serverbound(
+        &selected,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    controller
+        .trusted_payload(selected.id(), bytes.as_bytes())
         .map_err(show)?;
-    controller.trusted_payload(selected.id(), bytes.as_bytes()).map_err(show)?;
     assert_eq!(controller.selected(), 1);
     assert_eq!(controller.ground_tick(), tick);
     Ok(())

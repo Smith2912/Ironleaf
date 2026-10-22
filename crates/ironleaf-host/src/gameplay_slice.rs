@@ -1210,7 +1210,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     fn controlled_transact_inventory(
         &mut self,
         action: ControlledAction,
-        click: Option<(&play_inventory_request::InventoryRequest, &ControlledMenuProjection)>,
+        click: Option<(
+            &play_inventory_request::InventoryRequest,
+            &ControlledMenuProjection,
+        )>,
     ) -> Result<GameplayReport, GameplaySliceError> {
         let current = click.is_none_or(|(request, _)| request.state_id == self.inventory_state);
         let mut history = if current {
@@ -1278,7 +1281,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             let predicted = Self::controlled_prediction;
             let mut mask = 0u64;
             let mut matches = request.carried == predicted(projection.cursor());
-            for (slot, (before, after)) in before.slots().iter().zip(projection.slots()).enumerate() {
+            for (slot, (before, after)) in before.slots().iter().zip(projection.slots()).enumerate()
+            {
                 if before != after {
                     mask |= 1u64 << slot;
                     matches &= request.predicted_slots[slot] == predicted(*after);
