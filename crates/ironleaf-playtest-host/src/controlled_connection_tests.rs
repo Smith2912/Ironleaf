@@ -4384,7 +4384,13 @@ fn framed_controlled_hand_swap_refuses_drag_correction_close_table_and_recovery(
     )
     .map_err(show)?;
     inject(&mut connection, &trace, teleport::ACCEPT_ID, ack.as_bytes())?;
-    assert!(connection.bootstrap().gameplay().pending_teleport().is_none());
+    assert!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .pending_teleport()
+            .is_none()
+    );
     // ACK does not earn time or finish the deferred close. F must still refuse
     // until the host completes that separately owned interval.
     let after_ack = content(&trace)?;
@@ -4409,7 +4415,10 @@ fn framed_controlled_hand_swap_refuses_drag_correction_close_table_and_recovery(
         pump(&mut connection)?;
     }
     assert!(!connection.bootstrap().gameplay().tick_pending());
-    assert_eq!(connection.bootstrap().gameplay().ground_tick(), close_tick + 1);
+    assert_eq!(
+        connection.bootstrap().gameplay().ground_tick(),
+        close_tick + 1
+    );
     let closed = content(&trace)?;
     assert_eq!(closed.container_id, 0);
     assert!(closed.content.state_id > after_ack.content.state_id);
