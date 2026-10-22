@@ -193,65 +193,170 @@ fn density_snapshot_installs_in_actual_session_without_persistence_or_neighbor_a
 
 #[test]
 fn normal_overworld_named_field_stages_and_late_budget_failure_is_atomic() -> Result<(), String> {
-    use ironleaf_world::overworld_climate::{ClimateChannel, ClimateNoise, NormalOverworldClimate,
-        normal_overworld_noise};
+    use ironleaf_world::overworld_climate::{
+        ClimateChannel, ClimateNoise, NormalOverworldClimate, normal_overworld_noise,
+    };
     let root = FixtureRoot::new()?;
     let mut session = WorldSession::new(store(&root)?, policy()).map_err(show)?;
     let mut definitions = Vec::new();
-    for kind in [ClimateNoise::Offset, ClimateNoise::Temperature, ClimateNoise::Vegetation] {
-        definitions.push(normal_overworld_noise(kind).map_err(show)?.into_definition());
+    for kind in [
+        ClimateNoise::Offset,
+        ClimateNoise::Temperature,
+        ClimateNoise::Vegetation,
+    ] {
+        definitions.push(
+            normal_overworld_noise(kind)
+                .map_err(show)?
+                .into_definition(),
+        );
     }
-    let mut reference = WorldRandomState::new(42, DimensionScope::Overworld, false, definitions, 0).map_err(show)?;
-    let mut reference_work = WorkCredits { resource_hashes: 3, construction: ConstructionCredits {
-        parent_draws: 256, child_draws: 65536, named_hashes: 256 } };
-    let offset = normal_overworld_noise(ClimateNoise::Offset).map_err(show)?.metadata().key;
-    let temperature = normal_overworld_noise(ClimateNoise::Temperature).map_err(show)?.metadata().key;
+    let mut reference = WorldRandomState::new(42, DimensionScope::Overworld, false, definitions, 0)
+        .map_err(show)?;
+    let mut reference_work = WorkCredits {
+        resource_hashes: 3,
+        construction: ConstructionCredits {
+            parent_draws: 256,
+            child_draws: 65536,
+            named_hashes: 256,
+        },
+    };
+    let offset = normal_overworld_noise(ClimateNoise::Offset)
+        .map_err(show)?
+        .metadata()
+        .key;
+    let temperature = normal_overworld_noise(ClimateNoise::Temperature)
+        .map_err(show)?
+        .metadata()
+        .key;
     let mut expected = Vec::new();
-    for chunk in [-1, 0] { for x in 0..16 { for y in -1..1 { for z in 0..16 {
-        let position = BlockPos { x: chunk * 16 + x, y, z: -16 + z };
-        let noise = reference.noise(offset, &mut reference_work).map_err(show)?;
-        let sx = noise.sampler.sample([f64::from(position.x) * 0.25, 0.0, f64::from(position.z) * 0.25]).map_err(show)? * 4.0_f32;
-        let sz = noise.sampler.sample([f64::from(position.z) * 0.25, f64::from(position.x) * 0.25, 0.0]).map_err(show)? * 4.0_f32;
-        let value = reference.noise(temperature, &mut reference_work).map_err(show)?.sampler.sample([
-            f64::from(position.x) * 0.25 + f64::from(sx), f64::from(y) * 0.0,
-            f64::from(position.z) * 0.25 + f64::from(sz),
-        ]).map_err(show)?;
-        expected.push((position, if value > 0.0 { BlockState(1) } else { BlockState(0) }));
-    } } } }
+    for chunk in [-1, 0] {
+        for x in 0..16 {
+            for y in -1..1 {
+                for z in 0..16 {
+                    let position = BlockPos {
+                        x: chunk * 16 + x,
+                        y,
+                        z: -16 + z,
+                    };
+                    let noise = reference.noise(offset, &mut reference_work).map_err(show)?;
+                    let sx = noise
+                        .sampler
+                        .sample([
+                            f64::from(position.x) * 0.25,
+                            0.0,
+                            f64::from(position.z) * 0.25,
+                        ])
+                        .map_err(show)?
+                        * 4.0_f32;
+                    let sz = noise
+                        .sampler
+                        .sample([
+                            f64::from(position.z) * 0.25,
+                            f64::from(position.x) * 0.25,
+                            0.0,
+                        ])
+                        .map_err(show)?
+                        * 4.0_f32;
+                    let value = reference
+                        .noise(temperature, &mut reference_work)
+                        .map_err(show)?
+                        .sampler
+                        .sample([
+                            f64::from(position.x) * 0.25 + f64::from(sx),
+                            f64::from(y) * 0.0,
+                            f64::from(position.z) * 0.25 + f64::from(sz),
+                        ])
+                        .map_err(show)?;
+                    expected.push((
+                        position,
+                        if value > 0.0 {
+                            BlockState(1)
+                        } else {
+                            BlockState(0)
+                        },
+                    ));
+                }
+            }
+        }
+    }
     // Synthetic connectivity fixture: temperature sign is deliberately supplied
     // to the explicit base stage, never selected as vanilla final terrain.
     let mut climate = NormalOverworldClimate::new(42).map_err(show)?;
-    let mut work = WorkCredits { resource_hashes: 3, construction: ConstructionCredits {
-        parent_draws: 256, child_draws: 65536, named_hashes: 256 } };
-    let sampling_limits = DensityGenerationLimits { maximum_node_visits: 1536, ..limits() };
+    let mut work = WorkCredits {
+        resource_hashes: 3,
+        construction: ConstructionCredits {
+            parent_draws: 256,
+            child_draws: 65536,
+            named_hashes: 256,
+        },
+    };
+    let sampling_limits = DensityGenerationLimits {
+        maximum_node_visits: 1536,
+        ..limits()
+    };
     {
-        let mut bound = climate.bind(ClimateChannel::Temperature, &mut work).map_err(show)?;
-        let report = generate_density_session_chunk(&mut session, spec(-1), &mut bound, sampling_limits).map_err(show)?;
+        let mut bound = climate
+            .bind(ClimateChannel::Temperature, &mut work)
+            .map_err(show)?;
+        let report =
+            generate_density_session_chunk(&mut session, spec(-1), &mut bound, sampling_limits)
+                .map_err(show)?;
         assert_eq!((report.samples, report.node_visits), (512, 1536));
     }
     let charged = work;
     let entries = session.total_entries();
     {
-        let mut bound = climate.bind(ClimateChannel::Vegetation, &mut work).map_err(show)?;
+        let mut bound = climate
+            .bind(ClimateChannel::Vegetation, &mut work)
+            .map_err(show)?;
         // One three-node point succeeds; the next consumes its root visit and
         // refuses before another shift. No partial resident may be installed.
-        assert!(matches!(generate_density_session_chunk(&mut session, spec(0), &mut bound,
-            DensityGenerationLimits { maximum_node_visits: 4, ..limits() }), Err(E::Generation(_))));
+        assert!(matches!(
+            generate_density_session_chunk(
+                &mut session,
+                spec(0),
+                &mut bound,
+                DensityGenerationLimits {
+                    maximum_node_visits: 4,
+                    ..limits()
+                }
+            ),
+            Err(E::Generation(_))
+        ));
     }
-    assert_eq!((session.resident_count(), session.total_entries(), session.step()), (1, entries, 0));
+    assert_eq!(
+        (
+            session.resident_count(),
+            session.total_entries(),
+            session.step()
+        ),
+        (1, entries, 0)
+    );
     assert!(session.resident(spec(0).position).is_none());
     assert_eq!(work, charged);
     {
-        let mut bound = climate.bind(ClimateChannel::Temperature, &mut work).map_err(show)?;
-        let report = generate_density_session_chunk(&mut session, spec(0), &mut bound, sampling_limits).map_err(show)?;
+        let mut bound = climate
+            .bind(ClimateChannel::Temperature, &mut work)
+            .map_err(show)?;
+        let report =
+            generate_density_session_chunk(&mut session, spec(0), &mut bound, sampling_limits)
+                .map_err(show)?;
         assert_eq!((report.samples, report.node_visits), (512, 1536));
     }
     assert_eq!(climate.cached_noise_count(), 3);
     assert_eq!(work, charged);
-    for (position, expected) in expected { assert_eq!(session.block(position), Ok(expected)); }
-    for x in [-1, 0] { session.unload(spec(x).position, UnloadPolicy::DiscardDirty).map_err(show)?; }
+    for (position, expected) in expected {
+        assert_eq!(session.block(position), Ok(expected));
+    }
+    for x in [-1, 0] {
+        session
+            .unload(spec(x).position, UnloadPolicy::DiscardDirty)
+            .map_err(show)?;
+    }
     let store = session.finish().map_err(show)?;
-    for x in [-1, 0] { assert!(store.read(spec(x).position).map_err(show)?.is_none()); }
+    for x in [-1, 0] {
+        assert!(store.read(spec(x).position).map_err(show)?.is_none());
+    }
     Ok(())
 }
 

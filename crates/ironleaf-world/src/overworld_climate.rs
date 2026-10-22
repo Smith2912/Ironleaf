@@ -5,12 +5,17 @@
 use crate::{
     density_program::{BoundDensityProgram, DensityError, DensityNode, DensityProgram},
     unadjusted_normalization::{UnadjustedNormalizationError, UnadjustedNormalizationPlan},
-    world_random_state::{DimensionScope, KeyError, NoiseDefinition, ResourceKey, StateError,
-                         WorkCredits, WorldRandomState},
+    world_random_state::{
+        DimensionScope, KeyError, NoiseDefinition, ResourceKey, StateError, WorkCredits,
+        WorldRandomState,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClimateChannel { Temperature, Vegetation }
+pub enum ClimateChannel {
+    Temperature,
+    Vegetation,
+}
 
 impl ClimateChannel {
     pub const fn name(self) -> &'static str {
@@ -22,7 +27,11 @@ impl ClimateChannel {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClimateNoise { Offset, Temperature, Vegetation }
+pub enum ClimateNoise {
+    Offset,
+    Temperature,
+    Vegetation,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClimateBuildError {
@@ -53,9 +62,15 @@ pub struct ClimateNoisePlan {
 }
 
 impl ClimateNoisePlan {
-    pub fn metadata(&self) -> ClimateNoiseMetadata { self.metadata }
-    pub fn plan(&self) -> &UnadjustedNormalizationPlan { &self.plan }
-    pub fn into_definition(self) -> NoiseDefinition { NoiseDefinition::new(self.metadata.key, self.plan) }
+    pub fn metadata(&self) -> ClimateNoiseMetadata {
+        self.metadata
+    }
+    pub fn plan(&self) -> &UnadjustedNormalizationPlan {
+        &self.plan
+    }
+    pub fn into_definition(self) -> NoiseDefinition {
+        NoiseDefinition::new(self.metadata.key, self.plan)
+    }
 }
 
 /// Finite createParity preparation for exactly the three selected built-ins.
@@ -63,44 +78,109 @@ impl ClimateNoisePlan {
 /// Recompute the final modern plan after the base-amplitude correction; do not
 /// simplify the quotient/product or substitute the old factor for the final one.
 pub fn normal_overworld_noise(kind: ClimateNoise) -> Result<ClimateNoisePlan, ClimateBuildError> {
-    let (name, base_octave, modifiers, adjustment, nonzero_span): (&str, i32, &'static [f64], f64, i32) = match kind {
+    let (name, base_octave, modifiers, adjustment, nonzero_span): (
+        &str,
+        i32,
+        &'static [f64],
+        f64,
+        i32,
+    ) = match kind {
         ClimateNoise::Offset => ("minecraft:offset", -3, &[1.0, 1.0, 1.0, 0.0], 8.0 / 15.0, 2),
-        ClimateNoise::Temperature => ("minecraft:temperature", -10, &[1.5, 0.0, 1.0, 0.0, 0.0, 0.0], 32.0 / 63.0, 2),
-        ClimateNoise::Vegetation => ("minecraft:vegetation", -8, &[1.0, 1.0, 0.0, 0.0, 0.0, 0.0], 32.0 / 63.0, 1),
+        ClimateNoise::Temperature => (
+            "minecraft:temperature",
+            -10,
+            &[1.5, 0.0, 1.0, 0.0, 0.0, 0.0],
+            32.0 / 63.0,
+            2,
+        ),
+        ClimateNoise::Vegetation => (
+            "minecraft:vegetation",
+            -8,
+            &[1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            32.0 / 63.0,
+            1,
+        ),
     };
     let key = ResourceKey::new(name).map_err(ClimateBuildError::Key)?;
     let baseline = UnadjustedNormalizationPlan::from_bounded_parameters(
-        adjustment, base_octave, modifiers.len(), modifiers).map_err(ClimateBuildError::Normalization)?;
+        adjustment,
+        base_octave,
+        modifiers.len(),
+        modifiers,
+    )
+    .map_err(ClimateBuildError::Normalization)?;
     let baseline_modern_factor = baseline.normalization_factor().factor();
     let parity_deviation = 0.1_f64 * (1.0_f64 + 1.0_f64 / f64::from(nonzero_span + 1));
     let parity_factor = (1.0_f64 * 0.5_f64 * 0.3333333333333333_f64) / parity_deviation;
-    let parity_base_amplitude = if baseline_modern_factor == 0.0 { 1.0 }
-        else { parity_factor / baseline_modern_factor };
+    let parity_base_amplitude = if baseline_modern_factor == 0.0 {
+        1.0
+    } else {
+        parity_factor / baseline_modern_factor
+    };
     let final_initial_amplitude = parity_base_amplitude * adjustment;
-    if !parity_base_amplitude.is_finite() || !final_initial_amplitude.is_finite()
-        || parity_base_amplitude <= 0.0 || final_initial_amplitude <= 0.0 {
+    if !parity_base_amplitude.is_finite()
+        || !final_initial_amplitude.is_finite()
+        || parity_base_amplitude <= 0.0
+        || final_initial_amplitude <= 0.0
+    {
         return Err(ClimateBuildError::InvalidDerivedParameter);
     }
     let plan = UnadjustedNormalizationPlan::from_bounded_parameters(
-        final_initial_amplitude, base_octave, modifiers.len(), modifiers).map_err(ClimateBuildError::Normalization)?;
-    Ok(ClimateNoisePlan { metadata: ClimateNoiseMetadata { key, base_octave, modifiers,
-        initial_adjustment: adjustment, baseline_modern_factor, parity_factor,
-        parity_base_amplitude, final_initial_amplitude }, plan })
+        final_initial_amplitude,
+        base_octave,
+        modifiers.len(),
+        modifiers,
+    )
+    .map_err(ClimateBuildError::Normalization)?;
+    Ok(ClimateNoisePlan {
+        metadata: ClimateNoiseMetadata {
+            key,
+            base_octave,
+            modifiers,
+            initial_adjustment: adjustment,
+            baseline_modern_factor,
+            parity_factor,
+            parity_base_amplitude,
+            final_initial_amplitude,
+        },
+        plan,
+    })
 }
 
 /// Four nodes express the two real named channels and their shared shifts.
 /// Every declared key is bound by the existing program contract; both channels
 /// therefore reuse the same three cached noise owners in declaration order.
-pub fn normal_overworld_program(channel: ClimateChannel) -> Result<DensityProgram, ClimateBuildError> {
+pub fn normal_overworld_program(
+    channel: ClimateChannel,
+) -> Result<DensityProgram, ClimateBuildError> {
     let offset = ResourceKey::new("minecraft:offset").map_err(ClimateBuildError::Key)?;
     let temperature = ResourceKey::new("minecraft:temperature").map_err(ClimateBuildError::Key)?;
     let vegetation = ResourceKey::new("minecraft:vegetation").map_err(ClimateBuildError::Key)?;
-    DensityProgram::new(&[
-        DensityNode::ShiftA { key: offset }, DensityNode::ShiftB { key: offset },
-        DensityNode::ShiftedXzNoise { key: temperature, xz_scale: 0.25, y_scale: 0.0, shift_x: 0, shift_z: 1 },
-        DensityNode::ShiftedXzNoise { key: vegetation, xz_scale: 0.25, y_scale: 0.0, shift_x: 0, shift_z: 1 },
-    ], match channel { ClimateChannel::Temperature => 2, ClimateChannel::Vegetation => 3 })
-        .map_err(ClimateBuildError::Program)
+    DensityProgram::new(
+        &[
+            DensityNode::ShiftA { key: offset },
+            DensityNode::ShiftB { key: offset },
+            DensityNode::ShiftedXzNoise {
+                key: temperature,
+                xz_scale: 0.25,
+                y_scale: 0.0,
+                shift_x: 0,
+                shift_z: 1,
+            },
+            DensityNode::ShiftedXzNoise {
+                key: vegetation,
+                xz_scale: 0.25,
+                y_scale: 0.0,
+                shift_x: 0,
+                shift_z: 1,
+            },
+        ],
+        match channel {
+            ClimateChannel::Temperature => 2,
+            ClimateChannel::Vegetation => 3,
+        },
+    )
+    .map_err(ClimateBuildError::Program)
 }
 
 /// Opt-in normal Overworld channels. This type selects neither a biome nor a
@@ -118,28 +198,46 @@ impl NormalOverworldClimate {
         let offset = normal_overworld_noise(ClimateNoise::Offset)?;
         let temperature = normal_overworld_noise(ClimateNoise::Temperature)?;
         let vegetation = normal_overworld_noise(ClimateNoise::Vegetation)?;
-        let metadata = [offset.metadata(), temperature.metadata(), vegetation.metadata()];
+        let metadata = [
+            offset.metadata(),
+            temperature.metadata(),
+            vegetation.metadata(),
+        ];
         let mut definitions = Vec::new();
-        definitions.try_reserve_exact(3).map_err(|_| ClimateBuildError::AllocationCapacity)?;
+        definitions
+            .try_reserve_exact(3)
+            .map_err(|_| ClimateBuildError::AllocationCapacity)?;
         definitions.push(offset.into_definition());
         definitions.push(temperature.into_definition());
         definitions.push(vegetation.into_definition());
-        Ok(Self { state: WorldRandomState::new(seed, DimensionScope::Overworld, false, definitions, 0)
+        Ok(Self {
+            state: WorldRandomState::new(seed, DimensionScope::Overworld, false, definitions, 0)
                 .map_err(ClimateBuildError::State)?,
             temperature: normal_overworld_program(ClimateChannel::Temperature)?,
-            vegetation: normal_overworld_program(ClimateChannel::Vegetation)?, metadata })
+            vegetation: normal_overworld_program(ClimateChannel::Vegetation)?,
+            metadata,
+        })
     }
 
     pub fn metadata(&self, kind: ClimateNoise) -> ClimateNoiseMetadata {
-        self.metadata[match kind { ClimateNoise::Offset => 0, ClimateNoise::Temperature => 1, ClimateNoise::Vegetation => 2 }]
+        self.metadata[match kind {
+            ClimateNoise::Offset => 0,
+            ClimateNoise::Temperature => 1,
+            ClimateNoise::Vegetation => 2,
+        }]
     }
 
-    pub fn cached_noise_count(&self) -> usize { self.state.cached_noise_count() }
+    pub fn cached_noise_count(&self) -> usize {
+        self.state.cached_noise_count()
+    }
 
     /// Existing per-key transactions apply: earlier successful constructions
     /// remain cached/charged if a later binding fails. No refund or implicit fill.
-    pub fn bind(&mut self, channel: ClimateChannel, credits: &mut WorkCredits)
-        -> Result<BoundDensityProgram<'_>, DensityError> {
+    pub fn bind(
+        &mut self,
+        channel: ClimateChannel,
+        credits: &mut WorkCredits,
+    ) -> Result<BoundDensityProgram<'_>, DensityError> {
         match channel {
             ClimateChannel::Temperature => self.temperature.bind(&mut self.state, credits),
             ClimateChannel::Vegetation => self.vegetation.bind(&mut self.state, credits),
