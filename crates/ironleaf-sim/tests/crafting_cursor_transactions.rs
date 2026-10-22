@@ -156,15 +156,21 @@ fn player_result_to_cursor_is_atomic_replay_fenced_and_conserves_recipe_units() 
 #[test]
 fn complete_cursor_output_capacity_and_crafting_role_checks_precede_any_debit() -> Result<(), String>
 {
-    for cursor in [
-        Some(Stack::new(items().planks, 61).map_err(show)?),
-        Some(Stack::new(items().stick, 1).map_err(show)?),
+    for (cursor, expected) in [
+        (
+            Some(Stack::new(items().planks, 61).map_err(show)?),
+            RecipeTakeError::OutputCapacity,
+        ),
+        (
+            Some(Stack::new(items().stick, 1).map_err(show)?),
+            RecipeTakeError::CursorItem,
+        ),
     ] {
         let mut inventory = Inventory::new(41, 41, 64).map_err(show)?;
         put(&mut inventory, 36, items().log, 1)?;
         let mut menu = InventorySession::with_cursor(cursor);
         let before = (inventory.clone(), menu.clone());
-        assert!(
+        assert_eq!(
             menu.prepare_recipe_take(
                 &mut inventory,
                 InventoryLayout::player_custody(),
@@ -172,7 +178,8 @@ fn complete_cursor_output_capacity_and_crafting_role_checks_precede_any_debit() 
                 spec(2)?,
                 41
             )
-            .is_err()
+            .err(),
+            Some(expected)
         );
         assert_eq!((inventory, menu), before);
     }

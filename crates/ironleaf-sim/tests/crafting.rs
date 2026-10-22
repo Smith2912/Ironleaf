@@ -117,7 +117,10 @@ fn prepare_cancel_commit_replay_and_full_output_preserve_exact_custody() -> Resu
         .set_slot(10, stack(ids.planks, 61).map_err(|e| format!("{e:?}"))?)
         .map_err(|e| format!("{e:?}"))?;
     let full = inventory.clone();
-    assert!(prepare_craft(&mut inventory, &mut menu, 1, ids, slots(2), 10).is_err());
+    assert!(matches!(
+        prepare_craft(&mut inventory, &mut menu, 1, ids, slots(2), 10),
+        Err(CraftError::Inventory(InventoryError::CountCapacity))
+    ));
     assert_eq!(inventory, full);
     assert_eq!(menu.revision(), 1);
     inventory
