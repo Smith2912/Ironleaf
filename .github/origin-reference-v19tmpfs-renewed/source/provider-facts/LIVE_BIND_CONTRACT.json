@@ -1,0 +1,28 @@
+{
+  "API": "live_mount_plan(profile,spec,*,provider_bind_budget)",
+  "actual_namespace": "UNVERIFIED; no actual V6 mount occurred.",
+  "no_fallback": [
+    "No skip, drop, write, chmod/chown, elevation, widened directory prefix or arbitrary target follow.",
+    "No copied/self-contained replacement helper or new runtime alternative.",
+    "No reset/retry/new job/Java from this source-facts handoff."
+  ],
+  "plan_schema": "ironleaf-live-provider-mount-plan-v1",
+  "rules": [
+    "One exact Python bind, one complete root-owned RO/nonrecursive STD directory bind, finite individual canonical/SONAME file binds plus the one exact auxiliary Python SOURCE file. No broad root bind.",
+    "Retain complete STD inventory and links, including nonloader python.o DATA; no copying, per-file STD explosion, filtering or link deletion.",
+    "Alias traversal is pure component-order analysis over validated exact canonical/destination file nodes and necessary planned mountpoint parents. Unknown targets, non-directory components, unsafe/changed source, cycles, depth/hop/node excess refuse. No lexical shortcut implies actual filesystem resolution.",
+    "The selected libpython alias destination and actual SONAME destination both bind the same strict canonical inventoried ELF. Source-symlink identities/literal and target provider/file metadata remain bound to V6 profile.",
+    "Auxiliary sitecustomize is SOURCE, not inert data. Host held ancestor/file/full-SHA/late certificate and exact postbind ordinary identity/RO proof are mandatory; code safety is not attested.",
+    "Caller proves current exact Engine/source/destination configuration, complete unchanged STD view, readonly/nonrecursive/no nested mounts and same postbind collector bookend before Java.",
+    "All original bind256/mountpoint128/argv262144/mountinfo65536/read512MiB/object128/entry2048 caps remain. New file references and metadata fit are unproved until actual bounded setup.",
+    "Zero copied payload does not exempt image/config/layer/mountpoint/control metadata from existing8MiBcontrol/512MiBtemporary accounting."
+  ],
+  "runtime_flags": {
+    "provenance_attested": false,
+    "reference_attempt_started": false,
+    "runtime_admitted": false
+  },
+  "schema": "ironleaf-live-provider-bind-contract-v4",
+  "status_at_seal": "SOURCE_NINE_MODELS_PASS_INDEPENDENT_REVIEW_PENDING_TARGET_UNPROVED",
+  "view": "V6 full profile digest binds exact declared alias/source certificates and retained PLT/DATA certificates; view-v2 includes Python SOURCE role, ordinary bind identities and explicit false source-safety flag."
+}

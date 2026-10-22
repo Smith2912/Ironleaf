@@ -1,0 +1,75 @@
+{
+  "ROOT_independent_review": {
+    "path": "V19_ROOT_SOURCE_AND_ACTUAL_MODELS_REVIEW-20261022.json",
+    "sha256": "e91a0b9f160f6899a320a2b688cb6d4fe3a9fa7aa717ef0250278460f4a36ad9"
+  },
+  "actual_focused_models": {
+    "groups": 2,
+    "real_proc_signal_or_Java": false,
+    "receipt_bytes": 70352,
+    "receipt_sha256": "979b4b5edf1a3c0c89cc5fec60aa88bf43e9091d8631d2c00cba40f3b6cd51e7"
+  },
+  "actual_generation_or_parity_claim": false,
+  "approved_scope": "One conditional V19 binding-only renewal; original source/models/caps unchanged. ROOT must verify renewed human authority, exact fresh head and private/free/resource/duplicate admission before publication/capture.",
+  "authority_reconciliation": {
+    "evidence_limit": "ROOT actual latest direct userMessage readback from existing authorized chats; no guessed clock end. Older reconciliation and04Z records are retained unchanged.",
+    "path": "REFERENCE_AUTHORITY_RENEWAL-20261022.json",
+    "sha256": "c71ec04fb56ea30351dc2788462fa60327e22bfd43adfc3aacd916dffc66a99b"
+  },
+  "basis": "Binding-only renewal of the reviewed V19 packet. Original source, reviews and once-only two-group results unchanged. Parent relayed today16:00 New York/20:00UTC renewal; ROOT actual human verification and admission pending. No new run approval inferred from preparation.",
+  "candidate_attempt_budget": {
+    "actual_Java_starts_for_this_candidate": 0,
+    "maximum_Java_starts_for_this_candidate": 1,
+    "no_automatic_retry": true,
+    "prior_actual_Minecraft_Java_starts": 6,
+    "prior_actual_runs": [
+      39712708295,
+      39715964488,
+      39718670163,
+      39725348822,
+      39727470937,
+      39729880162
+    ],
+    "prior_result": "Six consumed actual Java starts; V18 all8 commands and source-gated JVM0/quiescence, failed tmpfs copy with1536B root-only TAR. No accepted export or genuine comparison. Helper final0 unproved because noACK. Original failures and scoped cleanup retained."
+  },
+  "comparison_domain_sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2",
+  "conditional_execution": "CONDITIONAL_RENEWED_BINDING_NOT_ADMITTED. Parent relayed a deadline renewal; ROOT is verifying actual human authority. Original expired V19 packet/head preserved. Draft protocol consent is not execution permission. No push/discovery/observer/Docker exec/Java/capture before ROOT verifies authority and admits the exact fresh head/resources; no automatic additional attempt.",
+  "current_ledger": "INTEGRATION_LOCAL_CURRENT-20261021.json",
+  "diagnostic_delta": "V19 replaces only the failed Docker cp export transport with one fixed literal Python3.12 reader via exec in the same alive owned capture container. Only manifest and selected6 names; per-component NOFOLLOW/owner/regular/nlink/stable fd/name/root checks; 1MiB manifest,12MiB raw,13MiB logical,16MiB complete TAR, original absolute deadlines. Original host stream/reap, strict schema/hash/selected-file/declared-missing verification, COPIED ACK and finalhelper0/controller cleanup remain. Declared optional level.dat_old absence is preserved. No generic exec, shell, extra binary/mount/network/Java/flags/resources/native policy. V18 all8 and qualified JVM0/writer-quiescence succeeded, then cp returned1536B root-directory-only TAR and verifier refused manifest_missing while helper awaited ACK. Actual Linux exec reader/stdlib/resource/cleanup/complete export remains unproved; inert models cannot qualify runtime.",
+  "eula_acceptance_retained": true,
+  "exclusions": [
+    "main merge",
+    "deployment",
+    "live saves",
+    "spending",
+    "new resources",
+    "broad security or host-policy changes",
+    "external container networking",
+    "ports",
+    "players",
+    "private reference upload",
+    "automatic retry"
+  ],
+  "expires_utc": "2026-10-22T20:00:00Z",
+  "expiry_classification": "Conditional renewed binding deadline exactly20:00UTC/16:00NewYork today, requested by ROOT after Parent relay. Actual human verification/admission pending; no runtime/resource cap increase.",
+  "human_hold": "CONDITIONAL_RENEWED_BINDING_NOT_ADMITTED. Parent relayed a deadline renewal; ROOT is verifying actual human authority. Original expired V19 packet/head preserved. Draft protocol consent is not execution permission. No push/discovery/observer/Docker exec/Java/capture before ROOT verifies authority and admits the exact fresh head/resources; no automatic additional attempt.",
+  "internal_stale_start_window": {
+    "expires_utc_epoch": 1792699200,
+    "path": "V19_RENEWED_CONDITIONAL_WINDOW-20261022.json",
+    "sha256": "500557fb97ad3dcb43a3ae1c1576f6a4de8984d281c741dbef23b4517741ad34"
+  },
+  "recorded_by": "Provider sole conditional V19 binding-renewal preparer under ROOT assignment; original expired packet preserved; ROOT actual authority verification and admission pending.",
+  "resource_limits": {
+    "capture_memory_MiB": 1792,
+    "container_memory_envelope_MiB": 2304,
+    "cpu": 2,
+    "file_descriptors": 128,
+    "pids_threads": 64,
+    "retired_stage_memory_reserve_MiB": 512,
+    "seconds": 300,
+    "temporary_partition_MiB": 512
+  },
+  "schema": "ironleaf-retained-human-authority-record-v1",
+  "selected_dependency_authority": "ROOT explicitly selected the V6 finite libpython alias and ONE exact /etc/python3.12/sitecustomize.py Python SOURCE dependency under the existing read-only setup authority. No /etc directory trust, scan, chmod, elevation or runtime limit increase.",
+  "source_manifest_sha256": "05b14bb9c67c2d68ec97a9e236586dba4f732b865ae1fcef8ef07fc85ebf27fe"
+}
