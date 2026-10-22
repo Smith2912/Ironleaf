@@ -1,0 +1,39 @@
+{
+  "cases": 16,
+  "files": [
+    {
+      "bytes": 18510,
+      "path": "numeric_config.py",
+      "sha256": "f578819658b9c0cf7934dc613cdf48cc45065fc04ad04d6fe25afe4570ae2b14"
+    },
+    {
+      "bytes": 8483,
+      "path": "numeric_consumer.py",
+      "sha256": "43ce804f67d29c157c07893ab734de0a54dcc26f0ccdfbe2adcb5d0ee91609b8"
+    },
+    {
+      "bytes": 10977,
+      "path": "numeric_materializer.py",
+      "sha256": "c26e4e2a1a866ab77d83968b5d697382b4a77a7ff6b54949c0bbeb499eb0cbb2"
+    },
+    {
+      "bytes": 13870,
+      "path": "tests/test_numeric_components.py",
+      "sha256": "53a8dc10448cf1b3ccd40010acafb56e3e8707603d62623d98e27acdd7ae0f9f"
+    },
+    {
+      "bytes": 3456,
+      "path": "run_affected_tests.py",
+      "sha256": "308e17344f2a983d918dc83126792a99de4721f9194d13ed88469a7cdf9c94c3"
+    },
+    {
+      "bytes": 1292,
+      "path": "CONFIG_EQUIVALENCE.json",
+      "sha256": "13b575e8ad9d0822c03b242637f5c274108fd5111d8a34b640d5eff7bb55c877"
+    }
+  ],
+  "no_official_reference_material": true,
+  "no_skips": true,
+  "schema": "ironleaf-numeric-components16-source-v1",
+  "total_source_bytes": 56588
+}

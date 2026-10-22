@@ -1,0 +1,35 @@
+{
+  "all_other_AST_equal": true,
+  "all_other_files_byte_identical": [
+    {
+      "bytes": 8483,
+      "path": "numeric_consumer.py",
+      "sha256": "43ce804f67d29c157c07893ab734de0a54dcc26f0ccdfbe2adcb5d0ee91609b8"
+    },
+    {
+      "bytes": 10977,
+      "path": "numeric_materializer.py",
+      "sha256": "c26e4e2a1a866ab77d83968b5d697382b4a77a7ff6b54949c0bbeb499eb0cbb2"
+    },
+    {
+      "bytes": 13870,
+      "path": "tests/test_numeric_components.py",
+      "sha256": "53a8dc10448cf1b3ccd40010acafb56e3e8707603d62623d98e27acdd7ae0f9f"
+    },
+    {
+      "bytes": 3456,
+      "path": "run_affected_tests.py",
+      "sha256": "308e17344f2a983d918dc83126792a99de4721f9194d13ed88469a7cdf9c94c3"
+    }
+  ],
+  "helper_bytes": 10886,
+  "helper_sha256": "ff9f3f9ae4ab38b9123845c4c8a410b625cd122af1cfc5138a2a2fdab055d69c",
+  "not_runtime_or_genuine_vector_proof": true,
+  "only_semantic_difference": "Unused HELPER_B64 constant replaced with None; no class bytes uploaded.",
+  "runtime_config": {
+    "bytes": 33024,
+    "path": "C:\\Users\\theso\\Documents\\ChatGPT\\Ironleaf\\OFFICIAL_NUMERIC_PROBE_RUNTIME_CANDIDATE_R2-20261022\\numeric_config.py",
+    "sha256": "6637a0bbee7d18fd65e3b4c87028fd6e41492001b0a47bede4da60602d7d729a"
+  },
+  "schema": "ironleaf-bytecode-carrier-removal-v1"
+}

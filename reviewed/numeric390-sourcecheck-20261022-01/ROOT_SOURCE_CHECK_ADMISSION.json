@@ -1,0 +1,12 @@
+{
+  "schema": "ironleaf-root-numeric-components-source-check-v1",
+  "scope": "one-synthetic-numeric-components16",
+  "admitted": true,
+  "source_manifest_sha256": "26b4129e3948cd870ee181933ee510557bea9f9f5b67910882468baee067effc",
+  "entry_sha256": "308e17344f2a983d918dc83126792a99de4721f9194d13ed88469a7cdf9c94c3",
+  "expires_utc_epoch": 1792699200,
+  "source_only_one_job": true,
+  "utc": "2026-10-22T19:23:24.656191+00:00",
+  "ROOT_recipe_review_sha256": "a1a693ea084a438d9e0ab39a62858ed44a9190ac5a46210a9ac56f8ac364adc9",
+  "conditions": "Only8originalsourceblobsplusonecheckedworkflow; ROOTpublication/newbranchlastafterconcreteaudit; oneattempt1standardubuntu24.04synthetic16cases,noJava/Docker/Rust/officialassets/install/cache/artifacts/spend/newresources/defaultmerge/deploy/save. Fullfixedjob+observer+retrieval windowsfit20Z. No retry or referenceexecution."
+}
