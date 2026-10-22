@@ -1,0 +1,72 @@
+{
+  "ROOT_independent_review": {
+    "path": "V16_ROOT_INDEPENDENT_DIAGNOSTIC_REVIEW-20261022.json",
+    "sha256": "fef92fe06b9bf8e0f50232e8ffe894506d84db4fd5401ceeda6df09b964f0221"
+  },
+  "actual_focused_models": {
+    "groups": 2,
+    "real_proc_signal_or_Java": false,
+    "receipt_bytes": 52860,
+    "receipt_sha256": "4814af879e10fb9359e8c28c0a810700ebde561766dc0757bf582cdfcd3f7549"
+  },
+  "actual_generation_or_parity_claim": false,
+  "approved_scope": "Reviewed V16 diagnostic source and conditional publication preparation within existing limits. No actual publication or capture admission. Later ROOT admission requires explicit release of the capture hold.",
+  "authority_reconciliation": {
+    "evidence_limit": "ROOT actual latest direct userMessage readback from existing authorized chats; no guessed clock end. Older reconciliation and04Z records are retained unchanged.",
+    "path": "REFERENCE_AUTHORITY_RENEWAL-20261022.json",
+    "sha256": "c71ec04fb56ea30351dc2788462fa60327e22bfd43adfc3aacd916dffc66a99b"
+  },
+  "basis": "ROOT verified renewed direct human work-window authority, later explicit capture hold, and subsequent diagnose-first work approval. Hold release remains outstanding; source and two synthetic groups have passed. No guessed human clock end.",
+  "candidate_attempt_budget": {
+    "actual_Java_starts_for_this_candidate": 0,
+    "maximum_Java_starts_for_this_candidate": 1,
+    "no_automatic_retry": true,
+    "prior_actual_Minecraft_Java_starts": 3,
+    "prior_actual_runs": [
+      39712708295,
+      39715964488,
+      39718670163
+    ],
+    "prior_result": "Three prior Java/server starts; V14 direct server_readiness_deadline while selecting global spawn; no accepted export or genuine comparison"
+  },
+  "comparison_domain_sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2",
+  "conditional_execution": "UNRELEASED. This is conditional preparation only. The draft protocol consent booleans are proposed values for a future ROOT-published admission after explicit human hold release; they do not attest current consent or authorize execution now. ROOT must not push, discover, observe or start this capture while the hold remains.",
+  "current_ledger": "INTEGRATION_LOCAL_CURRENT-20261021.json",
+  "diagnostic_delta": "Retain shared readiness_end=min(J+125,D-75), prelaunch headroom175. V16 adds at most3 owned child CPU/state/proc snapshots at60/85/110 and at most2 identity-bound HotSpot SIGQUIT requests at90/110 while unready. No new tool/process/thread/network, clock reset, limits/argv change or positive protocol credit. Complete existing raw Java logs remain bounded and untruncated.",
+  "eula_acceptance_retained": true,
+  "exclusions": [
+    "main merge",
+    "deployment",
+    "live saves",
+    "spending",
+    "new resources",
+    "broad security or host-policy changes",
+    "external container networking",
+    "ports",
+    "players",
+    "private reference upload",
+    "automatic retry"
+  ],
+  "expires_utc": "2026-10-22T05:41:27Z",
+  "expiry_classification": "ROOT internal per-candidate finite stale-start validity; NOT a human-stated window end or runtime/resource increase.",
+  "human_hold": "UNRELEASED. This is conditional preparation only. The draft protocol consent booleans are proposed values for a future ROOT-published admission after explicit human hold release; they do not attest current consent or authorize execution now. ROOT must not push, discover, observe or start this capture while the hold remains.",
+  "internal_stale_start_window": {
+    "expires_utc_epoch": 1792647687,
+    "path": "V16_INTERNAL_STALE_START_WINDOW-20261022.json",
+    "sha256": "c2d6cefb09fdc580456daf189ef246e90b5043854924e388e9ca172726547e4b"
+  },
+  "recorded_by": "ROOT 01a15207-287d-7dc1-87f3-59ede6a8aa72",
+  "resource_limits": {
+    "capture_memory_MiB": 1792,
+    "container_memory_envelope_MiB": 2304,
+    "cpu": 2,
+    "file_descriptors": 128,
+    "pids_threads": 64,
+    "retired_stage_memory_reserve_MiB": 512,
+    "seconds": 300,
+    "temporary_partition_MiB": 512
+  },
+  "schema": "ironleaf-retained-human-authority-record-v1",
+  "selected_dependency_authority": "ROOT explicitly selected the V6 finite libpython alias and ONE exact /etc/python3.12/sitecustomize.py Python SOURCE dependency under the existing read-only setup authority. No /etc directory trust, scan, chmod, elevation or runtime limit increase.",
+  "source_manifest_sha256": "d0262eb69a4090a1a8ce7d53d7d1c1098b33eef7089dae239991e7b36608b405"
+}

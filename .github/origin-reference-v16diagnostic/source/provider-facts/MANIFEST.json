@@ -1,0 +1,151 @@
+{
+  "candidate_packet": {
+    "bytes": 4804,
+    "directory": "REF_HOST_PYTHON_DECLARED_ALIAS_V6_CANDIDATE-20261021",
+    "payloads": [
+      {
+        "bytes": 3828,
+        "path": "CONSUMER_HANDOFF.md",
+        "sha256": "28654a9c86f72e8c595bda9366fa51244657ac7632fdcaba471155a1740d44c6"
+      },
+      {
+        "bytes": 24790,
+        "path": "elf_inventory.py",
+        "sha256": "52d5e2b7ea60aef55b0f245d8a0dd67a371aba68fe4e84d60332e56684e50339"
+      },
+      {
+        "bytes": 2039,
+        "path": "FIXED_CHECK_PLAN.json",
+        "sha256": "f886ff6ee7db2f7d950c1cb5fce77ee5b3cb003dc1571cabd505aea4ebeb3c6d"
+      },
+      {
+        "bytes": 2174,
+        "path": "FOOTPRINT_AND_LIMITS.json",
+        "sha256": "a68169bcf3287db58c3d5c2f9cfbd5cb6f546d0529c7f27e1003133a170ae1c9"
+      },
+      {
+        "bytes": 48109,
+        "path": "host_python_collector.py",
+        "sha256": "87e2f6e8e401d9a54fb4c064feb5ae71c5809e543b236f266ffcf5077e92b032"
+      },
+      {
+        "bytes": 4565,
+        "path": "PRE_RUNTIME_CHECKLIST.json",
+        "sha256": "cad8e75ff9b945fd91f3dee850449350b425716db32b80ee598562f0a9d4ea44"
+      },
+      {
+        "bytes": 56611,
+        "path": "profile_contract.py",
+        "sha256": "477dc768a3ff79b7e6f15b757ed01e9719cc2f493b2144307d3e53793f252eb0"
+      },
+      {
+        "bytes": 16179,
+        "path": "provider_view.py",
+        "sha256": "92776c4bf2632a6d9aa026e53596369d7c32707fdffd4bac18756347c52095fc"
+      },
+      {
+        "bytes": 3825,
+        "path": "README.md",
+        "sha256": "42e6b58c966b102c677bb514d8b6bfa8a8dd9836d10c7173ca1ecf545a876c73"
+      },
+      {
+        "bytes": 4608,
+        "path": "STATIC_SOURCE_PROOF.json",
+        "sha256": "1045846540fe9d2f858ce92cf6e0385abeaf54ff0ee026d40378fe78299789d0"
+      },
+      {
+        "bytes": 22757,
+        "path": "test_declared_alias_v6.py",
+        "sha256": "b0be032d64254f945ca65e5de66b09772cbf9c90f20e3596c41e13660be815b2"
+      }
+    ],
+    "sha256": "cfff2ad952cd2c57851265aa8bc9ab2065c513985f6ef327ee89fd2d6e87d913"
+  },
+  "destination": "Exactly the same seven provider-facts filenames in the NEWWorldgen-owned whole-worker31-file composition. No older facts/source retagged.",
+  "execution_authority": "None; ROOT owns exact new check/setup/publication admission.",
+  "facts_files": [
+    {
+      "bytes": 8868,
+      "path": "CONSUMER_API.json",
+      "sha256": "4eebb6e49cc1e287f930f002254efb11c110d7d81b0c55b8b91d2463855e53b8"
+    },
+    {
+      "bytes": 3409,
+      "path": "CONTAINER_VIEW_MANIFEST.json",
+      "sha256": "0a46c0141ec9c1dc0fd4c0d01a59f6ec23bcfd018fd6fead58220a87ca573674"
+    },
+    {
+      "bytes": 4552,
+      "path": "ELF_READER_CONTRACT.json",
+      "sha256": "0ab3b018de30f5a821c9616a5323d5bdbc450b8a65fd6723fb9936ec74c580e4"
+    },
+    {
+      "bytes": 9974,
+      "path": "INTEGRATION_CONTRACT.json",
+      "sha256": "7afdd066221f45a35938c29b76e50ad6fef4f3271a74d355a0e535706773545b"
+    },
+    {
+      "bytes": 2595,
+      "path": "LIVE_BIND_CONTRACT.json",
+      "sha256": "2aed7d9d7d4152105fd2fd954c50c4376144b2ce86a8b2c5c1bbf93a6c4b0db6"
+    },
+    {
+      "bytes": 5483,
+      "path": "SOURCE_CONTRACT.json",
+      "sha256": "053eadefcc22322f8eccfa2cc86a99546a5f32a7e4da8f4254cb31a6fab05c52"
+    }
+  ],
+  "facts_payload_bytes_excluding_self": 34881,
+  "frozen_no_status_retags": true,
+  "loader_compatibility_attested": false,
+  "manifest_self_excluded": true,
+  "owner": "01a15ebd-410a-7002-a231-018f44633775",
+  "predecessor_facts_manifest_sha256": "172bcd20e928c2f422300c33ea5849dd18fe5a32bc60b620f93323278ae54086",
+  "production_files": [
+    {
+      "bytes": 24790,
+      "path": "elf_inventory.py",
+      "sha256": "52d5e2b7ea60aef55b0f245d8a0dd67a371aba68fe4e84d60332e56684e50339",
+      "worker_path": "elf_inventory.py"
+    },
+    {
+      "bytes": 48109,
+      "path": "host_python_collector.py",
+      "sha256": "87e2f6e8e401d9a54fb4c064feb5ae71c5809e543b236f266ffcf5077e92b032",
+      "worker_path": "provider/host_python_collector.py"
+    },
+    {
+      "bytes": 56611,
+      "path": "profile_contract.py",
+      "sha256": "477dc768a3ff79b7e6f15b757ed01e9719cc2f493b2144307d3e53793f252eb0",
+      "worker_path": "provider/profile_contract.py"
+    },
+    {
+      "bytes": 16179,
+      "path": "provider_view.py",
+      "sha256": "92776c4bf2632a6d9aa026e53596369d7c32707fdffd4bac18756347c52095fc",
+      "worker_path": "provider/provider_view.py"
+    }
+  ],
+  "qualification": {
+    "ROOT_actual_models": 9,
+    "actual_V6_target_IO": false,
+    "actual_whole_worker_runtime": false,
+    "errors": 0,
+    "failures": 0,
+    "independent_source_review_at_seal": "PENDING_SEPARATE_ROOT_RECEIPT",
+    "owned_Job_active": 0,
+    "provider_lane_rerun": false,
+    "readers_stopped": true,
+    "receipt_bytes": 22470,
+    "receipt_path": "DECLARED_ALIAS_V6_MODELS-20261021/01-models/receipt.json",
+    "receipt_sha256": "d71b34ca42bd073132a053591be6a4f8500bc37e9b64e2a96193f60ac72440c7",
+    "skips": 0,
+    "source_bookends_equal": true,
+    "source_manifest_sha256": "cfff2ad952cd2c57851265aa8bc9ab2065c513985f6ef327ee89fd2d6e87d913"
+  },
+  "runtime_admitted": false,
+  "schema": "ironleaf-provider-V6-facts-handoff-manifest-v1",
+  "source_safety_attested": false,
+  "status_at_seal": "SOURCE_NINE_MODELS_PASS_INDEPENDENT_REVIEW_PENDING_TARGET_UNPROVED"
+}
