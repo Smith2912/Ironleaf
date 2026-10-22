@@ -39,6 +39,15 @@ pub enum DensityNode {
         xz_scale: f64,
         y_scale: f64,
     },
+    /// Scalar shifted-XZ route: offsets are f32 density children promoted to
+    /// double after the corresponding block-coordinate scaling. X precedes Z.
+    ShiftedXzNoise {
+        key: ResourceKey,
+        xz_scale: f64,
+        y_scale: f64,
+        shift_x: usize,
+        shift_z: usize,
+    },
     Add {
         left: usize,
         right: usize,
@@ -123,6 +132,13 @@ impl DensityProgram {
                 DensityNode::Noise {
                     xz_scale, y_scale, ..
                 } => xz_scale.is_finite() && y_scale.is_finite(),
+                DensityNode::ShiftedXzNoise {
+                    xz_scale, y_scale, shift_x, shift_z, ..
+                } => {
+                    child(shift_x)?;
+                    child(shift_z)?;
+                    xz_scale.is_finite() && y_scale.is_finite()
+                }
                 DensityNode::Add { left, right } | DensityNode::Multiply { left, right } => {
                     child(left)?;
                     child(right)?;
@@ -170,7 +186,7 @@ impl DensityProgram {
         credits: &mut WorkCredits,
     ) -> Result<BoundDensityProgram<'a>, DensityError> {
         for node in &self.nodes {
-            if let DensityNode::Noise { key, .. } = node {
+            if let DensityNode::Noise { key, .. } | DensityNode::ShiftedXzNoise { key, .. } = node {
                 state.noise(*key, credits).map_err(DensityError::State)?;
             }
         }
@@ -267,6 +283,21 @@ impl BoundDensityProgram<'_> {
                         f64::from(point[2]) * xz_scale,
                     ])
                     .map_err(DensityError::Noise)?
+            }
+            DensityNode::ShiftedXzNoise {
+                key, xz_scale, y_scale, shift_x, shift_z,
+            } => {
+                let offset_x = self.evaluate(shift_x, point, memo, remaining)?;
+                let noise_x = f64::from(point[0]) * xz_scale + f64::from(offset_x);
+                let noise_y = f64::from(point[1]) * y_scale;
+                let offset_z = self.evaluate(shift_z, point, memo, remaining)?;
+                let noise_z = f64::from(point[2]) * xz_scale + f64::from(offset_z);
+                let mut zero = WorkCredits {
+                    resource_hashes: 0,
+                    construction: ConstructionCredits { parent_draws: 0, child_draws: 0, named_hashes: 0 },
+                };
+                self.state.noise(key, &mut zero).map_err(DensityError::State)?.sampler
+                    .sample([noise_x, noise_y, noise_z]).map_err(DensityError::Noise)?
             }
             DensityNode::Add { left, right } => {
                 let a = self.evaluate(left, point, memo, remaining)?;

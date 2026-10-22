@@ -338,3 +338,68 @@ fn existing_host_record_is_not_replaced_by_density_staging() -> Result<(), Strin
     assert_eq!(fs::read(path).map_err(show)?, old_bytes);
     Ok(())
 }
+
+#[test]
+fn shifted_xz_actual_session_matches_spatial_offsets_and_refuses_partial_failure() -> Result<(), String> {
+    use ironleaf_world::{
+        unadjusted_normalization::UnadjustedNormalizationPlan,
+        world_random_state::{NoiseDefinition, ResourceKey},
+    };
+    let root = FixtureRoot::new()?;
+    let mut session = WorldSession::new(store(&root)?, policy()).map_err(show)?;
+    let key = ResourceKey::new("ironleaf:terrain").map_err(show)?;
+    let definition = NoiseDefinition::new(key,
+        UnadjustedNormalizationPlan::from_bounded_parameters(1.0, -3, 3, &[1.0, 0.0, 0.5]).map_err(show)?);
+    let mut state = WorldRandomState::new(42, DimensionScope::Overworld, false, vec![definition], 0).map_err(show)?;
+    let mut work = WorkCredits { resource_hashes: 16, construction: ConstructionCredits {
+        parent_draws: 128, child_draws: 32768, named_hashes: 128 } };
+    let mut expected = Vec::new();
+    for chunk in [-1, 0] { for x in 0..16 { for y in -1..1 { for z in 0..16 {
+        let position = BlockPos { x: chunk * 16 + x, y, z: -16 + z };
+        let offset_x = 0.25_f32 + (y + 1) as f32 * 0.25;
+        let value = state.noise(key, &mut work).map_err(show)?.sampler.sample([
+            f64::from(position.x) * 0.25 + f64::from(offset_x),
+            f64::from(y) * 0.5,
+            f64::from(position.z) * 0.25 + f64::from(-0.125_f32),
+        ]).map_err(show)?;
+        expected.push((position, if value > 0.0 { BlockState(1) } else { BlockState(0) }));
+    } } } }
+    let charged = work;
+    let valid = DensityProgram::new(&[N::YGradient {
+        from_y: -1, to_y: 1, from_value: 0.25, to_value: 0.75 }, N::Constant(-0.125),
+        N::ShiftedXzNoise { key, xz_scale: 0.25, y_scale: 0.5, shift_x: 0, shift_z: 1 }], 2).map_err(show)?;
+    let sampling_limits = DensityGenerationLimits { maximum_node_visits: 512 * 3, ..limits() };
+    {
+        let mut bound = valid.bind(&mut state, &mut work).map_err(show)?;
+        let report = generate_density_session_chunk(&mut session, spec(-1), &mut bound, sampling_limits).map_err(show)?;
+        assert_eq!((report.samples, report.node_visits), (512, 1536));
+    }
+    let original_entries = session.total_entries();
+    let bad = DensityProgram::new(&[
+        N::YGradient { from_y: -1, to_y: 0, from_value: -1.0, to_value: 1.0 },
+        N::Constant(0.0), N::Constant(f32::MAX), N::Add { left: 2, right: 2 },
+        N::RangeChoice { input: 0, minimum: -2.0, maximum: 0.0, when_in: 1, when_out: 3 },
+        N::Constant(0.0), N::ShiftedXzNoise {
+            key, xz_scale: 0.25, y_scale: 0.5, shift_x: 4, shift_z: 5 }], 6).map_err(show)?;
+    {
+        let mut bound = bad.bind(&mut state, &mut work).map_err(show)?;
+        assert!(matches!(generate_density_session_chunk(&mut session, spec(0), &mut bound,
+            DensityGenerationLimits { maximum_node_visits: 4096, ..limits() }), Err(E::Generation(_))));
+    }
+    assert_eq!((session.resident_count(), session.total_entries(), session.step()), (1, original_entries, 0));
+    assert!(session.resident(spec(0).position).is_none());
+    {
+        let mut bound = valid.bind(&mut state, &mut work).map_err(show)?;
+        assert!(matches!(generate_density_session_chunk(&mut session, spec(0), &mut bound,
+            DensityGenerationLimits { maximum_node_visits: 2, ..limits() }), Err(E::Generation(_))));
+        assert_eq!((session.resident_count(), session.total_entries()), (1, original_entries));
+        let report = generate_density_session_chunk(&mut session, spec(0), &mut bound, sampling_limits).map_err(show)?;
+        assert_eq!((report.samples, report.node_visits), (512, 1536));
+    }
+    for (position, expected) in expected { assert_eq!(session.block(position), Ok(expected)); }
+    assert_eq!(work, charged);
+    for x in [-1, 0] { session.unload(spec(x).position, UnloadPolicy::DiscardDirty).map_err(show)?; }
+    let store = session.finish().map_err(show)?;
+    for x in [-1, 0] { assert!(store.read(spec(x).position).map_err(show)?.is_none()); }
+    Ok(())
+}

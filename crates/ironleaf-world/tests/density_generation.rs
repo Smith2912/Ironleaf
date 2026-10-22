@@ -499,3 +499,110 @@ fn bounded_density_snapshots_cover_adjacent_negative_chunks_in_existing_order() 
     assert_eq!(work, charged);
     Ok(())
 }
+
+#[test]
+fn shifted_xz_matches_promoted_asymmetric_delegate_coordinates() -> Result<(), String> {
+    let shift_x = f32::from_bits(0x3eaa_aaab);
+    let shift_z = f32::from_bits(0xbf33_3333);
+    let points = [[-17, -64, 15], [-16, 0, 16], [-1, 63, -16], [16, -1, 0],
+        [16_777_217, 1, -16_777_219]];
+    for seed in [0, -7, i64::MIN] {
+        let mut state = state(seed, true)?;
+        let mut work = credits();
+        let key = key("ironleaf:terrain")?;
+        let mut expected = Vec::new();
+        for point in points {
+            let x = f64::from(point[0]) * 0.1 + f64::from(shift_x);
+            let y = f64::from(point[1]) * 0.3;
+            let z = f64::from(point[2]) * 0.1 + f64::from(shift_z);
+            expected.push(state.noise(key, &mut work).map_err(show)?.sampler
+                .sample([x, y, z]).map_err(show)?.to_bits());
+        }
+        let charged = work;
+        let program = DensityProgram::new(&[N::Constant(shift_x), N::Constant(shift_z),
+            N::ShiftedXzNoise { key, xz_scale: 0.1, y_scale: 0.3, shift_x: 0, shift_z: 1 }], 2).map_err(show)?;
+        {
+            let mut bound = program.bind(&mut state, &mut work).map_err(show)?;
+            for (point, bits) in points.into_iter().zip(expected) {
+                assert_eq!(bound.sample(point, 3).map_err(show)?.value.to_bits(), bits);
+            }
+        }
+        assert_eq!(work, charged);
+        assert_eq!(state.cached_noise_count(), 1);
+    }
+    // Precision-sensitive block coordinate; expectations above still come from
+    // the original delegate, not an independent Java numeric oracle.
+    assert_ne!(f64::from(16_777_217_i32), f64::from(16_777_217_i32 as f32));
+    Ok(())
+}
+
+#[test]
+fn shifted_xz_zero_offsets_reuse_same_key_and_plain_noise_bits() -> Result<(), String> {
+    let mut state = state(-7, true)?;
+    let mut work = credits();
+    let key = key("ironleaf:terrain")?;
+    let nodes = [N::Constant(0.0),
+        N::ShiftedXzNoise { key, xz_scale: 0.25, y_scale: 0.5, shift_x: 0, shift_z: 0 },
+        N::Noise { key, xz_scale: 0.25, y_scale: 0.5 }];
+    let plain = DensityProgram::new(&nodes, 2).map_err(show)?;
+    let shifted = DensityProgram::new(&nodes, 1).map_err(show)?;
+    for point in [[-17, -64, 15], [-16, 0, 16], [0; 3], [16, 319, -1]] {
+        let expected = plain.bind(&mut state, &mut work).map_err(show)?.sample(point, 1).map_err(show)?.value.to_bits();
+        let charged = work;
+        let actual = shifted.bind(&mut state, &mut work).map_err(show)?.sample(point, 2).map_err(show)?;
+        assert_eq!((actual.value.to_bits(), actual.node_visits), (expected, 2));
+        assert_eq!(work, charged);
+    }
+    assert_eq!(state.cached_noise_count(), 1);
+    Ok(())
+}
+
+#[test]
+fn shifted_xz_rejects_bad_children_scales_and_missing_binding() -> Result<(), String> {
+    let key = key("ironleaf:terrain")?;
+    for (shift_x, shift_z) in [(1, 0), (0, 1), (10, 0)] {
+        assert!(matches!(DensityProgram::new(&[N::Constant(0.0), N::ShiftedXzNoise {
+            key, xz_scale: 1.0, y_scale: 1.0, shift_x, shift_z }], 1),
+            Err(DensityError::ForwardReference { .. })));
+    }
+    for (xz_scale, y_scale) in [(f64::NAN, 1.0), (1.0, f64::INFINITY)] {
+        assert!(matches!(DensityProgram::new(&[N::Constant(0.0), N::ShiftedXzNoise {
+            key, xz_scale, y_scale, shift_x: 0, shift_z: 0 }], 1),
+            Err(DensityError::InvalidParameter { node: 1 })));
+    }
+    let program = DensityProgram::new(&[N::Constant(0.0), N::ShiftedXzNoise {
+        key, xz_scale: 1.0, y_scale: 1.0, shift_x: 0, shift_z: 0 }], 1).map_err(show)?;
+    let mut state = state(0, false)?;
+    let mut work = credits();
+    let before = work;
+    assert!(matches!(program.bind(&mut state, &mut work), Err(DensityError::State(StateError::MissingDefinition(found))) if found == key));
+    assert_eq!(work, before);
+    assert_eq!(state.cached_noise_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn shifted_xz_x_precedes_z_and_budget_or_nonfinite_failures_are_explicit() -> Result<(), String> {
+    let mut state = state(0, true)?;
+    let mut work = credits();
+    let key = key("ironleaf:terrain")?;
+    let nodes = [N::Constant(f32::MAX), N::Constant(2.0),
+        N::Multiply { left: 0, right: 1 }, N::Constant(f32::MAX),
+        N::Constant(f32::MAX), N::Add { left: 3, right: 4 }, N::ShiftedXzNoise {
+            key, xz_scale: 1.0, y_scale: 1.0, shift_x: 2, shift_z: 5 }];
+    let program = DensityProgram::new(&nodes, 6).map_err(show)?;
+    {
+        let mut bound = program.bind(&mut state, &mut work).map_err(show)?;
+        assert_eq!(bound.sample([0; 3], 64), Err(DensityError::NonFinite { node: 2 }));
+    }
+    let charged = work;
+    let program = DensityProgram::new(&[N::Constant(0.25), N::Constant(-0.75),
+        N::ShiftedXzNoise { key, xz_scale: f64::MAX, y_scale: 1.0, shift_x: 0, shift_z: 1 }], 2).map_err(show)?;
+    {
+        let mut bound = program.bind(&mut state, &mut work).map_err(show)?;
+        assert_eq!(bound.sample([2, 0, 0], 2), Err(DensityError::NodeVisitLimit));
+        assert!(matches!(bound.sample([2, 0, 0], 3), Err(DensityError::Noise(_))));
+    }
+    assert_eq!(work, charged);
+    Ok(())
+}

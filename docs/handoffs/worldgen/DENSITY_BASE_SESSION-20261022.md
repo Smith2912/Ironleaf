@@ -107,3 +107,44 @@ generation metadata, neighboring-chunk dependencies and remaining dimensions
 are unfinished. No normal Overworld, full chunk status, complete terrain or1:1
 parity claim follows. ROOT retains review, integration, publication, resources,
 Railway and save custody; no release action is part of this source milestone.
+
+## Shifted-XZ successor, source only
+
+The next isolated branch `codex/density-shifted-xz-20261022` starts at accepted
+`fcc10f7b559c116619af1182a8821ab1877d84c5`. ROOT accepted that base's six
+actual gates: scoped formatting, strict two-crate Clippy, seven world tests in
+debug/optimized profiles and three session tests in both profiles. Its acceptance
+record SHA is `0a1437e271f8aaa801d51622c9d097e4649b5ed29df83d4cea0c83036df1f7ed`.
+That qualification is reused, not rerun for unchanged behavior.
+
+Only `density_program.rs`, its existing world/session test files and this handoff
+change. `ShiftedXzNoise` adds two validated earlier child references while reusing
+the existing bound keyed sampler and resource accounting. The selected retained
+`NoiseFunction.java` above, scalar `ShiftedXzSampler` at138–144, was already
+studied: X scales an integer coordinate as double, adds the X child's f32 result
+promoted to double; Y scales its integer coordinate as double without an offset;
+Z then scales and adds its promoted f32 child; the original noise sampler receives
+those three doubles and returns f32. Child evaluation is explicitly X before Z.
+This successor adds no shifted Y, generic warping interface, new registry, compiler
+specialization, noise arithmetic or default-generator selection.
+
+Four new world tests, all prefixed `shifted_xz_`, cover exact bits against the
+existing keyed delegate at asymmetric offsets, non-unit scales, signed seeds,
+negative/adjacent and precision-sensitive integer coordinates; ordinary
+positive-scale zero-offset equivalence; key/cache reuse; malformed references,
+nonfinite scales, missing definitions, X-before-Z failure order, finite-offset
+overflow and visit budgets. One new similarly prefixed session test checks all
+1,024 cells across two adjacent chunks against explicit shifted delegate samples,
+and verifies that an arithmetic failure after a successful first sample and a
+budget failure preserve the prior resident, entries and construction credits.
+It also verifies no implicit persistence. Existing ten base tests are unchanged.
+
+All expected compositions are authored delegate comparisons, not independent
+Java numeric fixtures. No new genuine chunk comparison is claimed. The five new
+cases, formatting, compilation and lint are **NOT RUN** at source freeze. The
+future affected recipe should select only `shifted_xz_` within the two existing
+`density_generation` targets (four world and one integration case), in debug and
+optimized profiles, plus required scoped formatting/strict two-crate checks.
+The accepted base, reference capture and diagnostic `7984...` remain immutable;
+complete router definitions, biomes and remaining generation stages are still
+unfinished.
