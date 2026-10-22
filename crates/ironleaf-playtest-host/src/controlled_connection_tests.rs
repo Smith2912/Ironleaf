@@ -4384,6 +4384,52 @@ fn framed_controlled_hand_swap_refuses_drag_correction_close_table_and_recovery(
     )
     .map_err(show)?;
     inject(&mut connection, &trace, teleport::ACCEPT_ID, ack.as_bytes())?;
+    assert!(connection.bootstrap().gameplay().pending_teleport().is_none());
+    // ACK does not earn time or finish the deferred close. F must still refuse
+    // until the host completes that separately owned interval.
+    let after_ack = content(&trace)?;
+    let stamp = drag_stamp(&connection)?;
+    swap_hands(&mut connection, &trace)?;
+    assert_eq!(drag_stamp(&connection)?, stamp);
+    assert_eq!(content(&trace)?, after_ack);
+    let resources = connection
+        .bootstrap()
+        .gameplay()
+        .controlled_snapshot()
+        .map_err(show)?
+        .resources();
+    let close_tick = connection.bootstrap().gameplay().ground_tick();
+    assert!(connection.tick().map_err(show)?);
+    pump(&mut connection)?;
+    for _ in 0..8 {
+        if !connection.bootstrap().gameplay().tick_pending() {
+            break;
+        }
+        connection.poll().map_err(show)?;
+        pump(&mut connection)?;
+    }
+    assert!(!connection.bootstrap().gameplay().tick_pending());
+    assert_eq!(connection.bootstrap().gameplay().ground_tick(), close_tick + 1);
+    let closed = content(&trace)?;
+    assert_eq!(closed.container_id, 0);
+    assert!(closed.content.state_id > after_ack.content.state_id);
+    assert_eq!(closed.content.slots, after_ack.content.slots);
+    assert_eq!(closed.content.carried, after_ack.content.carried);
+    {
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
+        assert_eq!(
+            view.context(),
+            ironleaf_integration::fractional_survival::ControlledMenuContext::Player
+        );
+        assert!(view.table().is_empty());
+        assert_eq!(view.resources().source, resources.source);
+        assert_eq!(view.resources().destroyed, resources.destroyed);
+        assert_eq!(view.resources().tools, resources.tools);
+    }
     place(&mut connection, &trace, position(2, 1, 3), &mut sequence)?;
     assert!(content(&trace)?.container_id > 0);
     let stamp = drag_stamp(&connection)?;
