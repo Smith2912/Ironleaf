@@ -363,46 +363,105 @@ fn normal_overworld_named_field_stages_and_late_budget_failure_is_atomic() -> Re
 #[test]
 fn base3d_native_volume_installs_and_late_entry_cap_preserves_session() -> Result<(), String> {
     use ironleaf_integration::generation::{Base3dSessionError, generate_base3d_session_chunk};
-    use ironleaf_world::blended_noise::{Base3dCredits, Base3dError, Base3dLimits, NormalOverworldBase3d};
-    let native_limits=Base3dLimits { maximum_samples:512,maximum_layer_samples:512*40,
-        maximum_entries:512,maximum_storage_bytes:65536 };
-    let mut selected=None;
+    use ironleaf_world::blended_noise::{
+        Base3dCredits, Base3dError, Base3dLimits, NormalOverworldBase3d,
+    };
+    let native_limits = Base3dLimits {
+        maximum_samples: 512,
+        maximum_layer_samples: 512 * 40,
+        maximum_entries: 512,
+        maximum_storage_bytes: 65536,
+    };
+    let mut selected = None;
     // Deterministic bounded fixture acquisition: require an actual positive
     // right cell so the resident cap is exercised after volume computation.
     // This is not a Java oracle or a generator-parity acceptance condition.
     for seed in 0..8 {
-        let mut work=Base3dCredits { root_draws:2,resource_hashes:1,terrain_draws:100000 };
-        let sampler=NormalOverworldBase3d::new(seed,&mut work).map_err(show)?;
-        let right_spec=GenerationSpec { seed,..spec(0) };
-        let right=sampler.generate(right_spec,native_limits).map_err(show)?;
+        let mut work = Base3dCredits {
+            root_draws: 2,
+            resource_hashes: 1,
+            terrain_draws: 100000,
+        };
+        let sampler = NormalOverworldBase3d::new(seed, &mut work).map_err(show)?;
+        let right_spec = GenerationSpec { seed, ..spec(0) };
+        let right = sampler.generate(right_spec, native_limits).map_err(show)?;
         if !right.snapshot.entries.is_empty() {
-            let left=sampler.generate(GenerationSpec { seed,..spec(-1) },native_limits).map_err(show)?;
-            selected=Some((seed,sampler,left,right,work)); break;
+            let left = sampler
+                .generate(GenerationSpec { seed, ..spec(-1) }, native_limits)
+                .map_err(show)?;
+            selected = Some((seed, sampler, left, right, work));
+            break;
         }
     }
-    let (seed,sampler,left,right,work)=selected.ok_or("bounded base3D fixture did not contain a positive cell")?;
-    let charged=work;
-    let root=FixtureRoot::new()?;
-    let mut session=WorldSession::new(store(&root)?,SessionLimits {
-        maximum_total_entries:left.snapshot.entries.len()+right.snapshot.entries.len()-1,..policy() }).map_err(show)?;
-    let left_spec=GenerationSpec { seed,..spec(-1) };
-    let right_spec=GenerationSpec { seed,..spec(0) };
-    let report=generate_base3d_session_chunk(&mut session,left_spec,&sampler,native_limits).map_err(show)?;
-    assert_eq!((report.samples,report.layer_samples,report.entries),(512,512*40,left.snapshot.entries.len()));
-    assert!(session.resident(left_spec.position).ok_or("missing native-volume resident")?.is_dirty());
-    let before=(session.resident_count(),session.total_entries(),session.step());
-    assert!(matches!(generate_base3d_session_chunk(&mut session,right_spec,&sampler,native_limits),
-        Err(Base3dSessionError::Generation(Base3dError::EntryLimit))));
-    assert_eq!((session.resident_count(),session.total_entries(),session.step()),before);
+    let (seed, sampler, left, right, work) =
+        selected.ok_or("bounded base3D fixture did not contain a positive cell")?;
+    let charged = work;
+    let root = FixtureRoot::new()?;
+    let mut session = WorldSession::new(
+        store(&root)?,
+        SessionLimits {
+            maximum_total_entries: left.snapshot.entries.len() + right.snapshot.entries.len() - 1,
+            ..policy()
+        },
+    )
+    .map_err(show)?;
+    let left_spec = GenerationSpec { seed, ..spec(-1) };
+    let right_spec = GenerationSpec { seed, ..spec(0) };
+    let report = generate_base3d_session_chunk(&mut session, left_spec, &sampler, native_limits)
+        .map_err(show)?;
+    assert_eq!(
+        (report.samples, report.layer_samples, report.entries),
+        (512, 512 * 40, left.snapshot.entries.len())
+    );
+    assert!(
+        session
+            .resident(left_spec.position)
+            .ok_or("missing native-volume resident")?
+            .is_dirty()
+    );
+    let before = (
+        session.resident_count(),
+        session.total_entries(),
+        session.step(),
+    );
+    assert!(matches!(
+        generate_base3d_session_chunk(&mut session, right_spec, &sampler, native_limits),
+        Err(Base3dSessionError::Generation(Base3dError::EntryLimit))
+    ));
+    assert_eq!(
+        (
+            session.resident_count(),
+            session.total_entries(),
+            session.step()
+        ),
+        before
+    );
     assert!(session.resident(right_spec.position).is_none());
-    assert_eq!(work,charged);
-    for x in 0..16 { for y in -1..1 { for z in 0..16 {
-        let expected=left.snapshot.entries.iter().find(|(at,_)| at.x==x && at.y==y && at.z==z)
-            .map_or(left.snapshot.default_state,|(_,state)| *state);
-        assert_eq!(session.block(BlockPos { x:-16+i32::from(x),y,z:-16+i32::from(z) }),Ok(expected));
-    } } }
-    session.unload(left_spec.position,UnloadPolicy::DiscardDirty).map_err(show)?;
-    let store=session.finish().map_err(show)?;
+    assert_eq!(work, charged);
+    for x in 0..16 {
+        for y in -1..1 {
+            for z in 0..16 {
+                let expected = left
+                    .snapshot
+                    .entries
+                    .iter()
+                    .find(|(at, _)| at.x == x && at.y == y && at.z == z)
+                    .map_or(left.snapshot.default_state, |(_, state)| *state);
+                assert_eq!(
+                    session.block(BlockPos {
+                        x: -16 + i32::from(x),
+                        y,
+                        z: -16 + i32::from(z)
+                    }),
+                    Ok(expected)
+                );
+            }
+        }
+    }
+    session
+        .unload(left_spec.position, UnloadPolicy::DiscardDirty)
+        .map_err(show)?;
+    let store = session.finish().map_err(show)?;
     assert!(store.read(left_spec.position).map_err(show)?.is_none());
     assert!(store.read(right_spec.position).map_err(show)?.is_none());
     Ok(())

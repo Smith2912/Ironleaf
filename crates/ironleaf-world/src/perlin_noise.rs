@@ -77,7 +77,13 @@ impl PerlinNoise {
         Ok(self.sample_cell(cell, fraction, fraction[1], false))
     }
 
-    fn sample_cell(&self, cell: [i32; 3], fraction: [f32; 3], original_y: f32, volume: bool) -> f32 {
+    fn sample_cell(
+        &self,
+        cell: [i32; 3],
+        fraction: [f32; 3],
+        original_y: f32,
+        volume: bool,
+    ) -> f32 {
         // Index bits encode x, y, z respectively. Hash composition remains a
         // separate lookup at each axis; all eight displacements use f32.
         let mut corner_values = [0.0_f32; 8];
@@ -89,8 +95,11 @@ impl PerlinNoise {
                 hash = i32::from(self.permute(hash + cell[axis] + upper));
                 displacement[axis] -= upper as f32;
             }
-            *value = if volume { gradient_dot_volume(hash as u8, displacement) }
-                else { gradient_dot(hash as u8, displacement) };
+            *value = if volume {
+                gradient_dot_volume(hash as u8, displacement)
+            } else {
+                gradient_dot(hash as u8, displacement)
+            };
         }
 
         let alpha = [smooth(fraction[0]), smooth(original_y), smooth(fraction[2])];
@@ -125,7 +134,9 @@ impl PerlinNoise {
     }
 
     fn smeared(&self, point: [f64; 3], scale: f64, volume: bool) -> Result<f32, SmearError> {
-        if !scale.is_finite() || scale <= 0.0 { return Err(SmearError::InvalidScale); }
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(SmearError::InvalidScale);
+        }
         admit(point).map_err(SmearError::Input)?;
         let mut cell = [0_i32; 3];
         let mut relative = [0.0_f64; 3];
@@ -135,14 +146,22 @@ impl PerlinNoise {
             cell[axis] = floor as i32;
             relative[axis] = shifted - floor;
         }
-        let limit = if point[1] >= 0.0 && point[1] < relative[1] { point[1] } else { relative[1] };
+        let limit = if point[1] >= 0.0 && point[1] < relative[1] {
+            point[1]
+        } else {
+            relative[1]
+        };
         // Exact double promotion of the source1.0E-7F value, not1.0E-7D.
         let floor = (limit / scale + 1.0000000116860974e-7_f64).floor();
         if !floor.is_finite() || floor < f64::from(i32::MIN) || floor > f64::from(i32::MAX) {
             return Err(SmearError::FudgeFloorLimit);
         }
         let fudge = f64::from(floor as i32) * scale;
-        let fraction = [relative[0] as f32, (relative[1] - fudge) as f32, relative[2] as f32];
+        let fraction = [
+            relative[0] as f32,
+            (relative[1] - fudge) as f32,
+            relative[2] as f32,
+        ];
         Ok(self.sample_cell(cell, fraction, relative[1] as f32, volume))
     }
 

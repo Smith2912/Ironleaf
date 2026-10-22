@@ -1,13 +1,15 @@
 //! Original finite normal-Overworld base3D construction and selected samplers.
 //! Scalar and volume kernels are distinct. This is not final density or terrain.
-use core::{mem::size_of, ops::Range};
-use ironleaf_model::ChunkPos;
-use crate::{ChunkSnapshot, LocalBlockPos,
+use crate::{
+    ChunkSnapshot, LocalBlockPos,
     generation::{GenerationError, GenerationSpec},
     perlin_construction::{self, PerlinConstructionError},
     perlin_noise::{PerlinNoise, SmearError},
     world_random_state::{DimensionScope, KeyError, ResourceKey, StateError, WorldRandomState},
-    xoroshiro::Xoroshiro128PlusPlus};
+    xoroshiro::Xoroshiro128PlusPlus,
+};
+use core::{mem::size_of, ops::Range};
+use ironleaf_model::ChunkPos;
 
 pub const BASE3D_LAYERS: usize = 40;
 const XZ: f64 = 684.412 * 0.25;
@@ -15,10 +17,21 @@ const Y: f64 = 684.412 * 0.125;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Base3dError {
-    RootDrawLimit, ResourceHashLimit, AllocationCapacity, LayerSampleLimit,
-    SampleLimit, StorageLimit, EntryLimit, SeedMismatch, MissingLayer,
-    Key(KeyError), State(StateError), Construction(PerlinConstructionError),
-    Smear { layer: usize, source: SmearError }, NonFinite { layer: usize }, Geometry(GenerationError),
+    RootDrawLimit,
+    ResourceHashLimit,
+    AllocationCapacity,
+    LayerSampleLimit,
+    SampleLimit,
+    StorageLimit,
+    EntryLimit,
+    SeedMismatch,
+    MissingLayer,
+    Key(KeyError),
+    State(StateError),
+    Construction(PerlinConstructionError),
+    Smear { layer: usize, source: SmearError },
+    NonFinite { layer: usize },
+    Geometry(GenerationError),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +56,11 @@ pub struct BlendedSampler {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Base3dSample { pub value: f32, pub choice: f32, pub layer_samples: usize }
+pub struct Base3dSample {
+    pub value: f32,
+    pub choice: f32,
+    pub layer_samples: usize,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Base3dLimits {
@@ -57,32 +74,55 @@ pub struct Base3dLimits {
 
 #[derive(Debug)]
 pub struct Base3dVolume {
-    pub position: ChunkPos, pub minimum_y: i32, pub maximum_y: i32,
-    values: Vec<f32>, pub layer_samples: usize,
+    pub position: ChunkPos,
+    pub minimum_y: i32,
+    pub maximum_y: i32,
+    values: Vec<f32>,
+    pub layer_samples: usize,
 }
 impl Base3dVolume {
-    pub fn values(&self) -> &[f32] { &self.values }
+    pub fn values(&self) -> &[f32] {
+        &self.values
+    }
     pub fn value(&self, x: u8, y: i32, z: u8) -> Option<f32> {
-        if x >= 16 || z >= 16 || y < self.minimum_y || y >= self.maximum_y { return None; }
+        if x >= 16 || z >= 16 || y < self.minimum_y || y >= self.maximum_y {
+            return None;
+        }
         let height = (self.maximum_y - self.minimum_y) as usize;
-        self.values.get((y - self.minimum_y) as usize + (usize::from(x) + usize::from(z) * 16) * height).copied()
+        self.values
+            .get((y - self.minimum_y) as usize + (usize::from(x) + usize::from(z) * 16) * height)
+            .copied()
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Base3dOutput { pub snapshot: ChunkSnapshot, pub samples: usize, pub layer_samples: usize }
+pub struct Base3dOutput {
+    pub snapshot: ChunkSnapshot,
+    pub samples: usize,
+    pub layer_samples: usize,
+}
 
-#[allow(clippy::manual_clamp, reason = "Retain the selected Mth lower comparison and upper minimum sequence.")]
+#[allow(
+    clippy::manual_clamp,
+    reason = "Retain the selected Mth lower comparison and upper minimum sequence."
+)]
 fn clamp_choice(value: f32) -> f32 {
     if value < 0.0 { 0.0 } else { value.min(1.0) }
 }
 fn mix(choice: f32, first: f32, second: f32) -> f32 {
-    if choice == 0.0 { first } else if choice == 1.0 { second }
-    else { first + choice * (second - first) }
+    if choice == 0.0 {
+        first
+    } else if choice == 1.0 {
+        second
+    } else {
+        first + choice * (second - first)
+    }
 }
 fn buffer(count: usize) -> Result<Vec<f32>, Base3dError> {
     let mut values = Vec::new();
-    values.try_reserve_exact(count).map_err(|_| Base3dError::AllocationCapacity)?;
+    values
+        .try_reserve_exact(count)
+        .map_err(|_| Base3dError::AllocationCapacity)?;
     values.resize(count, 0.0);
     Ok(values)
 }
@@ -91,164 +131,311 @@ impl BlendedSampler {
     /// Fixed normal tuple(.25,.125,80,160,8). One sequential supplied stream,
     /// no positional forks or octave-name hashing. RNG/credit publication occurs
     /// only after all forty constructors succeed (original Rust failure policy).
-    pub fn from_xoroshiro(random: &mut Xoroshiro128PlusPlus, remaining_draws: &mut usize)
-        -> Result<Self, Base3dError> {
+    pub fn from_xoroshiro(
+        random: &mut Xoroshiro128PlusPlus,
+        remaining_draws: &mut usize,
+    ) -> Result<Self, Base3dError> {
         let mut staged = *random;
         let mut remaining = *remaining_draws;
         let mut layers = Vec::new();
-        layers.try_reserve_exact(BASE3D_LAYERS).map_err(|_| Base3dError::AllocationCapacity)?;
+        layers
+            .try_reserve_exact(BASE3D_LAYERS)
+            .map_err(|_| Base3dError::AllocationCapacity)?;
         let limit_smear = Y * 8.0;
-        for (count, smear, mut weight) in [(16, limit_smear, 0.9999847412109375_f64 / (65536.0 - 1.0)),
+        for (count, smear, mut weight) in [
             (16, limit_smear, 0.9999847412109375_f64 / (65536.0 - 1.0)),
-            (8, limit_smear / 160.0, 12.75_f64 / (256.0 - 1.0))] {
+            (16, limit_smear, 0.9999847412109375_f64 / (65536.0 - 1.0)),
+            (8, limit_smear / 160.0, 12.75_f64 / (256.0 - 1.0)),
+        ] {
             let mut frequency = 1.0_f64;
             for _ in 0..count {
                 let built = perlin_construction::from_xoroshiro(&mut staged, remaining)
                     .map_err(Base3dError::Construction)?;
                 remaining -= built.draws;
-                layers.push(BlendedLayer { noise: built.noise, frequency,
-                    fudge_y_scale: smear * frequency, weight: weight as f32 });
+                layers.push(BlendedLayer {
+                    noise: built.noise,
+                    frequency,
+                    fudge_y_scale: smear * frequency,
+                    weight: weight as f32,
+                });
                 frequency /= 2.0;
                 weight *= 2.0;
             }
         }
-        let result = Self { layers, construction_draws: *remaining_draws - remaining };
-        *random = staged; *remaining_draws = remaining;
+        let result = Self {
+            layers,
+            construction_draws: *remaining_draws - remaining,
+        };
+        *random = staged;
+        *remaining_draws = remaining;
         Ok(result)
     }
-    pub fn layer(&self, index: usize) -> Option<&BlendedLayer> { self.layers.get(index) }
-    pub fn construction_draws(&self) -> usize { self.construction_draws }
+    pub fn layer(&self, index: usize) -> Option<&BlendedLayer> {
+        self.layers.get(index)
+    }
+    pub fn construction_draws(&self) -> usize {
+        self.construction_draws
+    }
 
-    fn scalar_group(&self, point: [i32; 3], range: Range<usize>, scales: [f64; 2], remaining: &mut usize)
-        -> Result<f32, Base3dError> {
-        let scaled = [f64::from(point[0]) * scales[0], f64::from(point[1]) * scales[1], f64::from(point[2]) * scales[0]];
+    fn scalar_group(
+        &self,
+        point: [i32; 3],
+        range: Range<usize>,
+        scales: [f64; 2],
+        remaining: &mut usize,
+    ) -> Result<f32, Base3dError> {
+        let scaled = [
+            f64::from(point[0]) * scales[0],
+            f64::from(point[1]) * scales[1],
+            f64::from(point[2]) * scales[0],
+        ];
         let mut value = 0.0_f32;
         for index in range {
-            if *remaining == 0 { return Err(Base3dError::LayerSampleLimit); }
+            if *remaining == 0 {
+                return Err(Base3dError::LayerSampleLimit);
+            }
             *remaining -= 1;
             let layer = self.layers.get(index).ok_or(Base3dError::MissingLayer)?;
-            let sample = layer.noise.sample_smeared(scaled.map(|v| v * layer.frequency), layer.fudge_y_scale)
-                .map_err(|source| Base3dError::Smear { layer: index, source })?;
+            let sample = layer
+                .noise
+                .sample_smeared(scaled.map(|v| v * layer.frequency), layer.fudge_y_scale)
+                .map_err(|source| Base3dError::Smear {
+                    layer: index,
+                    source,
+                })?;
             let contribution = layer.weight * sample;
             value += contribution;
-            if !contribution.is_finite() || !value.is_finite() { return Err(Base3dError::NonFinite { layer: index }); }
+            if !contribution.is_finite() || !value.is_finite() {
+                return Err(Base3dError::NonFinite { layer: index });
+            }
         }
         Ok(value)
     }
-    pub fn sample_scalar(&self, point: [i32; 3], maximum_layer_samples: usize) -> Result<Base3dSample, Base3dError> {
+    pub fn sample_scalar(
+        &self,
+        point: [i32; 3],
+        maximum_layer_samples: usize,
+    ) -> Result<Base3dSample, Base3dError> {
         let mut remaining = maximum_layer_samples;
         let main = self.scalar_group(point, 32..40, [XZ / 80.0, Y / 160.0], &mut remaining)?;
         let choice = clamp_choice(main + 0.5_f32);
-        let value = if choice == 0.0 { self.scalar_group(point, 0..16, [XZ, Y], &mut remaining)? }
-            else if choice == 1.0 { self.scalar_group(point, 16..32, [XZ, Y], &mut remaining)? }
-            else {
-                let first = self.scalar_group(point, 0..16, [XZ, Y], &mut remaining)?;
-                let second = self.scalar_group(point, 16..32, [XZ, Y], &mut remaining)?;
-                mix(choice, first, second)
-            };
-        Ok(Base3dSample { value, choice, layer_samples: maximum_layer_samples - remaining })
+        let value = if choice == 0.0 {
+            self.scalar_group(point, 0..16, [XZ, Y], &mut remaining)?
+        } else if choice == 1.0 {
+            self.scalar_group(point, 16..32, [XZ, Y], &mut remaining)?
+        } else {
+            let first = self.scalar_group(point, 0..16, [XZ, Y], &mut remaining)?;
+            let second = self.scalar_group(point, 16..32, [XZ, Y], &mut remaining)?;
+            mix(choice, first, second)
+        };
+        Ok(Base3dSample {
+            value,
+            choice,
+            layer_samples: maximum_layer_samples - remaining,
+        })
     }
-    fn volume_group(&self, geometry: Geometry, range: Range<usize>, scales: [f64; 2], values: &mut [f32])
-        -> Result<(), Base3dError> {
+    fn volume_group(
+        &self,
+        geometry: Geometry,
+        range: Range<usize>,
+        scales: [f64; 2],
+        values: &mut [f32],
+    ) -> Result<(), Base3dError> {
         for index in range {
             let layer = self.layers.get(index).ok_or(Base3dError::MissingLayer)?;
             let xz_scale = scales[0] * layer.frequency;
             let y_scale = scales[1] * layer.frequency;
-            for z in 0..16 { for x in 0..16 { for offset in 0..geometry.height {
-                let slot = offset + (x + z * 16) * geometry.height;
-                let point = [f64::from(geometry.base_x + x as i32) * xz_scale,
-                    f64::from(geometry.minimum_y + offset as i32) * y_scale,
-                    f64::from(geometry.base_z + z as i32) * xz_scale];
-                let sample = layer.noise.sample_smeared_volume(point, layer.fudge_y_scale)
-                    .map_err(|source| Base3dError::Smear { layer: index, source })?;
-                let contribution = layer.weight * sample;
-                values[slot] += contribution;
-                if !contribution.is_finite() || !values[slot].is_finite() { return Err(Base3dError::NonFinite { layer: index }); }
-            } } }
+            for z in 0..16 {
+                for x in 0..16 {
+                    for offset in 0..geometry.height {
+                        let slot = offset + (x + z * 16) * geometry.height;
+                        let point = [
+                            f64::from(geometry.base_x + x as i32) * xz_scale,
+                            f64::from(geometry.minimum_y + offset as i32) * y_scale,
+                            f64::from(geometry.base_z + z as i32) * xz_scale,
+                        ];
+                        let sample = layer
+                            .noise
+                            .sample_smeared_volume(point, layer.fudge_y_scale)
+                            .map_err(|source| Base3dError::Smear {
+                                layer: index,
+                                source,
+                            })?;
+                        let contribution = layer.weight * sample;
+                        values[slot] += contribution;
+                        if !contribution.is_finite() || !values[slot].is_finite() {
+                            return Err(Base3dError::NonFinite { layer: index });
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
     /// Dedicated selected volume kernel, not repeated scalar samples. Main,
     /// choice postprocess, min and max are eager and ordered as in the source.
-    pub fn sample_volume(&self, position: ChunkPos, minimum_y: i32, maximum_y: i32, limits: Base3dLimits)
-        -> Result<Base3dVolume, Base3dError> {
+    pub fn sample_volume(
+        &self,
+        position: ChunkPos,
+        minimum_y: i32,
+        maximum_y: i32,
+        limits: Base3dLimits,
+    ) -> Result<Base3dVolume, Base3dError> {
         let geometry = Geometry::new(position, minimum_y, maximum_y)?;
         let count = geometry.height * 256;
-        if count > limits.maximum_samples { return Err(Base3dError::SampleLimit); }
+        if count > limits.maximum_samples {
+            return Err(Base3dError::SampleLimit);
+        }
         let layer_samples = count * BASE3D_LAYERS;
-        if layer_samples > limits.maximum_layer_samples { return Err(Base3dError::LayerSampleLimit); }
-        if count * size_of::<f32>() * 3 > limits.maximum_storage_bytes { return Err(Base3dError::StorageLimit); }
+        if layer_samples > limits.maximum_layer_samples {
+            return Err(Base3dError::LayerSampleLimit);
+        }
+        if count * size_of::<f32>() * 3 > limits.maximum_storage_bytes {
+            return Err(Base3dError::StorageLimit);
+        }
         let mut choice = buffer(count)?;
         let mut first = buffer(count)?;
         let mut second = buffer(count)?;
         self.volume_group(geometry, 32..40, [XZ / 80.0, Y / 160.0], &mut choice)?;
-        for value in &mut choice { *value = clamp_choice(*value + 0.5_f32); }
+        for value in &mut choice {
+            *value = clamp_choice(*value + 0.5_f32);
+        }
         self.volume_group(geometry, 0..16, [XZ, Y], &mut first)?;
         self.volume_group(geometry, 16..32, [XZ, Y], &mut second)?;
-        for ((value, first), second) in choice.iter_mut().zip(first).zip(second) { *value = mix(*value, first, second); }
-        Ok(Base3dVolume { position, minimum_y, maximum_y, values: choice, layer_samples })
+        for ((value, first), second) in choice.iter_mut().zip(first).zip(second) {
+            *value = mix(*value, first, second);
+        }
+        Ok(Base3dVolume {
+            position,
+            minimum_y,
+            maximum_y,
+            values: choice,
+            layer_samples,
+        })
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Geometry { base_x: i32, base_z: i32, minimum_y: i32, height: usize }
+struct Geometry {
+    base_x: i32,
+    base_z: i32,
+    minimum_y: i32,
+    height: usize,
+}
 impl Geometry {
     fn new(position: ChunkPos, minimum_y: i32, maximum_y: i32) -> Result<Self, Base3dError> {
-        if minimum_y < crate::chunk_output::MINIMUM_Y || maximum_y > crate::chunk_output::MAXIMUM_Y || minimum_y > maximum_y {
+        if minimum_y < crate::chunk_output::MINIMUM_Y
+            || maximum_y > crate::chunk_output::MAXIMUM_Y
+            || minimum_y > maximum_y
+        {
             return Err(Base3dError::Geometry(GenerationError::InvalidRange));
         }
-        let x = i64::from(position.x) * 16; let z = i64::from(position.z) * 16;
-        for value in [x, x + 15, z, z + 15] { i32::try_from(value).map_err(|_| Base3dError::Geometry(GenerationError::CoordinateOverflow))?; }
-        Ok(Self { base_x: x as i32, base_z: z as i32, minimum_y, height: (maximum_y - minimum_y) as usize })
+        let x = i64::from(position.x) * 16;
+        let z = i64::from(position.z) * 16;
+        for value in [x, x + 15, z, z + 15] {
+            i32::try_from(value)
+                .map_err(|_| Base3dError::Geometry(GenerationError::CoordinateOverflow))?;
+        }
+        Ok(Self {
+            base_x: x as i32,
+            base_z: z as i32,
+            minimum_y,
+            height: (maximum_y - minimum_y) as usize,
+        })
     }
 }
 
 #[derive(Debug)]
-pub struct NormalOverworldBase3d { seed: i64, sampler: BlendedSampler }
+pub struct NormalOverworldBase3d {
+    seed: i64,
+    sampler: BlendedSampler,
+}
 impl NormalOverworldBase3d {
-    pub const fn name() -> &'static str { "minecraft:overworld/base_3d_noise" }
+    pub const fn name() -> &'static str {
+        "minecraft:overworld/base_3d_noise"
+    }
     /// Two world-fork words, one resource MD5 and actual sequential terrain
     /// words are charged on complete success only; no shared cache is mutated.
     pub fn new(seed: i64, credits: &mut Base3dCredits) -> Result<Self, Base3dError> {
-        if credits.root_draws < 2 { return Err(Base3dError::RootDrawLimit); }
-        if credits.resource_hashes == 0 { return Err(Base3dError::ResourceHashLimit); }
+        if credits.root_draws < 2 {
+            return Err(Base3dError::RootDrawLimit);
+        }
+        if credits.resource_hashes == 0 {
+            return Err(Base3dError::ResourceHashLimit);
+        }
         let mut staged = *credits;
-        let state = WorldRandomState::new(seed, DimensionScope::Overworld, false, vec![], 0).map_err(Base3dError::State)?;
+        let state = WorldRandomState::new(seed, DimensionScope::Overworld, false, vec![], 0)
+            .map_err(Base3dError::State)?;
         let [world_low, world_high] = state.world_factory().state();
         let key = ResourceKey::new("minecraft:terrain").map_err(Base3dError::Key)?;
         let [low, high] = key.seed_words();
         let mut random = Xoroshiro128PlusPlus::from_state(low ^ world_low, high ^ world_high);
         let sampler = BlendedSampler::from_xoroshiro(&mut random, &mut staged.terrain_draws)?;
-        staged.root_draws -= 2; staged.resource_hashes -= 1;
+        staged.root_draws -= 2;
+        staged.resource_hashes -= 1;
         *credits = staged;
         Ok(Self { seed, sampler })
     }
-    pub fn sampler(&self) -> &BlendedSampler { &self.sampler }
+    pub fn sampler(&self) -> &BlendedSampler {
+        &self.sampler
+    }
     /// Partial base3D sign materialization using the selected volume arithmetic
     /// route. No aquifer/surface/biome/final-density or full-chunk status follows.
-    pub fn generate(&self, spec: GenerationSpec, limits: Base3dLimits) -> Result<Base3dOutput, Base3dError> {
-        if spec.seed != self.seed { return Err(Base3dError::SeedMismatch); }
-        let volume = self.sampler.sample_volume(spec.position, spec.minimum_y, spec.maximum_y, limits)?;
-        let count = if spec.fill_state == spec.default_state { 0 }
-            else { volume.values.iter().filter(|v| **v > 0.0).count() };
-        if count > limits.maximum_entries { return Err(Base3dError::EntryLimit); }
-        let bytes = count.checked_mul(size_of::<(LocalBlockPos, ironleaf_model::BlockState)>())
-            .and_then(|v| v.checked_add(volume.values.len() * size_of::<f32>())).ok_or(Base3dError::StorageLimit)?;
-        if bytes > limits.maximum_storage_bytes { return Err(Base3dError::StorageLimit); }
+    pub fn generate(
+        &self,
+        spec: GenerationSpec,
+        limits: Base3dLimits,
+    ) -> Result<Base3dOutput, Base3dError> {
+        if spec.seed != self.seed {
+            return Err(Base3dError::SeedMismatch);
+        }
+        let volume =
+            self.sampler
+                .sample_volume(spec.position, spec.minimum_y, spec.maximum_y, limits)?;
+        let count = if spec.fill_state == spec.default_state {
+            0
+        } else {
+            volume.values.iter().filter(|v| **v > 0.0).count()
+        };
+        if count > limits.maximum_entries {
+            return Err(Base3dError::EntryLimit);
+        }
+        let bytes = count
+            .checked_mul(size_of::<(LocalBlockPos, ironleaf_model::BlockState)>())
+            .and_then(|v| v.checked_add(volume.values.len() * size_of::<f32>()))
+            .ok_or(Base3dError::StorageLimit)?;
+        if bytes > limits.maximum_storage_bytes {
+            return Err(Base3dError::StorageLimit);
+        }
         let mut entries = Vec::new();
-        entries.try_reserve_exact(count).map_err(|_| Base3dError::AllocationCapacity)?;
+        entries
+            .try_reserve_exact(count)
+            .map_err(|_| Base3dError::AllocationCapacity)?;
         if spec.fill_state != spec.default_state {
             let height = (spec.maximum_y - spec.minimum_y) as usize;
             for (index, value) in volume.values.iter().enumerate() {
                 if *value > 0.0 {
                     let column = index / height;
-                    entries.push((LocalBlockPos { x: (column % 16) as u8, y: spec.minimum_y + (index % height) as i32,
-                        z: (column / 16) as u8 }, spec.fill_state));
+                    entries.push((
+                        LocalBlockPos {
+                            x: (column % 16) as u8,
+                            y: spec.minimum_y + (index % height) as i32,
+                            z: (column / 16) as u8,
+                        },
+                        spec.fill_state,
+                    ));
                 }
             }
             entries.sort_unstable_by_key(|(position, _)| *position);
         }
-        Ok(Base3dOutput { snapshot: ChunkSnapshot { position: spec.position, default_state: spec.default_state, entries },
-            samples: volume.values.len(), layer_samples: volume.layer_samples })
+        Ok(Base3dOutput {
+            snapshot: ChunkSnapshot {
+                position: spec.position,
+                default_state: spec.default_state,
+                entries,
+            },
+            samples: volume.values.len(),
+            layer_samples: volume.layer_samples,
+        })
     }
 }
