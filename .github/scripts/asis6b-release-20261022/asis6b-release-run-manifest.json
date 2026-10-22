@@ -1,0 +1,54 @@
+{
+  "build_command": [
+    "cargo",
+    "build",
+    "--release",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "-p",
+    "ironleaf-playtest-host",
+    "--features",
+    "railway-playtest",
+    "--bin",
+    "ironleaf-railway-playtest",
+    "--locked",
+    "--offline",
+    "-j1"
+  ],
+  "helpers": [
+    {
+      "bytes": 73428,
+      "path": ".github/scripts/asis6b-release-20261022/qualify_socketentryfbc446a8.py",
+      "sha256": "256511a4b6dcee5b9a18b907527f7c9cebd4b24758fcf6883d4e91971f5864d0"
+    },
+    {
+      "bytes": 5295,
+      "path": ".github/scripts/asis6b-release-20261022/bootstrap_socketentryfbc446a8.sh",
+      "sha256": "46a1ac853dbf4228e19c0390e75fe902b483818667492e52657a074c17bfd727"
+    }
+  ],
+  "job_count": 1,
+  "job_timeout_minutes": 45,
+  "limits": {
+    "aggregate_rust_checks_seconds": 1320,
+    "bootstrap_seconds": 900,
+    "disk_free_stop_bytes": 536870912,
+    "evidence_bytes": 33554432,
+    "fresh_owned_source_and_scratch_bytes": 8589934592,
+    "jobs": 1,
+    "memory_admission_headroom_bytes": 536870912,
+    "memory_stop_headroom_bytes": 134217728,
+    "models_seconds": 60,
+    "per_command_max_seconds": 1200,
+    "raw_console_bytes": 31457280,
+    "rust_build_jobs": 1,
+    "wall60_seconds": 120
+  },
+  "rust_command_count": 1,
+  "schema": "ironleaf-frozen-asis6b-release-only-run-manifest-v1",
+  "scope": "One build only; no server/client/ports/players/capture/deploy. No artifact/cache upload; ELF metadata retained in bounded logs, executable remains ephemeral.",
+  "source": "6b150f7da3bc122c0b0ee25a761d6fbd94342886",
+  "source_tree": "68394f90c59a351aa00d12443bbc146ba1f4ecbb",
+  "status": "PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_ROOT_ADMISSION",
+  "unchanged_checks_not_run": "Older unchanged supervision models and full16 suites excluded; retained qualified supervisor/bootstrap/headroom/bookends/reaping/ELF inspection remain."
+}
