@@ -1,0 +1,111 @@
+{
+  "added_named_gates": {
+    "workspace_and_native_session": [
+      "session_custody::resource_hand_tests::resource_yard_tests::resource_cadence_yard_tests::playable_legacy_journey_tests::legacy_worker_first_jump_mine_place_and_paired_epoch_reconnect_preserve_custody"
+    ],
+    "workspace_native_session_flow": [
+      "survival_session::controlled_connection_tests::framed_controlled_hand_swap_two_controls_cursor_counts_and_old_clicks",
+      "survival_session::controlled_connection_tests::framed_controlled_hand_swap_refuses_drag_correction_close_table_and_recovery",
+      "survival_session::controlled_connection_tests::controlled_hand_swap_encoding_capacity_failure_preserves_mining_and_every_owner",
+      "survival_session::controlled_connection_tests::controlled_hand_swap_preparation_faults_do_not_use_legacy_or_mutate_custody",
+      "survival_session::controlled_connection_tests::framed_controlled_hand_swap_partial_output_failure_reconnect_keeps_exact_hands",
+      "survival_session::controlled_connection_tests::controlled_hand_swap_success_cancels_mining_without_time_or_prediction_receipts"
+    ]
+  },
+  "corrected_guard_provenance": "Exact retained reviewed/runtime-passed TAIL6 inspect_socket_entry_doc_diagnostics function; no new allowlist or source-snippet change.",
+  "early_regression": {
+    "after": [
+      "native-check",
+      "native-provider"
+    ],
+    "before": "workspace",
+    "exact_test": "session_custody::resource_hand_tests::resource_yard_tests::resource_stack_capacity_yard_tests::held_item_placement_yard_tests::unix_offhand_placement_checkpoint_reopen_and_failed_checkpoint_retain_full_owner_and_fence",
+    "must_execute": "exactly1passed/0failed/0ignored",
+    "original_test_unchanged": true
+  },
+  "exact_rebound_counts": {
+    "flow-optimized": 23,
+    "native-session": 199
+  },
+  "helpers": [
+    {
+      "bytes": 78949,
+      "path": ".github/scripts/playable-db7-tail5-20261022/qualify_socketentryfbc446a8.py",
+      "sha256": "f0811921b6a772f3e584abf96f56b726572cd912ebe450a225c3c58a3742cc15"
+    },
+    {
+      "bytes": 5295,
+      "path": ".github/scripts/playable-db7-tail5-20261022/bootstrap_socketentryfbc446a8.sh",
+      "sha256": "46a1ac853dbf4228e19c0390e75fe902b483818667492e52657a074c17bfd727"
+    },
+    {
+      "bytes": 8400,
+      "path": ".github/scripts/playable-db7-tail5-20261022/retained-db7-native-api-docs.stdout.log",
+      "sha256": "12d769c86e9e3bbe9eea432309a541275cd0ade43d6ac8eadca9f2d9ba708873"
+    }
+  ],
+  "job_count": 1,
+  "job_timeout_minutes": 45,
+  "limits": {
+    "aggregate_rust_checks_seconds": 1320,
+    "bootstrap_seconds": 900,
+    "disk_free_stop_bytes": 536870912,
+    "evidence_bytes": 33554432,
+    "fresh_owned_source_and_scratch_bytes": 8589934592,
+    "jobs": 1,
+    "memory_admission_headroom_bytes": 536870912,
+    "memory_stop_headroom_bytes": 134217728,
+    "models_seconds": 60,
+    "per_command_max_seconds": 1200,
+    "raw_console_bytes": 31457280,
+    "rust_build_jobs": 1,
+    "wall60_seconds": 120
+  },
+  "native_doc_evidence": "show-output; exact8 named sections: original4validator literal unchanged plus new4strictE0515/E0515/E0506/E0506 actual-source-expression checks, all8snippetSHA/fences; no vacuous errors or broad equivalent allowlist",
+  "native_doc_source_expectations": {
+    "count": 8,
+    "expectations_sha256": "214d852eccd8e0ef5e94830dc4c2eac9d116504b91fdc46bdcb3800585c81c58",
+    "new4_actual_error_classes": [
+      "E0515",
+      "E0515",
+      "E0506",
+      "E0506"
+    ],
+    "old4_parser_unchanged": true,
+    "source_path": "crates/ironleaf-playtest-host/src/session_pipeline.rs"
+  },
+  "native_factory": "Unchanged reviewed source always Refused; no activation by qualification",
+  "not_claimed": [
+    "Hard RAM allocation limit or CPU quota",
+    "Remote source availability or permission to publish",
+    "Billing availability at execution time",
+    "Native activation/client/parity proof"
+  ],
+  "prior_status": {
+    "FAIL": "native-api-docs evidence parser only",
+    "NOTRUN": [
+      "clippy-default",
+      "clippy-native",
+      "release-railway",
+      "format",
+      "wall60"
+    ],
+    "PASS": 10
+  },
+  "release_branding": "Exact bounded PNG decode; streaming actual ELF full literal presence and SHA256; no binary output",
+  "retained_compiler_evidence": {
+    "job": 119647857727,
+    "original_failed_audit_sha256": "4d48fcad7f3c3220d6cc0201e8934092a37e6838f8fc4a4d53a8b29fa404214e",
+    "run": 39725346608,
+    "stdout_bytes": 8400,
+    "stdout_sha256": "12d769c86e9e3bbe9eea432309a541275cd0ade43d6ac8eadca9f2d9ba708873"
+  },
+  "rust_command_count": 5,
+  "schema": "ironleaf-db7-remaining5-retained-doc-replay-v1",
+  "scope": "Unrun5 only on same final db7; retained exact actual8 compiler diagnostics replay through already reviewed E0597 correction before bootstrap. No passed test/old model reruns.",
+  "source": "db7be4f0d55b57b85b3513e95a4d44a106958ab3",
+  "source_role": "Frozen formatted successor of actual1bb Windows case PASS; db7be4f0 Linux qualification pending",
+  "source_tree": "99c10b4adf9fee2076922ba0be988906ec26ec16",
+  "status": "PREPARED_UNPUBLISHED_UNEXECUTED_REQUIRES_ROOT_ADMISSION",
+  "unchanged_models_not_rerun": true
+}

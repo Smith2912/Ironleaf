@@ -1,0 +1,153 @@
+
+running 8 tests
+test crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 585) - compile fail ... ok
+test crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 589) - compile fail ... ok
+test crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 593) - compile fail ... ok
+test crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 597) - compile fail ... ok
+test crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 681) - compile fail ... ok
+test crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 699) - compile fail ... ok
+test crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 718) - compile fail ... ok
+test crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 736) - compile fail ... ok
+
+successes:
+
+---- crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 585) stdout ----
+error[E0599]: no method named `clone` found for struct `DeclaredAdmission` in the current scope
+   --> crates/ironleaf-playtest-host/src/session_pipeline.rs:588:63
+    |
+588 | fn cannot_clone(context: DeclaredAdmission) { let _ = context.clone(); }
+    |                                                               ^^^^^ method not found in `DeclaredAdmission`
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0599`.
+
+---- crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 589) stdout ----
+error: cannot construct `DeclaredAdmission` with struct literal syntax due to private fields
+   --> crates/ironleaf-playtest-host/src/session_pipeline.rs:592:33
+    |
+592 | fn cannot_construct() { let _ = DeclaredAdmission { }; }
+    |                                 ^^^^^^^^^^^^^^^^^
+
+error: aborting due to 1 previous error
+
+
+---- crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 593) stdout ----
+error[E0616]: field `owner` of struct `DeclaredAdmission` is private
+   --> crates/ironleaf-playtest-host/src/session_pipeline.rs:596:79
+    |
+596 | fn cannot_extract(admission: &mut DeclaredAdmission) { let _ = &mut admission.owner; }
+    |                                                                               ^^^^^ private field
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0616`.
+
+---- crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 597) stdout ----
+error[E0597]: `local` does not live long enough
+   --> crates/ironleaf-playtest-host/src/session_pipeline.rs:612:28
+    |
+605 |     mut local: DeclaredAdmission,
+    |     --------- binding `local` declared here
+...
+612 |     run_controlled_session(&mut local, configuration, resident, membership, plan, credits, None).await
+    |     -----------------------^^^^^^^^^^-----------------------------------------------------------
+    |     |                      |
+    |     |                      borrowed value does not live long enough
+    |     argument requires that `local` is borrowed for `'static`
+613 | }
+    | - `local` dropped here while still borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0597`.
+
+---- crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 681) stdout ----
+error[E0597]: `local` does not live long enough
+   --> crates/ironleaf-playtest-host/src/session_pipeline.rs:696:27
+    |
+695 |     let mut local = None;
+    |         --------- binding `local` declared here
+696 |     run_controlled_socket(&mut local, resident, input, membership, credits, None).await
+    |     ----------------------^^^^^^^^^^---------------------------------------------
+    |     |                     |
+    |     |                     borrowed value does not live long enough
+    |     argument requires that `local` is borrowed for `'static`
+697 | }
+    | - `local` dropped here while still borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0597`.
+
+---- crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 699) stdout ----
+error[E0597]: `local` does not live long enough
+   --> crates/ironleaf-playtest-host/src/session_pipeline.rs:715:33
+    |
+709 |     mut local: ResidentSurvivalSession,
+    |     --------- binding `local` declared here
+...
+715 |     run_controlled_socket(slot, &mut local, input, membership, credits, None).await
+    |     ----------------------------^^^^^^^^^^-----------------------------------
+    |     |                           |
+    |     |                           borrowed value does not live long enough
+    |     argument requires that `local` is borrowed for `'static`
+716 | }
+    | - `local` dropped here while still borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0597`.
+
+---- crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 718) stdout ----
+error[E0506]: cannot assign to `*slot` because it is borrowed
+   --> crates/ironleaf-playtest-host/src/session_pipeline.rs:732:5
+    |
+731 |     let pending = run_controlled_socket(slot, resident, input, membership, credits, None);
+    |                                         ---- `*slot` is borrowed here
+732 |     *slot = None;
+    |     ^^^^^ `*slot` is assigned to here but it was already borrowed
+733 |     let _ = pending.await;
+    |             ------- borrow later used here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+
+---- crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 736) stdout ----
+error[E0506]: cannot assign to `*slot` because it is borrowed
+   --> crates/ironleaf-playtest-host/src/session_pipeline.rs:752:9
+    |
+751 |         run_controlled_socket(slot, resident, input, membership, credits, None).await {
+    |         -----------------------------------------------------------------------------
+    |         |                     |
+    |         |                     `*slot` is borrowed here
+    |         a temporary with access to the borrow is created here ...
+752 |         *slot = None;
+    |         ^^^^^ `*slot` is assigned to here but it was already borrowed
+753 |         drop(connection);
+754 |     }
+    |     - ... and the borrow might be used here, when that temporary is dropped and runs the destructor for type `std::result::Result<ControlledConnectionOutcome<BoundedEncryptedTransport<'_>, ResidentAuthority<'_>>, ControlledSocketEntryError>`
+    |
+help: consider adding semicolon after the expression so its temporaries are dropped sooner, before the local variables declared by the block are dropped
+    |
+754 |     };
+    |      +
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+
+
+successes:
+    crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 585)
+    crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 589)
+    crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 593)
+    crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_session (line 597)
+    crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 681)
+    crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 699)
+    crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 718)
+    crates/ironleaf-playtest-host/src/session_pipeline.rs - session_pipeline::run_controlled_socket (line 736)
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
