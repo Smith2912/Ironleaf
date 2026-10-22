@@ -392,9 +392,12 @@ vectors because that shared kernel actually changes; controlled independent
 source equations for smear/surface-Y/epsilon and both route groupings; all forty
 sequential constructor states/permutations/offsets/weights/draws and late rollback;
 terrain key derivation and alpha endpoints/interior; own-route volume values,
-negative adjacent chunks, split Y ranges and lower/upper slabs. Full-height sample
-and layer-budget bounds are exercised before computation; exhaustive dense full-
-height numeric sampling is not claimed. One new integration case uses a bounded
+negative adjacent chunks, split Y ranges and lower/upper slabs. A positive full-
+height volume case computes all 98,304 cells and 3,932,160 layer samples with
+finite values, checking own-volume-equation bits at six edge/interior cells in a
+nonzero signed X/Z chunk. Full-height sample and layer-budget refusal bounds are
+also exercised. This proves intended geometry only after execution; it is not an
+exhaustive independent numeric oracle. One new integration case uses a bounded
 seed0..7 fixture search for a positive right-cell, installs an actual native-volume
 left snapshot, and forces late right entry-cap refusal after volume computation,
 preserving the left resident/credits and creating no persisted record. This is

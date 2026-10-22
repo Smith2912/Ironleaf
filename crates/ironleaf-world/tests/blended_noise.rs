@@ -198,6 +198,13 @@ fn base3d_volume_uses_own_equations_negative_neighbors_split_ranges_and_bounds()
         for (x,z) in [(0,0),(15,15)] { assert_eq!(slab.value(x,y,z).ok_or("missing edge cell")?.to_bits(),
             source_value(sampler,[i32::from(x),y,i32::from(z)],true)?.0.to_bits()); }
     }
+    let full=sampler.sample_volume(ChunkPos{x:-1,z:1},-64,320,limits()).map_err(show)?;
+    assert_eq!((full.values().len(),full.layer_samples),(98304,98304*40));
+    assert!(full.values().iter().all(|value|value.is_finite()));
+    for (x,y,z) in [(0,-64,0),(15,-64,15),(3,0,7),(9,127,2),(0,319,15),(15,319,0)] {
+        let expected=source_value(sampler,[-16+i32::from(x),y,16+i32::from(z)],true)?.0.to_bits();
+        assert_eq!(full.value(x,y,z).ok_or("missing full-height cell")?.to_bits(),expected);
+    }
     assert_eq!(work,charged);
     assert!(matches!(sampler.sample_volume(ChunkPos{x:0,z:0},-64,320,
         Base3dLimits{maximum_layer_samples:98304*40-1,..limits()}),Err(Base3dError::LayerSampleLimit)));
