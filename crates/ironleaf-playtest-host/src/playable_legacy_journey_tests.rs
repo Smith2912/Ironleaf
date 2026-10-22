@@ -189,7 +189,11 @@ fn legacy_worker_first_jump_mine_place_and_paired_epoch_reconnect_preserve_custo
             send(&mut connection, &trace, movement(x))?;
             driven_interval(&mut connection, &mut driver, &mut now)?;
         }
-        send(&mut connection, &trace, ServerboundGameplay::SelectedSlot(1))?;
+        send(
+            &mut connection,
+            &trace,
+            ServerboundGameplay::SelectedSlot(1),
+        )?;
         let target = BlockPos { x: 10, y: 0, z: 8 };
         send(&mut connection, &trace, dig(0, 1)?)?;
         for _ in 0..2 {
@@ -277,7 +281,11 @@ fn legacy_worker_first_jump_mine_place_and_paired_epoch_reconnect_preserve_custo
             host.actor().map_err(show)?.inventory.slots()[2].map(|s| s.count()),
             Some(1)
         );
-        send(&mut connection, &trace, ServerboundGameplay::SelectedSlot(2))?;
+        send(
+            &mut connection,
+            &trace,
+            ServerboundGameplay::SelectedSlot(2),
+        )?;
         let support = BlockPos { x: 10, y: -1, z: 8 };
         let support_before = connection
             .bootstrap()
@@ -364,7 +372,9 @@ fn legacy_worker_first_jump_mine_place_and_paired_epoch_reconnect_preserve_custo
         let result = store.checkpoint(custody, deadline());
         #[cfg(windows)]
         {
-            let failure = result.err().ok_or("Windows invented directory durability")?;
+            let failure = result
+                .err()
+                .ok_or("Windows invented directory durability")?;
             assert_eq!(failure.error, CustodyStoreError::Unconfirmed);
             assert_eq!(
                 record(failure.custody.as_ref().ok_or("retained custody")?)?,
