@@ -414,7 +414,7 @@ fn legacy_worker_first_jump_mine_place_and_paired_epoch_reconnect_preserve_custo
             let restored = store.resumed().ok_or("disk restored custody")?;
             assert!(restored.matches_identity(&ID));
             assert_eq!(record(restored)?, expected);
-            let (mut reconnected, _) = reconnect_saved(restored)?;
+            let (reconnected, _) = reconnect_saved(restored)?;
             let host = reconnected.bootstrap().gameplay().host();
             assert_eq!(host.actor().map_err(show)?.inventory, &inventory);
             assert_eq!(host.position(), position);
