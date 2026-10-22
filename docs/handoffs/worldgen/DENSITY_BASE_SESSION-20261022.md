@@ -148,3 +148,84 @@ optimized profiles, plus required scoped formatting/strict two-crate checks.
 The accepted base, reference capture and diagnostic `7984...` remain immutable;
 complete router definitions, biomes and remaining generation stages are still
 unfinished.
+
+## Normal Overworld temperature/vegetation successor, source only
+
+The isolated `codex/normal-overworld-climate-20261022` successor starts at accepted
+`b1b330f6f664f9afb7f0026ec91a4f997d5baaf6`. ROOT acceptance of that shifted-XZ
+component is `c7c07ee87fc31762eb703f35d5b65e64a6e6f62f51b2433ebda8ba47cc359197`:
+scoped format/strict Clippy and its four new world/one session cases passed in
+both profiles. Those accepted checks remain reusable and unchanged.
+
+`NormalOverworldClimate` constructs the real named
+`minecraft:overworld/temperature` and `minecraft:overworld/vegetation` scalar
+subgraphs, with their shared `minecraft:shift_x`/`minecraft:shift_z` behavior.
+This explicitly selected type has no Nether/End, legacy, amplified/large-biome
+or arbitrary registry options. Four density nodes and three noise definitions
+fit the existing64/32 limits. It returns selected bound climate programs, not
+biome IDs, a final terrain router or a complete chunk. Its caller may use the
+existing explicit base-density session seam; the test doing so is a synthetic
+connectivity fixture, never the normal generator's final density selection.
+
+The only new scalar sampler routes are fixed ShiftA and ShiftB. ShiftA samples
+the offset noise at `(double(x)*0.25, 0, double(z)*0.25)`; ShiftB at
+`(double(z)*0.25, double(x)*0.25, 0)`. Each returns that f32 sample multiplied by
+`4.0F` using ordinary constant multiplication, preserving its zero sign. The
+existing shifted-XZ node then samples each selected channel with XZ scale0.25
+and Y scale0. Binding reuses all three existing named cache owners in declared
+order. Failed binding retains earlier successful charges/cache entries; bound
+sampling adds no construction work or refund.
+
+Finite original parameter preparation covers exactly these three definitions:
+
+| Noise key | First octave | Modifiers, including trailing zero slots |
+| --- | ---: | --- |
+| `minecraft:offset` | -3 | 1,1,1,0 |
+| `minecraft:temperature` | -10 | 1.5,0,1,0,0,0 |
+| `minecraft:vegetation` | -8 | 1,1,0,0,0,0 |
+
+The selected `createParity` path keeps normalization ENABLED. Its exact power
+adjustment is8/15 for four slots and32/63 for six. First build the existing
+unadjusted plan with that initial adjustment, retaining its ordered target sum,
+deviation and modern factor. Derive the old factor, in the retained arithmetic
+order, as `(1.0*0.5*0.3333333333333333)/(0.1*(1.0+1.0/(nonzeroSpan+1)))`.
+The base-amplitude correction is old-factor divided by baseline-modern-factor
+(or1 when that factor is zero). Multiply the correction by the power adjustment,
+then construct a fresh existing unadjusted plan with that final initial amplitude.
+Its final modern factor is recomputed. No LEGACY normalization factor is installed,
+no quotient/product reassociation is introduced, and none of the qualified math,
+RNG, normal-noise construction, cache or sampler modules changes.
+
+These finite facts were read from the existing private reference, with ordinary
+selected-file identity/hash checks and unchanged SHA256 bookends. No additional
+reference execution/download or broad study was performed. Paths below are under
+`net/minecraft/` at retained commit `70d6596173e53d4191e0b815ccc6f1af45bda098`.
+
+| Retained file | SHA256 | Selected lines/facts |
+| --- | --- | --- |
+| `world/level/levelgen/NoiseRouterData.java` | `4685165d309bc7283043d740b0102441d9e6d600772d9e9d9828ac49fc4dc470` | 46–53,87–95: named fields, shared shifts and normal climate wiring. |
+| `data/worldgen/NoiseData.java` | `99a637f00dafe4918c9058daf541e511db5c1b9a4e3a662b7b4e6f868f2594d0` | 11,21,76–84: the three finite parity definitions. |
+| `world/level/levelgen/densityfunction/generator/ShiftNoiseFunction.java` | `a9193bdf265fabb242edd7b0b20fbda8da1f220f986767c0203e5dfaeda780fe` | 21–22,84–85,116: fixed coordinate/permutation and value factors. |
+| `world/level/levelgen/densityfunction/DensityFunctions.java` | `8800f71812ca6039e33abba9bc88834a2e93a0d117b13ae72f65e2eca6ba4752` | 230–231: shifted2D has Y scale0. |
+| `world/level/levelgen/Noises.java` | `4823b437fab8438f3931d33de01d53a3c5086db870e07375132372b5f443af52` | 13–14,22,81: literal normal-noise key identities. |
+| `world/level/levelgen/synth/NormalNoise.java` | `882fe80e15247ff9b7314212ee3a4b3b93800c3a99f99f8acfb5aad0dba42d1c` | 45–59,62–82,92–116,123–181,360–370: parity correction, ENABLED default and repeated final normalization. |
+
+Four new world cases prefixed `normal_overworld_` check exact finite definitions,
+source-equation double metadata and float weight bits, ShiftA/B permutation,
+multi-seed named-field delegate composition at signed/boundary/precision-sensitive
+coordinates, Y independence and missing/budget/partial-charge/cache-hit behavior.
+One new similarly prefixed integration case checks1,024 selected field-derived
+cells through actual session staging and a visit-budget refusal after a successful
+sample, preserving the resident and construction charges. This is authored
+composition evidence. Independent genuine Java climate numeric fixtures are
+still absent. A guaranteed observable negative-zero sample from the real noise
+inputs has not been acquired: the constant-multiply implementation preserves it,
+but runtime coverage of that exact real-input case is not claimed. No test-only
+runtime API or invented oracle was added.
+
+At this source freeze, the five new cases, formatting, compilation and lint are
+**NOT RUN**. Only the six assigned source/test/doc paths change. ROOT reviews and
+coordinates any future formatter/check resources. Genuine block baseline7984,
+its counts/coverage, prior accepted components, default activation, saves and
+deployment remain unchanged. All other normal Overworld router fields, biome
+assignment and remaining terrain/generation stages remain unfinished.

@@ -39,6 +39,10 @@ pub enum DensityNode {
         xz_scale: f64,
         y_scale: f64,
     },
+    /// Selected normal-Overworld shift samplers, including their fixed axis
+    /// layouts and constant f32 multiplication (not general Mul's zero branch).
+    ShiftA { key: ResourceKey },
+    ShiftB { key: ResourceKey },
     /// Scalar shifted-XZ route: offsets are f32 density children promoted to
     /// double after the corresponding block-coordinate scaling. X precedes Z.
     ShiftedXzNoise {
@@ -132,6 +136,7 @@ impl DensityProgram {
                 DensityNode::Noise {
                     xz_scale, y_scale, ..
                 } => xz_scale.is_finite() && y_scale.is_finite(),
+                DensityNode::ShiftA { .. } | DensityNode::ShiftB { .. } => true,
                 DensityNode::ShiftedXzNoise {
                     xz_scale,
                     y_scale,
@@ -190,7 +195,8 @@ impl DensityProgram {
         credits: &mut WorkCredits,
     ) -> Result<BoundDensityProgram<'a>, DensityError> {
         for node in &self.nodes {
-            if let DensityNode::Noise { key, .. } | DensityNode::ShiftedXzNoise { key, .. } = node {
+            if let DensityNode::Noise { key, .. } | DensityNode::ShiftedXzNoise { key, .. }
+                | DensityNode::ShiftA { key } | DensityNode::ShiftB { key } = node {
                 state.noise(*key, credits).map_err(DensityError::State)?;
             }
         }
@@ -287,6 +293,18 @@ impl BoundDensityProgram<'_> {
                         f64::from(point[2]) * xz_scale,
                     ])
                     .map_err(DensityError::Noise)?
+            }
+            DensityNode::ShiftA { key } | DensityNode::ShiftB { key } => {
+                let coordinates = if matches!(self.program.nodes[index], DensityNode::ShiftA { .. }) {
+                    [f64::from(point[0]) * 0.25, 0.0, f64::from(point[2]) * 0.25]
+                } else {
+                    [f64::from(point[2]) * 0.25, f64::from(point[0]) * 0.25, 0.0]
+                };
+                let mut zero = WorkCredits { resource_hashes: 0, construction: ConstructionCredits {
+                    parent_draws: 0, child_draws: 0, named_hashes: 0 } };
+                let value = self.state.noise(key, &mut zero).map_err(DensityError::State)?.sampler
+                    .sample(coordinates).map_err(DensityError::Noise)?;
+                value * 4.0_f32
             }
             DensityNode::ShiftedXzNoise {
                 key,
