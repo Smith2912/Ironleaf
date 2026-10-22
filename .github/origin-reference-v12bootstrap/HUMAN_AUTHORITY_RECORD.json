@@ -1,0 +1,52 @@
+{
+  "actual_generation_or_parity_claim": false,
+  "approved_scope": "Exactly one newly reviewed bounded first genuine vanilla comparison and official pinned vendor-runtime staging, on the private GitHub free-only route. No automatic retry; old consumed attempts confer no authority.",
+  "basis": "Trusted human continuation and approval relays retained by the existing coordinator and current ownership ledger; this record summarizes authority, not a new approval.",
+  "comparison_domain_sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2",
+  "conditional_execution": "This prepared protocol record is not new execution approval. ROOT must approve this exact publication after the focused V12 two-group and narrow inventory/bootstrap review gates. The one original worker may reach the first Java only if its actual helper/native/source/JRE/mount/resource/launch guards pass; every refusal remains terminal with no automatic retry.",
+  "current_ledger": "INTEGRATION_LOCAL_CURRENT-20261021.json",
+  "eula_acceptance_retained": true,
+  "exclusions": [
+    "main merge",
+    "deployment",
+    "live saves",
+    "spending",
+    "new resources",
+    "broad security or host-policy changes",
+    "external container networking",
+    "ports",
+    "players",
+    "private reference upload",
+    "automatic retry"
+  ],
+  "expires_utc": "2026-10-22T04:00:00Z",
+  "first_JVM_budget": {
+    "actual_started": 0,
+    "approved_executions": 1,
+    "metadata_only_preflight": 39695830757,
+    "pre_Java_worker_failures": [
+      39677965009,
+      39687264120,
+      39690010194,
+      39701217641,
+      39703393800,
+      39706025263,
+      39709788287
+    ],
+    "prior_outcome": "The first three preserved capture workers refused before Engine/Docker/vendor/Java. V8run39701217641 refused created-stage command/config validation before start. V9run39703393800 passed stopped-stage configuration checks then refused actual_container_state after one stage attach attempt, before PROVIDER stdin/artifact transfer/Java; individual prior State fields remain unknown. V10run39706025263 reached Running helper and retained stage read-only view proof, then first JRE scan refused declared aggregate188MiB before extraction/JAR/capture/Java/export. The declared-data refusal was not physical192MiB exhaustion. V11run39709788287 traversed archive extraction and artifact reception then refused JRE native route classification in stage inventory before capture creation/ADMIT/Java. Exact failing native edge was not returned. Metadata-only run39695830757 started no Java. The single approved first actual Minecraft capture remains unstarted."
+  },
+  "recorded_by": "ROOT 01a15207-287d-7dc1-87f3-59ede6a8aa72",
+  "resource_limits": {
+    "capture_memory_MiB": 1792,
+    "container_memory_envelope_MiB": 2304,
+    "cpu": 2,
+    "file_descriptors": 128,
+    "pids_threads": 64,
+    "retired_stage_memory_reserve_MiB": 512,
+    "seconds": 300,
+    "temporary_partition_MiB": 512
+  },
+  "schema": "ironleaf-retained-human-authority-record-v1",
+  "selected_dependency_authority": "ROOT explicitly selected the V6 finite libpython alias and ONE exact /etc/python3.12/sitecustomize.py Python SOURCE dependency under the existing read-only setup authority. No /etc directory trust, scan, chmod, elevation or runtime limit increase.",
+  "source_manifest_sha256": "9c6d426acdc672e0201012adc036fdd643e387af52f97261d2b6235021c43563"
+}

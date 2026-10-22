@@ -1,0 +1,48 @@
+{
+  "schema": "ironleaf-origin-diagnostic-domain-v1",
+  "status": "FROZEN_BEFORE_PRODUCER_EXECUTION_OR_REFERENCE_CAPTURE",
+  "requested_reference": {
+    "minecraft_version": "26.3",
+    "protocol": 777,
+    "data_version": 5023,
+    "seed": 0,
+    "dimension": "minecraft:overworld",
+    "requested_level_type": "minecraft:normal",
+    "effective_settings": null,
+    "effective_data_packs": null
+  },
+  "candidate": {
+    "actual_generator": "ironleaf:random-columns-v1",
+    "source_commit": "86017ccfbb6787c872b2d6a271a7eb4836fff7ac",
+    "caller_mapping": [
+      {"id": 0, "name": "minecraft:air", "properties": {}},
+      {"id": 1, "name": "minecraft:stone", "properties": {}}
+    ],
+    "native_registry_mapping": false,
+    "vanilla_generator_identity": false
+  },
+  "selection": {
+    "chunk": [0, 0],
+    "absolute_x_half_open": [0, 16],
+    "absolute_y_half_open": [-64, 320],
+    "absolute_z_half_open": [0, 16],
+    "order": "lexicographic-x-y-z",
+    "requested_block_cells": 98304,
+    "requested_native_quart_biome_cells": 1536,
+    "selection_depends_on_observed_matches": false
+  },
+  "relation": "different-generators-generation-snapshot-versus-post-stop-saved-state",
+  "rules": [
+    "Retain genuine capture receipt, actual source hashes, effective settings, packs and saved-state timing.",
+    "This explicit diagnostic relation does not pass or weaken the existing strict same-generator adapter.",
+    "Report every selected block as equal, mismatched, unavailable, decode-failed, excluded or semantically-unqualified.",
+    "Different qualified semantic block names establish a state mismatch even when reference properties are unqualified; same-name incomplete properties do not establish equality.",
+    "Missing chunks, sections, storage, palettes or failed decodes never become air or stone.",
+    "Report candidate biomes, heightmaps and generation metadata as unmeasured until implemented and qualified.",
+    "No zero-tick or generation-attribution claim follows from an ordinary saved world.",
+    "No complete vanilla parity claim follows from this one-origin measurement."
+  ],
+  "genuine_fixture_pairs_at_freeze": 0,
+  "measured_mismatches_at_freeze": null,
+  "full_worldgen_parity": false
+}
