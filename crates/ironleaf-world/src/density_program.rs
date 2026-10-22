@@ -5,8 +5,8 @@
 
 use crate::{
     normal_noise::NormalNoiseError,
-    world_random_state::{ResourceKey, StateError, WorkCredits, WorldRandomState},
     unadjusted_normal_construction::ConstructionCredits,
+    world_random_state::{ResourceKey, StateError, WorkCredits, WorldRandomState},
 };
 
 pub const MAX_DENSITY_NODES: usize = 64;
@@ -28,14 +28,39 @@ fn scalar_clamp(value: f32, minimum: f32, maximum: f32) -> f32 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DensityNode {
     Constant(f32),
-    YGradient { from_y: i32, to_y: i32, from_value: f32, to_value: f32 },
-    Noise { key: ResourceKey, xz_scale: f64, y_scale: f64 },
-    Add { left: usize, right: usize },
+    YGradient {
+        from_y: i32,
+        to_y: i32,
+        from_value: f32,
+        to_value: f32,
+    },
+    Noise {
+        key: ResourceKey,
+        xz_scale: f64,
+        y_scale: f64,
+    },
+    Add {
+        left: usize,
+        right: usize,
+    },
     /// Selected scalar MulSampler semantics: left +/-0 returns +0 without
     /// visiting right. This is not the constant-multiply compiler specialization.
-    Multiply { left: usize, right: usize },
-    Clamp { input: usize, minimum: f32, maximum: f32 },
-    RangeChoice { input: usize, minimum: f32, maximum: f32, when_in: usize, when_out: usize },
+    Multiply {
+        left: usize,
+        right: usize,
+    },
+    Clamp {
+        input: usize,
+        minimum: f32,
+        maximum: f32,
+    },
+    RangeChoice {
+        input: usize,
+        minimum: f32,
+        maximum: f32,
+        when_in: usize,
+        when_out: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,36 +87,76 @@ impl DensityProgram {
     /// Every child precedes its parent. This bounds depth by64 and refuses
     /// cycles without recursion or a separate mutable graph owner at admission.
     pub fn new(nodes: &[DensityNode], root: usize) -> Result<Self, DensityError> {
-        if nodes.len() > MAX_DENSITY_NODES { return Err(DensityError::NodeLimit); }
-        if nodes.is_empty() { return Err(DensityError::EmptyProgram); }
-        if root >= nodes.len() { return Err(DensityError::InvalidRoot); }
+        if nodes.len() > MAX_DENSITY_NODES {
+            return Err(DensityError::NodeLimit);
+        }
+        if nodes.is_empty() {
+            return Err(DensityError::EmptyProgram);
+        }
+        if root >= nodes.len() {
+            return Err(DensityError::InvalidRoot);
+        }
         for (index, node) in nodes.iter().copied().enumerate() {
-            let child = |value| if value < index { Ok(()) } else {
-                Err(DensityError::ForwardReference { node: index, child: value })
+            let child = |value| {
+                if value < index {
+                    Ok(())
+                } else {
+                    Err(DensityError::ForwardReference {
+                        node: index,
+                        child: value,
+                    })
+                }
             };
             let valid = match node {
                 DensityNode::Constant(value) => value.is_finite(),
-                DensityNode::YGradient { from_y, to_y, from_value, to_value } => {
-                    from_y != to_y && from_value.is_finite() && to_value.is_finite()
+                DensityNode::YGradient {
+                    from_y,
+                    to_y,
+                    from_value,
+                    to_value,
+                } => {
+                    from_y != to_y
+                        && from_value.is_finite()
+                        && to_value.is_finite()
                         && ((to_value - from_value) / to_y.wrapping_sub(from_y) as f32).is_finite()
                 }
-                DensityNode::Noise { xz_scale, y_scale, .. } => xz_scale.is_finite() && y_scale.is_finite(),
+                DensityNode::Noise {
+                    xz_scale, y_scale, ..
+                } => xz_scale.is_finite() && y_scale.is_finite(),
                 DensityNode::Add { left, right } | DensityNode::Multiply { left, right } => {
-                    child(left)?; child(right)?; true
+                    child(left)?;
+                    child(right)?;
+                    true
                 }
-                DensityNode::Clamp { input, minimum, maximum } => {
+                DensityNode::Clamp {
+                    input,
+                    minimum,
+                    maximum,
+                } => {
                     child(input)?;
                     minimum.is_finite() && maximum.is_finite() && minimum <= maximum
                 }
-                DensityNode::RangeChoice { input, minimum, maximum, when_in, when_out } => {
-                    child(input)?; child(when_in)?; child(when_out)?;
+                DensityNode::RangeChoice {
+                    input,
+                    minimum,
+                    maximum,
+                    when_in,
+                    when_out,
+                } => {
+                    child(input)?;
+                    child(when_in)?;
+                    child(when_out)?;
                     minimum.is_finite() && maximum.is_finite() && minimum <= maximum
                 }
             };
-            if !valid { return Err(DensityError::InvalidParameter { node: index }); }
+            if !valid {
+                return Err(DensityError::InvalidParameter { node: index });
+            }
         }
         let mut owned = Vec::new();
-        owned.try_reserve_exact(nodes.len()).map_err(|_| DensityError::AllocationCapacity)?;
+        owned
+            .try_reserve_exact(nodes.len())
+            .map_err(|_| DensityError::AllocationCapacity)?;
         owned.extend_from_slice(nodes);
         Ok(Self { nodes: owned, root })
     }
@@ -99,15 +164,20 @@ impl DensityProgram {
     /// Explicitly binds every supplied noise node in declaration order. Existing
     /// per-key cache transactions and credit consumption are unchanged; this is
     /// not a transaction spanning several independent cache constructions.
-    pub fn bind<'a>(&'a self, state: &'a mut WorldRandomState, credits: &mut WorkCredits)
-        -> Result<BoundDensityProgram<'a>, DensityError>
-    {
+    pub fn bind<'a>(
+        &'a self,
+        state: &'a mut WorldRandomState,
+        credits: &mut WorkCredits,
+    ) -> Result<BoundDensityProgram<'a>, DensityError> {
         for node in &self.nodes {
             if let DensityNode::Noise { key, .. } = node {
                 state.noise(*key, credits).map_err(DensityError::State)?;
             }
         }
-        Ok(BoundDensityProgram { program: self, state })
+        Ok(BoundDensityProgram {
+            program: self,
+            state,
+        })
     }
 }
 
@@ -127,38 +197,76 @@ pub struct DensitySample {
 }
 
 impl BoundDensityProgram<'_> {
-    pub fn seed(&self) -> i64 { self.state.seed() }
+    pub fn seed(&self) -> i64 {
+        self.state.seed()
+    }
 
-    pub fn sample(&mut self, point: [i32; 3], maximum_node_visits: usize)
-        -> Result<DensitySample, DensityError>
-    {
+    pub fn sample(
+        &mut self,
+        point: [i32; 3],
+        maximum_node_visits: usize,
+    ) -> Result<DensitySample, DensityError> {
         let mut memo = [None; MAX_DENSITY_NODES];
         let mut remaining = maximum_node_visits;
         let value = self.evaluate(self.program.root, point, &mut memo, &mut remaining)?;
-        Ok(DensitySample { value, node_visits: maximum_node_visits - remaining })
+        Ok(DensitySample {
+            value,
+            node_visits: maximum_node_visits - remaining,
+        })
     }
 
-    fn evaluate(&mut self, index: usize, point: [i32; 3], memo: &mut [Option<f32>; MAX_DENSITY_NODES],
-                remaining: &mut usize) -> Result<f32, DensityError> {
-        if let Some(value) = memo[index] { return Ok(value); }
-        if *remaining == 0 { return Err(DensityError::NodeVisitLimit); }
+    fn evaluate(
+        &mut self,
+        index: usize,
+        point: [i32; 3],
+        memo: &mut [Option<f32>; MAX_DENSITY_NODES],
+        remaining: &mut usize,
+    ) -> Result<f32, DensityError> {
+        if let Some(value) = memo[index] {
+            return Ok(value);
+        }
+        if *remaining == 0 {
+            return Err(DensityError::NodeVisitLimit);
+        }
         *remaining -= 1;
         let value = match self.program.nodes[index] {
             DensityNode::Constant(value) => value,
-            DensityNode::YGradient { from_y, to_y, from_value, to_value } => {
+            DensityNode::YGradient {
+                from_y,
+                to_y,
+                from_value,
+                to_value,
+            } => {
                 let factor = (to_value - from_value) / to_y.wrapping_sub(from_y) as f32;
-                let relative = point[1].clamp(from_y.min(to_y), from_y.max(to_y)).wrapping_sub(from_y);
+                let relative = point[1]
+                    .clamp(from_y.min(to_y), from_y.max(to_y))
+                    .wrapping_sub(from_y);
                 let scaled = relative as f32 * factor;
                 from_value + scaled
             }
-            DensityNode::Noise { key, xz_scale, y_scale } => {
-                let mut zero = WorkCredits { resource_hashes: 0,
-                    construction: ConstructionCredits { parent_draws: 0, child_draws: 0, named_hashes: 0 } };
-                self.state.noise(key, &mut zero).map_err(DensityError::State)?.sampler.sample([
-                    f64::from(point[0]) * xz_scale,
-                    f64::from(point[1]) * y_scale,
-                    f64::from(point[2]) * xz_scale,
-                ]).map_err(DensityError::Noise)?
+            DensityNode::Noise {
+                key,
+                xz_scale,
+                y_scale,
+            } => {
+                let mut zero = WorkCredits {
+                    resource_hashes: 0,
+                    construction: ConstructionCredits {
+                        parent_draws: 0,
+                        child_draws: 0,
+                        named_hashes: 0,
+                    },
+                };
+                self.state
+                    .noise(key, &mut zero)
+                    .map_err(DensityError::State)?
+                    .sampler
+                    .sample([
+                        f64::from(point[0]) * xz_scale,
+                        f64::from(point[1]) * y_scale,
+                        f64::from(point[2]) * xz_scale,
+                    ])
+                    .map_err(DensityError::Noise)?
             }
             DensityNode::Add { left, right } => {
                 let a = self.evaluate(left, point, memo, remaining)?;
@@ -167,18 +275,40 @@ impl BoundDensityProgram<'_> {
             }
             DensityNode::Multiply { left, right } => {
                 let a = self.evaluate(left, point, memo, remaining)?;
-                if a == 0.0 { 0.0 } else { a * self.evaluate(right, point, memo, remaining)? }
+                if a == 0.0 {
+                    0.0
+                } else {
+                    a * self.evaluate(right, point, memo, remaining)?
+                }
             }
-            DensityNode::Clamp { input, minimum, maximum } => {
-                scalar_clamp(self.evaluate(input, point, memo, remaining)?, minimum, maximum)
-            }
-            DensityNode::RangeChoice { input, minimum, maximum, when_in, when_out } => {
+            DensityNode::Clamp {
+                input,
+                minimum,
+                maximum,
+            } => scalar_clamp(
+                self.evaluate(input, point, memo, remaining)?,
+                minimum,
+                maximum,
+            ),
+            DensityNode::RangeChoice {
+                input,
+                minimum,
+                maximum,
+                when_in,
+                when_out,
+            } => {
                 let value = self.evaluate(input, point, memo, remaining)?;
-                let branch = if value >= minimum && value < maximum { when_in } else { when_out };
+                let branch = if value >= minimum && value < maximum {
+                    when_in
+                } else {
+                    when_out
+                };
                 self.evaluate(branch, point, memo, remaining)?
             }
         };
-        if !value.is_finite() { return Err(DensityError::NonFinite { node: index }); }
+        if !value.is_finite() {
+            return Err(DensityError::NonFinite { node: index });
+        }
         memo[index] = Some(value);
         Ok(value)
     }

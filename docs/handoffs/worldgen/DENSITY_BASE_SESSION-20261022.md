@@ -79,7 +79,12 @@ ownership, neighbor coordinates, capacity/arithmetic failure atomicity and
 byte-preservation of a preexisting record in an exclusively created test root.
 These are component/synthetic tests, not genuine vanilla fixture comparisons.
 
-At source handoff, tests, formatting, lint and compilation are **NOT RUN**.
+At source handoff, tests, lint and compilation are **NOT RUN**. One authorized
+invocation of the previously qualified Rust1.99 formatter completed with exit0,
+limited to the six owned Rust files and `skip_children=true`. Fixture cleanup
+now verifies its originally owned canonical temporary parent and exact exclusive
+basename, and refuses symlink/reparse/non-directory or changed resolved paths
+before recursive removal. The ten test cases are unchanged.
 ROOT reviews the exact commit and assigns serialized compiler resources before
 execution. Smallest proposed gates: the two new `density_generation` targets in
 debug and optimized profiles, scoped formatting, and required warnings-denied

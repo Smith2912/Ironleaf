@@ -13,17 +13,30 @@ use ironleaf_world::{
     unadjusted_normal_construction::ConstructionCredits,
     world_random_state::{DimensionScope, WorkCredits, WorldRandomState},
 };
-use std::{fs, io, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    fs, io,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-fn show(error: impl std::fmt::Debug) -> String { format!("{error:?}") }
-struct FixtureRoot(PathBuf);
+fn show(error: impl std::fmt::Debug) -> String {
+    format!("{error:?}")
+}
+struct FixtureRoot(PathBuf, PathBuf, PathBuf);
 impl FixtureRoot {
     fn new() -> Result<Self, String> {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(show)?.as_nanos();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(show)?
+            .as_nanos();
+        let parent = fs::canonicalize(std::env::temp_dir()).map_err(show)?;
         for attempt in 0..32 {
-            let root = std::env::temp_dir().join(format!("ironleaf-density-base-{}-{stamp}-{attempt}", std::process::id()));
+            let root = parent.join(format!(
+                "ironleaf-density-base-{}-{stamp}-{attempt}",
+                std::process::id()
+            ));
             match fs::create_dir(&root) {
-                Ok(()) => return Ok(Self(root)),
+                Ok(()) => return Ok(Self(root.clone(), parent, root)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(show(error)),
             }
@@ -32,81 +45,196 @@ impl FixtureRoot {
     }
 }
 impl Drop for FixtureRoot {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let Ok(metadata) = fs::symlink_metadata(&self.0) else {
+            return;
+        };
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return;
+            }
+        }
+        let Some(parent) = self.0.parent() else {
+            return;
+        };
+        if self.0.file_name() != self.2.file_name()
+            || self.2.parent() != Some(self.1.as_path())
+            || fs::canonicalize(parent).ok().as_ref() != Some(&self.1)
+            || fs::canonicalize(&self.0).ok().as_ref() != Some(&self.2)
+        {
+            return;
+        }
+        let _ = fs::remove_dir_all(&self.2);
+    }
 }
 fn store(root: &FixtureRoot) -> Result<HostStore, String> {
-    HostStore::open(&root.0, RecordLimits { maximum_bytes: 65536, maximum_entries: 1024 }).map_err(show)
+    HostStore::open(
+        &root.0,
+        RecordLimits {
+            maximum_bytes: 65536,
+            maximum_entries: 1024,
+        },
+    )
+    .map_err(show)
 }
 fn policy() -> SessionLimits {
-    SessionLimits { maximum_resident_chunks: 2, maximum_entries_per_chunk: 512,
-        maximum_total_entries: 1024, maximum_commands_per_step: 8 }
+    SessionLimits {
+        maximum_resident_chunks: 2,
+        maximum_entries_per_chunk: 512,
+        maximum_total_entries: 1024,
+        maximum_commands_per_step: 8,
+    }
 }
 fn limits() -> DensityGenerationLimits {
-    DensityGenerationLimits { maximum_samples: 512, maximum_node_visits: 512,
-        maximum_entries: 512, maximum_storage_bytes: 65536 }
+    DensityGenerationLimits {
+        maximum_samples: 512,
+        maximum_node_visits: 512,
+        maximum_entries: 512,
+        maximum_storage_bytes: 65536,
+    }
 }
 fn spec(x: i32) -> GenerationSpec {
-    GenerationSpec { position: ChunkPos { x, z: -1 }, seed: 42, minimum_y: -1, maximum_y: 1,
-        default_state: BlockState(0), fill_state: BlockState(1) }
+    GenerationSpec {
+        position: ChunkPos { x, z: -1 },
+        seed: 42,
+        minimum_y: -1,
+        maximum_y: 1,
+        default_state: BlockState(0),
+        fill_state: BlockState(1),
+    }
 }
 fn state() -> Result<WorldRandomState, String> {
     WorldRandomState::new(42, DimensionScope::Overworld, false, vec![], 0).map_err(show)
 }
 fn credits() -> WorkCredits {
-    WorkCredits { resource_hashes: 0, construction: ConstructionCredits {
-        parent_draws: 0, child_draws: 0, named_hashes: 0 } }
+    WorkCredits {
+        resource_hashes: 0,
+        construction: ConstructionCredits {
+            parent_draws: 0,
+            child_draws: 0,
+            named_hashes: 0,
+        },
+    }
 }
 
 #[test]
-fn density_snapshot_installs_in_actual_session_without_persistence_or_neighbor_aliases() -> Result<(), String> {
+fn density_snapshot_installs_in_actual_session_without_persistence_or_neighbor_aliases()
+-> Result<(), String> {
     let root = FixtureRoot::new()?;
     let mut session = WorldSession::new(store(&root)?, policy()).map_err(show)?;
-    let program = DensityProgram::new(&[N::YGradient {
-        from_y: -1, to_y: 1, from_value: 1.0, to_value: -1.0 }], 0).map_err(show)?;
+    let program = DensityProgram::new(
+        &[N::YGradient {
+            from_y: -1,
+            to_y: 1,
+            from_value: 1.0,
+            to_value: -1.0,
+        }],
+        0,
+    )
+    .map_err(show)?;
     let mut state = state()?;
     let mut work = credits();
     let before = work;
     {
         let mut bound = program.bind(&mut state, &mut work).map_err(show)?;
         for x in [-1, 0] {
-            let report = generate_density_session_chunk(&mut session, spec(x), &mut bound, limits()).map_err(show)?;
-            assert_eq!((report.samples, report.node_visits, report.entries), (512, 512, 256));
-            let editor = session.resident(spec(x).position).ok_or("missing generated resident")?;
+            let report =
+                generate_density_session_chunk(&mut session, spec(x), &mut bound, limits())
+                    .map_err(show)?;
+            assert_eq!(
+                (report.samples, report.node_visits, report.entries),
+                (512, 512, 256)
+            );
+            let editor = session
+                .resident(spec(x).position)
+                .ok_or("missing generated resident")?;
             assert!(editor.is_dirty());
             assert_eq!(editor.persisted_generation(), None);
         }
         assert_eq!(session.total_entries(), 512);
         assert_eq!(session.step(), 0);
         for x in [-16, -1, 0, 15] {
-            assert_eq!(session.block(BlockPos { x, y: -1, z: -1 }), Ok(BlockState(1)));
-            assert_eq!(session.block(BlockPos { x, y: 0, z: -1 }), Ok(BlockState(0)));
+            assert_eq!(
+                session.block(BlockPos { x, y: -1, z: -1 }),
+                Ok(BlockState(1))
+            );
+            assert_eq!(
+                session.block(BlockPos { x, y: 0, z: -1 }),
+                Ok(BlockState(0))
+            );
         }
-        assert!(matches!(generate_density_session_chunk(&mut session, spec(-1), &mut bound, limits()), Err(E::Session(SessionError::AlreadyResident))));
-        assert!(matches!(generate_density_session_chunk(&mut session, spec(1), &mut bound, limits()), Err(E::Session(SessionError::ResidentCapacity))));
+        assert!(matches!(
+            generate_density_session_chunk(&mut session, spec(-1), &mut bound, limits()),
+            Err(E::Session(SessionError::AlreadyResident))
+        ));
+        assert!(matches!(
+            generate_density_session_chunk(&mut session, spec(1), &mut bound, limits()),
+            Err(E::Session(SessionError::ResidentCapacity))
+        ));
         assert_eq!(session.total_entries(), 512);
     }
     assert_eq!(work, before);
-    for x in [-1, 0] { session.unload(spec(x).position, UnloadPolicy::DiscardDirty).map_err(show)?; }
+    for x in [-1, 0] {
+        session
+            .unload(spec(x).position, UnloadPolicy::DiscardDirty)
+            .map_err(show)?;
+    }
     let store = session.finish().map_err(show)?;
-    for x in [-1, 0] { assert!(store.read(spec(x).position).map_err(show)?.is_none()); }
+    for x in [-1, 0] {
+        assert!(store.read(spec(x).position).map_err(show)?.is_none());
+    }
     Ok(())
 }
 
 #[test]
 fn capacity_and_late_sampling_failures_preserve_session_and_bound_credits() -> Result<(), String> {
     let root = FixtureRoot::new()?;
-    let mut session = WorldSession::new(store(&root)?, SessionLimits { maximum_entries_per_chunk: 0, ..policy() }).map_err(show)?;
+    let mut session = WorldSession::new(
+        store(&root)?,
+        SessionLimits {
+            maximum_entries_per_chunk: 0,
+            ..policy()
+        },
+    )
+    .map_err(show)?;
     let program = DensityProgram::new(&[N::Constant(1.0)], 0).map_err(show)?;
     let mut state = state()?;
     let mut work = credits();
     let before = work;
     {
         let mut bound = program.bind(&mut state, &mut work).map_err(show)?;
-        for bad in [limits(), DensityGenerationLimits { maximum_node_visits: 0, ..limits() },
-            DensityGenerationLimits { maximum_storage_bytes: 0, ..limits() },
-            DensityGenerationLimits { maximum_samples: 511, ..limits() }] {
-            assert!(matches!(generate_density_session_chunk(&mut session, spec(0), &mut bound, bad), Err(E::Generation(_))));
-            assert_eq!((session.resident_count(), session.total_entries(), session.step()), (0, 0, 0));
+        for bad in [
+            limits(),
+            DensityGenerationLimits {
+                maximum_node_visits: 0,
+                ..limits()
+            },
+            DensityGenerationLimits {
+                maximum_storage_bytes: 0,
+                ..limits()
+            },
+            DensityGenerationLimits {
+                maximum_samples: 511,
+                ..limits()
+            },
+        ] {
+            assert!(matches!(
+                generate_density_session_chunk(&mut session, spec(0), &mut bound, bad),
+                Err(E::Generation(_))
+            ));
+            assert_eq!(
+                (
+                    session.resident_count(),
+                    session.total_entries(),
+                    session.step()
+                ),
+                (0, 0, 0)
+            );
         }
     }
     assert_eq!(work, before);
@@ -115,15 +243,51 @@ fn capacity_and_late_sampling_failures_preserve_session_and_bound_credits() -> R
     // partial resident. Entry capacity is sufficient in this separate owner.
     let root = FixtureRoot::new()?;
     let mut session = WorldSession::new(store(&root)?, policy()).map_err(show)?;
-    let program = DensityProgram::new(&[N::YGradient { from_y: -1, to_y: 0, from_value: -1.0, to_value: 1.0 },
-        N::Constant(0.0), N::Constant(f32::MAX), N::Add { left: 2, right: 2 },
-        N::RangeChoice { input: 0, minimum: -2.0, maximum: 0.0, when_in: 1, when_out: 3 }], 4).map_err(show)?;
+    let program = DensityProgram::new(
+        &[
+            N::YGradient {
+                from_y: -1,
+                to_y: 0,
+                from_value: -1.0,
+                to_value: 1.0,
+            },
+            N::Constant(0.0),
+            N::Constant(f32::MAX),
+            N::Add { left: 2, right: 2 },
+            N::RangeChoice {
+                input: 0,
+                minimum: -2.0,
+                maximum: 0.0,
+                when_in: 1,
+                when_out: 3,
+            },
+        ],
+        4,
+    )
+    .map_err(show)?;
     {
         let mut bound = program.bind(&mut state, &mut work).map_err(show)?;
-        assert!(matches!(generate_density_session_chunk(&mut session, spec(0), &mut bound,
-            DensityGenerationLimits { maximum_node_visits: 4096, ..limits() }), Err(E::Generation(_))));
+        assert!(matches!(
+            generate_density_session_chunk(
+                &mut session,
+                spec(0),
+                &mut bound,
+                DensityGenerationLimits {
+                    maximum_node_visits: 4096,
+                    ..limits()
+                }
+            ),
+            Err(E::Generation(_))
+        ));
     }
-    assert_eq!((session.resident_count(), session.total_entries(), session.step()), (0, 0, 0));
+    assert_eq!(
+        (
+            session.resident_count(),
+            session.total_entries(),
+            session.step()
+        ),
+        (0, 0, 0)
+    );
     assert_eq!(work, before);
     session.finish().map_err(show)?;
     Ok(())
@@ -133,7 +297,11 @@ fn capacity_and_late_sampling_failures_preserve_session_and_bound_credits() -> R
 fn existing_host_record_is_not_replaced_by_density_staging() -> Result<(), String> {
     let root = FixtureRoot::new()?;
     let mut store = store(&root)?;
-    let saved = ChunkSnapshot { position: spec(0).position, default_state: BlockState(9), entries: vec![] };
+    let saved = ChunkSnapshot {
+        position: spec(0).position,
+        default_state: BlockState(9),
+        entries: vec![],
+    };
     store.commit(&saved, None).map_err(show)?;
     let path = root.0.join("chunk_0_-1.ilcf");
     let old_bytes = fs::read(&path).map_err(show)?;
@@ -144,12 +312,29 @@ fn existing_host_record_is_not_replaced_by_density_staging() -> Result<(), Strin
     let before = work;
     {
         let mut bound = program.bind(&mut state, &mut work).map_err(show)?;
-        assert!(matches!(generate_density_session_chunk(&mut session, spec(0), &mut bound, limits()), Err(E::Session(SessionError::ExistingChunk))));
+        assert!(matches!(
+            generate_density_session_chunk(&mut session, spec(0), &mut bound, limits()),
+            Err(E::Session(SessionError::ExistingChunk))
+        ));
     }
-    assert_eq!((session.resident_count(), session.total_entries(), session.step()), (0, 0, 0));
+    assert_eq!(
+        (
+            session.resident_count(),
+            session.total_entries(),
+            session.step()
+        ),
+        (0, 0, 0)
+    );
     assert_eq!(work, before);
     let store = session.finish().map_err(show)?;
-    assert_eq!(store.read(saved.position).map_err(show)?.ok_or("missing previous record")?.snapshot, saved);
+    assert_eq!(
+        store
+            .read(saved.position)
+            .map_err(show)?
+            .ok_or("missing previous record")?
+            .snapshot,
+        saved
+    );
     assert_eq!(fs::read(path).map_err(show)?, old_bytes);
     Ok(())
 }

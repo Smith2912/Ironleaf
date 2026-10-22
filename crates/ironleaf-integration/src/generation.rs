@@ -98,13 +98,19 @@ pub fn generate_density_session_chunk(
     program: &mut ironleaf_world::density_program::BoundDensityProgram<'_>,
     mut limits: ironleaf_world::generation::DensityGenerationLimits,
 ) -> Result<DensityGeneratedSessionReport, DensityGenerationSessionError> {
-    let capacity = session.creation_entry_capacity(spec.position)
+    let capacity = session
+        .creation_entry_capacity(spec.position)
         .map_err(DensityGenerationSessionError::Session)?;
     limits.maximum_entries = limits.maximum_entries.min(capacity);
     let generated = ironleaf_world::generation::generate_density_chunk(spec, program, limits)
         .map_err(DensityGenerationSessionError::Generation)?;
-    let report = DensityGeneratedSessionReport { samples: generated.samples,
-        node_visits: generated.node_visits, entries: generated.snapshot.entries.len() };
-    session.create_snapshot(generated.snapshot).map_err(DensityGenerationSessionError::Session)?;
+    let report = DensityGeneratedSessionReport {
+        samples: generated.samples,
+        node_visits: generated.node_visits,
+        entries: generated.snapshot.entries.len(),
+    };
+    session
+        .create_snapshot(generated.snapshot)
+        .map_err(DensityGenerationSessionError::Session)?;
     Ok(report)
 }
