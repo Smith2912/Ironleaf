@@ -1,0 +1,30 @@
+{
+  "DATA_certificate_scope": "Header/table/name-layout consistency only; symbol values and relocation instructions are not validated. Full file hash is performed by producer, not parser.",
+  "DATA_header": "ELF64LE/version1/OSABI0or3/ABI-version0, ET_REL1/machine62/flags0/entry0, header64, phoff=phentsize=phnum=0, section-entry64/count2..128, ordinary nonextended in-range names index; section0 all zero.",
+  "DATA_sections": "Finite PROGBITS/SYMTAB/STRTAB/RELA/NOTE/NOBITS/REL subset, only defined admitted flags, address0, power-of-two alignment, bounded nonoverlapping file spans, valid section link/info/table-entry shapes, no extended/group/dynamic/dynsym/compressed/unknown forms. Names <=32768 bytes, ASCII names<=256 bytes. NOBITS has no file payload. Unsupported shapes refuse without widening.",
+  "PLT_policy": "Optionalall-or-none unique3tuple; positivepower2entry, alignedaddress/divisiblesize; nonoverflow wholefile-backed span inside one executable PT_LOAD; existingoverlaprefusal. Conservativeinventorypolicy, not generalELF or loader acceptance rule. NoPLTpayloadread.",
+  "PLT_shared_validator": "validate_amd64_plt_metadata(value,size)->None/ElfError; exacttypedstructure/allLOADdescriptors/mappingactualfilebytes. Pure/noIO/mutation, instruction/relocation/loader flagsfalse.",
+  "V6_auxiliary_source": "One literal Python SOURCE file is not parsed as native ELF or ET_REL DATA; ELF magic refuses it. No source execution or code-safety attestation. All magic/full-hash bytes remain on the existing ledger.",
+  "V6_native_alias": "The libpython alias may name a different basename from actual DT_SONAME. Existing bounded canonical/file parser and strict actual-SONAME provider must identify the same canonical file; actual tags/DT_NEEDED/SONAME/full SHA remain unverified until target execution.",
+  "actual_model_evidence": "ROOT prior10 PLT models passed on exact52d5; current9 V6 synthetic models also pass with exact same reader. No old suite rerun or actual target proof.",
+  "callback_accounting": "All read_at calls route through original held-FD _window: integers, <=1MiB, within one file, short-read refusal, each actual read byte on existing aggregate512MiB and absolute58/60clock. DATA header/table/names reads plus later FULL file hash are all charged. ELF files<=64MiB unchanged; runtime+DATA combined128.",
+  "data_callback": "parse_relocatable_data_reader(read_at,size); pure bounded section-layout data only. Caller alone authorizes one literal path and root/nonexec/single-link owner policy; same held FD then full hash/bookends. Never executes or links.",
+  "full_module": {
+    "bytes": 24790,
+    "sha256": "52d5e2b7ea60aef55b0f245d8a0dd67a371aba68fe4e84d60332e56684e50339",
+    "worker_path": "elf_inventory.py"
+  },
+  "historical_runtime_prefix": "Original12225/3eab... was exact throughb634. Newruntime reader intentionally changes exact3tag policy/output/LOADmetadata; no wholeprefixbyteidentity claim now. Existing read/span/mapping/ABI guards and completeET_RELreader remain unchanged.",
+  "metadata_projection": "DATA explicitly returns raw64 header and bounded name-table hex in certificate plus hashes/descriptors. No full payload export or new payload copy. Profile report cap1MiB remains unchanged.",
+  "observed_current_metadata_host": "Exact literal python.o4912B root0644/nlink1, header SHA049c16bd63e08238011151f22a336189519beab7ea337c0efb0e6c8159b7f258, shoff3184/shentsize64/shnum27/shstrndx26. Whole-file SHA and section contents remain unknown. Earlier failed capture path remains unknown; no same-host inference.",
+  "observed_libm_failure": "Actualrun39687264120 currentlibm.so.6 size952616/root0644/nlink1/type3/EM62/flags0; firsttag0x70000000 refused. HeaderSHAfa82cc3c76d36a0d3831547028eeb2ca828a7883379a208666e2ca81bf21c395; stable4IDs, fullhashincomplete. Tuplevalues/companions/mappingunknown.",
+  "primary_sources": [
+    "https://gitlab.com/x86-psABIs/x86-64-ABI/-/raw/master/x86-64-ABI/dl.tex",
+    "https://sourceware.org/pipermail/glibc-cvs/2024q1/083835.html",
+    "https://sourceware.org/binutils/docs/ld/Options.html",
+    "https://sourceware.org/pipermail/glibc-bugs/2025-August/059912.html"
+  ],
+  "runtime_callback": "parse_elf_reader(read_at,size) retains signature/ELF64LE EM62/type2or3/flags0 guards, adds mandatoryamd64_plt=None|typedcertificate. ONLY0x70000000/1/3 admitted; other unknown tags, duplicates, malformedNULL/tables stillrefuse.",
+  "schema": "ironleaf-held-FD-ELF-reader-contract-v4",
+  "status_at_seal": "EXACT_UNCHANGED_52D5_ELF_V6_CONSUMER_HANDOFF"
+}

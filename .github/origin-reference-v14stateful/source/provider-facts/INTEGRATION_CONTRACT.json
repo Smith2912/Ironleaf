@@ -1,0 +1,157 @@
+{
+  "changed_consumers": [
+    "Exact three cfff module replacements plus unchanged ELF52d5",
+    "Same seven provider facts in a new31-file worker/source manifest",
+    "View-v2 receipt/schema/source-profile/count/false-safety validation and source-bound postbind receipt retention",
+    "Fresh required-import AST normalization and both generated capsule/module/argv/control-envelope checks"
+  ],
+  "coherent_assembly": [
+    "Worldgen reuses6c1 source manifest and31-file architecture; copies exact4 modules and this exact7-fact set into NEWowned worker. Preserve cfff,6c,77aa,prior7facts and all failed-run evidence.",
+    "Keep entry5df09c64 byte-identical unless a specific caller need is demonstrated. Regenerate outer source manifest/controller/source hash bindings for any actual edit; do not silently promote V5 schema or old view-v1.",
+    "Keep existing JREv2 exact11 ELF keys/actual-size shared validator/ElfError-to-InventoryError chain. V6 does not require another JRE parser or omission of PLT certificates.",
+    "Stage callback must validate exact view-v2 proof schema, source_profile_sha256, integer Python-SOURCE count equal to expected view, false source-safety flag and retained digest/membership/RO/zero-body/no-runtime evidence.",
+    "Both capsules must embed the same exact view-v2 and unchanged ELF/JRE bytes. Do not add a module or embed the codec into view. Preserve capture event shape unless actual protocol need; retain and read back both existing bounded phase proof records before claiming actual proof.",
+    "Use one same collector/spec/ledger/watchdog through initial native/source closure, JRE external augmentation and postbind snapshot/stable-mount checks. Native alias is an explicit graph root with retained actual SONAME; SOURCE and DATA remain outside native edges.",
+    "Perform only narrowly necessary focused consumer/source/capsule checks under ROOT admission; provider9 models are actualPASS and not rerun. Whole composition and all runtime checks remain unrun here."
+  ],
+  "exact_retained_targets": "No V6 target access. 77aa exact link facts are retained, but actual libpython canonical chain/SONAME and auxiliary file hash/custody remain unverified. Prior66ELF count is not proof of membership.",
+  "execution_authority": "None from this handoff. ROOT owns exact source/review/one setup admission; no job, target read, Java, deployment or save changes performed.",
+  "footprint": {
+    "actual_module_rows": [
+      {
+        "bytes": 56611,
+        "path": "profile_contract.py",
+        "sha256": "477dc768a3ff79b7e6f15b757ed01e9719cc2f493b2144307d3e53793f252eb0"
+      },
+      {
+        "bytes": 48109,
+        "path": "host_python_collector.py",
+        "sha256": "87e2f6e8e401d9a54fb4c064feb5ae71c5809e543b236f266ffcf5077e92b032"
+      },
+      {
+        "bytes": 16179,
+        "path": "provider_view.py",
+        "sha256": "92776c4bf2632a6d9aa026e53596369d7c32707fdffd4bac18756347c52095fc"
+      },
+      {
+        "bytes": 24790,
+        "path": "elf_inventory.py",
+        "sha256": "52d5e2b7ea60aef55b0f245d8a0dd67a371aba68fe4e84d60332e56684e50339"
+      }
+    ],
+    "actual_new_target_profile_serialized_size": "UNVERIFIED_NO_TARGET_COLLECTION",
+    "aggregate_body_read_cap": 536870912,
+    "auxiliary_source_bound_bytes": 65536,
+    "canonical_profile_cap_bytes": 1048576,
+    "capsule_modules_unchanged_counts": {
+      "cap": 12,
+      "capture": 9,
+      "stage": 8
+    },
+    "capture_MiB": 1792,
+    "collection_soft_hard_seconds": [
+      58,
+      60
+    ],
+    "combined_four_modules_bytes": 145689,
+    "completed_77aa_probe_control_cap_unchanged": 131072,
+    "configured_memory_envelope_MiB": 2304,
+    "do_not_reuse_or_raise_77aa_entry_budget": true,
+    "each_capsule_argv_source_cap": 98304,
+    "each_capsule_uncompressed_cap": 262144,
+    "embedded_common_view_b85_zlib_payload_delta_bytes": 322,
+    "embedded_common_view_uncompressed_delta_bytes": 1150,
+    "entries_and_declared_namespace_nodes_cap": 2048,
+    "existing_temporary_partition_total_MiB": 512,
+    "final_generated_capsules_and_argv_sizes": "UNVERIFIED_UNTIL_WHOLE_WORKER_COMPOSITION_AND_REVIEW",
+    "maximum_module_bytes": 56611,
+    "native_plus_DATA_cap": 128,
+    "new_actual_native_payload_bytes": "UNVERIFIED; exact target may be already inventoried or additional, all hash/window reads remain charged",
+    "no_codec_embedded_into_view": true,
+    "per_module_cap": 65536,
+    "replacement_growth_vs_worker6c1_bytes": 25530,
+    "whole_worker_not_composed_or_executed": true,
+    "whole_worker_seconds": 300,
+    "worker31_payload_bytes_if_only_four_replacements": 423101,
+    "worker_control_read_total_cap_bytes": 2097152,
+    "zero_copy_new_payload_bytes": 0
+  },
+  "next_required_checks": [
+    "Exact V6/source-role/alias graph and both view-v2 receipt propagation seams, including false/missing/bool/wrong count/schema/profile digest refusal.",
+    "Actual generated module count<=12,each source<=65536,each capsule uncompressed<=262144 and argv-source<=98304; full worker source<=2MiB and source AST import union exact.",
+    "Profile/view/frame/control envelopes<=existing1MiB bounds and postbind resource/identity/source-custody plans. No increase to completed77aa128KiB probe."
+  ],
+  "qualification": {
+    "ROOT_actual_models": 9,
+    "actual_V6_target_IO": false,
+    "actual_whole_worker_runtime": false,
+    "errors": 0,
+    "failures": 0,
+    "independent_source_review_at_seal": "PENDING_SEPARATE_ROOT_RECEIPT",
+    "owned_Job_active": 0,
+    "provider_lane_rerun": false,
+    "readers_stopped": true,
+    "receipt_bytes": 22470,
+    "receipt_path": "DECLARED_ALIAS_V6_MODELS-20261021/01-models/receipt.json",
+    "receipt_sha256": "d71b34ca42bd073132a053591be6a4f8500bc37e9b64e2a96193f60ac72440c7",
+    "skips": 0,
+    "source_bookends_equal": true,
+    "source_manifest_sha256": "cfff2ad952cd2c57851265aa8bc9ab2065c513985f6ef327ee89fd2d6e87d913"
+  },
+  "remaining_runtime_gate_groups": [
+    {
+      "item": "V6 source/models/independent review and consumer composition",
+      "required": "Nine exact focused models; independent review; Worldgen coherent source/facts/worker binding, V6 profile+view-v2 consumers and all module/control/capsule/argv sizes under existing bounds. No old metadata probe budget increase.",
+      "status": "SOURCE_PREPARED_MODELS_AND_REVIEW_UNRUN"
+    },
+    {
+      "item": "Actual selected Python native/alias/custody closure",
+      "required": "One exact ROOT-admitted setup after source qualification; full selected STD/three current links retained, actual canonical libpython target/SONAME/DT_NEEDED and one literal Python SOURCE file with complete held-FD/name/parent/late/hash certificates. All unknown/unsafe/EACCES/changed targets refuse without fallback or elevation.",
+      "status": "UNVERIFIED"
+    },
+    {
+      "item": "Actual target JRE archive availability and tree",
+      "required": "Exact61718288B SHA1731a34baadec5479258ea0202e4d5d865d2efeee60cb0c7d7eb056fe96ca219; root-safe extraction/classification/links within existing64MiB archive/192MiB runtime and custody. No Windows-to-Linux access assumption.",
+      "status": "UNVERIFIED"
+    },
+    {
+      "item": "JRE ELF/internal and external native dependency closure",
+      "required": "Actual selected tree hashes and full typed ELF/PLT certificates, finite internal ORIGIN/external SONAME closure and re-root identities; unknown tags/targets remain refused. Source models are not a target closure proof.",
+      "status": "UNVERIFIED"
+    },
+    {
+      "item": "Effective Docker/namespace/read-only source and destination mounts",
+      "required": "Exact Docker file/daemon/empty-image identity, RO nonrecursive complete STD view, finite ordinary target file binds and postbind source/native/Python-SOURCE identity/RO proof. No host mutation/chmod/elevation.",
+      "status": "UNVERIFIED"
+    },
+    {
+      "item": "Effective resource and storage enforcement",
+      "required": "Same512MiB temporary partition, configured2304MiB envelope/capture1792MiB,CPU2,PID64,FD128,300s; actual cgroup/metadata/temp accounting and absence/cleanup evidence. New auxiliary host payload is zero-copy with only exact bind/mountpoint metadata charged to existing control pool; no added resources.",
+      "status": "UNVERIFIED"
+    },
+    {
+      "item": "Launch/settings/console prerequisites",
+      "required": "Actual pinned Java/JAR paths and release, retained grant/EULA/window, owned temporary world, exact environment/argv/settings/console protocol and source-bound launch/export paths verified before any JVM admission. Actual native overhead, bundler/world growth and responses remain execution-dependent evidence.",
+      "status": "UNVERIFIED_NO_JVM"
+    },
+    {
+      "item": "Export/transport/cleanup/genuine comparison",
+      "required": "Complete selected six raw paths (level.dat_old optional downstream), quiescence, TAR size/hash, success12stream duplicate readback and owned cleanup. Five essential semantic inputs and exact settings/provenance before bounded genuine comparison. No parity or real-client acceptance from source or simulated tests.",
+      "status": "UNVERIFIED_NO_CAPTURE"
+    }
+  ],
+  "runtime_flags": {
+    "provenance_attested": false,
+    "reference_attempt_started": false,
+    "runtime_admitted": false
+  },
+  "schema": "ironleaf-live-provider-integration-contract-v6",
+  "status_at_seal": "SOURCE_NINE_MODELS_PASS_INDEPENDENT_REVIEW_PENDING_TARGET_UNPROVED",
+  "unchanged_interfaces": [
+    "HostPythonCollector constructor including mandatory relocatable_parser and original STARTED",
+    "inspect_docker_tool/inspect_python/augment_native/snapshot",
+    "make_spec,validate_profile,live_mount_plan,staging_bindings,elf_edges signatures",
+    "provider_view make_view/digest/verify_view signatures; existing live-plan schema",
+    "Exact full ELF52d5 and already-reviewed JREv2 aa883f6972b5c963cf57d26ba18112dfa124846e9ba8e5aa92973abdb185b62d"
+  ]
+}

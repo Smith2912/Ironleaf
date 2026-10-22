@@ -1,0 +1,53 @@
+{
+  "actual_generation_or_parity_claim": false,
+  "approved_scope": "Ongoing concretely corrected and reviewed comparison validation on the private free-only route through2026-10-22T04:00Z, including bounded official pinned vendor-runtime staging/execution under unchanged isolation/resources. ROOT must freshly admit each exact new candidate; no blind same-source retry or workflow rerun.",
+  "authority_reconciliation": {
+    "evidence_limit": "Trusted transcript relays retained by ROOT; originating voice thread not readable in current tools. No new human grant is asserted.",
+    "path": "REFERENCE_AUTHORITY_RECONCILIATION-20261022.json",
+    "sha256": "f965eaed0eb758202d6847c08c97314aadcf36b615d213d3a0d386d8d334821c"
+  },
+  "basis": "ROOT reconciliation of existing trusted later human transcript relays authorizing comparison testing, suitable cloud work and full approval through midnight. This summarizes existing authority, not a new user grant. Historical records remain immutable.",
+  "candidate_attempt_budget": {
+    "actual_Java_starts_for_this_candidate": 0,
+    "maximum_Java_starts_for_this_candidate": 1,
+    "no_automatic_retry": true,
+    "prior_actual_Minecraft_Java_starts": 2,
+    "prior_actual_runs": [
+      39712708295,
+      39715964488
+    ],
+    "prior_result": "V12 and V13 Java/server startup observed; V13 direct console_semantic_error; neither yielded accepted export or genuine comparison"
+  },
+  "comparison_domain_sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2",
+  "conditional_execution": "Prepared protocol material is not execution admission. ROOT must approve this exact corrected V14 publication after focused checks, independent review and fresh resource/duplicate/free-only/remaining-window review. At most one execution of this newly admitted candidate; any refusal is terminal with no automatic retry. Prior actual Minecraft Java starts2 is preserved.",
+  "current_ledger": "INTEGRATION_LOCAL_CURRENT-20261021.json",
+  "eula_acceptance_retained": true,
+  "exclusions": [
+    "main merge",
+    "deployment",
+    "live saves",
+    "spending",
+    "new resources",
+    "broad security or host-policy changes",
+    "external container networking",
+    "ports",
+    "players",
+    "private reference upload",
+    "automatic retry"
+  ],
+  "expires_utc": "2026-10-22T04:00:00Z",
+  "recorded_by": "ROOT 01a15207-287d-7dc1-87f3-59ede6a8aa72",
+  "resource_limits": {
+    "capture_memory_MiB": 1792,
+    "container_memory_envelope_MiB": 2304,
+    "cpu": 2,
+    "file_descriptors": 128,
+    "pids_threads": 64,
+    "retired_stage_memory_reserve_MiB": 512,
+    "seconds": 300,
+    "temporary_partition_MiB": 512
+  },
+  "schema": "ironleaf-retained-human-authority-record-v1",
+  "selected_dependency_authority": "ROOT explicitly selected the V6 finite libpython alias and ONE exact /etc/python3.12/sitecustomize.py Python SOURCE dependency under the existing read-only setup authority. No /etc directory trust, scan, chmod, elevation or runtime limit increase.",
+  "source_manifest_sha256": "e3eb9f7d76c9e070580a1516ba5c94496cda012e3d69d6dfba9641487dfec2ba"
+}
