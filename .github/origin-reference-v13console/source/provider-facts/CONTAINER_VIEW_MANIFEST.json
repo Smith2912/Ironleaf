@@ -1,0 +1,73 @@
+{
+  "API": "make_view(profile,plan); digest(view); verify_view(view,expected_digest,deadline,mount_rows)",
+  "allocation": {
+    "new_runtime": 0,
+    "source_only": true,
+    "target_collection": 0
+  },
+  "changes": "V6 host guard; typed source projection; two receipt fields. Static AST comparison proves original _open/_readonly/_mounts helpers and entire verification walk/file-binding body unchanged except the two returned fields.",
+  "predecessor_module": {
+    "bytes": 15029,
+    "sha256": "ce1de8b1a98ef08a68548517822cf3c7199e9ed599472256c103e8ea3206a2e3"
+  },
+  "production_file": {
+    "bytes": 16179,
+    "path": "provider_view.py",
+    "sha256": "92776c4bf2632a6d9aa026e53596369d7c32707fdffd4bac18756347c52095fc",
+    "worker_path": "provider/provider_view.py"
+  },
+  "proof_boundary": "Caller supplies validated V6 profile/plan, source-bound digest, original deadline and existing bounded mountinfo rows. No new timer or payload body read; source-root hostile-lock, native loader and SOURCE code safety remain unattested.",
+  "python_source_binding_shape": "Zero or one [destination, identity9, 'python_source']; destination exactly /etc/python3.12/sitecustomize.py, rootUID0/singlelink/safe mode/0..64KiB, identical corresponding ordinary file binding. Complete presence equivalence is checked.",
+  "qualification": {
+    "ROOT_actual_models": 9,
+    "actual_V6_target_IO": false,
+    "actual_whole_worker_runtime": false,
+    "errors": 0,
+    "failures": 0,
+    "independent_source_review_at_seal": "PENDING_SEPARATE_ROOT_RECEIPT",
+    "owned_Job_active": 0,
+    "provider_lane_rerun": false,
+    "readers_stopped": true,
+    "receipt_bytes": 22470,
+    "receipt_path": "DECLARED_ALIAS_V6_MODELS-20261021/01-models/receipt.json",
+    "receipt_sha256": "d71b34ca42bd073132a053591be6a4f8500bc37e9b64e2a96193f60ac72440c7",
+    "skips": 0,
+    "source_bookends_equal": true,
+    "source_manifest_sha256": "cfff2ad952cd2c57851265aa8bc9ab2065c513985f6ef327ee89fd2d6e87d913"
+  },
+  "readback": "Retain the existing stage/capture-before-ADMIT stderr proof records under4096 bytes; verify v2 schema/digest/profile/count/false-safety fields with expected view and original no-runtime flags. No extra stream or full profile.",
+  "receipt_existing_fields": [
+    "schema",
+    "view_sha256",
+    "source_profile_sha256",
+    "stdlib_nodes_rechecked",
+    "file_bindings_rechecked",
+    "complete_membership_and_metadata",
+    "readonly_namespace",
+    "payload_body_bytes_read",
+    "runtime_admitted",
+    "provenance_attested",
+    "reference_attempt_started"
+  ],
+  "receipt_new_fields": {
+    "python_source_bindings_rechecked": "Exact integer count, 0 or1, equal to len(source-bound view.python_source_bindings); bool is not an acceptable substitute.",
+    "source_safety_attested": "Exactly false; no arbitrary-code harmlessness or execution claim."
+  },
+  "receipt_schema": "ironleaf-container-provider-view-v2",
+  "schema": "ironleaf-container-provider-view-source-seal-v4",
+  "status_at_seal": "SOURCE_NINE_MODELS_PASS_INDEPENDENT_REVIEW_PENDING_TARGET_UNPROVED",
+  "view_required_fields": [
+    "schema",
+    "source_profile_sha256",
+    "stdlib_root",
+    "files",
+    "directories",
+    "links",
+    "file_bindings",
+    "python_source_bindings",
+    "runtime_admitted",
+    "provenance_attested",
+    "reference_attempt_started"
+  ],
+  "view_schema": "ironleaf-container-provider-view-v2"
+}

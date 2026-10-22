@@ -1,0 +1,140 @@
+{
+  "caller_delta": {
+    "container_bootstrap.py": "The v2 verify_view receipt contains two additional fields. Preserve the existing <=4096-byte retain_provider_proof phase record in stderr for stage and capture-before-ADMIT; no new stream or full profile export. Current capture_blocked event can retain its exact existing shape if pinned view-v2 verification remains mandatory before emit and retained proof is read back. Change that event only for a demonstrated consumer need.",
+    "facts_and_capsules": "Copy exactly these same seven fact filenames into a NEW 31-file composition. Rebind three module hashes, both generated view-v2 capsules and source manifest; exact common ELF52d5/JREv2aa883 stay unchanged unless a concrete caller incompatibility is found.",
+    "run_worker.py": "Preserve existing source/entry binding, mandatory callbacks and same STARTED; regenerate only necessary exact source manifest/import binding. Entry5df09c64 can remain byte-identical if no actual caller need.",
+    "worker_callbacks.py": "Stage proof validation must bind view-v2 schema, source_profile_sha256, exact expected python_source_bindings_rechecked and source_safety_attested is False, alongside existing digest/membership/RO/zero-body checks. Count must be exact int, not bool. Preserve single collector snapshot/augmentation and stable postbind mounts."
+  },
+  "constructor": "HostPythonCollector(elf_inventory.parse_elf_reader, started_monotonic=ORIGINAL_STARTED, relocatable_parser=elf_inventory.parse_relocatable_data_reader)",
+  "constructor_keyword_required": "relocatable_parser remains mandatory; both parser callbacks come from the exact unchanged full ELF module.",
+  "loading": "Replace the exact four own modules from cfff; ELF52d5 is unchanged. Verify byte counts/SHA before explicit own-module loading. No source finder/package install or duplicate codec inside the view.",
+  "producer_lifecycle": [
+    "One collector, caller-owned original STARTED/hardwatchdog and cumulative ledger throughout.",
+    "inspect_docker_tool FIRST (file only), make_spec/inspect_python, live_mount_plan before Docker mutation/artifact download; augment_native and snapshot on the same collector.",
+    "No deadline/reset/retry/elevation/skip/competing timer or separate new metadata probe. New target access only after qualified coherent worker and ROOT exact setup admission."
+  ],
+  "production_files": [
+    {
+      "bytes": 24790,
+      "path": "elf_inventory.py",
+      "sha256": "52d5e2b7ea60aef55b0f245d8a0dd67a371aba68fe4e84d60332e56684e50339",
+      "worker_path": "elf_inventory.py"
+    },
+    {
+      "bytes": 48109,
+      "path": "host_python_collector.py",
+      "sha256": "87e2f6e8e401d9a54fb4c064feb5ae71c5809e543b236f266ffcf5077e92b032",
+      "worker_path": "provider/host_python_collector.py"
+    },
+    {
+      "bytes": 56611,
+      "path": "profile_contract.py",
+      "sha256": "477dc768a3ff79b7e6f15b757ed01e9719cc2f493b2144307d3e53793f252eb0",
+      "worker_path": "provider/profile_contract.py"
+    },
+    {
+      "bytes": 16179,
+      "path": "provider_view.py",
+      "sha256": "92776c4bf2632a6d9aa026e53596369d7c32707fdffd4bac18756347c52095fc",
+      "worker_path": "provider/provider_view.py"
+    }
+  ],
+  "profile_wire": {
+    "ELF_and_DATA": "Existing exact PLT structural certificates and literal nonloader DATA certificate remain required and unchanged; auxiliary Python SOURCE is excluded from the native/DATA object count and is not reclassified inert.",
+    "alias_binding_fields": [
+      "source",
+      "literal_target",
+      "role",
+      "requested_path",
+      "provider",
+      "soname"
+    ],
+    "alias_bindings": "At most two. Exact source/literal pairs are bound when present; retargets refuse before dependency access. Native role is native_library with retained actual SONAME; Python-source role is python_source with soname=None.",
+    "auxiliary_ancestors": "Exactly /, /etc, /etc/python3.12; each path records before/opened/FD-after/name-after/FD-late/name-late nine-int identities. Held FDs and names must agree through full hash and late pass.",
+    "auxiliary_certificate_fields": [
+      "schema",
+      "source",
+      "kind",
+      "role",
+      "bytes",
+      "sha256",
+      "whole_file_hash_complete",
+      "identity_before",
+      "identity_opened",
+      "identity_fd_after",
+      "identity_name_after",
+      "identity_late",
+      "ancestors",
+      "source_safety_attested",
+      "runtime_dependency_seed"
+    ],
+    "auxiliary_certificate_schema": "ironleaf-fixed-python-source-certificate-v1",
+    "auxiliary_file_kind": "auxiliary_python_source",
+    "auxiliary_role": "Python SOURCE, ordinary/rootUID0/nlink1/no group-other writes/0..65536 bytes; whole-file SHA. source_safety_attested=false and runtime_dependency_seed=false. No execution or harmlessness claim; -S does not establish arbitrary code safety.",
+    "auxiliary_source": "/etc/python3.12/sitecustomize.py",
+    "flags": {
+      "provenance_attested": false,
+      "reference_attempt_started": false,
+      "runtime_admitted": false
+    },
+    "identity_order": [
+      "dev",
+      "ino",
+      "mode(fullstat)",
+      "uid",
+      "gid",
+      "nlink",
+      "size",
+      "mtime_ns",
+      "ctime_ns"
+    ],
+    "new_required_fields": [
+      "declared_alias_dependency_policy",
+      "declared_alias_bindings",
+      "auxiliary_python_source_certificates"
+    ],
+    "policy_binding": "All three flat policies have exact keys and scalar types plus canonical JSON at producer spec ingress and codec spec/profile ingress. Bool/int substitutions refuse.",
+    "retained_required_fields": [
+      "nonloader_data_policy",
+      "relocatable_data_certificates",
+      "amd64_plt_policy",
+      "native_seed_bindings",
+      "native_seed_context"
+    ],
+    "schema": "ironleaf-host-python-profile-v6",
+    "status": "COLLECTED_DECLARED_ELF_CLOSURE"
+  },
+  "pure_exports": {
+    "elf_edges": "Adds STDLIB_ALIAS_NATIVE edge from exact STD link to canonical native provider using actual SONAME; retains DT_NEEDED/PT_INTERP/JRE_SEED. PLT metadata, DATA and auxiliary Python SOURCE add no native edges.",
+    "elf_inventory.validate_amd64_plt_metadata": "Unchanged (value,actual_file_bytes)->None or ElfError; pure, no I/O; existing JREv2 translation remains required.",
+    "live_mount_plan": "Signature/schema unchanged (ironleaf-live-provider-mount-plan-v1); finite validated canonical/destination file namespace and necessary planned mountpoint parents, one full RO nonrecursive STD directory and exact ordinary file binds. closed_stdlib_aliases can resolve to declared external destination paths; those paths need not equal canonical provider names.",
+    "make_spec": "Signature unchanged; typed V6 adds declared_alias_dependency_policy. Always regenerate initial/augmented specs through the exact codec.",
+    "profile_sha256": "Canonical metadata digest excluding manifest_sha256, unchanged API.",
+    "provider_view.digest": "Same canonical view digest API; v2 includes typed Python SOURCE projection.",
+    "provider_view.make_view": "Same signature, requires V6 profile/validated plan and emits view-v2.",
+    "provider_view.verify_view": "Same signature (view,expected_digest,deadline,mount_rows); original namespace/file-binding RO loops retained, v2 source role enforced and two receipt fields added.",
+    "spec_sha256": "Canonical metadata digest, unchanged API.",
+    "staging_bindings": "Metadata compatibility projection; includes auxiliary Python SOURCE row. Use live_mount_plan for mounts; never expand or drop STD entries.",
+    "validate_profile": "Signature unchanged; requires V6, all three policies, declared native/source bindings and complete certificates. V5 is rejected. No external truth/loader attestation."
+  },
+  "qualification": {
+    "ROOT_actual_models": 9,
+    "actual_V6_target_IO": false,
+    "actual_whole_worker_runtime": false,
+    "errors": 0,
+    "failures": 0,
+    "independent_source_review_at_seal": "PENDING_SEPARATE_ROOT_RECEIPT",
+    "owned_Job_active": 0,
+    "provider_lane_rerun": false,
+    "readers_stopped": true,
+    "receipt_bytes": 22470,
+    "receipt_path": "DECLARED_ALIAS_V6_MODELS-20261021/01-models/receipt.json",
+    "receipt_sha256": "d71b34ca42bd073132a053591be6a4f8500bc37e9b64e2a96193f60ac72440c7",
+    "skips": 0,
+    "source_bookends_equal": true,
+    "source_manifest_sha256": "cfff2ad952cd2c57851265aa8bc9ab2065c513985f6ef327ee89fd2d6e87d913"
+  },
+  "schema": "ironleaf-live-provider-consumer-API-v6",
+  "status_at_seal": "SOURCE_NINE_MODELS_PASS_INDEPENDENT_REVIEW_PENDING_TARGET_UNPROVED",
+  "unproved": "Nine synthetic model passes do not prove actual external targets, retained complete V6 DATA/PLT/source certificates, Java/archive/closure, effective mounts/resources, launch/export, genuine comparison or client acceptance. No actual V6 target read occurred."
+}

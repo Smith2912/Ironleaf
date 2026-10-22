@@ -1,0 +1,142 @@
+# Origin capture worker source preparation
+
+This packet is original, source-only capture preparation. `run_worker.py` is the
+explicit candidate entry; the existing capture owner must review and admit the
+complete frozen worker before invoking it. No archive, JAR, Docker command or
+JVM has been fetched or executed by these sources.
+
+The actual V3 installed-Java ancestry refusal is preserved. This source neither
+reads that path nor changes its modes. It uses a separately downloaded official
+Java25 JRE under an already-owned, empty0700 root with safe ancestry. Official
+release metadata selected25.0.4.1+1,61718288 bytes and SHA256
+`1731a34baadec5479258ea0202e4d5d865d2efeee60cb0c7d7eb056fe96ca219`.
+The selected official Mojang JAR remains62294556 bytes and SHA256
+`d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64`.
+
+The source enforces exact file bytes/hashes, bounded official redirects, no
+environment proxy/authentication, exclusive creation, Linux owner/mode checks,
+one shared absolute deadline, bounded two-pass TAR parsing and no tar extraction
+API. It rejects extended headers, hard links, devices, absent parents, link chains
+and escaping links. Such a refusal is evidence, not permission to relax a guard.
+It permits only internal symlinks to declared ordinary files/directories, created
+after ordinary files. File contents are hashed in both passes. Failure preserves
+partial files; no cleanup/retry/repair is implicit.
+
+Proposed512MiB partition: archive64, runtime192, MojangJAR64, world/bundler112,
+native/tmp16, container export16, host TAR16, run log8, control8, reserve16.
+All copies count. Runtime declared payload is capped188MiB with a192MiB allocated
+tree check. Actual archive layout/expanded size, a safe worker root and external
+quota enforcement remain unproved. The host must provide real storage limits;
+post-write allocated-byte checks alone do not establish a hard peak guarantee.
+Archive retention still occupies its64MiB slot. No reserve reuse is claimed.
+
+The worker uses one original empty TAR image, whose exact DiffID, labels, ID and
+bounded actual Size must pass inspection. It pulls no image. Host Python uses one
+fully inventoried root-owned standard-library directory mounted read-only and
+finite individually qualified executable/OS-library file binds. Both containers
+verify their actual destination identities, complete library-tree membership and
+read-only mount view. Official JRE inventory is rechecked before/after Java.
+
+One original300s clock includes a single absolute60s host-collection phase.
+Python inspection, artifact streaming, JRE-library augmentation and post-bind
+bookends share its ledger and cutoff. Stage/capture overlap sums to2CPU/2304MiB/
+64PIDs. Capture retains its1792MiB memory cap after the helper exits;512MiB stays
+reserved for possible retained charges in the offline stage memory cgroup. Read-only
+mounts do not establish charge transfer. The artifact helper must exit, be reaped,
+removed and proved absent before capture receives2CPU/64PIDs and the source-bound
+ADMIT frame. Its memory cap is not raised. No Java runs while the helper is alive.
+The original eight console commands, JVM options, online
+authentication, clean shutdown and whole-writer quiescence remain required.
+The512MiB reserve replaces the live idle-stage allowance after its exit, rather
+than adding it twice. This is the configured container memory-domain envelope;
+host controller/CLI, Docker daemon and global physical RAM are not measured by it.
+The unchanged1536MiB JVM heap leaves256MiB nominal room inside capture for other
+charged memory. Its sufficiency is unknown; an OOM is a strict failed attempt.
+
+The control8MiB slot charges actual owned files/image/SizeRw plus ROOT's finite
+configuration, mountpoint, volume and IPC reservations. Reserve16MiB is separate.
+The bounded export retains whole selected files and refuses over-cap data; it
+never truncates a region to obtain a comparison. Runtime/provider provenance,
+dynamic-loader behavior and successful capture remain unproved by source/tests.
+
+No schema/test of the strict existing comparison adapter is changed. The separate
+Rust diagnostic producer honestly labels its current custom-column generator.
+Genuine comparisons remain0; block mismatch counts remain unknown.
+
+Current V8 composition (source only)
+-----------------------------------
+
+This31-file successor preserves V7 SOURCE_MANIFEST
+6c1b42430a2d734809d867f772917290c5dd4a60dd504c102fa8bb152196d9da.
+Three provider modules are exact copies from V6 candidate MANIFEST
+cfff2ad952cd2c57851265aa8bc9ab2065c513985f6ef327ee89fd2d6e87d913;
+seven facts are exact copies from V6 handoff MANIFEST
+a2f7882ce6f4a92ba0ded46a1a63606b663b68478947e3fb1c051adff5399a23.
+Entry5df09c64, ELF52d5e2b7, JREv2aa883f69, resource profile, clocks, commands,
+selection and original source/capsule limits remain unchanged. ROOT reports9
+provider models passed and independent provider review found0 material issues.
+The new whole-worker consumer and generated commands await focused checks.
+
+V6 declares only the two observed STD alias dependencies. The libpython alias
+and actual SONAME must resolve to the SAME canonical inventoried ELF through
+strict native policy. The one literal /etc/python3.12/sitecustomize.py is Python
+SOURCE, bounded64KiB with root0/ordinary/singlelink/safe-mode/fullSHA and complete
+held ancestor/file/open/name/after/late custody. No generic /etc trust, scan,
+arbitrary follow, copy, mutation, fallback, elevation or harmless-code claim.
+The whole STD and all links remain in the complete RO nonrecursive directory
+bind, with finite ordinary external file binds. The actual target has not been
+read here and remains unqualified until ROOT's exact admitted setup succeeds.
+
+Both actual view-v2 proofs now reach host admission. Capture carries the complete
+proof in capture_blocked within4096 bytes and retains the original stderr proof.
+Controller and callbacks validate the full canonical receipt against the exact
+initial/final view: schema, view/profile digests, STD/file/Python-SOURCE counts,
+RO/membership/zero-body fields and every qualification flag, including false
+source_safety_attested. Typed canonical JSON rejects bool/int/float substitution,
+NaN, missing/extra fields and legacy receipts. Both checked proofs remain in the
+existing bounded controller report. Stage validation precedes artifact streaming;
+capture validation precedes ADMIT and any Java. No callback signature, module,
+stream, clock, read budget or cap is added.
+
+Before first Java, the original strict path still gates actual Docker/tool/image
+identity; selected Python/native/source closure; exact streamed JRE/JAR identity;
+extraction/tree/internal and external dependency closure/augmentation; effective
+RO mounts/namespaces/resources; helper exit/reaping/removal/absence; current
+source-bound consent; and console-side full-resource/JRE/JAR/world/environment/
+argv/settings/localhost prerequisites. The six selected raw paths include global
+SavedData settings and namespaced Overworld region. Whole files/clean stop/writer
+quiescence/five essential semantic inputs remain required for comparison. Actual
+world growth, responses, outputs, cleanup and genuine comparisons remain unproved
+execution-dependent gates. The companion preflight traces source locations;
+source checks and synthetic models never establish runtime readiness or parity.
+
+Current host qualification must pass in the initial worker guard before vendor
+staging or Java. Unsafe, missing, retargeted, EACCES and over-budget cases refuse.
+No automatic retry/attempt is authorized. ROOT retains publication/admission/save
+ownership; the existing Linux owner alone observes any admitted run. Old failed
+attempts and freezes remain immutable. Genuine comparisons0; mismatches unknown;
+actual native vanilla terrain generation unfinished.
+
+V12 adds one optional, original finite JVM bootstrap context to JRE inventory v3.
+It requires the same archive SHA and the complete observed 326-row metadata SHA,
+including all file hashes, links, JVM configuration, launcher and 13 consumers.
+The graph labels these libjvm edges `jvm-bootstrap`; they are never host-library
+seeds or fabricated RPATH routes. Default classification remains strict. Stage,
+manifest verification and read-only re-root verification share the same policy.
+The matching OpenJDK25u jdk-25.0.4.1+1 launcher source describes full-path global
+JVM loading before initialization. This policy relies on the authenticated vendor
+artifact and that version behavior; source/binary equivalence and actual loader
+order are unproved. All runtime/ABI/dlopen qualification flags remain false.
+No foreign source was copied, and Java argv/environment/resources are unchanged.
+This is source work pending review and focused checks, not a new execution grant.
+
+V13 scopes command failure markers to structured Server-thread INFO/WARN/ERROR
+messages. Positive responses still require INFO and their original exact text.
+Other startup/background diagnostics remain in the full transcript and give no
+readiness credit. Fatal startup still cannot pass without actual help, all eight
+ordered responses, monotone observed ticks, deadlines and clean writer exit.
+Before the unchanged strict export guard, the host now retains a bounded typed
+terminal-event preview and canonical identity; diagnostic failure cannot replace
+the original refusal. No manifest, authentication, network or resource gate is
+relaxed. V12 consumed its one Java execution and yielded no accepted export;
+another execution needs a fresh reviewed admission and explicit authority.
