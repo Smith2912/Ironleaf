@@ -73,3 +73,38 @@ pub fn generate_session_chunk(
         .map_err(GenerationSessionError::Session)?;
     Ok(report)
 }
+
+#[derive(Debug)]
+pub enum DensityGenerationSessionError {
+    Generation(ironleaf_world::generation::DensityGenerationError),
+    Session(SessionError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DensityGeneratedSessionReport {
+    pub samples: usize,
+    pub node_visits: usize,
+    pub entries: usize,
+}
+
+/// Explicit partial base-density production entry. Reuses the existing vacant
+/// resident/host-record admission and staged snapshot owner, with no checkpoint
+/// or default-generator selection. Binding is caller-owned and precedes this
+/// operation; sampling requires only existing noise-cache hits. Failure leaves
+/// the session unchanged and never refunds completed binding work.
+pub fn generate_density_session_chunk(
+    session: &mut WorldSession,
+    spec: GenerationSpec,
+    program: &mut ironleaf_world::density_program::BoundDensityProgram<'_>,
+    mut limits: ironleaf_world::generation::DensityGenerationLimits,
+) -> Result<DensityGeneratedSessionReport, DensityGenerationSessionError> {
+    let capacity = session.creation_entry_capacity(spec.position)
+        .map_err(DensityGenerationSessionError::Session)?;
+    limits.maximum_entries = limits.maximum_entries.min(capacity);
+    let generated = ironleaf_world::generation::generate_density_chunk(spec, program, limits)
+        .map_err(DensityGenerationSessionError::Generation)?;
+    let report = DensityGeneratedSessionReport { samples: generated.samples,
+        node_visits: generated.node_visits, entries: generated.snapshot.entries.len() };
+    session.create_snapshot(generated.snapshot).map_err(DensityGenerationSessionError::Session)?;
+    Ok(report)
+}

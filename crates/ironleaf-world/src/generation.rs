@@ -130,3 +130,100 @@ pub fn generate_chunk(
         draws,
     })
 }
+
+/// Limits for the explicitly partial, caller-defined density materialization.
+/// Storage counts the density buffer plus staged snapshot entries, excluding
+/// Vec/allocator overhead and the caller's already-bound program/noise state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DensityGenerationLimits {
+    pub maximum_samples: usize,
+    pub maximum_node_visits: usize,
+    pub maximum_entries: usize,
+    pub maximum_storage_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DensityGenerationError {
+    Geometry(GenerationError),
+    Program(crate::density_program::DensityError),
+    SeedMismatch,
+    StorageLimit,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct DensityGenerationOutput {
+    pub snapshot: ChunkSnapshot,
+    pub samples: usize,
+    pub node_visits: usize,
+}
+
+/// Materialize selected scalar samples in z/x/y order, then stage a sparse
+/// snapshot in its existing canonical local-position order. Density >0 selects
+/// the explicit fill state; all other finite values select the explicit default.
+/// This solid/air base stage supplies no aquifer, biome, surface, feature,
+/// structure, normal-generator identity or native full-chunk status.
+/// All failure paths drop staging; no store or construction credit is mutated.
+pub fn generate_density_chunk(
+    spec: GenerationSpec,
+    program: &mut crate::density_program::BoundDensityProgram<'_>,
+    limits: DensityGenerationLimits,
+) -> Result<DensityGenerationOutput, DensityGenerationError> {
+    use core::mem::size_of;
+    let geometry = DensityGenerationError::Geometry;
+    if spec.minimum_y < crate::chunk_output::MINIMUM_Y
+        || spec.maximum_y > crate::chunk_output::MAXIMUM_Y
+        || spec.minimum_y > spec.maximum_y
+    {
+        return Err(geometry(GenerationError::InvalidRange));
+    }
+    if spec.seed != program.seed() { return Err(DensityGenerationError::SeedMismatch); }
+    let base_x = i64::from(spec.position.x) * 16;
+    let base_z = i64::from(spec.position.z) * 16;
+    for value in [base_x, base_x + 15, base_z, base_z + 15] {
+        i32::try_from(value).map_err(|_| geometry(GenerationError::CoordinateOverflow))?;
+    }
+    let height = (spec.maximum_y - spec.minimum_y) as usize;
+    let cells = height * 256;
+    if cells > limits.maximum_samples { return Err(geometry(GenerationError::SampleLimit)); }
+    let density_bytes = cells * size_of::<f32>();
+    if density_bytes > limits.maximum_storage_bytes { return Err(DensityGenerationError::StorageLimit); }
+    let mut density = Vec::new();
+    density.try_reserve_exact(cells).map_err(|_| geometry(GenerationError::AllocationCapacity))?;
+    let mut visits = 0;
+    let mut count = 0;
+    for z in 0..16 {
+        for x in 0..16 {
+            for y in spec.minimum_y..spec.maximum_y {
+                let sample = program.sample([(base_x + x) as i32, y, (base_z + z) as i32],
+                    limits.maximum_node_visits - visits).map_err(DensityGenerationError::Program)?;
+                visits += sample.node_visits;
+                if sample.value > 0.0 && spec.fill_state != spec.default_state {
+                    count += 1;
+                    if count > limits.maximum_entries { return Err(geometry(GenerationError::EntryLimit)); }
+                }
+                density.push(sample.value);
+            }
+        }
+    }
+    let entry_bytes = count.checked_mul(size_of::<(LocalBlockPos, BlockState)>())
+        .and_then(|bytes| density_bytes.checked_add(bytes))
+        .ok_or(DensityGenerationError::StorageLimit)?;
+    if entry_bytes > limits.maximum_storage_bytes { return Err(DensityGenerationError::StorageLimit); }
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(count).map_err(|_| geometry(GenerationError::AllocationCapacity))?;
+    if spec.fill_state != spec.default_state {
+        for z in 0..16usize {
+            for x in 0..16usize {
+                for offset in 0..height {
+                    if density[offset + (x + z * 16) * height] > 0.0 {
+                        entries.push((LocalBlockPos { x: x as u8, y: spec.minimum_y + offset as i32, z: z as u8 },
+                                      spec.fill_state));
+                    }
+                }
+            }
+        }
+        entries.sort_unstable_by_key(|(position, _)| *position);
+    }
+    Ok(DensityGenerationOutput { snapshot: ChunkSnapshot { position: spec.position,
+        default_state: spec.default_state, entries }, samples: cells, node_visits: visits })
+}

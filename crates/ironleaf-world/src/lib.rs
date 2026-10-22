@@ -8,6 +8,7 @@ pub mod amplitude_plan;
 pub mod chunk_output;
 pub mod chunk_output_envelope;
 pub mod compensated_sum;
+pub mod density_program;
 pub mod flat;
 pub mod generation;
 pub mod java_numeric;
