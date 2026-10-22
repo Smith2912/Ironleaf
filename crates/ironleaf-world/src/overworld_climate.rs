@@ -101,6 +101,18 @@ pub fn normal_overworld_noise(kind: ClimateNoise) -> Result<ClimateNoisePlan, Cl
             1,
         ),
     };
+    selected_parity_noise(name, base_octave, modifiers, adjustment, nonzero_span)
+}
+
+/// Shared internal preparation for the finite selected built-in tables. This
+/// introduces no public normalization mode or arbitrary registry input route.
+pub(crate) fn selected_parity_noise(
+    name: &str,
+    base_octave: i32,
+    modifiers: &'static [f64],
+    adjustment: f64,
+    nonzero_span: i32,
+) -> Result<ClimateNoisePlan, ClimateBuildError> {
     let key = ResourceKey::new(name).map_err(ClimateBuildError::Key)?;
     let baseline = UnadjustedNormalizationPlan::from_bounded_parameters(
         adjustment,

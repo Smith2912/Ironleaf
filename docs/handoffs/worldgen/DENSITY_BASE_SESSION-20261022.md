@@ -229,3 +229,81 @@ coordinates any future formatter/check resources. Genuine block baseline7984,
 its counts/coverage, prior accepted components, default activation, saves and
 deployment remain unchanged. All other normal Overworld router fields, biome
 assignment and remaining terrain/generation stages remain unfinished.
+
+## Bundled normal shifted-noise geography inputs, source only
+
+The isolated `codex/normal-overworld-router-20261022` successor starts at accepted
+`bd1986e5ed07fc05b1bf18b1d2cf92de9fc416a5`. That climate component's ROOT acceptance
+is `b8c84faf234f06220ef077835d9adfb1cf14529300a96435732698c7a4ed7ce9`: six gates,
+four world/one integration case in both profiles. Its qualification remains intact.
+
+`NormalOverworldRouterInputs` is explicitly partial. Six noise definitions and
+eight nodes provide temperature, vegetation, continents, erosion, ridges and
+folded ridges together, all using the existing shifts/state/cache/sampler owners.
+Nonfolded fields visit three selected nodes per point; folded ridges visit four.
+The existing64-node/32-definition caps do not change. The old three-definition,
+four-node `NormalOverworldClimate` API and its selected rows stay unchanged.
+
+The accepted parity preparation is extracted into one crate-internal helper,
+without changing its arithmetic or adding a public generic mode. The old three
+rows delegate to it as before. The three new finite rows also use that helper,
+including baseline modern normalization, ordered old-factor/base-amplitude
+correction and final modern-factor recomputation:
+
+| Noise key | First octave | Modifiers | Adjustment | Nonzero span |
+| --- | ---: | --- | --- | ---: |
+| `minecraft:continentalness` | -9 | 1,1,2,2,2,1,1,1,1 | 256/511 | 8 |
+| `minecraft:erosion` | -9 | 1,1,0,1,1 | 16/31 | 4 |
+| `minecraft:ridge` | -7 | 1,2,1,0,0,0 | 32/63 | 2 |
+
+The named density fields are `minecraft:overworld/continents`,
+`minecraft:overworld/erosion`, `minecraft:overworld/ridges` and
+`minecraft:overworld/ridges_folded`; density/noise key spellings are not conflated.
+The first three use shifted noise at XZ scale0.25 and Y scale0. The folded field
+applies exactly five ordered f32 operations to raw ridge: absolute value, add
+`-0.6666667F`, absolute value, add `-0.33333334F`, multiply by `-3F`. Its finite
+`RidgesFolded` node validates an earlier child and preserves the final ordinary
+constant multiplication's zero sign. It does not use general Multiply's zero
+shortcut, rational simplification, reassociation or fused arithmetic.
+
+Only the seven assigned files change: shared-helper extraction in
+`overworld_climate.rs`, new `overworld_router.rs`, the folded node in
+`density_program.rs`, lib registration, new `tests/overworld_router.rs`, one new
+integration case and this existing handoff. Qualified arithmetic, RNG,
+normal-construction/cache/sampler modules and default paths remain unchanged.
+
+Bounded relevant reads reused the retained source and hashes above, with
+unchanged selected bookends: NoiseRouterData51–53/97–101/162–164
+(`4685165d...`), NoiseData20/79–84 (`99a637f0...`), Noises15–16/21
+(`4823b437...`), DensityFunctions (`8800f718...`), and BinaryFunction501–515
+(`fd2c0f52825f13838de6fa2a04298d20ba566afa195fcac95a037e920fb80bea`).
+The newly selected `densityfunction/op/UnaryFunction.java`, ordinary12563bytes,
+SHA `05b148a56b783c81cf5e414a623013c2efbda6cfa1a020525ca3d57302544845`,
+lines145–159 establishes the selected scalar Math.abs path. All files remain
+in the private reference; no body/dataset/JAR/assets/dependencies are imported.
+
+Four new `normal_router_` world cases cover metadata and weight bits for all six
+definitions (including coverage of the extracted old-three-row helper), named
+field delegate composition/Y independence across signed seeds and negative,
+adjacent and precision-sensitive coordinates, fold symmetry/threshold neighbors,
+observable constant-input negative zero and the small nonzero result at raw
+ridge1, child/visit limits, missing-route and partial-cache charging. One new
+integration case checks1,024 field-derived cells through the actual session seam,
+with continents on one adjacent chunk, erosion on the other, and folded-ridge
+visit exhaustion after a successful first sample preserving the prior resident.
+This remains a synthetic connectivity fixture, not final terrain generation.
+The earlier20 test cases are not scheduled for duplicate execution; the new
+six-definition metadata case covers the actually extracted shared helper.
+
+No independent genuine Java numeric oracle or real-noise exact-threshold fixture
+is claimed. Negative zero from a scalar constant-input fold is directly covered;
+that does not assert the actual ridge noise hits that exact threshold. The first
+genuine block comparison and all its counts/limits remain unchanged.
+
+At source freeze, formatting, compilation, lint and the five new cases are
+**NOT RUN**. Future affected execution is one bundled new world target and the
+single `normal_router_` integration case, both profiles, plus required scoped
+format/strict checks. The other five integration cases are filtered. Blended3D
+noise, spline/blending terrain fields, offset/factor/jaggedness/depth, caves,
+aquifers, final density, biome assignment and complete generation remain missing.
+No full-router/native/default activation, merge, deployment or save change occurs.

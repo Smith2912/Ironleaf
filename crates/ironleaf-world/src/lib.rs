@@ -18,6 +18,7 @@ pub mod normal_deviation;
 pub mod normal_factor;
 pub mod normal_noise;
 pub mod overworld_climate;
+pub mod overworld_router;
 pub mod perlin_construction;
 pub mod perlin_noise;
 pub mod positional_random;
