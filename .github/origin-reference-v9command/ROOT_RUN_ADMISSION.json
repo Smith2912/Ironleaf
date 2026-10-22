@@ -1,0 +1,10 @@
+{
+  "comparison_domain_sha256": "4cb86e70341f2c55587a87c00ceb24a7b4e4dc16d0536a5280535d99e33d75d2",
+  "expires_utc_epoch": 1792641600,
+  "human_eula_acceptance": true,
+  "human_record_sha256": "fdbf4b2bd135e805407d8609bcc8421d55339845644c6828e51d8b388078da8f",
+  "human_run_consent": true,
+  "resource_profile": "ironleaf-origin-one512MiB-2cpu2304MiB64pids300s-v1",
+  "schema": "ironleaf-ROOT-approved-origin-run-v1",
+  "source_manifest_sha256": "21b8c95e75646d67db567bf7213628ad8d53d4f6221b1f1ba34ddbc51f84799c"
+}
