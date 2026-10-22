@@ -1,5 +1,8 @@
 //! Original finite RED reproductions through deployed-policy framed paths.
 //! Synthetic delivery schedules are not captured client/network timing.
+#[cfg(test)]
+#[path = "playable_legacy_journey_tests.rs"]
+mod playable_legacy_journey_tests;
 use super::*;
 use ironleaf_host::tick_scheduler::{SessionTickDriver, TickDecision};
 
