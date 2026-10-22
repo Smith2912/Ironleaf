@@ -16,6 +16,13 @@ pub enum NoiseError {
     CoordinateLimit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmearError {
+    InvalidScale,
+    FudgeFloorLimit,
+    Input(NoiseError),
+}
+
 /// Injected sampler state. Construction and sampling allocate no heap memory.
 #[derive(Debug, Clone, Copy)]
 pub struct PerlinNoise {
@@ -67,6 +74,10 @@ impl PerlinNoise {
             fraction[axis] = (shifted - floor) as f32;
         }
 
+        Ok(self.sample_cell(cell, fraction, fraction[1], false))
+    }
+
+    fn sample_cell(&self, cell: [i32; 3], fraction: [f32; 3], original_y: f32, volume: bool) -> f32 {
         // Index bits encode x, y, z respectively. Hash composition remains a
         // separate lookup at each axis; all eight displacements use f32.
         let mut corner_values = [0.0_f32; 8];
@@ -78,10 +89,11 @@ impl PerlinNoise {
                 hash = i32::from(self.permute(hash + cell[axis] + upper));
                 displacement[axis] -= upper as f32;
             }
-            *value = gradient_dot(hash as u8, displacement);
+            *value = if volume { gradient_dot_volume(hash as u8, displacement) }
+                else { gradient_dot(hash as u8, displacement) };
         }
 
-        let alpha = fraction.map(smooth);
+        let alpha = [smooth(fraction[0]), smooth(original_y), smooth(fraction[2])];
         let mut planes = [0.0_f32; 2];
         for (z, plane) in planes.iter_mut().enumerate() {
             let start = z * 4;
@@ -89,7 +101,7 @@ impl PerlinNoise {
             let far = blend(alpha[0], corner_values[start + 2], corner_values[start + 3]);
             *plane = blend(alpha[1], near, far);
         }
-        Ok(blend(alpha[2], planes[0], planes[1]))
+        blend(alpha[2], planes[0], planes[1])
     }
 
     /// The reference 2D arguments map to X and Z. Both are wrapped before the
@@ -97,6 +109,41 @@ impl PerlinNoise {
     pub fn sample_xz(&self, x: f64, z: f64) -> Result<f32, NoiseError> {
         admit([x, 0.0, z])?;
         self.sample([normal_wrap(x), 0.0, normal_wrap(z)])
+    }
+
+    /// Selected SmearedPerlin scalar path: gradient Y is fudged, fade Y is not.
+    /// The admitted positive scale and finite floor domain cover the fixed
+    /// normal-Overworld40-layer construction, not every foreign sampler mode.
+    pub fn sample_smeared(&self, point: [f64; 3], scale: f64) -> Result<f32, SmearError> {
+        self.smeared(point, scale, false)
+    }
+
+    /// One point of the selected volume kernel. It retains the source's XZ dot
+    /// followed by Y term; this is intentionally distinct from the scalar dot.
+    pub fn sample_smeared_volume(&self, point: [f64; 3], scale: f64) -> Result<f32, SmearError> {
+        self.smeared(point, scale, true)
+    }
+
+    fn smeared(&self, point: [f64; 3], scale: f64, volume: bool) -> Result<f32, SmearError> {
+        if !scale.is_finite() || scale <= 0.0 { return Err(SmearError::InvalidScale); }
+        admit(point).map_err(SmearError::Input)?;
+        let mut cell = [0_i32; 3];
+        let mut relative = [0.0_f64; 3];
+        for axis in 0..3 {
+            let shifted = normal_wrap(point[axis]) + self.offsets[axis];
+            let floor = shifted.floor();
+            cell[axis] = floor as i32;
+            relative[axis] = shifted - floor;
+        }
+        let limit = if point[1] >= 0.0 && point[1] < relative[1] { point[1] } else { relative[1] };
+        // Exact double promotion of the source1.0E-7F value, not1.0E-7D.
+        let floor = (limit / scale + 1.0000000116860974e-7_f64).floor();
+        if !floor.is_finite() || floor < f64::from(i32::MIN) || floor > f64::from(i32::MAX) {
+            return Err(SmearError::FudgeFloorLimit);
+        }
+        let fudge = f64::from(floor as i32) * scale;
+        let fraction = [relative[0] as f32, (relative[1] - fudge) as f32, relative[2] as f32];
+        Ok(self.sample_cell(cell, fraction, relative[1] as f32, volume))
     }
 
     fn permute(&self, coordinate: i32) -> u8 {
@@ -125,11 +172,11 @@ fn normal_wrap(value: f64) -> f64 {
     }
 }
 
-fn gradient_dot(hash: u8, point: [f32; 3]) -> f32 {
+fn gradient_coefficients(hash: u8) -> [f32; 3] {
     let index = hash & 15;
     let sign_a = if index & 1 == 0 { 1.0_f32 } else { -1.0 };
     let sign_b = if index & 2 == 0 { 1.0_f32 } else { -1.0 };
-    let coefficient = match index {
+    match index {
         0..=3 => [sign_a, sign_b, 0.0],
         4..=7 => [sign_a, 0.0, sign_b],
         8..=11 => [0.0, sign_a, sign_b],
@@ -137,10 +184,20 @@ fn gradient_dot(hash: u8, point: [f32; 3]) -> f32 {
         13 => [0.0, -1.0, 1.0],
         14 => [-1.0, 1.0, 0.0],
         _ => [0.0, -1.0, -1.0],
-    };
+    }
+}
+
+fn gradient_dot(hash: u8, point: [f32; 3]) -> f32 {
+    let coefficient = gradient_coefficients(hash);
     // Include zero terms and preserve the prescribed x+y, then z grouping.
     let xy = coefficient[0] * point[0] + coefficient[1] * point[1];
     xy + coefficient[2] * point[2]
+}
+
+fn gradient_dot_volume(hash: u8, point: [f32; 3]) -> f32 {
+    let coefficient = gradient_coefficients(hash);
+    let xz = coefficient[0] * point[0] + coefficient[2] * point[2];
+    xz + coefficient[1] * point[1]
 }
 
 fn smooth(t: f32) -> f32 {

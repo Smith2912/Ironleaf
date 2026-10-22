@@ -87,6 +87,28 @@ pub struct DensityGeneratedSessionReport {
     pub entries: usize,
 }
 
+#[derive(Debug)]
+pub enum Base3dSessionError {
+    Generation(ironleaf_world::blended_noise::Base3dError),
+    Session(SessionError),
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Base3dSessionReport { pub samples: usize, pub layer_samples: usize, pub entries: usize }
+
+/// Explicit normal base3D volume staging, separate from scalar density programs
+/// and final terrain. Existing resident/host records are never replaced.
+pub fn generate_base3d_session_chunk(session: &mut WorldSession, spec: GenerationSpec,
+    sampler: &ironleaf_world::blended_noise::NormalOverworldBase3d,
+    mut limits: ironleaf_world::blended_noise::Base3dLimits) -> Result<Base3dSessionReport, Base3dSessionError> {
+    let capacity = session.creation_entry_capacity(spec.position).map_err(Base3dSessionError::Session)?;
+    limits.maximum_entries = limits.maximum_entries.min(capacity);
+    let generated = sampler.generate(spec, limits).map_err(Base3dSessionError::Generation)?;
+    let report = Base3dSessionReport { samples: generated.samples, layer_samples: generated.layer_samples,
+        entries: generated.snapshot.entries.len() };
+    session.create_snapshot(generated.snapshot).map_err(Base3dSessionError::Session)?;
+    Ok(report)
+}
+
 /// Explicit partial base-density production entry. Reuses the existing vacant
 /// resident/host-record admission and staged snapshot owner, with no checkpoint
 /// or default-generator selection. Binding is caller-owned and precedes this

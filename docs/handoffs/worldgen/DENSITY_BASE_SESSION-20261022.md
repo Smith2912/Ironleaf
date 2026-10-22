@@ -307,3 +307,106 @@ format/strict checks. The other five integration cases are filtered. Blended3D
 noise, spline/blending terrain fields, offset/factor/jaggedness/depth, caves,
 aquifers, final density, biome assignment and complete generation remain missing.
 No full-router/native/default activation, merge, deployment or save change occurs.
+
+## Normal Overworld base3D package, source only
+
+The isolated `codex/normal-overworld-base3d-20261022` successor starts at accepted
+`11d8ce1965f1991cdb2c0a9c15f3d8386b504a9e`. Router acceptance
+`0f869a4d15ac3241b08aeb14387c9811f670b22437ef1001b72f671c6eb789d1`
+is preserved. Seven paths implement this substantive package: the additive
+smeared/shared kernel in `perlin_noise.rs`, new `blended_noise.rs`, lib
+registration, an additive integration generation entry, new world tests, one
+existing integration case and this handoff.
+
+`NormalOverworldBase3d` selects only the retained normal tuple
+`(xzScale=.25,yScale=.125,xzFactor=80,yFactor=160,smearMultiplier=8)` and the
+field name `minecraft:overworld/base_3d_noise`. It derives the existing seeded
+world positional factory, then the direct `minecraft:terrain` MD5/Xoroshiro child.
+No extra named positional fork or octave hash is introduced. Forty original
+qualified Perlin constructors consume that one child sequentially: min16,
+max16, main8. Each takes three double offsets and the complete256 suffix shuffle,
+including bound1 and rejected words. The immutable layer view exposes selected
+metadata for reproducibility without mutable state access.
+
+The XZ/Y multipliers are `684.412*.25` and `684.412*.125`. Limit smear is
+`(684.412*.125)*8`; main smear divides that result by160. Each group's frequency
+starts at1 and halves in insertion order; its double value factor starts at
+`.9999847412109375/(65536-1)` for each limit group, and `12.75/(256-1)` for main,
+then doubles after each layer. Cast each layer factor to f32 only at insertion.
+Smear is that group's double smear times its frequency.
+
+Constructor credits explicitly count two world-fork words, one resource digest
+and the actual supplied terrain-stream words. Direct supplied-stream construction
+stages RNG/word credits; the normal seed adapter stages all three credit fields.
+Only complete success publishes them and the forty-layer owner. There is no
+shared cache installation or refund of earlier independently published owners.
+Sampling is immutable and draws no random words.
+
+Ordinary Perlin's wrap/offset/floor/fraction path remains unchanged. Its existing
+cell kernel and gradient coefficient table are factored for reuse, with the same
+old scalar X+Y then Z arithmetic. New smeared methods use the original unwrapped
+scaled Y to choose the fudge limit: use it when it is nonnegative and below the
+raw relative Y, otherwise use raw relative Y. Fudge is
+`floor(limit/scale + 1.0000000116860974e-7D)*scale`, preserving the exact promoted
+float epsilon. Gradient Y casts `(rawRelativeY-fudge)` to f32; fade Y casts the
+unmodified raw relative Y. Positive finite scales and bounded fudge floors are
+explicit admission; the complete fixed normal40-layer domain fits those bounds.
+Current wrapping uses the existing next-down-of2^24 fast edge and period2^25,
+verified against the retained version rather than an older release.
+
+The selected scalar route retains X+Y then Z gradient grouping, main-first
+sampling, float `main+.5`, clamp and lazy alpha0/1 endpoints. The selected volume
+route retains XZ dot then Y, combines double scale*frequency before multiplying
+block coordinates, evaluates main/choice then min/max eagerly, and accumulates
+each layer as an ordered float contribution. It is not scalar materialization.
+The implementation recomputes pure corner values per volume cell while preserving
+the cached reference kernel's arithmetic grouping; no numerical equivalence with
+the scalar route or independent Java execution is claimed.
+
+Volume geometry is fixed width16 and caller-selected subranges of `[-64,320)`.
+Full block extents, samples, forty-per-cell layer work, three-buffer peak storage
+and late snapshot entry/storage caps are checked. Logical storage excludes Vec/
+allocator overhead and the already constructed caller-owned sampler. Buffers
+are staged, and `generate_base3d_session_chunk` reuses existing vacant-resident,
+host-record and capacity/create_snapshot custody. Source failures publish no
+partial resident or snapshot and sampling never modifies construction credits.
+Sign materialization remains a caller-selected partial base stage, without an
+aquifer, surface, biome, cave, final-density or full native chunk claim.
+
+Eight selected behavior sources were ordinarily hash-checked and bookended at
+the retained private reference. Paths are under `net/minecraft/`:
+
+| File | SHA256 | Selected spans |
+| --- | --- | --- |
+| `world/level/levelgen/synth/BlendedNoise.java` | `800651ed2e30e800fc802181c11d431dfdf7e53e5c5a8175611b9a26db34c6eb` | 21–66,88–103: fixed parameters, sequential groups and blend construction. |
+| `world/level/levelgen/RandomState.java` | `712f27706ff743e99e6d9306728f285e7762db7524767e85eba9d817fe9f5622` | 51–77: normal Xoroshiro factory and direct terrain child. |
+| `world/level/levelgen/synth/SmearedPerlinNoise.java` | `baf4dbabee127013c608e90f738af1b9815c3a268eb7cab0b807f39f952c2802` | 31–55,78–142: raw/fudged Y, epsilon and volume grouping. |
+| `world/level/levelgen/synth/NoiseStack.java` | `b46103fc2b61439e65dbd8a91c322d4044da4c31005c55fda940b600a41162f0` | 41–50,73–81,138–164: scalar/volume scales and ordered accumulation. |
+| `world/level/levelgen/synth/PerlinNoise.java` | `32f898c412b407c44d1256f6c3e2f5e1d421974a0e4ee8f912bf502275472943` | 30–77: scalar interpolation/fade separation. |
+| `world/level/levelgen/synth/GradientNoise.java` | `6c5f5d2206e0b3873df1340bfec45976bef055baf56187a4ad5ab6079bae8a2e` | 10,16–38,50–69: current wrap, constructor, gradient layouts. |
+| `world/level/levelgen/densityfunction/op/LerpFunction.java` | `257cfa7688702e65f659a4c2355503be8f2bd43856aea43179838f3bb7e2aaef` | 203–228,264–267: eager volume and lazy scalar blend. |
+| `util/Mth.java` | `9fb5c751e4e199208b9e235f5a5c96886e757110cbdb1b644b6005d9a2e3a77c` | 104–105,576–609: selected float clamp/lerp/smoothing order. |
+
+Five new `base3d_` world cases cover nine retained original authored Perlin bit
+vectors because that shared kernel actually changes; controlled independent
+source equations for smear/surface-Y/epsilon and both route groupings; all forty
+sequential constructor states/permutations/offsets/weights/draws and late rollback;
+terrain key derivation and alpha endpoints/interior; own-route volume values,
+negative adjacent chunks, split Y ranges and lower/upper slabs. Full-height sample
+and layer-budget bounds are exercised before computation; exhaustive dense full-
+height numeric sampling is not claimed. One new integration case uses a bounded
+seed0..7 fixture search for a positive right-cell, installs an actual native-volume
+left snapshot, and forces late right entry-cap refusal after volume computation,
+preserving the left resident/credits and creating no persisted record. This is
+explicit synthetic connectivity evidence, not a vanilla comparison or fake oracle.
+
+At source freeze all six new cases, formatting, lint and compilation are
+**NOT RUN**. Future execution selects the new `blended_noise` world target and
+only `base3d_` in the integration target (one selected/six filtered), debug and
+optimized, with required scoped formatting/strict checks. Previous unaffected
+cases and foundation suites are reused, not rerun. Scalar and volume are each
+compared with their own source-equation route, never assumed interchangeable.
+Independent genuine Java base3D numeric fixtures are still missing. Genuine
+baseline7984 and all its counts/coverage remain unchanged. Legacy modes, full
+router/spline/blending fields, biomes, final density and all remaining generation
+stages/default activation/deployment/save changes remain outside this component.
