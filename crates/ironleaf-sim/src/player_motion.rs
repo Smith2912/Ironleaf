@@ -519,15 +519,25 @@ mod ordered_step_tests {
             Some(cell.y == 0 && ((cell.x == 0 && cell.z == 0) || (cell.x == 1 && cell.z == 1)))
         };
         let mut owner = PlayerMotionState::new(profile()?, [1.25, 1.0, 0.65], 7, diagonal_blocks)?;
-        owner.prepare_controls(
-            GroundControls { crouching: true, ..Default::default() },
-            diagonal_blocks,
-        )?.commit();
-        let report = owner.prepare_step(8, [0.08, 0.08], 256, diagonal_blocks)?.commit();
+        owner
+            .prepare_controls(
+                GroundControls {
+                    crouching: true,
+                    ..Default::default()
+                },
+                diagonal_blocks,
+            )?
+            .commit();
+        let report = owner
+            .prepare_step(8, [0.08, 0.08], 256, diagonal_blocks)?
+            .commit();
         // Combined support on(1,0,1) cannot skip the unsupported X-only phase.
         // Its0.08 travel must back off to0.03, while the supported Z keeps0.08.
         assert!(report.snapshot.grounded);
-        assert!((report.snapshot.position[0] - 1.28).abs() < 1.0e-12, "axis-first backoff skipped: {report:?}");
+        assert!(
+            (report.snapshot.position[0] - 1.28).abs() < 1.0e-12,
+            "axis-first backoff skipped: {report:?}"
+        );
         assert!((report.snapshot.position[2] - 0.73).abs() < 1.0e-12);
         Ok(())
     }
