@@ -3,7 +3,7 @@
 use crate::{
     blended_noise::{Base3dCredits, Base3dError, NormalOverworldBase3d},
     density_program::{BoundDensityProgram, DensityError, DensityNode as N, DensityProgram},
-    overworld_cave_entrances::mapping,
+    overworld_cave_entrances::{mapping, radius},
     overworld_climate::{ClimateBuildError, ClimateNoisePlan, selected_parity_noise},
     overworld_router::{NormalRouterNoise, normal_router_noise},
     overworld_shape::normal_jagged_noise,
@@ -199,7 +199,14 @@ fn nodes(keys: [ResourceKey; 5]) -> Result<[N; 50], ClimateBuildError> {
     ]);
     Ok(nodes)
 }
-fn prepare() -> Result<([N; 50], Vec<NoiseDefinition>), ClimateBuildError> {
+pub(crate) struct UndergroundInputPreparation {
+    pub(crate) nodes: [N; 50],
+    pub(crate) definitions: Vec<NoiseDefinition>,
+    pub(crate) radii: Option<[f32; 5]>,
+}
+pub(crate) fn prepare_underground_inputs(
+    composition: bool,
+) -> Result<UndergroundInputPreparation, ClimateBuildError> {
     let plans = [
         normal_underground_noise(KINDS[0])?,
         normal_underground_noise(KINDS[1])?,
@@ -209,6 +216,18 @@ fn prepare() -> Result<([N; 50], Vec<NoiseDefinition>), ClimateBuildError> {
     ];
     let keys = std::array::from_fn(|i| plans[i].metadata().key);
     let nodes = nodes(keys)?;
+    // The old owner adds no composition-only validation or credit failure.
+    let radii = if composition {
+        Some([
+            radius(&plans[0])?,
+            radius(&plans[1])?,
+            radius(&plans[2])?,
+            radius(&plans[3])?,
+            radius(&plans[4])?,
+        ])
+    } else {
+        None
+    };
     let mut definitions = Vec::new();
     definitions
         .try_reserve_exact(12)
@@ -225,7 +244,15 @@ fn prepare() -> Result<([N; 50], Vec<NoiseDefinition>), ClimateBuildError> {
     }
     definitions.push(normal_jagged_noise()?.into_definition());
     definitions.extend(plans.into_iter().map(ClimateNoisePlan::into_definition));
-    Ok((nodes, definitions))
+    Ok(UndergroundInputPreparation {
+        nodes,
+        definitions,
+        radii,
+    })
+}
+fn prepare() -> Result<([N; 50], Vec<NoiseDefinition>), ClimateBuildError> {
+    let prepared = prepare_underground_inputs(false)?;
+    Ok((prepared.nodes, prepared.definitions))
 }
 
 /// All three fixed roots bind all twelve declared definitions, including the

@@ -25,6 +25,7 @@ pub mod overworld_shape;
 pub mod overworld_sloped_cheese;
 pub mod overworld_spaghetti2d;
 pub mod overworld_terrain;
+pub mod overworld_underground;
 pub mod overworld_underground_inputs;
 pub mod perlin_construction;
 pub mod perlin_noise;

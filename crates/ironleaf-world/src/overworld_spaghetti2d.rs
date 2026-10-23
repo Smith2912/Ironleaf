@@ -4,7 +4,9 @@ use crate::{
     density_program::{BoundDensityProgram, DensityError, DensityNode as N, DensityProgram},
     overworld_cave_entrances::{hi, lo, mapping, product_bounds, radius},
     overworld_climate::{ClimateBuildError, ClimateNoisePlan, selected_parity_noise},
-    world_random_state::{DimensionScope, ResourceKey, WorkCredits, WorldRandomState},
+    world_random_state::{
+        DimensionScope, NoiseDefinition, ResourceKey, WorkCredits, WorldRandomState,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,8 @@ pub fn normal_spaghetti2d_noise(
 struct Contract {
     thickness_map: [f32; 2],
     cube_upper: f32,
+    cave_range: [f32; 2],
+    cube_range: [f32; 2],
 }
 fn contract(r: [f32; 4]) -> Result<Contract, ClimateBuildError> {
     let invalid = ClimateBuildError::InvalidDerivedParameter;
@@ -84,6 +88,8 @@ fn contract(r: [f32; 4]) -> Result<Contract, ClimateBuildError> {
     Ok(Contract {
         thickness_map,
         cube_upper: cubed[1],
+        cave_range: cave,
+        cube_range: cubed,
     })
 }
 fn nodes(keys: [ResourceKey; 4], c: Contract) -> [N; 17] {
@@ -150,31 +156,57 @@ pub struct NormalOverworldSpaghetti2d {
     program: DensityProgram,
     state: WorldRandomState,
 }
+pub(crate) struct SpaghettiPreparation {
+    pub(crate) program: DensityProgram,
+    pub(crate) definitions: Vec<NoiseDefinition>,
+    pub(crate) output_range: Option<[f32; 2]>,
+}
+pub(crate) fn prepare_underground_spaghetti(
+    composition: bool,
+) -> Result<SpaghettiPreparation, ClimateBuildError> {
+    let plans = [
+        normal_spaghetti2d_noise(KINDS[0])?,
+        normal_spaghetti2d_noise(KINDS[1])?,
+        normal_spaghetti2d_noise(KINDS[2])?,
+        normal_spaghetti2d_noise(KINDS[3])?,
+    ];
+    let r = [
+        radius(&plans[0])?,
+        radius(&plans[1])?,
+        radius(&plans[2])?,
+        radius(&plans[3])?,
+    ];
+    let keys = std::array::from_fn(|i| plans[i].metadata().key);
+    let c = contract(r)?;
+    let program = DensityProgram::new(&nodes(keys, c), 16).map_err(ClimateBuildError::Program)?;
+    // Old construction computes no new range arithmetic or refusal here.
+    let output_range = composition.then(|| {
+        [
+            lo(hi(hi(c.cave_range[0], c.cube_range[0]), -1.0), 1.0),
+            lo(hi(hi(c.cave_range[1], c.cube_range[1]), -1.0), 1.0),
+        ]
+    });
+    let mut definitions = Vec::new();
+    definitions
+        .try_reserve_exact(4)
+        .map_err(|_| ClimateBuildError::AllocationCapacity)?;
+    definitions.extend(plans.into_iter().map(ClimateNoisePlan::into_definition));
+    Ok(SpaghettiPreparation {
+        program,
+        definitions,
+        output_range,
+    })
+}
 impl NormalOverworldSpaghetti2d {
     pub const fn name() -> &'static str {
         "ironleaf:overworld/caves/spaghetti_2d"
     }
     pub fn new(seed: i64) -> Result<Self, ClimateBuildError> {
-        let plans = [
-            normal_spaghetti2d_noise(KINDS[0])?,
-            normal_spaghetti2d_noise(KINDS[1])?,
-            normal_spaghetti2d_noise(KINDS[2])?,
-            normal_spaghetti2d_noise(KINDS[3])?,
-        ];
-        let r = [
-            radius(&plans[0])?,
-            radius(&plans[1])?,
-            radius(&plans[2])?,
-            radius(&plans[3])?,
-        ];
-        let keys = std::array::from_fn(|i| plans[i].metadata().key);
-        let program = DensityProgram::new(&nodes(keys, contract(r)?), 16)
-            .map_err(ClimateBuildError::Program)?;
-        let mut definitions = Vec::new();
-        definitions
-            .try_reserve_exact(4)
-            .map_err(|_| ClimateBuildError::AllocationCapacity)?;
-        definitions.extend(plans.into_iter().map(ClimateNoisePlan::into_definition));
+        let SpaghettiPreparation {
+            program,
+            definitions,
+            ..
+        } = prepare_underground_spaghetti(false)?;
         let state = WorldRandomState::new(seed, DimensionScope::Overworld, false, definitions, 0)
             .map_err(ClimateBuildError::State)?;
         Ok(Self { program, state })

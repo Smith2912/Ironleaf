@@ -138,6 +138,19 @@ struct Contracts {
     min_surface_right: f32,
     rough_mapping: [f32; 2],
     thickness_mapping: [f32; 2],
+    composition: CaveCompositionBounds,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CaveCompositionBounds {
+    pub(crate) entrance: [f32; 2],
+    pub(crate) roughness: [f32; 2],
+    pub(crate) sloped_witness: [f32; 2],
+}
+pub(crate) struct CavePreparation {
+    pub(crate) nodes: [N; 50],
+    pub(crate) definitions: Vec<NoiseDefinition>,
+    pub(crate) bounds: CaveCompositionBounds,
 }
 
 // Only this selected finite construction recipe uses these bounds. No generic
@@ -264,10 +277,15 @@ fn contracts(r: [f32; 7], coordinate_radii: [f32; 3]) -> Result<Contracts, Clima
         min_surface_right: surface[0],
         rough_mapping,
         thickness_mapping,
+        composition: CaveCompositionBounds {
+            entrance,
+            roughness: rough_range,
+            sloped_witness: [low_initial, high_initial],
+        },
     })
 }
 
-fn prepare() -> Result<([N; 50], Vec<NoiseDefinition>), ClimateBuildError> {
+pub(crate) fn prepare_underground_caves() -> Result<CavePreparation, ClimateBuildError> {
     let plans = [
         normal_cave_entrance_noise(KINDS[0])?,
         normal_cave_entrance_noise(KINDS[1])?,
@@ -424,7 +442,15 @@ fn prepare() -> Result<([N; 50], Vec<NoiseDefinition>), ClimateBuildError> {
             right_minimum: bounds.min_surface_right,
         },
     ]);
-    Ok((nodes, definitions))
+    Ok(CavePreparation {
+        nodes,
+        definitions,
+        bounds: bounds.composition,
+    })
+}
+fn prepare() -> Result<([N; 50], Vec<NoiseDefinition>), ClimateBuildError> {
+    let prepared = prepare_underground_caves()?;
+    Ok((prepared.nodes, prepared.definitions))
 }
 
 #[derive(Debug)]

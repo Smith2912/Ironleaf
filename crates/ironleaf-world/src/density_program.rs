@@ -6,6 +6,7 @@
 use crate::{
     blended_noise::{BASE3D_LAYERS, Base3dError, NormalOverworldBase3d},
     normal_noise::NormalNoiseError,
+    overworld_underground::FixedUndergroundComponents,
     terrain_offset::{
         MAX_TERRAIN_VISITS, NormalTerrainOffsetSpline, TerrainBuildError, TerrainCoordinate,
         TerrainSampleError, unblended_offset,
@@ -89,6 +90,9 @@ pub enum DensityNode {
     },
     /// An immutable, seed-checked separately owned accepted scalar Base3D.
     NormalOverworldBase3d,
+    /// Only the private, single-leaf normal-underground owner can bind this.
+    /// Its fixed component evaluations share one aggregate remaining budget.
+    NormalOverworldUnderground,
     Abs {
         input: usize,
     },
@@ -175,6 +179,7 @@ pub enum DensityError {
     State(StateError),
     Noise(NormalNoiseError),
     Base3dOwnerRequired,
+    UndergroundOwnerRequired,
     Base3d(Base3dError),
     TerrainSplineBuild(TerrainBuildError),
     TerrainSplineInvariant,
@@ -186,6 +191,8 @@ pub enum DensityError {
 pub struct DensityProgram {
     nodes: Vec<DensityNode>,
     root: usize,
+    requires_fixed_context: bool,
+    noise_declarations: usize,
     terrain_offset: Option<NormalTerrainOffsetSpline>,
     terrain_factor: Option<NormalTerrainShapeSpline>,
     terrain_jaggedness: Option<NormalTerrainShapeSpline>,
@@ -204,7 +211,19 @@ impl DensityProgram {
         if root >= nodes.len() {
             return Err(DensityError::InvalidRoot);
         }
+        let mut requires_fixed_context = false;
+        let mut noise_declarations = 0;
         for (index, node) in nodes.iter().copied().enumerate() {
+            requires_fixed_context |= matches!(node, DensityNode::NormalOverworldUnderground);
+            noise_declarations += usize::from(matches!(
+                node,
+                DensityNode::Noise { .. }
+                    | DensityNode::ShiftedXzNoise { .. }
+                    | DensityNode::ShiftA { .. }
+                    | DensityNode::ShiftB { .. }
+                    | DensityNode::Spaghetti3dRarityNoise { .. }
+                    | DensityNode::Spaghetti2dRarityNoise { .. }
+            ));
             let child = |value| {
                 if value < index {
                     Ok(())
@@ -233,7 +252,8 @@ impl DensityProgram {
                 } => xz_scale.is_finite() && y_scale.is_finite(),
                 DensityNode::ShiftA { .. }
                 | DensityNode::ShiftB { .. }
-                | DensityNode::NormalOverworldBase3d => true,
+                | DensityNode::NormalOverworldBase3d
+                | DensityNode::NormalOverworldUnderground => true,
                 DensityNode::ShiftedXzNoise {
                     xz_scale,
                     y_scale,
@@ -376,6 +396,8 @@ impl DensityProgram {
         Ok(Self {
             nodes: owned,
             root,
+            requires_fixed_context,
+            noise_declarations,
             terrain_offset,
             terrain_factor,
             terrain_jaggedness,
@@ -390,7 +412,7 @@ impl DensityProgram {
         state: &'a mut WorldRandomState,
         credits: &mut WorkCredits,
     ) -> Result<BoundDensityProgram<'a>, DensityError> {
-        self.bind_internal(state, None, credits)
+        self.bind_internal(state, None, None, credits)
     }
 
     /// No Base3D construction or replacement occurs here. A mismatched seed or
@@ -401,15 +423,47 @@ impl DensityProgram {
         base3d: &'a NormalOverworldBase3d,
         credits: &mut WorkCredits,
     ) -> Result<BoundDensityProgram<'a>, DensityError> {
-        self.bind_internal(state, Some(base3d), credits)
+        self.bind_internal(state, Some(base3d), None, credits)
+    }
+
+    // Constant-time cached preflight; no new per-bind declaration scan.
+    pub(crate) fn fixed_binding_shape(&self) -> (bool, usize, usize) {
+        (
+            self.requires_fixed_context,
+            self.nodes.len(),
+            self.noise_declarations,
+        )
+    }
+    pub(crate) fn bind_fixed_underground<'a>(
+        &'a self,
+        state: &'a mut WorldRandomState,
+        base3d: &'a NormalOverworldBase3d,
+        components: &'a FixedUndergroundComponents,
+        credits: &mut WorkCredits,
+    ) -> Result<BoundDensityProgram<'a>, DensityError> {
+        if self.nodes.len() != 1
+            || self.root != 0
+            || !matches!(self.nodes[0], DensityNode::NormalOverworldUnderground)
+        {
+            return Err(DensityError::InvalidParameter { node: 0 });
+        }
+        if base3d.seed() != state.seed() {
+            return Err(DensityError::Base3d(Base3dError::SeedMismatch));
+        }
+        components.bind_all(state, base3d, credits)?;
+        self.bind_internal(state, Some(base3d), Some(components), credits)
     }
 
     fn bind_internal<'a>(
         &'a self,
         state: &'a mut WorldRandomState,
         base3d: Option<&'a NormalOverworldBase3d>,
+        fixed_context: Option<&'a FixedUndergroundComponents>,
         credits: &mut WorkCredits,
     ) -> Result<BoundDensityProgram<'a>, DensityError> {
+        if self.requires_fixed_context && fixed_context.is_none() {
+            return Err(DensityError::UndergroundOwnerRequired);
+        }
         if let Some(owner) = base3d {
             if owner.seed() != state.seed() {
                 return Err(DensityError::Base3d(Base3dError::SeedMismatch));
@@ -436,6 +490,7 @@ impl DensityProgram {
             program: self,
             state,
             base3d,
+            fixed_context,
         })
     }
 }
@@ -448,6 +503,7 @@ pub struct BoundDensityProgram<'a> {
     program: &'a DensityProgram,
     state: &'a mut WorldRandomState,
     base3d: Option<&'a NormalOverworldBase3d>,
+    fixed_context: Option<&'a FixedUndergroundComponents>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -473,6 +529,21 @@ impl BoundDensityProgram<'_> {
             value,
             node_visits: maximum_node_visits - remaining,
         })
+    }
+
+    /// Private fixed-component entry. The caller owns the same-point memo and
+    /// passes the original remaining budget; neither is reset here. Components
+    /// cannot themselves contain a context leaf or recursively enter this path.
+    pub(crate) fn sample_fixed_component(
+        &mut self,
+        point: [i32; 3],
+        memo: &mut [Option<f32>; MAX_DENSITY_NODES],
+        remaining: &mut usize,
+    ) -> Result<f32, DensityError> {
+        if self.fixed_context.is_some() || self.program.requires_fixed_context {
+            return Err(DensityError::UndergroundOwnerRequired);
+        }
+        self.evaluate(self.program.root, point, memo, remaining)
     }
 
     fn evaluate(
@@ -602,6 +673,17 @@ impl BoundDensityProgram<'_> {
             }
             DensityNode::ConstantMultiply { input, factor } => {
                 self.evaluate(input, point, memo, remaining)? * factor
+            }
+            DensityNode::NormalOverworldUnderground => {
+                self.fixed_context
+                    .ok_or(DensityError::UndergroundOwnerRequired)?
+                    .sample(
+                        point,
+                        self.state,
+                        self.base3d.ok_or(DensityError::Base3dOwnerRequired)?,
+                        remaining,
+                    )?
+                    .value
             }
             DensityNode::NormalOverworldBase3d => {
                 // Node visits and layer samples are distinct work units. Each
