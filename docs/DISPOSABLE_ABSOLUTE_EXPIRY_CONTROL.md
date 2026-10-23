@@ -67,6 +67,12 @@ the test-only parent, which ends normally. No save/epoch outcome resets quota.
 The original native epoch advancement remains authoritative.32 attempts can
 end the window early if repeated status requests consume them; this is intended.
 
+After durable window or slot reservation, the control re-samples the SAME
+expiry before exec or returning a successful permit. A late/expired/backwards
+clock refuses; consumed markers remain spent. The exec duration is shortened
+from the fresh post-I/O sample. Subsecond rounding/time-to-exec/Linux signal and
+provider timing remain separate runtime/accounting limits.
+
 A new provider container has no grant; the operator ledger prevents reissue.
 An existing container keeps its consumed marker. Unexpected filesystem restore,
 identity reuse or provider overlap is not claimed safe without provider proof.

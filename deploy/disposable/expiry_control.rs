@@ -41,6 +41,27 @@ struct ExecPlan {
     expires: u64,
 }
 
+fn refresh_remaining(mut plan: ExecPlan, now: u64) -> Result<ExecPlan, Refusal> {
+    let remaining = plan
+        .expires
+        .checked_sub(now)
+        .filter(|value| *value > 0)
+        .ok_or(Refusal::Expired)?;
+    if remaining > plan.remaining || remaining > WINDOW_SECONDS {
+        return Err(Refusal::Clock);
+    }
+    plan.remaining = remaining;
+    *plan.arguments.get_mut(2).ok_or(Refusal::Configuration)? = format!("{remaining}s");
+    Ok(plan)
+}
+
+fn unix_now() -> Result<u64, Refusal> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Refusal::Clock)
+        .map(|duration| duration.as_secs())
+}
+
 fn uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| {
@@ -245,10 +266,7 @@ fn environment_plan() -> Result<ExecPlan, Refusal> {
         .iter()
         .map(|name| std::env::var(name).map_err(|_| Refusal::Configuration))
         .collect::<Result<Vec<_>, _>>()?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Refusal::Clock)?
-        .as_secs();
+    let now = unix_now()?;
     plan(
         &Context {
             project: &values[0],
@@ -283,7 +301,10 @@ fn main() -> ExitCode {
     };
     if reserving {
         return match reserve_attempt(Path::new(CONTROL_ROOT), &expected) {
-            Ok(Some(_)) => ExitCode::SUCCESS,
+            Ok(Some(_)) => match unix_now().and_then(|now| refresh_remaining(initial_plan, now)) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(78),
+            },
             Ok(None) => ExitCode::from(90),
             Err(_) => ExitCode::from(78),
         };
@@ -328,6 +349,11 @@ fn main() -> ExitCode {
         if claim_window(Path::new(CONTROL_ROOT), &expected).is_err() {
             return ExitCode::from(78);
         }
+        // File and directory sync may consume the whole allowance. Sample
+        // after it, shorten the exec duration, and never refund a marker.
+        let Ok(plan) = unix_now().and_then(|now| refresh_remaining(plan, now)) else {
+            return ExitCode::from(78);
+        };
         eprintln!(
             "Original disposable deadline admitted remaining_seconds={} expires_unix={}",
             plan.remaining, plan.expires
@@ -610,5 +636,34 @@ mod tests {
         assert!(claim_window(&root, &other).is_err());
         assert!(reserve_attempt(&root, &other).is_err());
         bounded_cleanup(&root);
+    }
+    #[test]
+    fn post_io_expiry_refuses_without_refunding_durable_reservations() {
+        let root = bounded_root();
+        let value = bounded_grant();
+        new_marker(&root.join("grant"), &value).unwrap();
+        let before_claim = at(ISSUED + 1799).unwrap();
+        claim_window(&root, &value).unwrap();
+        assert_eq!(
+            refresh_remaining(before_claim, ISSUED + 1802),
+            Err(Refusal::Expired)
+        );
+        assert!(claim_window(&root, &value).is_err());
+        let before_slot = at(ISSUED + 1799).unwrap();
+        assert_eq!(reserve_attempt(&root, &value).unwrap(), Some(0));
+        assert_eq!(
+            refresh_remaining(before_slot, ISSUED + 1800),
+            Err(Refusal::Expired)
+        );
+        assert_eq!(read_marker(&root.join("attempt-00")).unwrap(), value);
+        bounded_cleanup(&root);
+    }
+    #[test]
+    fn post_io_remaining_shortens_exec_and_refuses_backwards_clock() {
+        let value = refresh_remaining(at(ISSUED + 1790).unwrap(), ISSUED + 1795).unwrap();
+        assert_eq!(value.remaining, 5);
+        assert_eq!(value.arguments[2], "5s");
+        assert_eq!(value.expires, ISSUED + 1800);
+        assert_eq!(refresh_remaining(value, ISSUED + 1794), Err(Refusal::Clock));
     }
 }
