@@ -8,8 +8,10 @@ vertical velocity-0.0784. The retained RED receipt remains outside the product.
 
 The original prepared motion step now backs unsupported grounded crouch travel
 off in0.05 units, checking each horizontal axis then their combination. Current
-authoritative support and nonascending velocity decide eligibility. Standing,
-an actual jump, airborne motion and support removal remain separate. No peer
+authoritative support and nonascending velocity decide eligibility.
+Each eligible step checks axes even when the combined destination has support:
+a supported diagonal endpoint cannot hide an unsupported X-only or Z-only phase.
+Standing, an actual jump, airborne motion and support removal remain separate. No peer
 grounded flag, extra tick, persistent field or new capability is introduced.
 This is the finite full-cube case; partial shapes, step-height support and full
 Minecraft movement parity remain outside this milestone.

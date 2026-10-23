@@ -373,8 +373,7 @@ impl PlayerMotionState {
             };
             let mut travel = horizontal;
             let mut result = resolve(travel)?;
-            if supported && self.snapshot.controls.crouching && velocity <= 0.0 && !result.grounded
-            {
+            if supported && self.snapshot.controls.crouching && velocity <= 0.0 {
                 // Retained26.3 finite facts: test each horizontal axis, then
                 // their combination, reducing unsupported travel in0.05 units.
                 // Current crouch allowance bounds each axis to at most3 trials.
