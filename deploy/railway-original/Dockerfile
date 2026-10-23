@@ -27,6 +27,9 @@ ENV IRONLEAF_OPENSSL_359_PREFIX=/opt/ironleaf/native/openssl-3.5.9 \
     CARGO_BUILD_JOBS=1 \
     RUSTFLAGS="-C link-arg=-Wl,-rpath,/opt/ironleaf/native/openssl-3.5.9/lib"
 COPY --from=source / /
+COPY deploy/disposable/expiry_control.rs /build/deploy/disposable/expiry_control.rs
+RUN rustc --edition=2024 --target x86_64-unknown-linux-gnu -C opt-level=2 -C debuginfo=0 \
+    /build/deploy/disposable/expiry_control.rs -o /build/ironleaf-disposable-expiry
 RUN sha256sum --strict --check /opt/ironleaf/notices/CARGO_LOCK_SHA256 \
     && (cd /opt/ironleaf/notices && sha256sum --strict --check SHA256SUMS) \
     && cargo build --locked --release --target x86_64-unknown-linux-gnu \
@@ -37,6 +40,7 @@ COPY --from=build /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 /usr/lib/x86_64-linux-
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /opt/ironleaf/native/openssl-3.5.9/ /opt/ironleaf/native/openssl-3.5.9/
 COPY --from=build /build/target/x86_64-unknown-linux-gnu/release/ironleaf-railway-playtest /usr/local/bin/ironleaf-railway-playtest
+COPY --from=build /build/ironleaf-disposable-expiry /usr/local/bin/ironleaf-disposable-expiry
 COPY --from=build /tmp/openssl-3.5.9/LICENSE.txt /usr/share/doc/ironleaf/openssl-LICENSE.txt
 COPY --from=build /opt/ironleaf/notices/ /usr/share/doc/ironleaf/third-party/
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/ironleaf/
