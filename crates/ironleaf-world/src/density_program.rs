@@ -9,6 +9,8 @@ use crate::{
         MAX_TERRAIN_VISITS, NormalTerrainOffsetSpline, TerrainBuildError, TerrainCoordinate,
         TerrainSampleError, unblended_offset,
     },
+    terrain_shape::{MAX_SHAPE_VISITS, NormalTerrainShapeKind, NormalTerrainShapeSpline},
+    terrain_spline_core::SplineAxis,
     unadjusted_normal_construction::ConstructionCredits,
     world_random_state::{ResourceKey, StateError, WorkCredits, WorldRandomState},
 };
@@ -70,6 +72,10 @@ pub enum DensityNode {
         left: usize,
         right: usize,
     },
+    /// f32 selected leaky-ReLU: input>0 unchanged; otherwise input*.5.
+    HalfNegative {
+        input: usize,
+    },
     Clamp {
         input: usize,
         minimum: f32,
@@ -85,6 +91,20 @@ pub enum DensityNode {
     NormalTerrainOffset {
         continents: usize,
         erosion: usize,
+        ridges_folded: usize,
+    },
+    /// Fixed normal, unblended Factor; raw and folded ridges are distinct.
+    NormalTerrainFactor {
+        continents: usize,
+        erosion: usize,
+        raw_ridges: usize,
+        ridges_folded: usize,
+    },
+    /// Fixed unscaled spline, before multiplication by half-negative JAGGED.
+    NormalUnscaledJaggedness {
+        continents: usize,
+        erosion: usize,
+        raw_ridges: usize,
         ridges_folded: usize,
     },
     RangeChoice {
@@ -119,6 +139,8 @@ pub struct DensityProgram {
     nodes: Vec<DensityNode>,
     root: usize,
     terrain_offset: Option<NormalTerrainOffsetSpline>,
+    terrain_factor: Option<NormalTerrainShapeSpline>,
+    terrain_jaggedness: Option<NormalTerrainShapeSpline>,
 }
 
 impl DensityProgram {
@@ -186,7 +208,7 @@ impl DensityProgram {
                     child(input)?;
                     minimum.is_finite() && maximum.is_finite() && minimum <= maximum
                 }
-                DensityNode::RidgesFolded { input } => {
+                DensityNode::RidgesFolded { input } | DensityNode::HalfNegative { input } => {
                     child(input)?;
                     true
                 }
@@ -197,6 +219,24 @@ impl DensityProgram {
                 } => {
                     child(continents)?;
                     child(erosion)?;
+                    child(ridges_folded)?;
+                    true
+                }
+                DensityNode::NormalTerrainFactor {
+                    continents,
+                    erosion,
+                    raw_ridges,
+                    ridges_folded,
+                }
+                | DensityNode::NormalUnscaledJaggedness {
+                    continents,
+                    erosion,
+                    raw_ridges,
+                    ridges_folded,
+                } => {
+                    child(continents)?;
+                    child(erosion)?;
+                    child(raw_ridges)?;
                     child(ridges_folded)?;
                     true
                 }
@@ -230,10 +270,34 @@ impl DensityProgram {
         } else {
             None
         };
+        let terrain_factor = if nodes
+            .iter()
+            .any(|n| matches!(n, DensityNode::NormalTerrainFactor { .. }))
+        {
+            Some(
+                NormalTerrainShapeSpline::new(NormalTerrainShapeKind::Factor)
+                    .map_err(DensityError::TerrainSplineBuild)?,
+            )
+        } else {
+            None
+        };
+        let terrain_jaggedness = if nodes
+            .iter()
+            .any(|n| matches!(n, DensityNode::NormalUnscaledJaggedness { .. }))
+        {
+            Some(
+                NormalTerrainShapeSpline::new(NormalTerrainShapeKind::UnscaledJaggedness)
+                    .map_err(DensityError::TerrainSplineBuild)?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             nodes: owned,
             root,
             terrain_offset,
+            terrain_factor,
+            terrain_jaggedness,
         })
     }
 
@@ -412,6 +476,10 @@ impl BoundDensityProgram<'_> {
                     a * self.evaluate(right, point, memo, remaining)?
                 }
             }
+            DensityNode::HalfNegative { input } => {
+                let value = self.evaluate(input, point, memo, remaining)?;
+                if value > 0.0 { value } else { value * 0.5_f32 }
+            }
             DensityNode::Clamp {
                 input,
                 minimum,
@@ -458,6 +526,49 @@ impl BoundDensityProgram<'_> {
                         TerrainSampleError::NonFinite => DensityError::NonFinite { node: index },
                     })?;
                 unblended_offset(sample.value)
+            }
+            DensityNode::NormalTerrainFactor {
+                continents,
+                erosion,
+                raw_ridges,
+                ridges_folded,
+            }
+            | DensityNode::NormalUnscaledJaggedness {
+                continents,
+                erosion,
+                raw_ridges,
+                ridges_folded,
+            } => {
+                let program = self.program;
+                let spline = if matches!(
+                    program.nodes[index],
+                    DensityNode::NormalTerrainFactor { .. }
+                ) {
+                    program.terrain_factor.as_ref()
+                } else {
+                    program.terrain_jaggedness.as_ref()
+                }
+                .ok_or(DensityError::TerrainSplineInvariant)?;
+                spline
+                    .sample_with(
+                        |axis| {
+                            let child = match axis {
+                                SplineAxis::Continents => continents,
+                                SplineAxis::Erosion => erosion,
+                                SplineAxis::RawRidges => raw_ridges,
+                                SplineAxis::RidgesFolded => ridges_folded,
+                            };
+                            self.evaluate(child, point, memo, remaining)
+                        },
+                        MAX_SHAPE_VISITS,
+                    )
+                    .map_err(|error| match error {
+                        TerrainSampleError::Coordinate(error) => error,
+                        TerrainSampleError::VisitLimit => DensityError::TerrainSplineVisitLimit,
+                        TerrainSampleError::DepthLimit => DensityError::TerrainSplineDepthLimit,
+                        TerrainSampleError::NonFinite => DensityError::NonFinite { node: index },
+                    })?
+                    .value
             }
             DensityNode::RangeChoice {
                 input,

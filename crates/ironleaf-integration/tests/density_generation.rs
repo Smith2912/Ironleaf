@@ -113,6 +113,149 @@ fn state() -> Result<WorldRandomState, String> {
 }
 
 #[test]
+fn terrain_shape_fields_stage_adjacent_session_chunks_and_preserve_late_failure()
+-> Result<(), String> {
+    use ironleaf_world::{
+        density_program::DensityError,
+        generation::{DensityGenerationError, generate_density_chunk},
+        overworld_shape::{NormalOverworldShape, NormalShapeField as Field},
+    };
+    let mut shape = NormalOverworldShape::new(42).map_err(show)?;
+    let mut credits = WorkCredits {
+        resource_hashes: 7,
+        construction: ConstructionCredits {
+            parent_draws: 512,
+            child_draws: 131072,
+            named_hashes: 1024,
+        },
+    };
+    let sampling = DensityGenerationLimits {
+        maximum_node_visits: 512 * 12,
+        ..limits()
+    };
+    for field in [
+        Field::UnblendedFactor,
+        Field::UnblendedUnscaledJaggedness,
+        Field::UnblendedJaggedness,
+    ] {
+        let root = FixtureRoot::new()?;
+        let mut session = WorldSession::new(store(&root)?, policy()).map_err(show)?;
+        {
+            let mut bound = shape.bind(field, &mut credits).map_err(show)?;
+            let right = generate_density_chunk(spec(0), &mut bound, sampling).map_err(show)?;
+            let left = generate_density_chunk(spec(-1), &mut bound, sampling).map_err(show)?;
+            let report =
+                generate_density_session_chunk(&mut session, spec(-1), &mut bound, sampling)
+                    .map_err(show)?;
+            assert_eq!(
+                (report.samples, report.node_visits, report.entries),
+                (left.samples, left.node_visits, left.snapshot.entries.len())
+            );
+            let before = (
+                session.resident_count(),
+                session.total_entries(),
+                session.step(),
+            );
+            // Refuse on the final right-chunk sample, after prior samples have
+            // completed, without staging any of that chunk or changing left.
+            assert!(matches!(
+                generate_density_session_chunk(
+                    &mut session,
+                    spec(0),
+                    &mut bound,
+                    DensityGenerationLimits {
+                        maximum_node_visits: right.node_visits - 1,
+                        ..sampling
+                    }
+                ),
+                Err(E::Generation(DensityGenerationError::Program(
+                    DensityError::NodeVisitLimit
+                )))
+            ));
+            assert_eq!(
+                (
+                    session.resident_count(),
+                    session.total_entries(),
+                    session.step()
+                ),
+                before
+            );
+            assert!(session.resident(spec(0).position).is_none());
+            {
+                let snapshot = &left.snapshot;
+                for x in 0_u8..16 {
+                    for y in -1..1 {
+                        for z in 0_u8..16 {
+                            let local = ironleaf_world::LocalBlockPos { x, y, z };
+                            let value = snapshot
+                                .entries
+                                .iter()
+                                .find(|entry| entry.0 == local)
+                                .map_or(snapshot.default_state, |entry| entry.1);
+                            assert_eq!(
+                                session.block(BlockPos {
+                                    x: -16 + i32::from(x),
+                                    y,
+                                    z: -16 + i32::from(z)
+                                }),
+                                Ok(value)
+                            );
+                        }
+                    }
+                }
+            }
+            let report =
+                generate_density_session_chunk(&mut session, spec(0), &mut bound, sampling)
+                    .map_err(show)?;
+            assert_eq!(
+                (report.samples, report.node_visits, report.entries),
+                (
+                    right.samples,
+                    right.node_visits,
+                    right.snapshot.entries.len()
+                )
+            );
+            for snapshot in [&left.snapshot, &right.snapshot] {
+                for x in 0_u8..16 {
+                    for y in -1..1 {
+                        for z in 0_u8..16 {
+                            let local = ironleaf_world::LocalBlockPos { x, y, z };
+                            let value = snapshot
+                                .entries
+                                .iter()
+                                .find(|entry| entry.0 == local)
+                                .map_or(snapshot.default_state, |entry| entry.1);
+                            assert_eq!(
+                                session.block(BlockPos {
+                                    x: snapshot.position.x * 16 + i32::from(x),
+                                    y,
+                                    z: -16 + i32::from(z)
+                                }),
+                                Ok(value)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for x in [-1, 0] {
+            session
+                .unload(spec(x).position, UnloadPolicy::DiscardDirty)
+                .map_err(show)?;
+        }
+        let store = session.finish().map_err(show)?;
+        for x in [-1, 0] {
+            assert!(store.read(spec(x).position).map_err(show)?.is_none());
+        }
+    }
+    assert_eq!(
+        (shape.cached_noise_count(), credits.resource_hashes),
+        (7, 0)
+    );
+    Ok(())
+}
+
+#[test]
 fn terrain_offset_depth_stages_actual_session_and_late_budget_failure_is_atomic()
 -> Result<(), String> {
     use ironleaf_world::{
