@@ -6,7 +6,7 @@
 use crate::{
     blended_noise::{BASE3D_LAYERS, Base3dError, NormalOverworldBase3d},
     normal_noise::NormalNoiseError,
-    overworld_underground::FixedUndergroundComponents,
+    overworld_underground::{FixedCavesComponents, FixedUndergroundComponents},
     terrain_offset::{
         MAX_TERRAIN_VISITS, NormalTerrainOffsetSpline, TerrainBuildError, TerrainCoordinate,
         TerrainSampleError, unblended_offset,
@@ -93,6 +93,15 @@ pub enum DensityNode {
     /// Only the private, single-leaf normal-underground owner can bind this.
     /// Its fixed component evaluations share one aggregate remaining budget.
     NormalOverworldUnderground,
+    /// Closed normal cave choice, available only in the exact slide entry.
+    NormalOverworldCaves,
+    /// Selected ConstFirstSampler: alpha0 skips second, alpha1 returns it
+    /// exactly; other alpha values use ordered f32 first+alpha*(second-first).
+    ConstFirstLerp {
+        alpha: usize,
+        first: f32,
+        second: usize,
+    },
     Abs {
         input: usize,
     },
@@ -180,6 +189,7 @@ pub enum DensityError {
     Noise(NormalNoiseError),
     Base3dOwnerRequired,
     UndergroundOwnerRequired,
+    CavesOwnerRequired,
     Base3d(Base3dError),
     TerrainSplineBuild(TerrainBuildError),
     TerrainSplineInvariant,
@@ -192,6 +202,7 @@ pub struct DensityProgram {
     nodes: Vec<DensityNode>,
     root: usize,
     requires_fixed_context: bool,
+    requires_caves_context: bool,
     noise_declarations: usize,
     terrain_offset: Option<NormalTerrainOffsetSpline>,
     terrain_factor: Option<NormalTerrainShapeSpline>,
@@ -212,9 +223,14 @@ impl DensityProgram {
             return Err(DensityError::InvalidRoot);
         }
         let mut requires_fixed_context = false;
+        let mut requires_caves_context = false;
         let mut noise_declarations = 0;
         for (index, node) in nodes.iter().copied().enumerate() {
-            requires_fixed_context |= matches!(node, DensityNode::NormalOverworldUnderground);
+            requires_fixed_context |= matches!(
+                node,
+                DensityNode::NormalOverworldUnderground | DensityNode::NormalOverworldCaves
+            );
+            requires_caves_context |= matches!(node, DensityNode::NormalOverworldCaves);
             noise_declarations += usize::from(matches!(
                 node,
                 DensityNode::Noise { .. }
@@ -254,6 +270,16 @@ impl DensityProgram {
                 | DensityNode::ShiftB { .. }
                 | DensityNode::NormalOverworldBase3d
                 | DensityNode::NormalOverworldUnderground => true,
+                DensityNode::NormalOverworldCaves => true,
+                DensityNode::ConstFirstLerp {
+                    alpha,
+                    first,
+                    second,
+                } => {
+                    child(alpha)?;
+                    child(second)?;
+                    first.is_finite()
+                }
                 DensityNode::ShiftedXzNoise {
                     xz_scale,
                     y_scale,
@@ -397,6 +423,7 @@ impl DensityProgram {
             nodes: owned,
             root,
             requires_fixed_context,
+            requires_caves_context,
             noise_declarations,
             terrain_offset,
             terrain_factor,
@@ -412,7 +439,7 @@ impl DensityProgram {
         state: &'a mut WorldRandomState,
         credits: &mut WorkCredits,
     ) -> Result<BoundDensityProgram<'a>, DensityError> {
-        self.bind_internal(state, None, None, credits)
+        self.bind_internal(state, None, None, None, credits)
     }
 
     /// No Base3D construction or replacement occurs here. A mismatched seed or
@@ -423,7 +450,7 @@ impl DensityProgram {
         base3d: &'a NormalOverworldBase3d,
         credits: &mut WorkCredits,
     ) -> Result<BoundDensityProgram<'a>, DensityError> {
-        self.bind_internal(state, Some(base3d), None, credits)
+        self.bind_internal(state, Some(base3d), None, None, credits)
     }
 
     // Constant-time cached preflight; no new per-bind declaration scan.
@@ -451,7 +478,26 @@ impl DensityProgram {
             return Err(DensityError::Base3d(Base3dError::SeedMismatch));
         }
         components.bind_all(state, base3d, credits)?;
-        self.bind_internal(state, Some(base3d), Some(components), credits)
+        self.bind_internal(state, Some(base3d), Some(components), None, credits)
+    }
+
+    pub(crate) fn bind_fixed_caves<'a>(
+        &'a self,
+        state: &'a mut WorldRandomState,
+        base: &'a NormalOverworldBase3d,
+        components: &'a FixedCavesComponents,
+        credits: &mut WorkCredits,
+    ) -> Result<BoundDensityProgram<'a>, DensityError> {
+        if self.root != 4
+            || self.nodes.as_slice() != crate::overworld_caves::slid_caves_nodes().as_slice()
+        {
+            return Err(DensityError::InvalidParameter { node: 0 });
+        }
+        if base.seed() != state.seed() {
+            return Err(DensityError::Base3d(Base3dError::SeedMismatch));
+        }
+        components.bind_all(state, base, credits)?;
+        self.bind_internal(state, Some(base), None, Some(components), credits)
     }
 
     fn bind_internal<'a>(
@@ -459,10 +505,15 @@ impl DensityProgram {
         state: &'a mut WorldRandomState,
         base3d: Option<&'a NormalOverworldBase3d>,
         fixed_context: Option<&'a FixedUndergroundComponents>,
+        caves_context: Option<&'a FixedCavesComponents>,
         credits: &mut WorkCredits,
     ) -> Result<BoundDensityProgram<'a>, DensityError> {
-        if self.requires_fixed_context && fixed_context.is_none() {
-            return Err(DensityError::UndergroundOwnerRequired);
+        if self.requires_fixed_context && fixed_context.is_none() && caves_context.is_none() {
+            return Err(if self.requires_caves_context {
+                DensityError::CavesOwnerRequired
+            } else {
+                DensityError::UndergroundOwnerRequired
+            });
         }
         if let Some(owner) = base3d {
             if owner.seed() != state.seed() {
@@ -491,6 +542,7 @@ impl DensityProgram {
             state,
             base3d,
             fixed_context,
+            caves_context,
         })
     }
 }
@@ -504,6 +556,7 @@ pub struct BoundDensityProgram<'a> {
     state: &'a mut WorldRandomState,
     base3d: Option<&'a NormalOverworldBase3d>,
     fixed_context: Option<&'a FixedUndergroundComponents>,
+    caves_context: Option<&'a FixedCavesComponents>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -540,7 +593,10 @@ impl BoundDensityProgram<'_> {
         memo: &mut [Option<f32>; MAX_DENSITY_NODES],
         remaining: &mut usize,
     ) -> Result<f32, DensityError> {
-        if self.fixed_context.is_some() || self.program.requires_fixed_context {
+        if self.fixed_context.is_some()
+            || self.caves_context.is_some()
+            || self.program.requires_fixed_context
+        {
             return Err(DensityError::UndergroundOwnerRequired);
         }
         self.evaluate(self.program.root, point, memo, remaining)
@@ -673,6 +729,31 @@ impl BoundDensityProgram<'_> {
             }
             DensityNode::ConstantMultiply { input, factor } => {
                 self.evaluate(input, point, memo, remaining)? * factor
+            }
+            DensityNode::ConstFirstLerp {
+                alpha,
+                first,
+                second,
+            } => {
+                let alpha = self.evaluate(alpha, point, memo, remaining)?;
+                if alpha == 0.0 {
+                    first
+                } else if alpha == 1.0 {
+                    self.evaluate(second, point, memo, remaining)?
+                } else {
+                    first + alpha * (self.evaluate(second, point, memo, remaining)? - first)
+                }
+            }
+            DensityNode::NormalOverworldCaves => {
+                self.caves_context
+                    .ok_or(DensityError::CavesOwnerRequired)?
+                    .sample(
+                        point,
+                        self.state,
+                        self.base3d.ok_or(DensityError::Base3dOwnerRequired)?,
+                        remaining,
+                    )?
+                    .value
             }
             DensityNode::NormalOverworldUnderground => {
                 self.fixed_context

@@ -21,6 +21,27 @@ pub const MAX_UNDERGROUND_NODE_VISITS: usize = 98;
 const MAX_CHILD_BINDS: usize = 5;
 const MAX_BIND_DECLARATIONS: usize = 217;
 const MAX_BIND_NOISE_LOOKUPS: usize = 60;
+#[derive(Debug, Clone, Copy)]
+struct BindingLimits {
+    binds: usize,
+    declarations: usize,
+    lookups: usize,
+}
+const UNDERGROUND_BINDING: BindingLimits = BindingLimits {
+    binds: MAX_CHILD_BINDS,
+    declarations: MAX_BIND_DECLARATIONS,
+    lookups: MAX_BIND_NOISE_LOOKUPS,
+};
+const CAVES_BINDING: BindingLimits = BindingLimits {
+    binds: 6,
+    declarations: 267,
+    lookups: 73,
+};
+const CAVES_SETUP: BindingLimits = BindingLimits {
+    binds: 7,
+    declarations: 317,
+    lookups: 88,
+};
 
 #[derive(Debug, Clone, Copy)]
 struct Bounds {
@@ -116,7 +137,11 @@ struct BindingWork {
     noise_lookups: usize,
 }
 impl BindingWork {
-    fn record(&mut self, program: &DensityProgram) -> Result<(), DensityError> {
+    fn record(
+        &mut self,
+        program: &DensityProgram,
+        limits: BindingLimits,
+    ) -> Result<(), DensityError> {
         let (fixed, declarations, lookups) = program.fixed_binding_shape();
         if fixed {
             return Err(DensityError::UndergroundOwnerRequired);
@@ -124,9 +149,9 @@ impl BindingWork {
         self.child_binds += 1;
         self.declarations += declarations;
         self.noise_lookups += lookups;
-        if self.child_binds > MAX_CHILD_BINDS
-            || self.declarations > MAX_BIND_DECLARATIONS
-            || self.noise_lookups > MAX_BIND_NOISE_LOOKUPS
+        if self.child_binds > limits.binds
+            || self.declarations > limits.declarations
+            || self.noise_lookups > limits.lookups
         {
             return Err(DensityError::InvalidParameter { node: 0 });
         }
@@ -139,6 +164,7 @@ struct Point<'a> {
     base: &'a NormalOverworldBase3d,
     remaining: &'a mut usize,
     bindings: BindingWork,
+    limits: BindingLimits,
 }
 pub(crate) struct UndergroundSample {
     pub(crate) value: f32,
@@ -162,6 +188,16 @@ fn zero_work() -> WorkCredits {
         },
     }
 }
+fn sample_part(
+    program: &DensityProgram,
+    memo: &mut [Option<f32>; MAX_DENSITY_NODES],
+    p: &mut Point<'_>,
+) -> Result<f32, DensityError> {
+    p.bindings.record(program, p.limits)?;
+    program
+        .bind_with_base3d(p.state, p.base, &mut zero_work())?
+        .sample_fixed_component(p.point, memo, p.remaining)
+}
 
 #[derive(Debug)]
 pub(crate) struct FixedUndergroundComponents {
@@ -176,7 +212,9 @@ impl FixedUndergroundComponents {
             if program.fixed_binding_shape().1 != expected {
                 return Err(ClimateBuildError::InvalidDerivedParameter);
             }
-            total.record(program).map_err(ClimateBuildError::Program)?;
+            total
+                .record(program, UNDERGROUND_BINDING)
+                .map_err(ClimateBuildError::Program)?;
         }
         Ok(Self { programs, bounds })
     }
@@ -199,11 +237,39 @@ impl FixedUndergroundComponents {
         memo: &mut [Option<f32>; MAX_DENSITY_NODES],
         p: &mut Point<'_>,
     ) -> Result<f32, DensityError> {
-        let program = &self.programs[index];
-        p.bindings.record(program)?;
-        program
-            .bind_with_base3d(p.state, p.base, &mut zero_work())?
-            .sample_fixed_component(p.point, memo, p.remaining)
+        sample_part(&self.programs[index], memo, p)
+    }
+    fn body(
+        &self,
+        inputs: &mut [Option<f32>; MAX_DENSITY_NODES],
+        cave: &mut [Option<f32>; MAX_DENSITY_NODES],
+        two: &mut [Option<f32>; MAX_DENSITY_NODES],
+        p: &mut Point<'_>,
+    ) -> Result<f32, DensityError> {
+        charge(p.remaining)?; // final Max, before its left child
+        charge(p.remaining)?; // outer Min
+        charge(p.remaining)?; // inner Min
+        let mut value = self.part(0, inputs, p)?;
+        if value > self.bounds.entrance_lower {
+            value = lo(value, self.part(1, cave, p)?);
+        }
+        if value > self.bounds.spaghetti_roughness_lower {
+            charge(p.remaining)?; // Add: 2D first, then shared roughness
+            let spaghetti = self.part(2, two, p)?;
+            let roughness = self.part(3, cave, p)?;
+            let sum = spaghetti + roughness;
+            if !sum.is_finite() {
+                return Err(DensityError::NonFinite { node: 0 });
+            }
+            value = lo(value, sum);
+        }
+        if value < self.bounds.pillars_upper {
+            value = hi(value, self.part(4, inputs, p)?);
+        }
+        if !value.is_finite() {
+            return Err(DensityError::NonFinite { node: 0 });
+        }
+        Ok(value)
     }
     pub(crate) fn sample(
         &self,
@@ -221,30 +287,81 @@ impl FixedUndergroundComponents {
             base,
             remaining,
             bindings: BindingWork::default(),
+            limits: UNDERGROUND_BINDING,
         };
-        charge(p.remaining)?; // final Max, before its left child
-        charge(p.remaining)?; // outer Min
-        charge(p.remaining)?; // inner Min
-        let mut value = self.part(0, &mut inputs, &mut p)?;
-        if value > self.bounds.entrance_lower {
-            value = lo(value, self.part(1, &mut cave, &mut p)?);
+        let value = self.body(&mut inputs, &mut cave, &mut two, &mut p)?;
+        Ok(UndergroundSample {
+            value,
+            #[cfg(test)]
+            bindings: p.bindings,
+        })
+    }
+}
+
+/// Closed cave-choice inputs. Neither caller programs nor contexts are public.
+#[derive(Debug)]
+pub(crate) struct FixedCavesComponents {
+    underground: FixedUndergroundComponents,
+    roots: [DensityProgram; 2],
+}
+impl FixedCavesComponents {
+    fn new(
+        underground: FixedUndergroundComponents,
+        roots: [DensityProgram; 2],
+    ) -> Result<Self, ClimateBuildError> {
+        let mut work = BindingWork::default();
+        for program in underground.programs.iter().chain(roots.iter()) {
+            work.record(program, CAVES_SETUP)
+                .map_err(ClimateBuildError::Program)?;
         }
-        if value > self.bounds.spaghetti_roughness_lower {
-            charge(p.remaining)?; // Add: 2D first, then shared roughness
-            let spaghetti = self.part(2, &mut two, &mut p)?;
-            let roughness = self.part(3, &mut cave, &mut p)?;
-            let sum = spaghetti + roughness;
-            if !sum.is_finite() {
-                return Err(DensityError::NonFinite { node: 0 });
-            }
-            value = lo(value, sum);
+        if roots[0].fixed_binding_shape() != (false, 50, 13)
+            || roots[1].fixed_binding_shape() != (false, 50, 15)
+        {
+            return Err(ClimateBuildError::InvalidDerivedParameter);
         }
-        if value < self.bounds.pillars_upper {
-            value = hi(value, self.part(4, &mut inputs, &mut p)?);
+        Ok(Self { underground, roots })
+    }
+    pub(crate) fn bind_all(
+        &self,
+        state: &mut WorldRandomState,
+        base: &NormalOverworldBase3d,
+        credits: &mut WorkCredits,
+    ) -> Result<(), DensityError> {
+        self.underground.bind_all(state, base, credits)?;
+        for program in &self.roots {
+            program.bind_with_base3d(state, base, credits)?;
         }
-        if !value.is_finite() {
-            return Err(DensityError::NonFinite { node: 0 });
-        }
+        Ok(())
+    }
+    pub(crate) fn sample(
+        &self,
+        point: [i32; 3],
+        state: &mut WorldRandomState,
+        base: &NormalOverworldBase3d,
+        remaining: &mut usize,
+    ) -> Result<UndergroundSample, DensityError> {
+        let mut inputs = [None; MAX_DENSITY_NODES];
+        let mut cave = [None; MAX_DENSITY_NODES];
+        let mut two = [None; MAX_DENSITY_NODES];
+        let mut p = Point {
+            point,
+            state,
+            base,
+            remaining,
+            bindings: BindingWork::default(),
+            limits: CAVES_BINDING,
+        };
+        charge(p.remaining)?; // RangeChoice, before its sloped selector
+        let selector = sample_part(&self.roots[0], &mut inputs, &mut p)?;
+        let value = if (-1000000.0_f32..1.5625_f32).contains(&selector) {
+            // Prefix identity is verified while constructing this fixed owner.
+            // Some/None values belong to exactly this point and canonical seed.
+            cave[..22].copy_from_slice(&inputs[..22]);
+            sample_part(&self.roots[1], &mut cave, &mut p)?
+        } else {
+            self.underground
+                .body(&mut inputs, &mut cave, &mut two, &mut p)?
+        };
         Ok(UndergroundSample {
             value,
             #[cfg(test)]
@@ -265,53 +382,108 @@ pub struct NormalOverworldUnderground {
     state: WorldRandomState,
     base: NormalOverworldBase3d,
 }
+struct PreparedUndergroundOwner {
+    entry: DensityProgram,
+    components: FixedUndergroundComponents,
+    state: WorldRandomState,
+    caves_roots: Option<[DensityProgram; 2]>,
+}
+fn prepare_underground_owner(
+    seed: i64,
+    for_caves: bool,
+) -> Result<PreparedUndergroundOwner, UndergroundBuildError> {
+    let input = UndergroundBuildError::Inputs;
+    let cave = prepare_underground_caves().map_err(input)?;
+    let inputs = prepare_underground_inputs(true).map_err(input)?;
+    let two = prepare_underground_spaghetti(true).map_err(input)?;
+    let bound = bounds(
+        cave.bounds,
+        inputs
+            .radii
+            .ok_or(ClimateBuildError::InvalidDerivedParameter)
+            .map_err(input)?,
+        two.output_range
+            .ok_or(ClimateBuildError::InvalidDerivedParameter)
+            .map_err(input)?,
+    )
+    .map_err(input)?;
+    let program = |nodes: &[N], root| {
+        DensityProgram::new(nodes, root)
+            .map_err(ClimateBuildError::Program)
+            .map_err(input)
+    };
+    let programs = [
+        program(&inputs.nodes, 34)?,
+        program(&cave.nodes, 47)?,
+        two.program,
+        program(&cave.nodes, 30)?,
+        program(&inputs.nodes, 49)?,
+    ];
+    let components = FixedUndergroundComponents::new(programs, bound).map_err(input)?;
+    let caves_roots = if for_caves {
+        if inputs.nodes[..22] != cave.nodes[..22] {
+            return Err(input(ClimateBuildError::InvalidDerivedParameter));
+        }
+        Some([program(&inputs.nodes, 21)?, program(&cave.nodes, 49)?])
+    } else {
+        None
+    };
+    let entry = if for_caves {
+        program(&crate::overworld_caves::slid_caves_nodes(), 4)?
+    } else {
+        program(&[N::NormalOverworldUnderground], 0)?
+    };
+    let mut definitions = Vec::new();
+    definitions
+        .try_reserve_exact(23)
+        .map_err(|_| input(ClimateBuildError::AllocationCapacity))?;
+    // The cave prefix supplies the actual seven common canonical plans
+    // used for its range witness. Inputs' same seven factories are omitted;
+    // its FIVE consumed noise plans and all FOUR 2D plans remain exact.
+    definitions.extend(cave.definitions);
+    definitions.extend(inputs.definitions.into_iter().skip(7));
+    definitions.extend(two.definitions);
+    let state = WorldRandomState::new(seed, DimensionScope::Overworld, false, definitions, 0)
+        .map_err(ClimateBuildError::State)
+        .map_err(input)?;
+    Ok(PreparedUndergroundOwner {
+        entry,
+        components,
+        state,
+        caves_roots,
+    })
+}
+pub(crate) struct PreparedSlidCaves {
+    pub(crate) entry: DensityProgram,
+    pub(crate) components: FixedCavesComponents,
+    pub(crate) state: WorldRandomState,
+}
+pub(crate) fn prepare_slid_caves_owner(
+    seed: i64,
+) -> Result<PreparedSlidCaves, UndergroundBuildError> {
+    let p = prepare_underground_owner(seed, true)?;
+    let roots = p.caves_roots.ok_or(UndergroundBuildError::Inputs(
+        ClimateBuildError::InvalidDerivedParameter,
+    ))?;
+    let components =
+        FixedCavesComponents::new(p.components, roots).map_err(UndergroundBuildError::Inputs)?;
+    Ok(PreparedSlidCaves {
+        entry: p.entry,
+        components,
+        state: p.state,
+    })
+}
 impl NormalOverworldUnderground {
     pub const fn name() -> &'static str {
         "ironleaf:overworld/caves/underground"
     }
     pub fn new(seed: i64, credits: &mut Base3dCredits) -> Result<Self, UndergroundBuildError> {
-        let input = UndergroundBuildError::Inputs;
-        let cave = prepare_underground_caves().map_err(input)?;
-        let inputs = prepare_underground_inputs(true).map_err(input)?;
-        let two = prepare_underground_spaghetti(true).map_err(input)?;
-        let bound = bounds(
-            cave.bounds,
-            inputs
-                .radii
-                .ok_or(ClimateBuildError::InvalidDerivedParameter)
-                .map_err(input)?,
-            two.output_range
-                .ok_or(ClimateBuildError::InvalidDerivedParameter)
-                .map_err(input)?,
-        )
-        .map_err(input)?;
-        let program = |nodes: &[N], root| {
-            DensityProgram::new(nodes, root)
-                .map_err(ClimateBuildError::Program)
-                .map_err(input)
-        };
-        let programs = [
-            program(&inputs.nodes, 34)?,
-            program(&cave.nodes, 47)?,
-            two.program,
-            program(&cave.nodes, 30)?,
-            program(&inputs.nodes, 49)?,
-        ];
-        let components = FixedUndergroundComponents::new(programs, bound).map_err(input)?;
-        let entry = program(&[N::NormalOverworldUnderground], 0)?;
-        let mut definitions = Vec::new();
-        definitions
-            .try_reserve_exact(23)
-            .map_err(|_| input(ClimateBuildError::AllocationCapacity))?;
-        // The cave prefix supplies the actual seven common canonical plans
-        // used for its range witness. Inputs' same seven factories are omitted;
-        // its FIVE consumed noise plans and all FOUR 2D plans remain exact.
-        definitions.extend(cave.definitions);
-        definitions.extend(inputs.definitions.into_iter().skip(7));
-        definitions.extend(two.definitions);
-        let state = WorldRandomState::new(seed, DimensionScope::Overworld, false, definitions, 0)
-            .map_err(ClimateBuildError::State)
-            .map_err(input)?;
+        let PreparedUndergroundOwner {
+            entry,
+            components,
+            state,
+            ..
+        } = prepare_underground_owner(seed, false)?;
         let base =
             NormalOverworldBase3d::new(seed, credits).map_err(UndergroundBuildError::Base3d)?;
         Ok(Self {
@@ -389,6 +561,217 @@ mod tests {
             bounds,
         )
         .map_err(show)
+    }
+    #[test]
+    fn slid_caves_private_choice_prefix_clips_and_separate_work_bounds() -> Result<(), String> {
+        let cave = prepare_underground_caves().map_err(show)?;
+        let inputs = prepare_underground_inputs(true).map_err(show)?;
+        let two = prepare_underground_spaghetti(true).map_err(show)?;
+        assert_eq!(&inputs.nodes[..22], &cave.nodes[..22]);
+        let bound = bounds(
+            cave.bounds,
+            inputs.radii.ok_or("radii")?,
+            two.output_range.ok_or("range")?,
+        )
+        .map_err(show)?;
+        let mut prepared = prepare_slid_caves_owner(0).map_err(show)?;
+        let base = NormalOverworldBase3d::new(0, &mut base_work()).map_err(show)?;
+        let mut credits = WorkCredits {
+            resource_hashes: 23,
+            construction: ConstructionCredits {
+                parent_draws: 512,
+                child_draws: 131072,
+                named_hashes: 1024,
+            },
+        };
+        prepared
+            .entry
+            .bind_fixed_caves(
+                &mut prepared.state,
+                &base,
+                &prepared.components,
+                &mut credits,
+            )
+            .map_err(show)?;
+        assert_eq!(
+            (prepared.state.cached_noise_count(), credits.resource_hashes),
+            (23, 0)
+        );
+        let mut total = BindingWork::default();
+        for program in prepared
+            .components
+            .underground
+            .programs
+            .iter()
+            .chain(prepared.components.roots.iter())
+        {
+            total.record(program, CAVES_SETUP).map_err(show)?;
+        }
+        assert_eq!(
+            total,
+            BindingWork {
+                child_binds: 7,
+                declarations: 317,
+                noise_lookups: 88
+            }
+        );
+        for point in [[0, -64, 0], [-16, 0, 16], [16, 250, -1]] {
+            let mut remaining = 98;
+            let sampled = prepared
+                .components
+                .sample(point, &mut prepared.state, &base, &mut remaining)
+                .map_err(show)?;
+            assert!(sampled.value.is_finite());
+            assert!(
+                sampled.bindings.child_binds <= 6
+                    && sampled.bindings.declarations <= 267
+                    && sampled.bindings.noise_lookups <= 73
+            );
+        }
+        let entry =
+            DensityProgram::new(&crate::overworld_caves::slid_caves_nodes(), 4).map_err(show)?;
+        let mut state =
+            WorldRandomState::new(0, DimensionScope::Overworld, false, vec![], 0).map_err(show)?;
+        let p = |nodes: &[N], root| DensityProgram::new(nodes, root).map_err(show);
+        let thresholds = [-1000000.0_f32, 1.5625_f32];
+        for threshold in thresholds {
+            let bits = threshold.to_bits();
+            let neighbors = if threshold < 0.0 {
+                [
+                    f32::from_bits(bits + 1),
+                    threshold,
+                    f32::from_bits(bits - 1),
+                ]
+            } else {
+                [
+                    f32::from_bits(bits - 1),
+                    threshold,
+                    f32::from_bits(bits + 1),
+                ]
+            };
+            for selector in neighbors {
+                let mut a = [N::Constant(0.0); 50];
+                a[21] = N::Constant(selector);
+                let mut b = a;
+                b[48] = N::Constant(2.0);
+                b[49] = N::Add {
+                    left: 21,
+                    right: 48,
+                };
+                let components = FixedCavesComponents {
+                    underground: fake(
+                        Bounds {
+                            entrance_lower: -2.0,
+                            spaghetti_roughness_lower: -2.0,
+                            pillars_upper: 2.0,
+                            ..bound
+                        },
+                        false,
+                        1.0,
+                    )?,
+                    roots: [p(&a, 21)?, p(&b, 49)?],
+                };
+                let inside = (-1000000.0_f32..1.5625_f32).contains(&selector);
+                // Selector prefix is copied: Surface's selector21 is cached,
+                // not visited twice. Under branch reuses the same input memo.
+                let visits = if inside { 9 } else { 18 };
+                let mut b = entry
+                    .bind_fixed_caves(&mut state, &base, &components, &mut zero_work())
+                    .map_err(show)?;
+                let actual = b.sample([0; 3], visits).map_err(show)?;
+                assert_eq!(
+                    (actual.value.to_bits(), actual.node_visits),
+                    (
+                        (if inside { selector + 2.0_f32 } else { 1.0_f32 }).to_bits(),
+                        visits
+                    )
+                );
+                assert_eq!(
+                    b.sample([0; 3], visits - 1),
+                    Err(DensityError::NodeVisitLimit)
+                );
+            }
+        }
+        let mut a = [N::Constant(0.0); 50];
+        a[20] = N::Constant(f32::MAX);
+        a[21] = N::Cube { input: 20 };
+        let clipped = FixedCavesComponents {
+            underground: fake(bound, true, 1.0)?,
+            roots: [p(&a, 21)?, p(&a, 49)?],
+        };
+        let mut b = entry
+            .bind_fixed_caves(&mut state, &base, &clipped, &mut zero_work())
+            .map_err(show)?;
+        for (y, visits, value) in [
+            (-65, 2, 0.1171875_f32),
+            (-64, 2, 0.1171875),
+            (256, 4, -0.078125),
+            (320, 4, -0.078125),
+        ] {
+            let actual = b.sample([0, y, 0], visits).map_err(show)?;
+            assert_eq!(
+                (actual.value.to_bits(), actual.node_visits),
+                (value.to_bits(), visits)
+            );
+            assert_eq!(
+                b.sample([0, y, 0], visits - 1),
+                Err(DensityError::NodeVisitLimit)
+            );
+        }
+        assert!(matches!(
+            b.sample([0, 0, 0], 103),
+            Err(DensityError::NonFinite { node: 21 })
+        ));
+        let mut credits = WorkCredits {
+            resource_hashes: 23,
+            construction: ConstructionCredits {
+                parent_draws: 512,
+                child_draws: 131072,
+                named_hashes: 1024,
+            },
+        };
+        let before = credits;
+        assert!(matches!(
+            entry.bind(&mut state, &mut credits),
+            Err(DensityError::CavesOwnerRequired)
+        ));
+        let wrong = NormalOverworldBase3d::new(1, &mut base_work()).map_err(show)?;
+        assert!(matches!(
+            entry.bind_fixed_caves(&mut state, &wrong, &clipped, &mut credits),
+            Err(DensityError::Base3d(Base3dError::SeedMismatch))
+        ));
+        let mut wrong_shape = crate::overworld_caves::slid_caves_nodes();
+        wrong_shape[3] = N::ConstFirstLerp {
+            alpha: 1,
+            first: 0.0,
+            second: 2,
+        };
+        assert!(matches!(
+            p(&wrong_shape, 4)?.bind_fixed_caves(&mut state, &base, &clipped, &mut credits),
+            Err(DensityError::InvalidParameter { node: 0 })
+        ));
+        assert!(matches!(
+            entry.bind_fixed_underground(&mut state, &base, &clipped.underground, &mut credits),
+            Err(DensityError::InvalidParameter { node: 0 })
+        ));
+        assert_eq!(credits, before);
+        assert_eq!(state.cached_noise_count(), 0);
+        let mut recursive = [N::Constant(0.0); 50];
+        recursive[0] = N::NormalOverworldCaves;
+        assert!(
+            FixedUndergroundComponents::new(
+                [
+                    p(&recursive, 0)?,
+                    p(&recursive, 0)?,
+                    p(&[N::Constant(0.0); 17], 0)?,
+                    p(&recursive, 0)?,
+                    p(&recursive, 0)?
+                ],
+                bound
+            )
+            .is_err()
+        );
+        Ok(())
     }
     #[test]
     fn full_underground_private_guards_layout_memo_and_overhead_contracts() -> Result<(), String> {

@@ -19,6 +19,7 @@ pub mod normal_deviation;
 pub mod normal_factor;
 pub mod normal_noise;
 pub mod overworld_cave_entrances;
+pub mod overworld_caves;
 pub mod overworld_climate;
 pub mod overworld_router;
 pub mod overworld_shape;
