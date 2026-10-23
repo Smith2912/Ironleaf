@@ -89,6 +89,30 @@ pub enum DensityNode {
     },
     /// An immutable, seed-checked separately owned accepted scalar Base3D.
     NormalOverworldBase3d,
+    Abs {
+        input: usize,
+    },
+    /// Asserted MinSampler contract, not universal min for unproved bounds.
+    /// Canonical fixed owners derive right_minimum from the same noise plans.
+    /// At left<=right_minimum return left (including its zero sign) unchanged.
+    MinWithRightLowerBound {
+        left: usize,
+        right: usize,
+        right_minimum: f32,
+    },
+    /// Asserted MaxSampler contract, not universal max for unproved bounds.
+    /// At left>=right_maximum return left; otherwise use Java's zero tie.
+    MaxWithRightUpperBound {
+        left: usize,
+        right: usize,
+        right_maximum: f32,
+    },
+    /// Selected 3D spaghetti rarity intervals, scaled noise then abs. This is
+    /// not arbitrary interval selection or the distinct 2D rarity mapping.
+    Spaghetti3dRarityNoise {
+        key: ResourceKey,
+        input: usize,
+    },
     Clamp {
         input: usize,
         minimum: f32,
@@ -224,6 +248,28 @@ impl DensityProgram {
                 } => {
                     child(input)?;
                     minimum.is_finite() && maximum.is_finite() && minimum <= maximum
+                }
+                DensityNode::MinWithRightLowerBound {
+                    left,
+                    right,
+                    right_minimum,
+                } => {
+                    child(left)?;
+                    child(right)?;
+                    right_minimum.is_finite()
+                }
+                DensityNode::MaxWithRightUpperBound {
+                    left,
+                    right,
+                    right_maximum,
+                } => {
+                    child(left)?;
+                    child(right)?;
+                    right_maximum.is_finite()
+                }
+                DensityNode::Spaghetti3dRarityNoise { input, .. } | DensityNode::Abs { input } => {
+                    child(input)?;
+                    true
                 }
                 DensityNode::ConstantMultiply { input, factor } => {
                     child(input)?;
@@ -367,7 +413,8 @@ impl DensityProgram {
             if let DensityNode::Noise { key, .. }
             | DensityNode::ShiftedXzNoise { key, .. }
             | DensityNode::ShiftA { key }
-            | DensityNode::ShiftB { key } = node
+            | DensityNode::ShiftB { key }
+            | DensityNode::Spaghetti3dRarityNoise { key, .. } = node
             {
                 state.noise(*key, credits).map_err(DensityError::State)?;
             }
@@ -553,6 +600,74 @@ impl BoundDensityProgram<'_> {
                     .sample_scalar(point, BASE3D_LAYERS)
                     .map_err(DensityError::Base3d)?
                     .value
+            }
+            DensityNode::Abs { input } => self.evaluate(input, point, memo, remaining)?.abs(),
+            DensityNode::MinWithRightLowerBound {
+                left,
+                right,
+                right_minimum,
+            } => {
+                let a = self.evaluate(left, point, memo, remaining)?;
+                if a <= right_minimum {
+                    a
+                } else {
+                    let b = self.evaluate(right, point, memo, remaining)?;
+                    if a == 0.0 && b == 0.0 {
+                        f32::from_bits(a.to_bits() | b.to_bits())
+                    } else if a < b {
+                        a
+                    } else {
+                        b
+                    }
+                }
+            }
+            DensityNode::MaxWithRightUpperBound {
+                left,
+                right,
+                right_maximum,
+            } => {
+                let a = self.evaluate(left, point, memo, remaining)?;
+                if a >= right_maximum {
+                    a
+                } else {
+                    let b = self.evaluate(right, point, memo, remaining)?;
+                    if a == 0.0 && b == 0.0 {
+                        f32::from_bits(a.to_bits() & b.to_bits())
+                    } else if a > b {
+                        a
+                    } else {
+                        b
+                    }
+                }
+            }
+            DensityNode::Spaghetti3dRarityNoise { key, input } => {
+                let selector = self.evaluate(input, point, memo, remaining)?;
+                let rarity = if selector < -0.5 {
+                    0.75_f32
+                } else if selector < 0.0 {
+                    1.0
+                } else if selector < 0.5 {
+                    1.5
+                } else {
+                    2.0
+                };
+                let scale = 1.0_f64 / f64::from(rarity);
+                let mut zero = WorkCredits {
+                    resource_hashes: 0,
+                    construction: ConstructionCredits {
+                        parent_draws: 0,
+                        child_draws: 0,
+                        named_hashes: 0,
+                    },
+                };
+                let value = self
+                    .state
+                    .noise(key, &mut zero)
+                    .map_err(DensityError::State)?
+                    .sampler
+                    .sample(point.map(|v| f64::from(v) * scale))
+                    .map_err(DensityError::Noise)?;
+                (value * rarity).abs()
             }
             DensityNode::Clamp {
                 input,

@@ -19,73 +19,74 @@ pub enum SlopedCheeseBuildError {
 /// Exactly 22 selected scalar nodes. Keep the general product's depth sum on
 /// the left; keep quarter-negative and constant *4 as separate rounded steps.
 pub fn normal_sloped_cheese_program() -> Result<DensityProgram, ClimateBuildError> {
+    DensityProgram::new(&normal_sloped_cheese_nodes()?, 21).map_err(ClimateBuildError::Program)
+}
+
+/// The same accepted 22-node table, shared privately with the entrance stage.
+pub(crate) fn normal_sloped_cheese_nodes() -> Result<[N; 22], ClimateBuildError> {
     let [a, b, c, d, e, f, g, h] = normal_router_nodes()?;
-    DensityProgram::new(
-        &[
-            a,
-            b,
-            c,
-            d,
-            e,
-            f,
-            g,
-            h,
-            N::NormalTerrainOffset {
-                continents: 4,
-                erosion: 5,
-                ridges_folded: 7,
-            },
-            N::YGradient {
-                from_y: -64,
-                to_y: 320,
-                from_value: 1.5,
-                to_value: -1.5,
-            },
-            N::Add { left: 9, right: 8 },
-            N::NormalTerrainFactor {
-                continents: 4,
-                erosion: 5,
-                raw_ridges: 6,
-                ridges_folded: 7,
-            },
-            N::NormalUnscaledJaggedness {
-                continents: 4,
-                erosion: 5,
-                raw_ridges: 6,
-                ridges_folded: 7,
-            },
-            N::Noise {
-                key: ResourceKey::new("minecraft:jagged").map_err(ClimateBuildError::Key)?,
-                xz_scale: 1500.0,
-                y_scale: 0.0,
-            },
-            N::HalfNegative { input: 13 },
-            N::Multiply {
-                left: 12,
-                right: 14,
-            },
-            N::Add {
-                left: 10,
-                right: 15,
-            },
-            N::Multiply {
-                left: 16,
-                right: 11,
-            },
-            N::QuarterNegative { input: 17 },
-            N::ConstantMultiply {
-                input: 18,
-                factor: 4.0,
-            },
-            N::NormalOverworldBase3d,
-            N::Add {
-                left: 19,
-                right: 20,
-            },
-        ],
-        21,
-    )
-    .map_err(ClimateBuildError::Program)
+    Ok([
+        a,
+        b,
+        c,
+        d,
+        e,
+        f,
+        g,
+        h,
+        N::NormalTerrainOffset {
+            continents: 4,
+            erosion: 5,
+            ridges_folded: 7,
+        },
+        N::YGradient {
+            from_y: -64,
+            to_y: 320,
+            from_value: 1.5,
+            to_value: -1.5,
+        },
+        N::Add { left: 9, right: 8 },
+        N::NormalTerrainFactor {
+            continents: 4,
+            erosion: 5,
+            raw_ridges: 6,
+            ridges_folded: 7,
+        },
+        N::NormalUnscaledJaggedness {
+            continents: 4,
+            erosion: 5,
+            raw_ridges: 6,
+            ridges_folded: 7,
+        },
+        N::Noise {
+            key: ResourceKey::new("minecraft:jagged").map_err(ClimateBuildError::Key)?,
+            xz_scale: 1500.0,
+            y_scale: 0.0,
+        },
+        N::HalfNegative { input: 13 },
+        N::Multiply {
+            left: 12,
+            right: 14,
+        },
+        N::Add {
+            left: 10,
+            right: 15,
+        },
+        N::Multiply {
+            left: 16,
+            right: 11,
+        },
+        N::QuarterNegative { input: 17 },
+        N::ConstantMultiply {
+            input: 18,
+            factor: 4.0,
+        },
+        N::NormalOverworldBase3d,
+        N::Add {
+            left: 19,
+            right: 20,
+        },
+    ])
 }
 
 #[derive(Debug)]
