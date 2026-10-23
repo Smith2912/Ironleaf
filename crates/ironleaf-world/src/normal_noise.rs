@@ -129,3 +129,45 @@ impl SuppliedNormalNoise {
         self.stack.sample_xz(x, z).map_err(NormalNoiseError::Stack)
     }
 }
+
+impl SuppliedNormalNoise {
+    /// Fixed normal main corner frame for a plain noise leaf. Supplied state
+    /// and explicit scales carry no seed, terrain phase or Java-output proof.
+    pub fn sample_normal_corners(
+        &self,
+        position: ironleaf_model::ChunkPos,
+        xz_scale: f64,
+        y_scale: f64,
+        limits: crate::normal_corner_volume::NormalCornerLimits,
+    ) -> Result<
+        crate::normal_corner_volume::NormalNoiseLattice,
+        crate::normal_corner_volume::NormalCornerError,
+    > {
+        self.stack.sample_normal_fixed(
+            crate::normal_corner_volume::CornerFrame::main(position)?,
+            xz_scale,
+            y_scale,
+            1.0_f32,
+            limits,
+        )
+    }
+
+    /// Raw ShiftB input plane: [worldZ,worldX,0], fixed .25/.25 and amplitude4
+    /// applied to each layer before accumulation. No broadcast or phase cast.
+    pub fn sample_shift_b_input(
+        &self,
+        position: ironleaf_model::ChunkPos,
+        limits: crate::normal_corner_volume::NormalCornerLimits,
+    ) -> Result<
+        crate::normal_corner_volume::NormalNoiseLattice,
+        crate::normal_corner_volume::NormalCornerError,
+    > {
+        self.stack.sample_normal_fixed(
+            crate::normal_corner_volume::CornerFrame::shift_b(position)?,
+            0.25_f64,
+            0.25_f64,
+            4.0_f32,
+            limits,
+        )
+    }
+}

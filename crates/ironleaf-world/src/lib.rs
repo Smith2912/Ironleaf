@@ -16,6 +16,7 @@ pub mod java_numeric;
 pub mod named_octave_seed;
 pub mod noise_octaves;
 pub mod normal_block_interpolation;
+pub mod normal_corner_volume;
 pub mod normal_deviation;
 pub mod normal_factor;
 pub mod normal_noise;

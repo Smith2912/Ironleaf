@@ -183,3 +183,128 @@ fn admit_point(point: [f64; 3]) -> Result<(), OctaveError> {
     }
     Ok(())
 }
+
+impl NoiseOctaves {
+    pub(crate) fn sample_normal_fixed(
+        &self,
+        frame: crate::normal_corner_volume::CornerFrame,
+        xz_scale: f64,
+        y_scale: f64,
+        source_amplitude: f32,
+        limits: crate::normal_corner_volume::NormalCornerLimits,
+    ) -> Result<
+        crate::normal_corner_volume::NormalNoiseLattice,
+        crate::normal_corner_volume::NormalCornerError,
+    > {
+        use crate::normal_corner_volume::{
+            NormalCornerError as E, NormalCornerWork, NormalNoiseLattice,
+        };
+        if !xz_scale.is_finite() || !y_scale.is_finite() || !source_amplitude.is_finite() {
+            return Err(E::InvalidScale);
+        }
+        let expected = frame.preflight(self.count, limits)?;
+        let mut work = NormalCornerWork::default();
+        // Fixed1280-byte coefficient payload, separate from output heap limits.
+        // Preflight all layers without storing/copying their sampler states.
+        let mut scaled_xz = [0.0_f64; MAX_NOISE_LAYERS];
+        let mut scaled_y = [0.0_f64; MAX_NOISE_LAYERS];
+        let mut weights = [0.0_f32; MAX_NOISE_LAYERS];
+        let last = frame.last();
+        for (index, slot) in self.layers[..self.count].iter().enumerate() {
+            let layer = slot.as_ref().ok_or(E::MissingLayer { layer: index })?;
+            scaled_xz[index] = xz_scale * layer.frequency;
+            scaled_y[index] = y_scale * layer.frequency;
+            weights[index] = source_amplitude * layer.amplitude;
+            if !scaled_xz[index].is_finite() || !scaled_y[index].is_finite() {
+                return Err(E::ScaledFrequency { layer: index });
+            }
+            if !weights[index].is_finite() {
+                return Err(E::ScaledAmplitude { layer: index });
+            }
+            work.parameter_sets += 1;
+            for (axis, last_coordinate) in last.into_iter().enumerate() {
+                let scale = if axis == 1 {
+                    scaled_y[index]
+                } else {
+                    scaled_xz[index]
+                };
+                for endpoint in [frame.origin[axis], last_coordinate] {
+                    let coordinate = f64::from(endpoint) * scale;
+                    let source = if !coordinate.is_finite() {
+                        Some(NoiseError::NonFiniteCoordinate)
+                    } else if coordinate.abs() > MAX_NOISE_COORDINATE {
+                        Some(NoiseError::CoordinateLimit)
+                    } else {
+                        None
+                    };
+                    if let Some(source) = source {
+                        return Err(E::LayerNoise {
+                            layer: index,
+                            source,
+                        });
+                    }
+                    work.coordinate_admissions += 1;
+                }
+            }
+        }
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(frame.count())
+            .map_err(|_| E::AllocationCapacity)?;
+        values.resize(frame.count(), 0.0_f32);
+        work.output_values = frame.count();
+        for (layer_index, slot) in self.layers[..self.count].iter().enumerate() {
+            let layer = slot
+                .as_ref()
+                .ok_or(E::MissingLayer { layer: layer_index })?;
+            for z in 0..frame.sizes[2] {
+                for x in 0..frame.sizes[0] {
+                    for y in 0..frame.sizes[1] {
+                        let block = frame.point(x, y, z);
+                        let point = [
+                            f64::from(block[0]) * scaled_xz[layer_index],
+                            f64::from(block[1]) * scaled_y[layer_index],
+                            f64::from(block[2]) * scaled_xz[layer_index],
+                        ];
+                        let index = frame.index(x, y, z);
+                        // Never skip zero amplitude. The point path keeps the
+                        // original three-coordinate admission and volume dot.
+                        let sample =
+                            layer
+                                .noise
+                                .sample_unsmeared_volume_point(point)
+                                .map_err(|source| E::LayerNoise {
+                                    layer: layer_index,
+                                    source,
+                                })?;
+                        work.coordinate_admissions += 3;
+                        work.layer_samples += 1;
+                        if !sample.is_finite() {
+                            return Err(E::NonFiniteSample {
+                                layer: layer_index,
+                                index,
+                            });
+                        }
+                        let contribution = weights[layer_index] * sample;
+                        if !contribution.is_finite() {
+                            return Err(E::NonFiniteContribution {
+                                layer: layer_index,
+                                index,
+                            });
+                        }
+                        let next = values[index] + contribution;
+                        if !next.is_finite() {
+                            return Err(E::NonFiniteAccumulation {
+                                layer: layer_index,
+                                index,
+                            });
+                        }
+                        values[index] = next;
+                        work.weighted_additions += 1;
+                    }
+                }
+            }
+        }
+        NormalNoiseLattice::completed(frame, values, work, expected)
+    }
+}
