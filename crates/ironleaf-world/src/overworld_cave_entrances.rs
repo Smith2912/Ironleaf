@@ -85,7 +85,7 @@ pub enum CaveEntranceBuildError {
 
 // Finite Java Math ties. These operate only on admitted finite construction
 // values, never import a general interval registry or inspect sample outputs.
-fn lo(a: f32, b: f32) -> f32 {
+pub(crate) fn lo(a: f32, b: f32) -> f32 {
     if a == 0.0 && b == 0.0 {
         f32::from_bits(a.to_bits() | b.to_bits())
     } else if a < b {
@@ -94,7 +94,7 @@ fn lo(a: f32, b: f32) -> f32 {
         b
     }
 }
-fn hi(a: f32, b: f32) -> f32 {
+pub(crate) fn hi(a: f32, b: f32) -> f32 {
     if a == 0.0 && b == 0.0 {
         f32::from_bits(a.to_bits() & b.to_bits())
     } else if a > b {
@@ -106,18 +106,23 @@ fn hi(a: f32, b: f32) -> f32 {
 fn bound_product(a: f32, b: f32) -> f32 {
     if a != 0.0 && b != 0.0 { a * b } else { 0.0 }
 }
-fn product_bounds(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+pub(crate) fn product_bounds(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
     let ll = bound_product(a[0], b[0]);
     let lh = bound_product(a[0], b[1]);
     let hl = bound_product(a[1], b[0]);
     let hh = bound_product(a[1], b[1]);
     [lo(lo(ll, lh), lo(hl, hh)), hi(hi(ll, lh), hi(hl, hh))]
 }
-fn mapping(from_minimum: f32, from_maximum: f32, minimum: f32, maximum: f32) -> [f32; 2] {
+pub(crate) fn mapping(
+    from_minimum: f32,
+    from_maximum: f32,
+    minimum: f32,
+    maximum: f32,
+) -> [f32; 2] {
     let factor = (maximum - minimum) / (from_maximum - from_minimum);
     [factor, minimum - from_minimum * factor]
 }
-fn radius(plan: &ClimateNoisePlan) -> Result<f32, ClimateBuildError> {
+pub(crate) fn radius(plan: &ClimateNoisePlan) -> Result<f32, ClimateBuildError> {
     let value = ((plan.plan().target_sum().value() * 0.3333333333333333_f64) * 6.0_f64) as f32;
     if value.is_finite() && value > 0.0 {
         Ok(value)

@@ -92,6 +92,10 @@ pub enum DensityNode {
     Abs {
         input: usize,
     },
+    /// Ordered selected Mth.cube: (x*x)*x, preserving signed zero.
+    Cube {
+        input: usize,
+    },
     /// Asserted MinSampler contract, not universal min for unproved bounds.
     /// Canonical fixed owners derive right_minimum from the same noise plans.
     /// At left<=right_minimum return left (including its zero sign) unchanged.
@@ -110,6 +114,11 @@ pub enum DensityNode {
     /// Selected 3D spaghetti rarity intervals, scaled noise then abs. This is
     /// not arbitrary interval selection or the distinct 2D rarity mapping.
     Spaghetti3dRarityNoise {
+        key: ResourceKey,
+        input: usize,
+    },
+    /// Distinct selected 2D thresholds; shares the original sampling tail.
+    Spaghetti2dRarityNoise {
         key: ResourceKey,
         input: usize,
     },
@@ -267,7 +276,10 @@ impl DensityProgram {
                     child(right)?;
                     right_maximum.is_finite()
                 }
-                DensityNode::Spaghetti3dRarityNoise { input, .. } | DensityNode::Abs { input } => {
+                DensityNode::Spaghetti3dRarityNoise { input, .. }
+                | DensityNode::Spaghetti2dRarityNoise { input, .. }
+                | DensityNode::Abs { input }
+                | DensityNode::Cube { input } => {
                     child(input)?;
                     true
                 }
@@ -414,7 +426,8 @@ impl DensityProgram {
             | DensityNode::ShiftedXzNoise { key, .. }
             | DensityNode::ShiftA { key }
             | DensityNode::ShiftB { key }
-            | DensityNode::Spaghetti3dRarityNoise { key, .. } = node
+            | DensityNode::Spaghetti3dRarityNoise { key, .. }
+            | DensityNode::Spaghetti2dRarityNoise { key, .. } = node
             {
                 state.noise(*key, credits).map_err(DensityError::State)?;
             }
@@ -602,6 +615,10 @@ impl BoundDensityProgram<'_> {
                     .value
             }
             DensityNode::Abs { input } => self.evaluate(input, point, memo, remaining)?.abs(),
+            DensityNode::Cube { input } => {
+                let value = self.evaluate(input, point, memo, remaining)?;
+                value * value * value
+            }
             DensityNode::MinWithRightLowerBound {
                 left,
                 right,
@@ -640,16 +657,34 @@ impl BoundDensityProgram<'_> {
                     }
                 }
             }
-            DensityNode::Spaghetti3dRarityNoise { key, input } => {
+            DensityNode::Spaghetti3dRarityNoise { key, input }
+            | DensityNode::Spaghetti2dRarityNoise { key, input } => {
                 let selector = self.evaluate(input, point, memo, remaining)?;
-                let rarity = if selector < -0.5 {
-                    0.75_f32
-                } else if selector < 0.0 {
-                    1.0
-                } else if selector < 0.5 {
-                    1.5
-                } else {
-                    2.0
+                let rarity = match self.program.nodes[index] {
+                    DensityNode::Spaghetti2dRarityNoise { .. } => {
+                        if selector < -0.75 {
+                            0.5_f32
+                        } else if selector < -0.5 {
+                            0.75
+                        } else if selector < 0.5 {
+                            1.0
+                        } else if selector < 0.75 {
+                            2.0
+                        } else {
+                            3.0
+                        }
+                    }
+                    _ => {
+                        if selector < -0.5 {
+                            0.75_f32
+                        } else if selector < 0.0 {
+                            1.0
+                        } else if selector < 0.5 {
+                            1.5
+                        } else {
+                            2.0
+                        }
+                    }
                 };
                 let scale = 1.0_f64 / f64::from(rarity);
                 let mut zero = WorkCredits {
