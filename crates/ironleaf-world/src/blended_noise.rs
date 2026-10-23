@@ -516,7 +516,10 @@ impl Base3dCornerVolume {
     pub fn value(&self, x: u8, y: u8, z: u8) -> Option<f32> {
         self.coordinate(x, y, z)?;
         self.values
-            .get(self.frame.index(usize::from(x), usize::from(y), usize::from(z)))
+            .get(
+                self.frame
+                    .index(usize::from(x), usize::from(y), usize::from(z)),
+            )
             .copied()
     }
 }
@@ -531,7 +534,9 @@ impl BlendedSampler {
         work: &mut Base3dCornerWork,
     ) -> Result<(), Base3dCornerError> {
         for index in range {
-            let layer = self.layers.get(index)
+            let layer = self
+                .layers
+                .get(index)
                 .ok_or(Base3dCornerError::Kernel(Base3dError::MissingLayer))?;
             let xz_scale = scales[0] * layer.frequency;
             let y_scale = scales[1] * layer.frequency;
@@ -545,18 +550,22 @@ impl BlendedSampler {
                             f64::from(integer[1]) * y_scale,
                             f64::from(integer[2]) * xz_scale,
                         ];
-                        let sample = layer.noise
+                        let sample = layer
+                            .noise
                             .sample_smeared_volume(point, layer.fudge_y_scale)
-                            .map_err(|source| Base3dCornerError::Kernel(
-                                Base3dError::Smear { layer: index, source }
-                            ))?;
+                            .map_err(|source| {
+                                Base3dCornerError::Kernel(Base3dError::Smear {
+                                    layer: index,
+                                    source,
+                                })
+                            })?;
                         let contribution = layer.weight * sample;
                         let slot = frame.index(x, y, z);
                         values[slot] += contribution;
                         if !contribution.is_finite() || !values[slot].is_finite() {
-                            return Err(Base3dCornerError::Kernel(
-                                Base3dError::NonFinite { layer: index }
-                            ));
+                            return Err(Base3dCornerError::Kernel(Base3dError::NonFinite {
+                                layer: index,
+                            }));
                         }
                         work.layer_samples += 1;
                     }
@@ -577,11 +586,17 @@ impl NormalOverworldBase3d {
     ) -> Result<Base3dCornerVolume, Base3dCornerError> {
         let frame = crate::normal_corner_volume::CornerFrame::main(position)
             .map_err(Base3dCornerError::Frame)?;
-        let count = frame.sizes.into_iter().try_fold(1_usize, |n, size| n.checked_mul(size))
+        let count = frame
+            .sizes
+            .into_iter()
+            .try_fold(1_usize, |n, size| n.checked_mul(size))
             .ok_or(Base3dCornerError::ArithmeticOverflow)?;
-        let layer_samples = count.checked_mul(BASE3D_LAYERS)
+        let layer_samples = count
+            .checked_mul(BASE3D_LAYERS)
             .ok_or(Base3dCornerError::ArithmeticOverflow)?;
-        let bytes = count.checked_mul(size_of::<f32>()).and_then(|n| n.checked_mul(3))
+        let bytes = count
+            .checked_mul(size_of::<f32>())
+            .and_then(|n| n.checked_mul(3))
             .ok_or(Base3dCornerError::ArithmeticOverflow)?;
         if count > limits.maximum_output_values {
             return Err(Base3dCornerError::OutputLimit);
@@ -601,13 +616,23 @@ impl NormalOverworldBase3d {
                 + core::mem::size_of_val(second.as_slice()),
             ..Base3dCornerWork::default()
         };
-        self.sampler.corner_group(frame, 32..40, [XZ / 80.0, Y / 160.0], &mut choice, &mut work)?;
+        self.sampler.corner_group(
+            frame,
+            32..40,
+            [XZ / 80.0, Y / 160.0],
+            &mut choice,
+            &mut work,
+        )?;
         for value in &mut choice {
             *value = clamp_choice(*value + 0.5_f32);
         }
-        self.sampler.corner_group(frame, 0..16, [XZ, Y], &mut first, &mut work)?;
-        self.sampler.corner_group(frame, 16..32, [XZ, Y], &mut second, &mut work)?;
-        for (index, ((value, first), second)) in choice.iter_mut().zip(first).zip(second).enumerate() {
+        self.sampler
+            .corner_group(frame, 0..16, [XZ, Y], &mut first, &mut work)?;
+        self.sampler
+            .corner_group(frame, 16..32, [XZ, Y], &mut second, &mut work)?;
+        for (index, ((value, first), second)) in
+            choice.iter_mut().zip(first).zip(second).enumerate()
+        {
             *value = mix(*value, first, second);
             if !value.is_finite() {
                 return Err(Base3dCornerError::NonFiniteBlend { index });
@@ -623,6 +648,11 @@ impl NormalOverworldBase3d {
         if work != expected || choice.len() != frame.count() {
             return Err(Base3dCornerError::WorkAccounting);
         }
-        Ok(Base3dCornerVolume { position, frame, values: choice, work })
+        Ok(Base3dCornerVolume {
+            position,
+            frame,
+            values: choice,
+            work,
+        })
     }
 }
