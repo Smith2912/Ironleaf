@@ -46,6 +46,7 @@ COPY --from=build /opt/ironleaf/notices/ /usr/share/doc/ironleaf/third-party/
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/ironleaf/
 COPY docs/PROVENANCE.md /usr/share/doc/ironleaf/PROVENANCE.md
 COPY --chmod=0755 deploy/railway-original/entrypoint.sh /usr/local/bin/ironleaf-railway-entrypoint
+COPY --chmod=0755 deploy/disposable/entrypoint.sh /usr/local/bin/ironleaf-disposable-entrypoint
 # Verify the standard bound/limit utilities are present; no package installation.
 RUN test -x /usr/bin/env && test -x /usr/bin/timeout && test -x /usr/bin/prlimit \
     && mkdir -p /app && chown 2626:2626 /app

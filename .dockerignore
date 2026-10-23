@@ -88,3 +88,4 @@
 # Exact opt-in disposable deadline source only; no other deployment inputs.
 !deploy/disposable/
 !deploy/disposable/expiry_control.rs
+!deploy/disposable/entrypoint.sh
