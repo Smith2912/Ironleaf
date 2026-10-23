@@ -154,6 +154,95 @@ fn legacy_empty_selected_drop_preserves_mining_custody_until_timed_finish() -> R
     Ok(())
 }
 
+#[test]
+fn legacy_crouch_edge_mined_hole_clamps_and_failed_correction_retains_custody() -> Result<(), String> {
+    for fail_correction in [false, true] {
+        let (mut connection, trace) = legacy_ready()?;
+        let mut driver = SessionTickDriver::new(0, 20_000_000_000, 50_000_000).map_err(show)?;
+        let mut now = 0;
+        assert!(matches!(driver.poll(now, connection.scheduling_ready(), 0).map_err(show)?, TickDecision::Wait { .. }));
+        send(&mut connection, &trace, ServerboundGameplay::SelectedSlot(1))?;
+        send(&mut connection, &trace, dig(0, 1)?)?;
+        for _ in 0..10 { driven_interval(&mut connection, &mut driver, &mut now)?; }
+        send(&mut connection, &trace, dig(3, 2)?)?;
+        for _ in 0..11 { driven_interval(&mut connection, &mut driver, &mut now)?; }
+        let hole = BlockPos { x: 10, y: 0, z: 8 };
+        assert_eq!(connection.bootstrap().gameplay().host().editor().block(hole).map_err(show)?, BlockState(2));
+        // The ledge comes from an actual owned pick/harvest/pickup, not a world
+        // edit, grant or replacement snapshot. Its exact item/wear ledger stays.
+        for x in [8.7, 8.9, 9.1] {
+            send(&mut connection, &trace, movement(x))?;
+            driven_interval(&mut connection, &mut driver, &mut now)?;
+        }
+        inject(&mut connection, &trace, 0x2b, &[0x20], true)?;
+        for x in [9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 9.9, 10.0, 10.1, 10.2, 10.25] {
+            send(&mut connection, &trace, movement(x))?;
+            driven_interval(&mut connection, &mut driver, &mut now)?;
+            assert!(connection.bootstrap().gameplay().pending_teleport().is_none());
+        }
+        let (position, tick, world_revision, inventory, resources) = {
+            let host = connection.bootstrap().gameplay().host();
+            assert!(host.motion_snapshot().ok_or("motion")?.grounded);
+            assert!(host.motion_snapshot().ok_or("motion")?.controls.crouching);
+            (host.position(), host.motion_tick(), host.editor().revision(), host.actor().map_err(show)?.inventory.clone(), host.resource_snapshot().map_err(show)?)
+        };
+        assert!((position[0] - 10.25).abs() < 1.0e-12);
+        if fail_correction {
+            let packet = movement(10.37);
+            let payload = gameplay::encode_serverbound(&packet, GameplayLimits { maximum_payload_bytes: 64 }).map_err(show)?;
+            let drained = trace.borrow().output.len();
+            trace.borrow_mut().cap = 1;
+            trace.borrow_mut().input.push_back(frame(packet.id(), payload.as_bytes())?);
+            for _ in 0..64 {
+                if trace.borrow().output.len() > drained { break; }
+                connection.poll().map_err(show)?;
+            }
+            assert_eq!(trace.borrow().output.len() - drained, 1);
+            assert!(connection.bootstrap().gameplay().pending_teleport().is_some());
+            trace.borrow_mut().fail = true;
+            assert!(connection.poll().is_err());
+            assert!(connection.is_closed());
+        } else {
+            // An unclamped peer position cannot override safe motion. Prediction
+            // refuses it and preencodes the current-position correction, no time.
+            send(&mut connection, &trace, movement(10.37))?;
+            let pending = connection.bootstrap().gameplay().pending_teleport().ok_or("edge correction")?;
+            assert_eq!(pending.position(), position);
+        }
+        let host = connection.bootstrap().gameplay().host();
+        assert_eq!(host.position(), position);
+        assert_eq!(host.motion_tick(), tick);
+        assert_eq!(host.editor().revision(), world_revision);
+        assert_eq!(host.actor().map_err(show)?.inventory, &inventory);
+        assert_eq!(host.resource_snapshot().map_err(show)?, resources);
+        if !fail_correction {
+            acknowledge_correction(&mut connection, &trace)?;
+            assert_eq!(connection.bootstrap().gameplay().host().motion_tick(), tick);
+            // A client-clamped small step remains legitimate and commits only
+            // on its earned interval. Releasing crouch can then leave the ledge.
+            send(&mut connection, &trace, movement(10.27))?;
+            assert_eq!(connection.bootstrap().gameplay().host().position(), position);
+            driven_interval(&mut connection, &mut driver, &mut now)?;
+            assert!(connection.bootstrap().gameplay().host().motion_snapshot().ok_or("clamped motion")?.grounded);
+            inject(&mut connection, &trace, 0x2b, &[0], true)?;
+            send(&mut connection, &trace, movement(10.5))?;
+            driven_interval(&mut connection, &mut driver, &mut now)?;
+            let host = connection.bootstrap().gameplay().host();
+            assert!(!host.motion_snapshot().ok_or("standing motion")?.grounded);
+            assert!((host.position()[0] - 10.5).abs() < 1.0e-12);
+            assert_eq!(host.actor().map_err(show)?.inventory, &inventory);
+            assert_eq!(host.editor().revision(), world_revision);
+        }
+        let saved = SessionCustody::from_motion_parts(connection.close_into_session_parts().map_err(show)?, ID);
+        let encoded = record(&saved)?;
+        let restored = decoded(&encoded)?;
+        assert_eq!(record(&restored)?, encoded);
+        assert_eq!(restored.actor().inventory, inventory);
+        assert_eq!(restored.editor().revision(), world_revision);
+    }
+    Ok(())
+}
+
 fn legacy_template() -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
     crate::assembly::assemble_gameplay(
         SessionPolicy::Railway60,
