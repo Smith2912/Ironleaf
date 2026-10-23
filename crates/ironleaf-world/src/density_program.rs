@@ -5,8 +5,10 @@
 
 use crate::{
     normal_noise::NormalNoiseError,
-    terrain_offset::{NormalTerrainOffsetSpline, TerrainBuildError, TerrainCoordinate,
-        TerrainSampleError, MAX_TERRAIN_VISITS, unblended_offset},
+    terrain_offset::{
+        MAX_TERRAIN_VISITS, NormalTerrainOffsetSpline, TerrainBuildError, TerrainCoordinate,
+        TerrainSampleError, unblended_offset,
+    },
     unadjusted_normal_construction::ConstructionCredits,
     world_random_state::{ResourceKey, StateError, WorkCredits, WorldRandomState},
 };
@@ -188,7 +190,11 @@ impl DensityProgram {
                     child(input)?;
                     true
                 }
-                DensityNode::NormalTerrainOffset { continents, erosion, ridges_folded } => {
+                DensityNode::NormalTerrainOffset {
+                    continents,
+                    erosion,
+                    ridges_folded,
+                } => {
                     child(continents)?;
                     child(erosion)?;
                     child(ridges_folded)?;
@@ -216,10 +222,19 @@ impl DensityProgram {
             .try_reserve_exact(nodes.len())
             .map_err(|_| DensityError::AllocationCapacity)?;
         owned.extend_from_slice(nodes);
-        let terrain_offset = if nodes.iter().any(|node| matches!(node, DensityNode::NormalTerrainOffset { .. })) {
+        let terrain_offset = if nodes
+            .iter()
+            .any(|node| matches!(node, DensityNode::NormalTerrainOffset { .. }))
+        {
             Some(NormalTerrainOffsetSpline::new().map_err(DensityError::TerrainSplineBuild)?)
-        } else { None };
-        Ok(Self { nodes: owned, root, terrain_offset })
+        } else {
+            None
+        };
+        Ok(Self {
+            nodes: owned,
+            root,
+            terrain_offset,
+        })
     }
 
     /// Explicitly binds every supplied noise node in declaration order. Existing
@@ -414,22 +429,34 @@ impl BoundDensityProgram<'_> {
                 let centered = folded_magnitude + (-0.33333334_f32);
                 centered * (-3.0_f32)
             }
-            DensityNode::NormalTerrainOffset { continents, erosion, ridges_folded } => {
+            DensityNode::NormalTerrainOffset {
+                continents,
+                erosion,
+                ridges_folded,
+            } => {
                 let program = self.program;
-                let spline = program.terrain_offset.as_ref().ok_or(DensityError::TerrainSplineInvariant)?;
-                let sample = spline.sample(|coordinate| {
-                    let child = match coordinate {
-                        TerrainCoordinate::Continents => continents,
-                        TerrainCoordinate::Erosion => erosion,
-                        TerrainCoordinate::RidgesFolded => ridges_folded,
-                    };
-                    self.evaluate(child, point, memo, remaining)
-                }, MAX_TERRAIN_VISITS).map_err(|error| match error {
-                    TerrainSampleError::Coordinate(error) => error,
-                    TerrainSampleError::VisitLimit => DensityError::TerrainSplineVisitLimit,
-                    TerrainSampleError::DepthLimit => DensityError::TerrainSplineDepthLimit,
-                    TerrainSampleError::NonFinite => DensityError::NonFinite { node: index },
-                })?;
+                let spline = program
+                    .terrain_offset
+                    .as_ref()
+                    .ok_or(DensityError::TerrainSplineInvariant)?;
+                let sample = spline
+                    .sample(
+                        |coordinate| {
+                            let child = match coordinate {
+                                TerrainCoordinate::Continents => continents,
+                                TerrainCoordinate::Erosion => erosion,
+                                TerrainCoordinate::RidgesFolded => ridges_folded,
+                            };
+                            self.evaluate(child, point, memo, remaining)
+                        },
+                        MAX_TERRAIN_VISITS,
+                    )
+                    .map_err(|error| match error {
+                        TerrainSampleError::Coordinate(error) => error,
+                        TerrainSampleError::VisitLimit => DensityError::TerrainSplineVisitLimit,
+                        TerrainSampleError::DepthLimit => DensityError::TerrainSplineDepthLimit,
+                        TerrainSampleError::NonFinite => DensityError::NonFinite { node: index },
+                    })?;
                 unblended_offset(sample.value)
             }
             DensityNode::RangeChoice {

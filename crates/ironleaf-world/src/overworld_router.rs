@@ -119,45 +119,45 @@ pub(crate) fn normal_router_nodes() -> Result<[DensityNode; 8], ClimateBuildErro
     let erosion = key("minecraft:erosion")?;
     let ridge = key("minecraft:ridge")?;
     Ok([
-            DensityNode::ShiftA { key: offset },
-            DensityNode::ShiftB { key: offset },
-            DensityNode::ShiftedXzNoise {
-                key: temperature,
-                xz_scale: 0.25,
-                y_scale: 0.0,
-                shift_x: 0,
-                shift_z: 1,
-            },
-            DensityNode::ShiftedXzNoise {
-                key: vegetation,
-                xz_scale: 0.25,
-                y_scale: 0.0,
-                shift_x: 0,
-                shift_z: 1,
-            },
-            DensityNode::ShiftedXzNoise {
-                key: continents,
-                xz_scale: 0.25,
-                y_scale: 0.0,
-                shift_x: 0,
-                shift_z: 1,
-            },
-            DensityNode::ShiftedXzNoise {
-                key: erosion,
-                xz_scale: 0.25,
-                y_scale: 0.0,
-                shift_x: 0,
-                shift_z: 1,
-            },
-            DensityNode::ShiftedXzNoise {
-                key: ridge,
-                xz_scale: 0.25,
-                y_scale: 0.0,
-                shift_x: 0,
-                shift_z: 1,
-            },
-            DensityNode::RidgesFolded { input: 6 },
-        ])
+        DensityNode::ShiftA { key: offset },
+        DensityNode::ShiftB { key: offset },
+        DensityNode::ShiftedXzNoise {
+            key: temperature,
+            xz_scale: 0.25,
+            y_scale: 0.0,
+            shift_x: 0,
+            shift_z: 1,
+        },
+        DensityNode::ShiftedXzNoise {
+            key: vegetation,
+            xz_scale: 0.25,
+            y_scale: 0.0,
+            shift_x: 0,
+            shift_z: 1,
+        },
+        DensityNode::ShiftedXzNoise {
+            key: continents,
+            xz_scale: 0.25,
+            y_scale: 0.0,
+            shift_x: 0,
+            shift_z: 1,
+        },
+        DensityNode::ShiftedXzNoise {
+            key: erosion,
+            xz_scale: 0.25,
+            y_scale: 0.0,
+            shift_x: 0,
+            shift_z: 1,
+        },
+        DensityNode::ShiftedXzNoise {
+            key: ridge,
+            xz_scale: 0.25,
+            y_scale: 0.0,
+            shift_x: 0,
+            shift_z: 1,
+        },
+        DensityNode::RidgesFolded { input: 6 },
+    ])
 }
 
 /// Explicit partial normal-Overworld inputs, with no dimension/mode switch,
