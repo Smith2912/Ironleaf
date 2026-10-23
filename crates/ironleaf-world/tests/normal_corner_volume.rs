@@ -231,7 +231,7 @@ fn normal_corners_all_limits_maximum_zero_weight_work_and_coordinate_boundary() 
         }
     );
     assert!(full.values().iter().all(|v| v.to_bits() == 0));
-    assert_eq!(full.values().len() * core::mem::size_of::<f32>(), 4900);
+    assert_eq!(core::mem::size_of_val(full.values()), 4900);
     for (limited, error) in [
         (
             NormalCornerLimits {
@@ -304,7 +304,7 @@ fn normal_corners_all_limits_maximum_zero_weight_work_and_coordinate_boundary() 
             weighted_additions: 1600
         }
     );
-    assert_eq!(plane.values().len() * core::mem::size_of::<f32>(), 100);
+    assert_eq!(core::mem::size_of_val(plane.values()), 100);
     assert!(plane.values().iter().all(|v| v.to_bits() == 0));
     for (limited, error) in [
         (
