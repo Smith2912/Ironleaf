@@ -97,6 +97,42 @@ fn normal_corners_native_scale_interleaving_and_neighbor_faces() -> Result<(), S
             }
         }
     }
+    // Nonconstant MAIN field anchors raw storage to literal Yfast indices and
+    // coordinates, independent of the new getter's indexing implementation.
+    // Negative NONZERO power-of-two scales preserve the scalar delegate's
+    // coordinate bits here; this is original component consistency, not Java.
+    let layout_noise = owner(&[pair([0.5, 0.25, 0.125], [1.5, 0.25, 0.125], 0.125, 0.5)?])?;
+    let layout = layout_noise
+        .sample_normal_corners(ChunkPos { x: -2, z: 1 }, -0.25, -0.5, limits())
+        .map_err(show)?;
+    let first_bits = layout.values()[0].to_bits();
+    assert!(layout.values().iter().any(|v| v.to_bits() != first_bits));
+    for z in 0_u8..5 {
+        for x in 0_u8..5 {
+            for y in 0_u8..49 {
+                let coordinate = [
+                    -32 + i32::from(x) * 4,
+                    -64 + i32::from(y) * 8,
+                    16 + i32::from(z) * 4,
+                ];
+                let index = usize::from(y) + (usize::from(x) + usize::from(z) * 5) * 49;
+                assert_eq!(layout.coordinate(x, y, z), Some(coordinate));
+                assert_eq!(
+                    layout.values()[index].to_bits(),
+                    layout.value(x, y, z).ok_or("literal raw layout")?.to_bits()
+                );
+                let expected = layout_noise
+                    .sample([
+                        f64::from(coordinate[0]) * -0.25,
+                        f64::from(coordinate[1]) * -0.5,
+                        f64::from(coordinate[2]) * -0.25,
+                    ])
+                    .map_err(show)?;
+                assert_eq!(layout.values()[index].to_bits(), expected.to_bits());
+            }
+        }
+    }
+    assert_eq!(layout.coordinate(4, 48, 4), Some([-16, 320, 32]));
     Ok(())
 }
 
@@ -247,6 +283,91 @@ fn normal_corners_all_limits_maximum_zero_weight_work_and_coordinate_boundary() 
             Some(error)
         );
     }
+    let plane_limits = NormalCornerLimits {
+        maximum_output_values: 25,
+        maximum_layer_samples: 1600,
+        maximum_parameter_sets: 64,
+        maximum_coordinate_admissions: 5184,
+        maximum_weighted_additions: 1600,
+        maximum_output_payload_bytes: 100,
+    };
+    let plane = noise
+        .sample_shift_b_input(position, plane_limits)
+        .map_err(show)?;
+    assert_eq!(
+        plane.work(),
+        NormalCornerWork {
+            output_values: 25,
+            layer_samples: 1600,
+            parameter_sets: 64,
+            coordinate_admissions: 5184,
+            weighted_additions: 1600
+        }
+    );
+    assert_eq!(plane.values().len() * core::mem::size_of::<f32>(), 100);
+    assert!(plane.values().iter().all(|v| v.to_bits() == 0));
+    for (limited, error) in [
+        (
+            NormalCornerLimits {
+                maximum_output_values: 24,
+                ..plane_limits
+            },
+            E::OutputLimit,
+        ),
+        (
+            NormalCornerLimits {
+                maximum_layer_samples: 1599,
+                ..plane_limits
+            },
+            E::LayerSampleLimit,
+        ),
+        (
+            NormalCornerLimits {
+                maximum_parameter_sets: 63,
+                ..plane_limits
+            },
+            E::ParameterLimit,
+        ),
+        (
+            NormalCornerLimits {
+                maximum_coordinate_admissions: 5183,
+                ..plane_limits
+            },
+            E::CoordinateAdmissionLimit,
+        ),
+        (
+            NormalCornerLimits {
+                maximum_weighted_additions: 1599,
+                ..plane_limits
+            },
+            E::WeightedAdditionLimit,
+        ),
+        (
+            NormalCornerLimits {
+                maximum_output_payload_bytes: 99,
+                ..plane_limits
+            },
+            E::StorageLimit,
+        ),
+    ] {
+        assert_eq!(
+            noise.sample_shift_b_input(position, limited).err(),
+            Some(error)
+        );
+    }
+    // Huge finite external scales must NOT be admitted as a fictitious scalar
+    // intermediate. Actual native layer scales are MAX*0 and remain finite0.
+    let zero_frequency = owner(&[pair([0.5, 0.0, 0.0], [0.5, 0.0, 0.0], 0.0, 1.0)?])?;
+    let huge_scale = zero_frequency
+        .sample_normal_corners(ChunkPos { x: 1, z: -1 }, f64::MAX, -f64::MAX, limits())
+        .map_err(show)?;
+    assert!(
+        huge_scale
+            .values()
+            .iter()
+            .all(|v| v.to_bits() == 0x3f800000)
+    );
+    assert_eq!(huge_scale.work().layer_samples, 2450);
     let empty = owner(&[])?;
     let no_layers = empty
         .sample_normal_corners(
@@ -301,6 +422,8 @@ fn normal_corners_all_limits_maximum_zero_weight_work_and_coordinate_boundary() 
 
 #[test]
 fn normal_corners_finite_failures_signed_weights_and_immutable_custody() -> Result<(), String> {
+    // NonFiniteSample/NonFiniteContribution defensive guards are unexercised:
+    // no valid supplied-state witness is claimed or replaced with a fake leaf.
     let position = ChunkPos { x: 0, z: 0 };
     let huge = pair([0.5, 0.0, 0.0], [0.5, 0.0, 0.0], 0.0, f64::from(f32::MAX))?;
     let noise = owner(&[huge, huge])?;
