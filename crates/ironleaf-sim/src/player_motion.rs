@@ -358,7 +358,8 @@ impl PlayerMotionState {
         let (geometry, queries) = {
             let mut used = support.queries;
             let mut resolve = |travel: [f64; 2]| {
-                let remaining = maximum_queries.checked_sub(used)
+                let remaining = maximum_queries
+                    .checked_sub(used)
                     .ok_or(GroundMotionError::QueryLimit)?;
                 let result = resolve_full_block_motion(
                     self.snapshot.position,
@@ -372,13 +373,17 @@ impl PlayerMotionState {
             };
             let mut travel = horizontal;
             let mut result = resolve(travel)?;
-            if supported && self.snapshot.controls.crouching && velocity <= 0.0 && !result.grounded {
+            if supported && self.snapshot.controls.crouching && velocity <= 0.0 && !result.grounded
+            {
                 // Retained26.3 finite facts: test each horizontal axis, then
                 // their combination, reducing unsupported travel in0.05 units.
                 // Current crouch allowance bounds each axis to at most3 trials.
                 for active in [[true, false], [false, true], [true, true]] {
                     while (0..2).all(|axis| !active[axis] || travel[axis] != 0.0) {
-                        let probe = std::array::from_fn(|axis| if active[axis] { travel[axis] } else { 0.0 });
+                        let probe =
+                            std::array::from_fn(
+                                |axis| if active[axis] { travel[axis] } else { 0.0 },
+                            );
                         if resolve(probe)?.grounded {
                             break;
                         }
@@ -460,11 +465,17 @@ mod ordered_step_tests {
     fn crouch_edge_repro_keeps_supported_body_on_single_block() -> Result<(), MotionError> {
         let ledge = |cell: BlockPos| Some(cell.y == 0 && cell.x == 0 && cell.z == 0);
         let mut owner = PlayerMotionState::new(profile()?, [1.25, 1.0, 0.5], 7, ledge)?;
-        let controls = GroundControls { crouching: true, ..Default::default() };
+        let controls = GroundControls {
+            crouching: true,
+            ..Default::default()
+        };
         owner.prepare_controls(controls, ledge)?.commit();
         assert!(owner.snapshot().grounded);
         let report = owner.prepare_step(8, [0.12, 0.0], 256, ledge)?.commit();
-        assert!(report.snapshot.grounded, "crouched step lost support: {report:?}");
+        assert!(
+            report.snapshot.grounded,
+            "crouched step lost support: {report:?}"
+        );
         assert!((report.snapshot.position[0] - 1.27).abs() < 1.0e-12);
         assert_eq!(report.snapshot.position[1], 1.0);
         Ok(())
@@ -473,14 +484,18 @@ mod ordered_step_tests {
     #[test]
     fn crouch_edge_signed_axes_and_diagonal_keep_support() -> Result<(), MotionError> {
         let floor = |cell: BlockPos| Some(cell.y == 0 && cell.x == 0 && cell.z == 0);
-        let crouch = GroundControls { crouching: true, ..Default::default() };
+        let crouch = GroundControls {
+            crouching: true,
+            ..Default::default()
+        };
         for (start, travel, end) in [
             ([1.25, 0.5], [0.12, 0.0], [1.27, 0.5]),
             ([-0.25, 0.5], [-0.12, 0.0], [-0.27, 0.5]),
             ([0.5, 1.25], [0.0, 0.12], [0.5, 1.27]),
             ([0.5, -0.25], [0.0, -0.12], [0.5, -0.27]),
         ] {
-            let mut owner = PlayerMotionState::new(profile()?, [start[0], 1.0, start[1]], 7, floor)?;
+            let mut owner =
+                PlayerMotionState::new(profile()?, [start[0], 1.0, start[1]], 7, floor)?;
             owner.prepare_controls(crouch, floor)?.commit();
             let report = owner.prepare_step(8, travel, 256, floor)?.commit();
             assert!(report.snapshot.grounded);
@@ -502,19 +517,29 @@ mod ordered_step_tests {
     #[test]
     fn crouch_edge_standing_jump_air_and_support_loss_do_not_stick() -> Result<(), MotionError> {
         let ledge = |cell: BlockPos| Some(cell.y == 0 && cell.x == 0 && cell.z == 0);
-        let crouch = GroundControls { crouching: true, ..Default::default() };
+        let crouch = GroundControls {
+            crouching: true,
+            ..Default::default()
+        };
         for mode in 0..4 {
             let y = if mode == 2 { 1.5 } else { 1.0 };
             let mut owner = PlayerMotionState::new(profile()?, [1.25, y, 0.5], 7, ledge)?;
             let controls = match mode {
                 0 => GroundControls::default(),
-                1 => GroundControls { jump_requested: true, ..crouch },
+                1 => GroundControls {
+                    jump_requested: true,
+                    ..crouch
+                },
                 _ => crouch,
             };
             owner.prepare_controls(controls, ledge)?.commit();
             let report = if mode == 3 {
-                owner.prepare_world_reconciliation(|_| Some(false))?.commit();
-                owner.prepare_step(8, [0.12, 0.0], 256, |_| Some(false))?.commit()
+                owner
+                    .prepare_world_reconciliation(|_| Some(false))?
+                    .commit();
+                owner
+                    .prepare_step(8, [0.12, 0.0], 256, |_| Some(false))?
+                    .commit()
             } else {
                 owner.prepare_step(8, [0.12, 0.0], 256, ledge)?.commit()
             };
@@ -526,11 +551,20 @@ mod ordered_step_tests {
     }
 
     #[test]
-    fn crouch_edge_all_short_budgets_unknown_queries_and_discard_are_atomic() -> Result<(), MotionError> {
+    fn crouch_edge_all_short_budgets_unknown_queries_and_discard_are_atomic()
+    -> Result<(), MotionError> {
         use std::cell::Cell;
         let ledge = |cell: BlockPos| Some(cell.y == 0 && cell.x == 0 && cell.z == 0);
         let mut owner = PlayerMotionState::new(profile()?, [1.25, 1.0, 0.5], 7, ledge)?;
-        owner.prepare_controls(GroundControls { crouching: true, ..Default::default() }, ledge)?.commit();
+        owner
+            .prepare_controls(
+                GroundControls {
+                    crouching: true,
+                    ..Default::default()
+                },
+                ledge,
+            )?
+            .commit();
         let before = (owner.snapshot(), owner.tick());
         let prepared = owner.prepare_step(8, [0.12, 0.0], 256, ledge)?;
         let queries = prepared.preview().queries;
@@ -539,19 +573,31 @@ mod ordered_step_tests {
         assert_eq!((owner.snapshot(), owner.tick()), before);
         for budget in 0..queries {
             let count = Cell::new(0);
-            assert!(owner.prepare_step(8, [0.12, 0.0], budget, |cell| {
-                count.set(count.get() + 1);
-                ledge(cell)
-            }).is_err());
+            assert!(
+                owner
+                    .prepare_step(8, [0.12, 0.0], budget, |cell| {
+                        count.set(count.get() + 1);
+                        ledge(cell)
+                    })
+                    .is_err()
+            );
             assert!(count.get() <= budget);
             assert_eq!((owner.snapshot(), owner.tick()), before);
         }
         for unknown_at in 1..=queries {
             let count = Cell::new(0);
-            assert!(owner.prepare_step(8, [0.12, 0.0], 256, |cell| {
-                count.set(count.get() + 1);
-                if count.get() == unknown_at { None } else { ledge(cell) }
-            }).is_err());
+            assert!(
+                owner
+                    .prepare_step(8, [0.12, 0.0], 256, |cell| {
+                        count.set(count.get() + 1);
+                        if count.get() == unknown_at {
+                            None
+                        } else {
+                            ledge(cell)
+                        }
+                    })
+                    .is_err()
+            );
             assert_eq!((owner.snapshot(), owner.tick()), before);
         }
         owner.prepare_step(8, [0.12, 0.0], queries, ledge)?.commit();
