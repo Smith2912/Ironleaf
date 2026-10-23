@@ -273,16 +273,18 @@ fn cave_entrances_named_fields_match_noise_and_old_sloped_delegates() -> Result<
             let first = (sample(keys[4], [inv, inv])? * rarity).abs();
             let second = (sample(keys[5], [inv, inv])? * rarity).abs();
             let big_noise = sample(keys[6], [0.75, 0.5])?;
-            let rough_gain = (-0.1_f32 - 0.0_f32) / (1.0_f32 - (-1.0_f32));
-            let rough_bias = 0.0_f32 - (-1.0_f32) * rough_gain;
+            // Authored coefficient bits, independently checked by the private
+            // fixed-construction case; these are not observed Java outputs.
+            let rough_gain = f32::from_bits(0xbd4c_cccd);
+            let rough_bias = f32::from_bits(0xbd4c_cccd);
             let mapped_modulator = modulator * rough_gain + rough_bias;
             let rough_function = if mapped_modulator == 0.0 {
                 0.0
             } else {
                 mapped_modulator * (rough.abs() + (-0.4_f32))
             };
-            let thickness_gain = (-0.088_f32 - (-0.065_f32)) / (1.0_f32 - (-1.0_f32));
-            let thickness_bias = -0.065_f32 - (-1.0_f32) * thickness_gain;
+            let thickness_gain = f32::from_bits(0xbc3c_6a80);
+            let thickness_bias = f32::from_bits(0xbd9c_ac08);
             let mapped_thickness = thickness * thickness_gain + thickness_bias;
             let spaghetti = (maximum(first, second) + mapped_thickness).clamp(-1.0, 1.0);
             let y = gradient

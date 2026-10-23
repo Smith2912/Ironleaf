@@ -113,9 +113,9 @@ fn product_bounds(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
     let hh = bound_product(a[1], b[1]);
     [lo(lo(ll, lh), lo(hl, hh)), hi(hi(ll, lh), hi(hl, hh))]
 }
-fn mapping(minimum: f32, maximum: f32) -> [f32; 2] {
-    let factor = (maximum - minimum) / (1.0_f32 - (-1.0_f32));
-    [factor, minimum - (-1.0_f32) * factor]
+fn mapping(from_minimum: f32, from_maximum: f32, minimum: f32, maximum: f32) -> [f32; 2] {
+    let factor = (maximum - minimum) / (from_maximum - from_minimum);
+    [factor, minimum - from_minimum * factor]
 }
 fn radius(plan: &ClimateNoisePlan) -> Result<f32, ClimateBuildError> {
     let value = ((plan.plan().target_sum().value() * 0.3333333333333333_f64) * 6.0_f64) as f32;
@@ -146,8 +146,8 @@ fn contracts(r: [f32; 7], coordinate_radii: [f32; 3]) -> Result<Contracts, Clima
     {
         return Err(invalid);
     }
-    let rough_mapping = mapping(0.0, -0.1);
-    let thickness_mapping = mapping(-0.065, -0.088);
+    let rough_mapping = mapping(-1.0, 1.0, 0.0, -0.1);
+    let thickness_mapping = mapping(-1.0, 1.0, -0.065, -0.088);
     let mod_product = product_bounds([-r[1], r[1]], [rough_mapping[0]; 2]);
     let mod_range = [
         mod_product[0] + rough_mapping[1],
@@ -489,6 +489,12 @@ mod tests {
             coordinates[i] = radius(&normal_router_noise(kind).map_err(show)?).map_err(show)?;
         }
         let bounds = contracts(r, coordinates).map_err(show)?;
+        // Independently authored f32 coefficients for the two selected maps.
+        assert_eq!(bounds.rough_mapping.map(f32::to_bits), [0xbd4c_cccd; 2]);
+        assert_eq!(
+            bounds.thickness_mapping.map(f32::to_bits),
+            [0xbc3c_6a80, 0xbd9c_ac08]
+        );
         let (nodes, definitions) = prepare().map_err(show)?;
         assert_eq!(definitions.len(), 14);
         assert_eq!(&nodes[..22], &normal_sloped_cheese_nodes().map_err(show)?);
