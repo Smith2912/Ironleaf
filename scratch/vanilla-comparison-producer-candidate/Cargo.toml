@@ -1,0 +1,23 @@
+[package]
+name = "ironleaf-vanilla-comparison-producer-candidate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license-file = "../../LICENSE"
+publish = false
+
+# Dormant standalone tool; do not add this package to the product workspace.
+[workspace]
+
+[dependencies]
+ironleaf-model = { path = "../../crates/ironleaf-model" }
+ironleaf-world = { path = "../../crates/ironleaf-world" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"

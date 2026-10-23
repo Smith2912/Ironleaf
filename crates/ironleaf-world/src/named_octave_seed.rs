@@ -76,8 +76,8 @@ fn words_from_digest(digest: [u8; 16]) -> [u64; 2] {
 // Original fixed single-block implementation of RFC1321 sections3.1..3.5.
 // The constants were derived from floor(2^32*abs(sin(i))), i=1..64, using the
 // separately retained standard-library preparation, not an implementation body.
-// The only production caller constructs its own <=10-byte padded ASCII label.
-fn digest_one_block(block: [u8; 64]) -> [u8; 16] {
+// Callers construct padded ASCII octave labels or <=55-byte resource keys.
+pub(crate) fn digest_one_block(block: [u8; 64]) -> [u8; 16] {
     const INITIAL: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
     const ROTATIONS: [[u32; 4]; 4] = [
         [7, 12, 17, 22],
