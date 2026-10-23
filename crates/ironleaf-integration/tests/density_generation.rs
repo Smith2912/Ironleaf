@@ -114,7 +114,7 @@ fn state() -> Result<WorldRandomState, String> {
 
 #[test]
 fn slid_caves_adjacent_slide_planes_preserve_seed_and_late_failure() -> Result<(), String> {
-    for altitude in [-65, -41, 239, 255] {
+    for altitude in [-64, -41, 239, 255] {
         let case_spec = |x| GenerationSpec {
             minimum_y: altitude,
             maximum_y: altitude + 2,
@@ -150,6 +150,30 @@ fn slid_caves_adjacent_slide_planes_preserve_seed_and_late_failure() -> Result<(
         {
             let mut bound = owner.bind(&mut work).map_err(show)?;
             let charged = work;
+            if altitude == -64 {
+                let custody = (session.resident_count(), session.total_entries());
+                assert!(matches!(
+                    generate_density_session_chunk(
+                        &mut session,
+                        GenerationSpec {
+                            minimum_y: -65,
+                            maximum_y: -63,
+                            ..case_spec(-1)
+                        },
+                        &mut bound,
+                        sampling
+                    ),
+                    Err(E::Generation(DensityGenerationError::Geometry(
+                        ironleaf_world::generation::GenerationError::InvalidRange
+                    )))
+                ));
+                assert_eq!((session.resident_count(), session.total_entries()), custody);
+                assert!(session.resident(case_spec(-1).position).is_none());
+                assert!(session.resident(case_spec(0).position).is_none());
+                // Eager binding is already charged. Geometry refusal neither
+                // samples the field nor refunds those completed constructions.
+                assert_eq!(work, charged);
+            }
             let left = generate_density_chunk(case_spec(-1), &mut bound, sampling).map_err(show)?;
             let right = generate_density_chunk(case_spec(0), &mut bound, sampling).map_err(show)?;
             let report =
