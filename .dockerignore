@@ -84,3 +84,7 @@
 !third_party/
 !third_party/locked-notices/
 !third_party/locked-notices/**
+
+# Exact opt-in disposable deadline source only; no other deployment inputs.
+!deploy/disposable/
+!deploy/disposable/expiry_control.rs
