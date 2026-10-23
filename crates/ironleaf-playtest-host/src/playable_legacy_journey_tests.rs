@@ -307,10 +307,11 @@ fn legacy_crouch_edge_mined_hole_clamps_and_failed_correction_retains_custody() 
             ID,
         );
         let encoded = record(&saved)?;
+        let saved_world = saved.editor().capture_projection_source(4096).map_err(show)?;
         let restored = decoded(&encoded)?;
         assert_eq!(record(&restored)?, encoded);
         assert_eq!(restored.actor().inventory, inventory);
-        assert_eq!(restored.editor().revision(), world_revision);
+        assert_eq!(restored.editor().capture_projection_source(4096).map_err(show)?, saved_world);
     }
     Ok(())
 }
