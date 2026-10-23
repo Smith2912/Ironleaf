@@ -4,6 +4,7 @@
 //! remain charged if a later binding fails. Bound sampling builds no noise.
 
 use crate::{
+    blended_noise::{BASE3D_LAYERS, Base3dError, NormalOverworldBase3d},
     normal_noise::NormalNoiseError,
     terrain_offset::{
         MAX_TERRAIN_VISITS, NormalTerrainOffsetSpline, TerrainBuildError, TerrainCoordinate,
@@ -76,6 +77,18 @@ pub enum DensityNode {
     HalfNegative {
         input: usize,
     },
+    /// Selected quarter-negative leaky-ReLU, with binary32 rounding.
+    QuarterNegative {
+        input: usize,
+    },
+    /// Selected ConstMulSampler. Always evaluates input and multiplies, including
+    /// either zero sign; never uses general Multiply's left-zero shortcut.
+    ConstantMultiply {
+        input: usize,
+        factor: f32,
+    },
+    /// An immutable, seed-checked separately owned accepted scalar Base3D.
+    NormalOverworldBase3d,
     Clamp {
         input: usize,
         minimum: f32,
@@ -128,6 +141,8 @@ pub enum DensityError {
     NonFinite { node: usize },
     State(StateError),
     Noise(NormalNoiseError),
+    Base3dOwnerRequired,
+    Base3d(Base3dError),
     TerrainSplineBuild(TerrainBuildError),
     TerrainSplineInvariant,
     TerrainSplineVisitLimit,
@@ -183,7 +198,9 @@ impl DensityProgram {
                 DensityNode::Noise {
                     xz_scale, y_scale, ..
                 } => xz_scale.is_finite() && y_scale.is_finite(),
-                DensityNode::ShiftA { .. } | DensityNode::ShiftB { .. } => true,
+                DensityNode::ShiftA { .. }
+                | DensityNode::ShiftB { .. }
+                | DensityNode::NormalOverworldBase3d => true,
                 DensityNode::ShiftedXzNoise {
                     xz_scale,
                     y_scale,
@@ -208,7 +225,13 @@ impl DensityProgram {
                     child(input)?;
                     minimum.is_finite() && maximum.is_finite() && minimum <= maximum
                 }
-                DensityNode::RidgesFolded { input } | DensityNode::HalfNegative { input } => {
+                DensityNode::ConstantMultiply { input, factor } => {
+                    child(input)?;
+                    factor.is_finite()
+                }
+                DensityNode::RidgesFolded { input }
+                | DensityNode::HalfNegative { input }
+                | DensityNode::QuarterNegative { input } => {
                     child(input)?;
                     true
                 }
@@ -309,6 +332,37 @@ impl DensityProgram {
         state: &'a mut WorldRandomState,
         credits: &mut WorkCredits,
     ) -> Result<BoundDensityProgram<'a>, DensityError> {
+        self.bind_internal(state, None, credits)
+    }
+
+    /// No Base3D construction or replacement occurs here. A mismatched seed or
+    /// missing required owner refuses before any declared noise key is charged.
+    pub fn bind_with_base3d<'a>(
+        &'a self,
+        state: &'a mut WorldRandomState,
+        base3d: &'a NormalOverworldBase3d,
+        credits: &mut WorkCredits,
+    ) -> Result<BoundDensityProgram<'a>, DensityError> {
+        self.bind_internal(state, Some(base3d), credits)
+    }
+
+    fn bind_internal<'a>(
+        &'a self,
+        state: &'a mut WorldRandomState,
+        base3d: Option<&'a NormalOverworldBase3d>,
+        credits: &mut WorkCredits,
+    ) -> Result<BoundDensityProgram<'a>, DensityError> {
+        if let Some(owner) = base3d {
+            if owner.seed() != state.seed() {
+                return Err(DensityError::Base3d(Base3dError::SeedMismatch));
+            }
+        } else if self
+            .nodes
+            .iter()
+            .any(|node| matches!(node, DensityNode::NormalOverworldBase3d))
+        {
+            return Err(DensityError::Base3dOwnerRequired);
+        }
         for node in &self.nodes {
             if let DensityNode::Noise { key, .. }
             | DensityNode::ShiftedXzNoise { key, .. }
@@ -321,6 +375,7 @@ impl DensityProgram {
         Ok(BoundDensityProgram {
             program: self,
             state,
+            base3d,
         })
     }
 }
@@ -332,6 +387,7 @@ impl DensityProgram {
 pub struct BoundDensityProgram<'a> {
     program: &'a DensityProgram,
     state: &'a mut WorldRandomState,
+    base3d: Option<&'a NormalOverworldBase3d>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -479,6 +535,24 @@ impl BoundDensityProgram<'_> {
             DensityNode::HalfNegative { input } => {
                 let value = self.evaluate(input, point, memo, remaining)?;
                 if value > 0.0 { value } else { value * 0.5_f32 }
+            }
+            DensityNode::QuarterNegative { input } => {
+                let value = self.evaluate(input, point, memo, remaining)?;
+                if value > 0.0 { value } else { value * 0.25_f32 }
+            }
+            DensityNode::ConstantMultiply { input, factor } => {
+                self.evaluate(input, point, memo, remaining)? * factor
+            }
+            DensityNode::NormalOverworldBase3d => {
+                // Node visits and layer samples are distinct work units. Each
+                // Base3D visit has this fixed <=40-layer bound; all programs have
+                // <=64 nodes, and the selected sloped-cheese graph has one Base3D.
+                self.base3d
+                    .ok_or(DensityError::Base3dOwnerRequired)?
+                    .sampler()
+                    .sample_scalar(point, BASE3D_LAYERS)
+                    .map_err(DensityError::Base3d)?
+                    .value
             }
             DensityNode::Clamp {
                 input,

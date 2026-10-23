@@ -376,6 +376,9 @@ impl NormalOverworldBase3d {
         *credits = staged;
         Ok(Self { seed, sampler })
     }
+    pub(crate) fn seed(&self) -> i64 {
+        self.seed
+    }
     pub fn sampler(&self) -> &BlendedSampler {
         &self.sampler
     }

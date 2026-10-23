@@ -21,6 +21,7 @@ pub mod normal_noise;
 pub mod overworld_climate;
 pub mod overworld_router;
 pub mod overworld_shape;
+pub mod overworld_sloped_cheese;
 pub mod overworld_terrain;
 pub mod perlin_construction;
 pub mod perlin_noise;
