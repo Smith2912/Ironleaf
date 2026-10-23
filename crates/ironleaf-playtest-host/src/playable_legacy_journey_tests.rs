@@ -11,10 +11,18 @@ fn legacy_empty_selected_drop_preserves_mining_custody_until_timed_finish() -> R
     // No production defect is assumed; this joins previously separate coverage.
     let (mut connection, trace) = legacy_ready_with_initial_input(&[])?;
     assert_eq!(connection.bootstrap().policy(), SessionPolicy::Railway60);
-    send(&mut connection, &trace, ServerboundGameplay::SelectedSlot(2))?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(2),
+    )?;
     let target = BlockPos { x: 10, y: 0, z: 8 };
     send(&mut connection, &trace, dig(0, 1)?)?;
-    let attempt = connection.bootstrap().gameplay().mining_attempt().ok_or("bare-hand attempt")?;
+    let attempt = connection
+        .bootstrap()
+        .gameplay()
+        .mining_attempt()
+        .ok_or("bare-hand attempt")?;
     assert_eq!(attempt.selected_slot(), 2);
     assert_eq!(attempt.held(), None);
     assert!(!attempt.suitable_tool());
@@ -23,14 +31,24 @@ fn legacy_empty_selected_drop_preserves_mining_custody_until_timed_finish() -> R
         let actor = host.actor().map_err(show)?;
         assert!(actor.inventory.slots()[2].is_none());
         assert_eq!(host.editor().block(target).map_err(show)?, BlockState(9));
-        (actor.inventory.clone(), actor.revision, host.editor().revision(), host.resource_snapshot().map_err(show)?)
+        (
+            actor.inventory.clone(),
+            actor.revision,
+            host.editor().revision(),
+            host.resource_snapshot().map_err(show)?,
+        )
     };
     let state = connection.bootstrap().gameplay().inventory_state();
     let ack = connection.bootstrap().gameplay().pending_ack();
     assert_eq!(ack, Some(1));
     let mut driver = SessionTickDriver::new(0, 20_000_000_000, 50_000_000).map_err(show)?;
     let mut now = 0;
-    assert!(matches!(driver.poll(now, connection.scheduling_ready(), 0).map_err(show)?, TickDecision::Wait { .. }));
+    assert!(matches!(
+        driver
+            .poll(now, connection.scheduling_ready(), 0)
+            .map_err(show)?,
+        TickDecision::Wait { .. }
+    ));
 
     // Coalesce repeated literal zero-sequence controls, then fragment the first
     // frame header. Their out-of-world target cannot select the starter stack.
@@ -42,15 +60,27 @@ fn legacy_empty_selected_drop_preserves_mining_custody_until_timed_finish() -> R
             face: 0,
             sequence: 0,
         });
-        let payload = gameplay::encode_serverbound(&packet, GameplayLimits { maximum_payload_bytes: 64 }).map_err(show)?;
+        let payload = gameplay::encode_serverbound(
+            &packet,
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
         bytes.extend_from_slice(&frame(packet.id(), payload.as_bytes())?);
     }
     trace.borrow_mut().input.push_back(bytes[..1].to_vec());
     trace.borrow_mut().input.push_back(bytes[1..].to_vec());
     pump(&mut connection)?;
-    assert_eq!(connection.bootstrap().gameplay().inventory_state(), state + 3);
+    assert_eq!(
+        connection.bootstrap().gameplay().inventory_state(),
+        state + 3
+    );
     assert_eq!(connection.bootstrap().gameplay().pending_ack(), ack);
-    assert_eq!(connection.bootstrap().gameplay().mining_attempt(), Some(attempt));
+    assert_eq!(
+        connection.bootstrap().gameplay().mining_attempt(),
+        Some(attempt)
+    );
     assert_eq!(connection.bootstrap().gameplay().ground_tick(), 0);
     assert_eq!(connection.bootstrap().gameplay().selected(), 2);
     let host = connection.bootstrap().gameplay().host();
@@ -61,16 +91,28 @@ fn legacy_empty_selected_drop_preserves_mining_custody_until_timed_finish() -> R
     assert_eq!(host.resource_snapshot().map_err(show)?, resources);
     assert_eq!(host.cursor(), None);
     assert!(host.ground_items().is_empty());
-    assert!(matches!(driver.poll(now, connection.scheduling_ready(), 0).map_err(show)?, TickDecision::Wait { .. }));
+    assert!(matches!(
+        driver
+            .poll(now, connection.scheduling_ready(), 0)
+            .map_err(show)?,
+        TickDecision::Wait { .. }
+    ));
 
     // Original timing/custody must remain usable. Neither a drop packet nor its
     // output grants an interval, cancels/restarts the attempt or wears the pick.
-    let intervals = attempt.ready_at().checked_sub(attempt.started_at()).ok_or("mining deadline order")?;
+    let intervals = attempt
+        .ready_at()
+        .checked_sub(attempt.started_at())
+        .ok_or("mining deadline order")?;
     assert!(intervals > 1 && intervals <= 400);
     for earned in 1..=intervals {
         driven_interval(&mut connection, &mut driver, &mut now)?;
         assert_eq!(connection.bootstrap().gameplay().ground_tick(), earned);
-        let current = connection.bootstrap().gameplay().mining_attempt().ok_or("retained bare-hand attempt")?;
+        let current = connection
+            .bootstrap()
+            .gameplay()
+            .mining_attempt()
+            .ok_or("retained bare-hand attempt")?;
         assert_eq!(current.started_at(), attempt.started_at());
         assert_eq!(current.ready_at(), attempt.ready_at());
         let host = connection.bootstrap().gameplay().host();
@@ -85,7 +127,10 @@ fn legacy_empty_selected_drop_preserves_mining_custody_until_timed_finish() -> R
     assert_eq!(host.actor().map_err(show)?.inventory, &inventory);
     assert!(host.ground_items().is_empty()); // Unsuitable bare hands earn no cobble.
     let before = resources.ok_or("initial resource custody")?;
-    let after = host.resource_snapshot().map_err(show)?.ok_or("final resource custody")?;
+    let after = host
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or("final resource custody")?;
     let mut expected_ledger = before.ledger;
     expected_ledger.revision += 1;
     expected_ledger.destroyed_material += 1;
@@ -93,12 +138,19 @@ fn legacy_empty_selected_drop_preserves_mining_custody_until_timed_finish() -> R
     assert_eq!(after.ground.entries, before.ground.entries);
     assert_eq!(after.ground.next_id, before.ground.next_id);
     assert_eq!(connection.bootstrap().gameplay().pending_ack(), Some(2));
-    let saved = SessionCustody::from_motion_parts(connection.close_into_session_parts().map_err(show)?, ID);
+    let saved =
+        SessionCustody::from_motion_parts(connection.close_into_session_parts().map_err(show)?, ID);
     let encoded = record(&saved)?;
     let restored = decoded(&encoded)?;
     assert_eq!(record(&restored)?, encoded);
     assert_eq!(restored.actor().inventory, inventory);
-    assert_eq!(restored.resource_snapshot().ok_or("restored resources")?.ledger, expected_ledger);
+    assert_eq!(
+        restored
+            .resource_snapshot()
+            .ok_or("restored resources")?
+            .ledger,
+        expected_ledger
+    );
     Ok(())
 }
 
