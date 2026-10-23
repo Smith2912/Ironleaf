@@ -416,6 +416,20 @@ impl PreparedMotionChange<'_> {
 #[cfg(test)]
 mod ordered_step_tests {
     use super::*;
+
+    #[test]
+    fn crouch_edge_repro_keeps_supported_body_on_single_block() -> Result<(), MotionError> {
+        let ledge = |cell: BlockPos| Some(cell.y == 0 && cell.x == 0 && cell.z == 0);
+        let mut owner = PlayerMotionState::new(profile()?, [1.25, 1.0, 0.5], 7, ledge)?;
+        let controls = GroundControls { crouching: true, ..Default::default() };
+        owner.prepare_controls(controls, ledge)?.commit();
+        assert!(owner.snapshot().grounded);
+        let report = owner.prepare_step(8, [0.12, 0.0], 256, ledge)?.commit();
+        assert!(report.snapshot.grounded, "crouched step lost support: {report:?}");
+        assert!((report.snapshot.position[0] - 1.27).abs() < 1.0e-12);
+        assert_eq!(report.snapshot.position[1], 1.0);
+        Ok(())
+    }
     fn profile() -> Result<MotionProfile, MotionError> {
         MotionProfile::new(0.42, 0.08, 0.98, 1.2)
     }
