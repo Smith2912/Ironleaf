@@ -104,6 +104,13 @@ pub fn normal_router_noise(kind: NormalRouterNoise) -> Result<ClimateNoisePlan, 
 pub fn normal_router_program(
     field: NormalOverworldInput,
 ) -> Result<DensityProgram, ClimateBuildError> {
+    DensityProgram::new(&normal_router_nodes()?, field.index() + 2)
+        .map_err(ClimateBuildError::Program)
+}
+
+/// Same accepted eight-node table; internal reuse introduces no new noise row,
+/// parameter or root selection for the existing six public router fields.
+pub(crate) fn normal_router_nodes() -> Result<[DensityNode; 8], ClimateBuildError> {
     let key = |name| ResourceKey::new(name).map_err(ClimateBuildError::Key);
     let offset = key("minecraft:offset")?;
     let temperature = key("minecraft:temperature")?;
@@ -111,8 +118,7 @@ pub fn normal_router_program(
     let continents = key("minecraft:continentalness")?;
     let erosion = key("minecraft:erosion")?;
     let ridge = key("minecraft:ridge")?;
-    DensityProgram::new(
-        &[
+    Ok([
             DensityNode::ShiftA { key: offset },
             DensityNode::ShiftB { key: offset },
             DensityNode::ShiftedXzNoise {
@@ -151,10 +157,7 @@ pub fn normal_router_program(
                 shift_z: 1,
             },
             DensityNode::RidgesFolded { input: 6 },
-        ],
-        field.index() + 2,
-    )
-    .map_err(ClimateBuildError::Program)
+        ])
 }
 
 /// Explicit partial normal-Overworld inputs, with no dimension/mode switch,

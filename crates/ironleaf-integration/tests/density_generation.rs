@@ -111,6 +111,60 @@ fn spec(x: i32) -> GenerationSpec {
 fn state() -> Result<WorldRandomState, String> {
     WorldRandomState::new(42, DimensionScope::Overworld, false, vec![], 0).map_err(show)
 }
+
+#[test]
+fn terrain_offset_depth_stages_actual_session_and_late_budget_failure_is_atomic() -> Result<(), String> {
+    use ironleaf_world::{
+        generation::{DensityGenerationError, generate_density_chunk},
+        density_program::DensityError,
+        overworld_terrain::{NormalOverworldTerrain, NormalTerrainField},
+    };
+    let root = FixtureRoot::new()?;
+    let mut session = WorldSession::new(store(&root)?, policy()).map_err(show)?;
+    let mut terrain = NormalOverworldTerrain::new(42).map_err(show)?;
+    let mut work = WorkCredits { resource_hashes: 6, construction: ConstructionCredits {
+        parent_draws: 512, child_draws: 131072, named_hashes: 1024,
+    } };
+    let local_spec = |x| GenerationSpec { minimum_y: -64, maximum_y: -62, ..spec(x) };
+    let left = local_spec(-1); let right = local_spec(0);
+    let sampling = DensityGenerationLimits { maximum_node_visits: 512 * 11, ..limits() };
+    {
+        let mut bound = terrain.bind(NormalTerrainField::UnblendedDepth, &mut work).map_err(show)?;
+        let expected = generate_density_chunk(right, &mut bound, sampling).map_err(show)?;
+        assert_eq!(expected.samples, 512);
+        let report = generate_density_session_chunk(&mut session, left, &mut bound, sampling).map_err(show)?;
+        assert_eq!(report.samples, 512); assert!(report.entries > 0);
+        let mut retained = Vec::new();
+        for x in -16..0 { for y in -64..-62 { for z in -16..0 {
+            let point = BlockPos { x, y, z }; retained.push((point, session.block(point).map_err(show)?));
+        } } }
+        let before = (session.resident_count(), session.total_entries(), session.step());
+        // The complete right-hand work count is known from the delegated stage.
+        // One visit less refuses during its final point, after earlier samples.
+        assert!(matches!(generate_density_session_chunk(&mut session, right, &mut bound,
+            DensityGenerationLimits { maximum_node_visits: expected.node_visits - 1, ..sampling }),
+            Err(E::Generation(DensityGenerationError::Program(DensityError::NodeVisitLimit)))));
+        assert_eq!((session.resident_count(), session.total_entries(), session.step()), before);
+        assert!(session.resident(right.position).is_none());
+        for (point, value) in retained { assert_eq!(session.block(point), Ok(value)); }
+        let report = generate_density_session_chunk(&mut session, right, &mut bound, sampling).map_err(show)?;
+        assert_eq!((report.samples, report.node_visits, report.entries),
+            (expected.samples, expected.node_visits, expected.snapshot.entries.len()));
+        for x in 0_u8..16 { for y in -64..-62 { for z in 0_u8..16 {
+            let local = ironleaf_world::LocalBlockPos { x, y, z };
+            let expected_state = expected.snapshot.entries.iter().find(|entry| entry.0 == local)
+                .map_or(expected.snapshot.default_state, |entry| entry.1);
+            assert_eq!(session.block(BlockPos { x: i32::from(x), y, z: -16 + i32::from(z) }), Ok(expected_state));
+        } } }
+    }
+    let charged = work;
+    { let _bound = terrain.bind(NormalTerrainField::UnblendedOffset, &mut work).map_err(show)?; }
+    assert_eq!(work, charged); assert_eq!(terrain.cached_noise_count(), 6);
+    for position in [left.position, right.position] { session.unload(position, UnloadPolicy::DiscardDirty).map_err(show)?; }
+    let stored = session.finish().map_err(show)?;
+    for position in [left.position, right.position] { assert!(stored.read(position).map_err(show)?.is_none()); }
+    Ok(())
+}
 fn credits() -> WorkCredits {
     WorkCredits {
         resource_hashes: 0,
