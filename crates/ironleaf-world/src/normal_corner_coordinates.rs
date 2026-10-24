@@ -1018,13 +1018,13 @@ mod tests {
         );
         assert_eq!(w.peak_f32_payload_bytes, 29400);
         drop(context);
-        for index in 0..8 {
+        for (index, &limit) in LIMITS.iter().enumerate() {
             for cap in [sequence_limits().values()[index] - 1, 0] {
                 let mut limits = sequence_limits();
                 set_cap(&mut limits, index, cap);
                 match synthetic(Synthetic::default(), limits) {
                     Err(error) => {
-                        assert_eq!(error, CornerCoordinateError::InvalidLimits(LIMITS[index]))
+                        assert_eq!(error, CornerCoordinateError::InvalidLimits(limit))
                     }
                     Ok(mut context) => {
                         let mut error = None;
@@ -1039,7 +1039,7 @@ mod tests {
                                 }
                             }
                         }
-                        assert_eq!(error, Some(CornerCoordinateError::Budget(LIMITS[index])));
+                        assert_eq!(error, Some(CornerCoordinateError::Budget(limit)));
                         assert!(context.failed);
                         let work = context.work;
                         let count = context.source.points.len();
