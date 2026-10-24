@@ -131,15 +131,22 @@ impl UnadjustedNormalSampler {
         xz_scale: f64,
         y_scale: f64,
         limits: crate::normal_corner_volume::NormalCornerLimits,
-    ) -> Result<crate::normal_corner_volume::NormalNoiseLattice, crate::normal_corner_volume::NormalCornerError> {
-        self.sampler.sample_normal_corners(position, xz_scale, y_scale, limits)
+    ) -> Result<
+        crate::normal_corner_volume::NormalNoiseLattice,
+        crate::normal_corner_volume::NormalCornerError,
+    > {
+        self.sampler
+            .sample_normal_corners(position, xz_scale, y_scale, limits)
     }
     /// Raw transposed ShiftB input with the accepted preaccumulation amplitude.
     pub fn sample_shift_b_input(
         &self,
         position: ironleaf_model::ChunkPos,
         limits: crate::normal_corner_volume::NormalCornerLimits,
-    ) -> Result<crate::normal_corner_volume::NormalNoiseLattice, crate::normal_corner_volume::NormalCornerError> {
+    ) -> Result<
+        crate::normal_corner_volume::NormalNoiseLattice,
+        crate::normal_corner_volume::NormalCornerError,
+    > {
         self.sampler.sample_shift_b_input(position, limits)
     }
 }
