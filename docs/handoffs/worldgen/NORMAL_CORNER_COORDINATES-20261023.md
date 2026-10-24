@@ -199,3 +199,19 @@ Remaining ordered dependencies: native spline first-use volumes, native
 sloped-cheese/cave operators/caches, slid*.64 fresh-blend phase/interpolation,
 post-density/material path, actual exporter and source-bound genuine matrix.
 This package does not authorize capture, runtime, save, deployment or SMP action.
+
+## R1 source-only successor
+
+Frozen55381 was reviewed before execution; its four check gates remain UNRUN,
+not failed runtime tests. The sealed review found one endpoint-admission error
+in four new production/fixture formula sites. This successor includes the
+unchanged accepted leaf contract `6*L+3*N*L`: six endpoint-preflight admissions
+per layer before three per-point admissions. Literal independent assertions on
+existing results pin L6 main22086/raw486 and L2 main7362/raw162; the private model
+has separate literal checks. Endpoint admissions are not Perlin samples, so
+46700/context and907150realPerlin/profile stay unchanged. No telemetry/API field,
+extra sample call/case, accepted leaf edit, cap weakening or old test rerun.
+Source repair admission: `NORMAL_CORNER_COORDINATES_R1_ROOT_SUCCESSOR_ADMISSION-20261023.json`.
+Formatting, compiler and tests for this successor remain NOT RUN until separately
+admitted. Original source, review finding and preparation/formatter records are
+preserved.

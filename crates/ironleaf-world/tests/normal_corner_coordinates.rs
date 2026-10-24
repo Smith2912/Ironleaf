@@ -60,7 +60,7 @@ fn leaf_limits(layers: usize, raw_b: bool) -> NormalCornerLimits {
         maximum_output_values: count,
         maximum_layer_samples: count * layers,
         maximum_parameter_sets: layers,
-        maximum_coordinate_admissions: count * layers * 3,
+        maximum_coordinate_admissions: 6 * layers + count * layers * 3,
         maximum_weighted_additions: count * layers,
         maximum_output_payload_bytes: count * 4,
     }
@@ -115,6 +115,9 @@ fn normal_corner_coordinates_canonical_three_seed_values() -> Result<(), String>
                 .sampler
                 .sample_shift_b_input(pos, leaf_limits(6, true))
                 .map_err(show)?;
+            // Literal accepted six-layer work, not a second helper formula.
+            assert_eq!(raw_x.work().coordinate_admissions, 22086);
+            assert_eq!(raw_b.work().coordinate_admissions, 486);
             let point = |index: usize| {
                 let y = index % 49;
                 let x = (index / 49) % 5;
@@ -369,6 +372,8 @@ fn normal_corner_coordinates_delegates_and_shared_owner_custody() -> Result<(), 
     let b = supplied
         .sample_normal_corners(pos, 0.25, 0.0, leaf_limits(2, false))
         .map_err(show)?;
+    assert_eq!(a.work().coordinate_admissions, 7362);
+    assert_eq!(b.work().coordinate_admissions, 7362);
     assert_eq!(
         a.values().iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
         b.values().iter().map(|x| x.to_bits()).collect::<Vec<_>>()
@@ -381,6 +386,8 @@ fn normal_corner_coordinates_delegates_and_shared_owner_custody() -> Result<(), 
     let b = supplied
         .sample_shift_b_input(pos, leaf_limits(2, true))
         .map_err(show)?;
+    assert_eq!(a.work().coordinate_admissions, 162);
+    assert_eq!(b.work().coordinate_admissions, 162);
     assert_eq!(
         a.values().iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
         b.values().iter().map(|x| x.to_bits()).collect::<Vec<_>>()

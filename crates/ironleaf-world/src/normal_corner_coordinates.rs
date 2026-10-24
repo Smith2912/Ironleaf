@@ -264,7 +264,7 @@ fn leaf_limits(raw_b: bool) -> NormalCornerLimits {
         maximum_output_values: count,
         maximum_layer_samples: count * 6,
         maximum_parameter_sets: 6,
-        maximum_coordinate_admissions: count * 6 * 3,
+        maximum_coordinate_admissions: 6 * 6 + count * 6 * 3,
         maximum_weighted_additions: count * 6,
         maximum_output_payload_bytes: count * 4,
     }
@@ -278,7 +278,7 @@ fn native_work(
     if got.output_values != count
         || got.layer_samples != count * 6
         || got.parameter_sets != 6
-        || got.coordinate_admissions != count * 6 * 3
+        || got.coordinate_admissions != 6 * 6 + count * 6 * 3
         || got.weighted_additions != count * 6
     {
         return Err(CornerCoordinateError::ScopeInvariant);
@@ -774,7 +774,7 @@ mod tests {
             output_values: count,
             layer_samples: count * 6,
             parameter_sets: 6,
-            coordinate_admissions: count * 18,
+            coordinate_admissions: 36 + count * 18,
             weighted_additions: count * 6,
         }
     }
@@ -818,7 +818,9 @@ mod tests {
                     }
                 })
                 .collect();
-            consume(&raw, raw_work(false), work)
+            let expected_work = raw_work(false);
+            assert_eq!(expected_work.coordinate_admissions, 22086);
+            consume(&raw, expected_work, work)
         }
         fn shift_b<R>(
             &mut self,
@@ -842,7 +844,9 @@ mod tests {
                     }
                 })
                 .collect();
-            consume(&raw, raw_work(true), work)
+            let expected_work = raw_work(true);
+            assert_eq!(expected_work.coordinate_admissions, 486);
+            consume(&raw, expected_work, work)
         }
         fn target(
             &mut self,
