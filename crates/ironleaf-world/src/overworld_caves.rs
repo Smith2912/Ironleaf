@@ -73,3 +73,21 @@ impl NormalOverworldSlidCaves {
             .bind_fixed_caves(&mut self.state, &self.base, &self.components, credits)
     }
 }
+
+impl NormalOverworldSlidCaves {
+    /// Native spline-coordinate input only; no scalar sampling or terrain phase.
+    pub fn bind_corner_coordinates(
+        &mut self,
+        position: ironleaf_model::ChunkPos,
+        credits: &mut WorkCredits,
+        limits: crate::normal_corner_coordinates::CornerCoordinateLimits,
+    ) -> Result<crate::normal_corner_coordinates::BoundCornerCoordinates<'_>, crate::normal_corner_coordinates::CornerCoordinateError> {
+        use crate::normal_corner_coordinates::{BoundCornerCoordinates, CornerBindingWork, CornerCoordinateError, validate_context};
+        let frame = validate_context(position, limits)?;
+        let before = *credits;
+        let cache_before = self.state.cached_noise_count();
+        { let _bound = self.bind(credits).map_err(CornerCoordinateError::Binding)?; }
+        let binding = CornerBindingWork::completed(before, *credits, cache_before, self.state.cached_noise_count())?;
+        BoundCornerCoordinates::from_bound_state(&mut self.state, position, frame, limits, binding)
+    }
+}
