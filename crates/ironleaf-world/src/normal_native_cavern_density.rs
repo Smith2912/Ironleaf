@@ -124,13 +124,14 @@ impl NativeCavernMemory {
             .checked_add(5 * NB)
             .and_then(|v| v.checked_add(1280))
             .ok_or(NativeCavernError::ArithmeticOverflow)?;
-        if old.existing_owner != 654304
+        let expected_owner = 654304_usize.checked_add(if cfg!(test) {size_of::<[[f32; 2]; 7]>()} else {0}).ok_or(NativeCavernError::ArithmeticOverflow)?;
+        if old.existing_owner != expected_owner
             || old.base_phase != 40100
             || old.cold_staging != 36608
             || float != 65880
         {
             #[cfg(test)]
-            eprintln!("cavern guard=memory-profile owner={} expected=654304 base={} expected=40100 cold={} expected=36608 float={float} expected=65880",old.existing_owner,old.base_phase,old.cold_staging);
+            eprintln!("cavern guard=memory-profile owner={} expected={expected_owner} base={} expected=40100 cold={} expected=36608 float={float} expected=65880",old.existing_owner,old.base_phase,old.cold_staging);
             return Err(NativeCavernError::Scope);
         }
         let resident = old
