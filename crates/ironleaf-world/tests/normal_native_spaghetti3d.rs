@@ -207,13 +207,7 @@ fn expected(state: &mut WorldRandomState, position: ChunkPos) -> Result<Vec<f32>
         *v += *t;
     }
     for v in &mut a {
-        *v = if *v < -1.0 {
-            -1.0
-        } else if *v > 1.0 {
-            1.0
-        } else {
-            *v
-        };
+        *v = v.clamp(-1.0, 1.0);
     }
     assert_eq!(state.cached_noise_count(), 4);
     Ok(a)

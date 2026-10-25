@@ -84,12 +84,12 @@ included in the unchanged 1536-byte scratch reserve; no fixture or cap is added.
 
 The first strict Clippy gate rejected the manual clamp spelling. The C3
 correction uses `f32::clamp(-1.0, 1.0)` for the final candidate pass and the
-independent scalar expectation. Fixed finite ordered bounds cannot panic.
+independent scalar and canonical expectations. Fixed finite ordered bounds cannot panic.
 The preceding pass and the unchanged per-pass result check retain nonfinite
 refusal; stage numbers, operation order, counters, limits and cases are unchanged.
 The first gate failure and its closed resource evidence remain preserved.
 
-At this handoff: raw source only; no formatter, compiler, lint or test has run.
+At the initial handoff: raw source only; no formatter, compiler, lint or test had run.
 ROOT completed this document after the original author stopped at a preserved
 partial checkpoint. The sole REA reviewer must validate actual source/census
 before any execution admission. Any later format or check result belongs to
