@@ -75,6 +75,13 @@ terminal retries stay within the original 12N hash-read upper bound. The stored
 hash baseline replaces one temporary hash array, and the existing scratch and
 two-snapshot limits remain unchanged. Six accepted LF carriers retain LF.
 
+The C2 test-census correction computes a 16-entry independent expected-bit
+pattern once for each issued field. Nine issued patterns and four full numeric
+comparisons cost at most `9*16*10 + 4*N*10 = 50440` scalar multiply/add operations,
+below the original `128*N = 156800` bound without optimizer assumptions. The
+hash fold then uses only integer operations. Its 64-byte pattern is explicitly
+included in the unchanged 1536-byte scratch reserve; no fixture or cap is added.
+
 At this handoff: raw source only; no formatter, compiler, lint or test has run.
 ROOT completed this document after the original author stopped at a preserved
 partial checkpoint. The sole REA reviewer must validate actual source/census

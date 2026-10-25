@@ -533,7 +533,10 @@ mod tests {
             self.old[index]=Some(value);
         }
         fn keep_field(&mut self,value:NativeSpaghetti3dVolume,tag:u64) {
-            self.issued[2]=Some((0..N).fold(0_u64,|h,i| h.wrapping_mul(31).wrapping_add(u64::from(expected_value(i,tag).to_bits()))));
+            // The independent expected function repeats every 16 selector lanes.
+            // Compute those bits once; the full hash fold uses integer work only.
+            let expected_bits:[u32;16]=core::array::from_fn(|i| expected_value(i,tag).to_bits());
+            self.issued[2]=Some((0..N).fold(0_u64,|h,i| h.wrapping_mul(31).wrapping_add(u64::from(expected_bits[i%16]))));
             self.field=Some(value);
         }
         fn hashes(&self)->[Option<u64>;6] {
@@ -558,7 +561,10 @@ mod tests {
         assert!(size_of::<Held>()<=512);assert!(bytes<=7136);assert!(bytes<=8192);
         assert_eq!(size_of::<Trace>(),8);assert_eq!(size_of::<[Trace;128]>(),1024);
         assert!(size_of::<[usize;17]>()+size_of::<[usize;10]>()+size_of::<[usize;5]>()
-            +size_of::<NativeSpaghetti3dError>()+40*size_of::<usize>()<=1536);
+            +size_of::<NativeSpaghetti3dError>()+40*size_of::<usize>()+size_of::<[u32;16]>()<=1536);
+        // Four full comparisons plus nine independent 16-value issued patterns.
+        // Ten scalar multiply/add operations per expected_value, without CSE.
+        assert_eq!(4*N*10+9*16*10,50440);assert!(4*N*10+9*16*10<=128*N);
         let aux=FLOAT+24576+NB+8192;assert_eq!(aux,128048);assert!(aux<=131072);
         eprintln!("native spaghetti3d private sizeof: {m:?}; fixture metadata={bytes}; auxiliary={aux}");Ok(())
     }
