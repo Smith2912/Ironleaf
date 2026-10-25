@@ -828,6 +828,19 @@ impl<'a> BoundNormalNativeSpaghettiRoughnessContext<'a> {
     }
 }
 
+impl BoundNormalNativeSpaghettiRoughnessContext<'_> {
+    pub(crate) fn spaghetti3d_leaf(
+        &mut self,
+        which: crate::normal_native_spaghetti3d::Spaghetti3dLeaf,
+    ) -> Result<crate::normal_native_spaghetti3d::CanonicalSpaghetti3dLeaf,
+                crate::normal_native_spaghetti3d::NativeSpaghetti3dError> {
+        if self.failed() || self.engine.calls.completed!=2 {
+            return Err(crate::normal_native_spaghetti3d::NativeSpaghetti3dError::Scope);
+        }
+        self.engine.source.inner.spaghetti3d_leaf(which)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

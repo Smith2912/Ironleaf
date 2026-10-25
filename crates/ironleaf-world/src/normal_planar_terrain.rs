@@ -1230,6 +1230,33 @@ impl BoundNormalPlanarTerrainInputs<'_> {
     }
 }
 
+// Fixed3D spaghetti access does not alter the accepted Planar ledger or state.
+impl BoundNormalPlanarTerrainInputs<'_> {
+    pub(crate) fn spaghetti3d_leaf(
+        &mut self,
+        which: crate::normal_native_spaghetti3d::Spaghetti3dLeaf,
+    ) -> Result<crate::normal_native_spaghetti3d::CanonicalSpaghetti3dLeaf,
+                crate::normal_native_spaghetti3d::NativeSpaghetti3dError> {
+        use crate::normal_native_spaghetti3d::{CanonicalSpaghetti3dLeaf, NativeSpaghetti3dError};
+        if self.engine.failed || self.engine.source.state.seed()!=self.engine.source.seed
+            || self.engine.source.state.cached_noise_count()!=23 {
+            return Err(NativeSpaghetti3dError::Scope);
+        }
+        let seed=self.engine.source.seed;
+        let position=self.engine.position;
+        let (xz,y)=which.scales();
+        let key=ResourceKey::new(which.key()).map_err(|_| NativeSpaghetti3dError::Scope)?;
+        let mut credits=zero();
+        let noise=self.engine.source.state.noise(key,&mut credits).map_err(NativeSpaghetti3dError::State)?;
+        if credits!=zero() || noise.sampler.layer_count()!=2 {return Err(NativeSpaghetti3dError::Scope);}
+        let lattice=noise.sampler.sample_normal_corners(position,xz,y,which.limits()).map_err(NativeSpaghetti3dError::Native)?;
+        if credits!=zero() || self.engine.source.state.seed()!=seed || self.engine.source.state.cached_noise_count()!=23 {
+            return Err(NativeSpaghetti3dError::Scope);
+        }
+        Ok(CanonicalSpaghetti3dLeaf {seed,position,kind:which.index() as u32,lattice})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
