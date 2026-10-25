@@ -739,7 +739,9 @@ mod tests {
         let memory = NativeCavesMemory::normal_overworld()?;
         let caps = NativeCavesLimits::hard(memory);
         let mut fixtures = 2; // Two successful fixtures in the companion case.
-        drop(run_success(2)?);
+        {
+            let _baseline = run_success(2)?;
+        }
         fixtures += 1;
         for (i, hard) in caps.maxima.into_iter().enumerate() {
             for value in [0, hard - 1] {
