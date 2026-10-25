@@ -74,6 +74,8 @@ fn expected_state(seed: i64) -> Result<WorldRandomState, String> {
             .noise(ResourceKey::new(name).map_err(show)?, &mut work)
             .map_err(show)?;
     }
+    assert_eq!(work.construction.named_hashes, 0);
+    assert_eq!(work.resource_hashes, 0);
     assert_eq!(state.cached_noise_count(), 2);
     Ok(state)
 }
