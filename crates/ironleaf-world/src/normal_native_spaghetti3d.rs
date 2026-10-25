@@ -485,8 +485,8 @@ mod tests {
             for (i,value) in v.values.iter_mut().enumerate() {
                 *value=match index {
                     0=>if self.fault.kind==9 {-0.25} else {SELECTORS[i%16]},
-                    9=>if self.fault.kind==9 {-f32::MAX} else {self.tag as f32*0.125},
-                    1..=4=>if self.fault.kind==9 {if index==2 {f32::MAX} else {0.0}}
+                    9=>if self.fault.kind==9 {if i==N/2 {-f32::MAX} else {0.0}} else {self.tag as f32*0.125},
+                    1..=4=>if self.fault.kind==9 {if index==2 && i==N/2 {f32::MAX} else {0.0}}
                         else {[0.25,-0.5,0.75,-1.0][index-1]+self.tag as f32*0.03125},
                     _=>if self.fault.kind==9 {0.0} else {[-0.5,0.25,-0.5,0.75][index-5]+self.tag as f32*0.03125},
                 };
@@ -522,9 +522,20 @@ mod tests {
         }
     }
     #[repr(C)]
-    struct Held {old:[Option<Buffer>;5],field:Option<NativeSpaghetti3dVolume>}
+    struct Held {old:[Option<Buffer>;5],field:Option<NativeSpaghetti3dVolume>,issued:[Option<u64>;6]}
     impl Held {
-        fn empty()->Self {Self {old:core::array::from_fn(|_| None),field:None}}
+        fn empty()->Self {Self {old:core::array::from_fn(|_| None),field:None,issued:[None;6]}}
+        fn keep_old(&mut self,index:usize,value:Buffer,tag:u64) {
+            let slot=if index<2 {index} else {index+1};
+            // Independent synthetic input hash, established when issued without
+            // reading its payload. Two later scans fit the unchanged12N budget.
+            self.issued[slot]=Some((0..N).fold(0_u64,|h,_| h.wrapping_mul(31).wrapping_add(u64::from((tag as f32).to_bits()))));
+            self.old[index]=Some(value);
+        }
+        fn keep_field(&mut self,value:NativeSpaghetti3dVolume,tag:u64) {
+            self.issued[2]=Some((0..N).fold(0_u64,|h,i| h.wrapping_mul(31).wrapping_add(u64::from(expected_value(i,tag).to_bits()))));
+            self.field=Some(value);
+        }
         fn hashes(&self)->[Option<u64>;6] {
             [self.old[0].as_ref().map(|v| hash(&v.values)),self.old[1].as_ref().map(|v| hash(&v.values)),
                 self.field.as_ref().map(|v| hash(v.values())),self.old[2].as_ref().map(|v| hash(&v.values)),
@@ -541,45 +552,59 @@ mod tests {
         let bytes=size_of::<Engine<Fake>>()+size_of::<Held>()+size_of::<[Vec<f32>;4]>()
             +3*size_of::<Vec<f32>>()+size_of::<Vec<f32>>()+size_of::<Buffer>()
             +2*size_of::<NativeSpaghetti3dWork>()+size_of::<OldSummary>()+size_of::<NativeRoughnessWork>()
-            +size_of::<[[Option<u64>;6];2]>()+19*size_of::<usize>()+1536;
+            +size_of::<[Option<u64>;6]>()+19*size_of::<usize>()+1536;
         assert!(size_of::<Fake>()<=1304);assert!(size_of::<Engine<Fake>>()<=2216);
         assert!(size_of::<Buffer>()<=32);assert!(size_of::<Option<Buffer>>()<=48);
-        assert!(size_of::<Held>()<=416);assert!(bytes<=7136);assert!(bytes<=8192);
+        assert!(size_of::<Held>()<=512);assert!(bytes<=7136);assert!(bytes<=8192);
         assert_eq!(size_of::<Trace>(),8);assert_eq!(size_of::<[Trace;128]>(),1024);
+        assert!(size_of::<[usize;17]>()+size_of::<[usize;10]>()+size_of::<[usize;5]>()
+            +size_of::<NativeSpaghetti3dError>()+40*size_of::<usize>()<=1536);
         let aux=FLOAT+24576+NB+8192;assert_eq!(aux,128048);assert!(aux<=131072);
         eprintln!("native spaghetti3d private sizeof: {m:?}; fixture metadata={bytes}; auxiliary={aux}");Ok(())
     }
-    fn complete(e:&mut Engine<Fake>,h:&mut Held)->bool {
-        macro_rules! keep {($expression:expr,$place:expr)=>{match $expression {Ok(v)=>$place=Some(v),Err(_)=>return true}};}
-        keep!(e.sloped(Role::Surface),h.old[0]);keep!(e.rough(Role::EntranceRoughness),h.old[1]);
-        keep!(e.field(),h.field);keep!(e.sloped(Role::Selector),h.old[2]);keep!(e.cavern(),h.old[3]);
-        keep!(e.rough(Role::UndergroundRoughness),h.old[4]);false
+    fn complete(e:&mut Engine<Fake>,h:&mut Held,tag:u64)->Result<(),NativeSpaghetti3dError> {
+        h.keep_old(0,e.sloped(Role::Surface)?,tag);h.keep_old(1,e.rough(Role::EntranceRoughness)?,tag);
+        h.keep_field(e.field()?,tag);h.keep_old(2,e.sloped(Role::Selector)?,tag);
+        h.keep_old(3,e.cavern()?,tag);h.keep_old(4,e.rough(Role::UndergroundRoughness)?,tag);Ok(())
     }
     fn terminal(e:&mut Engine<Fake>,held:&Held) {
-        let frozen=e.snapshot();let hashes=held.hashes();let calls=e.source.calls;let leaves=e.source.leaves;
-        let events=e.source.event_count;
+        assert_eq!(held.hashes(),held.issued,"issued outputs changed during the failing call");
+        let frozen=e.snapshot();let calls=e.source.calls;let leaves=e.source.leaves;
+        let events=e.source.event_count;let allocations=e.source.allocations;let live=e.source.live;
+        let cache=e.tail.cache.as_ref().map(|v| v.as_ptr());
         assert_eq!(e.field().err(),Some(NativeSpaghetti3dError::FailedCarrier));
         assert_eq!(e.sloped(Role::Surface).err(),Some(NativeSpaghetti3dError::FailedCarrier));
         assert_eq!(e.cavern().err(),Some(NativeSpaghetti3dError::FailedCarrier));
-        assert_eq!(e.snapshot(),frozen);assert_eq!(held.hashes(),hashes);
+        assert_eq!(e.snapshot(),frozen);assert_eq!(held.hashes(),held.issued);
         assert_eq!(e.source.calls,calls);assert_eq!(e.source.leaves,leaves);assert_eq!(e.source.event_count,events);
+        assert_eq!(e.source.allocations,allocations);assert_eq!(e.source.live,live);
+        assert_eq!(e.tail.cache.as_ref().map(|v| v.as_ptr()),cache);
+    }
+    const EXPECTED_FACTOR_BITS:[u32;4]=[0x3f400000,0x3f800000,0x3fc00000,0x40000000];
+    fn expected_value(i:usize,tag:u64)->f32 {
+        let index=INDICES[i%16];let factor=f32::from_bits(EXPECTED_FACTOR_BITS[index]);
+        let l=([0.25,-0.5,0.75,-1.0][index]+tag as f32*0.03125)*factor;
+        let r=([-0.5,0.25,-0.5,0.75][index]+tag as f32*0.03125)*factor;
+        let l=l.abs();let r=r.abs();let maximum=if r>l {r} else {l};
+        let t=tag as f32*0.125;let t=t*f32::from_bits(0xbc3c6a80);let t=t+f32::from_bits(0xbd9cac08);
+        let result=maximum+t;if result< -1.0 {-1.0} else if result>1.0 {1.0} else {result}
     }
     fn success(tag:u64)->Result<(),NativeSpaghetti3dError> {
-        let mut e=fixture(Fault::default(),tag)?;let mut held=Held::empty();assert!(!complete(&mut e,&mut held));
+        let mut e=fixture(Fault::default(),tag)?;let mut held=Held::empty();complete(&mut e,&mut held,tag)?;
         let field=held.field.as_ref().ok_or(NativeSpaghetti3dError::Scope)?;
         assert!(!field.canonical());assert_eq!(field.seed(),tag as i64);assert_eq!(field.sizes(),[5,49,5]);
-        let [factor,bias]=crate::overworld_cave_entrances::mapping(-1.0,1.0,-0.065,-0.088);
         for (i,value) in field.values().iter().enumerate() {
-            let index=INDICES[i%16];
-            let l=([0.25,-0.5,0.75,-1.0][index]+tag as f32*0.03125)*FACTORS[index];
-            let r=([-0.5,0.25,-0.5,0.75][index]+tag as f32*0.03125)*FACTORS[index];
-            let l=l.abs();let r=r.abs();let maximum=if r>l {r} else {l};
-            let t=tag as f32*0.125;let t=t*factor;let t=t+bias;let expected=maximum+t;
-            let expected=if expected< -1.0 {-1.0} else if expected>1.0 {1.0} else {expected};
-            assert_eq!(value.to_bits(),expected.to_bits());
+            assert_eq!(value.to_bits(),expected_value(i,tag).to_bits());
         }
+        assert_eq!(FACTORS.map(f32::to_bits),EXPECTED_FACTOR_BITS);
+        let reciprocal_bits=[0x3ff5555555555555,0x3ff0000000000000,0x3fe5555555555555,0x3fe0000000000000];
+        for (branch,bits) in reciprocal_bits.into_iter().enumerate() {
+            for offset in [1,5] {let scales=Spaghetti3dLeaf((branch+offset) as u8).scales();assert_eq!(scales.0.to_bits(),bits);assert_eq!(scales.1.to_bits(),bits);}
+        }
+        assert_eq!(Spaghetti3dLeaf(0).scales(),(2.0,1.0));assert_eq!(Spaghetti3dLeaf(9).scales(),(1.0,1.0));
         assert_eq!(native_max(-0.0,0.0).to_bits(),(-0.0_f32).to_bits());
         assert_eq!(native_max(0.0,-0.0).to_bits(),0.0_f32.to_bits());
+        {
         let mut frozen=e.snapshot();
         assert_eq!(frozen.stage.count(Counter::Completed),6);assert_eq!(frozen.stage.count(Counter::Returned),6*N);
         assert_eq!(frozen.reservations,[99900,59*N,79,FLOAT]);assert_eq!(frozen.modeled_layers(),99900);
@@ -591,9 +616,116 @@ mod tests {
         assert_eq!(frozen.stage.passes,[N;17]);assert_eq!(frozen.stage.leaves,[Spaghetti3dLeaf(0).expected();10]);
         assert_eq!(e.source.calls,[1;5]);assert_eq!(e.source.leaves,[1;10]);assert_eq!(e.source.allocations,15);
         assert_eq!(e.source.live[1],4);assert_eq!(e.source.live[2],2);assert_eq!(e.source.event_count,76);
-        let hashes=held.hashes();assert!(e.field().is_err());
+        assert!(e.field().is_err());
         frozen.stage.counters[Counter::Attempted as usize]+=1;frozen.flags|=1;
-        assert_eq!(e.snapshot(),frozen);terminal(&mut e,&held);assert_eq!(held.hashes(),hashes);Ok(())
+        assert_eq!(e.snapshot(),frozen);
+        }
+        terminal(&mut e,&held);Ok(())
+    }
+    fn prefix_passes(native:usize)->[usize;17] {
+        // Fixed native schedule: four A products/select/abs, four B
+        // products/select/abs, then max and three thickness/final passes.
+        let mut p=[0;17];
+        for branch in 0..4 {
+            if native>=branch+2 {p[branch]=N;}
+            if native>=branch+6 {p[branch+4]=N;}
+        }
+        if native>=5 {p[8]=N;p[10]=N;}
+        if native>=9 {p[9]=N;p[11]=N;p[12]=N;}
+        p
+    }
+    fn fault_prefix(mode:u32,error:NativeSpaghetti3dError,e:&Engine<Fake>) {
+        let wrong=mode<6;let old_failure=(6..=10).contains(&mode);
+        let full=matches!(mode,3|4|8..=10);let field=full || mode>=11;
+        let completed=match mode {0=>0,1|5=>1,2=>2,3=>3,4=>4,6=>0,7=>1,8=>3,9=>4,10=>5,_=>2};
+        let old_calls=match mode {0=>0,1|5=>1,2|3=>2,4=>3,6..=10=>(mode-5) as usize,_=>2};
+        let old_ok=old_calls-usize::from(old_failure);
+        let native_ok=if full {10} else {match mode {
+            11..=20=>(mode-11) as usize,
+            21..=32=>[0,0,1,2,3,4,5,5,6,7,8,9][(mode-21) as usize],
+            33..=36|39=>1,37|40=>5,38=>10,_=>0,
+        }};
+        let native_failed=(11..=20).contains(&mode) || (33..=35).contains(&mode);
+        let native_attempts=native_ok+usize::from(native_failed);
+        let own=if full {12} else {match mode {
+            11..=20=>[2,3,4,5,6,8,9,10,11,12][(mode-11) as usize],
+            21..=32=>(mode-20) as usize,33..=35=>3,36|39=>2,37=>6,38=>12,40=>7,_=>0,
+        }};
+        let reads=if !field {0} else if full {2} else {match mode {
+            21=>0,11..=15|22..=27|33..=37|39=>1,_=>2,
+        }};
+        let fills=usize::from(field && !matches!(mode,11|21|22|36));
+        let hits=usize::from(reads==2);
+        let copies=if fills==0 || mode==39 {0} else if mode==40 {N} else {reads*N};
+        let leaf_copies=if mode==36 {N/2} else {native_ok*N};
+        let remaining=match mode {36..=38=>N-N/2,39|40=>N,_=>0};
+        let stage=if full {16} else {match mode {
+            11..=20=>[0,200,0,1,2,200,4,5,6,12][(mode-11) as usize],
+            21..=32=>[0,0,200,0,1,2,10,200,4,5,6,12][(mode-21) as usize],
+            33..=35|39|40=>200,36=>100,37=>3,38=>15,_=>0,
+        }};
+        let role=match mode {0|1|5|6=>0,2|7=>1,4|8=>3,9=>4,10=>5,_=>2};
+        let expected_error=match mode {
+            0..=5=>NativeSpaghetti3dError::Order {expected:completed as u32,requested:match mode {
+                0=>Role::EntranceRoughness,1=>Role::Spaghetti3d,2=>Role::Selector,
+                3=>Role::Cavern,4=>Role::UndergroundRoughness,_=>Role::Surface,
+            }},
+            21..=32|39|40=>NativeSpaghetti3dError::Allocation,
+            36=>NativeSpaghetti3dError::NonFinite {stage:100,index:N/2},
+            37=>NativeSpaghetti3dError::NonFinite {stage:3,index:N/2},
+            38=>NativeSpaghetti3dError::NonFinite {stage:15,index:N/2},
+            _=>NativeSpaghetti3dError::Scope,
+        };
+        let mut passes=if full {[N;17]} else {prefix_passes(native_ok)};
+        if mode==37 {passes[3]=N/2;passes[8]=0;passes[10]=0;}
+        if mode==38 {passes[13]=N;passes[14]=N;passes[15]=N/2;}
+        let w=e.snapshot();
+        assert_eq!(error,expected_error,"fault={mode}");
+        assert_eq!(w.stage.count(Counter::Attempted),completed+1,"fault={mode}");
+        let admitted=if wrong {completed} else {completed+1};
+        assert_eq!(w.stage.count(Counter::Admitted),admitted,"fault={mode}");
+        assert_eq!(w.stage.count(Counter::Completed),completed,"fault={mode}");
+        assert_eq!(w.stage.count(Counter::Returned),completed*N,"fault={mode}");
+        assert_eq!(w.reservations,if admitted==0 {[0;4]} else {[99900,59*N,79,90380]});
+        assert_eq!(w.stage.active_role,role,"fault={mode}");
+        assert_eq!(w.stage.active_stage,stage,"fault={mode}");
+        assert_eq!(w.stage.count(Counter::FieldAttempts),usize::from(field));
+        assert_eq!(w.stage.count(Counter::FieldCompleted),usize::from(full));
+        assert_eq!(w.stage.count(Counter::NativeAttempts),native_attempts);
+        assert_eq!(w.stage.count(Counter::NativeCompleted),native_ok);
+        assert_eq!(w.stage.count(Counter::OwnVectors),own);
+        assert_eq!(w.stage.count(Counter::RarityReads),reads);
+        assert_eq!(w.stage.count(Counter::RarityLookups),reads);
+        assert_eq!(w.stage.count(Counter::RarityFillAttempts),usize::from(reads!=0));
+        assert_eq!(w.stage.count(Counter::RarityFills),fills);
+        assert_eq!(w.stage.count(Counter::RarityHits),hits);
+        assert_eq!(w.stage.count(Counter::RarityCopies),copies);
+        assert_eq!(w.stage.count(Counter::LeafCopies),leaf_copies);
+        assert_eq!(w.stage.count(Counter::ModeledLayers),native_ok*2*N);
+        assert_eq!(w.stage.count(Counter::CanonicalLayers),0);
+        assert_eq!(w.stage.count(Counter::Semantic),leaf_copies+copies+passes.iter().sum::<usize>());
+        assert_eq!(w.stage.count(Counter::FailedNativeUpper),if native_failed {2*N} else {0});
+        assert_eq!(w.stage.count(Counter::FailedLookupUpper),usize::from(native_failed));
+        assert_eq!(w.stage.count(Counter::FailedRemaining),remaining,"fault={mode}");
+        assert_eq!(w.stage.count(Counter::FailedInnerUpper),match mode {6=>50900,7=>4900,9=>19600,_=>0});
+        assert_eq!(w.stage.passes,passes,"fault={mode}");
+        let normal=NormalCornerWork {output_values:1225,layer_samples:2450,parameter_sets:2,coordinate_admissions:7362,weighted_additions:2450};
+        for (i,work) in w.stage.leaves.into_iter().enumerate() {
+            assert_eq!(work,if i<native_ok {normal} else {NormalCornerWork::default()});
+        }
+        assert_eq!(e.source.calls,core::array::from_fn(|i| if i<old_calls {1} else {0}));
+        assert_eq!(e.source.leaves,core::array::from_fn(|i| if i<native_attempts {1} else {0}));
+        let native_buffers=if (33..=35).contains(&mode) {2} else {native_ok};
+        assert_eq!(e.source.allocations,old_ok+native_buffers);
+        assert_eq!(e.tail.cache.is_some(),fills!=0);
+        let groups=usize::from(own>=3)+usize::from(passes[8]==N)
+            +usize::from(own>=8)+usize::from(passes[9]==N);
+        let field_events=if field {1+own+reads+native_attempts+native_ok
+            +passes.iter().filter(|v| **v!=0).count()+groups+fills
+            +if fills!=0 {reads} else {0}+usize::from(full)+1} else {0};
+        assert_eq!(e.source.event_count,old_calls*3+field_events+usize::from(wrong),"fault={mode}");
+        if mode==39 {assert_eq!((fills,hits,copies,native_ok),(1,0,0,1));}
+        if mode==40 {assert_eq!((fills,hits,copies,native_ok),(1,1,N,5));assert_eq!(e.source.leaves[0],1);}
     }
     #[test]
     fn native_spaghetti3d_order_threshold_math_custody()->Result<(),NativeSpaghetti3dError> {
@@ -616,33 +748,30 @@ mod tests {
                 35=>Fault {kind:6,arg:0},36=>Fault {kind:7,arg:0},37=>Fault {kind:8,arg:0},
                 38=>Fault {kind:9,arg:0},39..=40=>Fault {kind:10,arg:mode-38},_=>Fault::default()};
             let mut e=fixture(fault,3)?;let mut h=Held::empty();
-            let failed=if mode>=6 {complete(&mut e,&mut h)} else {
+            let error=if mode>=6 {complete(&mut e,&mut h,3).err()} else {
                 match mode {
-                    0=>e.rough(Role::EntranceRoughness).is_err(),
+                    0=>e.rough(Role::EntranceRoughness).err(),
                     _=>{
-                        h.old[0]=Some(e.sloped(Role::Surface)?);
-                        if mode==5 {e.sloped(Role::Surface).is_err()}
-                        else if mode==1 {e.field().is_err()}
+                        h.keep_old(0,e.sloped(Role::Surface)?,3);
+                        if mode==5 {e.sloped(Role::Surface).err()}
+                        else if mode==1 {e.field().err()}
                         else {
-                            h.old[1]=Some(e.rough(Role::EntranceRoughness)?);
-                            if mode==2 {e.sloped(Role::Selector).is_err()}
+                            h.keep_old(1,e.rough(Role::EntranceRoughness)?,3);
+                            if mode==2 {e.sloped(Role::Selector).err()}
                             else {
-                                h.field=Some(e.field()?);
-                                if mode==3 {e.cavern().is_err()}
-                                else {h.old[2]=Some(e.sloped(Role::Selector)?);e.rough(Role::UndergroundRoughness).is_err()}
+                                h.keep_field(e.field()?,3);
+                                if mode==3 {e.cavern().err()}
+                                else {h.keep_old(2,e.sloped(Role::Selector)?,3);e.rough(Role::UndergroundRoughness).err()}
                             }
                         }
                     },
                 }
             };
-            assert!(failed,"fault={mode}");assert_eq!(e.tail.flags&1,1);
-            assert!(e.source.event_count<=77);terminal(&mut e,&h);
-            if (11..=20).contains(&mode) {assert_eq!(e.count(Counter::FailedNativeUpper),2*N);assert_eq!(e.count(Counter::FailedLookupUpper),1);}
-            if mode==36 {assert_eq!(e.count(Counter::RarityFills),0);assert_eq!(e.count(Counter::FieldCompleted),0);}
-            if mode==37 || mode==38 {assert!(e.count(Counter::FailedRemaining)>0);assert_eq!(e.count(Counter::FieldCompleted),0);}
+            let error=error.ok_or(NativeSpaghetti3dError::Scope)?;assert_eq!(e.tail.flags&1,1);
+            fault_prefix(mode,error,&e);terminal(&mut e,&h);
             fixtures+=1;
         }
         success(4)?;fixtures+=1;
-        assert_eq!(fixtures,73);assert_eq!(fixtures*6*N,536550);assert_eq!(fixtures*59*N,5276075);Ok(())
+        assert_eq!(fixtures,73);assert_eq!(fixtures*12*N,1073100);assert_eq!(fixtures*59*N,5276075);Ok(())
     }
 }

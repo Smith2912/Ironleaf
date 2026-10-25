@@ -66,6 +66,15 @@ decomposition reuses accepted primitives and separately applies operators; it
 is not an independent primitive or Java oracle. Legacy output/work comparison
 uses the same warmed owner. All executable counts remain unobserved.
 
+The private expected factors and thickness coefficients use independent literal
+bits. Each of the 41 faults checks its typed error, active stage, completed pass
+prefix, native/old calls, reservation and cache counters. Final-add overflow is
+injected only at `N/2`. Issued-output hashes are independently established from
+known synthetic inputs and literal operator values; scans before and after
+terminal retries stay within the original 12N hash-read upper bound. The stored
+hash baseline replaces one temporary hash array, and the existing scratch and
+two-snapshot limits remain unchanged. Six accepted LF carriers retain LF.
+
 At this handoff: raw source only; no formatter, compiler, lint or test has run.
 ROOT completed this document after the original author stopped at a preserved
 partial checkpoint. The sole REA reviewer must validate actual source/census
