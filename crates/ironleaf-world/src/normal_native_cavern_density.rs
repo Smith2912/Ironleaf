@@ -116,6 +116,8 @@ impl NativeCavernMemory {
         .try_fold(0_usize, |a, b| a.checked_add(b))
         .ok_or(NativeCavernError::ArithmeticOverflow)?;
         if h > 32768 {
+            #[cfg(test)]
+            eprintln!("cavern guard=memory-H actual={h} max=32768");
             return Err(NativeCavernError::Scope);
         }
         let float = 40100_usize
@@ -127,6 +129,8 @@ impl NativeCavernMemory {
             || old.cold_staging != 36608
             || float != 65880
         {
+            #[cfg(test)]
+            eprintln!("cavern guard=memory-profile owner={} expected=654304 base={} expected=40100 cold={} expected=36608 float={float} expected=65880",old.existing_owner,old.base_phase,old.cold_staging);
             return Err(NativeCavernError::Scope);
         }
         let resident = old
@@ -135,6 +139,8 @@ impl NativeCavernMemory {
             .and_then(|v| v.checked_add(old.cold_staging.max(float)))
             .ok_or(NativeCavernError::ArithmeticOverflow)?;
         if resident > 752952 {
+            #[cfg(test)]
+            eprintln!("cavern guard=memory-R actual={resident} max=752952");
             return Err(NativeCavernError::Scope);
         }
         Ok(Self {
@@ -615,6 +621,8 @@ impl<S: Source> Engine<S> {
         }
         let buffer = self.source.field(input)?;
         if S::values(&buffer).len() != N || !self.source.valid(&buffer, input) {
+            #[cfg(test)]
+            eprintln!("cavern guard=input-scope input={input:?} stage={:?} length={} expected={N}",self.work.active_stage,S::values(&buffer).len());
             return Err(NativeCavernError::Scope);
         }
         self.work.failed_stage_remaining_upper = 0;
@@ -688,6 +696,8 @@ impl<S: Source> Engine<S> {
             || report.synthetic_modeled_layer_points > 90100
             || self.work.own_vector_attempts + report.source_bound_vector_attempts > 55
         {
+            #[cfg(test)]
+            eprintln!("cavern guard=final-work canonical={} synthetic={} max=90100 vectors={} max=55",report.canonical_layer_points,report.synthetic_modeled_layer_points,self.work.own_vector_attempts+report.source_bound_vector_attempts);
             return Err(NativeCavernError::Scope);
         }
         self.work.active_stage = CavernStage::Complete;
@@ -918,10 +928,14 @@ mod tests {
             + size_of::<[u64; 4]>()
             + size_of::<[u16; 32]>();
         if metadata > 8192 || size_of::<Event>() != 8 {
+            #[cfg(test)]
+            eprintln!("cavern guard=fixture-metadata actual={metadata} max=8192 event={} expected=8",size_of::<Event>());
             return Err(NativeCavernError::Scope);
         }
         let auxiliary = 65880 + 32768 + 512 + 2 * NB + metadata;
         if auxiliary > 131072 {
+            #[cfg(test)]
+            eprintln!("cavern guard=fixture-auxiliary actual={auxiliary} max=131072");
             return Err(NativeCavernError::Scope);
         }
         let mut events = Vec::new();
