@@ -294,16 +294,18 @@ fn checkpoint_reopen(
             root.store()?, policy, expected, until(),
         ).map_err(show)?;
         assert_eq!(reopened.last_confirmed_generation(), Some(expected));
-        assert_eq!(current(&reopened, &reopened.parts.policy)?.bytes, before.bytes);
+        let reopened_baseline = current(&reopened, &reopened.parts.policy)?;
+        assert_eq!(reopened_baseline.bytes, before.bytes);
         assert!(matches!(
             reopened.prepare_controlled_inventory(old_request, ControlledAction::Close),
-            Err(SessionError::Authority(_))
+            Err(SessionError::Authority(ControlledError::Stale))
         ));
+        assert_eq!(current(&reopened, &reopened.parts.policy)?, reopened_baseline);
         let fresh = reopened.controlled_request().map_err(show)?;
         let prepared = reopened.prepare_controlled_inventory(fresh, ControlledAction::Close)
             .map_err(show)?;
         drop(prepared);
-        assert_eq!(current(&reopened, &reopened.parts.policy)?.bytes, before.bytes);
+        assert_eq!(current(&reopened, &reopened.parts.policy)?, reopened_baseline);
         drop(reopened);
         assert!(!root.path.join(".ironleaf-writer.lock").exists());
     }
