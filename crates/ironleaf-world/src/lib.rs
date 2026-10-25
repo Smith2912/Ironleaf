@@ -21,6 +21,7 @@ pub mod normal_corner_volume;
 pub mod normal_deviation;
 pub mod normal_factor;
 pub mod normal_noise;
+pub mod normal_spline_volume;
 pub mod overworld_cave_entrances;
 pub mod overworld_caves;
 pub mod overworld_climate;

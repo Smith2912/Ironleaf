@@ -303,3 +303,8 @@ impl WorldRandomState {
         Ok(factory)
     }
 }
+
+/// Exact private entry layout for closed native-stage residency accounting.
+pub(crate) fn noise_entry_storage_bytes() -> usize {
+    core::mem::size_of::<NoiseEntry>()
+}

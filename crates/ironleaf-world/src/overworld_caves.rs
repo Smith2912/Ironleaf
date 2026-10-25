@@ -103,3 +103,24 @@ impl NormalOverworldSlidCaves {
         BoundCornerCoordinates::from_bound_state(&mut self.state, position, frame, limits, binding)
     }
 }
+
+impl NormalOverworldSlidCaves {
+    /// Borrow existing tables/state for raw native splines, before outside density operations.
+    pub fn bind_native_spline_volumes(
+        &mut self, position: ironleaf_model::ChunkPos, credits: &mut WorkCredits,
+        limits: crate::normal_spline_volume::NativeSplineVolumeLimits,
+    ) -> Result<crate::normal_spline_volume::BoundNativeSplineVolumes<'_>, crate::normal_spline_volume::NativeSplineVolumeError> {
+        use crate::normal_corner_coordinates::{BoundCornerCoordinates, CornerBindingWork, CornerCoordinateLimits};
+        use crate::normal_spline_volume::{BoundNativeSplineVolumes, NativeSplineVolumeError, preflight};
+        let (frame, memory) = preflight(position, limits)?;
+        if self.components.native_spline_tables().is_none() { return Err(NativeSplineVolumeError::Scope); }
+        let before = *credits; let first = self.state.cached_noise_count();
+        { let _bound = self.bind(credits).map_err(NativeSplineVolumeError::Binding)?; }
+        let binding = CornerBindingWork::completed(before, *credits, first, self.state.cached_noise_count())
+            .map_err(NativeSplineVolumeError::Coordinate)?;
+        let tables = self.components.native_spline_tables().ok_or(NativeSplineVolumeError::Scope)?;
+        let coordinates = BoundCornerCoordinates::from_bound_state(&mut self.state, position, frame, CornerCoordinateLimits::maximum(), binding)
+            .map_err(NativeSplineVolumeError::Coordinate)?;
+        BoundNativeSplineVolumes::from_parts(coordinates, tables, frame, limits, memory)
+    }
+}

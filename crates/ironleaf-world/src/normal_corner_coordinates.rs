@@ -751,6 +751,21 @@ impl<'a> BoundCornerCoordinates<'a> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CoordinateVolumeScope {
+    pub seed: i64,
+    pub position: ChunkPos,
+    pub limits: CornerCoordinateLimits,
+    pub retained_f32_bytes: usize,
+}
+impl BoundCornerCoordinates<'_> {
+    /// Read-only phase metadata; no owner lookup, allocation or sample.
+    pub(crate) fn volume_scope(&self) -> CoordinateVolumeScope {
+        CoordinateVolumeScope { seed: self.engine.source.seed(), position: self.engine.position,
+            limits: self.engine.limits, retained_f32_bytes: self.engine.retained_bytes() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
