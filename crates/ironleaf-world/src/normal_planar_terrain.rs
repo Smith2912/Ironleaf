@@ -1180,6 +1180,33 @@ impl BoundNormalPlanarTerrainInputs<'_> {
     }
 }
 
+
+// Closed native roughness access retains all existing Planar work/cache ledgers.
+impl BoundNormalPlanarTerrainInputs<'_> {
+    pub(crate) fn roughness_leaf(
+        &mut self,
+        which: crate::normal_native_spaghetti_roughness::RoughnessLeaf,
+    ) -> Result<crate::normal_native_spaghetti_roughness::CanonicalRoughnessLeaf,
+                crate::normal_native_spaghetti_roughness::NativeRoughnessError> {
+        use crate::normal_native_spaghetti_roughness::{CanonicalRoughnessLeaf, NativeRoughnessError};
+        if self.engine.failed || self.engine.source.state.seed() != self.engine.source.seed
+            || self.engine.source.state.cached_noise_count() != 23 {
+            return Err(NativeRoughnessError::Scope);
+        }
+        let seed = self.engine.source.seed;
+        let position = self.engine.position;
+        let mut credits = zero();
+        let key = ResourceKey::new(which.key()).map_err(|_| NativeRoughnessError::Scope)?;
+        let noise = self.engine.source.state.noise(key,&mut credits).map_err(NativeRoughnessError::State)?;
+        if credits != zero() || noise.sampler.layer_count() != 2 { return Err(NativeRoughnessError::Scope); }
+        let lattice = noise.sampler.sample_normal_corners(position,1.0,1.0,which.limits())
+            .map_err(NativeRoughnessError::Native)?;
+        if credits != zero() || self.engine.source.state.seed() != seed
+            || self.engine.source.state.cached_noise_count() != 23 { return Err(NativeRoughnessError::Scope); }
+        Ok(CanonicalRoughnessLeaf { seed,position,leaf:which,lattice })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1071,6 +1071,21 @@ impl<'a> SharedCavernBridge<'a> {
     }
 }
 
+
+impl SharedCavernBridge<'_> {
+    pub(crate) fn roughness_leaf(
+        &mut self,
+        which: crate::normal_native_spaghetti_roughness::RoughnessLeaf,
+    ) -> Result<crate::normal_native_spaghetti_roughness::CanonicalRoughnessLeaf,
+                crate::normal_native_spaghetti_roughness::NativeRoughnessError> {
+        let SharedState::Warm(cache) = &mut self.engine.source.state else {
+            return Err(crate::normal_native_spaghetti_roughness::NativeRoughnessError::Scope);
+        };
+        if self.engine.failed { return Err(crate::normal_native_spaghetti_roughness::NativeRoughnessError::Scope); }
+        cache.roughness_leaf(which)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

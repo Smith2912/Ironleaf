@@ -23,6 +23,7 @@ pub mod normal_factor;
 pub mod normal_native_cavern_density;
 pub mod normal_native_caves_context;
 pub mod normal_native_sloped_cheese;
+pub mod normal_native_spaghetti_roughness;
 pub mod normal_noise;
 pub mod normal_planar_terrain;
 pub mod normal_spline_volume;

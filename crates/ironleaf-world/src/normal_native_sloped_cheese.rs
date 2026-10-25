@@ -953,6 +953,18 @@ impl SharedSlopedCache<'_> {
     }
 }
 
+
+impl SharedSlopedCache<'_> {
+    pub(crate) fn roughness_leaf(
+        &mut self,
+        which: crate::normal_native_spaghetti_roughness::RoughnessLeaf,
+    ) -> Result<crate::normal_native_spaghetti_roughness::CanonicalRoughnessLeaf,
+                crate::normal_native_spaghetti_roughness::NativeRoughnessError> {
+        if self.failed { return Err(crate::normal_native_spaghetti_roughness::NativeRoughnessError::Scope); }
+        self.engine.source.planar.roughness_leaf(which)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

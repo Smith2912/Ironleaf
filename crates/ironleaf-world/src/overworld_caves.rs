@@ -301,3 +301,23 @@ impl NormalOverworldSlidCaves {
         BoundNormalNativeCavesContext::from_parts(inner, limits, memory)
     }
 }
+
+
+impl NormalOverworldSlidCaves {
+    /// Cached native roughness input services; not complete entrance generation.
+    pub fn bind_native_spaghetti_roughness(
+        &mut self,
+        position: ironleaf_model::ChunkPos,
+        context: crate::normal_planar_terrain::PlanarTerrainContext,
+        credits: &mut WorkCredits,
+        limits: crate::normal_native_spaghetti_roughness::NativeRoughnessLimits,
+    ) -> Result<crate::normal_native_spaghetti_roughness::BoundNormalNativeSpaghettiRoughnessContext<'_>,
+                crate::normal_native_spaghetti_roughness::NativeRoughnessError> {
+        use crate::normal_native_spaghetti_roughness::{preflight,BoundNormalNativeSpaghettiRoughnessContext,NativeRoughnessError};
+        let memory = preflight(position,context,limits)?;
+        let inner = self.bind_native_caves_context(position,context,credits,
+            crate::normal_native_caves_context::NativeCavesLimits::maximum()
+                .map_err(NativeRoughnessError::Inner)?).map_err(NativeRoughnessError::Inner)?;
+        BoundNormalNativeSpaghettiRoughnessContext::from_parts(inner,limits,memory)
+    }
+}

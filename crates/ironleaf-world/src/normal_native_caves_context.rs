@@ -496,6 +496,20 @@ impl<'a> BoundNormalNativeCavesContext<'a> {
     }
 }
 
+
+impl BoundNormalNativeCavesContext<'_> {
+    pub(crate) fn roughness_leaf(
+        &mut self,
+        which: crate::normal_native_spaghetti_roughness::RoughnessLeaf,
+    ) -> Result<crate::normal_native_spaghetti_roughness::CanonicalRoughnessLeaf,
+                crate::normal_native_spaghetti_roughness::NativeRoughnessError> {
+        if self.failed() || self.controller.work.completed_calls != 1 {
+            return Err(crate::normal_native_spaghetti_roughness::NativeRoughnessError::Scope);
+        }
+        self.controller.source.roughness_leaf(which)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
