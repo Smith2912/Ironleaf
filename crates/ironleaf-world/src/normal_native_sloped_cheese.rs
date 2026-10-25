@@ -810,6 +810,15 @@ impl<'a> BoundNormalNativeSlopedCheese<'a> {
     }
 }
 
+// Forward only the two closed native cavern leaves; no state reference escapes.
+impl BoundNormalNativeSlopedCheese<'_> {
+    pub(crate) fn cavern_leaf(&mut self, which: crate::normal_native_cavern_density::CavernLeaf)
+        -> Result<crate::normal_native_cavern_density::CanonicalCavernLeaf, crate::normal_native_cavern_density::NativeCavernError> {
+        if self.engine.failed{return Err(crate::normal_native_cavern_density::NativeCavernError::Scope);}
+        self.engine.source.planar.cavern_leaf(which)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1132,6 +1132,22 @@ impl<'a> BoundNormalPlanarTerrainInputs<'a> {
     }
 }
 
+// Native cavern leaf access preserves this carrier's accepted work/cache state.
+impl BoundNormalPlanarTerrainInputs<'_> {
+    pub(crate) fn cavern_leaf(&mut self, which: crate::normal_native_cavern_density::CavernLeaf)
+        -> Result<crate::normal_native_cavern_density::CanonicalCavernLeaf, crate::normal_native_cavern_density::NativeCavernError> {
+        use crate::normal_native_cavern_density::{CanonicalCavernLeaf,NativeCavernError};
+        if self.engine.failed || self.engine.source.state.seed()!=self.engine.source.seed || self.engine.source.state.cached_noise_count()!=23 {return Err(NativeCavernError::Scope);}
+        let seed=self.engine.source.seed;let position=self.engine.position;let mut credits=zero();
+        let key=ResourceKey::new(which.key()).map_err(|_|NativeCavernError::Scope)?;
+        let owner=self.engine.source.state.noise(key,&mut credits).map_err(NativeCavernError::State)?;
+        if credits!=zero() || owner.sampler.layer_count()!=which.layers(){return Err(NativeCavernError::Scope);}
+        let lattice=owner.sampler.sample_normal_corners(position,1.0,which.y_scale(),which.limits()).map_err(NativeCavernError::Native)?;
+        if credits!=zero() || self.engine.source.state.cached_noise_count()!=23 || self.engine.source.state.seed()!=seed{return Err(NativeCavernError::Scope);}
+        Ok(CanonicalCavernLeaf{seed,position,leaf:which,lattice})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

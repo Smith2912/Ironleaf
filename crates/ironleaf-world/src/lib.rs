@@ -20,6 +20,7 @@ pub mod normal_corner_coordinates;
 pub mod normal_corner_volume;
 pub mod normal_deviation;
 pub mod normal_factor;
+pub mod normal_native_cavern_density;
 pub mod normal_native_sloped_cheese;
 pub mod normal_noise;
 pub mod normal_planar_terrain;
