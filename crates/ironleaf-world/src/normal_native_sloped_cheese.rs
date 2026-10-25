@@ -826,7 +826,6 @@ impl BoundNormalNativeSlopedCheese<'_> {
     }
 }
 
-
 // Closed consuming handoff. The first canonical fill already checked finiteness.
 // No payload scan, allocation or copy is performed here.
 impl<'a> BoundNormalNativeSlopedCheese<'a> {
@@ -857,9 +856,15 @@ impl<'a> BoundNormalNativeSlopedCheese<'a> {
     }
     // The slot retains Cold and its failure history through every fallible check.
     // Only this closed helper can invoke the private infallible consuming move.
-    pub(crate) fn handoff_shared(slot: &mut Option<Self>) -> Result<SharedSlopedCache<'a>, NativeSlopedError> {
-        slot.as_ref().ok_or(NativeSlopedError::Scope)?.prepare_shared()?;
-        let Some(inner) = slot.take() else { return Err(NativeSlopedError::Scope); };
+    pub(crate) fn handoff_shared(
+        slot: &mut Option<Self>,
+    ) -> Result<SharedSlopedCache<'a>, NativeSlopedError> {
+        slot.as_ref()
+            .ok_or(NativeSlopedError::Scope)?
+            .prepare_shared()?;
+        let Some(inner) = slot.take() else {
+            return Err(NativeSlopedError::Scope);
+        };
         Ok(inner.into_shared())
     }
     fn into_shared(mut self) -> SharedSlopedCache<'a> {
@@ -886,16 +891,30 @@ pub(crate) struct SharedSlopedCache<'a> {
     failed: bool,
 }
 impl SharedSlopedCache<'_> {
-    pub(crate) fn seed(&self) -> i64 { self.engine.source.seed() }
-    pub(crate) fn position(&self) -> ChunkPos { self.engine.source.position() }
-    pub(crate) fn legacy(&self) -> NativeSlopedWork { self.engine.work }
-    pub(crate) fn work(&self) -> crate::normal_native_caves_context::NativeCavesCacheWork { self.work }
-    pub(crate) fn binding_work(&self) -> CornerBindingWork { self.engine.source.planar.binding_work() }
+    pub(crate) fn seed(&self) -> i64 {
+        self.engine.source.seed()
+    }
+    pub(crate) fn position(&self) -> ChunkPos {
+        self.engine.source.position()
+    }
+    pub(crate) fn legacy(&self) -> NativeSlopedWork {
+        self.engine.work
+    }
+    pub(crate) fn work(&self) -> crate::normal_native_caves_context::NativeCavesCacheWork {
+        self.work
+    }
+    pub(crate) fn binding_work(&self) -> CornerBindingWork {
+        self.engine.source.planar.binding_work()
+    }
     pub(crate) fn copy(&mut self) -> Result<NativeSlopedCheeseVolume, NativeSlopedError> {
-        if self.failed { return Err(NativeSlopedError::FailedCarrier); }
+        if self.failed {
+            return Err(NativeSlopedError::FailedCarrier);
+        }
         self.work.attempted_copies += 1;
         let result = self.copy_inner();
-        if result.is_err() { self.failed = true; }
+        if result.is_err() {
+            self.failed = true;
+        }
         result
     }
     fn copy_inner(&mut self) -> Result<NativeSlopedCheeseVolume, NativeSlopedError> {
@@ -905,21 +924,31 @@ impl SharedSlopedCache<'_> {
         self.work.cache_lookups += 1;
         self.work.vector_attempts += 1;
         let mut output = Vec::new();
-        output.try_reserve_exact(N).map_err(|_| NativeSlopedError::AllocationCapacity)?;
+        output
+            .try_reserve_exact(N)
+            .map_err(|_| NativeSlopedError::AllocationCapacity)?;
         output.resize(N, 0.0);
         self.work.cache_hits += 1;
         output.copy_from_slice(self.engine.cache.as_ref().ok_or(NativeSlopedError::Scope)?);
         self.work.copied_values += N;
         self.work.completed_copies += 1;
         Ok(NativeSlopedCheeseVolume {
-            seed: self.seed(), position: self.position(), frame: self.engine.frame, values: output,
+            seed: self.seed(),
+            position: self.position(),
+            frame: self.engine.frame,
+            values: output,
         })
     }
     pub(crate) fn cavern_leaf(
-        &mut self, which: crate::normal_native_cavern_density::CavernLeaf,
-    ) -> Result<crate::normal_native_cavern_density::CanonicalCavernLeaf,
-                crate::normal_native_cavern_density::NativeCavernError> {
-        if self.failed { return Err(crate::normal_native_cavern_density::NativeCavernError::Scope); }
+        &mut self,
+        which: crate::normal_native_cavern_density::CavernLeaf,
+    ) -> Result<
+        crate::normal_native_cavern_density::CanonicalCavernLeaf,
+        crate::normal_native_cavern_density::NativeCavernError,
+    > {
+        if self.failed {
+            return Err(crate::normal_native_cavern_density::NativeCavernError::Scope);
+        }
         self.engine.source.planar.cavern_leaf(which)
     }
 }

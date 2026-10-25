@@ -446,16 +446,23 @@ impl Source for CanonicalSource<'_> {
             self.failed_nested = 0;
             Ok(CanonicalBuffer::Sloped(result))
         } else {
-            let which = if input == Input::Layer { CavernLeaf::Layer } else { CavernLeaf::Cheese };
+            let which = if input == Input::Layer {
+                CavernLeaf::Layer
+            } else {
+                CavernLeaf::Cheese
+            };
             fill_leaf(
                 LeafCounters {
-                    leaves: &mut self.leaves, attempts: &mut self.leaf_attempts,
-                    hits: &mut self.hits, failed_native: &mut self.failed_native,
+                    leaves: &mut self.leaves,
+                    attempts: &mut self.leaf_attempts,
+                    hits: &mut self.hits,
+                    failed_native: &mut self.failed_native,
                     failed_lookup: &mut self.failed_lookup,
                 },
                 which,
                 |leaf| self.inner.cavern_leaf(leaf),
-            ).map(CanonicalBuffer::Leaf)
+            )
+            .map(CanonicalBuffer::Leaf)
         }
     }
     fn values(buffer: &CanonicalBuffer) -> &[f32] {
@@ -526,16 +533,23 @@ struct LeafCounters<'a> {
     failed_lookup: &'a mut usize,
 }
 fn fill_leaf(
-    counters: LeafCounters<'_>, which: CavernLeaf,
+    counters: LeafCounters<'_>,
+    which: CavernLeaf,
     call: impl FnOnce(CavernLeaf) -> Result<CanonicalCavernLeaf, NativeCavernError>,
 ) -> Result<CanonicalCavernLeaf, NativeCavernError> {
-    let index = if matches!(which, CavernLeaf::Layer) { 0 } else { 1 };
+    let index = if matches!(which, CavernLeaf::Layer) {
+        0
+    } else {
+        1
+    };
     *counters.attempts += 1;
     *counters.failed_native = N * which.layers();
     *counters.failed_lookup = 1;
     let result = call(which)?;
     let w = result.lattice.work();
-    if w != which.expected() { return Err(NativeCavernError::Scope); }
+    if w != which.expected() {
+        return Err(NativeCavernError::Scope);
+    }
     counters.leaves[index].output_values += w.output_values;
     counters.leaves[index].layer_samples += w.layer_samples;
     counters.leaves[index].parameter_sets += w.parameter_sets;
@@ -546,7 +560,9 @@ fn fill_leaf(
     *counters.failed_lookup = 0;
     Ok(result)
 }
-pub(crate) fn shared_leaf_handle_bytes() -> usize { size_of::<LeafCounters<'_>>() }
+pub(crate) fn shared_leaf_handle_bytes() -> usize {
+    size_of::<LeafCounters<'_>>()
+}
 
 fn clamp(value: f32, minimum: f32, maximum: f32) -> f32 {
     if value < minimum {
@@ -591,7 +607,13 @@ impl<S: Source, const SHARED: bool> Engine<S, SHARED> {
             if second { 19600 } else { 70500 },
             9 * N,
             11 * N,
-            if SHARED { 51 } else if second { 6 } else { 49 },
+            if SHARED {
+                51
+            } else if second {
+                6
+            } else {
+                49
+            },
             0,
             0,
             0,
@@ -817,7 +839,6 @@ impl<'a> BoundNormalNativeCavernDensity<'a> {
     }
 }
 
-
 // Only this closed bridge can select the private shared profile.
 enum SharedState<'a> {
     Cold(Option<BoundNormalNativeSlopedCheese<'a>>),
@@ -843,11 +864,14 @@ impl SharedSource<'_> {
     }
     fn cache_work(&self) -> crate::normal_native_caves_context::NativeCavesCacheWork {
         match &self.state {
-            SharedState::Cold(_) => Default::default(), SharedState::Warm(v) => v.work(),
+            SharedState::Cold(_) => Default::default(),
+            SharedState::Warm(v) => v.work(),
         }
     }
     fn surface(&mut self) -> Result<NativeSlopedCheeseVolume, NativeCavernError> {
-        let SharedState::Cold(slot) = &mut self.state else { return Err(NativeCavernError::Scope); };
+        let SharedState::Cold(slot) = &mut self.state else {
+            return Err(NativeCavernError::Scope);
+        };
         let inner = slot.as_mut().ok_or(NativeCavernError::Scope)?;
         let output = inner.fill_main().map_err(NativeCavernError::Sloped)?;
         // Closed Sloped helper validates before taking Cold; consuming move is private.
@@ -857,7 +881,9 @@ impl SharedSource<'_> {
         Ok(output)
     }
     fn cached(&mut self) -> Result<NativeSlopedCheeseVolume, NativeCavernError> {
-        let SharedState::Warm(v) = &mut self.state else { return Err(NativeCavernError::Scope); };
+        let SharedState::Warm(v) = &mut self.state else {
+            return Err(NativeCavernError::Scope);
+        };
         v.copy().map_err(NativeCavernError::Sloped)
     }
     fn binding_work(&self) -> crate::normal_corner_coordinates::CornerBindingWork {
@@ -870,8 +896,12 @@ impl SharedSource<'_> {
 }
 impl Source for SharedSource<'_> {
     type Buffer = CanonicalBuffer;
-    fn seed(&self) -> i64 { self.seed }
-    fn position(&self) -> ChunkPos { self.position }
+    fn seed(&self) -> i64 {
+        self.seed
+    }
+    fn position(&self) -> ChunkPos {
+        self.position
+    }
     fn admit(&self) -> Result<(), NativeCavernError> {
         match &self.state {
             SharedState::Cold(Some(v)) if !v.failed() && v.work().attempted_requests == 0 => Ok(()),
@@ -879,28 +909,63 @@ impl Source for SharedSource<'_> {
         }
     }
     fn field(&mut self, input: Input) -> Result<CanonicalBuffer, NativeCavernError> {
-        if input == Input::Sloped { return self.cached().map(CanonicalBuffer::Sloped); }
-        let SharedState::Warm(cache) = &mut self.state else { return Err(NativeCavernError::Scope); };
-        let which = if input == Input::Layer { CavernLeaf::Layer } else { CavernLeaf::Cheese };
-        fill_leaf(LeafCounters {
-            leaves: &mut self.leaves, attempts: &mut self.leaf_attempts,
-            hits: &mut self.hits, failed_native: &mut self.failed_native,
-            failed_lookup: &mut self.failed_lookup,
-        }, which, |leaf| cache.cavern_leaf(leaf)).map(CanonicalBuffer::Leaf)
+        if input == Input::Sloped {
+            return self.cached().map(CanonicalBuffer::Sloped);
+        }
+        let SharedState::Warm(cache) = &mut self.state else {
+            return Err(NativeCavernError::Scope);
+        };
+        let which = if input == Input::Layer {
+            CavernLeaf::Layer
+        } else {
+            CavernLeaf::Cheese
+        };
+        fill_leaf(
+            LeafCounters {
+                leaves: &mut self.leaves,
+                attempts: &mut self.leaf_attempts,
+                hits: &mut self.hits,
+                failed_native: &mut self.failed_native,
+                failed_lookup: &mut self.failed_lookup,
+            },
+            which,
+            |leaf| cache.cavern_leaf(leaf),
+        )
+        .map(CanonicalBuffer::Leaf)
     }
-    fn values(buffer: &CanonicalBuffer) -> &[f32] { CanonicalSource::values(buffer) }
+    fn values(buffer: &CanonicalBuffer) -> &[f32] {
+        CanonicalSource::values(buffer)
+    }
     fn valid(&self, buffer: &CanonicalBuffer, input: Input) -> bool {
-        let Ok(f) = CornerFrame::main(self.position()) else { return false; };
+        let Ok(f) = CornerFrame::main(self.position()) else {
+            return false;
+        };
         match buffer {
-            CanonicalBuffer::Leaf(v) => input != Input::Sloped && v.seed == self.seed()
-                && v.position == self.position()
-                && v.leaf == (if input == Input::Layer { CavernLeaf::Layer } else { CavernLeaf::Cheese })
-                && v.lattice.layout() == crate::normal_corner_volume::NormalCornerLayout::MainCorners
-                && v.lattice.position() == self.position() && v.lattice.origin() == f.origin
-                && v.lattice.sizes() == f.sizes && v.lattice.steps() == [4,8,4],
-            CanonicalBuffer::Sloped(v) => input == Input::Sloped && v.seed() == self.seed()
-                && v.position() == self.position() && v.origin() == f.origin
-                && v.sizes() == f.sizes && v.steps() == [4,8,4],
+            CanonicalBuffer::Leaf(v) => {
+                input != Input::Sloped
+                    && v.seed == self.seed()
+                    && v.position == self.position()
+                    && v.leaf
+                        == (if input == Input::Layer {
+                            CavernLeaf::Layer
+                        } else {
+                            CavernLeaf::Cheese
+                        })
+                    && v.lattice.layout()
+                        == crate::normal_corner_volume::NormalCornerLayout::MainCorners
+                    && v.lattice.position() == self.position()
+                    && v.lattice.origin() == f.origin
+                    && v.lattice.sizes() == f.sizes
+                    && v.lattice.steps() == [4, 8, 4]
+            }
+            CanonicalBuffer::Sloped(v) => {
+                input == Input::Sloped
+                    && v.seed() == self.seed()
+                    && v.position() == self.position()
+                    && v.origin() == f.origin
+                    && v.sizes() == f.sizes
+                    && v.steps() == [4, 8, 4]
+            }
         }
     }
     fn report(&self) -> CavernInputWork {
@@ -908,56 +973,102 @@ impl Source for SharedSource<'_> {
         let cache = self.cache_work();
         CavernInputWork {
             provenance: CavernWorkProvenance::SharedCanonicalContext,
-            nested: legacy, leaves: self.leaves, completed_owner_hits: self.hits,
+            nested: legacy,
+            leaves: self.leaves,
+            completed_owner_hits: self.hits,
             canonical_layer_points: legacy.map_or(0, |w| w.inputs.canonical_layer_points)
                 + self.leaves.iter().map(|w| w.layer_samples).sum::<usize>(),
             synthetic_modeled_layer_points: 0,
             source_bound_vector_attempts: legacy.map_or(0, |w| w.source_bound_vector_attempts())
-                + cache.vector_attempts + self.leaf_attempts,
+                + cache.vector_attempts
+                + self.leaf_attempts,
             failed_native_layer_upper: self.failed_native,
             failed_nested_layer_upper: match &self.state {
-                SharedState::Cold(Some(v)) if v.failed() => 50900, _ => 0,
+                SharedState::Cold(Some(v)) if v.failed() => 50900,
+                _ => 0,
             },
             failed_owner_lookup_upper: self.failed_lookup,
         }
     }
-    fn event(&mut self, _stage: CavernStage, _bits: u32) -> Result<(), NativeCavernError> { Ok(()) }
+    fn event(&mut self, _stage: CavernStage, _bits: u32) -> Result<(), NativeCavernError> {
+        Ok(())
+    }
 }
-pub(crate) struct SharedCavernBridge<'a> { engine: Engine<SharedSource<'a>, true> }
+pub(crate) struct SharedCavernBridge<'a> {
+    engine: Engine<SharedSource<'a>, true>,
+}
 impl<'a> SharedCavernBridge<'a> {
-    pub(crate) fn new(inner: BoundNormalNativeSlopedCheese<'a>,
+    pub(crate) fn new(
+        inner: BoundNormalNativeSlopedCheese<'a>,
         memory: crate::normal_native_caves_context::NativeCavesMemory,
     ) -> Result<Self, NativeCavernError> {
         let limits = NativeCavernLimits {
-            maximum_requests: 1, maximum_returned_values: N, maximum_leaf_calls: 2,
-            maximum_sloped_calls: 1, maximum_leaf_layer_samples: 19600,
-            maximum_total_layer_reservation: 70500, maximum_operator_values: 9*N,
-            maximum_semantic_values: 11*N, maximum_vector_attempts: 51,
+            maximum_requests: 1,
+            maximum_returned_values: N,
+            maximum_leaf_calls: 2,
+            maximum_sloped_calls: 1,
+            maximum_leaf_layer_samples: 19600,
+            maximum_total_layer_reservation: 70500,
+            maximum_operator_values: 9 * N,
+            maximum_semantic_values: 11 * N,
+            maximum_vector_attempts: 51,
             maximum_charged_float_bytes: 65880,
             maximum_private_metadata_bytes: memory.private_metadata_upper,
             maximum_logical_resident_bytes: memory.logical_resident_upper,
         };
         let memory = NativeCavernMemory {
-            existing_owner: memory.existing_owner, private_metadata_upper: memory.private_metadata_upper,
-            cold_staging: memory.cold_staging, nested_float_upper: 40100,
-            outer_float_upper: memory.float_payload_upper, logical_resident_upper: memory.logical_resident_upper,
+            existing_owner: memory.existing_owner,
+            private_metadata_upper: memory.private_metadata_upper,
+            cold_staging: memory.cold_staging,
+            nested_float_upper: 40100,
+            outer_float_upper: memory.float_payload_upper,
+            logical_resident_upper: memory.logical_resident_upper,
         };
         let seed = inner.seed();
         let position = inner.position();
         let binding = inner.binding_work();
-        Ok(Self { engine: Engine::new(SharedSource {
-            seed, position, binding, state: SharedState::Cold(Some(inner)), leaves: [NormalCornerWork::default();2],
-            leaf_attempts: 0, hits: 0, failed_native: 0, failed_lookup: 0,
-        }, limits, memory)? })
+        Ok(Self {
+            engine: Engine::new(
+                SharedSource {
+                    seed,
+                    position,
+                    binding,
+                    state: SharedState::Cold(Some(inner)),
+                    leaves: [NormalCornerWork::default(); 2],
+                    leaf_attempts: 0,
+                    hits: 0,
+                    failed_native: 0,
+                    failed_lookup: 0,
+                },
+                limits,
+                memory,
+            )?,
+        })
     }
-    pub(crate) fn surface(&mut self) -> Result<NativeSlopedCheeseVolume, NativeCavernError> { self.engine.source.surface() }
-    pub(crate) fn selector(&mut self) -> Result<NativeSlopedCheeseVolume, NativeCavernError> { self.engine.source.cached() }
-    pub(crate) fn cavern(&mut self) -> Result<NativeCavernDensityVolume, NativeCavernError> { self.engine.fill() }
-    pub(crate) fn seed(&self) -> i64 { self.engine.source.seed() }
-    pub(crate) fn position(&self) -> ChunkPos { self.engine.source.position() }
-    pub(crate) fn work(&self) -> NativeCavernWork { self.engine.snapshot() }
-    pub(crate) fn cache_work(&self) -> crate::normal_native_caves_context::NativeCavesCacheWork { self.engine.source.cache_work() }
-    pub(crate) fn binding_work(&self) -> crate::normal_corner_coordinates::CornerBindingWork { self.engine.source.binding_work() }
+    pub(crate) fn surface(&mut self) -> Result<NativeSlopedCheeseVolume, NativeCavernError> {
+        self.engine.source.surface()
+    }
+    pub(crate) fn selector(&mut self) -> Result<NativeSlopedCheeseVolume, NativeCavernError> {
+        self.engine.source.cached()
+    }
+    pub(crate) fn cavern(&mut self) -> Result<NativeCavernDensityVolume, NativeCavernError> {
+        self.engine.fill()
+    }
+    pub(crate) fn seed(&self) -> i64 {
+        self.engine.source.seed()
+    }
+    pub(crate) fn position(&self) -> ChunkPos {
+        self.engine.source.position()
+    }
+    pub(crate) fn work(&self) -> NativeCavernWork {
+        self.engine.snapshot()
+    }
+    pub(crate) fn cache_work(&self) -> crate::normal_native_caves_context::NativeCavesCacheWork {
+        self.engine.source.cache_work()
+    }
+    pub(crate) fn binding_work(&self) -> crate::normal_corner_coordinates::CornerBindingWork {
+        self.engine.source.binding_work()
+    }
 }
 
 #[cfg(test)]
