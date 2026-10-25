@@ -193,3 +193,25 @@ impl NormalOverworldSlidCaves {
         )
     }
 }
+
+impl NormalOverworldSlidCaves {
+    /// Retain native planar inputs and the real Base3D owner before caves.
+    pub fn bind_native_sloped_cheese(&mut self, position: ironleaf_model::ChunkPos,
+        context: crate::normal_planar_terrain::PlanarTerrainContext, credits: &mut WorkCredits,
+        limits: crate::normal_native_sloped_cheese::NativeSlopedLimits,
+    ) -> Result<crate::normal_native_sloped_cheese::BoundNormalNativeSlopedCheese<'_>, crate::normal_native_sloped_cheese::NativeSlopedError> {
+        use crate::normal_corner_coordinates::CornerBindingWork;
+        use crate::normal_native_sloped_cheese::{BoundNormalNativeSlopedCheese, NativeSlopedError, preflight};
+        use crate::normal_planar_terrain::{BoundNormalPlanarTerrainInputs, PlanarTerrainLimits};
+        let memory = preflight(position, context, limits)?;
+        let planar_limits = PlanarTerrainLimits::maximum().map_err(NativeSlopedError::Planar)?;
+        let (_, _, planar_memory) = crate::normal_planar_terrain::preflight(position, context, planar_limits).map_err(NativeSlopedError::Planar)?;
+        if self.components.native_spline_tables().is_none() { return Err(NativeSlopedError::Scope); }
+        let before = *credits; let first = self.state.cached_noise_count();
+        { let _bound = self.bind(credits).map_err(NativeSlopedError::Binding)?; }
+        let binding = CornerBindingWork::completed(before, *credits, first, self.state.cached_noise_count()).map_err(NativeSlopedError::BindingAccounting)?;
+        let tables = self.components.native_spline_tables().ok_or(NativeSlopedError::Scope)?;
+        let planar = BoundNormalPlanarTerrainInputs::from_parts(&mut self.state, tables, position, planar_limits, planar_memory, binding).map_err(NativeSlopedError::Planar)?;
+        BoundNormalNativeSlopedCheese::from_parts(planar, &self.base, limits, memory)
+    }
+}

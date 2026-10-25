@@ -22,6 +22,7 @@ pub mod normal_deviation;
 pub mod normal_factor;
 pub mod normal_noise;
 pub mod normal_planar_terrain;
+pub mod normal_native_sloped_cheese;
 pub mod normal_spline_volume;
 pub mod overworld_cave_entrances;
 pub mod overworld_caves;
