@@ -150,3 +150,22 @@ impl NormalOverworldSlidCaves {
         BoundNativeSplineVolumes::from_parts(coordinates, tables, frame, limits, memory)
     }
 }
+
+impl NormalOverworldSlidCaves {
+    /// Bind the selected cached unblended planar graph and Y0 expansion.
+    pub fn bind_planar_terrain(&mut self, position: ironleaf_model::ChunkPos,
+        context: crate::normal_planar_terrain::PlanarTerrainContext, credits: &mut WorkCredits,
+        limits: crate::normal_planar_terrain::PlanarTerrainLimits,
+    ) -> Result<crate::normal_planar_terrain::BoundNormalPlanarTerrainInputs<'_>, crate::normal_planar_terrain::PlanarTerrainError> {
+        use crate::normal_corner_coordinates::CornerBindingWork;
+        use crate::normal_planar_terrain::{BoundNormalPlanarTerrainInputs, PlanarTerrainError, preflight};
+        let (_, _, memory) = preflight(position, context, limits)?;
+        if self.components.native_spline_tables().is_none() { return Err(PlanarTerrainError::Scope); }
+        let before = *credits; let first = self.state.cached_noise_count();
+        { let _bound = self.bind(credits).map_err(PlanarTerrainError::Binding)?; }
+        let binding = CornerBindingWork::completed(before, *credits, first, self.state.cached_noise_count())
+            .map_err(PlanarTerrainError::BindingAccounting)?;
+        let tables = self.components.native_spline_tables().ok_or(PlanarTerrainError::Scope)?;
+        BoundNormalPlanarTerrainInputs::from_parts(&mut self.state, tables, position, limits, memory, binding)
+    }
+}

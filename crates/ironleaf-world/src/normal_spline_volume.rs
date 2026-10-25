@@ -374,7 +374,7 @@ impl CoordinateSource for CanonicalSource<'_> {
             && buffer.values().len() == N
     }
 }
-trait SplineEvaluator {
+pub(crate) trait SplineEvaluator {
     fn sample(
         &self,
         field: NormalRawSplineField,

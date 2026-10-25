@@ -7,6 +7,7 @@ use ironleaf_model::ChunkPos;
 pub enum NormalCornerLayout {
     MainCorners,
     ShiftBInput,
+    PlanarY0,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +53,7 @@ pub struct NormalCornerWork {
     pub weighted_additions: usize,
 }
 
-/// Only the two closed source domains can construct this internal frame.
+/// Only the closed source domains can construct this internal frame.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CornerFrame {
     position: ChunkPos,
@@ -223,5 +224,14 @@ impl NormalNoiseLattice {
                 .frame
                 .index(usize::from(x), usize::from(y), usize::from(z))],
         )
+    }
+}
+
+impl CornerFrame {
+    /// Compiler-selected Y slice; keep the incoming main-volume Y stride.
+    pub(crate) fn planar_y0(position: ChunkPos) -> Result<Self, NormalCornerError> {
+        let [x, z] = Self::origins(position)?;
+        Ok(Self { position, layout: NormalCornerLayout::PlanarY0,
+            origin: [x, 0, z], sizes: [5, 1, 5], steps: [4, 8, 4] })
     }
 }
