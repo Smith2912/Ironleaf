@@ -8,7 +8,7 @@ use ironleaf_world::{
     normal_native_sloped_cheese::NativeSlopedCheeseVolume,
     normal_native_spaghetti_roughness::{NativeRoughnessError, NativeRoughnessLimits, NativeSpaghettiRoughnessVolume, RoughnessProvenance, RoughnessRole},
     normal_planar_terrain::PlanarTerrainContext as Context,
-    overworld_cave_entrances::{normal_cave_entrance_noise, CaveEntranceNoise},
+    overworld_cave_entrances::{CaveEntranceNoise, normal_cave_entrance_noise},
     overworld_caves::NormalOverworldSlidCaves,
     unadjusted_normal_construction::ConstructionCredits,
     world_random_state::{DimensionScope, ResourceKey, WorkCredits, WorldRandomState},

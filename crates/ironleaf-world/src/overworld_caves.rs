@@ -313,7 +313,7 @@ impl NormalOverworldSlidCaves {
         limits: crate::normal_native_spaghetti_roughness::NativeRoughnessLimits,
     ) -> Result<crate::normal_native_spaghetti_roughness::BoundNormalNativeSpaghettiRoughnessContext<'_>,
                 crate::normal_native_spaghetti_roughness::NativeRoughnessError> {
-        use crate::normal_native_spaghetti_roughness::{preflight,BoundNormalNativeSpaghettiRoughnessContext,NativeRoughnessError};
+        use crate::normal_native_spaghetti_roughness::{BoundNormalNativeSpaghettiRoughnessContext,NativeRoughnessError,preflight};
         let memory = preflight(position,context,limits)?;
         let inner = self.bind_native_caves_context(position,context,credits,
             crate::normal_native_caves_context::NativeCavesLimits::maximum()
