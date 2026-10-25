@@ -272,3 +272,23 @@ impl NormalOverworldSlidCaves {
         BoundNormalNativeCavernDensity::from_parts(inner, limits, memory)
     }
 }
+
+
+impl NormalOverworldSlidCaves {
+    /// Closed native input services only; never a final-density or chunk result.
+    pub fn bind_native_caves_context(
+        &mut self,
+        position: ironleaf_model::ChunkPos,
+        context: crate::normal_planar_terrain::PlanarTerrainContext,
+        credits: &mut WorkCredits,
+        limits: crate::normal_native_caves_context::NativeCavesLimits,
+    ) -> Result<crate::normal_native_caves_context::BoundNormalNativeCavesContext<'_>,
+                crate::normal_native_caves_context::NativeCavesError> {
+        use crate::normal_native_caves_context::{BoundNormalNativeCavesContext, NativeCavesError, preflight};
+        let memory = preflight(position, context, limits)?;
+        let inner = self.bind_native_sloped_cheese(position, context, credits,
+            crate::normal_native_sloped_cheese::NativeSlopedLimits::maximum()
+                .map_err(NativeCavesError::Sloped)?).map_err(NativeCavesError::Sloped)?;
+        BoundNormalNativeCavesContext::from_parts(inner, limits, memory)
+    }
+}
