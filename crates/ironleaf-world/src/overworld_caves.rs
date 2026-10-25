@@ -246,13 +246,29 @@ impl NormalOverworldSlidCaves {
 
 impl NormalOverworldSlidCaves {
     /// Native cavern subtree only, before entrances/spaghetti/pillars and slides.
-    pub fn bind_native_cavern_density(&mut self, position: ironleaf_model::ChunkPos,
-        context: crate::normal_planar_terrain::PlanarTerrainContext, credits: &mut WorkCredits,
+    pub fn bind_native_cavern_density(
+        &mut self,
+        position: ironleaf_model::ChunkPos,
+        context: crate::normal_planar_terrain::PlanarTerrainContext,
+        credits: &mut WorkCredits,
         limits: crate::normal_native_cavern_density::NativeCavernLimits,
-    ) -> Result<crate::normal_native_cavern_density::BoundNormalNativeCavernDensity<'_>, crate::normal_native_cavern_density::NativeCavernError> {
-        use crate::normal_native_cavern_density::{BoundNormalNativeCavernDensity,NativeCavernError,preflight};
-        let memory=preflight(position,context,limits)?;
-        let inner=self.bind_native_sloped_cheese(position,context,credits,crate::normal_native_sloped_cheese::NativeSlopedLimits::maximum().map_err(NativeCavernError::Sloped)?).map_err(NativeCavernError::Sloped)?;
-        BoundNormalNativeCavernDensity::from_parts(inner,limits,memory)
+    ) -> Result<
+        crate::normal_native_cavern_density::BoundNormalNativeCavernDensity<'_>,
+        crate::normal_native_cavern_density::NativeCavernError,
+    > {
+        use crate::normal_native_cavern_density::{
+            BoundNormalNativeCavernDensity, NativeCavernError, preflight,
+        };
+        let memory = preflight(position, context, limits)?;
+        let inner = self
+            .bind_native_sloped_cheese(
+                position,
+                context,
+                credits,
+                crate::normal_native_sloped_cheese::NativeSlopedLimits::maximum()
+                    .map_err(NativeCavernError::Sloped)?,
+            )
+            .map_err(NativeCavernError::Sloped)?;
+        BoundNormalNativeCavernDensity::from_parts(inner, limits, memory)
     }
 }
