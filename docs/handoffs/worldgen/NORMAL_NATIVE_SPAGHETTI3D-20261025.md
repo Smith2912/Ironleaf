@@ -82,6 +82,13 @@ below the original `128*N = 156800` bound without optimizer assumptions. The
 hash fold then uses only integer operations. Its 64-byte pattern is explicitly
 included in the unchanged 1536-byte scratch reserve; no fixture or cap is added.
 
+The first strict Clippy gate rejected the manual clamp spelling. The C3
+correction uses `f32::clamp(-1.0, 1.0)` for the final candidate pass and the
+independent scalar expectation. Fixed finite ordered bounds cannot panic.
+The preceding pass and the unchanged per-pass result check retain nonfinite
+refusal; stage numbers, operation order, counters, limits and cases are unchanged.
+The first gate failure and its closed resource evidence remain preserved.
+
 At this handoff: raw source only; no formatter, compiler, lint or test has run.
 ROOT completed this document after the original author stopped at a preserved
 partial checkpoint. The sole REA reviewer must validate actual source/census

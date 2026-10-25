@@ -879,15 +879,7 @@ impl<S: Source> Engine<S> {
         self.pass(&mut thickness, 14, |_, v| v + bias)?;
         self.pass(&mut a, 15, |i, v| v + thickness[i])?;
         drop(thickness);
-        self.pass(&mut a, 16, |_, v| {
-            if v < -1.0 {
-                -1.0
-            } else if v > 1.0 {
-                1.0
-            } else {
-                v
-            }
-        })?;
+        self.pass(&mut a, 16, |_, v| v.clamp(-1.0, 1.0))?;
         self.event(Event::Publish, 0)?;
         self.add(Counter::FieldCompleted, 1);
         Ok(NativeSpaghetti3dVolume {
@@ -1395,13 +1387,7 @@ mod tests {
         let t = t * f32::from_bits(0xbc3c6a80);
         let t = t + f32::from_bits(0xbd9cac08);
         let result = maximum + t;
-        if result < -1.0 {
-            -1.0
-        } else if result > 1.0 {
-            1.0
-        } else {
-            result
-        }
+        result.clamp(-1.0, 1.0)
     }
     fn success(tag: u64) -> Result<(), NativeSpaghetti3dError> {
         let mut e = fixture(Fault::default(), tag)?;
