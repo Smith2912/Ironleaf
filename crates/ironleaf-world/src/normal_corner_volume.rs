@@ -231,7 +231,12 @@ impl CornerFrame {
     /// Compiler-selected Y slice; keep the incoming main-volume Y stride.
     pub(crate) fn planar_y0(position: ChunkPos) -> Result<Self, NormalCornerError> {
         let [x, z] = Self::origins(position)?;
-        Ok(Self { position, layout: NormalCornerLayout::PlanarY0,
-            origin: [x, 0, z], sizes: [5, 1, 5], steps: [4, 8, 4] })
+        Ok(Self {
+            position,
+            layout: NormalCornerLayout::PlanarY0,
+            origin: [x, 0, z],
+            sizes: [5, 1, 5],
+            steps: [4, 8, 4],
+        })
     }
 }

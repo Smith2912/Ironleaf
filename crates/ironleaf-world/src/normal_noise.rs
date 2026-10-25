@@ -174,10 +174,22 @@ impl SuppliedNormalNoise {
 
 impl SuppliedNormalNoise {
     /// Plain supplied leaf on the closed compiler-selected Y0 plane.
-    pub fn sample_planar_y0(&self, position: ironleaf_model::ChunkPos,
-        xz_scale: f64, y_scale: f64, limits: crate::normal_corner_volume::NormalCornerLimits,
-    ) -> Result<crate::normal_corner_volume::NormalNoiseLattice, crate::normal_corner_volume::NormalCornerError> {
-        self.stack.sample_normal_fixed(crate::normal_corner_volume::CornerFrame::planar_y0(position)?,
-            xz_scale, y_scale, 1.0_f32, limits)
+    pub fn sample_planar_y0(
+        &self,
+        position: ironleaf_model::ChunkPos,
+        xz_scale: f64,
+        y_scale: f64,
+        limits: crate::normal_corner_volume::NormalCornerLimits,
+    ) -> Result<
+        crate::normal_corner_volume::NormalNoiseLattice,
+        crate::normal_corner_volume::NormalCornerError,
+    > {
+        self.stack.sample_normal_fixed(
+            crate::normal_corner_volume::CornerFrame::planar_y0(position)?,
+            xz_scale,
+            y_scale,
+            1.0_f32,
+            limits,
+        )
     }
 }
