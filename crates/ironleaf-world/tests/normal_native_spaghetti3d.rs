@@ -196,7 +196,7 @@ fn expected(state: &mut WorldRandomState, position: ChunkPos) -> Result<Vec<f32>
         1.0,
     )?;
     let factor = (-0.088_f32 - (-0.065_f32)) / (1.0_f32 - (-1.0_f32));
-    let bias = -0.065_f32 - (-1.0_f32 * factor);
+    let bias = -0.065_f32 - (-factor);
     for v in &mut thickness {
         *v *= factor;
     }

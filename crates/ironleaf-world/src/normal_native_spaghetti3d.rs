@@ -1316,12 +1316,14 @@ mod tests {
                 + size_of::<NativeSpaghetti3dError>()
                 + 40 * size_of::<usize>()
                 + size_of::<[u32; 16]>()
+                + size_of::<usize>()
                 <= 1536
         );
         // Four full comparisons plus nine independent 16-value issued patterns.
         // Ten scalar multiply/add operations per expected_value, without CSE.
-        assert_eq!(4 * N * 10 + 9 * 16 * 10, 50440);
-        assert!(4 * N * 10 + 9 * 16 * 10 <= 128 * N);
+        let expected_arithmetic = 4 * N * 10 + 9 * 16 * 10;
+        assert_eq!(expected_arithmetic, 50440);
+        assert!(expected_arithmetic <= 128 * N);
         let aux = FLOAT + 24576 + NB + 8192;
         assert_eq!(aux, 128048);
         assert!(aux <= 131072);
