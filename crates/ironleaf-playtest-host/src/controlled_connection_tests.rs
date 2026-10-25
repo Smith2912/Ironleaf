@@ -134,6 +134,14 @@ fn earned_resident_from_source(
     logs: &[(u8, i32, u8)],
     stone: &[(u8, i32, u8)],
 ) -> Result<ResidentSurvivalSession, String> {
+    earned_resident_from_source_with_store(delayed, logs, stone, store)
+}
+fn earned_resident_from_source_with_store(
+    delayed: bool,
+    logs: &[(u8, i32, u8)],
+    stone: &[(u8, i32, u8)],
+    make_store: impl FnOnce() -> Result<HostStore, String>,
+) -> Result<ResidentSurvivalSession, String> {
     let items = SurvivalItems {
         log: ItemId(101),
         planks: ItemId(102),
@@ -250,7 +258,7 @@ fn earned_resident_from_source(
         source_budget
     );
     ResidentSurvivalSession::adopt_initial(
-        store()?,
+        make_store()?,
         owner,
         policy,
         Instant::now() + Duration::from_secs(20),
@@ -4805,3 +4813,7 @@ fn controlled_hand_swap_success_cancels_mining_without_time_or_prediction_receip
     assert_eq!(controller.ground_tick(), tick);
     Ok(())
 }
+
+#[cfg(feature = "native-http")]
+#[path = "controlled_checkpoint_reconnect_tests.rs"]
+mod controlled_checkpoint_reconnect_tests;
