@@ -339,13 +339,23 @@ impl NormalOverworldSlidCaves {
         context: crate::normal_planar_terrain::PlanarTerrainContext,
         credits: &mut WorkCredits,
         limits: crate::normal_native_spaghetti3d::NativeSpaghetti3dLimits,
-    ) -> Result<crate::normal_native_spaghetti3d::BoundNormalNativeSpaghetti3dContext<'_>,
-                crate::normal_native_spaghetti3d::NativeSpaghetti3dError> {
-        use crate::normal_native_spaghetti3d::{BoundNormalNativeSpaghetti3dContext, NativeSpaghetti3dError, preflight};
-        let memory=preflight(position,context,limits)?;
-        let inner=self.bind_native_spaghetti_roughness(position,context,credits,
-            crate::normal_native_spaghetti_roughness::NativeRoughnessLimits::maximum().map_err(NativeSpaghetti3dError::Inner)?)
+    ) -> Result<
+        crate::normal_native_spaghetti3d::BoundNormalNativeSpaghetti3dContext<'_>,
+        crate::normal_native_spaghetti3d::NativeSpaghetti3dError,
+    > {
+        use crate::normal_native_spaghetti3d::{
+            BoundNormalNativeSpaghetti3dContext, NativeSpaghetti3dError, preflight,
+        };
+        let memory = preflight(position, context, limits)?;
+        let inner = self
+            .bind_native_spaghetti_roughness(
+                position,
+                context,
+                credits,
+                crate::normal_native_spaghetti_roughness::NativeRoughnessLimits::maximum()
+                    .map_err(NativeSpaghetti3dError::Inner)?,
+            )
             .map_err(NativeSpaghetti3dError::Inner)?;
-        BoundNormalNativeSpaghetti3dContext::from_parts(inner,limits,memory)
+        BoundNormalNativeSpaghetti3dContext::from_parts(inner, limits, memory)
     }
 }

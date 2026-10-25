@@ -972,9 +972,13 @@ impl SharedSlopedCache<'_> {
     pub(crate) fn spaghetti3d_leaf(
         &mut self,
         which: crate::normal_native_spaghetti3d::Spaghetti3dLeaf,
-    ) -> Result<crate::normal_native_spaghetti3d::CanonicalSpaghetti3dLeaf,
-                crate::normal_native_spaghetti3d::NativeSpaghetti3dError> {
-        if self.failed {return Err(crate::normal_native_spaghetti3d::NativeSpaghetti3dError::Scope);}
+    ) -> Result<
+        crate::normal_native_spaghetti3d::CanonicalSpaghetti3dLeaf,
+        crate::normal_native_spaghetti3d::NativeSpaghetti3dError,
+    > {
+        if self.failed {
+            return Err(crate::normal_native_spaghetti3d::NativeSpaghetti3dError::Scope);
+        }
         self.engine.source.planar.spaghetti3d_leaf(which)
     }
 }

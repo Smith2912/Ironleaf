@@ -515,9 +515,11 @@ impl BoundNormalNativeCavesContext<'_> {
     pub(crate) fn spaghetti3d_leaf(
         &mut self,
         which: crate::normal_native_spaghetti3d::Spaghetti3dLeaf,
-    ) -> Result<crate::normal_native_spaghetti3d::CanonicalSpaghetti3dLeaf,
-                crate::normal_native_spaghetti3d::NativeSpaghetti3dError> {
-        if self.failed() || self.controller.work.completed_calls!=1 {
+    ) -> Result<
+        crate::normal_native_spaghetti3d::CanonicalSpaghetti3dLeaf,
+        crate::normal_native_spaghetti3d::NativeSpaghetti3dError,
+    > {
+        if self.failed() || self.controller.work.completed_calls != 1 {
             return Err(crate::normal_native_spaghetti3d::NativeSpaghetti3dError::Scope);
         }
         self.controller.source.spaghetti3d_leaf(which)
