@@ -190,16 +190,30 @@ impl Source for SharedCavernBridge<'_> {
             ..Default::default() }
     }
 }
+// Retain only call counters. A full input report belongs to each returned snapshot,
+// not to this record as an additional permanently blank copy.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Calls {
+    attempted_calls: usize,
+    admitted_calls: usize,
+    completed_calls: usize,
+    returned_values: usize,
+    reserved_layers: usize,
+    reserved_semantic_values: usize,
+    reserved_vectors: usize,
+    charged_float_peak: usize,
+    active_consumer: Option<CavesConsumer>,
+}
 struct Controller<S: Source> {
     source: S,
-    work: NativeCavesWork,
+    work: Calls,
     memory: NativeCavesMemory,
     failed: bool,
 }
 impl<S: Source> Controller<S> {
     fn new(source: S, limits: NativeCavesLimits, memory: NativeCavesMemory) -> Result<Self, NativeCavesError> {
         validate_limits(limits,memory)?;
-        Ok(Self { source, work: NativeCavesWork::default(), memory, failed: false })
+        Ok(Self { source, work: Calls::default(), memory, failed: false })
     }
     fn expected(&self) -> Option<CavesConsumer> {
         match self.work.completed_calls { 0 => Some(CavesConsumer::SurfaceLeft),
@@ -230,8 +244,10 @@ impl<S: Source> Controller<S> {
                     return Err(NativeCavesError::Scope);
                 }
                 if S::CANONICAL && self.work.completed_calls == 2
-                    && (inputs.canonical_layer_points() != 70500 || inputs.semantic_values() != 21*N
-                        || inputs.vector_attempts() != 51 || inputs.shared.completed_copies != 2
+                    && (inputs.legacy.is_none_or(|legacy|
+                            inputs.canonical_layer_points() != legacy.inputs.canonical_layer_points + 19600
+                            || inputs.vector_attempts() != legacy.source_bound_vector_attempts() + 7)
+                        || inputs.semantic_values() != 21*N || inputs.shared.completed_copies != 2
                         || inputs.shared.handoffs != 1 || !inputs.shared.cache_identity_preserved
                         || inputs.shared.handoff_copy_values != 0 || inputs.shared.handoff_vector_attempts != 0) {
                     self.failed = true;
@@ -260,9 +276,18 @@ impl<S: Source> Controller<S> {
         self.finish(result)
     }
     fn snapshot(&self) -> NativeCavesWork {
-        let mut work = self.work;
-        work.inputs = self.source.report();
-        work
+        NativeCavesWork {
+            attempted_calls: self.work.attempted_calls,
+            admitted_calls: self.work.admitted_calls,
+            completed_calls: self.work.completed_calls,
+            returned_values: self.work.returned_values,
+            reserved_layers: self.work.reserved_layers,
+            reserved_semantic_values: self.work.reserved_semantic_values,
+            reserved_vectors: self.work.reserved_vectors,
+            charged_float_peak: self.work.charged_float_peak,
+            active_consumer: self.work.active_consumer,
+            inputs: self.source.report(),
+        }
     }
 }
 pub struct BoundNormalNativeCavesContext<'a> { controller: Controller<SharedCavernBridge<'a>> }
@@ -299,14 +324,17 @@ mod tests {
         tag: u32,
         calls: [usize;3],
         allocations: usize,
-        inputs: NativeCavesInputs,
+        shared: NativeCavesCacheWork,
+        modeled_layers: usize,
+        modeled_semantic: usize,
+        modeled_vectors: usize,
         events: [Event;64],
         event_count: usize,
     }
     impl Fake {
         fn new(fault: Fault,tag: u32) -> Self {
-            Self { fault,tag,calls:[0;3],allocations:0,inputs:NativeCavesInputs::default(),
-                events:[Event::default();64],event_count:0 }
+            Self { fault,tag,calls:[0;3],allocations:0,shared:NativeCavesCacheWork::default(),
+                modeled_layers:0,modeled_semantic:0,modeled_vectors:0,events:[Event::default();64],event_count:0 }
         }
         fn issue(&mut self,role: CavesConsumer) -> Result<Buffer,NativeCavesError> {
             let index=match role { CavesConsumer::SurfaceLeft=>0,CavesConsumer::Selector=>1,CavesConsumer::Cavern=>2 };
@@ -323,26 +351,24 @@ mod tests {
             let mut values=Vec::new();
             values.try_reserve_exact(N).map_err(|_|NativeCavesError::Scope)?;
             values.resize(N,self.tag as f32);
-            self.inputs.cavern.inputs.provenance=
-                crate::normal_native_cavern_density::CavernWorkProvenance::SyntheticOperators;
             if index==0 {
-                self.inputs.synthetic_modeled_layers=50900;
-                self.inputs.synthetic_semantic_values=8*N;
-                self.inputs.synthetic_vectors=44;
-                self.inputs.shared.handoffs=1;
-                self.inputs.shared.moved_values=N;
-                self.inputs.shared.cache_identity_preserved=true;
+                self.modeled_layers=50900;
+                self.modeled_semantic=8*N;
+                self.modeled_vectors=44;
+                self.shared.handoffs=1;
+                self.shared.moved_values=N;
+                self.shared.cache_identity_preserved=true;
             } else {
-                self.inputs.shared.attempted_copies+=1;
-                self.inputs.shared.completed_copies+=1;
-                self.inputs.shared.cache_lookups+=1;
-                self.inputs.shared.cache_hits+=1;
-                self.inputs.shared.copied_values+=N;
-                self.inputs.shared.vector_attempts+=1;
-                self.inputs.synthetic_vectors+=if index==1 { 1 } else { 6 };
+                self.shared.attempted_copies+=1;
+                self.shared.completed_copies+=1;
+                self.shared.cache_lookups+=1;
+                self.shared.cache_hits+=1;
+                self.shared.copied_values+=N;
+                self.shared.vector_attempts+=1;
+                self.modeled_vectors+=if index==1 { 1 } else { 6 };
                 if index==2 {
-                    self.inputs.synthetic_modeled_layers+=19600;
-                    self.inputs.synthetic_semantic_values+=11*N;
+                    self.modeled_layers+=19600;
+                    self.modeled_semantic+=11*N;
                 }
             }
             if self.fault==Fault::Length { let _ = values.pop(); }
@@ -360,7 +386,20 @@ mod tests {
             v.tag==self.tag && v.values.len()==N && matches!(v.role,CavesConsumer::SurfaceLeft|CavesConsumer::Selector)
         }
         fn valid_cavern(&self,v:&Buffer)->bool { v.tag==self.tag && v.values.len()==N && v.role==CavesConsumer::Cavern }
-        fn report(&self)->NativeCavesInputs { self.inputs }
+        fn report(&self)->NativeCavesInputs {
+            NativeCavesInputs { shared:self.shared,
+                cavern:NativeCavernWork {
+                    inputs:crate::normal_native_cavern_density::CavernInputWork {
+                        provenance:crate::normal_native_cavern_density::CavernWorkProvenance::SyntheticOperators,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                synthetic_modeled_layers:self.modeled_layers,
+                synthetic_semantic_values:self.modeled_semantic,
+                synthetic_vectors:self.modeled_vectors,
+                ..Default::default() }
+        }
     }
     fn fixture(fault:Fault,tag:u32)->Result<Controller<Fake>,NativeCavesError> {
         let memory=NativeCavesMemory::normal_overworld()?;
@@ -369,12 +408,14 @@ mod tests {
     fn metadata_and_aux() -> Result<(),NativeCavesError> {
         let memory=NativeCavesMemory::normal_overworld()?;
         let metadata=size_of::<Controller<Fake>>() + size_of::<[Buffer;3]>()
-            + size_of::<[NativeCavesWork;2]>() + size_of::<[Event;64]>();
+            + size_of::<[NativeCavesWork;2]>() + size_of::<NativeCavesInputs>();
+        // Trace is embedded in Fake once; charge two full snapshots plus one
+        // temporary source report, independently of compiler stack reuse.
         assert!(metadata<=8192,"private metadata={metadata}");
         assert_eq!(size_of::<Event>(),8);
         assert_eq!(size_of::<[Event;64]>(),512);
-        let auxiliary=FLOAT+32768+512+2*4900+8192;
-        assert_eq!(auxiliary,117152); assert!(auxiliary<=131072);
+        let auxiliary=FLOAT+32768+2*4900+8192;
+        assert_eq!(auxiliary,116640); assert!(auxiliary<=131072);
         assert!(memory.private_metadata_upper<=32768);
         assert_eq!(memory.logical_resident_upper,memory.existing_owner+memory.private_metadata_upper+FLOAT);
         eprintln!("native caves private sizeof: {memory:?}; fixture metadata={metadata}; auxiliary={auxiliary}");
@@ -394,16 +435,16 @@ mod tests {
         assert_eq!(surface.values,cavern.values);
         assert_ne!(surface.values.as_ptr(),selector.values.as_ptr());
         assert_ne!(selector.values.as_ptr(),cavern.values.as_ptr());
-        let done=c.snapshot();
-        assert_eq!((done.completed_calls,done.returned_values),(3,3*N));
-        assert_eq!(done.inputs.canonical_layer_points(),0);
-        assert_eq!(done.inputs.synthetic_modeled_layers,70500);
-        assert_eq!(done.inputs.semantic_values(),25725);
-        assert_eq!(done.inputs.vector_attempts(),51);
-        assert_eq!(done.inputs.shared.handoffs,1);
-        assert_eq!(done.inputs.shared.handoff_copy_values,0);
-        assert_eq!(done.inputs.shared.handoff_vector_attempts,0);
-        assert_eq!(done.inputs.shared.completed_copies,2);
+        let mut frozen=c.snapshot();
+        assert_eq!((frozen.completed_calls,frozen.returned_values),(3,3*N));
+        assert_eq!(frozen.inputs.canonical_layer_points(),0);
+        assert_eq!(frozen.inputs.synthetic_modeled_layers,70500);
+        assert_eq!(frozen.inputs.semantic_values(),25725);
+        assert_eq!(frozen.inputs.vector_attempts(),51);
+        assert_eq!(frozen.inputs.shared.handoffs,1);
+        assert_eq!(frozen.inputs.shared.handoff_copy_values,0);
+        assert_eq!(frozen.inputs.shared.handoff_vector_attempts,0);
+        assert_eq!(frozen.inputs.shared.completed_copies,2);
         assert_eq!(c.source.calls,[1;3]); assert_eq!(c.source.allocations,3);
         assert_eq!(c.source.event_count,3);
         for (i,event) in c.source.events[..3].iter().enumerate() {
@@ -412,8 +453,8 @@ mod tests {
         let prior=surface.values[0].to_bits();
         assert_eq!(c.sloped(CavesConsumer::SurfaceLeft).err(),Some(NativeCavesError::Order {
             expected:None,requested:CavesConsumer::SurfaceLeft }));
-        let frozen=c.snapshot();
-        assert_eq!(frozen.inputs,done.inputs);
+        frozen.attempted_calls += 1;
+        assert_eq!(c.snapshot(),frozen);
         assert_eq!(c.cavern().err(),Some(NativeCavesError::FailedCarrier));
         assert_eq!(c.snapshot(),frozen);
         assert_eq!(surface.values[0].to_bits(),prior);

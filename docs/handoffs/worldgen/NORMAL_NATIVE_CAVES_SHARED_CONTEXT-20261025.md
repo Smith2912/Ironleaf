@@ -1,6 +1,6 @@
 # Native caves shared input context
 
-Source preparation from accepted `36afa14e0f3f02b0cbf4b9b1d345022ec6a75162`,
+Corrected source preparation from accepted `36afa14e0f3f02b0cbf4b9b1d345022ec6a75162`,
 tree `0c052d1b5c52c159000ad1f42276e5d1c6081195`. Sole Worldgen owner:
 `01a1564f-ac4e-74b2-81b5-a62361bb9da4`; ROOT owns integration and resources.
 Branch `codex/normal-native-caves-shared-context-20261025`, isolated worktree
@@ -14,6 +14,16 @@ same cache; `cavern_density()` feeds its third cache copy into the existing nine
 Cavern operator passes. This is **input integration only**. It does not evaluate
 the surface minimum, entrances, underground subtractions, range choice, slides,
 final density or actual block generation. It does not activate a default path.
+
+The direct correction parent is `073620972d29434c7410e2f097a0c7b3fcc52828`.
+The frozen source/control review
+`NORMAL_NATIVE_CAVES_SHARED_CONTEXT_SOURCE_REVIEW-20261025.json` (9,624 bytes,
+SHA256 `0f79fbfc4ab102413a02839d0d7a46aaf10ecf0319f61fbe3914972a21d40d7d`)
+identified S1 upper-versus-observed accounting, S2 redundant private metadata,
+S3 the new phase assertion and C1 import ordering. This child addresses only
+those findings. The raw source, controls, census and finding packet remain
+frozen; successor execution controls use new versioned paths. No result from
+the raw candidate is relabeled as a passing execution.
 
 The source gate is deliberately separate from execution: formatting, compiler,
 Clippy, debug tests, optimized tests, actual sizeof values and independent source
@@ -81,16 +91,20 @@ clamp math remain single definitions.
 ## Finite work and memory census
 
 N=1,225, N bytes=4,900. Fixed MAIN5x49x5, steps4/8/4, existing Y-fast indexing.
-The first Sloped fill costs 50,900 native layer points (1,900 Planar +49,000 Base).
-One Cavern Layer/Cheese pair costs 19,600. Whole round: **70,500** layers.
-Cavern-stage fresh work is 19,600; its 70,500 dependency report is not summed into
-the whole round again. Frozen legacy work stays one request/MISS1/HIT0/copyN;
+The first Sloped fill uses at most 50,900 native layer points (1,900 Planar +49,000 Base).
+One Cavern Layer/Cheese pair costs 19,600. Whole round: at most **70,500** layers.
+Cavern-stage fresh work is exactly 19,600; the actual whole layer count is the
+retained Sloped report plus19,600, bounded by70,500. Dependency and fresh work
+are not summed twice. Conditional Planar scratch/sample work can make actual
+counts smaller than the accepted upper bounds. Frozen legacy work stays one request/MISS1/HIT0/copyN;
 shared work adds HIT2/copy2N. Native cache total is lookup3/MISS1/HIT2/copy3N.
 
 Sloped7N math +3N copies =10N; Cavern9N operators +2N leaf copies=11N;
-whole21N=**25,725** semantic values. Vector attempts are retained fields/caches43
-+Sloped outputs3 +leaf outputs2 +Cavern root/work3 =**51**. First legacy fill44
-already includes the SurfaceLeft output. Only seven additional vectors follow.
+whole21N=**25,725** semantic values. The vector bound is retained fields/caches43
++Sloped outputs3 +leaf outputs2 +Cavern root/work3 =**51**. Actual first legacy
+fill attempts are <=44 and include SurfaceLeft. Exactly seven additional vector
+attempts follow, so the actual whole count is legacy attempts+7 <=51. Neither
+handoff nor completion requires optional work to consume its entire bound.
 Three external outputs (Sloped,Sloped,Cavern) total3N; the Cavern Sloped cache
 copy is internal and charged. There is no extra Sloped-to-work copy.
 
@@ -128,9 +142,18 @@ Fake controller constructors (cap rejections precede Source construction), zero
 canonical owner/real Perlin. At most132,300 returned values and926,100 modeled
 semantic values. Fake buffers are a separate private associated type and cannot
 manufacture canonical providers or exercise copied density math. Trace is a
-fixed64x8=512 bytes. Fixture metadata checks actual sizeof<=8,192; auxiliary upper
-65,880+32,768+512+9,800+8,192=117,152 <131,072. Baseline controller drops before
-fault fixtures; first snapshot leaves scope before later output/snapshot stages.
+fixed64x8=512 bytes embedded once in Fake. The controller retains compact call
+counters instead of a permanently blank full input report; Fake retains only
+scalar modeled counters and shared-copy work, constructing reports on demand.
+Fixture metadata charges Controller<Fake>, three buffer handles, two full work
+snapshots and one temporary source report; its actual sizeof guard remains8,192.
+No extra trace term is added. Auxiliary upper
+65,880+32,768+9,800+8,192=116,640 <131,072. Baseline controller drops before fault
+fixtures; first snapshot leaves scope before later stages. The successful helper
+retains one named terminal snapshot plus a comparison temporary: it verifies the
+complete expected post-error work with only attempted_calls incremented, then
+verifies full snapshot equality on subsequent terminal calls. No custody or
+terminal assertion is removed; no compiler stack reuse is assumed.
 
 Canonical first case: seeds0,-42,i64MIN x positions(-1,-1),(0,0), six shared
 contexts. After each shared provider drops, reuse the **same warm owner** for two
@@ -140,8 +163,12 @@ No expected state/noise/table/Perlin constructor and no duplicated math oracle.
 The fourth owner supplies two actual shared contexts for scope/terminal/prior
 output custody. Four owners total; Normal Perlin upper5,888, Base160/profile.
 Twenty native Sloped field contexts and20 Layer/Cheese sets:
-8x70,500 +6x90,100 +6x50,900=**1,410,000** layers/profile,
-2,820,000 across both profiles. First case1,269,000 +second141,000.
+8x70,500 +6x90,100 +6x50,900=**1,410,000** layer upper/profile,
+at most2,820,000 across both profiles. First case upper1,269,000 +second141,000.
+Tests reconcile actual shared/legacy work and assert these as uppers, never
+fabricate maximum consumption. The phase assertion uses the unchanged Sloped
+associated API against its explicit literal. New test imports are sorted before
+freeze, preserving the existing rustfmt flags and lexical preservation guard.
 
 Providers are sequential, outputs dropped per frame. External actual output24N
 plus expected legacy output12N+12N are produced over the matrix, not retained

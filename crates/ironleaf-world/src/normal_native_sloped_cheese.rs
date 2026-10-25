@@ -847,9 +847,9 @@ impl<'a> BoundNormalNativeSlopedCheese<'a> {
             || w.gradient_writes != N
             || w.operator_values != [N; 6]
             || w.semantic_charges != 8 * N
-            || w.inputs.canonical_layer_points != 50900
+            || w.inputs.canonical_layer_points > 50900
             || w.inputs.synthetic_modeled_layer_points != 0
-            || w.source_bound_vector_attempts() != 44
+            || w.source_bound_vector_attempts() > 44
         {
             return Err(NativeSlopedError::Scope);
         }

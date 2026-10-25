@@ -2,7 +2,7 @@
 use ironleaf_model::ChunkPos;
 use ironleaf_world::{
     blended_noise::Base3dCredits,
-    normal_native_cavern_density::{NativeCavernDensityVolume, CavernLimit, CavernWorkProvenance, NativeCavernError, NativeCavernLimits},
+    normal_native_cavern_density::{CavernLimit, CavernWorkProvenance, NativeCavernDensityVolume, NativeCavernError, NativeCavernLimits},
     normal_native_caves_context::{CavesConsumer, NativeCavesError, NativeCavesLimits},
     normal_native_sloped_cheese::{NativeSlopedCheeseVolume, NativeSlopedError, NativeSlopedLimits, SlopedLimit},
     normal_planar_terrain::PlanarTerrainContext as Context,
@@ -50,7 +50,9 @@ fn normal_native_caves_context_canonical_handoff_and_legacy() -> Result<(), Stri
             let first = context.work();
             let legacy = first.inputs.legacy.ok_or("first legacy")?;
             assert_eq!((legacy.cache_fills,legacy.cache_hits,legacy.completed_requests),(1,0,1));
-            assert_eq!(legacy.source_bound_vector_attempts(),44);
+            let retained_vectors = legacy.source_bound_vector_attempts();
+            let retained_layers = legacy.inputs.canonical_layer_points;
+            assert!(retained_vectors<=44); assert!(retained_layers<=50900);
             assert_eq!(legacy.semantic_charges,8*N);
             assert_eq!(first.inputs.shared.handoffs,1);
             assert_eq!(first.inputs.shared.moved_values,N);
@@ -62,10 +64,12 @@ fn normal_native_caves_context_canonical_handoff_and_legacy() -> Result<(), Stri
             assert_eq!((done.reserved_layers,done.reserved_semantic_values,done.reserved_vectors),(70500,25725,51));
             assert_eq!(done.returned_values,3*N);
             assert_eq!(done.inputs.legacy,Some(legacy));
-            assert_eq!(done.inputs.canonical_layer_points(),70500);
+            assert_eq!(done.inputs.canonical_layer_points(),retained_layers+19600);
+            assert!(done.inputs.canonical_layer_points()<=70500);
             assert_eq!(done.inputs.fresh_cavern_layer_points(),19600);
             assert_eq!(done.inputs.semantic_values(),25725);
-            assert_eq!(done.inputs.vector_attempts(),51);
+            assert_eq!(done.inputs.vector_attempts(),retained_vectors+7);
+            assert!(done.inputs.vector_attempts()<=51);
             assert_eq!(done.inputs.synthetic_modeled_layers,0);
             assert_eq!(done.inputs.shared.completed_copies,2);
             assert_eq!(done.inputs.shared.cache_lookups,2);
@@ -80,7 +84,8 @@ fn normal_native_caves_context_canonical_handoff_and_legacy() -> Result<(), Stri
             assert_eq!(cw.operator_values,[N;9]);
             assert_eq!(cw.leaf_copy_values,2*N);
             assert_eq!(cw.own_vector_attempts,3);
-            assert_eq!(cw.inputs.source_bound_vector_attempts,48);
+            assert_eq!(cw.inputs.source_bound_vector_attempts,retained_vectors+4);
+            assert!(cw.inputs.source_bound_vector_attempts<=48);
             assert_eq!((cw.total_layer_reservation,cw.leaf_layer_reservation,cw.vector_reservation),(70500,19600,51));
             assert_eq!(cw.inputs.completed_owner_hits,2);
             let memory = context.memory_plan();
@@ -113,11 +118,14 @@ fn normal_native_caves_context_canonical_handoff_and_legacy() -> Result<(), Stri
             let a = legacy.fill_main().map_err(show)?;
             let b = legacy.fill_main().map_err(show)?;
             equal(a.values(),surface.values()); equal(b.values(),selector.values());
-            assert_eq!(a.phase(),surface.phase());
+            assert_eq!(NativeSlopedCheeseVolume::phase(),
+                "ironleaf:overworld/native_unblended_sloped_cheese_pre_caves");
             let before = legacy.work();
             assert_eq!((before.completed_requests,before.cache_fills,before.cache_hits),(2,1,1));
             layers += before.inputs.canonical_layer_points;
-            assert_eq!(before.inputs.canonical_layer_points,50900);
+            assert_eq!(before.inputs.canonical_layer_points,retained_layers);
+            assert!(before.inputs.canonical_layer_points<=50900);
+            assert_eq!(before.source_bound_vector_attempts(),retained_vectors+1);
             assert_eq!(legacy.fill_main().err(),Some(NativeSlopedError::Budget(SlopedLimit::Requests)));
             let refused = legacy.work();
             assert_eq!(refused.inputs,before.inputs); assert_eq!(refused.copied_values,before.copied_values);
@@ -140,7 +148,8 @@ fn normal_native_caves_context_canonical_handoff_and_legacy() -> Result<(), Stri
             assert_eq!(before.charged_float_peak,65880);
             assert!(legacy.memory_plan().logical_resident_upper<=752952);
             layers += before.inputs.canonical_layer_points;
-            assert_eq!(before.inputs.canonical_layer_points,90100);
+            assert_eq!(before.inputs.canonical_layer_points,retained_layers+39200);
+            assert!(before.inputs.canonical_layer_points<=90100);
             assert_eq!(legacy.fill_main().err(),Some(NativeCavernError::Budget(CavernLimit::Requests)));
             let refused = legacy.work();
             assert_eq!(refused.inputs,before.inputs); assert_eq!(refused.operator_values,before.operator_values);
@@ -152,7 +161,7 @@ fn normal_native_caves_context_canonical_handoff_and_legacy() -> Result<(), Stri
             assert_eq!([hash(surface.values()),hash(selector.values()),hash(cavern.values())],old);
         }
     }
-    assert_eq!(layers,1269000);
+    assert!(layers<=1269000);
     Ok(())
 }
 
@@ -190,7 +199,10 @@ fn normal_native_caves_context_owner_scope_and_failure_custody() -> Result<(), S
         let cavern = context.cavern_density().map_err(show)?;
         let done = context.work();
         layers += done.inputs.canonical_layer_points();
-        assert_eq!(done.inputs.canonical_layer_points(),70500);
+        let retained = done.inputs.legacy.ok_or("custody legacy")?;
+        assert_eq!(done.inputs.canonical_layer_points(),retained.inputs.canonical_layer_points+19600);
+        assert_eq!(done.inputs.vector_attempts(),retained.source_bound_vector_attempts()+7);
+        assert!(done.inputs.canonical_layer_points()<=70500); assert!(done.inputs.vector_attempts()<=51);
         assert_eq!(context.selector_input().err(),Some(NativeCavesError::Order {
             expected:None,requested:CavesConsumer::Selector }));
         let stopped = context.work();
@@ -207,6 +219,6 @@ fn normal_native_caves_context_owner_scope_and_failure_custody() -> Result<(), S
         prior=Some((surface,selector,cavern));
         assert_eq!(owner.cached_noise_count(),23); assert_eq!(base,base_after);
     }
-    assert_eq!(layers,141000);
+    assert!(layers<=141000);
     Ok(())
 }
