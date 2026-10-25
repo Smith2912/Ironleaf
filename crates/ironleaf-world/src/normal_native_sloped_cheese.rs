@@ -210,6 +210,21 @@ impl<S:Source> Engine<S>{
     fn snapshot(&self)->NativeSlopedWork{let mut work=self.work;work.inputs=self.source.report();work}
 }
 
+/// Main-density cache retains the accepted nine planar cache identities.
+pub struct BoundNormalNativeSlopedCheese<'a>{engine:Engine<CanonicalSource<'a>>}
+impl<'a> BoundNormalNativeSlopedCheese<'a>{
+    pub(crate) fn from_parts(planar:BoundNormalPlanarTerrainInputs<'a>,base:&'a NormalOverworldBase3d,limits:NativeSlopedLimits,memory:NativeSlopedMemory)->Result<Self,NativeSlopedError>{
+        Ok(Self{engine:Engine::new(CanonicalSource{planar,base,base_work:None,failed_base:0},limits,memory)?})
+    }
+    pub fn fill_main(&mut self)->Result<NativeSlopedCheeseVolume,NativeSlopedError>{self.engine.fill()}
+    pub fn work(&self)->NativeSlopedWork{self.engine.snapshot()}
+    pub fn binding_work(&self)->CornerBindingWork{self.engine.source.planar.binding_work()}
+    pub fn memory_plan(&self)->NativeSlopedMemory{self.engine.memory}
+    pub fn failed(&self)->bool{self.engine.failed}
+    pub fn seed(&self)->i64{self.engine.source.seed()}
+    pub fn position(&self)->ChunkPos{self.engine.source.position()}
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -310,18 +325,4 @@ mod tests{
             assert_eq!(e.fill().err(),Some(NativeSlopedError::FailedCarrier));assert_eq!(e.snapshot(),stopped);assert_eq!(e.source.calls,calls);assert_eq!(hash(&first),old);Ok(())
         })?;Ok(())
     }
-}
-/// Main-density cache retains the accepted nine planar cache identities.
-pub struct BoundNormalNativeSlopedCheese<'a>{engine:Engine<CanonicalSource<'a>>}
-impl<'a> BoundNormalNativeSlopedCheese<'a>{
-    pub(crate) fn from_parts(planar:BoundNormalPlanarTerrainInputs<'a>,base:&'a NormalOverworldBase3d,limits:NativeSlopedLimits,memory:NativeSlopedMemory)->Result<Self,NativeSlopedError>{
-        Ok(Self{engine:Engine::new(CanonicalSource{planar,base,base_work:None,failed_base:0},limits,memory)?})
-    }
-    pub fn fill_main(&mut self)->Result<NativeSlopedCheeseVolume,NativeSlopedError>{self.engine.fill()}
-    pub fn work(&self)->NativeSlopedWork{self.engine.snapshot()}
-    pub fn binding_work(&self)->CornerBindingWork{self.engine.source.planar.binding_work()}
-    pub fn memory_plan(&self)->NativeSlopedMemory{self.engine.memory}
-    pub fn failed(&self)->bool{self.engine.failed}
-    pub fn seed(&self)->i64{self.engine.source.seed()}
-    pub fn position(&self)->ChunkPos{self.engine.source.position()}
 }
