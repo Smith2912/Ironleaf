@@ -555,7 +555,7 @@ impl<S: Source> Engine<S> {
     fn gradient(&mut self, out: &mut [f32]) -> Result<(), NativeSlopedError> {
         self.work.active_stage = SlopedStage::Gradient;
         self.charge()?;
-        let factor = (-1.5_f32 - 1.5_f32) / (384_i32 as f32);
+        let factor = (-1.5_f32 - 1.5_f32) / 384_f32;
         for y in 0..49 {
             let coordinate = self.frame.point(0, y, 0)[1];
             let relative = coordinate.clamp(-64, 320).wrapping_sub(-64);
