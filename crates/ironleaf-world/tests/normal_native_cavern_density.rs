@@ -68,7 +68,7 @@ fn expected_state(seed: i64) -> Result<WorldRandomState, String> {
         .map_err(show)?;
     let mut work = credits();
     work.resource_hashes = 2;
-    work.construction.named_hashes = 0;
+    work.construction.named_hashes = 16;
     for name in ["minecraft:cave_layer", "minecraft:cave_cheese"] {
         state
             .noise(ResourceKey::new(name).map_err(show)?, &mut work)

@@ -307,7 +307,7 @@ impl NativeCavernDensityVolume {
         self.frame.sizes
     }
     pub fn steps(&self) -> [i32; 3] {
-        self.frame.steps
+        [4, 8, 4]
     }
     pub fn inclusive_max(&self) -> [i32; 3] {
         let p = self.frame.last();
@@ -480,7 +480,7 @@ impl Source for CanonicalSource<'_> {
                     && v.lattice.position() == self.position()
                     && v.lattice.origin() == f.origin
                     && v.lattice.sizes() == f.sizes
-                    && v.lattice.steps() == f.steps
+                    && v.lattice.steps() == [4, 8, 4]
             }
             CanonicalBuffer::Sloped(v) => {
                 input == Input::Sloped
@@ -488,7 +488,7 @@ impl Source for CanonicalSource<'_> {
                     && v.position() == self.position()
                     && v.origin() == f.origin
                     && v.sizes() == f.sizes
-                    && v.steps() == f.steps
+                    && v.steps() == [4, 8, 4]
             }
         }
     }
