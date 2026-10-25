@@ -761,8 +761,12 @@ pub(crate) struct CoordinateVolumeScope {
 impl BoundCornerCoordinates<'_> {
     /// Read-only phase metadata; no owner lookup, allocation or sample.
     pub(crate) fn volume_scope(&self) -> CoordinateVolumeScope {
-        CoordinateVolumeScope { seed: self.engine.source.seed(), position: self.engine.position,
-            limits: self.engine.limits, retained_f32_bytes: self.engine.retained_bytes() }
+        CoordinateVolumeScope {
+            seed: self.engine.source.seed(),
+            position: self.engine.position,
+            limits: self.engine.limits,
+            retained_f32_bytes: self.engine.retained_bytes(),
+        }
     }
 }
 

@@ -506,7 +506,9 @@ impl NormalOverworldUnderground {
 }
 
 impl FixedCavesComponents {
-    pub(crate) fn native_spline_tables(&self) -> Option<crate::density_program::NativeSplineTables<'_>> {
+    pub(crate) fn native_spline_tables(
+        &self,
+    ) -> Option<crate::density_program::NativeSplineTables<'_>> {
         self.underground.programs[0].native_spline_tables()
     }
 }

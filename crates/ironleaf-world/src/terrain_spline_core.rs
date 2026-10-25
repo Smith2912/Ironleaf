@@ -279,7 +279,8 @@ struct SampleContext<F> {
 impl FixedTerrainSpline {
     /// Logical requested slot payload, not allocator capacity or stack frames.
     pub(crate) fn bounded_storage_bytes(curves: usize, knots: usize) -> Option<usize> {
-        curves.checked_mul(core::mem::size_of::<Curve>())?
+        curves
+            .checked_mul(core::mem::size_of::<Curve>())?
             .checked_add(knots.checked_mul(core::mem::size_of::<Knot>())?)
     }
 }
