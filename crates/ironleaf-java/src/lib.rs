@@ -12,6 +12,7 @@ pub mod connections;
 pub mod core_profile;
 pub mod core_profile_preview;
 pub mod driver;
+pub mod finite_native_bindings;
 pub mod gameplay;
 pub mod gameplay_inventory;
 mod initialization_tags;
