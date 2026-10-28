@@ -516,6 +516,27 @@ impl ConfigurationExchange {
             core_finish_start: None,
         })
     }
+    /// Compare this owner's complete planned data and finish bytes against a
+    /// caller-supplied plan after known-pack negotiation has succeeded. The
+    /// supplied offer must match this owner's negotiation context. This does
+    /// not expose bytes or establish delivery, client state, or resource identity.
+    /// Partial writes do not change the plan being compared.
+    pub fn compare_planned_output(
+        &self,
+        expected_offer: &[u8],
+        expected_data_and_finish: &[u8],
+    ) -> Result<bool, ExchangeError> {
+        if self.phase != ExchangePhase::SendingDataAndFinish {
+            return Err(ExchangeError::UnexpectedPacket);
+        }
+        if expected_offer.len() > MAX_BYTES || expected_data_and_finish.len() > MAX_BYTES {
+            return Err(ExchangeError::QueueLimit);
+        }
+        if self.offer != expected_offer {
+            return Err(ExchangeError::InvalidPlan);
+        }
+        Ok(self.data == expected_data_and_finish)
+    }
     pub fn phase(&self) -> ExchangePhase {
         self.phase
     }

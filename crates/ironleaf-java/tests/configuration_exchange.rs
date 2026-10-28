@@ -1094,3 +1094,96 @@ fn initializer_tags_must_be_paid_before_core_output_allocation() -> Result<(), S
     assert!(ConfigurationExchange::new_core_profile(core_limits()).is_ok());
     Ok(())
 }
+
+#[test]
+fn planned_output_comparison_requires_negotiated_matching_context_and_is_read_only()
+-> Result<(), String> {
+    let different = [1, b'r', 1, 1, b'b', 1, 10, 0];
+    let mut owner = exchange()?;
+    let mut equal = exchange()?;
+    let mut unequal =
+        ConfigurationExchange::new(&[nested(7, &different)?], limits()).map_err(show)?;
+    let offer = owner.peek_output().ok_or("offer")?.to_vec();
+    let expected = [&[9, 7][..], REGISTRY, &[1, 3][..]].concat();
+    let changed = [&[9, 7][..], &different, &[1, 3][..]].concat();
+    assert_eq!(expected.len(), changed.len());
+    assert_eq!(
+        owner.compare_planned_output(&offer, &expected),
+        Err(ExchangeError::UnexpectedPacket)
+    );
+    for exchange in [&mut owner, &mut equal, &mut unequal] {
+        drain(exchange)?;
+        assert_eq!(
+            exchange.compare_planned_output(&offer, &expected),
+            Err(ExchangeError::UnexpectedPacket)
+        );
+        exchange.receive(&[2, 7, 0]).map_err(show)?.ok_or("packs")?;
+    }
+    assert_eq!(owner.compare_planned_output(&offer, &expected), Ok(true));
+    assert_eq!(equal.compare_planned_output(&offer, &expected), Ok(true));
+    assert_eq!(unequal.compare_planned_output(&offer, &expected), Ok(false));
+    assert_eq!(owner.compare_planned_output(&offer, &changed), Ok(false));
+    owner.consume_written(1).map_err(show)?;
+    let before = owner.peek_output().ok_or("partial")?.to_vec();
+    let count = owner.accepted_frames();
+    assert_eq!(owner.compare_planned_output(&offer, &expected), Ok(true));
+    assert_eq!(
+        owner.compare_planned_output(&[0], &expected),
+        Err(ExchangeError::InvalidPlan)
+    );
+    let core_offer = ConfigurationExchange::new_core_profile(core_limits())
+        .map_err(show)?
+        .peek_output()
+        .ok_or("core offer")?
+        .to_vec();
+    assert_eq!(
+        owner.compare_planned_output(&core_offer, &expected),
+        Err(ExchangeError::InvalidPlan)
+    );
+    let oversized = vec![0; 1_048_577];
+    assert_eq!(
+        owner.compare_planned_output(&offer, &oversized),
+        Err(ExchangeError::QueueLimit)
+    );
+    assert_eq!(
+        owner.compare_planned_output(&oversized, &expected),
+        Err(ExchangeError::QueueLimit)
+    );
+    assert_eq!(owner.phase(), ExchangePhase::SendingDataAndFinish);
+    assert_eq!(owner.accepted_frames(), count);
+    assert_eq!(owner.peek_output(), Some(before.as_slice()));
+    drain(&mut owner)?;
+    assert_eq!(
+        owner.compare_planned_output(&offer, &expected),
+        Err(ExchangeError::UnexpectedPacket)
+    );
+    assert_eq!(owner.phase(), ExchangePhase::AwaitFinishAck);
+    assert_eq!(owner.accepted_frames(), count);
+    assert!(owner.peek_output().is_none());
+    Ok(())
+}
+
+#[test]
+fn planned_core_comparison_keeps_segmented_finish_and_partial_state() -> Result<(), String> {
+    let mut owner = ConfigurationExchange::new_core_profile(core_limits()).map_err(show)?;
+    let offer = drain(&mut owner)?;
+    owner
+        .receive(&core_reply(CORE_ECHO)?)
+        .map_err(show)?
+        .ok_or("packs")?;
+    let mut expected = owner.peek_output().ok_or("data")?.to_vec();
+    expected.extend_from_slice(&[1, 3]);
+    assert_eq!(owner.compare_planned_output(&offer, &expected), Ok(true));
+    drain(&mut owner)?;
+    assert_eq!(owner.peek_output(), Some(&[1, 3][..]));
+    owner.consume_written(1).map_err(show)?;
+    assert_eq!(owner.compare_planned_output(&offer, &expected), Ok(true));
+    assert_eq!(owner.peek_output(), Some(&[3][..]));
+    owner.consume_written(1).map_err(show)?;
+    assert_eq!(owner.phase(), ExchangePhase::AwaitFinishAck);
+    assert_eq!(
+        owner.compare_planned_output(&offer, &expected),
+        Err(ExchangeError::UnexpectedPacket)
+    );
+    Ok(())
+}
