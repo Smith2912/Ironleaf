@@ -1,0 +1,1739 @@
+diff --git a/crates/ironleaf-java/src/binding_observation.rs b/crates/ironleaf-java/src/binding_observation.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d474c78b8c4d40bd76050248d7c8471884423c9
+--- /dev/null
++++ b/crates/ironleaf-java/src/binding_observation.rs
+@@ -0,0 +1,459 @@
++//! Bounded consistency checks for caller-supplied finite binding evidence.
++//!
++//! Every context, locator and association in this module is a caller claim.
++//! Success does not authenticate an observer, initialize a registry, establish
++//! freshness, prove configuration delivery, or authorize a native factory.
++//! Nonzero source and present resident generations, and the locator byte cap,
++//! are provisional structural limits, not observed rules or proof of freshness.
++
++use crate::finite_native_bindings::{
++    BindingContext, BindingDomain, BindingError, FiniteBindingCandidate, FiniteBindingInput,
++    ItemRole, PacketRole, ProposedId, StateRole, validate_finite_bindings,
++};
++
++/// Seven item rows, two rows per state, one menu and three packet rows.
++pub const EVIDENCE_COUNT: usize = 25;
++pub const MAX_LOCATOR_BYTES: usize = 256;
++
++/// Claimed context copied from the producer and compared with the consumer's
++/// independently supplied expected context. Equality does not prove provenance.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct EvidenceContext {
++    pub binding: BindingContext,
++    pub source_generation: u64,
++    pub profile: [u8; 32],
++    /// A caller claim: `None` denotes no confirmed checkpoint generation.
++    /// Neither variant proves freshness, durability, or authentication.
++    pub resident_generation: Option<u64>,
++}
++
++/// The finite roles already modeled by `FiniteBindingCandidate`.
++/// Components are deliberately absent: no component mapping is established by
++/// that candidate, so this module cannot claim component coverage.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum EvidenceRole {
++    Item(ItemRole),
++    RawBlock(StateRole),
++    GlobalState(StateRole),
++    CraftingMenu,
++    Packet(PacketRole),
++}
++
++/// A caller's claimed forward and reverse association and bounded locator.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct EvidenceRow<'a> {
++    pub context: EvidenceContext,
++    pub role: EvidenceRole,
++    pub forward: ProposedId,
++    pub reverse: EvidenceRole,
++    pub locator: &'a str,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum EvidenceError {
++    Structural(BindingError),
++    MissingGeneration,
++    MissingProfile,
++    Count,
++    ContextMismatch,
++    DuplicateRole,
++    WrongDomain,
++    WrongValue,
++    ReverseMismatch,
++    InvalidLocator,
++}
++
++/// A checked packet remains unqualified regardless of its contents.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum EvidenceStatus {
++    StructurallyConsistentUnqualified,
++}
++
++/// Borrows the original immutable rows so their locators remain available.
++/// This is not an activation token and has no conversion to a qualified type.
++#[derive(Debug, PartialEq, Eq)]
++#[must_use]
++pub struct EvidenceCandidate<'a> {
++    candidate: FiniteBindingCandidate,
++    context: EvidenceContext,
++    rows: &'a [EvidenceRow<'a>],
++}
++impl<'a> EvidenceCandidate<'a> {
++    pub fn status(&self) -> EvidenceStatus {
++        EvidenceStatus::StructurallyConsistentUnqualified
++    }
++    pub fn bindings(&self) -> &FiniteBindingCandidate {
++        &self.candidate
++    }
++    pub fn context(&self) -> EvidenceContext {
++        self.context
++    }
++    pub fn rows(&self) -> &[EvidenceRow<'a>] {
++        self.rows
++    }
++}
++
++fn expected_word(candidate: &FiniteBindingCandidate, role: EvidenceRole) -> ProposedId {
++    match role {
++        EvidenceRole::Item(item) => ProposedId {
++            domain: BindingDomain::Item,
++            value: candidate.item(item).id().value(),
++        },
++        EvidenceRole::RawBlock(state) => ProposedId {
++            domain: BindingDomain::RawBlock,
++            value: candidate.state(state).raw_block().value(),
++        },
++        EvidenceRole::GlobalState(state) => ProposedId {
++            domain: BindingDomain::GlobalState,
++            value: candidate.state(state).global_state().value(),
++        },
++        EvidenceRole::CraftingMenu => ProposedId {
++            domain: BindingDomain::MenuType,
++            value: candidate.crafting_menu().value(),
++        },
++        EvidenceRole::Packet(packet) => ProposedId {
++            domain: packet.domain(),
++            value: match packet {
++                PacketRole::OpenScreen => candidate.open_screen().value(),
++                PacketRole::CloseClientbound => candidate.close_clientbound().value(),
++                PacketRole::CloseServerbound => candidate.close_serverbound().value(),
++            },
++        },
++    }
++}
++
++/// Check structural finite input plus exactly one claimed association per role.
++/// The input and evidence are not mutated; an error yields no partial result.
++/// There are exactly 25 possible roles, so cardinality and uniqueness imply the
++/// complete set without accepting unspecified roles. Validation is bounded to
++/// 25 rows and a maximum 256-byte locator per row, with no allocation.
++pub fn validate_binding_evidence<'a>(
++    expected: EvidenceContext,
++    input: FiniteBindingInput<'_>,
++    rows: &'a [EvidenceRow<'a>],
++) -> Result<EvidenceCandidate<'a>, EvidenceError> {
++    if expected.source_generation == 0 || expected.resident_generation == Some(0) {
++        return Err(EvidenceError::MissingGeneration);
++    }
++    if expected.profile == [0; 32] {
++        return Err(EvidenceError::MissingProfile);
++    }
++    let candidate =
++        validate_finite_bindings(expected.binding, input).map_err(EvidenceError::Structural)?;
++    if rows.len() != EVIDENCE_COUNT {
++        return Err(EvidenceError::Count);
++    }
++    for (index, row) in rows.iter().enumerate() {
++        if row.context != expected {
++            return Err(EvidenceError::ContextMismatch);
++        }
++        if rows[..index].iter().any(|prior| prior.role == row.role) {
++            return Err(EvidenceError::DuplicateRole);
++        }
++        if row.locator.is_empty()
++            || row.locator.len() > MAX_LOCATOR_BYTES
++            || row.locator.bytes().any(|b| b.is_ascii_control())
++        {
++            return Err(EvidenceError::InvalidLocator);
++        }
++        let expected_word = expected_word(&candidate, row.role);
++        if row.forward.domain != expected_word.domain {
++            return Err(EvidenceError::WrongDomain);
++        }
++        if row.forward.value != expected_word.value {
++            return Err(EvidenceError::WrongValue);
++        }
++        if row.reverse != row.role {
++            return Err(EvidenceError::ReverseMismatch);
++        }
++    }
++    Ok(EvidenceCandidate {
++        candidate,
++        context: expected,
++        rows,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::finite_native_bindings::{
++        BindingContext, ItemBindingInput, PacketBindingInput, StateBindingInput,
++    };
++
++    // All IDs and fingerprints are invented test inputs, not Minecraft data.
++    struct Fixture {
++        context: EvidenceContext,
++        items: [ItemBindingInput<'static>; 7],
++        states: [StateBindingInput<'static>; 6],
++        protected: [StateBindingInput<'static>; 1],
++        menu: [ProposedId; 1],
++        packets: [PacketBindingInput; 3],
++    }
++    fn word(domain: BindingDomain, value: i32) -> ProposedId {
++        ProposedId { domain, value }
++    }
++    fn state(role: StateRole, value: i32) -> StateBindingInput<'static> {
++        StateBindingInput {
++            role,
++            key: role.key(),
++            properties: role.properties(),
++            raw_block: word(BindingDomain::RawBlock, value),
++            global_state: word(BindingDomain::GlobalState, value + 10),
++        }
++    }
++    impl Fixture {
++        fn new() -> Self {
++            let binding = BindingContext {
++                protocol: 777,
++                world_data_version: 5023,
++                source: Some([1; 32]),
++                resources: Some([2; 32]),
++                outgoing_configuration: Some([3; 32]),
++            };
++            Self {
++                context: EvidenceContext {
++                    binding,
++                    source_generation: 1,
++                    profile: [4; 32],
++                    resident_generation: Some(2),
++                },
++                items: std::array::from_fn(|i| ItemBindingInput {
++                    role: ItemRole::ALL[i],
++                    key: ItemRole::ALL[i].key(),
++                    id: word(BindingDomain::Item, i as i32 + 1),
++                }),
++                states: std::array::from_fn(|i| state(StateRole::BASE[i], i as i32 + 1)),
++                protected: [state(StateRole::ProtectedBedrock, 7)],
++                menu: [word(BindingDomain::MenuType, 30)],
++                packets: std::array::from_fn(|i| PacketBindingInput {
++                    role: PacketRole::ALL[i],
++                    id: word(PacketRole::ALL[i].domain(), i as i32 + 40),
++                }),
++            }
++        }
++        fn input(&self) -> FiniteBindingInput<'_> {
++            FiniteBindingInput {
++                context: self.context.binding,
++                items: &self.items,
++                states: &self.states,
++                protected: &self.protected,
++                crafting_menu: &self.menu,
++                packets: &self.packets,
++            }
++        }
++        fn rows(&self) -> Vec<EvidenceRow<'static>> {
++            let mut rows = Vec::new();
++            let mut add = |role, forward| {
++                rows.push(EvidenceRow {
++                    context: self.context,
++                    role,
++                    forward,
++                    reverse: role,
++                    locator: "synthetic:fixture",
++                })
++            };
++            for item in self.items {
++                add(EvidenceRole::Item(item.role), item.id);
++            }
++            for state in self.states.into_iter().chain(self.protected) {
++                add(EvidenceRole::RawBlock(state.role), state.raw_block);
++                add(EvidenceRole::GlobalState(state.role), state.global_state);
++            }
++            add(EvidenceRole::CraftingMenu, self.menu[0]);
++            for packet in self.packets {
++                add(EvidenceRole::Packet(packet.role), packet.id);
++            }
++            rows
++        }
++    }
++
++    #[test]
++    fn complete_synthetic_claim_remains_unqualified() -> Result<(), EvidenceError> {
++        let fixture = Fixture::new();
++        let rows = fixture.rows();
++        let output = validate_binding_evidence(fixture.context, fixture.input(), &rows)?;
++        assert_eq!(
++            output.status(),
++            EvidenceStatus::StructurallyConsistentUnqualified
++        );
++        assert_eq!(output.context(), fixture.context);
++        assert_eq!(output.rows(), rows.as_slice());
++        assert_eq!(
++            output.bindings().status(),
++            crate::finite_native_bindings::CandidateStatus::StructurallyValidatedUnobserved
++        );
++        Ok(())
++    }
++
++    #[test]
++    fn missing_extra_and_duplicate_claims_refuse() {
++        let fixture = Fixture::new();
++        let mut rows = fixture.rows();
++        assert_eq!(
++            validate_binding_evidence(fixture.context, fixture.input(), &rows[..24]).err(),
++            Some(EvidenceError::Count)
++        );
++        rows.push(rows[0]);
++        assert_eq!(
++            validate_binding_evidence(fixture.context, fixture.input(), &rows).err(),
++            Some(EvidenceError::Count)
++        );
++        let _ = rows.pop();
++        rows[1] = rows[0];
++        assert_eq!(
++            validate_binding_evidence(fixture.context, fixture.input(), &rows).err(),
++            Some(EvidenceError::DuplicateRole)
++        );
++    }
++
++    #[test]
++    fn context_mismatch_and_stale_generations_refuse() {
++        let fixture = Fixture::new();
++        let mut rows = fixture.rows();
++        for changed in [
++            EvidenceContext {
++                source_generation: 2,
++                ..fixture.context
++            },
++            EvidenceContext {
++                resident_generation: Some(3),
++                ..fixture.context
++            },
++            EvidenceContext {
++                resident_generation: None,
++                ..fixture.context
++            },
++            EvidenceContext {
++                profile: [5; 32],
++                ..fixture.context
++            },
++            EvidenceContext {
++                binding: BindingContext {
++                    outgoing_configuration: Some([8; 32]),
++                    ..fixture.context.binding
++                },
++                ..fixture.context
++            },
++            EvidenceContext {
++                binding: BindingContext {
++                    source: Some([8; 32]),
++                    ..fixture.context.binding
++                },
++                ..fixture.context
++            },
++            EvidenceContext {
++                binding: BindingContext {
++                    resources: Some([8; 32]),
++                    ..fixture.context.binding
++                },
++                ..fixture.context
++            },
++        ] {
++            rows[0].context = changed;
++            assert_eq!(
++                validate_binding_evidence(fixture.context, fixture.input(), &rows).err(),
++                Some(EvidenceError::ContextMismatch)
++            );
++        }
++        rows[0].context = fixture.context;
++        let zero = EvidenceContext {
++            resident_generation: Some(0),
++            ..fixture.context
++        };
++        assert_eq!(
++            validate_binding_evidence(zero, fixture.input(), &rows).err(),
++            Some(EvidenceError::MissingGeneration)
++        );
++        let zero = EvidenceContext {
++            source_generation: 0,
++            ..fixture.context
++        };
++        assert_eq!(
++            validate_binding_evidence(zero, fixture.input(), &rows).err(),
++            Some(EvidenceError::MissingGeneration)
++        );
++        let zero = EvidenceContext {
++            profile: [0; 32],
++            ..fixture.context
++        };
++        assert_eq!(
++            validate_binding_evidence(zero, fixture.input(), &rows).err(),
++            Some(EvidenceError::MissingProfile)
++        );
++    }
++
++    #[test]
++    fn uncheckpointed_resident_is_a_structural_claim_only() -> Result<(), EvidenceError> {
++        let fixture = Fixture::new();
++        let expected = EvidenceContext {
++            resident_generation: None,
++            ..fixture.context
++        };
++        let mut rows = fixture.rows();
++        for row in &mut rows {
++            row.context = expected;
++        }
++        let output = validate_binding_evidence(expected, fixture.input(), &rows)?;
++        assert_eq!(
++            output.status(),
++            EvidenceStatus::StructurallyConsistentUnqualified
++        );
++        assert_eq!(output.context().resident_generation, None);
++        rows[0].context.resident_generation = Some(2);
++        assert_eq!(
++            validate_binding_evidence(expected, fixture.input(), &rows).err(),
++            Some(EvidenceError::ContextMismatch)
++        );
++        Ok(())
++    }
++
++    #[test]
++    fn locator_cap_is_an_inclusive_byte_bound() {
++        let boundary = "x".repeat(MAX_LOCATOR_BYTES);
++        let too_long = "x".repeat(MAX_LOCATOR_BYTES + 1);
++        let fixture = Fixture::new();
++        let mut rows: Vec<EvidenceRow<'_>> = fixture.rows();
++        rows[0].locator = boundary.as_str();
++        assert!(validate_binding_evidence(fixture.context, fixture.input(), &rows).is_ok());
++        rows[0].locator = too_long.as_str();
++        assert_eq!(
++            validate_binding_evidence(fixture.context, fixture.input(), &rows).err(),
++            Some(EvidenceError::InvalidLocator)
++        );
++    }
++
++    #[test]
++    fn domain_value_reverse_and_locator_refuse_without_mutation() {
++        let fixture = Fixture::new();
++        let original = fixture.rows();
++        let mut rows = original.clone();
++        rows[0].forward.domain = BindingDomain::GlobalState;
++        assert_eq!(
++            validate_binding_evidence(fixture.context, fixture.input(), &rows).err(),
++            Some(EvidenceError::WrongDomain)
++        );
++        rows = original.clone();
++        rows[0].forward.value += 1;
++        assert_eq!(
++            validate_binding_evidence(fixture.context, fixture.input(), &rows).err(),
++            Some(EvidenceError::WrongValue)
++        );
++        rows = original.clone();
++        rows[0].reverse = rows[1].role;
++        assert_eq!(
++            validate_binding_evidence(fixture.context, fixture.input(), &rows).err(),
++            Some(EvidenceError::ReverseMismatch)
++        );
++        for locator in ["", "bad\nlocator"] {
++            rows = original.clone();
++            rows[0].locator = locator;
++            let before = rows.clone();
++            assert_eq!(
++                validate_binding_evidence(fixture.context, fixture.input(), &rows).err(),
++                Some(EvidenceError::InvalidLocator)
++            );
++            assert_eq!(rows, before);
++        }
++    }
++}
+diff --git a/crates/ironleaf-java/src/finite_native_bindings.rs b/crates/ironleaf-java/src/finite_native_bindings.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e7083bc81d480a53c16782f6967f31451f030f08
+--- /dev/null
++++ b/crates/ironleaf-java/src/finite_native_bindings.rs
+@@ -0,0 +1,569 @@
++//! Original structural validation for one prospective finite survival selection.
++//!
++//! Keys/properties follow the owner's retained seven-item/six-state/bedrock
++//! selector. Numeric words and context fingerprints are caller proposals, even
++//! after validation. No initialized registry, effective resource, authenticated
++//! identity, observed configuration, freshness or runtime authority is proved.
++//! No reference implementation, registry dataset, file parser or fallback is used.
++
++pub const ITEM_COUNT: usize = 7;
++pub const BASE_STATE_COUNT: usize = 6;
++pub const PROTECTED_STATE_COUNT: usize = 1;
++pub const PACKET_COUNT: usize = 3;
++pub const MAXIMUM_KEY_BYTES: usize = 64;
++pub const MAXIMUM_PROPERTY_BYTES: usize = 16;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum ContextField {
++    Source,
++    Resources,
++    OutgoingConfiguration,
++}
++
++/// Nonzero fingerprints are required for comparison, not verified or interpreted.
++/// The caller must independently establish origins, effective context and custody.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct BindingContext {
++    pub protocol: i32,
++    pub world_data_version: i32,
++    pub source: Option<[u8; 32]>,
++    pub resources: Option<[u8; 32]>,
++    pub outgoing_configuration: Option<[u8; 32]>,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum BindingDomain {
++    Item,
++    RawBlock,
++    GlobalState,
++    MenuType,
++    ClientboundPacket,
++    ServerboundPacket,
++}
++
++/// Explicitly domain-labelled caller input. This type provides no provenance.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct ProposedId {
++    pub domain: BindingDomain,
++    pub value: i32,
++}
++
++macro_rules! candidate_id {
++    ($name:ident) => {
++        /// Structurally checked caller word; not an initialized registry identity.
++        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
++        pub struct $name(i32);
++        impl $name {
++            pub fn value(self) -> i32 {
++                self.0
++            }
++        }
++    };
++}
++candidate_id!(ItemId);
++candidate_id!(RawBlockId);
++candidate_id!(GlobalStateId);
++candidate_id!(MenuTypeId);
++candidate_id!(ClientboundPacketId);
++candidate_id!(ServerboundPacketId);
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum ItemRole {
++    Log,
++    Planks,
++    Stick,
++    CraftingTable,
++    Cobblestone,
++    WoodenPickaxe,
++    StonePickaxe,
++}
++impl ItemRole {
++    pub const ALL: [Self; ITEM_COUNT] = [
++        Self::Log,
++        Self::Planks,
++        Self::Stick,
++        Self::CraftingTable,
++        Self::Cobblestone,
++        Self::WoodenPickaxe,
++        Self::StonePickaxe,
++    ];
++
++    fn index(self) -> usize {
++        match self {
++            Self::Log => 0,
++            Self::Planks => 1,
++            Self::Stick => 2,
++            Self::CraftingTable => 3,
++            Self::Cobblestone => 4,
++            Self::WoodenPickaxe => 5,
++            Self::StonePickaxe => 6,
++        }
++    }
++
++    pub fn key(self) -> &'static str {
++        match self {
++            Self::Log => "minecraft:oak_log",
++            Self::Planks => "minecraft:oak_planks",
++            Self::Stick => "minecraft:stick",
++            Self::CraftingTable => "minecraft:crafting_table",
++            Self::Cobblestone => "minecraft:cobblestone",
++            Self::WoodenPickaxe => "minecraft:wooden_pickaxe",
++            Self::StonePickaxe => "minecraft:stone_pickaxe",
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct StateProperty<'a> {
++    pub name: &'a str,
++    pub value: &'a str,
++}
++const LOG_PROPERTIES: [StateProperty<'static>; 1] = [StateProperty {
++    name: "axis",
++    value: "y",
++}];
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum StateRole {
++    Air,
++    Log,
++    Stone,
++    Cobblestone,
++    Planks,
++    CraftingTable,
++    ProtectedBedrock,
++}
++impl StateRole {
++    pub const BASE: [Self; BASE_STATE_COUNT] = [
++        Self::Air,
++        Self::Log,
++        Self::Stone,
++        Self::Cobblestone,
++        Self::Planks,
++        Self::CraftingTable,
++    ];
++    pub const ALL: [Self; BASE_STATE_COUNT + PROTECTED_STATE_COUNT] = [
++        Self::Air,
++        Self::Log,
++        Self::Stone,
++        Self::Cobblestone,
++        Self::Planks,
++        Self::CraftingTable,
++        Self::ProtectedBedrock,
++    ];
++
++    fn index(self) -> usize {
++        match self {
++            Self::Air => 0,
++            Self::Log => 1,
++            Self::Stone => 2,
++            Self::Cobblestone => 3,
++            Self::Planks => 4,
++            Self::CraftingTable => 5,
++            Self::ProtectedBedrock => 6,
++        }
++    }
++
++    pub fn key(self) -> &'static str {
++        match self {
++            Self::Air => "minecraft:air",
++            Self::Log => "minecraft:oak_log",
++            Self::Stone => "minecraft:stone",
++            Self::Cobblestone => "minecraft:cobblestone",
++            Self::Planks => "minecraft:oak_planks",
++            Self::CraftingTable => "minecraft:crafting_table",
++            Self::ProtectedBedrock => "minecraft:bedrock",
++        }
++    }
++
++    pub fn properties(self) -> &'static [StateProperty<'static>] {
++        match self {
++            Self::Log => &LOG_PROPERTIES,
++            _ => &[],
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum PacketRole {
++    OpenScreen,
++    CloseClientbound,
++    CloseServerbound,
++}
++impl PacketRole {
++    pub const ALL: [Self; PACKET_COUNT] = [
++        Self::OpenScreen,
++        Self::CloseClientbound,
++        Self::CloseServerbound,
++    ];
++
++    fn index(self) -> usize {
++        match self {
++            Self::OpenScreen => 0,
++            Self::CloseClientbound => 1,
++            Self::CloseServerbound => 2,
++        }
++    }
++
++    pub fn domain(self) -> BindingDomain {
++        match self {
++            Self::OpenScreen | Self::CloseClientbound => BindingDomain::ClientboundPacket,
++            Self::CloseServerbound => BindingDomain::ServerboundPacket,
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct ItemBindingInput<'a> {
++    pub role: ItemRole,
++    pub key: &'a str,
++    pub id: ProposedId,
++}
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct StateBindingInput<'a> {
++    pub role: StateRole,
++    pub key: &'a str,
++    pub properties: &'a [StateProperty<'a>],
++    pub raw_block: ProposedId,
++    pub global_state: ProposedId,
++}
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct PacketBindingInput {
++    pub role: PacketRole,
++    pub id: ProposedId,
++}
++
++/// The single menu word proposes the crafting menu role only. No menu key/value
++/// association is observed here. A slice permits explicit missing/extra refusal.
++#[derive(Debug, Clone, Copy)]
++pub struct FiniteBindingInput<'a> {
++    pub context: BindingContext,
++    pub items: &'a [ItemBindingInput<'a>],
++    pub states: &'a [StateBindingInput<'a>],
++    pub protected: &'a [StateBindingInput<'a>],
++    pub crafting_menu: &'a [ProposedId],
++    pub packets: &'a [PacketBindingInput],
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum BindingSection {
++    Items,
++    States,
++    Protected,
++    CraftingMenu,
++    Packets,
++}
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum BindingError {
++    Target,
++    MissingContext(ContextField),
++    ZeroContext(ContextField),
++    ContextMismatch(ContextField),
++    Limit(BindingSection),
++    Count(BindingSection),
++    Key(BindingSection),
++    Properties(BindingSection),
++    Role(BindingSection),
++    DuplicateRole(BindingSection),
++    WrongDomain(BindingDomain),
++    NegativeId(BindingDomain),
++    Alias(BindingDomain),
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct ItemBinding {
++    role: ItemRole,
++    id: ItemId,
++}
++impl ItemBinding {
++    pub fn role(self) -> ItemRole {
++        self.role
++    }
++    pub fn key(self) -> &'static str {
++        self.role.key()
++    }
++    pub fn id(self) -> ItemId {
++        self.id
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct StateBinding {
++    role: StateRole,
++    raw_block: RawBlockId,
++    global_state: GlobalStateId,
++}
++impl StateBinding {
++    pub fn role(self) -> StateRole {
++        self.role
++    }
++    pub fn key(self) -> &'static str {
++        self.role.key()
++    }
++    pub fn properties(self) -> &'static [StateProperty<'static>] {
++        self.role.properties()
++    }
++    pub fn raw_block(self) -> RawBlockId {
++        self.raw_block
++    }
++    pub fn global_state(self) -> GlobalStateId {
++        self.global_state
++    }
++}
++
++/// Constant status: structural success never upgrades caller proposals.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum CandidateStatus {
++    StructurallyValidatedUnobserved,
++}
++
++/// Owned immutable finite candidate, with no borrow of mutable caller storage.
++/// Values are not authenticated, initialized, effective, fresh or activation-safe.
++#[derive(Debug, PartialEq, Eq)]
++#[must_use]
++pub struct FiniteBindingCandidate {
++    context: BindingContext,
++    items: [ItemBinding; ITEM_COUNT],
++    states: [StateBinding; BASE_STATE_COUNT + PROTECTED_STATE_COUNT],
++    crafting_menu: MenuTypeId,
++    open_screen: ClientboundPacketId,
++    close_clientbound: ClientboundPacketId,
++    close_serverbound: ServerboundPacketId,
++}
++impl FiniteBindingCandidate {
++    pub fn status(&self) -> CandidateStatus {
++        CandidateStatus::StructurallyValidatedUnobserved
++    }
++    pub fn context(&self) -> BindingContext {
++        self.context
++    }
++    pub fn items(&self) -> &[ItemBinding; ITEM_COUNT] {
++        &self.items
++    }
++    pub fn item(&self, role: ItemRole) -> ItemBinding {
++        self.items[role.index()]
++    }
++    /// Canonical base roles followed by the one protected bedrock role.
++    pub fn states(&self) -> &[StateBinding; BASE_STATE_COUNT + PROTECTED_STATE_COUNT] {
++        &self.states
++    }
++    pub fn state(&self, role: StateRole) -> StateBinding {
++        self.states[role.index()]
++    }
++    pub fn crafting_menu(&self) -> MenuTypeId {
++        self.crafting_menu
++    }
++    pub fn open_screen(&self) -> ClientboundPacketId {
++        self.open_screen
++    }
++    pub fn close_clientbound(&self) -> ClientboundPacketId {
++        self.close_clientbound
++    }
++    pub fn close_serverbound(&self) -> ServerboundPacketId {
++        self.close_serverbound
++    }
++}
++
++fn context_fields(context: BindingContext) -> [(ContextField, Option<[u8; 32]>); 3] {
++    [
++        (ContextField::Source, context.source),
++        (ContextField::Resources, context.resources),
++        (
++            ContextField::OutgoingConfiguration,
++            context.outgoing_configuration,
++        ),
++    ]
++}
++fn validate_context(context: BindingContext) -> Result<(), BindingError> {
++    if context.protocol != 777 || context.world_data_version != 5023 {
++        return Err(BindingError::Target);
++    }
++    for (field, proposed) in context_fields(context) {
++        let digest = proposed.ok_or(BindingError::MissingContext(field))?;
++        if digest == [0; 32] {
++            return Err(BindingError::ZeroContext(field));
++        }
++    }
++    Ok(())
++}
++fn count(actual: usize, maximum: usize, section: BindingSection) -> Result<(), BindingError> {
++    if actual > maximum {
++        return Err(BindingError::Limit(section));
++    }
++    if actual != maximum {
++        return Err(BindingError::Count(section));
++    }
++    Ok(())
++}
++fn word(id: ProposedId, domain: BindingDomain) -> Result<i32, BindingError> {
++    if id.domain != domain {
++        return Err(BindingError::WrongDomain(domain));
++    }
++    if id.value < 0 {
++        return Err(BindingError::NegativeId(domain));
++    }
++    Ok(id.value)
++}
++fn key(proposed: &str, expected: &str, section: BindingSection) -> Result<(), BindingError> {
++    if proposed.len() > MAXIMUM_KEY_BYTES {
++        return Err(BindingError::Limit(section));
++    }
++    if proposed != expected {
++        return Err(BindingError::Key(section));
++    }
++    Ok(())
++}
++fn properties(state: StateBindingInput<'_>, section: BindingSection) -> Result<(), BindingError> {
++    // One log property is the entire permitted property domain. Check the slice
++    // cap before reading its members; each string has an independent byte cap.
++    if state.properties.len() > 1 {
++        return Err(BindingError::Limit(section));
++    }
++    for property in state.properties {
++        if property.name.len() > MAXIMUM_PROPERTY_BYTES
++            || property.value.len() > MAXIMUM_PROPERTY_BYTES
++        {
++            return Err(BindingError::Limit(section));
++        }
++    }
++    if state.properties != state.role.properties() {
++        return Err(BindingError::Properties(section));
++    }
++    Ok(())
++}
++
++/// Validate exact finite proposals in bounded stack storage without allocation.
++/// Input is read-only; failures return no candidate and expose no partial output.
++/// Rows may be unordered; role-set cardinality, uniqueness and exact keys are
++/// required. Aliases are refused within each domain, including protected states;
++/// identical numeric words in different registries or packet directions are legal.
++///
++/// Zero numeric words remain structurally possible, including air: this validator
++/// does not infer initialized IDs or a namespace's value range from numeric size.
++/// Only absent/all-zero context fingerprints and negative numeric words refuse.
++pub fn validate_finite_bindings(
++    expected: BindingContext,
++    input: FiniteBindingInput<'_>,
++) -> Result<FiniteBindingCandidate, BindingError> {
++    validate_context(expected)?;
++    validate_context(input.context)?;
++    for ((field, wanted), (_, supplied)) in context_fields(expected)
++        .into_iter()
++        .zip(context_fields(input.context))
++    {
++        if wanted != supplied {
++            return Err(BindingError::ContextMismatch(field));
++        }
++    }
++
++    count(input.items.len(), ITEM_COUNT, BindingSection::Items)?;
++    count(input.states.len(), BASE_STATE_COUNT, BindingSection::States)?;
++    count(
++        input.protected.len(),
++        PROTECTED_STATE_COUNT,
++        BindingSection::Protected,
++    )?;
++    count(input.crafting_menu.len(), 1, BindingSection::CraftingMenu)?;
++    count(input.packets.len(), PACKET_COUNT, BindingSection::Packets)?;
++
++    let mut item_ids = [0; ITEM_COUNT];
++    let mut item_seen = [false; ITEM_COUNT];
++    for row in input.items {
++        key(row.key, row.role.key(), BindingSection::Items)?;
++        let index = row.role.index();
++        if item_seen[index] {
++            return Err(BindingError::DuplicateRole(BindingSection::Items));
++        }
++        let id = word(row.id, BindingDomain::Item)?;
++        for (previous, seen) in item_ids.iter().zip(item_seen) {
++            if seen && *previous == id {
++                return Err(BindingError::Alias(BindingDomain::Item));
++            }
++        }
++        item_ids[index] = id;
++        item_seen[index] = true;
++    }
++
++    let mut raw_blocks = [0; BASE_STATE_COUNT + PROTECTED_STATE_COUNT];
++    let mut global_states = [0; BASE_STATE_COUNT + PROTECTED_STATE_COUNT];
++    let mut state_seen = [false; BASE_STATE_COUNT + PROTECTED_STATE_COUNT];
++    for (rows, section, protected) in [
++        (input.states, BindingSection::States, false),
++        (input.protected, BindingSection::Protected, true),
++    ] {
++        for row in rows {
++            if (row.role == StateRole::ProtectedBedrock) != protected {
++                return Err(BindingError::Role(section));
++            }
++            key(row.key, row.role.key(), section)?;
++            properties(*row, section)?;
++            let index = row.role.index();
++            if state_seen[index] {
++                return Err(BindingError::DuplicateRole(section));
++            }
++            let raw = word(row.raw_block, BindingDomain::RawBlock)?;
++            let global = word(row.global_state, BindingDomain::GlobalState)?;
++            for (i, seen) in state_seen.iter().enumerate() {
++                if *seen && raw_blocks[i] == raw {
++                    return Err(BindingError::Alias(BindingDomain::RawBlock));
++                }
++                if *seen && global_states[i] == global {
++                    return Err(BindingError::Alias(BindingDomain::GlobalState));
++                }
++            }
++            raw_blocks[index] = raw;
++            global_states[index] = global;
++            state_seen[index] = true;
++        }
++    }
++
++    let menu = word(input.crafting_menu[0], BindingDomain::MenuType)?;
++    let mut packet_ids = [0; PACKET_COUNT];
++    let mut packet_seen = [false; PACKET_COUNT];
++    for row in input.packets {
++        let index = row.role.index();
++        if packet_seen[index] {
++            return Err(BindingError::DuplicateRole(BindingSection::Packets));
++        }
++        let id = word(row.id, row.role.domain())?;
++        for previous in PacketRole::ALL {
++            let i = previous.index();
++            if packet_seen[i] && previous.domain() == row.role.domain() && packet_ids[i] == id {
++                return Err(BindingError::Alias(row.role.domain()));
++            }
++        }
++        packet_ids[index] = id;
++        packet_seen[index] = true;
++    }
++
++    // Exact lengths plus distinct roles from the closed finite enums establish
++    // complete sets. No scratch zero is used unless that role was supplied.
++    if item_seen.contains(&false) {
++        return Err(BindingError::Role(BindingSection::Items));
++    }
++    if state_seen[..BASE_STATE_COUNT].contains(&false) {
++        return Err(BindingError::Role(BindingSection::States));
++    }
++    if !state_seen[BASE_STATE_COUNT] {
++        return Err(BindingError::Role(BindingSection::Protected));
++    }
++    if packet_seen.contains(&false) {
++        return Err(BindingError::Role(BindingSection::Packets));
++    }
++    Ok(FiniteBindingCandidate {
++        context: expected,
++        items: ItemRole::ALL.map(|role| ItemBinding {
++            role,
++            id: ItemId(item_ids[role.index()]),
++        }),
++        states: StateRole::ALL.map(|role| StateBinding {
++            role,
++            raw_block: RawBlockId(raw_blocks[role.index()]),
++            global_state: GlobalStateId(global_states[role.index()]),
++        }),
++        crafting_menu: MenuTypeId(menu),
++        open_screen: ClientboundPacketId(packet_ids[0]),
++        close_clientbound: ClientboundPacketId(packet_ids[1]),
++        close_serverbound: ServerboundPacketId(packet_ids[2]),
++    })
++}
+diff --git a/crates/ironleaf-java/src/lib.rs b/crates/ironleaf-java/src/lib.rs
+index 8b052003b454959bfd21f681663ed34c20d0a9f6..8f1a5aef72c736bb2afbc9c2b7a2b7e88f014e6b 100644
+--- a/crates/ironleaf-java/src/lib.rs
++++ b/crates/ironleaf-java/src/lib.rs
+@@ -2,6 +2,7 @@
+ pub mod action_position;
+ pub mod auth_contract;
+ pub mod auth_destination;
++pub mod binding_observation;
+ pub mod candidate;
+ pub mod chunk_semantics;
+ pub mod configuration;
+@@ -12,6 +13,7 @@ pub mod connections;
+ pub mod core_profile;
+ pub mod core_profile_preview;
+ pub mod driver;
++pub mod finite_native_bindings;
+ pub mod gameplay;
+ pub mod gameplay_inventory;
+ mod initialization_tags;
+diff --git a/crates/ironleaf-java/tests/finite_native_bindings.rs b/crates/ironleaf-java/tests/finite_native_bindings.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e7b82bf14fb63990e2c02b8174490849749aef30
+--- /dev/null
++++ b/crates/ironleaf-java/tests/finite_native_bindings.rs
+@@ -0,0 +1,673 @@
++//! Synthetic structural fixtures only. These numeric words/fingerprints are
++//! deliberately invented and are not initialized Minecraft IDs or observations.
++use ironleaf_java::finite_native_bindings::*;
++
++const AXIS_Y: [StateProperty<'static>; 1] = [StateProperty {
++    name: "axis",
++    value: "y",
++}];
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++struct SyntheticFixture {
++    context: BindingContext,
++    items: [ItemBindingInput<'static>; 7],
++    states: [StateBindingInput<'static>; 6],
++    protected: [StateBindingInput<'static>; 1],
++    menu: [ProposedId; 1],
++    packets: [PacketBindingInput; 3],
++}
++fn proposed(domain: BindingDomain, value: i32) -> ProposedId {
++    ProposedId { domain, value }
++}
++fn item(role: ItemRole, key: &'static str, value: i32) -> ItemBindingInput<'static> {
++    ItemBindingInput {
++        role,
++        key,
++        id: proposed(BindingDomain::Item, value),
++    }
++}
++fn state(
++    role: StateRole,
++    key: &'static str,
++    properties: &'static [StateProperty<'static>],
++    raw: i32,
++    global: i32,
++) -> StateBindingInput<'static> {
++    StateBindingInput {
++        role,
++        key,
++        properties,
++        raw_block: proposed(BindingDomain::RawBlock, raw),
++        global_state: proposed(BindingDomain::GlobalState, global),
++    }
++}
++impl SyntheticFixture {
++    fn new() -> Self {
++        Self {
++            context: BindingContext {
++                protocol: 777,
++                world_data_version: 5023,
++                source: Some([11; 32]),
++                resources: Some([22; 32]),
++                outgoing_configuration: Some([33; 32]),
++            },
++            items: [
++                item(ItemRole::Log, "minecraft:oak_log", 101),
++                item(ItemRole::Planks, "minecraft:oak_planks", 102),
++                item(ItemRole::Stick, "minecraft:stick", 103),
++                item(ItemRole::CraftingTable, "minecraft:crafting_table", 104),
++                item(ItemRole::Cobblestone, "minecraft:cobblestone", 105),
++                item(ItemRole::WoodenPickaxe, "minecraft:wooden_pickaxe", 106),
++                item(ItemRole::StonePickaxe, "minecraft:stone_pickaxe", 107),
++            ],
++            states: [
++                state(StateRole::Air, "minecraft:air", &[], 201, 301),
++                state(StateRole::Log, "minecraft:oak_log", &AXIS_Y, 202, 302),
++                state(StateRole::Stone, "minecraft:stone", &[], 203, 303),
++                state(
++                    StateRole::Cobblestone,
++                    "minecraft:cobblestone",
++                    &[],
++                    204,
++                    304,
++                ),
++                state(StateRole::Planks, "minecraft:oak_planks", &[], 205, 305),
++                state(
++                    StateRole::CraftingTable,
++                    "minecraft:crafting_table",
++                    &[],
++                    206,
++                    306,
++                ),
++            ],
++            protected: [state(
++                StateRole::ProtectedBedrock,
++                "minecraft:bedrock",
++                &[],
++                207,
++                307,
++            )],
++            menu: [proposed(BindingDomain::MenuType, 401)],
++            packets: [
++                PacketBindingInput {
++                    role: PacketRole::OpenScreen,
++                    id: proposed(BindingDomain::ClientboundPacket, 501),
++                },
++                PacketBindingInput {
++                    role: PacketRole::CloseClientbound,
++                    id: proposed(BindingDomain::ClientboundPacket, 502),
++                },
++                PacketBindingInput {
++                    role: PacketRole::CloseServerbound,
++                    id: proposed(BindingDomain::ServerboundPacket, 503),
++                },
++            ],
++        }
++    }
++
++    fn input(&self) -> FiniteBindingInput<'_> {
++        FiniteBindingInput {
++            context: self.context,
++            items: &self.items,
++            states: &self.states,
++            protected: &self.protected,
++            crafting_menu: &self.menu,
++            packets: &self.packets,
++        }
++    }
++}
++
++fn reject(fixture: &SyntheticFixture, error: BindingError) {
++    let before = *fixture;
++    assert_eq!(
++        validate_finite_bindings(fixture.context, fixture.input()),
++        Err(error)
++    );
++    assert_eq!(*fixture, before);
++}
++fn set_context(context: &mut BindingContext, field: ContextField, value: Option<[u8; 32]>) {
++    match field {
++        ContextField::Source => context.source = value,
++        ContextField::Resources => context.resources = value,
++        ContextField::OutgoingConfiguration => context.outgoing_configuration = value,
++    }
++}
++const CONTEXT_FIELDS: [ContextField; 3] = [
++    ContextField::Source,
++    ContextField::Resources,
++    ContextField::OutgoingConfiguration,
++];
++
++#[test]
++fn complete_synthetic_candidate_preserves_roles_words_properties_and_unobserved_status()
++-> Result<(), BindingError> {
++    let f = SyntheticFixture::new();
++    let candidate = validate_finite_bindings(f.context, f.input())?;
++    assert_eq!(
++        candidate.status(),
++        CandidateStatus::StructurallyValidatedUnobserved
++    );
++    assert_eq!(candidate.context(), f.context);
++    assert_eq!(candidate.items().len(), 7);
++    assert_eq!(candidate.states().len(), 7);
++    for (binding, input) in candidate.items().iter().zip(f.items) {
++        assert_eq!(binding.role(), input.role);
++        assert_eq!(binding.key(), input.key);
++        assert_eq!(binding.id().value(), input.id.value);
++        assert_eq!(candidate.item(input.role), *binding);
++    }
++    for (binding, input) in candidate
++        .states()
++        .iter()
++        .zip(f.states.iter().chain(f.protected.iter()))
++    {
++        assert_eq!(binding.role(), input.role);
++        assert_eq!(binding.key(), input.key);
++        assert_eq!(binding.properties(), input.properties);
++        assert_eq!(binding.raw_block().value(), input.raw_block.value);
++        assert_eq!(binding.global_state().value(), input.global_state.value);
++        assert_eq!(candidate.state(input.role), *binding);
++    }
++    assert_eq!(candidate.crafting_menu().value(), 401);
++    assert_eq!(candidate.open_screen().value(), 501);
++    assert_eq!(candidate.close_clientbound().value(), 502);
++    assert_eq!(candidate.close_serverbound().value(), 503);
++    Ok(())
++}
++
++#[test]
++fn unordered_exact_sets_return_the_same_canonical_candidate() -> Result<(), BindingError> {
++    let original = SyntheticFixture::new();
++    let expected = validate_finite_bindings(original.context, original.input())?;
++    let mut shuffled = original;
++    shuffled.items.reverse();
++    shuffled.states.reverse();
++    shuffled.packets.reverse();
++    assert_eq!(
++        validate_finite_bindings(shuffled.context, shuffled.input())?,
++        expected
++    );
++    Ok(())
++}
++
++#[test]
++fn equal_numbers_across_domains_and_packet_directions_are_not_aliases() -> Result<(), BindingError>
++{
++    let mut f = SyntheticFixture::new();
++    f.items[0].id.value = 201;
++    f.states[0].global_state.value = 201;
++    f.menu[0].value = 201;
++    f.packets[0].id.value = 201;
++    f.packets[2].id.value = 201;
++    let c = validate_finite_bindings(f.context, f.input())?;
++    let item_id: ItemId = c.item(ItemRole::Log).id();
++    let raw_id: RawBlockId = c.state(StateRole::Air).raw_block();
++    let state_id: GlobalStateId = c.state(StateRole::Air).global_state();
++    let menu_id: MenuTypeId = c.crafting_menu();
++    let outgoing_id: ClientboundPacketId = c.open_screen();
++    let incoming_id: ServerboundPacketId = c.close_serverbound();
++    for value in [
++        item_id.value(),
++        raw_id.value(),
++        state_id.value(),
++        menu_id.value(),
++        outgoing_id.value(),
++        incoming_id.value(),
++    ] {
++        assert_eq!(value, 201);
++    }
++    // The synthetic air value201 was retained, not replaced with a guessed0.
++    Ok(())
++}
++
++#[test]
++fn absent_context_is_rejected_in_expected_and_proposed_inputs() {
++    for field in CONTEXT_FIELDS {
++        let mut f = SyntheticFixture::new();
++        let valid = f.context;
++        let mut expected = f.context;
++        set_context(&mut expected, field, None);
++        assert_eq!(
++            validate_finite_bindings(expected, f.input()),
++            Err(BindingError::MissingContext(field))
++        );
++        set_context(&mut f.context, field, None);
++        assert_eq!(
++            validate_finite_bindings(valid, f.input()),
++            Err(BindingError::MissingContext(field))
++        );
++    }
++}
++
++#[test]
++fn zero_context_is_rejected_in_expected_and_proposed_inputs() {
++    for field in CONTEXT_FIELDS {
++        let mut f = SyntheticFixture::new();
++        let valid = f.context;
++        let mut expected = f.context;
++        set_context(&mut expected, field, Some([0; 32]));
++        assert_eq!(
++            validate_finite_bindings(expected, f.input()),
++            Err(BindingError::ZeroContext(field))
++        );
++        set_context(&mut f.context, field, Some([0; 32]));
++        assert_eq!(
++            validate_finite_bindings(valid, f.input()),
++            Err(BindingError::ZeroContext(field))
++        );
++    }
++}
++
++#[test]
++fn every_context_mismatch_refuses_even_when_both_fingerprints_are_nonzero() {
++    for field in CONTEXT_FIELDS {
++        let f = SyntheticFixture::new();
++        let mut input = f.input();
++        set_context(&mut input.context, field, Some([99; 32]));
++        assert_eq!(
++            validate_finite_bindings(f.context, input),
++            Err(BindingError::ContextMismatch(field))
++        );
++        let mut expected = f.context;
++        set_context(&mut expected, field, Some([99; 32]));
++        assert_eq!(
++            validate_finite_bindings(expected, f.input()),
++            Err(BindingError::ContextMismatch(field))
++        );
++    }
++}
++
++#[test]
++fn incorrect_or_unspecified_target_never_accepts_matching_contexts() {
++    for protocol in [i32::MIN, -1, 0, 776, 778, i32::MAX] {
++        let mut f = SyntheticFixture::new();
++        f.context.protocol = protocol;
++        reject(&f, BindingError::Target);
++    }
++    for version in [i32::MIN, -1, 0, 5022, 5024, i32::MAX] {
++        let mut f = SyntheticFixture::new();
++        f.context.world_data_version = version;
++        reject(&f, BindingError::Target);
++    }
++    let f = SyntheticFixture::new();
++    let mut input = f.input();
++    input.context.protocol = 776;
++    assert_eq!(
++        validate_finite_bindings(f.context, input),
++        Err(BindingError::Target)
++    );
++    input = f.input();
++    input.context.world_data_version = 5022;
++    assert_eq!(
++        validate_finite_bindings(f.context, input),
++        Err(BindingError::Target)
++    );
++}
++
++#[test]
++fn each_collection_rejects_partial_or_absent_proposals() {
++    let f = SyntheticFixture::new();
++    for length in [0, 6] {
++        let mut input = f.input();
++        input.items = &f.items[..length];
++        assert_eq!(
++            validate_finite_bindings(f.context, input),
++            Err(BindingError::Count(BindingSection::Items))
++        );
++    }
++    for length in [0, 5] {
++        let mut input = f.input();
++        input.states = &f.states[..length];
++        assert_eq!(
++            validate_finite_bindings(f.context, input),
++            Err(BindingError::Count(BindingSection::States))
++        );
++    }
++    let mut input = f.input();
++    input.protected = &[];
++    assert_eq!(
++        validate_finite_bindings(f.context, input),
++        Err(BindingError::Count(BindingSection::Protected))
++    );
++    input = f.input();
++    input.crafting_menu = &[];
++    assert_eq!(
++        validate_finite_bindings(f.context, input),
++        Err(BindingError::Count(BindingSection::CraftingMenu))
++    );
++    for length in [0, 2] {
++        let mut input = f.input();
++        input.packets = &f.packets[..length];
++        assert_eq!(
++            validate_finite_bindings(f.context, input),
++            Err(BindingError::Count(BindingSection::Packets))
++        );
++    }
++}
++
++#[test]
++fn independent_collection_caps_refuse_before_traversing_extra_rows() {
++    let f = SyntheticFixture::new();
++    let items = [f.items[0]; 8];
++    let states = [f.states[0]; 7];
++    let protected = [f.protected[0]; 2];
++    let menus = [f.menu[0]; 2];
++    let packets = [f.packets[0]; 4];
++    let mut input = f.input();
++    input.items = &items;
++    assert_eq!(
++        validate_finite_bindings(f.context, input),
++        Err(BindingError::Limit(BindingSection::Items))
++    );
++    input = f.input();
++    input.states = &states;
++    assert_eq!(
++        validate_finite_bindings(f.context, input),
++        Err(BindingError::Limit(BindingSection::States))
++    );
++    input = f.input();
++    input.protected = &protected;
++    assert_eq!(
++        validate_finite_bindings(f.context, input),
++        Err(BindingError::Limit(BindingSection::Protected))
++    );
++    input = f.input();
++    input.crafting_menu = &menus;
++    assert_eq!(
++        validate_finite_bindings(f.context, input),
++        Err(BindingError::Limit(BindingSection::CraftingMenu))
++    );
++    input = f.input();
++    input.packets = &packets;
++    assert_eq!(
++        validate_finite_bindings(f.context, input),
++        Err(BindingError::Limit(BindingSection::Packets))
++    );
++}
++
++#[test]
++fn duplicates_cannot_hide_missing_item_state_or_packet_roles() {
++    let mut f = SyntheticFixture::new();
++    f.items[1] = f.items[0];
++    reject(&f, BindingError::DuplicateRole(BindingSection::Items));
++    f = SyntheticFixture::new();
++    f.states[1] = f.states[0];
++    reject(&f, BindingError::DuplicateRole(BindingSection::States));
++    f = SyntheticFixture::new();
++    f.packets[2] = f.packets[0];
++    reject(&f, BindingError::DuplicateRole(BindingSection::Packets));
++}
++
++#[test]
++fn protected_roles_cannot_replace_base_roles_or_the_reverse() {
++    for index in 0..6 {
++        let mut f = SyntheticFixture::new();
++        f.states[index] = f.protected[0];
++        reject(&f, BindingError::Role(BindingSection::States));
++        f = SyntheticFixture::new();
++        f.protected[0] = f.states[index];
++        reject(&f, BindingError::Role(BindingSection::Protected));
++    }
++}
++
++#[test]
++fn every_fixed_item_and_state_key_is_required_without_fallback() {
++    for index in 0..7 {
++        let mut f = SyntheticFixture::new();
++        f.items[index].key = "minecraft:unknown";
++        reject(&f, BindingError::Key(BindingSection::Items));
++    }
++    for index in 0..6 {
++        let mut f = SyntheticFixture::new();
++        f.states[index].key = "minecraft:unknown";
++        reject(&f, BindingError::Key(BindingSection::States));
++    }
++    let mut f = SyntheticFixture::new();
++    f.protected[0].key = "minecraft:barrier";
++    reject(&f, BindingError::Key(BindingSection::Protected));
++    f = SyntheticFixture::new();
++    f.items[0].key = "Minecraft:oak_log";
++    reject(&f, BindingError::Key(BindingSection::Items));
++    f.items[0].key = "minecraft:oak_log\0";
++    reject(&f, BindingError::Key(BindingSection::Items));
++}
++
++#[test]
++fn exact_log_axis_and_empty_other_property_sets_are_required() {
++    const WRONG_AXIS: [StateProperty<'static>; 1] = [StateProperty {
++        name: "axis",
++        value: "x",
++    }];
++    const UNKNOWN: [StateProperty<'static>; 1] = [StateProperty {
++        name: "unknown",
++        value: "y",
++    }];
++    for properties in [&[][..], &WRONG_AXIS[..], &UNKNOWN[..]] {
++        let mut f = SyntheticFixture::new();
++        f.states[1].properties = properties;
++        reject(&f, BindingError::Properties(BindingSection::States));
++    }
++    for index in [0, 2, 3, 4, 5] {
++        let mut f = SyntheticFixture::new();
++        f.states[index].properties = &AXIS_Y;
++        reject(&f, BindingError::Properties(BindingSection::States));
++    }
++    let mut f = SyntheticFixture::new();
++    f.protected[0].properties = &AXIS_Y;
++    reject(&f, BindingError::Properties(BindingSection::Protected));
++}
++
++#[test]
++fn property_count_and_individual_string_caps_are_independent() {
++    const DUPLICATE: [StateProperty<'static>; 2] = [AXIS_Y[0], AXIS_Y[0]];
++    const NAME_16: [StateProperty<'static>; 1] = [StateProperty {
++        name: "1234567890123456",
++        value: "y",
++    }];
++    const NAME_17: [StateProperty<'static>; 1] = [StateProperty {
++        name: "12345678901234567",
++        value: "y",
++    }];
++    const VALUE_16: [StateProperty<'static>; 1] = [StateProperty {
++        name: "axis",
++        value: "1234567890123456",
++    }];
++    const VALUE_17: [StateProperty<'static>; 1] = [StateProperty {
++        name: "axis",
++        value: "12345678901234567",
++    }];
++    for properties in [&DUPLICATE[..], &NAME_17[..], &VALUE_17[..]] {
++        let mut f = SyntheticFixture::new();
++        f.states[1].properties = properties;
++        reject(&f, BindingError::Limit(BindingSection::States));
++    }
++    for properties in [&NAME_16[..], &VALUE_16[..]] {
++        let mut f = SyntheticFixture::new();
++        f.states[1].properties = properties;
++        reject(&f, BindingError::Properties(BindingSection::States));
++    }
++    let mut f = SyntheticFixture::new();
++    f.protected[0].properties = &DUPLICATE;
++    reject(&f, BindingError::Limit(BindingSection::Protected));
++}
++
++#[test]
++fn key_byte_caps_precede_semantic_comparison_for_each_section() {
++    const KEY_64: &str = concat!(
++        "1234567890123456",
++        "1234567890123456",
++        "1234567890123456",
++        "1234567890123456"
++    );
++    const KEY_65: &str = concat!(
++        "1234567890123456",
++        "1234567890123456",
++        "1234567890123456",
++        "12345678901234567"
++    );
++    assert_eq!(KEY_64.len(), MAXIMUM_KEY_BYTES);
++    assert_eq!(KEY_65.len(), MAXIMUM_KEY_BYTES + 1);
++    let mut f = SyntheticFixture::new();
++    f.items[0].key = KEY_64;
++    reject(&f, BindingError::Key(BindingSection::Items));
++    f.items[0].key = KEY_65;
++    reject(&f, BindingError::Limit(BindingSection::Items));
++    f = SyntheticFixture::new();
++    f.states[0].key = KEY_64;
++    reject(&f, BindingError::Key(BindingSection::States));
++    f.states[0].key = KEY_65;
++    reject(&f, BindingError::Limit(BindingSection::States));
++    f = SyntheticFixture::new();
++    f.protected[0].key = KEY_64;
++    reject(&f, BindingError::Key(BindingSection::Protected));
++    f.protected[0].key = KEY_65;
++    reject(&f, BindingError::Limit(BindingSection::Protected));
++}
++
++#[derive(Debug, Clone, Copy)]
++enum WordSlot {
++    Item,
++    Raw,
++    Global,
++    ProtectedRaw,
++    ProtectedGlobal,
++    Menu,
++    Open,
++    CloseClientbound,
++    CloseServerbound,
++}
++const WORD_SLOTS: [WordSlot; 9] = [
++    WordSlot::Item,
++    WordSlot::Raw,
++    WordSlot::Global,
++    WordSlot::ProtectedRaw,
++    WordSlot::ProtectedGlobal,
++    WordSlot::Menu,
++    WordSlot::Open,
++    WordSlot::CloseClientbound,
++    WordSlot::CloseServerbound,
++];
++fn word_mut(f: &mut SyntheticFixture, slot: WordSlot) -> &mut ProposedId {
++    match slot {
++        WordSlot::Item => &mut f.items[0].id,
++        WordSlot::Raw => &mut f.states[0].raw_block,
++        WordSlot::Global => &mut f.states[0].global_state,
++        WordSlot::ProtectedRaw => &mut f.protected[0].raw_block,
++        WordSlot::ProtectedGlobal => &mut f.protected[0].global_state,
++        WordSlot::Menu => &mut f.menu[0],
++        WordSlot::Open => &mut f.packets[0].id,
++        WordSlot::CloseClientbound => &mut f.packets[1].id,
++        WordSlot::CloseServerbound => &mut f.packets[2].id,
++    }
++}
++
++fn candidate_word(candidate: &FiniteBindingCandidate, slot: WordSlot) -> i32 {
++    match slot {
++        WordSlot::Item => candidate.item(ItemRole::Log).id().value(),
++        WordSlot::Raw => candidate.state(StateRole::Air).raw_block().value(),
++        WordSlot::Global => candidate.state(StateRole::Air).global_state().value(),
++        WordSlot::ProtectedRaw => candidate
++            .state(StateRole::ProtectedBedrock)
++            .raw_block()
++            .value(),
++        WordSlot::ProtectedGlobal => candidate
++            .state(StateRole::ProtectedBedrock)
++            .global_state()
++            .value(),
++        WordSlot::Menu => candidate.crafting_menu().value(),
++        WordSlot::Open => candidate.open_screen().value(),
++        WordSlot::CloseClientbound => candidate.close_clientbound().value(),
++        WordSlot::CloseServerbound => candidate.close_serverbound().value(),
++    }
++}
++
++#[test]
++fn every_word_position_refuses_all_wrong_registry_or_packet_domains() {
++    for slot in WORD_SLOTS {
++        let mut f = SyntheticFixture::new();
++        let expected = word_mut(&mut f, slot).domain;
++        for wrong in [
++            BindingDomain::Item,
++            BindingDomain::RawBlock,
++            BindingDomain::GlobalState,
++            BindingDomain::MenuType,
++            BindingDomain::ClientboundPacket,
++            BindingDomain::ServerboundPacket,
++        ] {
++            if wrong != expected {
++                f = SyntheticFixture::new();
++                word_mut(&mut f, slot).domain = wrong;
++                reject(&f, BindingError::WrongDomain(expected));
++            }
++        }
++    }
++}
++
++#[test]
++fn negative_words_refuse_at_every_domain_including_protected_and_both_directions() {
++    for slot in WORD_SLOTS {
++        for negative in [-1, i32::MIN] {
++            let mut f = SyntheticFixture::new();
++            let domain = word_mut(&mut f, slot).domain;
++            word_mut(&mut f, slot).value = negative;
++            reject(&f, BindingError::NegativeId(domain));
++        }
++    }
++}
++
++#[test]
++fn zero_and_maximum_numeric_words_are_only_structural_values() -> Result<(), BindingError> {
++    for slot in WORD_SLOTS {
++        for value in [0, i32::MAX] {
++            let mut f = SyntheticFixture::new();
++            word_mut(&mut f, slot).value = value;
++            let c = validate_finite_bindings(f.context, f.input())?;
++            assert_eq!(candidate_word(&c, slot), value);
++            assert_eq!(c.status(), CandidateStatus::StructurallyValidatedUnobserved);
++        }
++    }
++    Ok(())
++}
++
++#[test]
++fn aliases_refuse_within_each_namespace_and_across_base_and_protected_states() {
++    let mut f = SyntheticFixture::new();
++    f.items[6].id.value = f.items[0].id.value;
++    reject(&f, BindingError::Alias(BindingDomain::Item));
++    f = SyntheticFixture::new();
++    f.states[5].raw_block.value = f.states[0].raw_block.value;
++    reject(&f, BindingError::Alias(BindingDomain::RawBlock));
++    f = SyntheticFixture::new();
++    f.states[5].global_state.value = f.states[0].global_state.value;
++    reject(&f, BindingError::Alias(BindingDomain::GlobalState));
++    f = SyntheticFixture::new();
++    f.protected[0].raw_block.value = f.states[0].raw_block.value;
++    reject(&f, BindingError::Alias(BindingDomain::RawBlock));
++    f = SyntheticFixture::new();
++    f.protected[0].global_state.value = f.states[0].global_state.value;
++    reject(&f, BindingError::Alias(BindingDomain::GlobalState));
++    f = SyntheticFixture::new();
++    f.packets[1].id.value = f.packets[0].id.value;
++    reject(&f, BindingError::Alias(BindingDomain::ClientboundPacket));
++}
++
++#[test]
++fn candidate_owns_values_and_failed_validation_cannot_change_prior_output()
++-> Result<(), BindingError> {
++    let mut f = SyntheticFixture::new();
++    let c = validate_finite_bindings(f.context, f.input())?;
++    f.items[0].id.value = 999;
++    f.context.source = Some([44; 32]);
++    assert_eq!(c.item(ItemRole::Log).id().value(), 101);
++    assert_eq!(c.context().source, Some([11; 32]));
++    let mut context_copy = c.context();
++    context_copy.resources = None;
++    assert_ne!(c.context(), context_copy);
++    f.states[1].properties = &[];
++    reject(&f, BindingError::Properties(BindingSection::States));
++    assert_eq!(c.item(ItemRole::Log).id().value(), 101);
++    assert_eq!(c.state(StateRole::Log).properties(), &AXIS_Y);
++    f = SyntheticFixture::new();
++    assert_eq!(validate_finite_bindings(f.context, f.input())?, c);
++    Ok(())
++}
