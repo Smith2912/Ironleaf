@@ -3,8 +3,8 @@
 //! Every context, locator and association in this module is a caller claim.
 //! Success does not authenticate an observer, initialize a registry, establish
 //! freshness, prove configuration delivery, or authorize a native factory.
-//! Nonzero generations and the locator byte cap are provisional structural
-//! limits for this seam, not observed vanilla rules or proof of freshness.
+//! Nonzero source and present resident generations, and the locator byte cap,
+//! are provisional structural limits, not observed rules or proof of freshness.
 
 use crate::finite_native_bindings::{
     BindingContext, BindingDomain, BindingError, FiniteBindingCandidate, FiniteBindingInput,
@@ -22,7 +22,9 @@ pub struct EvidenceContext {
     pub binding: BindingContext,
     pub source_generation: u64,
     pub profile: [u8; 32],
-    pub resident_generation: u64,
+    /// A caller claim: `None` denotes no confirmed checkpoint generation.
+    /// Neither variant proves freshness, durability, or authentication.
+    pub resident_generation: Option<u64>,
 }
 
 /// The finite roles already modeled by `FiniteBindingCandidate`.
@@ -130,7 +132,7 @@ pub fn validate_binding_evidence<'a>(
     input: FiniteBindingInput<'_>,
     rows: &'a [EvidenceRow<'a>],
 ) -> Result<EvidenceCandidate<'a>, EvidenceError> {
-    if expected.source_generation == 0 || expected.resident_generation == 0 {
+    if expected.source_generation == 0 || expected.resident_generation == Some(0) {
         return Err(EvidenceError::MissingGeneration);
     }
     if expected.profile == [0; 32] {
@@ -214,7 +216,7 @@ mod tests {
                     binding,
                     source_generation: 1,
                     profile: [4; 32],
-                    resident_generation: 2,
+                    resident_generation: Some(2),
                 },
                 items: std::array::from_fn(|i| ItemBindingInput {
                     role: ItemRole::ALL[i],
@@ -315,7 +317,11 @@ mod tests {
                 ..fixture.context
             },
             EvidenceContext {
-                resident_generation: 3,
+                resident_generation: Some(3),
+                ..fixture.context
+            },
+            EvidenceContext {
+                resident_generation: None,
                 ..fixture.context
             },
             EvidenceContext {
@@ -352,7 +358,7 @@ mod tests {
         }
         rows[0].context = fixture.context;
         let zero = EvidenceContext {
-            resident_generation: 0,
+            resident_generation: Some(0),
             ..fixture.context
         };
         assert_eq!(
@@ -375,6 +381,31 @@ mod tests {
             validate_binding_evidence(zero, fixture.input(), &rows).err(),
             Some(EvidenceError::MissingProfile)
         );
+    }
+
+    #[test]
+    fn uncheckpointed_resident_is_a_structural_claim_only() -> Result<(), EvidenceError> {
+        let fixture = Fixture::new();
+        let expected = EvidenceContext {
+            resident_generation: None,
+            ..fixture.context
+        };
+        let mut rows = fixture.rows();
+        for row in &mut rows {
+            row.context = expected;
+        }
+        let output = validate_binding_evidence(expected, fixture.input(), &rows)?;
+        assert_eq!(
+            output.status(),
+            EvidenceStatus::StructurallyConsistentUnqualified
+        );
+        assert_eq!(output.context().resident_generation, None);
+        rows[0].context.resident_generation = Some(2);
+        assert_eq!(
+            validate_binding_evidence(expected, fixture.input(), &rows).err(),
+            Some(EvidenceError::ContextMismatch)
+        );
+        Ok(())
     }
 
     #[test]
