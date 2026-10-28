@@ -2,6 +2,7 @@
 pub mod action_position;
 pub mod auth_contract;
 pub mod auth_destination;
+pub mod binding_observation;
 pub mod candidate;
 pub mod chunk_semantics;
 pub mod configuration;
