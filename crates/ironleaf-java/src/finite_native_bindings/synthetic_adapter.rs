@@ -264,11 +264,34 @@ mod tests {
         assert_eq!(output.canonical_bytes(), expected);
         assert_eq!(output.canonical_bytes().len(), 607);
         assert_eq!(output.status(), AdapterStatus::SyntheticUnqualified);
-        assert_eq!(output.items()[6].0, 7);
-        assert_eq!(output.items()[6].1.value(), 107);
-        assert_eq!(output.states()[6].0, 6);
-        assert_eq!(output.states()[6].1.value(), 206);
-        assert_eq!(output.states()[6].2.value(), 306);
+        assert_eq!(
+            output
+                .items()
+                .map(|(internal, wire)| (internal, wire.value())),
+            [
+                (1, 101),
+                (2, 102),
+                (3, 103),
+                (4, 104),
+                (5, 105),
+                (6, 106),
+                (7, 107)
+            ]
+        );
+        assert_eq!(
+            output
+                .states()
+                .map(|(internal, raw, global)| (internal, raw.value(), global.value())),
+            [
+                (0, 200, 0),
+                (1, 201, 301),
+                (2, 202, 302),
+                (3, 203, 303),
+                (4, 204, 304),
+                (5, 205, 305),
+                (6, 206, 306)
+            ]
+        );
         assert_eq!(output.wire_words(), [1000, 1001, 1002, 1003]);
         Ok(())
     }
