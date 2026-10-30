@@ -526,7 +526,6 @@ mod tests {
     }
     #[test]
     fn semantic_size_ascii_and_integer_boundaries_are_enforced() -> Result<(), BaselineError> {
-        let mut rows = rows();
         for value in [
             SemanticValue::Integer(-2147483648),
             SemanticValue::Integer(4294967295),
@@ -539,6 +538,7 @@ mod tests {
                     value,
                 },
             }];
+            let mut rows = self::rows();
             rows[0].components = &c;
             assert_eq!(
                 encode_synthetic_baseline(input(&rows))?.status(),
@@ -558,6 +558,7 @@ mod tests {
                     value,
                 },
             }];
+            let mut rows = self::rows();
             rows[0].components = &c;
             assert_eq!(encode_synthetic_baseline(input(&rows)).err(), Some(error));
         }
@@ -569,6 +570,7 @@ mod tests {
                 value: SemanticValue::Array(&values),
             },
         }];
+        let mut rows = self::rows();
         rows[0].components = &c;
         assert_eq!(
             encode_synthetic_baseline(input(&rows)).err(),
@@ -579,7 +581,6 @@ mod tests {
     #[test]
     fn unknown_absent_present_null_and_complete_claims_never_qualify() -> Result<(), BaselineError>
     {
-        let mut rows = rows();
         let mut outputs = Vec::new();
         for value in [
             ComponentValue::Unknown,
@@ -593,6 +594,7 @@ mod tests {
                 key: "synthetic:fixture",
                 value,
             }];
+            let mut rows = self::rows();
             rows[0].components = &c;
             rows[0].completeness = CatalogueCompleteness::Complete;
             let out = encode_synthetic_baseline(input(&rows))?;
@@ -626,5 +628,21 @@ mod tests {
             encode_synthetic_baseline(input(&rows)).err(),
             Some(BaselineError::Capacity)
         );
+    }
+    #[test]
+    fn quote_and_backslash_in_object_keys_and_values_have_exact_bytes() -> Result<(), BaselineError>
+    {
+        let fields = [SemanticField {
+            key: "q\"\\",
+            value: SemanticValue::String("v\"\\"),
+        }];
+        let mut out = SyntheticBaselineBytes {
+            bytes: [0; MAX_BASELINE_BYTES],
+            length: 0,
+        };
+        out.node(SemanticValue::Object(&fields), 0)?;
+        assert_eq!(out.canonical_bytes(), br#"{"q\"\\":"v\"\\"}"#);
+        assert_eq!(out.status(), BaselineStatus::SyntheticUnqualified);
+        Ok(())
     }
 }
