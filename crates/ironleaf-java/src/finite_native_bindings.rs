@@ -8,6 +8,7 @@
 
 pub const ITEM_COUNT: usize = 7;
 pub mod synthetic_adapter;
+pub mod synthetic_component_manifest;
 pub const BASE_STATE_COUNT: usize = 6;
 pub const PROTECTED_STATE_COUNT: usize = 1;
 pub const PACKET_COUNT: usize = 3;
