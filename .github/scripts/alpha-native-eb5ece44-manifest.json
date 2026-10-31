@@ -1,0 +1,60 @@
+{
+  "schema": "ironleaf-alpha-native-linux-plan-v1",
+  "status": "SOURCE_ONLY_UNPUBLISHED_UNEXECUTED_INDEPENDENT_REVIEW_REQUIRED",
+  "repository": "Smith2912/Ironleaf",
+  "source": "eb5ece44d7b336fc65852317f6135da4f7fe1466",
+  "source_tree": "e0df6f16124029c2e2e7fefb67cf803dea8aa4ac",
+  "branch": "codex/actions-alpha-native-eb5ece44-20261031-01",
+  "job_timeout_minutes": 45,
+  "helper_paths": [
+    {
+      "path": ".github/scripts/qualify_nativefrontend26a5520.py",
+      "bytes": 35424,
+      "sha256": "53de589103363f8949d69f8b84dda059b3cf12bb2cd38e93aa97193cc84dd67a"
+    },
+    {
+      "path": ".github/scripts/bootstrap_nativefrontend26a5520.sh",
+      "bytes": 5309,
+      "sha256": "8efadd2b49f66ad96f1431ade7ea08f6bcb86c9cd806190c7d8bc8ef11026258"
+    },
+    {
+      "path": ".github/scripts/test_headroom_mock.py",
+      "bytes": 7299,
+      "sha256": "a51838eeb2eea33d3ba2042f3eabe1dd593ad17b1ccaedf6f92a807bf75f79ed"
+    },
+    {
+      "path": ".github/scripts/test_supervision_mock.py",
+      "bytes": 11357,
+      "sha256": "41995145205cbea4a43e2a6ba97e88c641fa0300c5ed909525aeaf6c737802e4"
+    }
+  ],
+  "checks": [
+    "native-check",
+    "native-provider",
+    "focused-session-1",
+    "focused-session-2",
+    "focused-session-3",
+    "clippy-native",
+    "format"
+  ],
+  "limits": {
+    "owned_disk_bytes": 8589934592,
+    "evidence_bytes": 33554432,
+    "console_bytes": 31457280,
+    "minimum_admission_headroom_bytes": 536870912,
+    "minimum_runtime_headroom_bytes": 134217728,
+    "disk_free_stop_bytes": 536870912,
+    "bootstrap_seconds": 900,
+    "aggregate_checks_seconds": 1320,
+    "per_command_seconds": 1200,
+    "build_jobs": 1
+  },
+  "nonclaims": [
+    "free quota available now",
+    "source published or remotely accessible",
+    "full integration or release gate",
+    "native factory enabled",
+    "real client acceptance",
+    "vanilla generation parity"
+  ]
+}
