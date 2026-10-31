@@ -613,6 +613,9 @@ pub async fn run_bounded_controlled<'a, 'r>(
     let authority = resident
         .borrow_authenticated(&evidence)
         .map_err(|_| AdmissionError::Mismatch)?;
+    authority
+        .check_binding_profile(&bindings)
+        .map_err(|_| AdmissionError::Mismatch)?;
     let maximum = plan.limits.maximum_bytes;
     let bootstrap = CandidateBootstrap::new_controlled_motion(
         authority,

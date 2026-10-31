@@ -822,6 +822,25 @@ mod connection_authority {
             f.write_str("ResidentAuthority { retained_custody: borrowed }")
         }
     }
+    impl ResidentAuthority<'_> {
+        /// Check only the resident resource profile against the declared
+        /// bindings. This does not qualify native IDs or effective item rules.
+        #[cfg(any(feature = "native-http", test))]
+        pub(crate) fn check_binding_profile(
+            &self,
+            bindings: &ironleaf_host::survival_projection::FiniteSurvivalBindings,
+        ) -> Result<(), AE> {
+            self.check_mutation()?;
+            let view = self
+                .host
+                .borrow_controlled_snapshot()
+                .map_err(AE::Controlled)?;
+            if view.config().profile() != bindings.profile() {
+                return Err(AE::Policy);
+            }
+            Ok(())
+        }
+    }
     impl SessionAuthority for ResidentAuthority<'_> {
         fn end_controlled_connection(&mut self) -> Result<(), AE> {
             self.check_mutation()?;

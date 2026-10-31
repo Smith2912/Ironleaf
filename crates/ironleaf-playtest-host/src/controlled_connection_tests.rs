@@ -116,6 +116,54 @@ use ironleaf_wire::{
 };
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 type Connection<'a> = BoundedConnection<Script, ResidentAuthority<'a>>;
+
+#[test]
+fn resident_binding_profile_preflight_preserves_state_and_rejects_mismatch() -> Result<(), String> {
+    let mut resident = earned_resident()?;
+    let before = SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?);
+    let profile = resident.shared_snapshot().map_err(show)?.config().profile();
+    let different =
+        SurvivalResourceProfile::new(profile.items(), profile.states(), profile.rules(), 63)
+            .map_err(show)?
+            .with_protected_solid(BlockState(99))
+            .map_err(show)?;
+    let states: Vec<_> = [0, 10, 11, 12, 13, 14, 99]
+        .map(|state| StateMapping {
+            state: BlockState(state),
+            external_id: state as i32,
+        })
+        .into();
+    let ids = [101, 102, 103, 104, 105, 106, 107];
+    let matching = FiniteSurvivalBindings::new(profile, ids, &states).map_err(show)?;
+    let mismatching = FiniteSurvivalBindings::new(different, ids, &states).map_err(show)?;
+    let generation = resident.last_confirmed_generation();
+    {
+        let authority = resident
+            .borrow_checked([92; 16], ironleaf_session_policy::SessionPolicy::Railway60)
+            .map_err(show)?;
+        authority.check_binding_profile(&matching).map_err(show)?;
+        assert!(matches!(
+            authority.check_binding_profile(&mismatching),
+            Err(AuthorityError::Policy)
+        ));
+        assert_eq!(
+            SavedSourceStamp::observe(&authority.borrow_controlled_snapshot().map_err(show)?),
+            before
+        );
+    }
+    assert_eq!(resident.last_confirmed_generation(), generation);
+    assert_eq!(
+        SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?),
+        before
+    );
+    resident.parts.frozen = true;
+    assert!(matches!(
+        resident.borrow_checked([92; 16], ironleaf_session_policy::SessionPolicy::Railway60),
+        Err(AuthorityError::Frozen)
+    ));
+    Ok(())
+}
+
 fn position(x: i32, y: i32, z: i32) -> BlockPos {
     BlockPos { x, y, z }
 }
