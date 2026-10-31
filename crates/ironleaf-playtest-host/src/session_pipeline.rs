@@ -6,6 +6,7 @@ use ironleaf_auth_admission_candidate::{
     AdmissionError, BoundedSessionOwner, ConnectionAdmissionOwner,
 };
 use ironleaf_host::candidate_bootstrap::CandidateBootstrap;
+use ironleaf_host::diagnostic_connection::GuardedConfigurationPlan;
 use ironleaf_java::{
     configuration_exchange::ConfigurationExchange,
     driver::{CandidateTransport, ReadResult, TransportFault, WriteResult},
@@ -423,8 +424,42 @@ pub async fn run_bounded<'a>(
     } else {
         bootstrap
     };
-    finish_bounded(evidence, configuration, bootstrap, maximum_bootstrap_bytes).await
+    finish_bounded(
+        evidence,
+        configuration,
+        bootstrap,
+        maximum_bootstrap_bytes,
+        ConfigurationHandoff::Legacy,
+    )
+    .await
 }
+
+/// Select the constructor explicitly at the original LoginFinished ACK.
+/// A guarded handoff owns its comparison input; it cannot degrade to legacy.
+enum ConfigurationHandoff {
+    Legacy,
+    Guarded(GuardedConfigurationPlan),
+}
+
+fn dispatch_configuration_handoff<C, R>(
+    handoff: ConfigurationHandoff,
+    context: C,
+    legacy: impl FnOnce(C) -> R,
+    guarded: impl FnOnce(C, GuardedConfigurationPlan) -> R,
+) -> R {
+    match handoff {
+        ConfigurationHandoff::Legacy => legacy(context),
+        ConfigurationHandoff::Guarded(plan) => guarded(context, plan),
+    }
+}
+
+/// The independently qualified expected transcript is not yet available.
+/// This is not derived from the exchange or from a caller-provided fingerprint.
+/// Keep this refusal before resident attachment until the producer is qualified.
+fn qualified_controlled_configuration_plan() -> Result<GuardedConfigurationPlan, AdmissionError> {
+    Err(AdmissionError::Refused)
+}
+
 /// Same original authenticated LoginFinished/actual ACK/cipher handoff for both
 /// owned and borrowed controllers. Policy hooks never manufacture admission.
 async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthority>(
@@ -432,6 +467,7 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
     configuration: ConfigurationExchange,
     bootstrap: CandidateBootstrap<A>,
     maximum_bootstrap_bytes: usize,
+    handoff: ConfigurationHandoff,
 ) -> Result<
     (
         ironleaf_host::diagnostic_connection::BoundedConnection<BoundedEncryptedTransport<'a>, A>,
@@ -511,12 +547,26 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
             }
             if let Some(consumed) = acknowledged_prefix(&ack[..ack_len])? {
                 transport.refresh_usage_witness()?;
-                return ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded_with_retained_input(
+                let context = (
                     transport,
                     configuration,
                     bootstrap,
                     deadline,
                     &ack[consumed..ack_len],
+                );
+                return dispatch_configuration_handoff(
+                    handoff,
+                    context,
+                    |(transport, configuration, bootstrap, deadline, tail)| {
+                        ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded_with_retained_input(
+                            transport, configuration, bootstrap, deadline, tail,
+                        )
+                    },
+                    |(transport, configuration, bootstrap, deadline, tail), plan| {
+                        ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded_guarded(
+                            transport, configuration, bootstrap, deadline, tail, Some(plan),
+                        )
+                    },
                 )
                 .map(|connection| (connection, uuid))
                 .map_err(|_| AdmissionError::Input);
@@ -559,6 +609,7 @@ pub async fn run_bounded_controlled<'a, 'r>(
         return Err(AdmissionError::Refused);
     }
     let (bindings, wire) = crate::assembly::qualified_controlled_bindings()?;
+    let expected_configuration = qualified_controlled_configuration_plan()?;
     let authority = resident
         .borrow_authenticated(&evidence)
         .map_err(|_| AdmissionError::Mismatch)?;
@@ -573,7 +624,14 @@ pub async fn run_bounded_controlled<'a, 'r>(
         credits,
     )
     .map_err(|_| AdmissionError::Input)?;
-    finish_bounded(evidence, configuration, bootstrap, maximum).await
+    finish_bounded(
+        evidence,
+        configuration,
+        bootstrap,
+        maximum,
+        ConfigurationHandoff::Guarded(expected_configuration),
+    )
+    .await
 }
 
 /// Compose the actual sealed controlled entry with the original shared driver
@@ -828,6 +886,56 @@ pub(crate) fn admission_category(error: AdmissionError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controlled_expected_plan_remains_unavailable() {
+        assert!(matches!(
+            qualified_controlled_configuration_plan(),
+            Err(AdmissionError::Refused)
+        ));
+    }
+
+    #[test]
+    fn guarded_handoff_selects_guard_and_retains_ack_tail() -> Result<(), AdmissionError> {
+        let input = [1, 3, 2, 0, 0];
+        let consumed = acknowledged_prefix(&input)?.ok_or(AdmissionError::Input)?;
+        let plan =
+            GuardedConfigurationPlan::new(vec![1], vec![2]).map_err(|_| AdmissionError::Input)?;
+        let legacy_called = std::cell::Cell::new(false);
+        let guarded_called = std::cell::Cell::new(false);
+        let result = dispatch_configuration_handoff(
+            ConfigurationHandoff::Guarded(plan),
+            (&input[consumed..], 42_u8),
+            |_| {
+                legacy_called.set(true);
+                false
+            },
+            |(tail, deadline), _owned_plan| {
+                guarded_called.set(true);
+                tail == [2, 0, 0] && deadline == 42
+            },
+        );
+        assert!(result);
+        assert!(!legacy_called.get());
+        assert!(guarded_called.get());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_handoff_is_explicit_and_retains_input() {
+        let guarded_called = std::cell::Cell::new(false);
+        let result = dispatch_configuration_handoff(
+            ConfigurationHandoff::Legacy,
+            (&[2, 0, 0][..], 42_u8),
+            |(tail, deadline)| tail == [2, 0, 0] && deadline == 42,
+            |_, _| {
+                guarded_called.set(true);
+                false
+            },
+        );
+        assert!(result);
+        assert!(!guarded_called.get());
+    }
 
     #[test]
     fn first_failure_survives_owner_drop_and_preserves_closed_categories() {
