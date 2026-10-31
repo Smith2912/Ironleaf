@@ -18,6 +18,38 @@ use std::time::{Duration, Instant};
 
 const INPUT: usize = 4101;
 const OUTPUT: usize = MAXIMUM_BOOTSTRAP_BYTES + 10;
+const MAXIMUM_CONFIGURATION_PLAN_BYTES: usize = 1_048_576;
+
+/// A separately owned expected configuration transcript. This is a comparison
+/// input only: possessing one does not qualify resources or authenticate a peer.
+pub struct GuardedConfigurationPlan {
+    expected_offer: Vec<u8>,
+    expected_data_and_finish: Vec<u8>,
+}
+impl GuardedConfigurationPlan {
+    pub fn new(
+        expected_offer: Vec<u8>,
+        expected_data_and_finish: Vec<u8>,
+    ) -> Result<Self, DiagnosticError> {
+        if expected_offer.len() > MAXIMUM_CONFIGURATION_PLAN_BYTES
+            || expected_data_and_finish.len() > MAXIMUM_CONFIGURATION_PLAN_BYTES
+        {
+            return Err(DiagnosticError::ConfigurationPlanUnavailable);
+        }
+        Ok(Self {
+            expected_offer,
+            expected_data_and_finish,
+        })
+    }
+}
+
+/// The legacy mode performs no plan comparison and is not an admission proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigurationPlanMode {
+    LegacyUnqualified,
+    GuardedPending,
+    GuardedMatched,
+}
 
 #[derive(Debug)]
 pub enum DiagnosticError {
@@ -38,6 +70,8 @@ pub enum DiagnosticError {
     Eof,
     Frame(WireError),
     Configuration(ExchangeError),
+    ConfigurationPlanUnavailable,
+    ConfigurationPlanMismatch,
     CustomPayload(ironleaf_java::configuration::ConfigurationError),
     CustomChannel,
     ClientInformation(ironleaf_java::configuration::ConfigurationError),
@@ -136,6 +170,8 @@ impl DiagnosticError {
             Self::Configuration(ExchangeError::Wire(_)) => "configuration-frame",
             Self::Configuration(ExchangeError::Simple(_)) => "configuration-payload",
             Self::Configuration(_) => "configuration-refused",
+            Self::ConfigurationPlanUnavailable => "configuration-plan-unavailable",
+            Self::ConfigurationPlanMismatch => "configuration-plan-mismatch",
             Self::CustomPayload(_) => "custom-payload-malformed",
             Self::CustomChannel => "custom-channel-refused",
             Self::ClientInformation(_) => "client-information-malformed",
@@ -213,6 +249,8 @@ pub struct DiagnosticConnection<T: CandidateTransport, A: SessionAuthority = Own
     clock_override: Option<u64>,
     transport: Option<T>,
     configuration: ConfigurationExchange,
+    configuration_plan: Option<GuardedConfigurationPlan>,
+    configuration_plan_mode: ConfigurationPlanMode,
     bootstrap: CandidateBootstrap<A>,
     input: Vec<u8>,
     output: Vec<u8>,
@@ -471,6 +509,43 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
         deadline: Instant,
         retained_input: &[u8],
     ) -> Result<Self, DiagnosticError> {
+        Self::new_bounded_inner(
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            retained_input,
+            None,
+        )
+    }
+    /// Guarded comparison is scoped to this connection and does not qualify the
+    /// supplied plan or activate native admission. Missing plans are refused.
+    pub fn new_bounded_guarded(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap<A>,
+        deadline: Instant,
+        retained_input: &[u8],
+        plan: Option<GuardedConfigurationPlan>,
+    ) -> Result<Self, DiagnosticError> {
+        let plan = plan.ok_or(DiagnosticError::ConfigurationPlanUnavailable)?;
+        Self::new_bounded_inner(
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            retained_input,
+            Some(plan),
+        )
+    }
+    fn new_bounded_inner(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap<A>,
+        deadline: Instant,
+        retained_input: &[u8],
+        plan: Option<GuardedConfigurationPlan>,
+    ) -> Result<Self, DiagnosticError> {
         if retained_input.len() > INPUT || retained_input.len() > bootstrap.policy().io_bytes() {
             return Err(DiagnosticError::Budget);
         }
@@ -485,6 +560,7 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
                 begin_play: T::begin_play,
                 before_action: T::before_action,
             }),
+            plan,
         )?;
         inner.input.extend_from_slice(retained_input);
         inner.bytes = retained_input.len();
@@ -508,6 +584,9 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
     }
     pub fn configuration_phase(&self) -> ExchangePhase {
         self.inner.configuration_phase()
+    }
+    pub fn configuration_plan_mode(&self) -> ConfigurationPlanMode {
+        self.inner.configuration_plan_mode()
     }
     pub fn is_closed(&self) -> bool {
         self.inner.is_closed()
@@ -588,6 +667,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             deadline,
             Duration::from_secs(10),
             None,
+            None,
         )
     }
     fn new_inner(
@@ -597,6 +677,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
         deadline: Instant,
         maximum_duration: Duration,
         hooks: Option<SessionHooks<T>>,
+        configuration_plan: Option<GuardedConfigurationPlan>,
     ) -> Result<Self, DiagnosticError> {
         let now = Instant::now();
         let policy = bootstrap.policy();
@@ -618,6 +699,11 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
         output
             .try_reserve_exact(OUTPUT)
             .map_err(|_| DiagnosticError::AllocationCapacity)?;
+        let configuration_plan_mode = if configuration_plan.is_some() {
+            ConfigurationPlanMode::GuardedPending
+        } else {
+            ConfigurationPlanMode::LegacyUnqualified
+        };
         Ok(Self {
             policy,
             rate: None,
@@ -636,6 +722,8 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             #[cfg(test)]
             clock_override: None,
             configuration,
+            configuration_plan,
+            configuration_plan_mode,
             bootstrap,
             input,
             output,
@@ -661,6 +749,9 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
     }
     pub fn configuration_phase(&self) -> ExchangePhase {
         self.configuration.phase()
+    }
+    pub fn configuration_plan_mode(&self) -> ConfigurationPlanMode {
+        self.configuration_plan_mode
     }
     pub fn is_closed(&self) -> bool {
         self.transport.is_none()
@@ -790,6 +881,23 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             && !self.input.is_empty();
         if retained_configuration && self.dispatch()? {
             return Ok(DiagnosticProgress::Input);
+        }
+        if self.configuration.phase() == ExchangePhase::SendingDataAndFinish
+            && self.configuration_plan_mode == ConfigurationPlanMode::GuardedPending
+        {
+            let plan = self
+                .configuration_plan
+                .as_ref()
+                .ok_or(DiagnosticError::ConfigurationPlanUnavailable)?;
+            let matches = self
+                .configuration
+                .compare_planned_output(&plan.expected_offer, &plan.expected_data_and_finish)
+                .map_err(DiagnosticError::Configuration)?;
+            if !matches {
+                return Err(DiagnosticError::ConfigurationPlanMismatch);
+            }
+            self.configuration_plan.take();
+            self.configuration_plan_mode = ConfigurationPlanMode::GuardedMatched;
         }
         self.stage_output()?;
         // A fragmented retained configuration frame must complete in its

@@ -1,4 +1,6 @@
 use super::*;
+#[path = "same_exchange_plan_tests.rs"]
+mod same_exchange_plan_tests;
 // Original scripted diagnostics: no socket, authentication or native execution.
 use crate::{candidate_bootstrap::*, gameplay_slice::*, slice::SliceHost};
 use ironleaf_integration::{
