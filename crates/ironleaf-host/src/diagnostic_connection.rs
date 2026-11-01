@@ -31,7 +31,10 @@ const MAXIMUM_CONFIGURATION_PLAN_BYTES: usize = 1_048_576;
 ///
 /// ```compile_fail
 /// use ironleaf_host::diagnostic_connection::ClosedReleaseProof;
-/// let _ = ClosedReleaseProof::<u8>(std::marker::PhantomData);
+/// let _ = ClosedReleaseProof::<u8> {
+///     scope: std::marker::PhantomData,
+///     authority: std::marker::PhantomData,
+/// };
 /// ```
 /// ```compile_fail
 /// use ironleaf_host::diagnostic_connection::ClosedReleaseProof;
@@ -45,13 +48,19 @@ const MAXIMUM_CONFIGURATION_PLAN_BYTES: usize = 1_048_576;
 /// use ironleaf_host::diagnostic_connection::ClosedReleaseProof;
 /// fn stash<'a>(p: ClosedReleaseProof<'a, u8>) -> ClosedReleaseProof<'static, u8> { p }
 /// ```
-pub struct ClosedReleaseProof<'a, A>(std::marker::PhantomData<(&'a mut (), fn(A) -> A)>);
+pub struct ClosedReleaseProof<'a, A> {
+    scope: std::marker::PhantomData<&'a mut ()>,
+    authority: std::marker::PhantomData<fn(A) -> A>,
+}
 
 struct ClosedReleaseScope;
 
 impl<'a, A> ClosedReleaseProof<'a, A> {
     fn new(_scope: &'a mut ClosedReleaseScope) -> Self {
-        Self(std::marker::PhantomData)
+        Self {
+            scope: std::marker::PhantomData,
+            authority: std::marker::PhantomData,
+        }
     }
 }
 

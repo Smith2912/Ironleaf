@@ -1669,6 +1669,10 @@ mod fault_authority {
         requests: Rc<Cell<usize>>,
         #[cfg(feature = "native-http")]
         retirement_request: Option<Rc<Cell<Option<ControlledRequest>>>>,
+        #[cfg(feature = "native-http")]
+        release_hook_calls: Option<Rc<Cell<usize>>>,
+        #[cfg(feature = "native-http")]
+        release_end_calls: Option<Rc<Cell<usize>>>,
     }
     impl<A: SessionAuthority> Gate<A> {
         pub(super) fn new(
@@ -1686,6 +1690,10 @@ mod fault_authority {
                 requests,
                 #[cfg(feature = "native-http")]
                 retirement_request: None,
+                #[cfg(feature = "native-http")]
+                release_hook_calls: None,
+                #[cfg(feature = "native-http")]
+                release_end_calls: None,
             }
         }
         #[cfg(feature = "native-http")]
@@ -1696,14 +1704,38 @@ mod fault_authority {
             self.retirement_request = Some(request);
             self
         }
+        #[cfg(feature = "native-http")]
+        pub(super) fn observe_release_calls(
+            mut self,
+            hook: Rc<Cell<usize>>,
+            end: Rc<Cell<usize>>,
+        ) -> Self {
+            self.release_hook_calls = Some(hook);
+            self.release_end_calls = Some(end);
+            self
+        }
     }
     impl<A: SessionAuthority> SessionAuthority for Gate<A> {
         fn end_controlled_connection(&mut self) -> Result<(), AE> {
+            #[cfg(feature = "native-http")]
+            if let Some(calls) = &self.release_end_calls {
+                calls.set(calls.get() + 1);
+            }
             #[cfg(feature = "native-http")]
             if self.point == Point::Retirement && self.armed.get() {
                 return Err(self.fault.error());
             }
             SessionAuthority::end_controlled_connection(&mut self.inner)
+        }
+        #[cfg(feature = "native-http")]
+        fn end_on_closed_release(
+            &mut self,
+            _proof: ironleaf_host::diagnostic_connection::ClosedReleaseProof<'_, Self>,
+        ) -> Result<(), AE> {
+            if let Some(calls) = &self.release_hook_calls {
+                calls.set(calls.get() + 1);
+            }
+            self.end_controlled_connection()
         }
         fn legacy_intent(&mut self, intent: OperatorIntent) -> Result<SliceOutcome, AE> {
             SessionAuthority::legacy_intent(&mut self.inner, intent)
@@ -4025,6 +4057,8 @@ fn retirement_connection<'a>(
     drops: Rc<std::cell::Cell<usize>>,
     io: Rc<std::cell::Cell<usize>>,
     request: Rc<std::cell::Cell<Option<ControlledRequest>>>,
+    hook_calls: Rc<std::cell::Cell<usize>>,
+    end_calls: Rc<std::cell::Cell<usize>>,
 ) -> Result<
     BoundedConnection<RetirementTransport, fault_authority::Gate<ResidentAuthority<'a>>>,
     String,
@@ -4050,7 +4084,8 @@ fn retirement_connection<'a>(
         armed,
         Rc::new(std::cell::Cell::new(0)),
     )
-    .observe_retirement_request(request);
+    .observe_retirement_request(request)
+    .observe_release_calls(hook_calls, end_calls);
     let bootstrap = CandidateBootstrap::new_controlled_motion(
         gate,
         bindings,
@@ -4112,12 +4147,16 @@ fn typed_release_open_and_retirement_failure_retain_complete_earned_custody_and_
             let drops = Rc::new(Cell::new(0));
             let io = Rc::new(Cell::new(0));
             let observed_request = Rc::new(Cell::new(None));
+            let hook_calls = Rc::new(Cell::new(0));
+            let end_calls = Rc::new(Cell::new(0));
             let mut connection = retirement_connection(
                 &mut resident,
                 armed.clone(),
                 drops.clone(),
                 io.clone(),
                 observed_request.clone(),
+                hook_calls.clone(),
+                end_calls.clone(),
             )?;
             let physical =
                 retirement_physical!(connection.bootstrap().gameplay().controlled_snapshot());
@@ -4152,6 +4191,8 @@ fn typed_release_open_and_retirement_failure_retain_complete_earned_custody_and_
                 }
                 _ => return Err("release failure did not retain complete connection".into()),
             };
+            assert_eq!(hook_calls.get(), usize::from(closed));
+            assert_eq!(end_calls.get(), usize::from(closed));
             let expected = if prior_refused {
                 Err(crate::launch::LaunchError::Runtime(
                     "prior semantic refusal",
@@ -4182,6 +4223,8 @@ fn typed_release_open_and_retirement_failure_retain_complete_earned_custody_and_
                 Outcome::Released { result } => assert_eq!(result, expected),
                 _ => return Err("explicit fault-free release did not complete".into()),
             }
+            assert_eq!(hook_calls.get(), usize::from(closed) + 1);
+            assert_eq!(end_calls.get(), usize::from(closed) + 1);
             assert_eq!(drops.get(), 1);
             assert_eq!(io.get(), 0);
             assert_eq!(retirement_physical!(resident.shared_snapshot()), physical);
