@@ -142,10 +142,12 @@ where
 
 pub(crate) async fn run_declared_controlled<'a, 'r>(
     admission: &'a mut DeclaredAdmission,
-    configuration: ConfigurationExchange,
+    configuration_and_plan: (
+        ConfigurationExchange,
+        crate::assembly::ControlledConnectionPlan,
+    ),
     resident: &'r mut crate::survival_session::ResidentSurvivalSession,
     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
-    plan: crate::assembly::ControlledConnectionPlan,
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
     arm: Option<crate::controlled_resident_loop::ReleaseArm>,
@@ -153,6 +155,7 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     session_pipeline::BoundedEncryptedTransport<'a>,
     crate::survival_session::ResidentAuthority<'r>,
 > {
+    let (configuration, plan) = configuration_and_plan;
     let DeclaredAdmission { owner, declared } = admission;
     let window = declared.window;
     let cancellation = &declared.cancellation;

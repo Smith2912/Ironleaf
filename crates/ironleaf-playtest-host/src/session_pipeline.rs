@@ -716,10 +716,9 @@ pub async fn run_controlled_session<'a, 'r>(
 > {
     crate::session_loop::run_declared_controlled(
         context,
-        configuration,
+        (configuration, plan),
         resident,
         membership,
-        plan,
         credits,
         stop,
         None,
@@ -910,10 +909,9 @@ pub(crate) async fn run_controlled_socket_with_release_arm<'a, 'r>(
     let admission = slot.insert(admission);
     Ok(crate::session_loop::run_declared_controlled(
         admission,
-        input.configuration,
+        (input.configuration, input.plan),
         resident,
         membership,
-        input.plan,
         credits,
         stop,
         arm,

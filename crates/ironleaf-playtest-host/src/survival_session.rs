@@ -528,12 +528,6 @@ impl ResidentSurvivalSession {
     }
 }
 
-fn freeze_parts(parts: &mut RetainedSurvivalParts, outcome: PublicationOutcome) {
-    parts.frozen = true;
-    parts.outcome = outcome;
-    parts.store.retain_reconciliation_marker();
-}
-
 fn checkpoint_parts(
     parts: &mut RetainedSurvivalParts,
     until: Instant,
@@ -548,65 +542,91 @@ fn checkpoint_parts_inner(
     parts: &mut RetainedSurvivalParts,
     until: Instant,
 ) -> Result<ConfirmedCheckpoint, SessionError> {
-    if parts.frozen {
-        return Err(SessionError::Frozen);
-    }
-    parts.outcome = PublicationOutcome::PreparationRefused;
-    deadline(until)?;
-    let owner = parts.owner.as_ref().ok_or(SessionError::Policy)?;
-    parts.policy.check_owner(owner)?;
-    let view = owner
-        .borrow_controlled_snapshot()
-        .map_err(SessionError::Authority)?;
-    let stamp = SavedSourceStamp::observe(&view);
-    let bytes = capture_encoded(
-        &view,
-        &parts.policy.bridge,
-        stamp.fence,
-        parts.policy.limits,
-    )
-    .map_err(SessionError::Bridge)?;
-    let record =
-        decode_survival_record(&bytes, parts.policy.limits.record).map_err(SessionError::Record)?;
-    if SavedSourceStamp::observe(&view) != stamp {
-        return Err(SessionError::Stamp);
-    }
-    deadline(until)?;
-    let result = parts.store.commit_survival(
-        &record,
-        &parts.policy.binding,
-        parts.confirmed_generation,
-        parts.policy.limits.record,
-    );
-    let after = SavedSourceStamp::observe(&view);
-    drop(view);
-    let receipt = match result {
-        Ok(receipt) => receipt,
-        Err(error) => {
-            freeze_parts(parts, PublicationOutcome::StoreRefusedOrUncertain);
-            return Err(SessionError::Store(error));
-        }
+    let mut state = CheckpointState {
+        store: &mut parts.store,
+        policy: &parts.policy,
+        outcome: &mut parts.outcome,
+        confirmed_generation: &mut parts.confirmed_generation,
+        saved_stamp: &mut parts.saved_stamp,
+        frozen: &mut parts.frozen,
     };
-    let generation = receipt.generation();
-    if receipt.durability() != Durability::FileAndDirectorySynced {
-        freeze_parts(parts, PublicationOutcome::VisibleUnconfirmed { generation });
-        return Err(SessionError::Unconfirmed);
+    state.checkpoint(parts.owner.as_ref(), until)
+}
+
+/// Disjoint references into one retained resident. No store or owner is copied.
+struct CheckpointState<'a> {
+    store: &'a mut HostStore,
+    policy: &'a SurvivalSessionPolicy,
+    outcome: &'a mut PublicationOutcome,
+    confirmed_generation: &'a mut Option<u64>,
+    saved_stamp: &'a mut Option<SavedSourceStamp>,
+    frozen: &'a mut bool,
+}
+
+impl CheckpointState<'_> {
+    fn freeze(&mut self, outcome: PublicationOutcome) {
+        *self.frozen = true;
+        *self.outcome = outcome;
+        self.store.retain_reconciliation_marker();
     }
-    if after != stamp || receipt.world_id() != parts.policy.input.world_id {
-        freeze_parts(parts, PublicationOutcome::LostBookend);
-        return Err(SessionError::Stamp);
-    }
-    if deadline(until).is_err() {
-        freeze_parts(
-            parts,
-            PublicationOutcome::DurableAfterDeadline { generation },
+
+    fn checkpoint(
+        &mut self,
+        owner: Option<&SliceHost>,
+        until: Instant,
+    ) -> Result<ConfirmedCheckpoint, SessionError> {
+        if *self.frozen {
+            return Err(SessionError::Frozen);
+        }
+        *self.outcome = PublicationOutcome::PreparationRefused;
+        deadline(until)?;
+        let owner = owner.ok_or(SessionError::Policy)?;
+        self.policy.check_owner(owner)?;
+        let view = owner
+            .borrow_controlled_snapshot()
+            .map_err(SessionError::Authority)?;
+        let stamp = SavedSourceStamp::observe(&view);
+        let bytes = capture_encoded(&view, &self.policy.bridge, stamp.fence, self.policy.limits)
+            .map_err(SessionError::Bridge)?;
+        let record = decode_survival_record(&bytes, self.policy.limits.record)
+            .map_err(SessionError::Record)?;
+        if SavedSourceStamp::observe(&view) != stamp {
+            return Err(SessionError::Stamp);
+        }
+        deadline(until)?;
+        let result = self.store.commit_survival(
+            &record,
+            &self.policy.binding,
+            *self.confirmed_generation,
+            self.policy.limits.record,
         );
-        return Err(SessionError::Deadline);
+        let after = SavedSourceStamp::observe(&view);
+        drop(view);
+        let receipt = match result {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                self.freeze(PublicationOutcome::StoreRefusedOrUncertain);
+                return Err(SessionError::Store(error));
+            }
+        };
+        let generation = receipt.generation();
+        if receipt.durability() != Durability::FileAndDirectorySynced {
+            self.freeze(PublicationOutcome::VisibleUnconfirmed { generation });
+            return Err(SessionError::Unconfirmed);
+        }
+        if after != stamp || receipt.world_id() != self.policy.input.world_id {
+            self.freeze(PublicationOutcome::LostBookend);
+            return Err(SessionError::Stamp);
+        }
+        if deadline(until).is_err() {
+            self.freeze(PublicationOutcome::DurableAfterDeadline { generation });
+            return Err(SessionError::Deadline);
+        }
+        *self.confirmed_generation = Some(generation);
+        *self.saved_stamp = Some(stamp);
+        *self.outcome = PublicationOutcome::Confirmed { generation };
+        Ok(ConfirmedCheckpoint { generation })
     }
-    parts.confirmed_generation = Some(generation);
-    parts.saved_stamp = Some(stamp);
-    parts.outcome = PublicationOutcome::Confirmed { generation };
-    Ok(ConfirmedCheckpoint { generation })
 }
 
 #[cfg(test)]
@@ -885,7 +905,11 @@ mod connection_authority {
     use ironleaf_host::session_authority::{AuthorityError as AE, SessionAuthority};
 
     pub struct ResidentAuthority<'a> {
-        parts: &'a mut super::RetainedSurvivalParts,
+        host: &'a mut SliceHost,
+        checkpoint: super::CheckpointState<'a>,
+        #[cfg(feature = "native-http")]
+        release_state:
+            &'a mut Option<std::sync::Arc<crate::controlled_resident_loop::DeliveryState>>,
         identity: [u8; 16],
         #[cfg(feature = "native-http")]
         release_arm: Option<crate::controlled_resident_loop::ReleaseArm>,
@@ -895,7 +919,8 @@ mod connection_authority {
             #[cfg(feature = "native-http")]
             if let Some(arm) = self.release_arm.take() {
                 arm.abandon();
-                super::freeze_parts(self.parts, super::PublicationOutcome::ReleaseAbandoned);
+                self.checkpoint
+                    .freeze(super::PublicationOutcome::ReleaseAbandoned);
             }
         }
     }
@@ -904,28 +929,49 @@ mod connection_authority {
             f.write_str("ResidentAuthority { retained_custody: borrowed }")
         }
     }
-    impl ResidentAuthority<'_> {
+    impl<'a> ResidentAuthority<'a> {
+        fn project(
+            parts: &'a mut super::RetainedSurvivalParts,
+            identity: [u8; 16],
+        ) -> Result<Self, AE> {
+            let host = parts.owner.as_mut().ok_or(AE::Frozen)?;
+            Ok(Self {
+                host,
+                checkpoint: super::CheckpointState {
+                    store: &mut parts.store,
+                    policy: &parts.policy,
+                    outcome: &mut parts.outcome,
+                    confirmed_generation: &mut parts.confirmed_generation,
+                    saved_stamp: &mut parts.saved_stamp,
+                    frozen: &mut parts.frozen,
+                },
+                #[cfg(feature = "native-http")]
+                release_state: &mut parts.release_state,
+                identity,
+                #[cfg(feature = "native-http")]
+                release_arm: None,
+            })
+        }
         fn host(&self) -> &SliceHost {
-            self.parts
-                .owner
-                .as_ref()
-                .expect("borrowed resident owner exists")
+            self.host
         }
         fn host_mut(&mut self) -> &mut SliceHost {
-            self.parts
-                .owner
-                .as_mut()
-                .expect("borrowed resident owner exists")
+            self.host
         }
         #[cfg(all(test, feature = "native-http"))]
         pub(super) fn attach_test_arm(
             &mut self,
             arm: crate::controlled_resident_loop::ReleaseArm,
         ) -> Result<(), AE> {
-            if self.release_arm.is_some() || super::delivery_blocked(self.parts) {
+            if self.release_arm.is_some()
+                || self
+                    .release_state
+                    .as_ref()
+                    .is_some_and(crate::controlled_resident_loop::blocks_user)
+            {
                 return Err(AE::Policy);
             }
-            self.parts.release_state = Some(arm.state().clone());
+            *self.release_state = Some(arm.state().clone());
             if !arm.attach() {
                 return Err(AE::Policy);
             }
@@ -971,7 +1017,8 @@ mod connection_authority {
             }
             self.check_mutation()?;
             if !self.release_arm.as_ref().is_some_and(|arm| arm.begin_end()) {
-                super::freeze_parts(self.parts, super::PublicationOutcome::ReleaseAbandoned);
+                self.checkpoint
+                    .freeze(super::PublicationOutcome::ReleaseAbandoned);
                 return Err(AE::Policy);
             }
             if let Err(error) = self
@@ -986,37 +1033,39 @@ mod connection_authority {
             }
             let deadline = self.release_arm.as_ref().and_then(|arm| arm.begin_save());
             let Some(deadline) = deadline else {
-                super::freeze_parts(self.parts, super::PublicationOutcome::ReleaseAbandoned);
+                self.checkpoint
+                    .freeze(super::PublicationOutcome::ReleaseAbandoned);
                 if let Some(arm) = self.release_arm.take() {
                     arm.abandon();
                 }
                 return Ok(());
             };
             let own_saving = self.release_arm.as_ref().is_some_and(|arm| {
-                self.parts.release_state.as_ref().is_some_and(|state| {
+                self.release_state.as_ref().is_some_and(|state| {
                     std::sync::Arc::ptr_eq(state, arm.state())
                         && crate::controlled_resident_loop::saving(state)
                 })
             });
             if !own_saving {
-                super::freeze_parts(self.parts, super::PublicationOutcome::ReleaseAbandoned);
+                self.checkpoint
+                    .freeze(super::PublicationOutcome::ReleaseAbandoned);
                 if let Some(arm) = self.release_arm.take() {
                     arm.abandon();
                 }
                 return Ok(());
             }
-            let result = super::checkpoint_parts_inner(self.parts, deadline);
+            let result = self.checkpoint.checkpoint(Some(&*self.host), deadline);
             if result.is_err() {
-                self.parts.frozen = true;
-                self.parts.store.retain_reconciliation_marker();
+                *self.checkpoint.frozen = true;
+                self.checkpoint.store.retain_reconciliation_marker();
             }
             let delivered = self
                 .release_arm
                 .as_ref()
                 .is_some_and(|arm| arm.finish(result));
             if !delivered {
-                self.parts.frozen = true;
-                self.parts.store.retain_reconciliation_marker();
+                *self.checkpoint.frozen = true;
+                self.checkpoint.store.retain_reconciliation_marker();
             }
             drop(self.release_arm.take());
             Ok(())
@@ -1390,11 +1439,11 @@ mod connection_authority {
             SliceHost::network_input(self.host(), _input).map_err(AE::Network)
         }
         fn check_mutation(&self) -> Result<(), AE> {
-            if self.parts.frozen {
+            if *self.checkpoint.frozen {
                 return Err(AE::Frozen);
             }
             #[cfg(feature = "native-http")]
-            if let Some(state) = &self.parts.release_state {
+            if let Some(state) = &*self.release_state {
                 let own_active = self.release_arm.as_ref().is_some_and(|arm| {
                     std::sync::Arc::ptr_eq(state, arm.state())
                         && crate::controlled_resident_loop::authority_allowed(state)
@@ -1403,10 +1452,10 @@ mod connection_authority {
                     return Err(AE::Frozen);
                 }
             }
-            if self.identity != self.parts.policy.input.identity {
+            if self.identity != self.checkpoint.policy.input.identity {
                 return Err(AE::Identity);
             }
-            self.parts
+            self.checkpoint
                 .policy
                 .check_owner(self.host())
                 .map_err(|_| AE::Policy)?;
@@ -1414,8 +1463,8 @@ mod connection_authority {
                 .host()
                 .borrow_controlled_snapshot()
                 .map_err(AE::Controlled)?;
-            if view.world().position() != self.parts.policy.input.chunk
-                || view.resources().source != self.parts.policy.input.source_budget
+            if view.world().position() != self.checkpoint.policy.input.chunk
+                || view.resources().source != self.checkpoint.policy.input.source_budget
             {
                 return Err(AE::Source);
             }
@@ -1490,12 +1539,7 @@ mod connection_authority {
             if host.policy() != profile {
                 return Err(AE::Policy);
             }
-            let authority = ResidentAuthority {
-                parts,
-                identity,
-                #[cfg(feature = "native-http")]
-                release_arm: None,
-            };
+            let authority = ResidentAuthority::project(parts, identity)?;
             authority.check_mutation()?;
             Ok(authority)
         }
@@ -1532,11 +1576,8 @@ mod connection_authority {
                 None if super::delivery_blocked(parts) => return Err(AE::Frozen),
                 None => {}
             }
-            let authority = ResidentAuthority {
-                parts,
-                identity,
-                release_arm: arm,
-            };
+            let mut authority = ResidentAuthority::project(parts, identity)?;
+            authority.release_arm = arm;
             authority.check_mutation()?;
             Ok(authority)
         }
