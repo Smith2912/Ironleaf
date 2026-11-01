@@ -705,7 +705,7 @@ fn delivered_ticket_loss_blocks_same_resident_reuse() -> Result<(), String> {
 #[test]
 fn actual_release_ticket_rejects_different_resident() -> Result<(), String> {
     let mut original = earned_resident()?;
-    let mut other = earned_resident()?;
+    let other = earned_resident()?;
     let (receiver, arm) =
         crate::controlled_resident_loop::test_channel(Instant::now() + Duration::from_secs(30));
     let binding = arm.state().clone();
