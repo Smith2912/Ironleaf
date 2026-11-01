@@ -136,11 +136,19 @@ impl SavedSourceStamp {
 pub enum PublicationOutcome {
     NeverAttempted,
     PreparationRefused,
-    Confirmed { generation: u64 },
-    VisibleUnconfirmed { generation: u64 },
-    DurableAfterDeadline { generation: u64 },
+    Confirmed {
+        generation: u64,
+    },
+    VisibleUnconfirmed {
+        generation: u64,
+    },
+    DurableAfterDeadline {
+        generation: u64,
+    },
     StoreRefusedOrUncertain,
     LostBookend,
+    /// Attached authority was dropped before its closed release completed.
+    ReleaseAbandoned,
 }
 
 /// Complete opaque retained custody. This is not permission to retry or repair.
@@ -155,6 +163,16 @@ pub struct RetainedSurvivalParts {
     confirmed_generation: Option<u64>,
     saved_stamp: Option<SavedSourceStamp>,
     frozen: bool,
+    #[cfg(feature = "native-http")]
+    release_state: Option<std::sync::Arc<crate::controlled_resident_loop::DeliveryState>>,
+}
+fn delivery_blocked(parts: &RetainedSurvivalParts) -> bool {
+    #[cfg(feature = "native-http")]
+    if let Some(state) = &parts.release_state {
+        return crate::controlled_resident_loop::blocks_user(state);
+    }
+    let _ = parts;
+    false
 }
 impl RetainedSurvivalParts {
     pub fn shared_snapshot(&self) -> Result<Option<ControlledSnapshot<'_>>, SessionError> {
@@ -186,6 +204,7 @@ impl Drop for RetainedSurvivalParts {
             .map(|view| SavedSourceStamp::observe(&view));
         if self.retain_on_drop
             || self.frozen
+            || delivery_blocked(self)
             || self.confirmed_generation.is_none()
             || self.saved_stamp.is_none()
             || current != self.saved_stamp
@@ -233,6 +252,10 @@ impl ConfirmedCheckpoint {
 pub struct ResidentSurvivalSession {
     parts: RetainedSurvivalParts,
 }
+/// Constructible only inside the resident module when acknowledging its own
+/// exact attempt and generation. This grants no admission or checkpoint right.
+#[cfg(feature = "native-http")]
+pub(crate) struct DeliveryOwnerAck(());
 impl fmt::Debug for ResidentSurvivalSession {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResidentSurvivalSession")
@@ -269,6 +292,8 @@ impl ResidentSurvivalSession {
             confirmed_generation: None,
             saved_stamp: None,
             frozen: false,
+            #[cfg(feature = "native-http")]
+            release_state: None,
         };
         let checked = (|| {
             deadline(until)?;
@@ -332,6 +357,8 @@ impl ResidentSurvivalSession {
             confirmed_generation: None,
             saved_stamp: None,
             frozen: false,
+            #[cfg(feature = "native-http")]
+            release_state: None,
         };
         let checked = (|| {
             deadline(until)?;
@@ -407,11 +434,40 @@ impl ResidentSurvivalSession {
     }
 
     pub fn is_frozen(&self) -> bool {
-        self.parts.frozen
+        self.parts.frozen || delivery_blocked(&self.parts)
     }
     pub fn last_confirmed_generation(&self) -> Option<u64> {
         self.parts.confirmed_generation
     }
+    #[cfg(feature = "native-http")]
+    pub(crate) fn reserve_release_arm(
+        &mut self,
+        arm: &crate::controlled_resident_loop::ReleaseArm,
+    ) -> Result<(), SessionError> {
+        if self.is_frozen() {
+            return Err(SessionError::Frozen);
+        }
+        self.parts.release_state = Some(arm.state().clone());
+        Ok(())
+    }
+
+    #[cfg(feature = "native-http")]
+    #[allow(dead_code)]
+    pub(crate) fn acknowledge_delivery(
+        &mut self,
+        ticket: crate::controlled_resident_loop::DeliveryTicket,
+    ) -> Result<ConfirmedCheckpoint, SessionError> {
+        if self.parts.frozen {
+            return Err(SessionError::Frozen);
+        }
+        let state = self
+            .parts
+            .release_state
+            .as_ref()
+            .ok_or(SessionError::Policy)?;
+        ticket.acknowledge_for(state, self.parts.confirmed_generation, DeliveryOwnerAck(()))
+    }
+
     pub fn outcome(&self) -> PublicationOutcome {
         self.parts.outcome
     }
@@ -424,7 +480,7 @@ impl ResidentSurvivalSession {
             .map_err(SessionError::Authority)
     }
     pub fn controlled_request(&self) -> Result<ControlledRequest, SessionError> {
-        if self.parts.frozen {
+        if self.is_frozen() {
             return Err(SessionError::Frozen);
         }
         self.parts
@@ -447,7 +503,7 @@ impl ResidentSurvivalSession {
         request: ControlledRequest,
         action: ControlledAction,
     ) -> Result<PreparedControlledInventory<'_>, SessionError> {
-        if self.parts.frozen {
+        if self.is_frozen() {
             return Err(SessionError::Frozen);
         }
         self.parts
@@ -479,6 +535,16 @@ fn freeze_parts(parts: &mut RetainedSurvivalParts, outcome: PublicationOutcome) 
 }
 
 fn checkpoint_parts(
+    parts: &mut RetainedSurvivalParts,
+    until: Instant,
+) -> Result<ConfirmedCheckpoint, SessionError> {
+    if delivery_blocked(parts) {
+        return Err(SessionError::Frozen);
+    }
+    checkpoint_parts_inner(parts, until)
+}
+
+fn checkpoint_parts_inner(
     parts: &mut RetainedSurvivalParts,
     until: Instant,
 ) -> Result<ConfirmedCheckpoint, SessionError> {
@@ -790,7 +856,6 @@ mod saved_stamp_tests {
 /// No public constructor, mutable host getter or consuming host extraction.
 pub use connection_authority::ResidentAuthority;
 mod connection_authority {
-    use super::{HostStore, SurvivalSessionPolicy};
     use ironleaf_host::{
         motion_transaction as MT,
         slice::{OperatorIntent, SliceHost, SliceOutcome},
@@ -820,11 +885,19 @@ mod connection_authority {
     use ironleaf_host::session_authority::{AuthorityError as AE, SessionAuthority};
 
     pub struct ResidentAuthority<'a> {
-        host: &'a mut SliceHost,
-        policy: &'a SurvivalSessionPolicy,
-        frozen: &'a bool,
+        parts: &'a mut super::RetainedSurvivalParts,
         identity: [u8; 16],
-        _store: &'a HostStore,
+        #[cfg(feature = "native-http")]
+        release_arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+    }
+    impl Drop for ResidentAuthority<'_> {
+        fn drop(&mut self) {
+            #[cfg(feature = "native-http")]
+            if let Some(arm) = self.release_arm.take() {
+                arm.abandon();
+                super::freeze_parts(self.parts, super::PublicationOutcome::ReleaseAbandoned);
+            }
+        }
     }
     impl core::fmt::Debug for ResidentAuthority<'_> {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -832,6 +905,33 @@ mod connection_authority {
         }
     }
     impl ResidentAuthority<'_> {
+        fn host(&self) -> &SliceHost {
+            self.parts
+                .owner
+                .as_ref()
+                .expect("borrowed resident owner exists")
+        }
+        fn host_mut(&mut self) -> &mut SliceHost {
+            self.parts
+                .owner
+                .as_mut()
+                .expect("borrowed resident owner exists")
+        }
+        #[cfg(all(test, feature = "native-http"))]
+        pub(super) fn attach_test_arm(
+            &mut self,
+            arm: crate::controlled_resident_loop::ReleaseArm,
+        ) -> Result<(), AE> {
+            if self.release_arm.is_some() || super::delivery_blocked(self.parts) {
+                return Err(AE::Policy);
+            }
+            self.parts.release_state = Some(arm.state().clone());
+            if !arm.attach() {
+                return Err(AE::Policy);
+            }
+            self.release_arm = Some(arm);
+            Ok(())
+        }
         /// Check only the resident resource profile against the declared
         /// bindings. This does not qualify native IDs or effective item rules.
         #[cfg(any(feature = "native-http", test))]
@@ -841,7 +941,7 @@ mod connection_authority {
         ) -> Result<(), AE> {
             self.check_mutation()?;
             let view = self
-                .host
+                .host()
                 .borrow_controlled_snapshot()
                 .map_err(AE::Controlled)?;
             if view.config().profile() != bindings.profile() {
@@ -852,10 +952,74 @@ mod connection_authority {
     }
     impl SessionAuthority for ResidentAuthority<'_> {
         fn end_controlled_connection(&mut self) -> Result<(), AE> {
+            #[cfg(feature = "native-http")]
+            if self.release_arm.is_some() {
+                return Err(AE::Policy);
+            }
             self.check_mutation()?;
-            self.host
+            self.host_mut()
                 .end_controlled_connection()
                 .map_err(AE::Controlled)
+        }
+        #[cfg(feature = "native-http")]
+        fn end_on_closed_release(
+            &mut self,
+            _proof: ironleaf_host::diagnostic_connection::ClosedReleaseProof<'_, Self>,
+        ) -> Result<(), AE> {
+            if self.release_arm.is_none() {
+                return self.end_controlled_connection();
+            }
+            self.check_mutation()?;
+            if !self.release_arm.as_ref().is_some_and(|arm| arm.begin_end()) {
+                super::freeze_parts(self.parts, super::PublicationOutcome::ReleaseAbandoned);
+                return Err(AE::Policy);
+            }
+            if let Err(error) = self
+                .host_mut()
+                .end_controlled_connection()
+                .map_err(AE::Controlled)
+            {
+                if let Some(arm) = self.release_arm.as_ref() {
+                    arm.end_failed();
+                }
+                return Err(error);
+            }
+            let deadline = self.release_arm.as_ref().and_then(|arm| arm.begin_save());
+            let Some(deadline) = deadline else {
+                super::freeze_parts(self.parts, super::PublicationOutcome::ReleaseAbandoned);
+                if let Some(arm) = self.release_arm.take() {
+                    arm.abandon();
+                }
+                return Ok(());
+            };
+            let own_saving = self.release_arm.as_ref().is_some_and(|arm| {
+                self.parts.release_state.as_ref().is_some_and(|state| {
+                    std::sync::Arc::ptr_eq(state, arm.state())
+                        && crate::controlled_resident_loop::saving(state)
+                })
+            });
+            if !own_saving {
+                super::freeze_parts(self.parts, super::PublicationOutcome::ReleaseAbandoned);
+                if let Some(arm) = self.release_arm.take() {
+                    arm.abandon();
+                }
+                return Ok(());
+            }
+            let result = super::checkpoint_parts_inner(self.parts, deadline);
+            if result.is_err() {
+                self.parts.frozen = true;
+                self.parts.store.retain_reconciliation_marker();
+            }
+            let delivered = self
+                .release_arm
+                .as_ref()
+                .is_some_and(|arm| arm.finish(result));
+            if !delivered {
+                self.parts.frozen = true;
+                self.parts.store.retain_reconciliation_marker();
+            }
+            drop(self.release_arm.take());
+            Ok(())
         }
         fn legacy_intent(&mut self, intent: OperatorIntent) -> Result<SliceOutcome, AE> {
             let _ = intent;
@@ -864,15 +1028,15 @@ mod connection_authority {
         }
         fn borrow_controlled_snapshot(&self) -> Result<ControlledSnapshot<'_>, AE> {
             self.check_mutation()?;
-            SliceHost::borrow_controlled_snapshot(self.host).map_err(AE::Controlled)
+            SliceHost::borrow_controlled_snapshot(self.host()).map_err(AE::Controlled)
         }
         fn controlled_request(&self) -> Result<ControlledRequest, AE> {
             self.check_mutation()?;
-            SliceHost::controlled_request(self.host).map_err(AE::Controlled)
+            SliceHost::controlled_request(self.host()).map_err(AE::Controlled)
         }
         fn controlled_recipe_preview(&self) -> Result<Option<MatchedRecipe>, AE> {
             self.check_mutation()?;
-            SliceHost::controlled_recipe_preview(self.host).map_err(AE::Controlled)
+            SliceHost::controlled_recipe_preview(self.host()).map_err(AE::Controlled)
         }
         fn prepare_controlled_inventory(
             &mut self,
@@ -880,12 +1044,12 @@ mod connection_authority {
             action: ControlledAction,
         ) -> Result<PreparedControlledInventory<'_>, AE> {
             self.check_mutation()?;
-            SliceHost::prepare_controlled_inventory(self.host, request, action)
+            SliceHost::prepare_controlled_inventory(self.host_mut(), request, action)
                 .map_err(AE::Controlled)
         }
         fn controlled_mining_progress(&self) -> Result<MiningProgress, AE> {
             self.check_mutation()?;
-            SliceHost::controlled_mining_progress(self.host).map_err(AE::Controlled)
+            SliceHost::controlled_mining_progress(self.host()).map_err(AE::Controlled)
         }
         fn prepare_controlled_start<'a>(
             &'a self,
@@ -906,7 +1070,7 @@ mod connection_authority {
             target: BlockPos,
         ) -> Result<PreparedMiningChange<'a>, AE> {
             self.check_mutation()?;
-            SliceHost::prepare_controlled_pending_finish(self.host, progress, sequence, target)
+            SliceHost::prepare_controlled_pending_finish(self.host(), progress, sequence, target)
                 .map_err(AE::Controlled)
         }
         fn prepare_controlled_cancel<'a>(
@@ -916,7 +1080,7 @@ mod connection_authority {
             target: BlockPos,
         ) -> Result<PreparedMiningChange<'a>, AE> {
             self.check_mutation()?;
-            SliceHost::prepare_controlled_cancel(self.host, progress, sequence, target)
+            SliceHost::prepare_controlled_cancel(self.host(), progress, sequence, target)
                 .map_err(AE::Controlled)
         }
         fn prepare_controlled_harvest<'a>(
@@ -927,8 +1091,14 @@ mod connection_authority {
             target: BlockPos,
         ) -> Result<PreparedControlledInventory<'a>, AE> {
             self.check_mutation()?;
-            SliceHost::prepare_controlled_harvest(self.host, progress, request, sequence, target)
-                .map_err(AE::Controlled)
+            SliceHost::prepare_controlled_harvest(
+                self.host_mut(),
+                progress,
+                request,
+                sequence,
+                target,
+            )
+            .map_err(AE::Controlled)
         }
         fn prepare_controlled_pickup<'a>(
             &'a mut self,
@@ -937,7 +1107,7 @@ mod connection_authority {
             id: u64,
         ) -> Result<PreparedControlledInventory<'a>, AE> {
             self.check_mutation()?;
-            SliceHost::prepare_controlled_pickup(self.host, progress, request, id)
+            SliceHost::prepare_controlled_pickup(self.host_mut(), progress, request, id)
                 .map_err(AE::Controlled)
         }
         fn prepare_controlled_placement<'a>(
@@ -951,7 +1121,13 @@ mod connection_authority {
         ) -> Result<PreparedControlledInventory<'a>, AE> {
             self.check_mutation()?;
             SliceHost::prepare_controlled_placement(
-                self.host, progress, request, sequence, support, face, offhand,
+                self.host_mut(),
+                progress,
+                request,
+                sequence,
+                support,
+                face,
+                offhand,
             )
             .map_err(AE::Controlled)
         }
@@ -961,7 +1137,7 @@ mod connection_authority {
         fn ground_items(&self) -> Result<&[GroundItem], AE> {
             self.check_mutation()?;
             Ok(self
-                .host
+                .host()
                 .borrow_controlled_snapshot()
                 .map_err(AE::Controlled)?
                 .ground()
@@ -1087,20 +1263,20 @@ mod connection_authority {
             Err(AE::Mode)
         }
         fn motion_snapshot(&self) -> Option<MotionSnapshot> {
-            SliceHost::motion_snapshot(self.host)
+            SliceHost::motion_snapshot(self.host())
         }
         fn motion_profile(&self) -> Option<MotionProfile> {
-            SliceHost::motion_profile(self.host)
+            SliceHost::motion_profile(self.host())
         }
         fn motion_tick(&self) -> Option<u64> {
-            SliceHost::motion_tick(self.host)
+            SliceHost::motion_tick(self.host())
         }
         fn prepare_motion_controls(
             &mut self,
             controls: GroundControls,
         ) -> Result<PreparedMotionChange<'_>, AE> {
             self.check_mutation()?;
-            SliceHost::prepare_motion_controls(self.host, controls).map_err(AE::Model)
+            SliceHost::prepare_motion_controls(self.host_mut(), controls).map_err(AE::Model)
         }
         fn prepare_motion_step(
             &mut self,
@@ -1155,27 +1331,27 @@ mod connection_authority {
             Err(AE::Mode)
         }
         fn policy(&self) -> ironleaf_session_policy::SessionPolicy {
-            SliceHost::policy(self.host)
+            SliceHost::policy(self.host())
         }
         fn editor(&self) -> &ChunkEditor {
-            SliceHost::editor(self.host)
+            SliceHost::editor(self.host())
         }
         fn context(&self) -> FlatContext {
-            SliceHost::context(self.host)
+            SliceHost::context(self.host())
         }
         fn actor(&self) -> Result<ActorView<'_>, AE> {
             self.check_mutation()?;
 
-            SliceHost::actor(self.host).map_err(AE::Actor)
+            SliceHost::actor(self.host()).map_err(AE::Actor)
         }
         fn cursor(&self) -> Option<Stack> {
-            SliceHost::cursor(self.host)
+            SliceHost::cursor(self.host())
         }
         fn inventory_layout(&self) -> InventoryLayout {
-            SliceHost::inventory_layout(self.host)
+            SliceHost::inventory_layout(self.host())
         }
         fn inventory_session_revision(&self) -> u64 {
-            SliceHost::inventory_session_revision(self.host)
+            SliceHost::inventory_session_revision(self.host())
         }
         fn prepare_inventory(
             &mut self,
@@ -1202,31 +1378,44 @@ mod connection_authority {
             Err(AE::Mode)
         }
         fn position(&self) -> [f64; 3] {
-            SliceHost::position(self.host)
+            SliceHost::position(self.host())
         }
         fn fill_state(&self) -> BlockState {
-            SliceHost::fill_state(self.host)
+            SliceHost::fill_state(self.host())
         }
         fn starter_item(&self) -> ItemId {
-            SliceHost::starter_item(self.host)
+            SliceHost::starter_item(self.host())
         }
         fn network_input(&self, _input: &[u8]) -> Result<(), AE> {
-            SliceHost::network_input(self.host, _input).map_err(AE::Network)
+            SliceHost::network_input(self.host(), _input).map_err(AE::Network)
         }
         fn check_mutation(&self) -> Result<(), AE> {
-            if *self.frozen {
+            if self.parts.frozen {
                 return Err(AE::Frozen);
             }
-            if self.identity != self.policy.input.identity {
+            #[cfg(feature = "native-http")]
+            if let Some(state) = &self.parts.release_state {
+                let own_active = self.release_arm.as_ref().is_some_and(|arm| {
+                    std::sync::Arc::ptr_eq(state, arm.state())
+                        && crate::controlled_resident_loop::authority_allowed(state)
+                });
+                if crate::controlled_resident_loop::blocks_user(state) && !own_active {
+                    return Err(AE::Frozen);
+                }
+            }
+            if self.identity != self.parts.policy.input.identity {
                 return Err(AE::Identity);
             }
-            self.policy.check_owner(self.host).map_err(|_| AE::Policy)?;
+            self.parts
+                .policy
+                .check_owner(self.host())
+                .map_err(|_| AE::Policy)?;
             let view = self
-                .host
+                .host()
                 .borrow_controlled_snapshot()
                 .map_err(AE::Controlled)?;
-            if view.world().position() != self.policy.input.chunk
-                || view.resources().source != self.policy.input.source_budget
+            if view.world().position() != self.parts.policy.input.chunk
+                || view.resources().source != self.parts.policy.input.source_budget
             {
                 return Err(AE::Source);
             }
@@ -1239,7 +1428,7 @@ mod connection_authority {
             intent: MT::CurrentCorrection,
         ) -> Result<MT::PreparedCurrentCorrection<'op>, AE> {
             self.check_mutation()?;
-            MT::prepare_current_correction(self.host, pending, rotation, intent)
+            MT::prepare_current_correction(self.host(), pending, rotation, intent)
                 .map_err(AE::Correction)
         }
         fn prepare_motion_ack<'op>(
@@ -1248,7 +1437,7 @@ mod connection_authority {
             value: ironleaf_java::teleport::TeleportAccept,
         ) -> Result<MT::PreparedMotionAck<'op>, AE> {
             self.check_mutation()?;
-            MT::prepare_motion_ack(self.host, pending, value).map_err(AE::Correction)
+            MT::prepare_motion_ack(self.host(), pending, value).map_err(AE::Correction)
         }
         fn prepare_controlled_start_in_motion<'op>(
             &'op self,
@@ -1257,7 +1446,7 @@ mod connection_authority {
             target: BlockPos,
         ) -> Result<MP::PreparedMiningChange<'op>, AE> {
             self.check_mutation()?;
-            SliceHost::prepare_controlled_start_in_motion(self.host, progress, sequence, target)
+            SliceHost::prepare_controlled_start_in_motion(self.host(), progress, sequence, target)
                 .map_err(AE::Controlled)
         }
         fn prepare_controlled_motion_step_with_mining<'op>(
@@ -1271,7 +1460,7 @@ mod connection_authority {
         ) -> Result<F::PreparedSurvivalMiningMotion<'op>, AE> {
             self.check_mutation()?;
             SliceHost::prepare_controlled_motion_step_with_mining(
-                self.host,
+                self.host_mut(),
                 progress,
                 revisions,
                 next_tick,
@@ -1291,7 +1480,7 @@ mod connection_authority {
             profile: ironleaf_session_policy::SessionPolicy,
         ) -> Result<ResidentAuthority<'_>, AE> {
             let parts = &mut self.parts;
-            if parts.frozen {
+            if parts.frozen || super::delivery_blocked(parts) {
                 return Err(AE::Frozen);
             }
             if identity != parts.policy.input.identity {
@@ -1302,24 +1491,54 @@ mod connection_authority {
                 return Err(AE::Policy);
             }
             let authority = ResidentAuthority {
-                host,
-                policy: &parts.policy,
-                frozen: &parts.frozen,
+                parts,
                 identity,
-                _store: &parts.store,
+                #[cfg(feature = "native-http")]
+                release_arm: None,
             };
             authority.check_mutation()?;
             Ok(authority)
         }
         #[cfg(feature = "native-http")]
-        pub(crate) fn borrow_authenticated<'a>(
+        pub(crate) fn borrow_authenticated_with_release_arm<'a>(
             &'a mut self,
             evidence: &ironleaf_auth_admission_candidate::BoundedSessionOwner<'_>,
+            arm: Option<crate::controlled_resident_loop::ReleaseArm>,
         ) -> Result<ResidentAuthority<'a>, AE> {
             evidence.check().map_err(|_| AE::Identity)?;
             let identity = evidence.uuid().map_err(|_| AE::Identity)?;
             let profile = evidence.profile().map_err(|_| AE::Policy)?;
-            self.borrow_checked(identity, profile)
+            let parts = &mut self.parts;
+            if parts.frozen {
+                return Err(AE::Frozen);
+            }
+            if identity != parts.policy.input.identity {
+                return Err(AE::Identity);
+            }
+            if parts.owner.as_ref().ok_or(AE::Frozen)?.policy() != profile {
+                return Err(AE::Policy);
+            }
+            match &arm {
+                Some(arm) => {
+                    if !parts
+                        .release_state
+                        .as_ref()
+                        .is_some_and(|state| std::sync::Arc::ptr_eq(state, arm.state()))
+                        || !arm.attach()
+                    {
+                        return Err(AE::Policy);
+                    }
+                }
+                None if super::delivery_blocked(parts) => return Err(AE::Frozen),
+                None => {}
+            }
+            let authority = ResidentAuthority {
+                parts,
+                identity,
+                release_arm: arm,
+            };
+            authority.check_mutation()?;
+            Ok(authority)
         }
     }
 }

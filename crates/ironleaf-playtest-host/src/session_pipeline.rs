@@ -600,6 +600,36 @@ pub async fn run_bounded_controlled<'a, 'r>(
     ),
     AdmissionError,
 > {
+    run_bounded_controlled_with_release_arm(
+        owner,
+        configuration,
+        resident,
+        membership,
+        plan,
+        credits,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
+    owner: &'a mut ConnectionAdmissionOwner,
+    configuration: ConfigurationExchange,
+    resident: &'r mut crate::survival_session::ResidentSurvivalSession,
+    membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+    plan: crate::assembly::ControlledConnectionPlan,
+    credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+    arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+) -> Result<
+    (
+        ironleaf_host::diagnostic_connection::BoundedConnection<
+            BoundedEncryptedTransport<'a>,
+            crate::survival_session::ResidentAuthority<'r>,
+        >,
+        [u8; 16],
+    ),
+    AdmissionError,
+> {
     if !configuration.is_initial_output_boundary() {
         return Err(AdmissionError::Input);
     }
@@ -611,7 +641,7 @@ pub async fn run_bounded_controlled<'a, 'r>(
     let (bindings, wire) = crate::assembly::qualified_controlled_bindings()?;
     let expected_configuration = qualified_controlled_configuration_plan()?;
     let authority = resident
-        .borrow_authenticated(&evidence)
+        .borrow_authenticated_with_release_arm(&evidence, arm)
         .map_err(|_| AdmissionError::Mismatch)?;
     authority
         .check_binding_profile(&bindings)
@@ -692,6 +722,7 @@ pub async fn run_controlled_session<'a, 'r>(
         plan,
         credits,
         stop,
+        None,
     )
     .await
 }
@@ -828,6 +859,25 @@ pub async fn run_controlled_socket<'a, 'r>(
     >,
     ControlledSocketEntryError,
 > {
+    run_controlled_socket_with_release_arm(slot, resident, input, membership, credits, stop, None)
+        .await
+}
+
+pub(crate) async fn run_controlled_socket_with_release_arm<'a, 'r>(
+    slot: &'a mut Option<DeclaredAdmission>,
+    resident: &'r mut crate::survival_session::ResidentSurvivalSession,
+    input: ControlledSocketInput,
+    membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+    credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+    stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+    arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+) -> Result<
+    ControlledConnectionOutcome<
+        BoundedEncryptedTransport<'a>,
+        crate::survival_session::ResidentAuthority<'r>,
+    >,
+    ControlledSocketEntryError,
+> {
     if slot.is_some() {
         return Err(ControlledSocketEntryError::Occupied);
     }
@@ -866,6 +916,7 @@ pub async fn run_controlled_socket<'a, 'r>(
         input.plan,
         credits,
         stop,
+        arm,
     )
     .await)
 }

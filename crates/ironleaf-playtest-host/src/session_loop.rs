@@ -148,6 +148,7 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     plan: crate::assembly::ControlledConnectionPlan,
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+    arm: Option<crate::controlled_resident_loop::ReleaseArm>,
 ) -> ControlledConnectionOutcome<
     session_pipeline::BoundedEncryptedTransport<'a>,
     crate::survival_session::ResidentAuthority<'r>,
@@ -174,13 +175,14 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     // Only the authentication transfer keeps the existing dropping supervision.
     // Once a connection is returned, every ordinary error retains it through
     // explicit close/release; never supervise the connection-owning tail.
-    let transfer = session_pipeline::run_bounded_controlled(
+    let transfer = session_pipeline::run_bounded_controlled_with_release_arm(
         owner,
         configuration,
         resident,
         membership,
         plan,
         credits,
+        arm,
     );
     let transferred = if let Some(stop) = stop {
         match ironleaf_attempt_budget_candidate::AttemptBudget::new(

@@ -2,6 +2,8 @@
 //! Gameplay admission remains closed pending runtime/cleanup qualification.
 pub mod assembly;
 pub mod config;
+#[cfg(feature = "native-http")]
+mod controlled_resident_loop;
 pub mod gameplay_mode;
 #[cfg(test)]
 mod gameplay_selection_tests;

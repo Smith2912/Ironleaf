@@ -1,0 +1,326 @@
+//! Private, single-attempt delivery gate. No frontend is enabled here.
+use crate::{
+    launch::LaunchError,
+    session_pipeline::{
+        BoundedEncryptedTransport, ControlledConnectionOutcome, ControlledSocketEntryError,
+        ControlledSocketInput, DeclaredAdmission,
+    },
+    survival_session::{
+        ConfirmedCheckpoint, ResidentAuthority, ResidentSurvivalSession, SessionError,
+    },
+};
+use ironleaf_attempt_budget_candidate::Cancellation;
+use ironleaf_auth_admission_candidate::AdmissionError;
+use ironleaf_host::{
+    candidate_bootstrap::BootstrapError, diagnostic_connection::BoundedConnection,
+    uuid_allowlist::UuidAllowlist,
+};
+use ironleaf_integration::section_projection::ProjectionCredits;
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::Instant,
+};
+
+const RESERVED: u8 = 0;
+const ATTACHED: u8 = 1;
+const ENDING: u8 = 2;
+const SAVING: u8 = 3;
+const AWAITING_ACK: u8 = 4;
+const ACKNOWLEDGED: u8 = 5;
+const CANCELLED: u8 = 6;
+const FAILED: u8 = 7;
+
+pub(crate) struct DeliveryState(AtomicU8);
+pub(crate) fn blocks_user(state: &Arc<DeliveryState>) -> bool {
+    !matches!(state.0.load(Ordering::Acquire), ACKNOWLEDGED | CANCELLED)
+}
+pub(crate) fn authority_allowed(state: &Arc<DeliveryState>) -> bool {
+    matches!(state.0.load(Ordering::Acquire), ATTACHED | ENDING)
+}
+pub(crate) fn saving(state: &Arc<DeliveryState>) -> bool {
+    state.0.load(Ordering::Acquire) == SAVING
+}
+fn abandon(state: &Arc<DeliveryState>) {
+    loop {
+        let old = state.0.load(Ordering::Acquire);
+        let next = match old {
+            RESERVED => CANCELLED,
+            ATTACHED | ENDING | SAVING | AWAITING_ACK => FAILED,
+            _ => return,
+        };
+        if state
+            .0
+            .compare_exchange(old, next, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+struct Shared {
+    state: Arc<DeliveryState>,
+    result: RefCell<Option<Result<ConfirmedCheckpoint, SessionError>>>,
+    deadline: Instant,
+}
+pub(crate) struct ReleaseArm(Rc<Shared>);
+pub(crate) struct ReleaseReceiver {
+    shared: Rc<Shared>,
+    transferred: bool,
+}
+#[must_use]
+pub(crate) struct DeliveryTicket {
+    state: Arc<DeliveryState>,
+    checkpoint: ConfirmedCheckpoint,
+    acknowledged: bool,
+}
+impl Drop for DeliveryTicket {
+    fn drop(&mut self) {
+        if !self.acknowledged {
+            abandon(&self.state);
+        }
+    }
+}
+impl DeliveryTicket {
+    pub(crate) fn acknowledge_for(
+        mut self,
+        owner: &Arc<DeliveryState>,
+        generation: Option<u64>,
+        _capability: crate::survival_session::DeliveryOwnerAck,
+    ) -> Result<ConfirmedCheckpoint, SessionError> {
+        if self.acknowledged
+            || !Arc::ptr_eq(owner, &self.state)
+            || generation != Some(self.checkpoint.generation())
+        {
+            return Err(SessionError::Policy);
+        }
+        if self
+            .state
+            .0
+            .compare_exchange(
+                AWAITING_ACK,
+                ACKNOWLEDGED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return Err(SessionError::Policy);
+        }
+        self.acknowledged = true;
+        Ok(self.checkpoint)
+    }
+}
+fn channel(deadline: Instant) -> (ReleaseReceiver, ReleaseArm) {
+    let shared = Rc::new(Shared {
+        state: Arc::new(DeliveryState(AtomicU8::new(RESERVED))),
+        result: RefCell::new(None),
+        deadline,
+    });
+    (
+        ReleaseReceiver {
+            shared: shared.clone(),
+            transferred: false,
+        },
+        ReleaseArm(shared),
+    )
+}
+#[cfg(test)]
+pub(crate) fn test_channel(deadline: Instant) -> (ReleaseReceiver, ReleaseArm) {
+    channel(deadline)
+}
+impl Drop for ReleaseReceiver {
+    fn drop(&mut self) {
+        if !self.transferred {
+            abandon(&self.shared.state);
+        }
+    }
+}
+impl ReleaseReceiver {
+    pub(crate) fn take(mut self) -> Option<Result<DeliveryTicket, SessionError>> {
+        let result = self.shared.result.try_borrow_mut().ok()?.take()?;
+        match result {
+            Ok(checkpoint) => {
+                if self.shared.state.0.load(Ordering::Acquire) != AWAITING_ACK {
+                    return None;
+                }
+                self.transferred = true;
+                Some(Ok(DeliveryTicket {
+                    state: self.shared.state.clone(),
+                    checkpoint,
+                    acknowledged: false,
+                }))
+            }
+            Err(error) => {
+                self.transferred = true;
+                Some(Err(error))
+            }
+        }
+    }
+}
+impl ReleaseArm {
+    pub(crate) fn state(&self) -> &Arc<DeliveryState> {
+        &self.0.state
+    }
+    pub(crate) fn attach(&self) -> bool {
+        self.0
+            .state
+            .0
+            .compare_exchange(RESERVED, ATTACHED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+    pub(crate) fn begin_end(&self) -> bool {
+        self.0
+            .state
+            .0
+            .compare_exchange(ATTACHED, ENDING, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+    pub(crate) fn end_failed(&self) {
+        let _ =
+            self.0
+                .state
+                .0
+                .compare_exchange(ENDING, ATTACHED, Ordering::AcqRel, Ordering::Acquire);
+    }
+    pub(crate) fn begin_save(&self) -> Option<Instant> {
+        self.0
+            .state
+            .0
+            .compare_exchange(ENDING, SAVING, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        Some(self.0.deadline)
+    }
+    pub(crate) fn finish(&self, result: Result<ConfirmedCheckpoint, SessionError>) -> bool {
+        let Ok(mut slot) = self.0.result.try_borrow_mut() else {
+            abandon(&self.0.state);
+            return false;
+        };
+        if slot.is_some() || self.0.state.0.load(Ordering::Acquire) != SAVING {
+            abandon(&self.0.state);
+            return false;
+        }
+        let target = if result.is_ok() { AWAITING_ACK } else { FAILED };
+        *slot = Some(result);
+        if self
+            .0
+            .state
+            .0
+            .compare_exchange(SAVING, target, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            abandon(&self.0.state);
+            return false;
+        }
+        true
+    }
+    pub(crate) fn abandon(&self) {
+        abandon(&self.0.state);
+    }
+}
+impl Drop for ReleaseArm {
+    fn drop(&mut self) {
+        if self.0.state.0.load(Ordering::Acquire) != AWAITING_ACK {
+            abandon(&self.0.state);
+        }
+    }
+}
+
+#[must_use]
+#[allow(dead_code, clippy::large_enum_variant)]
+pub(crate) enum ControlledResidentAttempt<'a, 'r> {
+    AdmissionRefused(AdmissionError),
+    Released {
+        session_result: Result<(), LaunchError>,
+        checkpoint: Option<Result<DeliveryTicket, SessionError>>,
+    },
+    Blocked(Blocked<'a, 'r>),
+}
+
+#[allow(dead_code)]
+#[derive(Debug)]
+pub(crate) enum ControlledResidentEntryError {
+    Resident(SessionError),
+    Socket(ControlledSocketEntryError),
+}
+/// Connection and receiver remain together and cannot be separately extracted.
+#[allow(dead_code)]
+pub(crate) struct Blocked<'a, 'r> {
+    connection: BoundedConnection<BoundedEncryptedTransport<'a>, ResidentAuthority<'r>>,
+    receiver: ReleaseReceiver,
+    error: Option<BootstrapError>,
+    session_result: Result<(), LaunchError>,
+}
+impl<'a, 'r> Blocked<'a, 'r> {
+    /// Retry only the original closed-release operation, preserving all owned
+    /// connection and receiver state if the release is still blocked.
+    #[allow(dead_code)]
+    pub(crate) fn retry(self) -> ControlledResidentAttempt<'a, 'r> {
+        let Self {
+            connection,
+            receiver,
+            session_result,
+            ..
+        } = self;
+        match connection.release_closed() {
+            Ok(()) => ControlledResidentAttempt::Released {
+                session_result,
+                checkpoint: receiver.take(),
+            },
+            Err((connection, error)) => ControlledResidentAttempt::Blocked(Self {
+                connection,
+                receiver,
+                error,
+                session_result,
+            }),
+        }
+    }
+}
+#[allow(dead_code, clippy::too_many_arguments)]
+pub(crate) async fn run_one<'a, 'r>(
+    slot: &'a mut Option<DeclaredAdmission>,
+    resident: &'r mut ResidentSurvivalSession,
+    input: ControlledSocketInput,
+    membership: &UuidAllowlist,
+    credits: &mut ProjectionCredits,
+    stop: Option<&Cancellation>,
+) -> Result<ControlledResidentAttempt<'a, 'r>, ControlledResidentEntryError> {
+    let (receiver, arm) = channel(input.whole_deadline);
+    resident
+        .reserve_release_arm(&arm)
+        .map_err(ControlledResidentEntryError::Resident)?;
+    let outcome = crate::session_pipeline::run_controlled_socket_with_release_arm(
+        slot,
+        resident,
+        input,
+        membership,
+        credits,
+        stop,
+        Some(arm),
+    )
+    .await
+    .map_err(ControlledResidentEntryError::Socket)?;
+    Ok(match outcome {
+        ControlledConnectionOutcome::AdmissionRefused(error) => {
+            ControlledResidentAttempt::AdmissionRefused(error)
+        }
+        ControlledConnectionOutcome::Released { result } => ControlledResidentAttempt::Released {
+            session_result: result,
+            checkpoint: receiver.take(),
+        },
+        ControlledConnectionOutcome::ReleaseBlocked {
+            connection,
+            error,
+            result,
+        } => ControlledResidentAttempt::Blocked(Blocked {
+            connection,
+            receiver,
+            error,
+            session_result: result,
+        }),
+    })
+}

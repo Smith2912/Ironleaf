@@ -452,6 +452,19 @@ fn inject(
 fn connect(
     resident: &mut ResidentSurvivalSession,
 ) -> Result<(Connection<'_>, Rc<RefCell<Trace>>), String> {
+    #[cfg(feature = "native-http")]
+    {
+        connect_impl(resident, None)
+    }
+    #[cfg(not(feature = "native-http"))]
+    {
+        connect_impl(resident)
+    }
+}
+fn connect_impl(
+    resident: &mut ResidentSurvivalSession,
+    #[cfg(feature = "native-http")] arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+) -> Result<(Connection<'_>, Rc<RefCell<Trace>>), String> {
     let profile = resident.shared_snapshot().map_err(show)?.config().profile();
     let states: Vec<_> = [0, 10, 11, 12, 13, 14, 99]
         .map(|state| StateMapping {
@@ -465,6 +478,14 @@ fn connect(
     let authority = resident
         .borrow_checked([92; 16], ironleaf_session_policy::SessionPolicy::Railway60)
         .map_err(show)?;
+    #[cfg(feature = "native-http")]
+    let authority = {
+        let mut authority = authority;
+        if let Some(arm) = arm {
+            authority.attach_test_arm(arm).map_err(show)?;
+        }
+        authority
+    };
     let bootstrap = CandidateBootstrap::new_controlled_motion(
         authority,
         bindings,
@@ -536,6 +557,174 @@ fn connect(
     assert!(connection.bootstrap().ready_for_actions());
     assert_eq!(trace.borrow().play, 1);
     Ok((connection, trace))
+}
+
+#[cfg(feature = "native-http")]
+#[test]
+fn preattachment_arm_loss_disarms_without_freezing() -> Result<(), String> {
+    let mut resident = earned_resident()?;
+    let (receiver, arm) =
+        crate::controlled_resident_loop::test_channel(Instant::now() + Duration::from_secs(30));
+    resident.reserve_release_arm(&arm).map_err(show)?;
+    assert!(resident.is_frozen());
+    drop(arm);
+    drop(receiver);
+    assert!(!resident.is_frozen());
+    assert_eq!(resident.outcome(), PublicationOutcome::NeverAttempted);
+    assert_eq!(resident.last_confirmed_generation(), None);
+    Ok(())
+}
+
+#[cfg(feature = "native-http")]
+#[test]
+fn attached_authority_drop_freezes_without_checkpoint() -> Result<(), String> {
+    let mut resident = earned_resident()?;
+    let (receiver, arm) =
+        crate::controlled_resident_loop::test_channel(Instant::now() + Duration::from_secs(30));
+    let (connection, _trace) = connect_impl(&mut resident, Some(arm))?;
+    drop(connection);
+    drop(receiver);
+    assert!(resident.is_frozen());
+    assert_eq!(resident.outcome(), PublicationOutcome::ReleaseAbandoned);
+    assert_eq!(resident.last_confirmed_generation(), None);
+    assert!(matches!(
+        resident.controlled_request(),
+        Err(SessionError::Frozen)
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "native-http")]
+#[test]
+fn armed_raw_end_cannot_checkpoint_or_release() -> Result<(), String> {
+    let mut resident = earned_resident()?;
+    let (receiver, arm) =
+        crate::controlled_resident_loop::test_channel(Instant::now() + Duration::from_secs(30));
+    {
+        let mut authority = resident
+            .borrow_checked([92; 16], ironleaf_session_policy::SessionPolicy::Railway60)
+            .map_err(show)?;
+        authority.attach_test_arm(arm).map_err(show)?;
+        assert!(matches!(
+            SessionAuthority::end_controlled_connection(&mut authority),
+            Err(AuthorityError::Policy)
+        ));
+    }
+    drop(receiver);
+    assert!(resident.is_frozen());
+    assert_eq!(resident.last_confirmed_generation(), None);
+    Ok(())
+}
+
+#[cfg(feature = "native-http")]
+#[test]
+fn actual_closed_release_checkpoints_or_preserves_unconfirmed_custody() -> Result<(), String> {
+    let mut resident = earned_resident()?;
+    let (receiver, arm) =
+        crate::controlled_resident_loop::test_channel(Instant::now() + Duration::from_secs(30));
+    let (connection, _trace) = connect_impl(&mut resident, Some(arm))?;
+    let (mut connection, error) = connection
+        .release_closed()
+        .err()
+        .ok_or("open release succeeded")?;
+    assert!(error.is_none());
+    connection.close();
+    connection
+        .release_closed()
+        .map_err(|(_, error)| show(error))?;
+    let delivered = receiver.take().ok_or("missing checkpoint result")?;
+    #[cfg(unix)]
+    {
+        let ticket = delivered.map_err(show)?;
+        assert!(resident.is_frozen());
+        let checkpoint = resident.acknowledge_delivery(ticket).map_err(show)?;
+        assert_eq!(
+            resident.last_confirmed_generation(),
+            Some(checkpoint.generation())
+        );
+        assert!(!resident.is_frozen());
+    }
+    #[cfg(not(unix))]
+    {
+        assert!(matches!(delivered, Err(SessionError::Unconfirmed)));
+        assert!(resident.is_frozen());
+        assert_eq!(resident.last_confirmed_generation(), None);
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "native-http", unix))]
+#[test]
+fn receiver_loss_after_checkpoint_blocks_reuse() -> Result<(), String> {
+    let mut resident = earned_resident()?;
+    let (receiver, arm) =
+        crate::controlled_resident_loop::test_channel(Instant::now() + Duration::from_secs(30));
+    let (mut connection, _trace) = connect_impl(&mut resident, Some(arm))?;
+    connection.close();
+    connection
+        .release_closed()
+        .map_err(|(_, error)| show(error))?;
+    assert!(resident.last_confirmed_generation().is_some());
+    drop(receiver);
+    assert!(resident.is_frozen());
+    assert!(matches!(
+        resident.controlled_request(),
+        Err(SessionError::Frozen)
+    ));
+    Ok(())
+}
+
+#[cfg(all(feature = "native-http", unix))]
+#[test]
+fn delivered_ticket_loss_blocks_same_resident_reuse() -> Result<(), String> {
+    let mut resident = earned_resident()?;
+    let (receiver, arm) =
+        crate::controlled_resident_loop::test_channel(Instant::now() + Duration::from_secs(30));
+    let (mut connection, _trace) = connect_impl(&mut resident, Some(arm))?;
+    connection.close();
+    connection
+        .release_closed()
+        .map_err(|(_, error)| show(error))?;
+    let ticket = receiver
+        .take()
+        .ok_or("missing checkpoint result")?
+        .map_err(show)?;
+    drop(ticket);
+    assert!(resident.is_frozen());
+    assert!(matches!(
+        resident.controlled_request(),
+        Err(SessionError::Frozen)
+    ));
+    assert!(matches!(
+        resident.checkpoint(Instant::now() + Duration::from_secs(30)),
+        Err(SessionError::Frozen)
+    ));
+    Ok(())
+}
+
+#[cfg(all(feature = "native-http", unix))]
+#[test]
+fn delivery_ticket_cannot_acknowledge_different_resident() -> Result<(), String> {
+    let mut original = earned_resident()?;
+    let mut other = earned_resident()?;
+    let (receiver, arm) =
+        crate::controlled_resident_loop::test_channel(Instant::now() + Duration::from_secs(30));
+    let (mut connection, _trace) = connect_impl(&mut original, Some(arm))?;
+    connection.close();
+    connection
+        .release_closed()
+        .map_err(|(_, error)| show(error))?;
+    let ticket = receiver
+        .take()
+        .ok_or("missing checkpoint result")?
+        .map_err(show)?;
+    assert!(matches!(
+        other.acknowledge_delivery(ticket),
+        Err(SessionError::Policy)
+    ));
+    assert!(original.is_frozen());
+    assert!(!other.is_frozen());
+    Ok(())
 }
 fn content(trace: &Rc<RefCell<Trace>>) -> Result<ContainerContentEnvelope, String> {
     let trace = trace.borrow();
