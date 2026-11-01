@@ -771,14 +771,15 @@ mod tests {
     }
 
     #[test]
-    fn empty_rule_body_has_stable_v2_domain_and_unqualified_status() {
-        let result = encode_synthetic_tool_v2(item(&[])).expect("synthetic encoding");
+    fn empty_rule_body_has_stable_v2_domain_and_unqualified_status() -> Result<(), String> {
+        let result = encode_synthetic_tool_v2(item(&[])).map_err(|e| format!("{e:?}"))?;
         assert_eq!(result.status(), ToolRuleStatus::SyntheticUnqualified);
         assert_eq!(result.canonical_bytes(), b"ironleaf-synthetic-tool-rules-v2\0{\"target\":\"26.3/777/5023\",\"item_key\":\"minecraft:stone_pickaxe\",\"role\":\"stone_pickaxe\",\"default_speed_bits\":\"3f800000\",\"damage_per_block\":1,\"creative\":false,\"selected\":null,\"rules\":[],\"results\":null}");
+        Ok(())
     }
 
     #[test]
-    fn observed_order_and_keyless_direct_are_preserved() {
+    fn observed_order_and_keyless_direct_are_preserved() -> Result<(), String> {
         let m = members();
         let entries = [direct("minecraft:stone", 2), direct("minecraft:air", 0)];
         let rules = [rule(
@@ -788,17 +789,18 @@ mod tests {
             }),
             &m,
         )];
-        let out = encode_synthetic_tool_v2(item(&rules)).expect("encode");
-        let text = std::str::from_utf8(out.canonical_bytes()).expect("ascii");
+        let out = encode_synthetic_tool_v2(item(&rules)).map_err(|e| format!("{e:?}"))?;
+        let text = std::str::from_utf8(out.canonical_bytes()).map_err(|e| e.to_string())?;
         assert!(text.contains(
             "\"kind\":\"direct\",\"status\":\"observed\",\"tag\":null,\"provenance\":{\"status\":\"unobserved\"}"
         ));
         assert!(text.find("\"key\":\"minecraft:stone\"") < text.find("\"key\":\"minecraft:air\""));
         assert!(!text.contains("selector_key"));
+        Ok(())
     }
 
     #[test]
-    fn empty_unobserved_and_unsupported_are_distinct() {
+    fn empty_unobserved_and_unsupported_are_distinct() -> Result<(), String> {
         let m = members();
         let empty = [rule(
             SelectorV2::Direct(DirectClaim::Observed {
@@ -809,16 +811,17 @@ mod tests {
         )];
         let unknown = [rule(SelectorV2::Direct(DirectClaim::Unobserved), &m)];
         let unsupported = [rule(SelectorV2::Direct(DirectClaim::Unsupported), &m)];
-        let a = encode_synthetic_tool_v2(item(&empty)).expect("empty");
-        let b = encode_synthetic_tool_v2(item(&unknown)).expect("unknown");
-        let c = encode_synthetic_tool_v2(item(&unsupported)).expect("unsupported");
+        let a = encode_synthetic_tool_v2(item(&empty)).map_err(|e| format!("{e:?}"))?;
+        let b = encode_synthetic_tool_v2(item(&unknown)).map_err(|e| format!("{e:?}"))?;
+        let c = encode_synthetic_tool_v2(item(&unsupported)).map_err(|e| format!("{e:?}"))?;
         assert_ne!(a.canonical_bytes(), b.canonical_bytes());
         assert_ne!(b.canonical_bytes(), c.canonical_bytes());
         assert!(
             std::str::from_utf8(a.canonical_bytes())
-                .unwrap()
+                .map_err(|e| e.to_string())?
                 .contains("\"entries\":[]")
         );
+        Ok(())
     }
 
     #[test]
@@ -1029,94 +1032,100 @@ mod tests {
     /// The adjacent fixture is separately checked by the Python script against
     /// the actual v2 parser. It remains invented and never conveys authority.
     #[test]
-    fn parsed_synthetic_receipt_fixture_converts_without_inference() {
+    fn parsed_synthetic_receipt_fixture_converts_without_inference() -> Result<(), String> {
         let text = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/synthetic_receipt_v2_direct.txt"
         ));
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 42);
-        fn field<'a>(line: &'a str, name: &str) -> &'a str {
-            let (key, value) = line.split_once('|').expect("fixture field");
+        fn field<'a>(line: &'a str, name: &str) -> Result<&'a str, String> {
+            let (key, value) = line
+                .split_once('|')
+                .ok_or_else(|| "fixture field".to_string())?;
             assert_eq!(key, name);
-            value
+            Ok(value)
         }
-        fn state(name: &str) -> StateRole {
+        fn state(name: &str) -> Result<StateRole, String> {
             StateRole::ALL
                 .into_iter()
                 .find(|role| state_role_name(*role) == name)
-                .expect("fixture state role")
+                .ok_or_else(|| "fixture state role".to_string())
         }
-        fn boolean(value: &str) -> bool {
+        fn boolean(value: &str) -> Result<bool, String> {
             match value {
-                "true" => true,
-                "false" => false,
-                _ => panic!("fixture boolean"),
+                "true" => Ok(true),
+                "false" => Ok(false),
+                _ => Err("fixture boolean".to_string()),
             }
         }
-        fn observed(value: &str) -> ParsedObservation {
+        fn observed(value: &str) -> Result<ParsedObservation, String> {
             match value {
-                "observed" => ParsedObservation::Observed,
-                "unobserved" => ParsedObservation::Unobserved,
-                "unsupported" => ParsedObservation::Unsupported,
-                _ => panic!("fixture observation"),
+                "observed" => Ok(ParsedObservation::Observed),
+                "unobserved" => Ok(ParsedObservation::Unobserved),
+                "unsupported" => Ok(ParsedObservation::Unsupported),
+                _ => Err("fixture observation".to_string()),
             }
         }
-        fn optional_speed(fields: &[&str], index: &str) -> OptionalClaim<u32> {
+        fn optional_speed(fields: &[&str], index: &str) -> Result<OptionalClaim<u32>, String> {
             assert_eq!((fields[0], fields[1]), ("speed", index));
             match fields[2] {
-                "present" if fields.len() == 4 => {
-                    OptionalClaim::Present(u32::from_str_radix(fields[3], 16).unwrap())
-                }
-                "absent" if fields.len() == 3 => OptionalClaim::Absent,
-                "unobserved" if fields.len() == 3 => OptionalClaim::Unknown,
-                _ => panic!("fixture speed"),
+                "present" if fields.len() == 4 => Ok(OptionalClaim::Present(
+                    u32::from_str_radix(fields[3], 16).map_err(|e| e.to_string())?,
+                )),
+                "absent" if fields.len() == 3 => Ok(OptionalClaim::Absent),
+                "unobserved" if fields.len() == 3 => Ok(OptionalClaim::Unknown),
+                _ => Err("fixture speed".to_string()),
             }
         }
-        fn optional_drops(fields: &[&str], index: &str) -> OptionalClaim<bool> {
+        fn optional_drops(fields: &[&str], index: &str) -> Result<OptionalClaim<bool>, String> {
             assert_eq!((fields[0], fields[1]), ("drops", index));
             match fields[2] {
-                "present" if fields.len() == 4 => OptionalClaim::Present(boolean(fields[3])),
-                "absent" if fields.len() == 3 => OptionalClaim::Absent,
-                "unobserved" if fields.len() == 3 => OptionalClaim::Unknown,
-                _ => panic!("fixture drops"),
+                "present" if fields.len() == 4 => Ok(OptionalClaim::Present(boolean(fields[3])?)),
+                "absent" if fields.len() == 3 => Ok(OptionalClaim::Absent),
+                "unobserved" if fields.len() == 3 => Ok(OptionalClaim::Unknown),
+                _ => Err("fixture drops".to_string()),
             }
         }
-        let target = field(lines[0], "target");
-        let item_role = match field(lines[1], "role") {
+        let target = field(lines[0], "target")?;
+        let item_role = match field(lines[1], "role")? {
             "wooden_pickaxe" => ItemRole::WoodenPickaxe,
             "stone_pickaxe" => ItemRole::StonePickaxe,
-            _ => panic!("fixture item role"),
+            _ => return Err("fixture item role".to_string()),
         };
-        let item_key = field(lines[2], "item_key");
-        let default_speed_bits =
-            u32::from_str_radix(field(lines[3], "default_speed_bits"), 16).unwrap();
-        let damage_per_block = field(lines[4], "damage_per_block").parse().unwrap();
-        let creative = boolean(field(lines[5], "creative"));
+        let item_key = field(lines[2], "item_key")?;
+        let default_speed_bits = u32::from_str_radix(field(lines[3], "default_speed_bits")?, 16)
+            .map_err(|e| e.to_string())?;
+        let damage_per_block = field(lines[4], "damage_per_block")?
+            .parse()
+            .map_err(|e: std::num::ParseIntError| e.to_string())?;
+        let creative = boolean(field(lines[5], "creative")?)?;
         let mut selected_claims = Vec::new();
         for (i, role) in StateRole::ALL.into_iter().enumerate() {
             let fields: Vec<_> = lines[6 + i].split('|').collect();
             assert_eq!(fields.len(), 4);
-            assert_eq!((fields[0], state(fields[1])), ("selected", role));
+            assert_eq!((fields[0], state(fields[1])?), ("selected", role));
             selected_claims.push(SelectedBlockClaim {
                 role,
                 key: fields[2],
-                id: fields[3].parse().unwrap(),
+                id: fields[3]
+                    .parse()
+                    .map_err(|e: std::num::ParseIntError| e.to_string())?,
             });
         }
         let tag: Vec<_> = lines[13].split('|').collect();
         assert_eq!(&tag[..3], &["rule", "0", "tag"]);
-        let tag_status = observed(tag[3]);
+        let tag_status = observed(tag[3])?;
         let mut tag_memberships = Vec::new();
         for (i, role) in StateRole::ALL.into_iter().enumerate() {
             let fields: Vec<_> = lines[14 + i].split('|').collect();
             assert_eq!(
-                (fields[0], fields[1], state(fields[2])),
+                (fields[0], fields[1], state(fields[2])?),
                 ("membership", "0", role)
             );
             tag_memberships.push(MembershipClaim {
                 state: role,
-                membership: if boolean(fields[3]) {
+                membership: if boolean(fields[3])? {
                     Membership::Member
                 } else {
                     Membership::NotMember
@@ -1124,12 +1133,12 @@ mod tests {
             });
         }
         let speed: Vec<_> = lines[21].split('|').collect();
-        let tag_speed = optional_speed(&speed, "0");
+        let tag_speed = optional_speed(&speed, "0")?;
         let tag_drops: Vec<_> = lines[22].split('|').collect();
-        let tag_drops = optional_drops(&tag_drops, "0");
+        let tag_drops = optional_drops(&tag_drops, "0")?;
         let direct: Vec<_> = lines[23].split('|').collect();
         assert_eq!(&direct[..3], &["rule", "1", "direct"]);
-        let direct_status = observed(direct[3]);
+        let direct_status = observed(direct[3])?;
         let tag_absent = match direct[4] {
             "absent" => true,
             _ => false,
@@ -1149,7 +1158,9 @@ mod tests {
         assert_eq!(provenance[6].len(), 64);
         let mut reference = [0u8; 32];
         for (i, pair) in provenance[6].as_bytes().chunks_exact(2).enumerate() {
-            reference[i] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+            reference[i] =
+                u8::from_str_radix(std::str::from_utf8(pair).map_err(|e| e.to_string())?, 16)
+                    .map_err(|e| e.to_string())?;
         }
         let entry: Vec<_> = lines[25].split('|').collect();
         assert_eq!(&entry[..4], &["entry", "1", "reference", "bound"]);
@@ -1157,20 +1168,24 @@ mod tests {
             holder: ParsedHolderKind::Reference,
             binding: ParsedBinding::Bound,
             key: entry[4],
-            id: entry[5].parse().unwrap(),
+            id: entry[5]
+                .parse()
+                .map_err(|e: std::num::ParseIntError| e.to_string())?,
             reverse_key: entry[6],
-            reverse_id: entry[7].parse().unwrap(),
+            reverse_id: entry[7]
+                .parse()
+                .map_err(|e: std::num::ParseIntError| e.to_string())?,
         }];
         let mut memberships = Vec::new();
         for (i, role) in StateRole::ALL.into_iter().enumerate() {
             let fields: Vec<_> = lines[26 + i].split('|').collect();
             assert_eq!(
-                (fields[0], fields[1], state(fields[2])),
+                (fields[0], fields[1], state(fields[2])?),
                 ("membership", "1", role)
             );
             memberships.push(MembershipClaim {
                 state: role,
-                membership: if boolean(fields[3]) {
+                membership: if boolean(fields[3])? {
                     Membership::Member
                 } else {
                     Membership::NotMember
@@ -1178,9 +1193,9 @@ mod tests {
             });
         }
         let direct_speed: Vec<_> = lines[33].split('|').collect();
-        let direct_speed = optional_speed(&direct_speed, "1");
+        let direct_speed = optional_speed(&direct_speed, "1")?;
         let drops: Vec<_> = lines[34].split('|').collect();
-        let direct_drops = optional_drops(&drops, "1");
+        let direct_drops = optional_drops(&drops, "1")?;
         let rules = [
             ParsedRule {
                 selector: ParsedSelector::Tag {
@@ -1208,11 +1223,11 @@ mod tests {
         let mut results = Vec::new();
         for (i, role) in StateRole::ALL.into_iter().enumerate() {
             let fields: Vec<_> = lines[35 + i].split('|').collect();
-            assert_eq!((fields[0], state(fields[1])), ("result", role));
+            assert_eq!((fields[0], state(fields[1])?), ("result", role));
             results.push(ToolResultClaim {
                 state: role,
-                speed_bits: u32::from_str_radix(fields[2], 16).unwrap(),
-                correct_for_drops: boolean(fields[3]),
+                speed_bits: u32::from_str_radix(fields[2], 16).map_err(|e| e.to_string())?,
+                correct_for_drops: boolean(fields[3])?,
             });
         }
         let input = ParsedTool {
@@ -1227,18 +1242,18 @@ mod tests {
             rules: &rules,
             results: &results,
         };
-        let encoded = encode_parsed_tool_claim_v2(input).unwrap();
+        let encoded = encode_parsed_tool_claim_v2(input).map_err(|e| format!("{e:?}"))?;
         assert_eq!(encoded.status(), ToolRuleStatus::SyntheticUnqualified);
-        let bytes = std::str::from_utf8(encoded.canonical_bytes()).unwrap();
+        let bytes = std::str::from_utf8(encoded.canonical_bytes()).map_err(|e| e.to_string())?;
         let tag_position = bytes
             .find(&format!(
                 "\"kind\":\"tag\",\"status\":\"observed\",\"key\":\"{}\"",
                 tag[4]
             ))
-            .unwrap();
+            .ok_or_else(|| "missing encoded tag".to_string())?;
         let direct_position = bytes
             .find("\"kind\":\"direct\",\"status\":\"observed\",\"tag\":null")
-            .unwrap();
+            .ok_or_else(|| "missing encoded direct selector".to_string())?;
         assert!(tag_position < direct_position);
         let tag_bytes = &bytes[tag_position..direct_position];
         let direct_bytes = &bytes[direct_position..];
@@ -1335,5 +1350,6 @@ mod tests {
             encode_parsed_tool_claim_v2(forged_tag).err(),
             Some(EncodeV2Error::UnobservedSelector)
         );
+        Ok(())
     }
 }
