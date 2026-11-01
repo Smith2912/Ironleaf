@@ -930,6 +930,7 @@ mod connection_authority {
         }
     }
     impl<'a> ResidentAuthority<'a> {
+        #[cfg(any(feature = "native-http", test))]
         fn project(
             parts: &'a mut super::RetainedSurvivalParts,
             identity: [u8; 16],
