@@ -20,6 +20,41 @@ const INPUT: usize = 4101;
 const OUTPUT: usize = MAXIMUM_BOOTSTRAP_BYTES + 10;
 const MAXIMUM_CONFIGURATION_PLAN_BYTES: usize = 1_048_576;
 
+/// A one-shot, authority-type-bound witness that this host checked a bounded
+/// connection was closed immediately before invoking its release hook.
+///
+/// This witness does not authenticate a peer, identify an authority instance,
+/// prove output delivery, or confirm a checkpoint. The constructor is private
+/// to this module; the value cannot be cloned or copied. A future override must
+/// bind any additional effect to its own resident and attempt, and must not
+/// retain or forward the witness.
+///
+/// ```compile_fail
+/// use ironleaf_host::diagnostic_connection::ClosedReleaseProof;
+/// let _ = ClosedReleaseProof::<u8>(std::marker::PhantomData);
+/// ```
+/// ```compile_fail
+/// use ironleaf_host::diagnostic_connection::ClosedReleaseProof;
+/// fn copy_again(p: ClosedReleaseProof<'_, u8>) { let _ = p.clone(); }
+/// ```
+/// ```compile_fail
+/// use ironleaf_host::diagnostic_connection::ClosedReleaseProof;
+/// fn wrong_type<'a>(p: ClosedReleaseProof<'a, u8>) -> ClosedReleaseProof<'a, u16> { p }
+/// ```
+/// ```compile_fail
+/// use ironleaf_host::diagnostic_connection::ClosedReleaseProof;
+/// fn stash<'a>(p: ClosedReleaseProof<'a, u8>) -> ClosedReleaseProof<'static, u8> { p }
+/// ```
+pub struct ClosedReleaseProof<'a, A>(std::marker::PhantomData<(&'a mut (), fn(A) -> A)>);
+
+struct ClosedReleaseScope;
+
+impl<'a, A> ClosedReleaseProof<'a, A> {
+    fn new(_scope: &'a mut ClosedReleaseScope) -> Self {
+        Self(std::marker::PhantomData)
+    }
+}
+
 /// A separately owned expected configuration transcript. This is a comparison
 /// input only: possessing one does not qualify resources or authenticate a peer.
 pub struct GuardedConfigurationPlan {
@@ -483,7 +518,9 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
         if !self.is_closed() {
             return Err((self, None));
         }
-        if let Err(error) = self.inner.bootstrap.end_controlled_connection() {
+        let mut scope = ClosedReleaseScope;
+        let proof = ClosedReleaseProof::<A>::new(&mut scope);
+        if let Err(error) = self.inner.bootstrap.end_on_closed_release(proof) {
             return Err((self, Some(error)));
         }
         Ok(())

@@ -1340,9 +1340,12 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .borrow_controlled_snapshot()
             .map_err(authority_motion)
     }
-    pub(crate) fn end_controlled_connection(&mut self) -> Result<(), GameplaySliceError> {
+    pub(crate) fn end_on_closed_release(
+        &mut self,
+        proof: crate::diagnostic_connection::ClosedReleaseProof<'_, A>,
+    ) -> Result<(), GameplaySliceError> {
         self.host
-            .end_controlled_connection()
+            .end_on_closed_release(proof)
             .map_err(authority_motion)
     }
     pub(crate) fn session_policy(&self) -> ironleaf_session_policy::SessionPolicy {

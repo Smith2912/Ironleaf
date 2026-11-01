@@ -540,6 +540,22 @@ fn bounded_owner(
 ) -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
     bounded_owner_with_bootstrap(incoming, deadline, fixture()?)
 }
+
+#[test]
+fn bounded_release_refuses_open_and_releases_closed_owner() -> Result<(), String> {
+    let (connection, _trace) = bounded_owner(Vec::new(), Instant::now() + Duration::from_secs(30))?;
+    let mut connection = match connection.release_closed() {
+        Err((connection, None)) => connection,
+        _ => return Err("open connection was not retained".into()),
+    };
+    assert!(!connection.is_closed());
+    connection.close();
+    match connection.release_closed() {
+        Ok(()) => Ok(()),
+        Err((_connection, error)) => Err(format!("closed release failed: {error:?}")),
+    }
+}
+
 fn bounded_owner_with_bootstrap(
     incoming: Vec<u8>,
     deadline: Instant,

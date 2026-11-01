@@ -611,9 +611,12 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             loaded: false,
         })
     }
-    pub(crate) fn end_controlled_connection(&mut self) -> Result<(), BootstrapError> {
+    pub(crate) fn end_on_closed_release(
+        &mut self,
+        proof: crate::diagnostic_connection::ClosedReleaseProof<'_, A>,
+    ) -> Result<(), BootstrapError> {
         self.gameplay
-            .end_controlled_connection()
+            .end_on_closed_release(proof)
             .map_err(BootstrapError::Gameplay)
     }
     pub fn initial_packet_count(&self) -> usize {

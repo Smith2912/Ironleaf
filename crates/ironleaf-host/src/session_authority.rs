@@ -49,6 +49,19 @@ type AE = AuthorityError;
 /// The driver alone owns time, framing, replay and complete output reservation.
 pub trait SessionAuthority: core::fmt::Debug {
     fn end_controlled_connection(&mut self) -> Result<(), AE>;
+    /// Called only when the host has checked the complete bounded connection
+    /// is closed. The default preserves existing terminal-release behavior.
+    /// A future override must not export or retain this type-bound proof; it
+    /// does not identify an instance or qualify any checkpoint.
+    fn end_on_closed_release(
+        &mut self,
+        _proof: crate::diagnostic_connection::ClosedReleaseProof<'_, Self>,
+    ) -> Result<(), AE>
+    where
+        Self: Sized,
+    {
+        self.end_controlled_connection()
+    }
     /// Existing ground/legacy controller only. Borrowed controlled residents
     /// refuse this route; it is not a mutable-host accessor.
     fn legacy_intent(&mut self, intent: OperatorIntent) -> Result<SliceOutcome, AE>;
