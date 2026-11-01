@@ -883,12 +883,16 @@ pub(crate) fn test_retirement_permit() -> RetirementPermit {
     RetirementPermit(())
 }
 impl AdmissionSlot {
+    // Reserved for the controlled frontend owner, which is not wired yet.
+    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         Self {
             admission: None,
             bound: None,
         }
     }
+    // Reserved for that owner after its authenticated admission is released.
+    #[allow(dead_code)]
     pub(crate) fn acknowledge_and_retire(
         &mut self,
         resident: &mut crate::survival_session::ResidentSurvivalSession,
