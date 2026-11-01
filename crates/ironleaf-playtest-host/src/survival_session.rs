@@ -252,10 +252,6 @@ impl ConfirmedCheckpoint {
 pub struct ResidentSurvivalSession {
     parts: RetainedSurvivalParts,
 }
-/// Constructible only inside the resident module when acknowledging its own
-/// exact attempt and generation. This grants no admission or checkpoint right.
-#[cfg(feature = "native-http")]
-pub(crate) struct DeliveryOwnerAck(());
 impl fmt::Debug for ResidentSurvivalSession {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResidentSurvivalSession")
@@ -452,11 +448,12 @@ impl ResidentSurvivalSession {
     }
 
     #[cfg(feature = "native-http")]
-    #[allow(dead_code)]
-    pub(crate) fn acknowledge_delivery(
-        &mut self,
-        ticket: crate::controlled_resident_loop::DeliveryTicket,
-    ) -> Result<ConfirmedCheckpoint, SessionError> {
+    pub(crate) fn begin_delivery_retirement(
+        &self,
+        ticket: &crate::controlled_resident_loop::DeliveryTicket,
+        admission: &std::sync::Arc<crate::controlled_resident_loop::DeliveryState>,
+        permit: crate::session_pipeline::RetirementPermit,
+    ) -> Result<(), SessionError> {
         if self.parts.frozen {
             return Err(SessionError::Frozen);
         }
@@ -465,7 +462,7 @@ impl ResidentSurvivalSession {
             .release_state
             .as_ref()
             .ok_or(SessionError::Policy)?;
-        ticket.acknowledge_for(state, self.parts.confirmed_generation, DeliveryOwnerAck(()))
+        ticket.begin_retirement(state, admission, self.parts.confirmed_generation, permit)
     }
 
     pub fn outcome(&self) -> PublicationOutcome {

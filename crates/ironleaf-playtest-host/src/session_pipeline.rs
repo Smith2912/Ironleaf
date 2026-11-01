@@ -858,18 +858,73 @@ pub async fn run_controlled_socket<'a, 'r>(
     >,
     ControlledSocketEntryError,
 > {
-    run_controlled_socket_with_release_arm(slot, resident, input, membership, credits, stop, None)
-        .await
+    run_controlled_socket_inner(
+        AdmissionDestination::Raw(slot),
+        resident,
+        input,
+        membership,
+        credits,
+        stop,
+    )
+    .await
 }
 
-pub(crate) async fn run_controlled_socket_with_release_arm<'a, 'r>(
-    slot: &'a mut Option<DeclaredAdmission>,
+/// Owns the exact inserted admission and its private attempt identity.
+/// No mutable access or replacement of the inner admission is exposed.
+pub(crate) struct AdmissionSlot {
+    admission: Option<DeclaredAdmission>,
+    bound: Option<std::sync::Arc<crate::controlled_resident_loop::DeliveryState>>,
+}
+pub(crate) struct RetirementPermit(());
+// Only tests may probe the resident-side identity check without constructing an
+// authenticated DeclaredAdmission or claiming a successful retirement.
+#[cfg(test)]
+pub(crate) fn test_retirement_permit() -> RetirementPermit {
+    RetirementPermit(())
+}
+impl AdmissionSlot {
+    pub(crate) fn new() -> Self {
+        Self {
+            admission: None,
+            bound: None,
+        }
+    }
+    pub(crate) fn acknowledge_and_retire(
+        &mut self,
+        resident: &mut crate::survival_session::ResidentSurvivalSession,
+        ticket: crate::controlled_resident_loop::DeliveryTicket,
+    ) -> Result<crate::survival_session::ConfirmedCheckpoint, crate::survival_session::SessionError>
+    {
+        let binding = self
+            .bound
+            .as_ref()
+            .ok_or(crate::survival_session::SessionError::Policy)?;
+        if self.admission.is_none() {
+            return Err(crate::survival_session::SessionError::Policy);
+        }
+        resident.begin_delivery_retirement(&ticket, binding, RetirementPermit(()))?;
+        // The resident remains fenced throughout owner destruction, including unwind.
+        drop(self.admission.take());
+        let checkpoint = ticket.finish_retirement(RetirementPermit(()))?;
+        self.bound = None;
+        Ok(checkpoint)
+    }
+}
+enum AdmissionDestination<'a> {
+    Raw(&'a mut Option<DeclaredAdmission>),
+    Owned(
+        &'a mut AdmissionSlot,
+        crate::controlled_resident_loop::ReleaseArm,
+    ),
+}
+pub(crate) async fn run_owned_controlled_socket<'a, 'r>(
+    slot: &'a mut AdmissionSlot,
     resident: &'r mut crate::survival_session::ResidentSurvivalSession,
     input: ControlledSocketInput,
     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
-    arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+    arm: crate::controlled_resident_loop::ReleaseArm,
 ) -> Result<
     ControlledConnectionOutcome<
         BoundedEncryptedTransport<'a>,
@@ -877,7 +932,34 @@ pub(crate) async fn run_controlled_socket_with_release_arm<'a, 'r>(
     >,
     ControlledSocketEntryError,
 > {
-    if slot.is_some() {
+    run_controlled_socket_inner(
+        AdmissionDestination::Owned(slot, arm),
+        resident,
+        input,
+        membership,
+        credits,
+        stop,
+    )
+    .await
+}
+async fn run_controlled_socket_inner<'a, 'r>(
+    destination: AdmissionDestination<'a>,
+    resident: &'r mut crate::survival_session::ResidentSurvivalSession,
+    input: ControlledSocketInput,
+    membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
+    credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+    stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+) -> Result<
+    ControlledConnectionOutcome<
+        BoundedEncryptedTransport<'a>,
+        crate::survival_session::ResidentAuthority<'r>,
+    >,
+    ControlledSocketEntryError,
+> {
+    if match &destination {
+        AdmissionDestination::Raw(slot) => slot.is_some(),
+        AdmissionDestination::Owned(slot, _) => slot.admission.is_some() || slot.bound.is_some(),
+    } {
         return Err(ControlledSocketEntryError::Occupied);
     }
     let policy = input.login.policy();
@@ -906,7 +988,13 @@ pub(crate) async fn run_controlled_socket_with_release_arm<'a, 'r>(
     .map_err(ControlledSocketEntryError::Preparation)?;
     // The exclusive slot borrow spans preparation: the checked None cannot
     // change while awaiting. Insert exactly once, and retain Some on all paths.
-    let admission = slot.insert(admission);
+    let (admission, arm) = match destination {
+        AdmissionDestination::Raw(slot) => (slot.insert(admission), None),
+        AdmissionDestination::Owned(slot, arm) => {
+            slot.bound = Some(arm.state().clone());
+            (slot.admission.insert(admission), Some(arm))
+        }
+    };
     Ok(crate::session_loop::run_declared_controlled(
         admission,
         (input.configuration, input.plan),

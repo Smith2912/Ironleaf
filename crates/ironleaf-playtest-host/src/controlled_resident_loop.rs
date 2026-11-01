@@ -2,8 +2,8 @@
 use crate::{
     launch::LaunchError,
     session_pipeline::{
-        BoundedEncryptedTransport, ControlledConnectionOutcome, ControlledSocketEntryError,
-        ControlledSocketInput, DeclaredAdmission,
+        AdmissionSlot, BoundedEncryptedTransport, ControlledConnectionOutcome,
+        ControlledSocketEntryError, ControlledSocketInput,
     },
     survival_session::{
         ConfirmedCheckpoint, ResidentAuthority, ResidentSurvivalSession, SessionError,
@@ -34,6 +34,7 @@ const AWAITING_ACK: u8 = 4;
 const ACKNOWLEDGED: u8 = 5;
 const CANCELLED: u8 = 6;
 const FAILED: u8 = 7;
+const RETIRING: u8 = 8;
 
 pub(crate) struct DeliveryState(AtomicU8);
 pub(crate) fn blocks_user(state: &Arc<DeliveryState>) -> bool {
@@ -50,7 +51,7 @@ fn abandon(state: &Arc<DeliveryState>) {
         let old = state.0.load(Ordering::Acquire);
         let next = match old {
             RESERVED => CANCELLED,
-            ATTACHED | ENDING | SAVING | AWAITING_ACK => FAILED,
+            ATTACHED | ENDING | SAVING | AWAITING_ACK | RETIRING => FAILED,
             _ => return,
         };
         if state
@@ -85,36 +86,65 @@ impl Drop for DeliveryTicket {
         }
     }
 }
+fn same_delivery(
+    ticket: &Arc<DeliveryState>,
+    resident: &Arc<DeliveryState>,
+    admission: &Arc<DeliveryState>,
+) -> bool {
+    Arc::ptr_eq(ticket, resident) && Arc::ptr_eq(ticket, admission)
+}
+
+#[cfg(test)]
+mod retirement_identity_tests {
+    use super::*;
+    #[test]
+    fn synthetic_attempt_identity_rejects_cross_resident_and_cross_admission() {
+        let a = Arc::new(DeliveryState(AtomicU8::new(AWAITING_ACK)));
+        let b = Arc::new(DeliveryState(AtomicU8::new(AWAITING_ACK)));
+        assert!(same_delivery(&a, &a, &a));
+        assert!(!same_delivery(&a, &b, &a));
+        assert!(!same_delivery(&a, &a, &b));
+        assert!(blocks_user(&a));
+        a.0.store(RETIRING, Ordering::Release);
+        assert!(blocks_user(&a));
+        abandon(&a);
+        assert!(blocks_user(&a));
+        assert_eq!(a.0.load(Ordering::Acquire), FAILED);
+    }
+}
 impl DeliveryTicket {
-    pub(crate) fn acknowledge_for(
-        mut self,
-        owner: &Arc<DeliveryState>,
+    pub(crate) fn begin_retirement(
+        &self,
+        resident: &Arc<DeliveryState>,
+        admission: &Arc<DeliveryState>,
         generation: Option<u64>,
-        _capability: crate::survival_session::DeliveryOwnerAck,
-    ) -> Result<ConfirmedCheckpoint, SessionError> {
+        _permit: crate::session_pipeline::RetirementPermit,
+    ) -> Result<(), SessionError> {
         if self.acknowledged
-            || !Arc::ptr_eq(owner, &self.state)
+            || !same_delivery(&self.state, resident, admission)
             || generation != Some(self.checkpoint.generation())
         {
             return Err(SessionError::Policy);
         }
-        if self
-            .state
+        self.state
             .0
-            .compare_exchange(
-                AWAITING_ACK,
-                ACKNOWLEDGED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_err()
-        {
-            return Err(SessionError::Policy);
-        }
+            .compare_exchange(AWAITING_ACK, RETIRING, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| SessionError::Policy)?;
+        Ok(())
+    }
+    pub(crate) fn finish_retirement(
+        mut self,
+        _permit: crate::session_pipeline::RetirementPermit,
+    ) -> Result<ConfirmedCheckpoint, SessionError> {
+        self.state
+            .0
+            .compare_exchange(RETIRING, ACKNOWLEDGED, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| SessionError::Policy)?;
         self.acknowledged = true;
         Ok(self.checkpoint)
     }
 }
+
 fn channel(deadline: Instant) -> (ReleaseReceiver, ReleaseArm) {
     let shared = Rc::new(Shared {
         state: Arc::new(DeliveryState(AtomicU8::new(RESERVED))),
@@ -282,7 +312,7 @@ impl<'a, 'r> Blocked<'a, 'r> {
 }
 #[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) async fn run_one<'a, 'r>(
-    slot: &'a mut Option<DeclaredAdmission>,
+    slot: &'a mut AdmissionSlot,
     resident: &'r mut ResidentSurvivalSession,
     input: ControlledSocketInput,
     membership: &UuidAllowlist,
@@ -293,14 +323,8 @@ pub(crate) async fn run_one<'a, 'r>(
     resident
         .reserve_release_arm(&arm)
         .map_err(ControlledResidentEntryError::Resident)?;
-    let outcome = crate::session_pipeline::run_controlled_socket_with_release_arm(
-        slot,
-        resident,
-        input,
-        membership,
-        credits,
-        stop,
-        Some(arm),
+    let outcome = crate::session_pipeline::run_owned_controlled_socket(
+        slot, resident, input, membership, credits, stop, arm,
     )
     .await
     .map_err(ControlledResidentEntryError::Socket)?;

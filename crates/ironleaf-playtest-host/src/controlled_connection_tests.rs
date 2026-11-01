@@ -637,12 +637,11 @@ fn actual_closed_release_checkpoints_or_preserves_unconfirmed_custody() -> Resul
     {
         let ticket = delivered.map_err(show)?;
         assert!(resident.is_frozen());
-        let checkpoint = resident.acknowledge_delivery(ticket).map_err(show)?;
-        assert_eq!(
-            resident.last_confirmed_generation(),
-            Some(checkpoint.generation())
-        );
-        assert!(!resident.is_frozen());
+        // This lower-driver fixture has no authenticated admission owner. It
+        // cannot perform fused retirement; dropping the ticket stays fenced.
+        drop(ticket);
+        assert!(resident.last_confirmed_generation().is_some());
+        assert!(resident.is_frozen());
     }
     #[cfg(not(unix))]
     {
@@ -704,11 +703,12 @@ fn delivered_ticket_loss_blocks_same_resident_reuse() -> Result<(), String> {
 
 #[cfg(all(feature = "native-http", unix))]
 #[test]
-fn delivery_ticket_cannot_acknowledge_different_resident() -> Result<(), String> {
+fn actual_release_ticket_rejects_different_resident() -> Result<(), String> {
     let mut original = earned_resident()?;
     let mut other = earned_resident()?;
     let (receiver, arm) =
         crate::controlled_resident_loop::test_channel(Instant::now() + Duration::from_secs(30));
+    let binding = arm.state().clone();
     let (mut connection, _trace) = connect_impl(&mut original, Some(arm))?;
     connection.close();
     connection
@@ -718,14 +718,22 @@ fn delivery_ticket_cannot_acknowledge_different_resident() -> Result<(), String>
         .take()
         .ok_or("missing checkpoint result")?
         .map_err(show)?;
+    // No admission owner is fabricated here: the permit only exposes the
+    // resident-side rejection and cannot finish or retire anything.
     assert!(matches!(
-        other.acknowledge_delivery(ticket),
+        other.begin_delivery_retirement(
+            &ticket,
+            &binding,
+            crate::session_pipeline::test_retirement_permit(),
+        ),
         Err(SessionError::Policy)
     ));
+    drop(ticket);
     assert!(original.is_frozen());
     assert!(!other.is_frozen());
     Ok(())
 }
+
 fn content(trace: &Rc<RefCell<Trace>>) -> Result<ContainerContentEnvelope, String> {
     let trace = trace.borrow();
     let mut bytes = &trace.output[..];
