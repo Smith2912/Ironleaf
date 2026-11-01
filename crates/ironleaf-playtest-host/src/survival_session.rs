@@ -458,72 +458,10 @@ impl ResidentSurvivalSession {
             .map_err(SessionError::Authority)
     }
 
-    fn freeze(&mut self, outcome: PublicationOutcome) {
-        self.parts.frozen = true;
-        self.parts.outcome = outcome;
-        self.parts.store.retain_reconciliation_marker();
-    }
-
     /// Freshly capture this resident owner. No old DTO or supplied epoch enters.
     /// The deadline is an admission/bookend check, not OS fsync cancellation.
     pub fn checkpoint(&mut self, until: Instant) -> Result<ConfirmedCheckpoint, SessionError> {
-        if self.parts.frozen {
-            return Err(SessionError::Frozen);
-        }
-        let parts = &mut self.parts;
-        parts.outcome = PublicationOutcome::PreparationRefused;
-        deadline(until)?;
-        let owner = parts.owner.as_ref().ok_or(SessionError::Policy)?;
-        parts.policy.check_owner(owner)?;
-        let view = owner
-            .borrow_controlled_snapshot()
-            .map_err(SessionError::Authority)?;
-        let stamp = SavedSourceStamp::observe(&view);
-        let bytes = capture_encoded(
-            &view,
-            &parts.policy.bridge,
-            stamp.fence,
-            parts.policy.limits,
-        )
-        .map_err(SessionError::Bridge)?;
-        let record = decode_survival_record(&bytes, parts.policy.limits.record)
-            .map_err(SessionError::Record)?;
-        if SavedSourceStamp::observe(&view) != stamp {
-            return Err(SessionError::Stamp);
-        }
-        deadline(until)?;
-        let result = parts.store.commit_survival(
-            &record,
-            &parts.policy.binding,
-            parts.confirmed_generation,
-            parts.policy.limits.record,
-        );
-        let after = SavedSourceStamp::observe(&view);
-        drop(view);
-        let receipt = match result {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                self.freeze(PublicationOutcome::StoreRefusedOrUncertain);
-                return Err(SessionError::Store(error));
-            }
-        };
-        let generation = receipt.generation();
-        if receipt.durability() != Durability::FileAndDirectorySynced {
-            self.freeze(PublicationOutcome::VisibleUnconfirmed { generation });
-            return Err(SessionError::Unconfirmed);
-        }
-        if after != stamp || receipt.world_id() != parts.policy.input.world_id {
-            self.freeze(PublicationOutcome::LostBookend);
-            return Err(SessionError::Stamp);
-        }
-        if deadline(until).is_err() {
-            self.freeze(PublicationOutcome::DurableAfterDeadline { generation });
-            return Err(SessionError::Deadline);
-        }
-        parts.confirmed_generation = Some(generation);
-        parts.saved_stamp = Some(stamp);
-        parts.outcome = PublicationOutcome::Confirmed { generation };
-        Ok(ConfirmedCheckpoint { generation })
+        checkpoint_parts(&mut self.parts, until)
     }
 
     /// Move complete opaque custody; this never repairs or removes its marker.
@@ -532,6 +470,74 @@ impl ResidentSurvivalSession {
         self.parts.store.retain_reconciliation_marker();
         self.parts
     }
+}
+
+fn freeze_parts(parts: &mut RetainedSurvivalParts, outcome: PublicationOutcome) {
+    parts.frozen = true;
+    parts.outcome = outcome;
+    parts.store.retain_reconciliation_marker();
+}
+
+fn checkpoint_parts(
+    parts: &mut RetainedSurvivalParts,
+    until: Instant,
+) -> Result<ConfirmedCheckpoint, SessionError> {
+    if parts.frozen {
+        return Err(SessionError::Frozen);
+    }
+    parts.outcome = PublicationOutcome::PreparationRefused;
+    deadline(until)?;
+    let owner = parts.owner.as_ref().ok_or(SessionError::Policy)?;
+    parts.policy.check_owner(owner)?;
+    let view = owner
+        .borrow_controlled_snapshot()
+        .map_err(SessionError::Authority)?;
+    let stamp = SavedSourceStamp::observe(&view);
+    let bytes = capture_encoded(
+        &view,
+        &parts.policy.bridge,
+        stamp.fence,
+        parts.policy.limits,
+    )
+    .map_err(SessionError::Bridge)?;
+    let record = decode_survival_record(&bytes, parts.policy.limits.record)
+        .map_err(SessionError::Record)?;
+    if SavedSourceStamp::observe(&view) != stamp {
+        return Err(SessionError::Stamp);
+    }
+    deadline(until)?;
+    let result = parts.store.commit_survival(
+        &record,
+        &parts.policy.binding,
+        parts.confirmed_generation,
+        parts.policy.limits.record,
+    );
+    let after = SavedSourceStamp::observe(&view);
+    drop(view);
+    let receipt = match result {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            freeze_parts(parts, PublicationOutcome::StoreRefusedOrUncertain);
+            return Err(SessionError::Store(error));
+        }
+    };
+    let generation = receipt.generation();
+    if receipt.durability() != Durability::FileAndDirectorySynced {
+        freeze_parts(parts, PublicationOutcome::VisibleUnconfirmed { generation });
+        return Err(SessionError::Unconfirmed);
+    }
+    if after != stamp || receipt.world_id() != parts.policy.input.world_id {
+        freeze_parts(parts, PublicationOutcome::LostBookend);
+        return Err(SessionError::Stamp);
+    }
+    if deadline(until).is_err() {
+        freeze_parts(parts, PublicationOutcome::DurableAfterDeadline { generation });
+        return Err(SessionError::Deadline);
+    }
+    parts.confirmed_generation = Some(generation);
+    parts.saved_stamp = Some(stamp);
+    parts.outcome = PublicationOutcome::Confirmed { generation };
+    Ok(ConfirmedCheckpoint { generation })
 }
 
 #[cfg(test)]
