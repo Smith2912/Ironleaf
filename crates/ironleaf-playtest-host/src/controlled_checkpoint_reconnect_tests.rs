@@ -597,7 +597,6 @@ fn m1_connected_retained_temporary_preserves_uncertainty() -> Result<(), String>
     Ok(())
 }
 
-
 #[cfg(all(feature = "native-http", unix))]
 #[test]
 fn closed_release_store_refusal_retains_real_writer_marker() -> Result<(), String> {
@@ -619,7 +618,9 @@ fn closed_release_store_refusal_retains_real_writer_marker() -> Result<(), Strin
         file.write_all(sentinel).map_err(show)?;
     }
     connection.close();
-    connection.release_closed().map_err(|(_, error)| show(error))?;
+    connection
+        .release_closed()
+        .map_err(|(_, error)| show(error))?;
     assert!(matches!(
         receiver.take(),
         Some(Err(SessionError::Store(
@@ -630,7 +631,10 @@ fn closed_release_store_refusal_retains_real_writer_marker() -> Result<(), Strin
     ));
     assert!(resident.is_frozen());
     assert_eq!(resident.last_confirmed_generation(), Some(1));
-    assert_eq!(resident.outcome(), PublicationOutcome::StoreRefusedOrUncertain);
+    assert_eq!(
+        resident.outcome(),
+        PublicationOutcome::StoreRefusedOrUncertain
+    );
     drop(resident);
     root.fenced()?;
     assert_eq!(root.read_target()?, previous);
