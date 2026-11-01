@@ -1,0 +1,54 @@
+{
+  "schema": "ironleaf-alpha-hook-linux-plan-v1",
+  "status": "SOURCE_ONLY_UNPUBLISHED_UNEXECUTED_INDEPENDENT_REVIEW_REQUIRED",
+  "repository": "Smith2912/Ironleaf",
+  "source": "b969661e7e60457f1383315ff7f3a34259183914",
+  "source_tree": "314a79dce7c58a2ab8da6b94ce86672250db3d16",
+  "branch": "codex/actions-alpha-hook-b969661e-20261101-01",
+  "job_timeout_minutes": 45,
+  "helper_paths": [
+    {
+      "path": ".github/scripts/qualify_nativefrontend26a5520.py",
+      "bytes": 37272,
+      "sha256": "cadb63649b8a0f9c9d387a84f9b17fdb0fe76e6b9a300a679d4237a5cfbad4c6"
+    },
+    {
+      "path": ".github/scripts/bootstrap_nativefrontend26a5520.sh",
+      "bytes": 5309,
+      "sha256": "8efadd2b49f66ad96f1431ade7ea08f6bcb86c9cd806190c7d8bc8ef11026258"
+    },
+    {
+      "path": ".github/scripts/test_headroom_mock.py",
+      "bytes": 7299,
+      "sha256": "a51838eeb2eea33d3ba2042f3eabe1dd593ad17b1ccaedf6f92a807bf75f79ed"
+    },
+    {
+      "path": ".github/scripts/test_supervision_mock.py",
+      "bytes": 11357,
+      "sha256": "41995145205cbea4a43e2a6ba97e88c641fa0300c5ed909525aeaf6c737802e4"
+    }
+  ],
+  "focused_tests": [
+    "survival_session::controlled_connection_tests::preattachment_arm_loss_disarms_without_freezing",
+    "survival_session::controlled_connection_tests::attached_authority_drop_freezes_without_checkpoint",
+    "survival_session::controlled_connection_tests::armed_raw_end_cannot_checkpoint_or_release",
+    "survival_session::controlled_connection_tests::actual_closed_release_checkpoints_or_preserves_unconfirmed_custody",
+    "survival_session::controlled_connection_tests::receiver_loss_after_checkpoint_blocks_reuse",
+    "survival_session::controlled_connection_tests::delivered_ticket_loss_blocks_same_resident_reuse",
+    "survival_session::controlled_connection_tests::delivery_ticket_cannot_acknowledge_different_resident",
+    "survival_session::controlled_connection_tests::typed_release_open_and_retirement_failure_retain_complete_earned_custody_and_prior_result",
+    "survival_session::controlled_connection_tests::controlled_checkpoint_reconnect_tests::closed_release_store_refusal_retains_real_writer_marker",
+    "survival_session::controlled_connection_tests::controlled_checkpoint_reconnect_tests::m1_connected_cancelled_borrow_checkpoint_reopen",
+    "survival_session::controlled_connection_tests::controlled_checkpoint_reconnect_tests::m1_connected_failed_output_checkpoint_reopen",
+    "survival_session::controlled_connection_tests::controlled_checkpoint_reconnect_tests::m1_connected_retained_temporary_preserves_uncertainty"
+  ],
+  "additional_checks": [
+    "native-all-targets",
+    "native-provider",
+    "resident-integration",
+    "host-docs",
+    "native-strict-clippy",
+    "workspace-fmt"
+  ],
+  "note": "Exact selectors are source-inventoried; compilation/counts unverified until actual Linux run. No reference admission or real-client claim."
+}

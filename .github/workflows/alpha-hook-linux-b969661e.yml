@@ -1,0 +1,62 @@
+# SOURCE ONLY: publication and any run remain held pending ROOT admission.
+name: Ironleaf alpha hook b969661e focused Linux checks
+on:
+  push:
+    branches: [codex/actions-alpha-hook-b969661e-20261101-01]
+permissions:
+  contents: read
+concurrency:
+  group: ironleaf-alpha-hook-b969661e-single-20261101
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.event.created == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact automation commit
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: automation
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Checkout exact original candidate
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: b969661e7e60457f1383315ff7f3a34259183914
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify reviewed manifest and helper bytes
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, json, pathlib
+          root = pathlib.Path('automation')
+          raw = (root / '.github/scripts/alpha-hook-b969661e-manifest.json').read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == '597441eab4b96b2884cbc6845e42a8fdbe9f7e81be4c55800a1c56d1c95cbfd0'
+          plan = json.loads(raw)
+          assert plan['source'] == 'b969661e7e60457f1383315ff7f3a34259183914'
+          assert plan['source_tree'] == '314a79dce7c58a2ab8da6b94ce86672250db3d16'
+          assert plan['status'] == 'SOURCE_ONLY_UNPUBLISHED_UNEXECUTED_INDEPENDENT_REVIEW_REQUIRED'
+          for item in plan['helper_paths']:
+              value = (root / item['path']).read_bytes()
+              assert len(value) == item['bytes'] and hashlib.sha256(value).hexdigest() == item['sha256']
+          print('Exact manifest and helper bytes verified.')
+          PYTHON
+      - name: Bounded focused native feature checks
+        timeout-minutes: 40
+        shell: bash
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -u automation/.github/scripts/qualify_nativefrontend26a5520.py
+# No artifacts, caches, secrets, deployment, schedule, dispatch or retry.
