@@ -596,3 +596,45 @@ fn m1_connected_retained_temporary_preserves_uncertainty() -> Result<(), String>
     root.complete.set(true);
     Ok(())
 }
+
+
+#[cfg(all(feature = "native-http", unix))]
+#[test]
+fn closed_release_store_refusal_retains_real_writer_marker() -> Result<(), String> {
+    let root = OwnedRoot::new()?;
+    let mut resident = root.resident()?;
+    assert_eq!(resident.checkpoint(until()).map_err(show)?.generation(), 1);
+    let previous = root.read_target()?;
+    let (receiver, arm) = crate::controlled_resident_loop::test_channel(until());
+    let (mut connection, _trace) = connect_impl(&mut resident, Some(arm))?;
+    let temp = root.path.join("survival.ilpf.tmp");
+    let sentinel = b"owned release checkpoint sentinel";
+    {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(show)?;
+        file.write_all(sentinel).map_err(show)?;
+    }
+    connection.close();
+    connection.release_closed().map_err(|(_, error)| show(error))?;
+    assert!(matches!(
+        receiver.take(),
+        Some(Err(SessionError::Store(
+            ironleaf_storage::host::survival::SurvivalHostError::Host(
+                ironleaf_storage::host::HostError::TempExists
+            )
+        )))
+    ));
+    assert!(resident.is_frozen());
+    assert_eq!(resident.last_confirmed_generation(), Some(1));
+    assert_eq!(resident.outcome(), PublicationOutcome::StoreRefusedOrUncertain);
+    drop(resident);
+    root.fenced()?;
+    assert_eq!(root.read_target()?, previous);
+    assert_eq!(fs::read(&temp).map_err(show)?, sentinel);
+    root.complete.set(true);
+    Ok(())
+}
