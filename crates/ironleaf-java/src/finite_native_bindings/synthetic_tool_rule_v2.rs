@@ -1240,6 +1240,39 @@ mod tests {
             .find("\"kind\":\"direct\",\"status\":\"observed\",\"tag\":null")
             .unwrap();
         assert!(tag_position < direct_position);
+        let tag_bytes = &bytes[tag_position..direct_position];
+        let direct_bytes = &bytes[direct_position..];
+        for (index, role) in StateRole::ALL.into_iter().enumerate() {
+            let selected = &selected_claims[index];
+            assert!(bytes.contains(&format!(
+                "{{\"role\":\"{}\",\"key\":\"{}\",\"id\":{}}}",
+                state_role_name(role),
+                selected.key,
+                selected.id
+            )));
+            for (rule_bytes, row) in [
+                (tag_bytes, tag_memberships[index]),
+                (direct_bytes, memberships[index]),
+            ] {
+                let membership = match row.membership {
+                    Membership::Unknown => "unknown",
+                    Membership::Member => "member",
+                    Membership::NotMember => "not-member",
+                };
+                assert!(rule_bytes.contains(&format!(
+                    "{{\"role\":\"{}\",\"membership\":\"{}\"}}",
+                    state_role_name(role),
+                    membership
+                )));
+            }
+            let result = results[index];
+            assert!(bytes.contains(&format!(
+                "{{\"role\":\"{}\",\"speed_bits\":\"{:08x}\",\"correct_for_drops\":{}}}",
+                state_role_name(role),
+                result.speed_bits,
+                result.correct_for_drops
+            )));
+        }
         assert!(bytes.contains(provenance[6]));
         assert!(bytes.contains(&format!(
             "\"key\":\"{}\",\"id\":{},\"reverse_key\":\"{}\",\"reverse_id\":{}",
@@ -1269,6 +1302,38 @@ mod tests {
         assert_eq!(
             encode_parsed_tool_claim_v2(unknown).err(),
             Some(EncodeV2Error::UnobservedRule)
+        );
+        let mut unsupported_rule = rules;
+        unsupported_rule[1].selector = ParsedSelector::Direct {
+            status: ParsedObservation::Unsupported,
+            tag_absent: true,
+            provenance: ParsedDirectProvenance::OtherOrUnobserved,
+            entries: &[],
+        };
+        let unsupported = ParsedTool {
+            rules: &unsupported_rule,
+            ..input
+        };
+        assert_eq!(
+            encode_parsed_tool_claim_v2(unsupported).err(),
+            Some(EncodeV2Error::UnobservedSelector)
+        );
+        let mut tagged_direct = rules;
+        tagged_direct[1].selector = ParsedSelector::Direct {
+            status: ParsedObservation::Observed,
+            tag_absent: false,
+            provenance: ParsedDirectProvenance::UntrustedChildBlockPostUpdateAll {
+                reference_inner_sha256: reference,
+            },
+            entries: &entries,
+        };
+        let forged_tag = ParsedTool {
+            rules: &tagged_direct,
+            ..input
+        };
+        assert_eq!(
+            encode_parsed_tool_claim_v2(forged_tag).err(),
+            Some(EncodeV2Error::UnobservedSelector)
         );
     }
 }
