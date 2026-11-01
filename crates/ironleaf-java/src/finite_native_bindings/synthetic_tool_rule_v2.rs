@@ -1139,10 +1139,7 @@ mod tests {
         let direct: Vec<_> = lines[23].split('|').collect();
         assert_eq!(&direct[..3], &["rule", "1", "direct"]);
         let direct_status = observed(direct[3])?;
-        let tag_absent = match direct[4] {
-            "absent" => true,
-            _ => false,
-        };
+        let tag_absent = matches!(direct[4], "absent");
         let provenance: Vec<_> = lines[24].split('|').collect();
         assert_eq!(
             &provenance[..6],
