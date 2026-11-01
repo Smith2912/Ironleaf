@@ -1473,7 +1473,7 @@ mod connection_authority {
     }
 
     impl super::ResidentSurvivalSession {
-        #[cfg(any(feature = "native-http", test))]
+        #[cfg(test)]
         pub(super) fn borrow_checked(
             &mut self,
             identity: [u8; 16],
