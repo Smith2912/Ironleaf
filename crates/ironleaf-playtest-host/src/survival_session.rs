@@ -500,8 +500,8 @@ fn checkpoint_parts(
         parts.policy.limits,
     )
     .map_err(SessionError::Bridge)?;
-    let record = decode_survival_record(&bytes, parts.policy.limits.record)
-        .map_err(SessionError::Record)?;
+    let record =
+        decode_survival_record(&bytes, parts.policy.limits.record).map_err(SessionError::Record)?;
     if SavedSourceStamp::observe(&view) != stamp {
         return Err(SessionError::Stamp);
     }
@@ -531,7 +531,10 @@ fn checkpoint_parts(
         return Err(SessionError::Stamp);
     }
     if deadline(until).is_err() {
-        freeze_parts(parts, PublicationOutcome::DurableAfterDeadline { generation });
+        freeze_parts(
+            parts,
+            PublicationOutcome::DurableAfterDeadline { generation },
+        );
         return Err(SessionError::Deadline);
     }
     parts.confirmed_generation = Some(generation);
