@@ -1035,104 +1035,221 @@ mod tests {
             "/tests/fixtures/synthetic_receipt_v2_direct.txt"
         ));
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 32);
-        assert_eq!(
-            &lines[..7],
-            &[
-                "target|26.3/777/5023",
-                "role|wooden_pickaxe",
-                "item_key|minecraft:wooden_pickaxe",
-                "default_speed_bits|3f800000",
-                "damage_per_block|1",
-                "creative|false",
-                "reference|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            ]
-        );
-        let roles = [
-            "air",
-            "log",
-            "stone",
-            "cobblestone",
-            "planks",
-            "crafting_table",
-            "protected_bedrock",
-        ];
+        assert_eq!(lines.len(), 42);
+        fn field<'a>(line: &'a str, name: &str) -> &'a str {
+            let (key, value) = line.split_once('|').expect("fixture field");
+            assert_eq!(key, name);
+            value
+        }
+        fn state(name: &str) -> StateRole {
+            StateRole::ALL
+                .into_iter()
+                .find(|role| state_role_name(*role) == name)
+                .expect("fixture state role")
+        }
+        fn boolean(value: &str) -> bool {
+            match value {
+                "true" => true,
+                "false" => false,
+                _ => panic!("fixture boolean"),
+            }
+        }
+        fn observed(value: &str) -> ParsedObservation {
+            match value {
+                "observed" => ParsedObservation::Observed,
+                "unobserved" => ParsedObservation::Unobserved,
+                "unsupported" => ParsedObservation::Unsupported,
+                _ => panic!("fixture observation"),
+            }
+        }
+        fn optional_speed(fields: &[&str], index: &str) -> OptionalClaim<u32> {
+            assert_eq!((fields[0], fields[1]), ("speed", index));
+            match fields[2] {
+                "present" if fields.len() == 4 => {
+                    OptionalClaim::Present(u32::from_str_radix(fields[3], 16).unwrap())
+                }
+                "absent" if fields.len() == 3 => OptionalClaim::Absent,
+                "unobserved" if fields.len() == 3 => OptionalClaim::Unknown,
+                _ => panic!("fixture speed"),
+            }
+        }
+        fn optional_drops(fields: &[&str], index: &str) -> OptionalClaim<bool> {
+            assert_eq!((fields[0], fields[1]), ("drops", index));
+            match fields[2] {
+                "present" if fields.len() == 4 => OptionalClaim::Present(boolean(fields[3])),
+                "absent" if fields.len() == 3 => OptionalClaim::Absent,
+                "unobserved" if fields.len() == 3 => OptionalClaim::Unknown,
+                _ => panic!("fixture drops"),
+            }
+        }
+        let target = field(lines[0], "target");
+        let item_role = match field(lines[1], "role") {
+            "wooden_pickaxe" => ItemRole::WoodenPickaxe,
+            "stone_pickaxe" => ItemRole::StonePickaxe,
+            _ => panic!("fixture item role"),
+        };
+        let item_key = field(lines[2], "item_key");
+        let default_speed_bits =
+            u32::from_str_radix(field(lines[3], "default_speed_bits"), 16).unwrap();
+        let damage_per_block = field(lines[4], "damage_per_block").parse().unwrap();
+        let creative = boolean(field(lines[5], "creative"));
         let mut selected_claims = Vec::new();
         for (i, role) in StateRole::ALL.into_iter().enumerate() {
-            let fields: Vec<_> = lines[7 + i].split('|').collect();
+            let fields: Vec<_> = lines[6 + i].split('|').collect();
             assert_eq!(fields.len(), 4);
-            assert_eq!((fields[0], fields[1]), ("selected", roles[i]));
+            assert_eq!((fields[0], state(fields[1])), ("selected", role));
             selected_claims.push(SelectedBlockClaim {
                 role,
                 key: fields[2],
                 id: fields[3].parse().unwrap(),
             });
         }
-        assert_eq!(lines[14], "selector|direct|observed|absent");
-        let entry: Vec<_> = lines[15].split('|').collect();
-        assert_eq!(&entry[..3], &["entry", "reference", "bound"]);
+        let tag: Vec<_> = lines[13].split('|').collect();
+        assert_eq!(&tag[..3], &["rule", "0", "tag"]);
+        let tag_status = observed(tag[3]);
+        let mut tag_memberships = Vec::new();
+        for (i, role) in StateRole::ALL.into_iter().enumerate() {
+            let fields: Vec<_> = lines[14 + i].split('|').collect();
+            assert_eq!(
+                (fields[0], fields[1], state(fields[2])),
+                ("membership", "0", role)
+            );
+            tag_memberships.push(MembershipClaim {
+                state: role,
+                membership: if boolean(fields[3]) {
+                    Membership::Member
+                } else {
+                    Membership::NotMember
+                },
+            });
+        }
+        let speed: Vec<_> = lines[21].split('|').collect();
+        let tag_speed = optional_speed(&speed, "0");
+        let tag_drops: Vec<_> = lines[22].split('|').collect();
+        let tag_drops = optional_drops(&tag_drops, "0");
+        let direct: Vec<_> = lines[23].split('|').collect();
+        assert_eq!(&direct[..3], &["rule", "1", "direct"]);
+        let direct_status = observed(direct[3]);
+        let tag_absent = match direct[4] {
+            "absent" => true,
+            _ => false,
+        };
+        let provenance: Vec<_> = lines[24].split('|').collect();
+        assert_eq!(
+            &provenance[..6],
+            &[
+                "provenance",
+                "1",
+                "untrusted_child_claim",
+                "minecraft:block",
+                "post_update",
+                "all_direct_holders"
+            ]
+        );
+        assert_eq!(provenance[6].len(), 64);
+        let mut reference = [0u8; 32];
+        for (i, pair) in provenance[6].as_bytes().chunks_exact(2).enumerate() {
+            reference[i] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+        }
+        let entry: Vec<_> = lines[25].split('|').collect();
+        assert_eq!(&entry[..4], &["entry", "1", "reference", "bound"]);
         let entries = [ParsedDirectEntry {
             holder: ParsedHolderKind::Reference,
             binding: ParsedBinding::Bound,
-            key: entry[3],
-            id: entry[4].parse().unwrap(),
-            reverse_key: entry[5],
-            reverse_id: entry[6].parse().unwrap(),
+            key: entry[4],
+            id: entry[5].parse().unwrap(),
+            reverse_key: entry[6],
+            reverse_id: entry[7].parse().unwrap(),
         }];
         let mut memberships = Vec::new();
         for (i, role) in StateRole::ALL.into_iter().enumerate() {
-            let fields: Vec<_> = lines[16 + i].split('|').collect();
-            assert_eq!((fields[0], fields[1]), ("membership", roles[i]));
+            let fields: Vec<_> = lines[26 + i].split('|').collect();
+            assert_eq!(
+                (fields[0], fields[1], state(fields[2])),
+                ("membership", "1", role)
+            );
             memberships.push(MembershipClaim {
                 state: role,
-                membership: match fields[2] {
-                    "true" => Membership::Member,
-                    "false" => Membership::NotMember,
-                    _ => panic!("fixture membership"),
+                membership: if boolean(fields[3]) {
+                    Membership::Member
+                } else {
+                    Membership::NotMember
                 },
             });
         }
-        assert_eq!(lines[23], "speed|absent");
-        assert_eq!(lines[24], "drops|present|true");
-        let rules = [ParsedRule {
-            selector: ParsedSelector::Direct {
-                status: ParsedObservation::Observed,
-                tag_absent: true,
-                provenance: ParsedDirectProvenance::UntrustedChildBlockPostUpdateAll {
-                    reference_inner_sha256: [0xaa; 32],
+        let direct_speed: Vec<_> = lines[33].split('|').collect();
+        let direct_speed = optional_speed(&direct_speed, "1");
+        let drops: Vec<_> = lines[34].split('|').collect();
+        let direct_drops = optional_drops(&drops, "1");
+        let rules = [
+            ParsedRule {
+                selector: ParsedSelector::Tag {
+                    status: tag_status,
+                    key: tag[4],
                 },
-                entries: &entries,
+                memberships: &tag_memberships,
+                speed: tag_speed,
+                correct_for_drops: tag_drops,
             },
-            memberships: &memberships,
-            speed: OptionalClaim::Absent,
-            correct_for_drops: OptionalClaim::Present(true),
-        }];
+            ParsedRule {
+                selector: ParsedSelector::Direct {
+                    status: direct_status,
+                    tag_absent,
+                    provenance: ParsedDirectProvenance::UntrustedChildBlockPostUpdateAll {
+                        reference_inner_sha256: reference,
+                    },
+                    entries: &entries,
+                },
+                memberships: &memberships,
+                speed: direct_speed,
+                correct_for_drops: direct_drops,
+            },
+        ];
         let mut results = Vec::new();
         for (i, role) in StateRole::ALL.into_iter().enumerate() {
-            let fields: Vec<_> = lines[25 + i].split('|').collect();
-            assert_eq!((fields[0], fields[1]), ("result", roles[i]));
+            let fields: Vec<_> = lines[35 + i].split('|').collect();
+            assert_eq!((fields[0], state(fields[1])), ("result", role));
             results.push(ToolResultClaim {
                 state: role,
                 speed_bits: u32::from_str_radix(fields[2], 16).unwrap(),
-                correct_for_drops: match fields[3] {
-                    "true" => true,
-                    "false" => false,
-                    _ => panic!("fixture result"),
-                },
+                correct_for_drops: boolean(fields[3]),
             });
         }
         let input = ParsedTool {
+            target,
+            role: item_role,
+            item_key,
+            default_speed_bits,
+            damage_per_block,
+            can_destroy_in_creative: creative,
+            selected_blocks: &selected_claims,
+            expected_reference_inner_sha256: reference,
+            rules: &rules,
             results: &results,
-            ..parsed_input(&rules, &selected_claims, [0xaa; 32])
         };
         let encoded = encode_parsed_tool_claim_v2(input).unwrap();
         assert_eq!(encoded.status(), ToolRuleStatus::SyntheticUnqualified);
         let bytes = std::str::from_utf8(encoded.canonical_bytes()).unwrap();
-        assert!(bytes.contains("\"kind\":\"direct\",\"status\":\"observed\",\"tag\":null"));
-        assert!(bytes.contains("\"key\":\"minecraft:stone\",\"id\":22,\"reverse_key\":\"minecraft:stone\",\"reverse_id\":22"));
+        let tag_position = bytes
+            .find(&format!(
+                "\"kind\":\"tag\",\"status\":\"observed\",\"key\":\"{}\"",
+                tag[4]
+            ))
+            .unwrap();
+        let direct_position = bytes
+            .find("\"kind\":\"direct\",\"status\":\"observed\",\"tag\":null")
+            .unwrap();
+        assert!(tag_position < direct_position);
+        assert!(bytes.contains(provenance[6]));
+        assert!(bytes.contains(&format!(
+            "\"key\":\"{}\",\"id\":{},\"reverse_key\":\"{}\",\"reverse_id\":{}",
+            entry[4], entry[5], entry[6], entry[7]
+        )));
+        assert!(bytes.contains("\"speed\":{\"presence\":\"present\",\"bits\":\"40000000\"}"));
         assert!(bytes.contains("{\"role\":\"stone\",\"membership\":\"member\"}"));
         assert!(bytes.contains("\"speed\":{\"presence\":\"absent\",\"bits\":null}"));
         assert!(bytes.contains("\"correct_for_drops\":{\"presence\":\"present\",\"value\":true}"));
+        assert!(bytes.contains("\"correct_for_drops\":{\"presence\":\"absent\",\"value\":null}"));
         let mut wrong_results = results.clone();
         wrong_results[2].correct_for_drops = false;
         let wrong = ParsedTool {
@@ -1142,6 +1259,16 @@ mod tests {
         assert_eq!(
             encode_parsed_tool_claim_v2(wrong).err(),
             Some(EncodeV2Error::ResultMismatch)
+        );
+        let mut unknown_rule = rules;
+        unknown_rule[0].speed = OptionalClaim::Unknown;
+        let unknown = ParsedTool {
+            rules: &unknown_rule,
+            ..input
+        };
+        assert_eq!(
+            encode_parsed_tool_claim_v2(unknown).err(),
+            Some(EncodeV2Error::UnobservedRule)
         );
     }
 }
