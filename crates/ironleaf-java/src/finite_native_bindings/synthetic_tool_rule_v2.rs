@@ -23,6 +23,17 @@ pub struct DirectBlockClaim<'a> {
     pub reverse_id: i32,
 }
 
+/// The variant describes caller claims only. No value authenticates an origin.
+#[derive(Debug, Clone, Copy)]
+pub enum DirectProvenance {
+    Unobserved,
+    /// Claims the v2 schema's untrusted-child, block-registry, post-update,
+    /// all-direct-holders context. The hash is also just a caller claim.
+    UntrustedChildBlockPostUpdateAll {
+        reference_sha256: [u8; 32],
+    },
+}
+
 /// A caller-supplied reference-artifact hash is a claim, not authentication.
 #[derive(Debug, Clone, Copy)]
 pub enum DirectClaim<'a> {
@@ -30,7 +41,7 @@ pub enum DirectClaim<'a> {
     Unsupported,
     Observed {
         entries: &'a [DirectBlockClaim<'a>],
-        reference_sha256: Option<[u8; 32]>,
+        provenance: DirectProvenance,
     },
 }
 
@@ -65,6 +76,13 @@ pub struct SelectedBlockClaim<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct ToolResultClaim {
+    pub state: StateRole,
+    pub speed_bits: u32,
+    pub correct_for_drops: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct SyntheticToolV2<'a> {
     pub target: &'a str,
     pub role: ItemRole,
@@ -74,6 +92,8 @@ pub struct SyntheticToolV2<'a> {
     pub can_destroy_in_creative: bool,
     pub rules: &'a [RuleV2<'a>],
     pub selected_blocks: Option<&'a [SelectedBlockClaim<'a>]>,
+    /// Caller-supplied finite results; omitted means unobserved, never derived.
+    pub results: Option<&'a [ToolResultClaim]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +110,10 @@ pub enum EncodeV2Error {
     DirectAlias,
     CrossIdentity,
     MembershipConflict,
+    UnobservedSelector,
+    ProvenanceClaim,
+    UnobservedRule,
+    ResultMismatch,
     Capacity,
 }
 
@@ -167,6 +191,18 @@ fn valid_key(key: &str) -> bool {
 fn valid_speed(bits: u32) -> bool {
     let value = f32::from_bits(bits);
     value.is_finite() && value > 0.0
+}
+
+fn state_role_name(role: StateRole) -> &'static str {
+    match role {
+        StateRole::Air => "air",
+        StateRole::Log => "log",
+        StateRole::Stone => "stone",
+        StateRole::Cobblestone => "cobblestone",
+        StateRole::Planks => "planks",
+        StateRole::CraftingTable => "crafting_table",
+        StateRole::ProtectedBedrock => "protected_bedrock",
+    }
 }
 
 fn validate_selected(selected: &[SelectedBlockClaim<'_>]) -> Result<(), EncodeV2Error> {
@@ -280,6 +316,16 @@ pub fn encode_synthetic_tool_v2(
     for rule in input.rules {
         validate_rule(rule, input.selected_blocks)?;
     }
+    if let Some(results) = input.results {
+        if results.len() != StateRole::ALL.len()
+            || results
+                .iter()
+                .zip(StateRole::ALL)
+                .any(|(row, role)| row.state != role || !valid_speed(row.speed_bits))
+        {
+            return Err(EncodeV2Error::ResultMismatch);
+        }
+    }
 
     let mut out = SyntheticToolV2Bytes {
         bytes: [0; MAX_V2_BYTES],
@@ -287,6 +333,12 @@ pub fn encode_synthetic_tool_v2(
     };
     out.append(b"ironleaf-synthetic-tool-rules-v2\0{\"target\":\"26.3/777/5023\",\"item_key\":")?;
     out.string(input.item_key)?;
+    out.append(b",\"role\":")?;
+    out.string(match input.role {
+        ItemRole::WoodenPickaxe => "wooden_pickaxe",
+        ItemRole::StonePickaxe => "stone_pickaxe",
+        _ => return Err(EncodeV2Error::Role),
+    })?;
     out.append(b",\"default_speed_bits\":")?;
     out.string(&format!("{:08x}", input.default_speed_bits))?;
     out.append(b",\"damage_per_block\":")?;
@@ -304,7 +356,9 @@ pub fn encode_synthetic_tool_v2(
                 if i > 0 {
                     out.append(b",")?;
                 }
-                out.append(b"{\"key\":")?;
+                out.append(b"{\"role\":")?;
+                out.string(state_role_name(row.role))?;
+                out.append(b",\"key\":")?;
                 out.string(row.key)?;
                 out.append(b",\"id\":")?;
                 out.integer(row.id)?;
@@ -320,7 +374,7 @@ pub fn encode_synthetic_tool_v2(
         }
         match rule.selector {
             SelectorV2::Tag { key } => {
-                out.append(b"{\"selector\":{\"kind\":\"tag\",\"key\":")?;
+                out.append(b"{\"selector\":{\"kind\":\"tag\",\"status\":\"observed\",\"key\":")?;
                 out.string(key)?;
                 out.append(b"}")?;
             }
@@ -332,10 +386,17 @@ pub fn encode_synthetic_tool_v2(
             )?,
             SelectorV2::Direct(DirectClaim::Observed {
                 entries,
-                reference_sha256,
+                provenance,
             }) => {
-                out.append(b"{\"selector\":{\"kind\":\"direct\",\"status\":\"observed\",\"tag\":null,\"reference_sha256\":")?;
-                out.hash(reference_sha256)?;
+                out.append(b"{\"selector\":{\"kind\":\"direct\",\"status\":\"observed\",\"tag\":null,\"provenance\":")?;
+                match provenance {
+                    DirectProvenance::Unobserved => out.append(b"{\"status\":\"unobserved\"}")?,
+                    DirectProvenance::UntrustedChildBlockPostUpdateAll { reference_sha256 } => {
+                        out.append(b"{\"type\":\"untrusted_child_claim\",\"registry\":\"minecraft:block\",\"boundary\":\"post_update\",\"enumeration\":\"all_direct_holders\",\"reference_inner_sha256\":")?;
+                        out.hash(Some(reference_sha256))?;
+                        out.append(b"}")?;
+                    }
+                }
                 out.append(b",\"entries\":[")?;
                 for (j, entry) in entries.iter().enumerate() {
                     if j > 0 {
@@ -359,11 +420,15 @@ pub fn encode_synthetic_tool_v2(
             if j > 0 {
                 out.append(b",")?;
             }
+            out.append(b"{\"role\":")?;
+            out.string(state_role_name(member.state))?;
+            out.append(b",\"membership\":")?;
             out.string(match member.membership {
                 Membership::Unknown => "unknown",
                 Membership::Member => "member",
                 Membership::NotMember => "not-member",
             })?;
+            out.append(b"}")?;
         }
         out.append(b"],\"speed\":")?;
         match rule.speed {
@@ -388,8 +453,243 @@ pub fn encode_synthetic_tool_v2(
         }
         out.append(b"}")?;
     }
-    out.append(b"]}")?;
+    out.append(b"],\"results\":")?;
+    match input.results {
+        None => out.append(b"null")?,
+        Some(results) => {
+            out.append(b"[")?;
+            for (index, row) in results.iter().enumerate() {
+                if index > 0 {
+                    out.append(b",")?;
+                }
+                out.append(b"{\"role\":")?;
+                out.string(state_role_name(row.state))?;
+                out.append(b",\"speed_bits\":")?;
+                out.string(&format!("{:08x}", row.speed_bits))?;
+                out.append(if row.correct_for_drops {
+                    b",\"correct_for_drops\":true}"
+                } else {
+                    b",\"correct_for_drops\":false}"
+                })?;
+            }
+            out.append(b"]")?;
+        }
+    }
+    out.append(b"}")?;
     Ok(out)
+}
+
+/// Already-parsed caller claims, not a JSON parser or a validated receipt.
+/// `Observed` expresses only what the caller says its input contained.
+#[derive(Debug, Clone, Copy)]
+pub enum ParsedObservation {
+    Observed,
+    Unobserved,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ParsedHolderKind {
+    Reference,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ParsedBinding {
+    Bound,
+    Unbound,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParsedDirectEntry<'a> {
+    pub holder: ParsedHolderKind,
+    pub binding: ParsedBinding,
+    pub key: &'a str,
+    pub id: i32,
+    pub reverse_key: &'a str,
+    pub reverse_id: i32,
+}
+
+/// Explicit schema provenance shape; neither variant authenticates an origin.
+#[derive(Debug, Clone, Copy)]
+pub enum ParsedDirectProvenance {
+    UntrustedChildBlockPostUpdateAll { reference_inner_sha256: [u8; 32] },
+    OtherOrUnobserved,
+}
+
+/// Schema-shaped selector claim. It does not assert provenance, parse bytes,
+/// enforce a policy, or establish that the source was an actual receipt.
+#[derive(Debug, Clone, Copy)]
+pub enum ParsedSelector<'a> {
+    Tag {
+        status: ParsedObservation,
+        key: &'a str,
+    },
+    Direct {
+        status: ParsedObservation,
+        tag_absent: bool,
+        provenance: ParsedDirectProvenance,
+        entries: &'a [ParsedDirectEntry<'a>],
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParsedRule<'a> {
+    pub selector: ParsedSelector<'a>,
+    pub memberships: &'a [MembershipClaim],
+    pub speed: OptionalClaim<u32>,
+    pub correct_for_drops: OptionalClaim<bool>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParsedTool<'a> {
+    pub target: &'a str,
+    pub role: ItemRole,
+    pub item_key: &'a str,
+    pub default_speed_bits: u32,
+    pub damage_per_block: u32,
+    pub can_destroy_in_creative: bool,
+    /// Exactly seven explicit identities are required for this adapter.
+    pub selected_blocks: &'a [SelectedBlockClaim<'a>],
+    /// Caller-supplied comparison value; it is not independently authenticated.
+    pub expected_reference_inner_sha256: [u8; 32],
+    pub rules: &'a [ParsedRule<'a>],
+    pub results: &'a [ToolResultClaim],
+}
+
+/// Adapt schema-shaped claims into the separately versioned synthetic encoder.
+///
+/// INTEROP NOT PROVEN: this does not parse the Python v2 receipt, validate its
+/// policy/context/cleanup, compare with the original seven-item v1 stream, or
+/// establish source/registry provenance. Hash equality compares only caller
+/// claims. Success remains `SyntheticUnqualified` and cannot enable a factory.
+pub fn encode_parsed_tool_claim_v2(
+    input: ParsedTool<'_>,
+) -> Result<SyntheticToolV2Bytes, EncodeV2Error> {
+    if input.rules.len() > MAX_V2_RULES {
+        return Err(EncodeV2Error::Limit);
+    }
+    validate_selected(input.selected_blocks)?;
+    let mut owned_entries: Vec<Vec<DirectBlockClaim<'_>>> = Vec::with_capacity(input.rules.len());
+    for rule in input.rules {
+        if rule.memberships.len() != StateRole::ALL.len()
+            || rule
+                .memberships
+                .iter()
+                .any(|row| matches!(row.membership, Membership::Unknown))
+        {
+            return Err(EncodeV2Error::MembershipOrder);
+        }
+        if matches!(rule.speed, OptionalClaim::Unknown)
+            || matches!(rule.correct_for_drops, OptionalClaim::Unknown)
+        {
+            return Err(EncodeV2Error::UnobservedRule);
+        }
+        let mut entries = Vec::new();
+        match rule.selector {
+            ParsedSelector::Tag {
+                status: ParsedObservation::Observed,
+                ..
+            } => {}
+            ParsedSelector::Direct {
+                status: ParsedObservation::Observed,
+                tag_absent: true,
+                provenance:
+                    ParsedDirectProvenance::UntrustedChildBlockPostUpdateAll {
+                        reference_inner_sha256: hash,
+                    },
+                entries: parsed,
+            } => {
+                if hash != input.expected_reference_inner_sha256 {
+                    return Err(EncodeV2Error::ProvenanceClaim);
+                }
+                if parsed.len() > MAX_DIRECT_ENTRIES {
+                    return Err(EncodeV2Error::Limit);
+                }
+                for entry in parsed {
+                    if !matches!(entry.holder, ParsedHolderKind::Reference)
+                        || !matches!(entry.binding, ParsedBinding::Bound)
+                    {
+                        return Err(EncodeV2Error::DirectIdentity);
+                    }
+                    entries.push(DirectBlockClaim {
+                        key: entry.key,
+                        id: entry.id,
+                        reverse_key: entry.reverse_key,
+                        reverse_id: entry.reverse_id,
+                    });
+                }
+            }
+            _ => return Err(EncodeV2Error::UnobservedSelector),
+        }
+        owned_entries.push(entries);
+    }
+    let mut rules = Vec::with_capacity(input.rules.len());
+    for (rule, entries) in input.rules.iter().zip(&owned_entries) {
+        let selector = match rule.selector {
+            ParsedSelector::Tag { key, .. } => SelectorV2::Tag { key },
+            ParsedSelector::Direct {
+                provenance:
+                    ParsedDirectProvenance::UntrustedChildBlockPostUpdateAll {
+                        reference_inner_sha256,
+                    },
+                ..
+            } => SelectorV2::Direct(DirectClaim::Observed {
+                entries,
+                provenance: DirectProvenance::UntrustedChildBlockPostUpdateAll {
+                    reference_sha256: reference_inner_sha256,
+                },
+            }),
+            ParsedSelector::Direct { .. } => return Err(EncodeV2Error::ProvenanceClaim),
+        };
+        rules.push(RuleV2 {
+            selector,
+            memberships: rule.memberships,
+            speed: rule.speed,
+            correct_for_drops: rule.correct_for_drops,
+        });
+    }
+    if input.results.len() != StateRole::ALL.len() {
+        return Err(EncodeV2Error::ResultMismatch);
+    }
+    for (index, (result, role)) in input.results.iter().zip(StateRole::ALL).enumerate() {
+        if result.state != role {
+            return Err(EncodeV2Error::ResultMismatch);
+        }
+        let mut speed = input.default_speed_bits;
+        let mut drops = false;
+        let (mut speed_found, mut drop_found) = (false, false);
+        for rule in input.rules {
+            if matches!(rule.memberships[index].membership, Membership::Member) {
+                if !speed_found {
+                    if let OptionalClaim::Present(value) = rule.speed {
+                        speed = value;
+                        speed_found = true;
+                    }
+                }
+                if !drop_found {
+                    if let OptionalClaim::Present(value) = rule.correct_for_drops {
+                        drops = value;
+                        drop_found = true;
+                    }
+                }
+            }
+        }
+        if result.speed_bits != speed || result.correct_for_drops != drops {
+            return Err(EncodeV2Error::ResultMismatch);
+        }
+    }
+    encode_synthetic_tool_v2(SyntheticToolV2 {
+        target: input.target,
+        role: input.role,
+        item_key: input.item_key,
+        default_speed_bits: input.default_speed_bits,
+        damage_per_block: input.damage_per_block,
+        can_destroy_in_creative: input.can_destroy_in_creative,
+        rules: &rules,
+        selected_blocks: Some(input.selected_blocks),
+        results: Some(input.results),
+    })
 }
 
 #[cfg(test)]
@@ -419,6 +719,7 @@ mod tests {
             can_destroy_in_creative: false,
             rules,
             selected_blocks: None,
+            results: None,
         }
     }
     fn rule<'a>(selector: SelectorV2<'a>, memberships: &'a [MembershipClaim]) -> RuleV2<'a> {
@@ -438,11 +739,42 @@ mod tests {
         }
     }
 
+    fn parsed_input<'a>(
+        rules: &'a [ParsedRule<'a>],
+        targets: &'a [SelectedBlockClaim<'a>],
+        hash: [u8; 32],
+    ) -> ParsedTool<'a> {
+        ParsedTool {
+            target: "26.3/777/5023",
+            role: ItemRole::WoodenPickaxe,
+            item_key: ItemRole::WoodenPickaxe.key(),
+            default_speed_bits: 1.0f32.to_bits(),
+            damage_per_block: 1,
+            can_destroy_in_creative: false,
+            selected_blocks: targets,
+            expected_reference_inner_sha256: hash,
+            rules,
+            results: &[],
+        }
+    }
+
+    fn parsed_rule<'a>(
+        selector: ParsedSelector<'a>,
+        memberships: &'a [MembershipClaim],
+    ) -> ParsedRule<'a> {
+        ParsedRule {
+            selector,
+            memberships,
+            speed: OptionalClaim::Absent,
+            correct_for_drops: OptionalClaim::Present(true),
+        }
+    }
+
     #[test]
     fn empty_rule_body_has_stable_v2_domain_and_unqualified_status() {
         let result = encode_synthetic_tool_v2(item(&[])).expect("synthetic encoding");
         assert_eq!(result.status(), ToolRuleStatus::SyntheticUnqualified);
-        assert_eq!(result.canonical_bytes(), b"ironleaf-synthetic-tool-rules-v2\0{\"target\":\"26.3/777/5023\",\"item_key\":\"minecraft:stone_pickaxe\",\"default_speed_bits\":\"3f800000\",\"damage_per_block\":1,\"creative\":false,\"selected\":null,\"rules\":[]}");
+        assert_eq!(result.canonical_bytes(), b"ironleaf-synthetic-tool-rules-v2\0{\"target\":\"26.3/777/5023\",\"item_key\":\"minecraft:stone_pickaxe\",\"role\":\"stone_pickaxe\",\"default_speed_bits\":\"3f800000\",\"damage_per_block\":1,\"creative\":false,\"selected\":null,\"rules\":[],\"results\":null}");
     }
 
     #[test]
@@ -452,14 +784,14 @@ mod tests {
         let rules = [rule(
             SelectorV2::Direct(DirectClaim::Observed {
                 entries: &entries,
-                reference_sha256: None,
+                provenance: DirectProvenance::Unobserved,
             }),
             &m,
         )];
         let out = encode_synthetic_tool_v2(item(&rules)).expect("encode");
         let text = std::str::from_utf8(out.canonical_bytes()).expect("ascii");
         assert!(text.contains(
-            "\"kind\":\"direct\",\"status\":\"observed\",\"tag\":null,\"reference_sha256\":null"
+            "\"kind\":\"direct\",\"status\":\"observed\",\"tag\":null,\"provenance\":{\"status\":\"unobserved\"}"
         ));
         assert!(text.find("\"key\":\"minecraft:stone\"") < text.find("\"key\":\"minecraft:air\""));
         assert!(!text.contains("selector_key"));
@@ -471,7 +803,7 @@ mod tests {
         let empty = [rule(
             SelectorV2::Direct(DirectClaim::Observed {
                 entries: &[],
-                reference_sha256: None,
+                provenance: DirectProvenance::Unobserved,
             }),
             &m,
         )];
@@ -498,7 +830,7 @@ mod tests {
         let rules = [rule(
             SelectorV2::Direct(DirectClaim::Observed {
                 entries: &entries,
-                reference_sha256: None,
+                provenance: DirectProvenance::Unobserved,
             }),
             &m,
         )];
@@ -510,7 +842,7 @@ mod tests {
         let bad_rules = [rule(
             SelectorV2::Direct(DirectClaim::Observed {
                 entries: &bad,
-                reference_sha256: None,
+                provenance: DirectProvenance::Unobserved,
             }),
             &m,
         )];
@@ -522,7 +854,7 @@ mod tests {
         let dup_rules = [rule(
             SelectorV2::Direct(DirectClaim::Observed {
                 entries: &dup,
-                reference_sha256: None,
+                provenance: DirectProvenance::Unobserved,
             }),
             &m,
         )];
@@ -534,7 +866,7 @@ mod tests {
         let conflict_rules = [rule(
             SelectorV2::Direct(DirectClaim::Observed {
                 entries: &conflict,
-                reference_sha256: None,
+                provenance: DirectProvenance::Unobserved,
             }),
             &m,
         )];
@@ -548,7 +880,7 @@ mod tests {
         let mismatch_rules = [rule(
             SelectorV2::Direct(DirectClaim::Observed {
                 entries: &entries,
-                reference_sha256: None,
+                provenance: DirectProvenance::Unobserved,
             }),
             &m,
         )];
@@ -589,7 +921,7 @@ mod tests {
         let over = [rule(
             SelectorV2::Direct(DirectClaim::Observed {
                 entries: &oversized,
-                reference_sha256: None,
+                provenance: DirectProvenance::Unobserved,
             }),
             &m,
         )];
@@ -607,6 +939,209 @@ mod tests {
         assert_eq!(
             encode_synthetic_tool_v2(input).err(),
             Some(EncodeV2Error::Speed)
+        );
+    }
+
+    #[test]
+    fn parsed_adapter_rejects_unobserved_and_unknown_claims() {
+        let targets = selected();
+        let mut memberships = members();
+        let parsed = [parsed_rule(
+            ParsedSelector::Direct {
+                status: ParsedObservation::Unobserved,
+                tag_absent: true,
+                provenance: ParsedDirectProvenance::OtherOrUnobserved,
+                entries: &[],
+            },
+            &memberships,
+        )];
+        assert_eq!(
+            encode_parsed_tool_claim_v2(parsed_input(&parsed, &targets, [0xaa; 32])).err(),
+            Some(EncodeV2Error::MembershipOrder)
+        );
+        for member in &mut memberships {
+            member.membership = Membership::NotMember;
+        }
+        let parsed = [parsed_rule(
+            ParsedSelector::Direct {
+                status: ParsedObservation::Unobserved,
+                tag_absent: true,
+                provenance: ParsedDirectProvenance::OtherOrUnobserved,
+                entries: &[],
+            },
+            &memberships,
+        )];
+        assert_eq!(
+            encode_parsed_tool_claim_v2(parsed_input(&parsed, &targets, [0xaa; 32])).err(),
+            Some(EncodeV2Error::UnobservedSelector)
+        );
+    }
+
+    #[test]
+    fn parsed_adapter_refuses_wrong_hash_unbound_and_direct_membership() {
+        let targets = selected();
+        let mut memberships = members();
+        for member in &mut memberships {
+            member.membership = Membership::NotMember;
+        }
+        memberships[2].membership = Membership::Member;
+        let mut entries = [ParsedDirectEntry {
+            holder: ParsedHolderKind::Reference,
+            binding: ParsedBinding::Bound,
+            key: "minecraft:stone",
+            id: 2,
+            reverse_key: "minecraft:stone",
+            reverse_id: 2,
+        }];
+        let rules = [parsed_rule(
+            ParsedSelector::Direct {
+                status: ParsedObservation::Observed,
+                tag_absent: true,
+                provenance: ParsedDirectProvenance::UntrustedChildBlockPostUpdateAll {
+                    reference_inner_sha256: [0xaa; 32],
+                },
+                entries: &entries,
+            },
+            &memberships,
+        )];
+        assert_eq!(
+            encode_parsed_tool_claim_v2(parsed_input(&rules, &targets, [0xbb; 32])).err(),
+            Some(EncodeV2Error::ProvenanceClaim)
+        );
+        entries[0].binding = ParsedBinding::Unbound;
+        let rules = [parsed_rule(
+            ParsedSelector::Direct {
+                status: ParsedObservation::Observed,
+                tag_absent: true,
+                provenance: ParsedDirectProvenance::UntrustedChildBlockPostUpdateAll {
+                    reference_inner_sha256: [0xaa; 32],
+                },
+                entries: &entries,
+            },
+            &memberships,
+        )];
+        assert_eq!(
+            encode_parsed_tool_claim_v2(parsed_input(&rules, &targets, [0xaa; 32])).err(),
+            Some(EncodeV2Error::DirectIdentity)
+        );
+    }
+
+    /// The adjacent fixture is separately checked by the Python script against
+    /// the actual v2 parser. It remains invented and never conveys authority.
+    #[test]
+    fn parsed_synthetic_receipt_fixture_converts_without_inference() {
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/synthetic_receipt_v2_direct.txt"
+        ));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 32);
+        assert_eq!(
+            &lines[..7],
+            &[
+                "target|26.3/777/5023",
+                "role|wooden_pickaxe",
+                "item_key|minecraft:wooden_pickaxe",
+                "default_speed_bits|3f800000",
+                "damage_per_block|1",
+                "creative|false",
+                "reference|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            ]
+        );
+        let roles = [
+            "air",
+            "log",
+            "stone",
+            "cobblestone",
+            "planks",
+            "crafting_table",
+            "protected_bedrock",
+        ];
+        let mut selected_claims = Vec::new();
+        for (i, role) in StateRole::ALL.into_iter().enumerate() {
+            let fields: Vec<_> = lines[7 + i].split('|').collect();
+            assert_eq!(fields.len(), 4);
+            assert_eq!((fields[0], fields[1]), ("selected", roles[i]));
+            selected_claims.push(SelectedBlockClaim {
+                role,
+                key: fields[2],
+                id: fields[3].parse().unwrap(),
+            });
+        }
+        assert_eq!(lines[14], "selector|direct|observed|absent");
+        let entry: Vec<_> = lines[15].split('|').collect();
+        assert_eq!(&entry[..3], &["entry", "reference", "bound"]);
+        let entries = [ParsedDirectEntry {
+            holder: ParsedHolderKind::Reference,
+            binding: ParsedBinding::Bound,
+            key: entry[3],
+            id: entry[4].parse().unwrap(),
+            reverse_key: entry[5],
+            reverse_id: entry[6].parse().unwrap(),
+        }];
+        let mut memberships = Vec::new();
+        for (i, role) in StateRole::ALL.into_iter().enumerate() {
+            let fields: Vec<_> = lines[16 + i].split('|').collect();
+            assert_eq!((fields[0], fields[1]), ("membership", roles[i]));
+            memberships.push(MembershipClaim {
+                state: role,
+                membership: match fields[2] {
+                    "true" => Membership::Member,
+                    "false" => Membership::NotMember,
+                    _ => panic!("fixture membership"),
+                },
+            });
+        }
+        assert_eq!(lines[23], "speed|absent");
+        assert_eq!(lines[24], "drops|present|true");
+        let rules = [ParsedRule {
+            selector: ParsedSelector::Direct {
+                status: ParsedObservation::Observed,
+                tag_absent: true,
+                provenance: ParsedDirectProvenance::UntrustedChildBlockPostUpdateAll {
+                    reference_inner_sha256: [0xaa; 32],
+                },
+                entries: &entries,
+            },
+            memberships: &memberships,
+            speed: OptionalClaim::Absent,
+            correct_for_drops: OptionalClaim::Present(true),
+        }];
+        let mut results = Vec::new();
+        for (i, role) in StateRole::ALL.into_iter().enumerate() {
+            let fields: Vec<_> = lines[25 + i].split('|').collect();
+            assert_eq!((fields[0], fields[1]), ("result", roles[i]));
+            results.push(ToolResultClaim {
+                state: role,
+                speed_bits: u32::from_str_radix(fields[2], 16).unwrap(),
+                correct_for_drops: match fields[3] {
+                    "true" => true,
+                    "false" => false,
+                    _ => panic!("fixture result"),
+                },
+            });
+        }
+        let input = ParsedTool {
+            results: &results,
+            ..parsed_input(&rules, &selected_claims, [0xaa; 32])
+        };
+        let encoded = encode_parsed_tool_claim_v2(input).unwrap();
+        assert_eq!(encoded.status(), ToolRuleStatus::SyntheticUnqualified);
+        let bytes = std::str::from_utf8(encoded.canonical_bytes()).unwrap();
+        assert!(bytes.contains("\"kind\":\"direct\",\"status\":\"observed\",\"tag\":null"));
+        assert!(bytes.contains("\"key\":\"minecraft:stone\",\"id\":22,\"reverse_key\":\"minecraft:stone\",\"reverse_id\":22"));
+        assert!(bytes.contains("{\"role\":\"stone\",\"membership\":\"member\"}"));
+        assert!(bytes.contains("\"speed\":{\"presence\":\"absent\",\"bits\":null}"));
+        assert!(bytes.contains("\"correct_for_drops\":{\"presence\":\"present\",\"value\":true}"));
+        let mut wrong_results = results.clone();
+        wrong_results[2].correct_for_drops = false;
+        let wrong = ParsedTool {
+            results: &wrong_results,
+            ..input
+        };
+        assert_eq!(
+            encode_parsed_tool_claim_v2(wrong).err(),
+            Some(EncodeV2Error::ResultMismatch)
         );
     }
 }
