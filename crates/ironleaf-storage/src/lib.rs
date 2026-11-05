@@ -7,6 +7,7 @@ pub mod journal;
 pub mod playable;
 pub mod resources;
 pub mod resume_root;
+pub mod shared_alpha_record;
 pub mod survival_record;
 
 use ironleaf_model::{BlockState, ChunkPos};
