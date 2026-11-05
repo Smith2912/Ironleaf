@@ -609,7 +609,10 @@ fn loading_and_correction_deferrals_preserve_model_and_charge_existing_input_cap
         );
         assert!(!owner.ready_for_actions());
     }
-    assert_eq!(owner.gameplay().accepted_inputs(), MAXIMUM_INPUTS);
+    assert_eq!(
+        owner.gameplay().accepted_inputs(),
+        u32::from(MAXIMUM_INPUTS)
+    );
     assert!(matches!(
         owner.trusted_payload(0x21, &[0]),
         Err(BootstrapError::Gameplay(GameplaySliceError::InputLimit))

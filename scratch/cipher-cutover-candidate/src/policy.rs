@@ -57,7 +57,10 @@ impl SessionPlan {
                     let next = &mut reservations[stage][direction];
                     next.updates = next.updates.checked_add(1).ok_or(CutoverError::Policy)?;
                     next.bytes = next.bytes.checked_add(length).ok_or(CutoverError::Policy)?;
-                    total[direction].updates += 1;
+                    total[direction].updates = total[direction]
+                        .updates
+                        .checked_add(1)
+                        .ok_or(CutoverError::Policy)?;
                     total[direction].bytes = total[direction]
                         .bytes
                         .checked_add(length)
@@ -96,6 +99,31 @@ impl SessionPlan {
                 [u(2, 8192), u(0, 0)],
                 [u(1536, 256 * 1024), u(64, 256 * 1024)],
                 [u(6400, 4 * 1024 * 1024), u(6400, 4 * 1024 * 1024)],
+                [u(0, 0), u(1, 512)],
+            ],
+        })
+    }
+    /// Explicit finite alpha reservation; auth/bootstrap/shutdown retain Railway60 limits.
+    pub fn alpha30(auth_deadline: Instant, whole_deadline: Instant) -> Result<Self, CutoverError> {
+        let now = Instant::now();
+        if auth_deadline <= now
+            || whole_deadline < auth_deadline
+            || auth_deadline.duration_since(now) > Duration::from_secs(10)
+            || whole_deadline.duration_since(now) > Duration::from_secs(1830)
+        {
+            return Err(CutoverError::InvalidDeadline);
+        }
+        let scaled = |n: usize| n.checked_mul(30).ok_or(CutoverError::Policy);
+        let u = |updates, bytes| Usage { updates, bytes };
+        let play = u(scaled(6400)?, scaled(4 * 1024 * 1024)?);
+        Ok(Self {
+            auth_deadline,
+            whole_deadline,
+            profile: SessionPolicy::Alpha30,
+            reservations: [
+                [u(2, 8192), u(0, 0)],
+                [u(1536, 256 * 1024), u(64, 256 * 1024)],
+                [play, play],
                 [u(0, 0), u(1, 512)],
             ],
         })
@@ -185,7 +213,10 @@ impl Ledger {
         if self.phase != Phase::Play || self.actions >= self.plan.profile.envelopes() {
             return Err(CutoverError::Policy);
         }
-        if self.plan.profile == SessionPolicy::Railway60 {
+        if matches!(
+            self.plan.profile,
+            SessionPolicy::Railway60 | SessionPolicy::Alpha30
+        ) {
             let remaining = self.plan.reservations[2][1];
             let used = self.used[2][1];
             // Conservative headroom for four outbox packets, deferred ACK,
@@ -256,16 +287,31 @@ impl Ledger {
             }
         };
         let next = Usage {
-            updates: self.used[stage][direction].updates + 1,
-            bytes: self.used[stage][direction].bytes + bytes,
+            updates: self.used[stage][direction]
+                .updates
+                .checked_add(1)
+                .ok_or(CutoverError::Policy)?,
+            bytes: self.used[stage][direction]
+                .bytes
+                .checked_add(bytes)
+                .ok_or(CutoverError::Policy)?,
         };
         let reserved = self.plan.reservations[stage][direction];
         if next.updates > reserved.updates || next.bytes > reserved.bytes {
             return Err(CutoverError::Policy);
         }
+        let total = Usage {
+            updates: self.total[direction]
+                .updates
+                .checked_add(1)
+                .ok_or(CutoverError::Policy)?,
+            bytes: self.total[direction]
+                .bytes
+                .checked_add(bytes)
+                .ok_or(CutoverError::Policy)?,
+        };
         self.used[stage][direction] = next;
-        self.total[direction].updates += 1;
-        self.total[direction].bytes += bytes;
+        self.total[direction] = total;
         if shutdown {
             self.phase = if matches!(self.phase, Phase::Auth | Phase::ShutdownAuth) {
                 Phase::ShutdownAuth
@@ -303,6 +349,64 @@ mod tests {
     }
     fn snapshot(ledger: &Ledger) -> ([[Usage; 2]; 4], [Usage; 2], Phase, usize) {
         (ledger.used, ledger.total, ledger.phase, ledger.actions)
+    }
+    #[test]
+    fn alpha30_keeps_stage_reservations_and_play_output_headroom() -> Result<(), CutoverError> {
+        let now = Instant::now();
+        let plan = SessionPlan::alpha30(
+            now + Duration::from_secs(5),
+            now + Duration::from_secs(1830),
+        )?;
+        assert_eq!(plan.profile(), SessionPolicy::Alpha30);
+        assert_eq!(
+            plan.reservations[0][0],
+            Usage {
+                updates: 2,
+                bytes: 8192
+            }
+        );
+        assert_eq!(
+            plan.reservations[1][0],
+            Usage {
+                updates: 1536,
+                bytes: 256 * 1024
+            }
+        );
+        assert_eq!(
+            plan.reservations[2][1],
+            Usage {
+                updates: 6400 * 30,
+                bytes: 4 * 1024 * 1024 * 30
+            }
+        );
+        assert_eq!(
+            plan.reservations[3][1],
+            Usage {
+                updates: 1,
+                bytes: 512
+            }
+        );
+        let mut ledger = Ledger::new(plan);
+        enter_bootstrap(&mut ledger, MockCleanup)?;
+        enter_play(&mut ledger)?;
+        ledger.used[2][1].updates = 6400 * 30 - 7;
+        assert_eq!(ledger.action(), Err(CutoverError::Policy));
+        assert_eq!(ledger.actions, 0);
+        ledger.used[2][1].updates -= 1;
+        ledger.action()?;
+        Ok(())
+    }
+    #[test]
+    fn charge_arithmetic_overflow_refuses_without_mutating() -> Result<(), CutoverError> {
+        let mut ledger = ledger()?;
+        ledger.total[0].updates = usize::MAX;
+        let before = snapshot(&ledger);
+        assert_eq!(
+            ledger.charge(0, 1, false, ledger.total),
+            Err(CutoverError::Policy)
+        );
+        assert_eq!(snapshot(&ledger), before);
+        Ok(())
     }
     #[test]
     fn railway_stage_caps_output_headroom_and_action_limit_preserve_custody()

@@ -570,7 +570,7 @@ impl SliceHost {
     pub fn starter_item(&self) -> ItemId {
         self.owner.starter_item()
     }
-    pub fn accepted_actions(&self) -> u16 {
+    pub fn accepted_actions(&self) -> u32 {
         self.owner.accepted_actions()
     }
 

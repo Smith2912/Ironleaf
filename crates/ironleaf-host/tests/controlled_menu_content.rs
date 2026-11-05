@@ -227,7 +227,7 @@ struct Seen {
     resources: SurvivalResourceSnapshot,
     world: ChunkSnapshot,
     world_revision: u64,
-    actions: u16,
+    actions: u32,
 }
 fn seen(owner: &FractionalSurvival) -> Result<Seen, String> {
     let v = owner.borrow_controlled_snapshot().map_err(show)?;

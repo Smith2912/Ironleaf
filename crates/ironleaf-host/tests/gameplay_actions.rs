@@ -190,11 +190,11 @@ struct Observed {
     count: u32,
     selected: u8,
     state: i32,
-    inputs: u16,
+    inputs: u32,
     pending: Option<PendingTeleport>,
     ack: Option<i32>,
     outputs: usize,
-    actions: u16,
+    actions: u32,
 }
 fn observe(o: &GameplaySlice) -> Result<Observed, String> {
     Ok(Observed {
@@ -811,7 +811,7 @@ fn output_preflight_backpressure_and_lifetime_quota_refuse_without_consuming_inp
             action(if sequence % 2 == 0 { 0 } else { 2 }, sequence, 9, 0, 8)?,
         )?;
     }
-    assert_eq!(owner.accepted_inputs(), MAXIMUM_INPUTS);
+    assert_eq!(owner.accepted_inputs(), u32::from(MAXIMUM_INPUTS));
     let before = observe(&owner)?;
     let value = action(0, 256, 9, 0, 8)?;
     let p = gameplay::encode_serverbound(&value, limits().gameplay).map_err(show)?;

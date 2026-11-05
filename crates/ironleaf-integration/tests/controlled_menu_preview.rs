@@ -197,7 +197,7 @@ struct Seen {
     world: ChunkSnapshot,
     world_revision: u64,
     position: [f64; 3],
-    actions: u16,
+    actions: u32,
     preview: Option<MatchedRecipe>,
 }
 fn seen(owner: &FractionalSurvival) -> Result<Seen, String> {

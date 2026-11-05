@@ -173,6 +173,22 @@ impl KeepAlive {
 mod tests {
     use super::*;
     #[test]
+    fn alpha30_correlates_all_240_requests_without_reset() -> Result<(), ControlError> {
+        let mut control = KeepAlive::with_policy(ironleaf_session_policy::SessionPolicy::Alpha30)?;
+        control.begin(0);
+        for id in 1..=240_i64 {
+            let now = FIRST_NS + (id as u64 - 1) * CADENCE_NS;
+            control.poll(now, 3_000_000_000, true)?;
+            let length = control.output().ok_or(ControlError::Expired)?.len();
+            control.written(length, now)?;
+            control.accept(&id.to_be_bytes(), now)?;
+        }
+        control.poll(FIRST_NS + 240 * CADENCE_NS, 3_000_000_000, true)?;
+        assert!(control.output().is_none());
+        assert_eq!((control.issued(), control.accepted()), (240, 240));
+        Ok(())
+    }
+    #[test]
     fn railway_keepalive_remains_finite_at_eight_with_one_pending_reply() -> Result<(), ControlError>
     {
         let mut control =

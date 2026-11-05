@@ -162,7 +162,7 @@ struct State {
     motion: Option<MotionSnapshot>,
     tick: Option<u64>,
     resources: Option<ResourceSessionSnapshot>,
-    actions: u16,
+    actions: u32,
 }
 fn state(owner: &SliceHost) -> Result<State, String> {
     let actor = owner.actor().map_err(show)?;

@@ -715,7 +715,7 @@ pub struct GameplaySlice<A: SessionAuthority = OwnedSliceAuthority> {
     last_inventory_refusal_request: Option<InventoryRefusalRequest>,
     inventory_refusals: u16,
     close_pending: bool,
-    inputs: u16,
+    inputs: u32,
     outbox: [OutputPacket; OUTBOX_SLOTS],
     queued: usize,
 }
@@ -1562,7 +1562,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     pub fn last_inventory_refusal_request(&self) -> Option<InventoryRefusalRequest> {
         self.last_inventory_refusal_request
     }
-    pub fn accepted_inputs(&self) -> u16 {
+    pub fn accepted_inputs(&self) -> u32 {
         self.inputs
     }
     pub fn pending_ack(&self) -> Option<i32> {

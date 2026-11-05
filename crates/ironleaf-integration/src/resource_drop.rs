@@ -37,8 +37,8 @@ pub struct PreparedResourceDrop<'a> {
     ground: PreparedGroundChange<'a>,
     ledger: PreparedResourceTransition<'a>,
     _world: &'a ChunkEditor,
-    actions: &'a mut u16,
-    next_actions: u16,
+    actions: &'a mut u32,
+    next_actions: u32,
     item: GroundItem,
 }
 

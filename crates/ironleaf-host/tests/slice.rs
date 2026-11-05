@@ -70,7 +70,7 @@ fn host() -> Result<SliceHost, String> {
 #[derive(Debug, PartialEq)]
 struct Observed {
     position: [f64; 3],
-    actions: u16,
+    actions: u32,
     actor_revision: u64,
     world_revision: u64,
     entries: Vec<(LocalBlockPos, BlockState)>,

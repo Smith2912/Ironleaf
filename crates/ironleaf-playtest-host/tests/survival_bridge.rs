@@ -495,7 +495,7 @@ struct Live {
     request: ControlledRequest,
     menu: InventorySession,
     fence: CaptureFence,
-    actions: u16,
+    actions: u32,
 }
 fn live(owner: &FractionalSurvival) -> Result<Live, String> {
     Ok(Live {

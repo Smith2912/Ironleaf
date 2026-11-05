@@ -160,7 +160,7 @@ struct State {
     cursor: Option<Stack>,
     menu_revision: u64,
     resources: Option<ResourceSessionSnapshot>,
-    actions: u16,
+    actions: u32,
     position: [f64; 3],
 }
 fn state(owner: &FractionalSurvival) -> Result<State, String> {

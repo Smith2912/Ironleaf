@@ -129,7 +129,7 @@ struct State {
     motion: Option<MotionSnapshot>,
     motion_tick: Option<u64>,
     resources: Option<ResourceSessionSnapshot>,
-    actions: u16,
+    actions: u32,
 }
 fn state(owner: &FractionalSurvival) -> Result<State, String> {
     let actor = owner.actor().map_err(show)?;

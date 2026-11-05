@@ -425,6 +425,7 @@ mod admission_preparation_tests {
                 CompressionPolicy::NoCompression,
             ),
             SessionPolicy::Railway60 => SessionPlan::railway60(auth, whole),
+            SessionPolicy::Alpha30 => SessionPlan::alpha30(auth, whole),
         }
         .map_err(|error| format!("{error:?}"))
     }
@@ -627,7 +628,7 @@ where
     F: Fn(),
 {
     let policy = connection.bootstrap().policy();
-    let play_deadline = whole_deadline - crate::config::TERMINAL_SAVE_RESERVE;
+    let play_deadline = whole_deadline - Duration::from_secs(policy.terminal_seconds());
     let result = async {
         let deadline_ns = u64::try_from(whole_deadline.duration_since(started).as_nanos())
             .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;

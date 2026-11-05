@@ -163,7 +163,7 @@ struct Observed {
     world: ChunkSnapshot,
     world_revision: u64,
     generation: Option<u64>,
-    actions: u16,
+    actions: u32,
 }
 fn observe(owner: &FractionalSurvival) -> Result<Observed, String> {
     let view = owner.borrow_controlled_snapshot().map_err(show)?;

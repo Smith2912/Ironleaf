@@ -178,7 +178,7 @@ struct Seen {
     world: ChunkSnapshot,
     world_revision: u64,
     generation: Option<u64>,
-    actions: u16,
+    actions: u32,
 }
 fn seen(host: &SliceHost) -> Result<Seen, String> {
     let v = host.borrow_controlled_snapshot().map_err(show)?;

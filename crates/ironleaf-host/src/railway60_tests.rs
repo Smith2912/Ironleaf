@@ -125,6 +125,20 @@ fn fixture() -> Result<CandidateBootstrap, String> {
     )
     .map_err(show)
 }
+fn alpha_fixture() -> Result<CandidateBootstrap, String> {
+    CandidateBootstrap::new(
+        host()?.with_policy(SessionPolicy::Alpha30).map_err(show)?,
+        mapping(),
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: 63,
+        },
+        limits(),
+        &mut budget(),
+    )
+    .map_err(show)
+}
 fn exchange_limits() -> ExchangeLimits {
     ExchangeLimits {
         frame: FrameLimits {
@@ -287,6 +301,50 @@ fn bounded_owner(
             .map_err(show)?,
         trace,
     ))
+}
+fn alpha_owner(deadline: Instant) -> Result<BoundedConnection<Script>, String> {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let transport = Script {
+        trace,
+        input: VecDeque::new(),
+        write_cap: 4096,
+        bad_write: false,
+    };
+    BoundedConnection::new_bounded(transport, exchange()?, alpha_fixture()?, deadline).map_err(show)
+}
+
+#[test]
+fn alpha30_connection_enforces_preplay_play_and_terminal_deadlines() -> Result<(), String> {
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(1830);
+    let mut c = alpha_owner(deadline)?;
+    assert_eq!(c.inner.active_deadline(), started + Duration::from_secs(15));
+    assert_eq!(
+        c.inner.play_work_deadline,
+        deadline - Duration::from_secs(15)
+    );
+    let before = Instant::now();
+    c.inner.enter_play().map_err(show)?;
+    let after = Instant::now();
+    assert!(c.inner.play_work_deadline >= before + Duration::from_secs(1800));
+    assert!(c.inner.play_work_deadline <= after + Duration::from_secs(1800));
+    assert!(c.inner.rate.is_some());
+    c.poll_quiesce().map_err(show)?;
+    assert_eq!(c.inner.active_deadline(), deadline);
+    Ok(())
+}
+#[test]
+fn alpha30_connection_retains_burst_rate_limit() -> Result<(), String> {
+    let mut c = alpha_owner(Instant::now() + Duration::from_secs(1830))?;
+    c.inner.enter_play().map_err(show)?;
+    c.inner.rate = Some(FrameRate::new(0));
+    let rate = c.inner.rate.as_mut().ok_or("missing rate")?;
+    for _ in 0..200 {
+        assert!(rate.admit(0));
+    }
+    assert!(!rate.admit(0));
+    assert!(rate.admit(10_000_000));
+    Ok(())
 }
 fn controls_and_actions(actions: usize) -> Result<Vec<u8>, String> {
     let frame = FrameLimits {
@@ -934,7 +992,7 @@ fn railway_player_input_preserves_rate_and_envelope_refusal() -> Result<(), Stri
         );
         assert_eq!(c.observation().actions, if envelope { 8192 } else { 200 });
         assert_eq!(t.borrow().actions, count);
-        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 1 + count as u16);
+        assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 1 + count as u32);
         assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
         c.close();
         assert_eq!(t.borrow().drops, 1);

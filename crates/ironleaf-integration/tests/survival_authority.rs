@@ -635,7 +635,7 @@ struct Fingerprint {
     cursor: Option<Stack>,
     actor_revision: u64,
     menu_revision: u64,
-    actions: u16,
+    actions: u32,
     resources: ironleaf_integration::survival_resources::SurvivalResourceSnapshot,
     ground: Vec<ironleaf_sim::ground_items::GroundItem>,
     ground_revision: u64,

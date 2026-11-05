@@ -77,8 +77,8 @@ pub(super) struct OwnedResources {
 pub struct PreparedResourceHarvest<'a> {
     harvest: PreparedHarvest<'a>,
     motion: Option<PreparedMotionChange<'a>>,
-    actions: &'a mut u16,
-    next_actions: u16,
+    actions: &'a mut u32,
+    next_actions: u32,
 }
 impl PreparedResourceHarvest<'_> {
     pub fn report(&self) -> HarvestReport {
@@ -106,8 +106,8 @@ impl PreparedResourceHarvest<'_> {
 pub struct PreparedResourcePickup<'a> {
     pickup: PreparedAccountedPickup<'a>,
     mining: Option<crate::mining_progress::PreparedMiningPickup<'a>>,
-    actions: &'a mut u16,
-    next_actions: u16,
+    actions: &'a mut u32,
+    next_actions: u32,
 }
 impl PreparedResourcePickup<'_> {
     pub fn report(&self) -> PickupReport {
@@ -137,8 +137,8 @@ pub struct PreparedResourcePlacement<'a> {
     ledger: PreparedResourceTransition<'a>,
     menu: PreparedInventoryRevision<'a>,
     _ground: &'a GroundItems,
-    actions: &'a mut u16,
-    next_actions: u16,
+    actions: &'a mut u32,
+    next_actions: u32,
     report: FractionalAction,
 }
 impl PreparedResourcePlacement<'_> {

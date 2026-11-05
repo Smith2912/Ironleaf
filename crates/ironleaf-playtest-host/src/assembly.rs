@@ -56,6 +56,10 @@ pub fn assemble_gameplay(
         GameplayMode::GroundOnly => match policy {
             ironleaf_session_policy::SessionPolicy::Diagnostic => assemble(),
             ironleaf_session_policy::SessionPolicy::Railway60 => assemble_railway60(),
+            ironleaf_session_policy::SessionPolicy::Alpha30 => Ok((
+                exchange()?,
+                bootstrap_with_policy(ironleaf_session_policy::SessionPolicy::Alpha30)?,
+            )),
         },
         GameplayMode::Motion { profile } => assemble_motion(policy, profile),
         GameplayMode::ResourceHand { profile, resources } => {
@@ -560,6 +564,21 @@ fn exchange() -> Result<ConfigurationExchange, String> {
     ConfigurationExchange::new_core_profile(exchange_limits()).map_err(show)
 }
 
+#[cfg(any(test, feature = "native-http"))]
+fn fixed_bootstrap_reservation(
+    configuration_bytes: usize,
+    staged_bytes: usize,
+) -> Result<(), &'static str> {
+    let total = configuration_bytes
+        .checked_add(staged_bytes)
+        .and_then(|n| n.checked_add(10 * (BOOTSTRAP_PACKETS + 1)))
+        .ok_or("bootstrap bound overflow")?;
+    if total > 256 * 1024 {
+        return Err("bootstrap bytes exceed fixed reservation");
+    }
+    Ok(())
+}
+
 /// Predeclare actual directional stage limits before the first native call.
 /// This metadata supplies no helper cleanup, auth or launch authority.
 #[cfg(feature = "native-http")]
@@ -570,14 +589,26 @@ pub fn session_plan(
     bootstrap: &CandidateBootstrap,
 ) -> Result<ironleaf_cipher_cutover_candidate::SessionPlan, String> {
     use ironleaf_cipher_cutover_candidate::{CompressionPolicy, SessionPlan, StageSegments};
-    if bootstrap.policy() == ironleaf_session_policy::SessionPolicy::Railway60 {
-        // Independently bounded updates and bytes, never arrays of fictitious full segments.
-        let output = configuration.output_plan();
-        if output.total_bytes + bootstrap.staged_bytes() + 10 * (BOOTSTRAP_PACKETS + 1) > 256 * 1024
-        {
-            return Err("Railway bootstrap bytes exceed fixed reservation".into());
+    if matches!(
+        bootstrap.policy(),
+        ironleaf_session_policy::SessionPolicy::Railway60
+            | ironleaf_session_policy::SessionPolicy::Alpha30
+    ) {
+        // Both policies retain the same bounded bootstrap reservation.
+        fixed_bootstrap_reservation(
+            configuration.output_plan().total_bytes,
+            bootstrap.staged_bytes(),
+        )?;
+        return match bootstrap.policy() {
+            ironleaf_session_policy::SessionPolicy::Railway60 => {
+                SessionPlan::railway60(auth_deadline, whole_deadline)
+            }
+            ironleaf_session_policy::SessionPolicy::Alpha30 => {
+                SessionPlan::alpha30(auth_deadline, whole_deadline)
+            }
+            ironleaf_session_policy::SessionPolicy::Diagnostic => unreachable!(),
         }
-        return SessionPlan::railway60(auth_deadline, whole_deadline).map_err(show);
+        .map_err(show);
     }
     let output = configuration.output_plan();
     let framed = bootstrap
@@ -799,7 +830,7 @@ fn controlled_reservation_bounds(
         .ok_or("controlled outgoing update bound overflow")?;
     let maximum_updates = match profile {
         SessionPolicy::Diagnostic => 47,
-        SessionPolicy::Railway60 => 64,
+        SessionPolicy::Railway60 | SessionPolicy::Alpha30 => 64,
     };
     if outgoing_updates > maximum_updates {
         return Err("controlled bootstrap exceeds fixed update reservation");
@@ -866,6 +897,9 @@ pub fn controlled_session_plan(
         declared.limits.maximum_bytes,
         configuration.output_plan(),
     )?;
+    if profile == ironleaf_session_policy::SessionPolicy::Alpha30 {
+        return SessionPlan::alpha30(auth_deadline, whole_deadline).map_err(show);
+    }
     if profile == ironleaf_session_policy::SessionPolicy::Railway60 {
         return SessionPlan::railway60(auth_deadline, whole_deadline).map_err(show);
     }
@@ -925,6 +959,17 @@ mod controlled_reservation_tests {
             finish_bytes,
             total_bytes: offer_bytes + data_bytes + finish_bytes,
         }
+    }
+
+    #[test]
+    fn fixed_bootstrap_reservation_refuses_first_excess_byte_and_overflow() {
+        let headroom = 10 * (BOOTSTRAP_PACKETS + 1);
+        assert_eq!(
+            fixed_bootstrap_reservation(1, 256 * 1024 - headroom - 1),
+            Ok(())
+        );
+        assert!(fixed_bootstrap_reservation(1, 256 * 1024 - headroom).is_err());
+        assert!(fixed_bootstrap_reservation(usize::MAX, 1).is_err());
     }
 
     #[test]
@@ -1640,6 +1685,31 @@ mod tests {
             now + std::time::Duration::from_secs(78)
         );
         assert_eq!(bootstrap.queued_bootstrap(), 24);
+        Ok(())
+    }
+
+    #[cfg(feature = "native-http")]
+    #[test]
+    fn alpha30_session_plan_uses_fixed_bootstrap_reservation() -> Result<(), String> {
+        let (configuration, bootstrap) = assemble_gameplay(
+            ironleaf_session_policy::SessionPolicy::Alpha30,
+            crate::gameplay_mode::GameplayMode::GroundOnly,
+        )?;
+        let now = std::time::Instant::now();
+        let plan = session_plan(
+            now + std::time::Duration::from_secs(5),
+            now + std::time::Duration::from_secs(1830),
+            &configuration,
+            &bootstrap,
+        )?;
+        assert_eq!(
+            plan.profile(),
+            ironleaf_session_policy::SessionPolicy::Alpha30
+        );
+        fixed_bootstrap_reservation(
+            configuration.output_plan().total_bytes,
+            bootstrap.staged_bytes(),
+        )?;
         Ok(())
     }
 

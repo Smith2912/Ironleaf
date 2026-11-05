@@ -754,8 +754,8 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             policy,
             rate: None,
             pre_probe_input_bytes: 0,
-            play_work_deadline: if policy == SessionPolicy::Railway60 {
-                deadline - Duration::from_secs(3)
+            play_work_deadline: if policy.play_seconds().is_some() {
+                deadline - Duration::from_secs(policy.terminal_seconds())
             } else {
                 deadline
             },
@@ -871,7 +871,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
     fn active_deadline(&self) -> Instant {
         if self.quiescing {
             self.deadline
-        } else if self.policy == SessionPolicy::Railway60 && !self.play_started {
+        } else if self.policy.play_seconds().is_some() && !self.play_started {
             (self.deadline - Duration::from_secs(self.policy.whole_seconds() - 15))
                 .min(self.play_work_deadline)
         } else {
@@ -915,7 +915,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                         && self.bootstrap.queued_bootstrap() == 0
                         && self.bootstrap.gameplay().queued_outputs() == 0
                         && self.output.is_empty()
-                        && (self.input.is_empty() || self.policy == SessionPolicy::Railway60),
+                        && (self.input.is_empty() || self.policy.play_seconds().is_some()),
                 )
                 .map_err(DiagnosticError::Control)?;
             if self.control.issued() != issued_before {
@@ -1101,7 +1101,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                         self.budget = Some(DiagnosticBudget::PlayEnvelopes);
                         return Err(DiagnosticError::Budget);
                     }
-                    if self.policy == SessionPolicy::Railway60
+                    if self.policy.play_seconds().is_some()
                         && self.policy.io_bytes() - self.bytes < 4096
                     {
                         self.budget = Some(DiagnosticBudget::Bytes);
@@ -1263,13 +1263,13 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                     return Err(DiagnosticError::Expired);
                 }
             }
-            if self.policy == SessionPolicy::Railway60 {
+            if let Some(play_seconds) = self.policy.play_seconds() {
                 if Instant::now() >= self.active_deadline() {
                     return Err(DiagnosticError::Expired);
                 }
                 self.play_work_deadline = self
                     .play_work_deadline
-                    .min(Instant::now() + Duration::from_secs(60));
+                    .min(Instant::now() + Duration::from_secs(play_seconds));
                 self.rate = Some(FrameRate::new(self.control_now()));
             }
             if let Some(flags) = self.initial_player_input.take() {

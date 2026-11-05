@@ -248,8 +248,8 @@ pub struct PreparedControlledInventory<'a> {
     actor: crate::actors::PreparedActorReplacement<'a>,
     state: &'a mut ControlledState,
     candidate: ControlledState,
-    actions: &'a mut u16,
-    next_actions: u16,
+    actions: &'a mut u32,
+    next_actions: u32,
     matched: Option<MatchedRecipe>,
     // Captured from the candidate world and reconciled position under the
     // original owner borrow; no caller can supply table-result permission.

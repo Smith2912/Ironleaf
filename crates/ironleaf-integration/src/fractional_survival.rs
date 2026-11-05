@@ -118,6 +118,71 @@ mod inventory_cursor_contract {
     }
 
     #[test]
+    fn alpha30_action_counter_crosses_u16_and_failed_output_preserves_custody() -> Result<(), String>
+    {
+        let mut owner = fixture()?
+            .with_policy(ironleaf_session_policy::SessionPolicy::Alpha30)
+            .map_err(|error| format!("{error:?}"))?;
+        // Seed near the boundary: earlier simulated actions are not replayed or claimed.
+        owner.actions = u32::from(u16::MAX);
+        let action = InventoryAction::Click {
+            slot: 0,
+            button: ClickButton::Right,
+        };
+        let prepared = owner
+            .prepare_inventory(action)
+            .map_err(|error| format!("{error:?}"))?;
+        drop(prepared); // caller output failed; no commit, debit or cursor publication
+        assert_eq!(owner.accepted_actions(), 65_535);
+        assert_eq!(owner.cursor(), None);
+        assert_eq!(
+            owner
+                .actor()
+                .map_err(|e| format!("{e:?}"))?
+                .inventory
+                .slots()[0]
+                .map(Stack::count),
+            Some(8)
+        );
+        let _ = owner
+            .prepare_inventory(InventoryAction::Click {
+                slot: 0,
+                button: ClickButton::Right,
+            })
+            .map_err(|error| format!("{error:?}"))?
+            .commit();
+        assert_eq!(owner.accepted_actions(), 65_536);
+        assert_eq!(owner.cursor().map(Stack::count), Some(4));
+        owner.actions = ironleaf_session_policy::SessionPolicy::Alpha30.model_inputs() - 1;
+        let _ = owner
+            .prepare_inventory(InventoryAction::Click {
+                slot: 1,
+                button: ClickButton::Left,
+            })
+            .map_err(|error| format!("{error:?}"))?
+            .commit();
+        assert_eq!(owner.accepted_actions(), 245_760);
+        let before = (
+            owner.cursor(),
+            owner.actor().map_err(|e| format!("{e:?}"))?.revision,
+        );
+        assert!(matches!(
+            owner.prepare_inventory(InventoryAction::Click {
+                slot: 1,
+                button: ClickButton::Left
+            }),
+            Err(FractionalError::ActionLimit)
+        ));
+        assert_eq!(
+            (
+                owner.cursor(),
+                owner.actor().map_err(|e| format!("{e:?}"))?.revision
+            ),
+            before
+        );
+        Ok(())
+    }
+    #[test]
     fn preview_discard_does_not_charge_actions_or_publish_actor_or_cursor() -> Result<(), String> {
         let mut owner = fixture()?;
         assert_eq!(
@@ -328,8 +393,8 @@ pub struct FractionalAction {
 #[derive(Debug)]
 pub struct PreparedSurvivalInventory<'a> {
     prepared: PreparedActorInventory<'a>,
-    actions: &'a mut u16,
-    next_actions: u16,
+    actions: &'a mut u32,
+    next_actions: u32,
     resource: Option<crate::mining_resources::PreparedResourceTransition<'a>>,
     _world: &'a ChunkEditor,
     _ground: Option<&'a ironleaf_sim::ground_items::GroundItems>,
@@ -508,7 +573,7 @@ pub struct FractionalSurvival {
     item: ItemId,
     position: [f64; 3],
     ground_y: i32,
-    actions: u16,
+    actions: u32,
     policy: ironleaf_session_policy::SessionPolicy,
     inventory_session: InventorySession,
     inventory_layout: InventoryLayout,
@@ -1179,7 +1244,7 @@ impl FractionalSurvival {
     pub fn starter_item(&self) -> ItemId {
         self.item
     }
-    pub fn accepted_actions(&self) -> u16 {
+    pub fn accepted_actions(&self) -> u32 {
         self.actions
     }
     fn failure(&self, error: FractionalError) -> FractionalFailure {

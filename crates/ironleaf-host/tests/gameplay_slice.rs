@@ -227,7 +227,7 @@ fn selected_empty_hotbar_and_finite_input_allowance_do_not_fabricate_inventory()
             }),
         )?;
     }
-    assert_eq!(owner.accepted_inputs(), MAXIMUM_INPUTS);
+    assert_eq!(owner.accepted_inputs(), u32::from(MAXIMUM_INPUTS));
     assert!(matches!(
         owner.trusted_payload(0x21, &[0]),
         Err(GameplaySliceError::InputLimit)

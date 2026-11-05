@@ -51,7 +51,7 @@ impl SessionWindow {
             return Err(WindowError::PolicyDuration);
         }
         let play_deadline = whole_deadline
-            .checked_sub(crate::config::TERMINAL_SAVE_RESERVE)
+            .checked_sub(Duration::from_secs(policy.terminal_seconds()))
             .filter(|&until| until > auth_deadline)
             .ok_or(WindowError::TerminalReserve)?;
         scheduler_nanoseconds(duration)?;
@@ -112,6 +112,31 @@ impl SessionWindow {
 mod tests {
     use super::*;
 
+    #[test]
+    fn alpha30_has_full_play_after_fifteen_second_preplay_and_terminal_reserve()
+    -> Result<(), WindowError> {
+        let start = Instant::now();
+        let auth = start + Duration::from_secs(10);
+        let whole = start + Duration::from_secs(1830);
+        SessionWindow::checked(start, auth, whole, SessionPolicy::Alpha30, start)?;
+        assert_eq!(
+            whole
+                - Duration::from_secs(SessionPolicy::Alpha30.terminal_seconds())
+                - (start + Duration::from_secs(15)),
+            Duration::from_secs(1800)
+        );
+        assert!(matches!(
+            SessionWindow::checked(
+                start,
+                auth,
+                whole + Duration::from_nanos(1),
+                SessionPolicy::Alpha30,
+                start
+            ),
+            Err(WindowError::PolicyDuration)
+        ));
+        Ok(())
+    }
     #[test]
     fn fixed_policy_windows_preserve_original_instants_and_shorter_valid_duration()
     -> Result<(), WindowError> {
