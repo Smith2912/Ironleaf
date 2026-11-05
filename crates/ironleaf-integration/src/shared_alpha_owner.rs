@@ -1,0 +1,1036 @@
+//! Inactive original shared-alpha resume staging. No auth, actions or frontend.
+//!
+//! The one-shot storage bundle remains the sole checkpoint lineage. Temporary
+//! restoration projections are private until every conversion succeeds. The
+//! retained checkpoint is an immutable historical snapshot, never a second live
+//! world or a rollback source. Output admission and live transactions are not
+//! implemented; no binding or gameplay operation is exposed here.
+use crate::{
+    actors::{ActorCheckpointError, ActorHandle, ActorLimits, Actors},
+    bindings::{BindingError, BindingLimits, Bindings, HostPlayerKey},
+    edit_owner::{ChunkEditor, EditError},
+};
+use ironleaf_sim::inventory::{InventoryError, InventorySession, ItemId, Stack, ToolWear};
+use ironleaf_storage::{
+    actors::{ActorRecord, ActorRecordLimits, StoredActor, StoredStack},
+    host::{
+        StoredActors,
+        shared_alpha::{ResumeBundle, SharedError, SharedReceipt},
+    },
+    playable::{IdentityEntry, MotionEntry, PlayableLimits, PlayableRecord},
+    resources::StoredGroundState,
+    shared_alpha_record::{
+        SharedAlphaRecord, SurvivalError, SurvivalLedger, SurvivalLimits, SurvivalProfile,
+        validate_shared_alpha_record,
+    },
+};
+use ironleaf_world::ChunkSnapshot;
+use ironleaf_world::snapshot::SnapshotLimits;
+
+const MAX_ACTOR_SLOTS: usize = 256;
+const MAX_PLAYERS: usize = 2;
+const PLAYER_SLOTS: usize = 41;
+const MAX_WORLD_ENTRIES: usize = 4096;
+
+#[derive(Debug)]
+pub enum SharedResumeError {
+    Shape,
+    Allocation,
+    Inventory(InventoryError),
+    Actor(ActorCheckpointError),
+    World(EditError),
+    Binding(BindingError),
+}
+
+/// Failure returns the identical store-bound resume bundle; it must not be
+/// dropped as a substitute for reconciliation or rebuilt from DTOs.
+#[must_use]
+pub struct SharedResumeFailure {
+    pub bundle: ResumeBundle,
+    pub error: SharedResumeError,
+}
+
+struct PlayerCustody {
+    identity: HostPlayerKey,
+    actor: ActorHandle,
+    cursor: InventorySession,
+    motion: MotionEntry,
+}
+
+/// Exclusive, unactivated resumed custody. It cannot attach a player, send
+/// output or mutate the world. It may only stage an owner-bound checkpoint
+/// while no binding exists; this is not gameplay or output authority.
+#[must_use]
+pub struct SharedAlphaOwner {
+    bundle: ResumeBundle,
+    world: ChunkEditor,
+    actors: Actors,
+    bindings: Bindings,
+    players: Vec<PlayerCustody>,
+    profile: SurvivalProfile,
+    ledger: SurvivalLedger,
+    table: [Option<StoredStack>; 9],
+    table_owner: Option<[u8; 16]>,
+    ground: StoredGroundState,
+    frozen: bool,
+    unresolved: Option<SharedAlphaRecord>,
+}
+
+/// Errors never expose a mutable store, arbitrary-record checkpoint or a
+/// replacement owner. A persistence error freezes the owner and retains the
+/// exact candidate until an independently reviewed reconciliation path exists.
+#[derive(Debug)]
+pub enum SharedCheckpointError {
+    Frozen,
+    ActiveBinding,
+    Generation,
+    Stale,
+    Shape,
+    Allocation,
+    World(EditError),
+    Actor(ActorCheckpointError),
+    Record(SurvivalError),
+    Persist(SharedError),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PlayerStamp {
+    actor: ActorHandle,
+    revision: u64,
+    menu_revision: u64,
+    cursor: Option<Stack>,
+    motion: MotionEntry,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OwnerStamp {
+    generation: u64,
+    world_revision: u64,
+    actors_revision: u64,
+    players: [Option<PlayerStamp>; MAX_PLAYERS],
+    ledger_revision: u64,
+    ground_revision: u64,
+    ground_tick: u64,
+    ground_next_id: u64,
+    table: [Option<StoredStack>; 9],
+    table_owner: Option<[u8; 16]>,
+}
+
+/// One exclusive owner borrow; cannot be constructed from a caller record or
+/// applied to a different owner. Drop before commit discards only the detached
+/// candidate, without any live or filesystem mutation.
+#[must_use = "commit the exact owner-bound checkpoint or discard it unchanged"]
+pub struct PreparedSharedOwnerCheckpoint<'a> {
+    owner: &'a mut SharedAlphaOwner,
+    stamp: OwnerStamp,
+    candidate: SharedAlphaRecord,
+}
+
+impl PreparedSharedOwnerCheckpoint<'_> {
+    pub fn commit(self) -> Result<SharedReceipt, SharedCheckpointError> {
+        if self.owner.stamp()? != self.stamp {
+            return Err(SharedCheckpointError::Stale);
+        }
+        validate_shared_alpha_record(&self.candidate, checkpoint_limits())
+            .map_err(SharedCheckpointError::Record)?;
+        match self
+            .owner
+            .bundle
+            .persist(self.candidate, self.stamp.generation)
+        {
+            Ok(receipt) => {
+                let generation = receipt.generation();
+                // A reports success only after durable, verified publication.
+                self.owner
+                    .world
+                    .acknowledge_coherent_checkpoint(generation, true);
+                self.owner
+                    .actors
+                    .acknowledge_coherent_checkpoint(generation, true);
+                Ok(receipt)
+            }
+            Err(failure) => {
+                self.owner.frozen = true;
+                self.owner.unresolved = Some(failure.proposed);
+                Err(SharedCheckpointError::Persist(failure.error))
+            }
+        }
+    }
+}
+
+fn checkpoint_limits() -> SurvivalLimits {
+    SurvivalLimits {
+        maximum_bytes: 1_048_576,
+        maximum_ground_items: 256,
+        maximum_tool_durability: u32::MAX,
+        playable: PlayableLimits {
+            maximum_bytes: 1_048_576,
+            maximum_identities: MAX_PLAYERS,
+            world: SnapshotLimits {
+                maximum_bytes: 1_048_576,
+                maximum_entries: MAX_WORLD_ENTRIES,
+            },
+            actors: ActorRecordLimits {
+                maximum_bytes: 1_048_576,
+                maximum_actors: MAX_PLAYERS,
+                maximum_slots_per_actor: PLAYER_SLOTS + 1,
+                maximum_total_slots: (PLAYER_SLOTS + 1) * MAX_PLAYERS,
+            },
+        },
+    }
+}
+
+fn stored_stack(value: Stack) -> StoredStack {
+    StoredStack {
+        item: value.item().0,
+        count: value.count(),
+        wear: value
+            .wear()
+            .map(|wear| ironleaf_storage::actors::StoredToolWear {
+                damage: wear.damage(),
+                maximum: wear.maximum(),
+            }),
+    }
+}
+
+fn restore_stack(stored: StoredStack) -> Result<Stack, InventoryError> {
+    match stored.wear {
+        None => Stack::new(ItemId(stored.item), stored.count),
+        Some(wear) if stored.count == 1 => ToolWear::new(wear.damage, wear.maximum)
+            .map(|value| Stack::tool(ItemId(stored.item), value)),
+        Some(_) => Err(InventoryError::ToolCountCapacity),
+    }
+}
+
+impl SharedAlphaOwner {
+    /// Only the exact bundle returned by the storage opener is admitted. No
+    /// caller-constructed record, receipt, authenticity flag or identity proof
+    /// can substitute for it. This creates private custody, not gameplay access.
+    pub fn resume(bundle: ResumeBundle) -> Result<Self, SharedResumeFailure> {
+        Self::resume_with_limit(bundle, MAX_PLAYERS)
+    }
+
+    fn resume_with_limit(
+        bundle: ResumeBundle,
+        maximum_players: usize,
+    ) -> Result<Self, SharedResumeFailure> {
+        let prepared = (|| {
+            let saved = bundle.record();
+            let generation = bundle.generation();
+            if generation == 0
+                || saved.playable.actors.entries.is_empty()
+                || saved.playable.actors.entries.len() > maximum_players
+                || maximum_players > MAX_PLAYERS
+                || saved.playable.identities.len() != saved.playable.actors.entries.len()
+                || saved.playable.motions.len() != saved.playable.actors.entries.len()
+                || saved.playable.world.entries.len() > MAX_WORLD_ENTRIES
+            {
+                return Err(SharedResumeError::Shape);
+            }
+            let mut projected = Vec::new();
+            projected
+                .try_reserve_exact(saved.playable.actors.entries.len())
+                .map_err(|_| SharedResumeError::Allocation)?;
+            let mut cursors = Vec::new();
+            cursors
+                .try_reserve_exact(saved.playable.actors.entries.len())
+                .map_err(|_| SharedResumeError::Allocation)?;
+            for actor in &saved.playable.actors.entries {
+                if actor.inventory.len() != PLAYER_SLOTS + 1
+                    || actor.slot as usize >= MAX_ACTOR_SLOTS
+                {
+                    return Err(SharedResumeError::Shape);
+                }
+                let mut inventory = Vec::new();
+                inventory
+                    .try_reserve_exact(PLAYER_SLOTS)
+                    .map_err(|_| SharedResumeError::Allocation)?;
+                inventory.extend_from_slice(&actor.inventory[..PLAYER_SLOTS]);
+                cursors.push((
+                    actor.slot,
+                    actor.inventory[PLAYER_SLOTS]
+                        .map(restore_stack)
+                        .transpose()
+                        .map_err(SharedResumeError::Inventory)?,
+                ));
+                projected.push(StoredActor {
+                    slot: actor.slot,
+                    revision: actor.revision,
+                    position: actor.position,
+                    maximum_stack_count: actor.maximum_stack_count,
+                    inventory,
+                });
+            }
+            let stored = StoredActors {
+                generation,
+                record: ActorRecord { entries: projected },
+            };
+            let actors = Actors::from_stored(
+                &stored,
+                ActorLimits {
+                    maximum_actors: MAX_ACTOR_SLOTS,
+                    maximum_inventory_slots: PLAYER_SLOTS,
+                    maximum_stack_count: saved.profile.stack_limit,
+                },
+                ActorRecordLimits {
+                    maximum_bytes: 1_048_576,
+                    maximum_actors: MAX_PLAYERS,
+                    maximum_slots_per_actor: PLAYER_SLOTS,
+                    maximum_total_slots: PLAYER_SLOTS * MAX_PLAYERS,
+                },
+            )
+            .map_err(SharedResumeError::Actor)?;
+            let mut world_entries = Vec::new();
+            world_entries
+                .try_reserve_exact(saved.playable.world.entries.len())
+                .map_err(|_| SharedResumeError::Allocation)?;
+            world_entries.extend_from_slice(&saved.playable.world.entries);
+            let world = ChunkEditor::from_stored(
+                ChunkSnapshot {
+                    position: saved.playable.world.position,
+                    default_state: saved.playable.world.default_state,
+                    entries: world_entries,
+                },
+                generation,
+                MAX_WORLD_ENTRIES,
+            )
+            .map_err(SharedResumeError::World)?;
+            let bindings = Bindings::new(BindingLimits {
+                maximum_bindings: MAX_PLAYERS,
+            })
+            .map_err(SharedResumeError::Binding)?;
+            let mut players = Vec::new();
+            players
+                .try_reserve_exact(saved.playable.identities.len())
+                .map_err(|_| SharedResumeError::Allocation)?;
+            for identity in &saved.playable.identities {
+                let actor = actors
+                    .handle_at_slot(identity.slot as usize)
+                    .ok_or(SharedResumeError::Shape)?;
+                if actors
+                    .view(actor)
+                    .map_err(|_| SharedResumeError::Shape)?
+                    .revision
+                    != identity.revision
+                {
+                    return Err(SharedResumeError::Shape);
+                }
+                let cursor = cursors
+                    .iter()
+                    .find(|(slot, _)| *slot == identity.slot)
+                    .ok_or(SharedResumeError::Shape)?
+                    .1;
+                let motion = *saved
+                    .playable
+                    .motions
+                    .iter()
+                    .find(|entry| {
+                        entry.slot == identity.slot && entry.revision == identity.revision
+                    })
+                    .ok_or(SharedResumeError::Shape)?;
+                players.push(PlayerCustody {
+                    identity: HostPlayerKey(identity.key),
+                    actor,
+                    cursor: InventorySession::with_cursor(cursor),
+                    motion,
+                });
+            }
+            let mut protected = Vec::new();
+            protected
+                .try_reserve_exact(saved.profile.protected.len())
+                .map_err(|_| SharedResumeError::Allocation)?;
+            protected.extend_from_slice(&saved.profile.protected);
+            let profile = SurvivalProfile {
+                binding: saved.profile.binding,
+                items: saved.profile.items,
+                states: saved.profile.states,
+                tool_durability: saved.profile.tool_durability,
+                stack_limit: saved.profile.stack_limit,
+                protected,
+            };
+            let mut entries = Vec::new();
+            entries
+                .try_reserve_exact(saved.ground.entries.len())
+                .map_err(|_| SharedResumeError::Allocation)?;
+            entries.extend_from_slice(&saved.ground.entries);
+            let ground = StoredGroundState {
+                revision: saved.ground.revision,
+                tick: saved.ground.tick,
+                next_id: saved.ground.next_id,
+                entries,
+            };
+            Ok((
+                world,
+                actors,
+                bindings,
+                players,
+                profile,
+                saved.ledger,
+                saved.table,
+                saved.table_owner,
+                ground,
+            ))
+        })();
+        match prepared {
+            Ok((world, actors, bindings, players, profile, ledger, table, table_owner, ground)) => {
+                Ok(Self {
+                    bundle,
+                    world,
+                    actors,
+                    bindings,
+                    players,
+                    profile,
+                    ledger,
+                    table,
+                    table_owner,
+                    ground,
+                    frozen: false,
+                    unresolved: None,
+                })
+            }
+            Err(error) => Err(SharedResumeFailure { bundle, error }),
+        }
+    }
+
+    fn stamp(&self) -> Result<OwnerStamp, SharedCheckpointError> {
+        if self.frozen || self.unresolved.is_some() {
+            return Err(SharedCheckpointError::Frozen);
+        }
+        if self.players.is_empty() || self.players.len() > MAX_PLAYERS {
+            return Err(SharedCheckpointError::Shape);
+        }
+        if self
+            .players
+            .iter()
+            .any(|p| self.bindings.lookup(p.identity).is_some())
+        {
+            return Err(SharedCheckpointError::ActiveBinding);
+        }
+        let generation = self.bundle.generation();
+        if generation == 0
+            || generation == u64::MAX
+            || self.world.persisted_generation() != Some(generation)
+            || self.actors.persisted_generation() != Some(generation)
+        {
+            return Err(SharedCheckpointError::Generation);
+        }
+        let mut players = [None; MAX_PLAYERS];
+        for (index, player) in self.players.iter().enumerate() {
+            let view = self
+                .actors
+                .view(player.actor)
+                .map_err(|_| SharedCheckpointError::Shape)?;
+            players[index] = Some(PlayerStamp {
+                actor: player.actor,
+                revision: view.revision,
+                menu_revision: player.cursor.revision(),
+                cursor: player.cursor.cursor(),
+                motion: player.motion,
+            });
+        }
+        Ok(OwnerStamp {
+            generation,
+            world_revision: self.world.revision(),
+            actors_revision: self.actors.change_revision(),
+            players,
+            ledger_revision: self.ledger.revision,
+            ground_revision: self.ground.revision,
+            ground_tick: self.ground.tick,
+            ground_next_id: self.ground.next_id,
+            table: self.table,
+            table_owner: self.table_owner,
+        })
+    }
+
+    fn snapshot(&self) -> Result<SharedAlphaRecord, SharedCheckpointError> {
+        let limits = checkpoint_limits();
+        let world = self
+            .world
+            .prepare_coherent_checkpoint()
+            .map_err(SharedCheckpointError::World)?;
+        let actors = self
+            .actors
+            .prepare_checkpoint(limits.playable.actors)
+            .map_err(SharedCheckpointError::Actor)?;
+        self.world
+            .validate_coherent_checkpoint(&world)
+            .map_err(SharedCheckpointError::World)?;
+        self.actors
+            .validate_checkpoint(&actors, limits.playable.actors)
+            .map_err(SharedCheckpointError::Actor)?;
+        let mut actor_record = actors.record;
+        let mut identities = Vec::new();
+        let mut motions = Vec::new();
+        identities
+            .try_reserve_exact(self.players.len())
+            .map_err(|_| SharedCheckpointError::Allocation)?;
+        motions
+            .try_reserve_exact(self.players.len())
+            .map_err(|_| SharedCheckpointError::Allocation)?;
+        for actor in &mut actor_record.entries {
+            let player = self
+                .players
+                .iter()
+                .find(|p| p.actor.slot() == actor.slot as usize)
+                .ok_or(SharedCheckpointError::Shape)?;
+            if actor.inventory.len() != PLAYER_SLOTS || player.motion.revision != actor.revision {
+                return Err(SharedCheckpointError::Shape);
+            }
+            actor
+                .inventory
+                .try_reserve_exact(1)
+                .map_err(|_| SharedCheckpointError::Allocation)?;
+            actor
+                .inventory
+                .push(player.cursor.cursor().map(stored_stack));
+            identities.push(IdentityEntry {
+                key: player.identity.0,
+                slot: actor.slot,
+                revision: actor.revision,
+            });
+            motions.push(player.motion);
+        }
+        identities.sort_unstable_by_key(|entry| entry.key);
+        let mut protected = Vec::new();
+        protected
+            .try_reserve_exact(self.profile.protected.len())
+            .map_err(|_| SharedCheckpointError::Allocation)?;
+        protected.extend_from_slice(&self.profile.protected);
+        let profile = SurvivalProfile {
+            binding: self.profile.binding,
+            items: self.profile.items,
+            states: self.profile.states,
+            tool_durability: self.profile.tool_durability,
+            stack_limit: self.profile.stack_limit,
+            protected,
+        };
+        let mut ground_entries = Vec::new();
+        ground_entries
+            .try_reserve_exact(self.ground.entries.len())
+            .map_err(|_| SharedCheckpointError::Allocation)?;
+        ground_entries.extend_from_slice(&self.ground.entries);
+        let candidate = SharedAlphaRecord {
+            playable: PlayableRecord {
+                world_id: self.bundle.record().playable.world_id,
+                world: world.into_snapshot(),
+                actors: actor_record,
+                identities,
+                motions,
+                resources: None,
+            },
+            profile,
+            ledger: self.ledger,
+            table: self.table,
+            table_owner: self.table_owner,
+            ground: StoredGroundState {
+                revision: self.ground.revision,
+                tick: self.ground.tick,
+                next_id: self.ground.next_id,
+                entries: ground_entries,
+            },
+        };
+        validate_shared_alpha_record(&candidate, limits).map_err(SharedCheckpointError::Record)?;
+        Ok(candidate)
+    }
+
+    /// No authenticated bindings or output queue exist in this inactive slice;
+    /// any actual active binding refuses. This is a storage checkpoint, not a
+    /// gameplay, network-settlement, or client-acceptance capability.
+    pub fn prepare_checkpoint(
+        &mut self,
+    ) -> Result<PreparedSharedOwnerCheckpoint<'_>, SharedCheckpointError> {
+        let stamp = self.stamp()?;
+        let candidate = self.snapshot()?;
+        if self.stamp()? != stamp {
+            return Err(SharedCheckpointError::Stale);
+        }
+        Ok(PreparedSharedOwnerCheckpoint {
+            owner: self,
+            stamp,
+            candidate,
+        })
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.bundle.generation()
+    }
+    pub fn player_count(&self) -> usize {
+        self.players.len()
+    }
+    pub fn is_unactivated(&self) -> bool {
+        self.players.iter().all(|player| {
+            self.bindings.lookup(player.identity).is_none()
+                && self.actors.view(player.actor).is_ok()
+                && player.cursor.revision() == 0
+                && player.motion.revision
+                    == self
+                        .actors
+                        .view(player.actor)
+                        .map_or(u64::MAX, |v| v.revision)
+        }) && self.world.persisted_generation() == Some(self.bundle.generation())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironleaf_storage::actors::StoredToolWear;
+
+    #[test]
+    fn restored_cursor_preserves_count_and_tool_wear_and_rejects_invalid_stack() {
+        let material = restore_stack(StoredStack {
+            item: 17,
+            count: 6,
+            wear: None,
+        });
+        assert!(matches!(material, Ok(stack) if stack.item() == ItemId(17) && stack.count() == 6));
+        let tool = restore_stack(StoredStack {
+            item: 19,
+            count: 1,
+            wear: Some(StoredToolWear {
+                damage: 4,
+                maximum: 20,
+            }),
+        });
+        assert!(matches!(tool, Ok(stack) if stack.item() == ItemId(19)
+            && stack.count() == 1 && stack.wear().is_some_and(|wear| wear.damage() == 4 && wear.maximum() == 20)));
+        assert!(
+            restore_stack(StoredStack {
+                item: 19,
+                count: 2,
+                wear: Some(StoredToolWear {
+                    damage: 4,
+                    maximum: 20
+                })
+            })
+            .is_err()
+        );
+        assert!(
+            restore_stack(StoredStack {
+                item: 17,
+                count: 0,
+                wear: None
+            })
+            .is_err()
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod bundle_integration_tests {
+    use super::*;
+    use ironleaf_model::{BlockPos, BlockState, ChunkPos};
+    use ironleaf_storage::{
+        RecordLimits,
+        actors::{ActorRecord, ActorRecordLimits, StoredActor, StoredStack, StoredToolWear},
+        host::shared_alpha::{SharedBinding, SharedError, SharedOpenInputs, SharedStore},
+        playable::{IdentityEntry, MotionEntry, PlayableLimits, PlayableRecord},
+        resources::StoredGroundState,
+        shared_alpha_record::*,
+    };
+    use ironleaf_world::{ChunkSnapshot, LocalBlockPos, snapshot::SnapshotLimits};
+
+    fn limits() -> SurvivalLimits {
+        SurvivalLimits {
+            maximum_bytes: 65536,
+            maximum_ground_items: 16,
+            maximum_tool_durability: 100,
+            playable: PlayableLimits {
+                maximum_bytes: 64000,
+                maximum_identities: 2,
+                world: SnapshotLimits {
+                    maximum_bytes: 16000,
+                    maximum_entries: 1024,
+                },
+                actors: ActorRecordLimits {
+                    maximum_bytes: 4096,
+                    maximum_actors: 2,
+                    maximum_slots_per_actor: 42,
+                    maximum_total_slots: 84,
+                },
+            },
+        }
+    }
+    fn stack(item: u32, count: u32) -> StoredStack {
+        StoredStack {
+            item,
+            count,
+            wear: None,
+        }
+    }
+    fn tool(item: u32, damage: u32, maximum: u32) -> StoredStack {
+        StoredStack {
+            item,
+            count: 1,
+            wear: Some(StoredToolWear { damage, maximum }),
+        }
+    }
+    fn fixture() -> SharedAlphaRecord {
+        let mut a = vec![None; 42];
+        a[41] = Some(stack(103, 2));
+        a[0] = Some(tool(106, 1, 11));
+        let mut b = vec![None; 42];
+        b[0] = Some(tool(107, 2, 19));
+        let actor = |slot, inventory| StoredActor {
+            slot,
+            revision: 7,
+            position: BlockPos { x: 0, y: 1, z: 0 },
+            maximum_stack_count: 64,
+            inventory,
+        };
+        let motion = |slot| MotionEntry {
+            slot,
+            revision: 7,
+            position_bits: [0.5f64.to_bits(), 1f64.to_bits(), 0.5f64.to_bits()],
+            vertical_velocity_bits: 0f64.to_bits(),
+            jump_delay: 0,
+            flags: 1,
+        };
+        let mut table = [None; 9];
+        table[0] = Some(stack(102, 2));
+        SharedAlphaRecord {
+            playable: PlayableRecord {
+                world_id: [5; 16],
+                world: ChunkSnapshot {
+                    position: ChunkPos { x: 0, z: 0 },
+                    default_state: BlockState(0),
+                    entries: vec![
+                        (LocalBlockPos { x: 0, y: 0, z: 0 }, BlockState(11)),
+                        (LocalBlockPos { x: 1, y: 0, z: 0 }, BlockState(12)),
+                    ],
+                },
+                actors: ActorRecord {
+                    entries: vec![actor(0, a), actor(1, b)],
+                },
+                identities: vec![
+                    IdentityEntry {
+                        key: [1; 16],
+                        slot: 0,
+                        revision: 7,
+                    },
+                    IdentityEntry {
+                        key: [2; 16],
+                        slot: 1,
+                        revision: 7,
+                    },
+                ],
+                motions: vec![motion(0), motion(1)],
+                resources: None,
+            },
+            profile: SurvivalProfile {
+                binding: [1; 16],
+                items: [101, 102, 103, 104, 105, 106, 107],
+                states: [0, 11, 12, 13, 14, 15].map(BlockState),
+                tool_durability: [11, 19],
+                stack_limit: 64,
+                protected: vec![],
+            },
+            ledger: SurvivalLedger {
+                revision: 4,
+                source: MaterialUnits { wood: 24, stone: 4 },
+                destroyed: MaterialUnits::default(),
+                tools: [
+                    ToolBudget {
+                        issued: 1,
+                        broken: 0,
+                        issued_wear: 11,
+                        spent_wear: 1,
+                    },
+                    ToolBudget {
+                        issued: 1,
+                        broken: 0,
+                        issued_wear: 19,
+                        spent_wear: 2,
+                    },
+                ],
+            },
+            table,
+            table_owner: Some([1; 16]),
+            ground: StoredGroundState {
+                revision: 2,
+                tick: 9,
+                next_id: 1,
+                entries: vec![],
+            },
+        }
+    }
+
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    fn temp_root() -> Result<PathBuf, String> {
+        let root = std::env::temp_dir().join(format!(
+            "ironleaf-b-owner-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).map_err(|e| format!("{e:?}"))?;
+        Ok(root)
+    }
+    fn input(root: PathBuf) -> SharedOpenInputs {
+        let saved = fixture();
+        SharedOpenInputs {
+            root,
+            protected_roots: vec![],
+            host_limits: RecordLimits {
+                maximum_bytes: 16000,
+                maximum_entries: 1024,
+            },
+            record_limits: limits(),
+            binding: SharedBinding {
+                world_id: saved.playable.world_id,
+                identities: saved
+                    .playable
+                    .identities
+                    .iter()
+                    .map(|value| value.key)
+                    .collect(),
+                chunk: saved.playable.world.position,
+                profile: saved.profile,
+                source: saved.ledger.source,
+                protected_positions: vec![],
+            },
+        }
+    }
+    fn checkpoint_fixture(root: &PathBuf) -> Result<ResumeBundle, String> {
+        let fresh = SharedStore::open_fresh(input(root.clone())).map_err(|e| format!("{e:?}"))?;
+        let bundle = fresh.initialize(fixture()).map_err(|e| format!("{e:?}"))?;
+        drop(bundle);
+        // Exact owned synthetic fixture only: reconcile marker for this test.
+        fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| format!("{e:?}"))?;
+        SharedStore::open_resume(input(root.clone()), 1).map_err(|e| format!("{e:?}"))
+    }
+    fn remove_fixture(root: &PathBuf) -> Result<(), String> {
+        fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| format!("{e:?}"))?;
+        fs::remove_file(root.join("shared-alpha.ilxf")).map_err(|e| format!("{e:?}"))?;
+        fs::remove_dir(root).map_err(|e| format!("{e:?}"))
+    }
+    #[test]
+    fn two_actor_resume_projects_exact_world_cursors_wear_motion_and_keeps_bundle()
+    -> Result<(), String> {
+        let root = temp_root()?;
+        let bundle = checkpoint_fixture(&root)?;
+        let owner = match SharedAlphaOwner::resume(bundle) {
+            Ok(value) => value,
+            Err(failure) => return Err(format!("{:?}", failure.error)),
+        };
+        assert_eq!(owner.generation(), 1);
+        assert_eq!(owner.player_count(), 2);
+        assert!(owner.is_unactivated());
+        let saved = fixture();
+        assert_eq!(owner.bundle.record(), &saved);
+        assert_eq!(
+            owner
+                .world
+                .capture_projection_source(MAX_WORLD_ENTRIES)
+                .map_err(|e| format!("{e:?}"))?,
+            saved.playable.world
+        );
+        // Reconstruct the exact storage DTO for every live inventory cell and cursor.
+        // The table, shared ground and one global ledger remain held in the bundle.
+        let store_stack = |value: Stack| StoredStack {
+            item: value.item().0,
+            count: value.count(),
+            wear: value.wear().map(|wear| StoredToolWear {
+                damage: wear.damage(),
+                maximum: wear.maximum(),
+            }),
+        };
+        for player in &owner.players {
+            let identity = saved
+                .playable
+                .identities
+                .iter()
+                .find(|value| value.key == player.identity.0)
+                .ok_or("saved identity")?;
+            let actor = saved
+                .playable
+                .actors
+                .entries
+                .iter()
+                .find(|value| value.slot == identity.slot)
+                .ok_or("saved actor")?;
+            let live = owner
+                .actors
+                .view(player.actor)
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(
+                (live.position, live.revision),
+                (actor.position, actor.revision)
+            );
+            for (actual, expected) in live.inventory.slots().iter().zip(&actor.inventory[..41]) {
+                assert_eq!(actual.map(store_stack), *expected);
+            }
+            assert_eq!(player.cursor.cursor().map(store_stack), actor.inventory[41]);
+            assert_eq!(
+                player.motion,
+                *saved
+                    .playable
+                    .motions
+                    .iter()
+                    .find(|value| value.slot == identity.slot)
+                    .ok_or("saved motion")?
+            );
+        }
+        assert_eq!(owner.bundle.record().table, saved.table);
+        assert_eq!(owner.bundle.record().ground, saved.ground);
+        assert_eq!(owner.bundle.record().ledger, saved.ledger);
+        assert_eq!(
+            owner
+                .world
+                .block(BlockPos { x: 0, y: 0, z: 0 })
+                .map_err(|e| format!("{e:?}"))?,
+            BlockState(11)
+        );
+        assert_eq!(owner.players[0].identity, HostPlayerKey([1; 16]));
+        assert_eq!(
+            owner.players[0].cursor.cursor().map(|value| value.count()),
+            Some(2)
+        );
+        assert_eq!(owner.players[1].cursor.cursor(), None);
+        let first = owner
+            .actors
+            .view(owner.players[0].actor)
+            .map_err(|e| format!("{e:?}"))?;
+        let second = owner
+            .actors
+            .view(owner.players[1].actor)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(first.inventory.slots().len(), 41);
+        assert_eq!(
+            first.inventory.slots()[0]
+                .and_then(|value| value.wear())
+                .map(|wear| wear.damage()),
+            Some(1)
+        );
+        assert_eq!(
+            second.inventory.slots()[0]
+                .and_then(|value| value.wear())
+                .map(|wear| wear.damage()),
+            Some(2)
+        );
+        assert_eq!(owner.players[0].motion, fixture().playable.motions[0]);
+        assert_eq!(owner.players[1].motion, fixture().playable.motions[1]);
+        drop(owner);
+        assert!(root.join(".ironleaf-writer.lock").is_file());
+        remove_fixture(&root)
+    }
+    #[test]
+    fn conversion_refusal_returns_original_bound_bundle_and_retains_marker() -> Result<(), String> {
+        let root = temp_root()?;
+        let bundle = checkpoint_fixture(&root)?;
+        let failure = match SharedAlphaOwner::resume_with_limit(bundle, 1) {
+            Ok(_) => return Err("two actors must exceed limit".into()),
+            Err(failure) => failure,
+        };
+        assert!(matches!(&failure.error, SharedResumeError::Shape));
+        assert_eq!(failure.bundle.generation(), 1);
+        assert_eq!(failure.bundle.record(), &fixture());
+        drop(failure);
+        assert!(root.join(".ironleaf-writer.lock").is_file());
+        remove_fixture(&root)
+    }
+
+    #[test]
+    fn stale_or_malformed_saved_input_never_creates_owner_or_fresh_state() -> Result<(), String> {
+        use std::io::{Seek, SeekFrom, Write};
+        for corrupt in [false, true] {
+            let root = temp_root()?;
+            let fresh =
+                SharedStore::open_fresh(input(root.clone())).map_err(|e| format!("{e:?}"))?;
+            let bundle = fresh.initialize(fixture()).map_err(|e| format!("{e:?}"))?;
+            drop(bundle);
+            fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| format!("{e:?}"))?;
+            if corrupt {
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .open(root.join("shared-alpha.ilxf"))
+                    .map_err(|e| format!("{e:?}"))?;
+                file.seek(SeekFrom::Start(13))
+                    .map_err(|e| format!("{e:?}"))?;
+                file.write_all(b"X").map_err(|e| format!("{e:?}"))?;
+                file.flush().map_err(|e| format!("{e:?}"))?;
+            }
+            let failure =
+                match SharedStore::open_resume(input(root.clone()), if corrupt { 1 } else { 2 }) {
+                    Ok(_) => return Err("stale or corrupt save must refuse before B".into()),
+                    Err(failure) => failure,
+                };
+            if corrupt {
+                assert!(matches!(&failure.error, SharedError::Codec(_)));
+            } else {
+                assert!(matches!(&failure.error, SharedError::GenerationMismatch));
+            }
+            assert!(failure.store.is_some());
+            drop(failure);
+            assert!(root.join(".ironleaf-writer.lock").is_file());
+            assert!(root.join("shared-alpha.ilxf").is_file());
+            remove_fixture(&root)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn owner_bound_checkpoint_drop_then_durable_commit_advances_all_epochs() -> Result<(), String> {
+        let root = temp_root()?;
+        let bundle = checkpoint_fixture(&root)?;
+        let mut owner = match SharedAlphaOwner::resume(bundle) {
+            Ok(value) => value,
+            Err(failure) => return Err(format!("{:?}", failure.error)),
+        };
+        let prepared = owner.prepare_checkpoint().map_err(|e| format!("{e:?}"))?;
+        drop(prepared);
+        assert_eq!(owner.generation(), 1);
+        assert_eq!(owner.world.persisted_generation(), Some(1));
+        assert_eq!(owner.actors.persisted_generation(), Some(1));
+        let receipt = owner
+            .prepare_checkpoint()
+            .map_err(|e| format!("{e:?}"))?
+            .commit()
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(receipt.generation(), 2);
+        assert_eq!(owner.generation(), 2);
+        assert_eq!(owner.world.persisted_generation(), Some(2));
+        assert_eq!(owner.actors.persisted_generation(), Some(2));
+        assert_eq!(owner.bundle.record(), &fixture());
+        drop(owner);
+        assert!(root.join(".ironleaf-writer.lock").is_file());
+        remove_fixture(&root)
+    }
+    #[test]
+    fn rejected_publication_freezes_and_retains_exact_staged_candidate() -> Result<(), String> {
+        let root = temp_root()?;
+        let bundle = checkpoint_fixture(&root)?;
+        let mut owner = match SharedAlphaOwner::resume(bundle) {
+            Ok(value) => value,
+            Err(failure) => return Err(format!("{:?}", failure.error)),
+        };
+        let prepared = owner.prepare_checkpoint().map_err(|e| format!("{e:?}"))?;
+        // This file belongs to the exact test directory. The store must notice
+        // the unexpected entry and refuse without replacing the saved record.
+        fs::write(root.join("unknown-test-entry"), b"test").map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            prepared.commit(),
+            Err(SharedCheckpointError::Persist(
+                SharedError::UnexpectedArtifact
+            ))
+        ));
+        assert!(owner.is_frozen());
+        assert_eq!(owner.unresolved.as_ref(), Some(&fixture()));
+        assert_eq!(owner.bundle.record(), &fixture());
+        assert!(matches!(
+            owner.prepare_checkpoint(),
+            Err(SharedCheckpointError::Frozen)
+        ));
+        drop(owner);
+        assert!(root.join(".ironleaf-writer.lock").is_file());
+        fs::remove_file(root.join("unknown-test-entry")).map_err(|e| format!("{e:?}"))?;
+        remove_fixture(&root)
+    }
+}
