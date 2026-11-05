@@ -1,0 +1,7 @@
+# d579 origin scope and assumptions
+
+Integration Lead authorized the original component-test engineering scope used for run 42104582637: trusted owned standard ephemeral runner and provider; cooperative reviewed checkout with no concurrent authorized edits; exact private source commit/tree, Git-blob bookends and changed-file hashes; locked Cargo inputs and checked Cargo/rustc hashes; bounded process, exit, EOF and raw-log/settlement evidence; exact required cases. The implementation must check these concrete predicates and preserve all existing caps. Missing or contradictory evidence remains failure or UNKNOWN.
+
+This is not an adversarial runner or workspace fence. The path preflight does not hold files immutable or prove ancestor ownership; Python/stdlib, rustup launcher, rustfmt and Clippy are observed or trusted rather than independently pinned; Cargo output names are not cryptographic executable attestations. The narrower result is a source-bound engineering check under these assumptions, not independent ELF attestation, a formal source-to-binary proof, a client run or production acceptance. Any materially broader claim needs separate evidence and review.
+
+The source successor requires independent review and freeze, actual Linux original-only fixture execution in its admitted initial phase, fresh provider capacity and ROOT's separate admission before publication or job. Do not increase caps, allocate paid resources, transfer reference material or touch live saves.
