@@ -26,15 +26,17 @@ pub enum FreshError {
 }
 #[must_use]
 pub enum FreshFailure {
-    Preflight {
-        fresh: FreshShared,
-        world_id: [u8; 16],
-        identities: [[u8; 16]; 2],
-        profile: SurvivalProfile,
-        error: FreshError,
-    },
+    Preflight(Box<FreshPreflightFailure>),
     Storage(Box<FailedFresh>),
     Projection(Box<SharedResumeFailure>),
+}
+/// Exact incoming custody on preflight refusal. Boxing may abort on OOM.
+pub struct FreshPreflightFailure {
+    pub fresh: FreshShared,
+    pub world_id: [u8; 16],
+    pub identities: [[u8; 16]; 2],
+    pub profile: SurvivalProfile,
+    pub error: FreshError,
 }
 
 fn limits() -> SurvivalLimits {
@@ -65,7 +67,7 @@ fn record(
     profile: SurvivalProfile,
 ) -> Result<SharedAlphaRecord, FreshError> {
     if world_id == [0; 16]
-        || identities.iter().any(|id| *id == [0; 16])
+        || identities.contains(&[0; 16])
         || identities[0] >= identities[1]
         || profile.protected.len() != 1
     {
@@ -159,13 +161,13 @@ pub fn initialize(
     let initial = match record(world_id, identities, profile.clone()) {
         Ok(initial) => initial,
         Err(error) => {
-            return Err(FreshFailure::Preflight {
+            return Err(FreshFailure::Preflight(Box::new(FreshPreflightFailure {
                 fresh,
                 world_id,
                 identities,
                 profile,
                 error,
-            });
+            })));
         }
     };
     let bundle = fresh.initialize(initial).map_err(FreshFailure::Storage)?;
@@ -277,13 +279,14 @@ mod tests {
             let supplied = profile();
             let bad = [[1; 16], [1; 16]];
             let fresh = match initialize(fresh, [1; 16], bad, supplied.clone()) {
-                Err(FreshFailure::Preflight {
-                    fresh,
-                    world_id,
-                    identities,
-                    profile: returned,
-                    ..
-                }) => {
+                Err(FreshFailure::Preflight(failure)) => {
+                    let FreshPreflightFailure {
+                        fresh,
+                        world_id,
+                        identities,
+                        profile: returned,
+                        ..
+                    } = *failure;
                     assert_eq!(world_id, [1; 16]);
                     assert_eq!(identities, bad);
                     assert_eq!(returned, supplied);
