@@ -1,0 +1,62 @@
+# SOURCE ONLY: ROOT admission and independent review required; never auto-publish.
+name: Ironleaf shared-alpha storage 693886 focused Linux checks
+on:
+  push:
+    branches: [codex/actions-shared-alpha-storage-693886-20261105-01]
+permissions:
+  contents: read
+concurrency:
+  group: ironleaf-shared-alpha-storage-693886-20261105
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.event.created == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact automation commit
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: automation
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Checkout exact original candidate
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 693886545d1f20e7b59fb5415416371f0d64e50d
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify manifest and helpers
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, json, pathlib
+          root = pathlib.Path('automation')
+          raw = (root / '.github/scripts/shared-alpha-storage-manifest.json').read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == 'a12d93865503a8d17ad34d9338515c98c1bd8589ba53bf4ffda31c69b54eb6c5'
+          plan = json.loads(raw)
+          assert plan['source'] == '693886545d1f20e7b59fb5415416371f0d64e50d'
+          assert plan['source_tree'] == '80f617c429d1d9067dceb8301339e20c0466c11f'
+          assert plan['status'] == 'SOURCE_ONLY_NOT_PUBLISHED_NOT_EXECUTED_REVIEW_REQUIRED'
+          for item in plan['helper_paths']:
+              value = (root / item['path']).read_bytes()
+              assert len(value) == item['bytes'] and hashlib.sha256(value).hexdigest() == item['sha256']
+          print('Exact manifest and helper bytes verified.')
+          PYTHON
+      - name: Bounded storage qualification
+        timeout-minutes: 40
+        shell: bash
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -u automation/.github/scripts/qualify_nativefrontend26a5520.py
+# No artifact/cache upload, secrets, deployment, schedule, dispatch, retry or paid fallback.

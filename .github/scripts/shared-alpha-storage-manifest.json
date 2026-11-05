@@ -1,0 +1,31 @@
+{
+  "branch": "codex/actions-shared-alpha-storage-693886-20261105-01",
+  "helper_paths": [
+    {
+      "bytes": 24671,
+      "path": ".github/scripts/qualify_nativefrontend26a5520.py",
+      "sha256": "fabf81cb754f1bf494bf042991e185eb38ef0625e8f2b9f313658ee648e578b8"
+    },
+    {
+      "bytes": 1040,
+      "path": ".github/scripts/bootstrap_storage693886.sh",
+      "sha256": "465430f2e2c19a8868e8a2317e4ac605a485a992258cdc17e9a93af4466ab1c7"
+    },
+    {
+      "bytes": 7299,
+      "path": ".github/scripts/test_headroom_mock.py",
+      "sha256": "a51838eeb2eea33d3ba2042f3eabe1dd593ad17b1ccaedf6f92a807bf75f79ed"
+    },
+    {
+      "bytes": 11357,
+      "path": ".github/scripts/test_supervision_mock.py",
+      "sha256": "41995145205cbea4a43e2a6ba97e88c641fa0300c5ed909525aeaf6c737802e4"
+    }
+  ],
+  "job_timeout_minutes": 45,
+  "schema": "ironleaf-shared-alpha-storage-actions-manifest-v1",
+  "source": "693886545d1f20e7b59fb5415416371f0d64e50d",
+  "source_parent": "6e621f35d5b926c6c445e5370e75a37631f807f7",
+  "source_tree": "80f617c429d1d9067dceb8301339e20c0466c11f",
+  "status": "SOURCE_ONLY_NOT_PUBLISHED_NOT_EXECUTED_REVIEW_REQUIRED"
+}
