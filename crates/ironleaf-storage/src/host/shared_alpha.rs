@@ -1,4 +1,5 @@
 //! Inactive typed shared checkpoint owner. No listener, authentication or migration.
+//! Boxed error allocation may abort on OOM; no in-memory custody is claimed then.
 use super::checkpoint_io::{self, CheckpointError, Fault, HEADER, Namespace};
 use super::{CommitReport, Durability, HostError, HostStore, LOCK_NAME, directory_durability};
 use crate::RecordLimits;
@@ -146,7 +147,7 @@ impl Drop for FailedFresh {
     }
 }
 impl FreshShared {
-    pub fn initialize(self, initial: SharedAlphaRecord) -> Result<ResumeBundle, FailedFresh> {
+    pub fn initialize(self, initial: SharedAlphaRecord) -> Result<ResumeBundle, Box<FailedFresh>> {
         let mut store = self.store;
         match store.commit_shared(&initial, None) {
             Ok(receipt) => Ok(ResumeBundle {
@@ -156,11 +157,11 @@ impl FreshShared {
                     receipt,
                 },
             }),
-            Err(error) => Err(FailedFresh {
+            Err(error) => Err(Box::new(FailedFresh {
                 store,
                 initial,
                 error,
-            }),
+            })),
         }
     }
 }
@@ -246,7 +247,7 @@ impl ResumeBundle {
         &mut self,
         proposed: SharedAlphaRecord,
         expected_generation: u64,
-    ) -> Result<SharedReceipt, SharedPersistFailure> {
+    ) -> Result<SharedReceipt, Box<SharedPersistFailure>> {
         match self
             .store
             .commit_shared(&proposed, Some(expected_generation))
@@ -259,7 +260,7 @@ impl ResumeBundle {
                 };
                 Ok(receipt)
             }
-            Err(error) => Err(SharedPersistFailure { proposed, error }),
+            Err(error) => Err(Box::new(SharedPersistFailure { proposed, error })),
         }
     }
     pub fn record(&self) -> &SharedAlphaRecord {
@@ -452,7 +453,7 @@ fn inspect(root: &Path, marker: bool, resume: bool) -> Result<Option<Fingerprint
     Ok(target)
 }
 impl SharedStore {
-    pub fn open_fresh(inputs: SharedOpenInputs) -> Result<FreshShared, SharedOpenFailure> {
+    pub fn open_fresh(inputs: SharedOpenInputs) -> Result<FreshShared, Box<SharedOpenFailure>> {
         Self::open(inputs, None).map(|(mut store, _)| {
             // Fresh owner never silently releases its marker, including on Drop.
             store.store.retain_reconciliation_marker();
@@ -462,7 +463,7 @@ impl SharedStore {
     pub fn open_resume(
         inputs: SharedOpenInputs,
         expected_epoch: u64,
-    ) -> Result<ResumeBundle, SharedOpenFailure> {
+    ) -> Result<ResumeBundle, Box<SharedOpenFailure>> {
         let (mut store, loaded) = Self::open(inputs, Some(expected_epoch))?;
         match loaded {
             Some(value) => Ok(ResumeBundle {
@@ -471,18 +472,18 @@ impl SharedStore {
             }),
             None => {
                 store.store.retain_reconciliation_marker();
-                Err(SharedOpenFailure {
+                Err(Box::new(SharedOpenFailure {
                     inputs: store.inputs,
                     store: Some(store.store),
                     error: SharedError::Missing,
-                })
+                }))
             }
         }
     }
     fn open(
         inputs: SharedOpenInputs,
         resume: Option<u64>,
-    ) -> Result<(Self, Option<LoadedShared>), SharedOpenFailure> {
+    ) -> Result<(Self, Option<LoadedShared>), Box<SharedOpenFailure>> {
         let pre = (|| {
             supported_host()?;
             inputs.binding.validate(inputs.record_limits)?;
@@ -509,21 +510,21 @@ impl SharedStore {
         let (root, before) = match pre {
             Ok(v) => v,
             Err(error) => {
-                return Err(SharedOpenFailure {
+                return Err(Box::new(SharedOpenFailure {
                     inputs,
                     store: None,
                     error,
-                });
+                }));
             }
         };
         let mut store = match HostStore::open(&root, inputs.host_limits) {
             Ok(v) => v,
             Err(error) => {
-                return Err(SharedOpenFailure {
+                return Err(Box::new(SharedOpenFailure {
                     inputs,
                     store: None,
                     error: error.into(),
-                });
+                }));
             }
         };
         let checked = (|| {
@@ -557,11 +558,11 @@ impl SharedStore {
             )),
             Err(error) => {
                 store.retain_reconciliation_marker();
-                Err(SharedOpenFailure {
+                Err(Box::new(SharedOpenFailure {
                     inputs,
                     store: Some(store),
                     error,
-                })
+                }))
             }
         }
     }
@@ -728,12 +729,14 @@ fn verify_marker(store: &HostStore) -> Result<(), SharedError> {
     }
     Ok(())
 }
+type OpenedRecord = (fs::File, u64, SharedAlphaRecord, Vec<u8>);
+
 fn open_record(
     store: &HostStore,
     binding: &SharedBinding,
     limits: SurvivalLimits,
     sync: bool,
-) -> Result<Option<(fs::File, u64, SharedAlphaRecord, Vec<u8>)>, SharedError> {
+) -> Result<Option<OpenedRecord>, SharedError> {
     binding.validate(limits)?;
     let Some((file, bytes)) =
         checkpoint_io::open(&store.root, Namespace::SharedAlpha, bound(limits)?, sync)?
