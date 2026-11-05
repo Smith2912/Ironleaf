@@ -1,0 +1,51 @@
+# Source-only candidate: do not publish or run without ROOT admission.
+name: Ironleaf f410193 storage and integration Linux qualification
+on:
+  push:
+    branches: [codex/actions-ab-f410193-20261105-01]
+permissions:
+  contents: read
+concurrency:
+  group: ironleaf-ab-f410193-20261105-01
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.event.created == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact automation commit
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: automation
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Checkout exact original candidate
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: f410193931d7fe7ad07b2d5c5b4b98f51445ad7d
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify launcher and run bounded qualification
+        timeout-minutes: 40
+        shell: bash
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -I -S -B - <<'PYTHON'
+          import hashlib
+          from pathlib import Path
+          p = Path('automation/.github/ironleaf-ab-f410193/pinned_launcher.py')
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '7ff3c1bb0a8542d7e2bb4298375725baee31be68d47840c4ca690bf12ffc8ae3'
+          PYTHON
+          python3 -I -S -B automation/.github/ironleaf-ab-f410193/pinned_launcher.py
+# No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.
