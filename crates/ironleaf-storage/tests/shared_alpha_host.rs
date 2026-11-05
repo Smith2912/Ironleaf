@@ -176,6 +176,7 @@ fn fresh_rejects_legacy_or_temp_without_creating_marker() -> Result<(), String> 
     for name in [
         "playable.ilpf",
         "survival.ilpf",
+        "shared-alpha.ilxf",
         "shared-alpha.ilxf.tmp",
         ".ironleaf-writer.lock",
     ] {
@@ -224,11 +225,14 @@ fn corrupt_resume_after_open_retains_owned_marker_across_drop() -> Result<(), St
 #[test]
 fn rejected_binding_or_wrong_generation_freezes_and_retains_marker() -> Result<(), String> {
     let dir = fresh_dir()?;
-    let mut store = SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
+    let fresh = SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
     let mut record = fixture();
     record.playable.world_id = [7; 16];
-    assert!(store.commit_shared(&record, None).is_err());
-    drop(store);
+    let failed = fresh
+        .initialize(record.clone())
+        .expect_err("binding must refuse");
+    assert_eq!(failed.initial(), &record);
+    drop(failed);
     assert!(dir.join(".ironleaf-writer.lock").is_file());
     fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
     fs::remove_dir(dir).map_err(|e| e.to_string())?;
@@ -240,12 +244,12 @@ fn rejected_binding_or_wrong_generation_freezes_and_retains_marker() -> Result<(
 fn valid_fresh_commit_then_explicit_resume_preserves_complete_record() -> Result<(), String> {
     let dir = fresh_dir()?;
     let record = fixture();
-    let mut store = SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
-    let receipt = store
-        .commit_shared(&record, None)
+    let fresh = SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
+    let bundle = fresh
+        .initialize(record.clone())
         .map_err(|e| format!("{e:?}"))?;
-    assert_eq!(receipt.generation(), 1);
-    drop(store);
+    assert_eq!(bundle.generation(), 1);
+    drop(bundle);
     assert!(dir.join(".ironleaf-writer.lock").is_file());
     // Only this synthetic directory is manually reconciled to test the resume branch.
     fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
@@ -292,12 +296,9 @@ fn unsupported_identity_host_refuses_before_marker() -> Result<(), String> {
 fn wrong_epoch_and_bad_profile_keep_lock_and_do_not_refill() -> Result<(), String> {
     for wrong_epoch in [true, false] {
         let dir = fresh_dir()?;
-        let mut store =
-            SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
-        store
-            .commit_shared(&fixture(), None)
-            .map_err(|e| format!("{e:?}"))?;
-        drop(store);
+        let fresh = SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
+        let bundle = fresh.initialize(fixture()).map_err(|e| format!("{e:?}"))?;
+        drop(bundle);
         fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
         let mut request = inputs(dir.clone());
         if !wrong_epoch {
@@ -326,9 +327,11 @@ fn protected_position_map_mismatch_freezes_before_publication() -> Result<(), St
         .binding
         .protected_positions
         .push((LocalBlockPos { x: 3, y: 0, z: 0 }, BlockState(99)));
-    let mut store = SharedStore::open_fresh(request).map_err(|e| format!("{e:?}"))?;
-    assert!(store.commit_shared(&record, None).is_err());
-    drop(store);
+    let fresh = SharedStore::open_fresh(request).map_err(|e| format!("{e:?}"))?;
+    let failed = fresh
+        .initialize(record)
+        .expect_err("protected map mismatch");
+    drop(failed);
     assert!(!dir.join("shared-alpha.ilxf").exists());
     assert!(dir.join(".ironleaf-writer.lock").is_file());
     fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
@@ -362,12 +365,11 @@ fn independent_resume_bundles_keep_exact_records_and_failure_preserves_snapshot(
     second.playable.actors.entries[0].inventory[1] =
         second.playable.actors.entries[0].inventory[41].take();
     for (root, record) in [(&a, &first), (&b, &second)] {
-        let mut store =
-            SharedStore::open_fresh(inputs(root.clone())).map_err(|e| format!("{e:?}"))?;
-        store
-            .commit_shared(record, None)
+        let fresh = SharedStore::open_fresh(inputs(root.clone())).map_err(|e| format!("{e:?}"))?;
+        let bundle = fresh
+            .initialize(record.clone())
             .map_err(|e| format!("{e:?}"))?;
-        drop(store);
+        drop(bundle);
         fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
     }
     let mut one = SharedStore::open_resume(inputs(a.clone()), 1).map_err(|e| format!("{e:?}"))?;
@@ -403,5 +405,38 @@ fn independent_resume_bundles_keep_exact_records_and_failure_preserves_snapshot(
         }
         fs::remove_dir(root).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn low_level_persist_advances_owned_snapshot_and_stale_epoch_retains_proposal() -> Result<(), String>
+{
+    let dir = fresh_dir()?;
+    let initial = fixture();
+    let fresh = SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
+    let mut bundle = fresh
+        .initialize(initial.clone())
+        .map_err(|e| format!("{e:?}"))?;
+    let mut next = initial.clone();
+    next.playable.actors.entries[0].inventory[1] =
+        next.playable.actors.entries[0].inventory[41].take();
+    let receipt = bundle
+        .persist(next.clone(), 1)
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(receipt.generation(), 2);
+    assert_eq!(bundle.record(), &next);
+    let failed = bundle
+        .persist(initial.clone(), 1)
+        .expect_err("stale generation refuses");
+    assert_eq!(failed.proposed, initial);
+    assert_eq!(bundle.generation(), 2);
+    assert_eq!(bundle.record(), &next);
+    drop(failed);
+    drop(bundle);
+    assert!(dir.join(".ironleaf-writer.lock").is_file());
+    fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
+    fs::remove_file(dir.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
+    fs::remove_dir(dir).map_err(|e| e.to_string())?;
     Ok(())
 }

@@ -103,6 +103,68 @@ struct LoadedShared {
     record: SharedAlphaRecord,
     receipt: SharedReceipt,
 }
+/// Creation-only lower-level storage owner. The initial record is a trusted
+/// caller's input, not authenticated identity or proof of gameplay semantics.
+/// Dropping without initialization conservatively retains the writer marker.
+///
+/// ```compile_fail
+/// use ironleaf_storage::host::shared_alpha::FreshShared;
+/// fn again(fresh: FreshShared, record: ironleaf_storage::shared_alpha_record::SharedAlphaRecord) {
+///     let _ = fresh.initialize(record.clone());
+///     let _ = fresh.initialize(record);
+/// }
+/// ```
+#[derive(Debug)]
+pub struct FreshShared {
+    store: SharedStore,
+}
+/// Terminal creation failure. Exact store and proposed record remain owned;
+/// no extraction, retry or fallback API is exposed.
+///
+/// ```compile_fail
+/// use ironleaf_storage::host::shared_alpha::FailedFresh;
+/// fn retry(failed: FailedFresh) { let _ = failed.into_parts(); }
+/// ```
+#[must_use]
+#[derive(Debug)]
+pub struct FailedFresh {
+    store: SharedStore,
+    initial: SharedAlphaRecord,
+    error: SharedError,
+}
+impl FailedFresh {
+    pub fn error(&self) -> &SharedError {
+        &self.error
+    }
+    pub fn initial(&self) -> &SharedAlphaRecord {
+        &self.initial
+    }
+}
+impl Drop for FailedFresh {
+    fn drop(&mut self) {
+        self.store.store.retain_reconciliation_marker();
+    }
+}
+impl FreshShared {
+    pub fn initialize(self, initial: SharedAlphaRecord) -> Result<ResumeBundle, FailedFresh> {
+        let mut store = self.store;
+        match store.commit_shared(&initial, None) {
+            Ok(receipt) => Ok(ResumeBundle {
+                store,
+                loaded: LoadedShared {
+                    record: initial,
+                    receipt,
+                },
+            }),
+            Err(error) => Err(FailedFresh {
+                store,
+                initial,
+                error,
+            }),
+        }
+    }
+}
+
 /// One inseparable, move-only saved snapshot and its exact writer-store owner.
 /// No accessor yields a mutable record, a store, or a detached authority token.
 /// Dropping an unretired bundle conservatively retains its reconciliation marker.
@@ -167,7 +229,39 @@ impl PreparedSharedCheckpoint<'_> {
         Ok(receipt)
     }
 }
+/// Failure from low-level persistence returns the exact proposed record while
+/// the bundle retains its prior snapshot and frozen store/marker.
+#[must_use]
+#[derive(Debug)]
+pub struct SharedPersistFailure {
+    pub proposed: SharedAlphaRecord,
+    pub error: SharedError,
+}
 impl ResumeBundle {
+    /// Low-level storage only: validates binding, record conservation and epoch.
+    /// It does not authenticate callers, prove gameplay provenance, authorize
+    /// actions or establish output delivery. A live host must keep this bundle
+    /// private and derive proposals under its own exclusive authority.
+    pub fn persist(
+        &mut self,
+        proposed: SharedAlphaRecord,
+        expected_generation: u64,
+    ) -> Result<SharedReceipt, SharedPersistFailure> {
+        match self
+            .store
+            .commit_shared(&proposed, Some(expected_generation))
+        {
+            Ok(receipt) => {
+                self.loaded.record = proposed;
+                self.loaded.receipt = SharedReceipt {
+                    world_id: receipt.world_id,
+                    report: receipt.report,
+                };
+                Ok(receipt)
+            }
+            Err(error) => Err(SharedPersistFailure { proposed, error }),
+        }
+    }
     pub fn record(&self) -> &SharedAlphaRecord {
         &self.loaded.record
     }
@@ -358,8 +452,12 @@ fn inspect(root: &Path, marker: bool, resume: bool) -> Result<Option<Fingerprint
     Ok(target)
 }
 impl SharedStore {
-    pub fn open_fresh(inputs: SharedOpenInputs) -> Result<Self, SharedOpenFailure> {
-        Self::open(inputs, None).map(|(s, _)| s)
+    pub fn open_fresh(inputs: SharedOpenInputs) -> Result<FreshShared, SharedOpenFailure> {
+        Self::open(inputs, None).map(|(mut store, _)| {
+            // Fresh owner never silently releases its marker, including on Drop.
+            store.store.retain_reconciliation_marker();
+            FreshShared { store }
+        })
     }
     pub fn open_resume(
         inputs: SharedOpenInputs,
@@ -504,7 +602,7 @@ impl SharedStore {
         }
         result
     }
-    pub fn commit_shared(
+    fn commit_shared(
         &mut self,
         record: &SharedAlphaRecord,
         expected: Option<u64>,
@@ -909,8 +1007,9 @@ mod full_store_source_tests {
     #[test]
     fn full_fresh_resume_target_replacement_refuses_and_retains_marker() -> Result<(), String> {
         let dir = fresh_dir()?;
-        let mut store =
-            SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
+        let mut store = SharedStore::open(inputs(dir.clone()), None)
+            .map(|(store, _)| store)
+            .map_err(|e| format!("{e:?}"))?;
         store
             .commit_shared(&fixture(), None)
             .map_err(|e| format!("{e:?}"))?;
@@ -950,8 +1049,9 @@ mod full_store_source_tests {
         .enumerate()
         {
             let dir = fresh_dir()?;
-            let mut store =
-                SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
+            let mut store = SharedStore::open(inputs(dir.clone()), None)
+                .map(|(store, _)| store)
+                .map_err(|e| format!("{e:?}"))?;
             let error = store
                 .commit_inner(&fixture(), None, fault)
                 .expect_err("fault must refuse");
@@ -987,8 +1087,9 @@ mod full_store_source_tests {
     fn full_store_same_inode_mutation_before_reread_refuses() -> Result<(), String> {
         use std::io::{Seek, SeekFrom, Write};
         let dir = fresh_dir()?;
-        let mut store =
-            SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
+        let mut store = SharedStore::open(inputs(dir.clone()), None)
+            .map(|(store, _)| store)
+            .map_err(|e| format!("{e:?}"))?;
         store
             .commit_shared(&fixture(), None)
             .map_err(|e| format!("{e:?}"))?;
