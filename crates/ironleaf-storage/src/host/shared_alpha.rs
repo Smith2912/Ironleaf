@@ -194,7 +194,7 @@ pub struct ResumeBundle {
 /// ```compile_fail
 /// use ironleaf_storage::host::shared_alpha::ResumeBundle;
 /// fn reuse(value: &mut ResumeBundle) {
-///     let prepared = value.prepare_checkpoint().unwrap();
+///     let Ok(prepared) = value.prepare_checkpoint() else { return; };
 ///     let _ = prepared.commit();
 ///     let _ = prepared.commit();
 /// }
@@ -202,7 +202,7 @@ pub struct ResumeBundle {
 /// ```compile_fail
 /// use ironleaf_storage::host::shared_alpha::ResumeBundle;
 /// fn cross_store(one: &mut ResumeBundle, other: &mut ResumeBundle) {
-///     let prepared = one.prepare_checkpoint().unwrap();
+///     let Ok(prepared) = one.prepare_checkpoint() else { return; };
 ///     other.checkpoint(prepared);
 /// }
 /// ```
@@ -1029,8 +1029,9 @@ mod full_store_source_tests {
                 Ok(())
             }))
         });
-        let failure =
-            SharedStore::open_resume(inputs(dir.clone()), 1).expect_err("replacement must refuse");
+        let failure = SharedStore::open_resume(inputs(dir.clone()), 1)
+            .err()
+            .ok_or("replacement must refuse")?;
         assert!(matches!(&failure.error, SharedError::TargetChanged));
         assert!(failure.store.is_some());
         drop(failure);
@@ -1057,12 +1058,13 @@ mod full_store_source_tests {
                 .map_err(|e| format!("{e:?}"))?;
             let error = store
                 .commit_inner(&fixture(), None, fault)
-                .expect_err("fault must refuse");
+                .err()
+                .ok_or("fault must refuse")?;
             match index {
                 0 => assert!(matches!(error, SharedError::Host(_))),
                 1 => assert!(matches!(error, SharedError::PublicationUncertain)),
                 2 => assert!(matches!(error, SharedError::DirectoryUnconfirmed)),
-                _ => unreachable!(),
+                _ => return Err("unexpected fault index".into()),
             }
             assert_eq!(dir.join("shared-alpha.ilxf.tmp").is_file(), index != 2);
             assert_eq!(dir.join("shared-alpha.ilxf").is_file(), index == 2);

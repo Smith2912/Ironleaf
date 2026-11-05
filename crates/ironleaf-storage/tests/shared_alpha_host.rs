@@ -182,8 +182,9 @@ fn fresh_rejects_legacy_or_temp_without_creating_marker() -> Result<(), String> 
     ] {
         let dir = fresh_dir()?;
         fs::write(dir.join(name), b"sentinel").map_err(|e| e.to_string())?;
-        let failure =
-            SharedStore::open_fresh(inputs(dir.clone())).expect_err("collision must refuse");
+        let failure = SharedStore::open_fresh(inputs(dir.clone()))
+            .err()
+            .ok_or("collision must refuse")?;
         assert!(failure.store.is_none());
         assert_eq!(
             fs::read(dir.join(name)).map_err(|e| e.to_string())?,
@@ -198,8 +199,9 @@ fn fresh_rejects_legacy_or_temp_without_creating_marker() -> Result<(), String> 
 #[test]
 fn failed_resume_is_never_fresh() -> Result<(), String> {
     let dir = fresh_dir()?;
-    let failure =
-        SharedStore::open_resume(inputs(dir.clone()), 1).expect_err("missing target must refuse");
+    let failure = SharedStore::open_resume(inputs(dir.clone()), 1)
+        .err()
+        .ok_or("missing target must refuse")?;
     assert!(failure.store.is_none());
     assert!(!dir.join("shared-alpha.ilxf").exists());
     fs::remove_dir(dir).map_err(|e| e.to_string())?;
@@ -210,8 +212,9 @@ fn failed_resume_is_never_fresh() -> Result<(), String> {
 fn corrupt_resume_after_open_retains_owned_marker_across_drop() -> Result<(), String> {
     let dir = fresh_dir()?;
     fs::write(dir.join("shared-alpha.ilxf"), b"corrupt").map_err(|e| e.to_string())?;
-    let failure =
-        SharedStore::open_resume(inputs(dir.clone()), 1).expect_err("corrupt must refuse");
+    let failure = SharedStore::open_resume(inputs(dir.clone()), 1)
+        .err()
+        .ok_or("corrupt must refuse")?;
     assert!(failure.store.is_some());
     drop(failure);
     assert!(dir.join(".ironleaf-writer.lock").is_file());
@@ -230,7 +233,8 @@ fn rejected_binding_or_wrong_generation_freezes_and_retains_marker() -> Result<(
     record.playable.world_id = [7; 16];
     let failed = fresh
         .initialize(record.clone())
-        .expect_err("binding must refuse");
+        .err()
+        .ok_or("binding must refuse")?;
     assert_eq!(failed.initial(), &record);
     drop(failed);
     assert!(dir.join(".ironleaf-writer.lock").is_file());
@@ -271,7 +275,9 @@ fn target_hardlink_refused_before_marker() -> Result<(), String> {
     let source = external.join("owned");
     fs::write(&source, b"synthetic").map_err(|e| e.to_string())?;
     fs::hard_link(&source, dir.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
-    let failure = SharedStore::open_resume(inputs(dir.clone()), 1).expect_err("hardlink refuses");
+    let failure = SharedStore::open_resume(inputs(dir.clone()), 1)
+        .err()
+        .ok_or("hardlink refuses")?;
     assert!(failure.store.is_none());
     assert!(!dir.join(".ironleaf-writer.lock").exists());
     fs::remove_file(dir.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
@@ -284,7 +290,9 @@ fn target_hardlink_refused_before_marker() -> Result<(), String> {
 #[test]
 fn unsupported_identity_host_refuses_before_marker() -> Result<(), String> {
     let dir = fresh_dir()?;
-    let failure = SharedStore::open_fresh(inputs(dir.clone())).expect_err("identity unsupported");
+    let failure = SharedStore::open_fresh(inputs(dir.clone()))
+        .err()
+        .ok_or("identity unsupported")?;
     assert!(failure.store.is_none());
     assert!(!dir.join(".ironleaf-writer.lock").exists());
     fs::remove_dir(dir).map_err(|e| e.to_string())?;
@@ -305,7 +313,8 @@ fn wrong_epoch_and_bad_profile_keep_lock_and_do_not_refill() -> Result<(), Strin
             request.binding.profile.binding = [9; 16];
         }
         let failure = SharedStore::open_resume(request, if wrong_epoch { 2 } else { 1 })
-            .expect_err("must refuse");
+            .err()
+            .ok_or("must refuse")?;
         assert!(failure.store.is_some());
         drop(failure);
         assert!(dir.join(".ironleaf-writer.lock").is_file());
@@ -330,7 +339,8 @@ fn protected_position_map_mismatch_freezes_before_publication() -> Result<(), St
     let fresh = SharedStore::open_fresh(request).map_err(|e| format!("{e:?}"))?;
     let failed = fresh
         .initialize(record)
-        .expect_err("protected map mismatch");
+        .err()
+        .ok_or("protected map mismatch")?;
     drop(failed);
     assert!(!dir.join("shared-alpha.ilxf").exists());
     assert!(dir.join(".ironleaf-writer.lock").is_file());
@@ -344,7 +354,9 @@ fn incompatible_envelope_retains_marker_after_resume() -> Result<(), String> {
     let dir = fresh_dir()?;
     fs::write(dir.join("shared-alpha.ilxf"), b"ILPF\x01\0\0\0\0\0\0\0\x01")
         .map_err(|e| e.to_string())?;
-    let failure = SharedStore::open_resume(inputs(dir.clone()), 1).expect_err("wrong namespace");
+    let failure = SharedStore::open_resume(inputs(dir.clone()), 1)
+        .err()
+        .ok_or("wrong namespace")?;
     assert!(failure.store.is_some());
     drop(failure);
     assert!(dir.join(".ironleaf-writer.lock").is_file());
@@ -428,7 +440,8 @@ fn low_level_persist_advances_owned_snapshot_and_stale_epoch_retains_proposal() 
     assert_eq!(bundle.record(), &next);
     let failed = bundle
         .persist(initial.clone(), 1)
-        .expect_err("stale generation refuses");
+        .err()
+        .ok_or("stale generation refuses")?;
     assert_eq!(failed.proposed, initial);
     assert_eq!(bundle.generation(), 2);
     assert_eq!(bundle.record(), &next);
