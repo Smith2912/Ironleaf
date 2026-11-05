@@ -1,0 +1,350 @@
+//! Original inactive shared-alpha record fixtures; no host IO or native facts.
+use ironleaf_model::{BlockPos, BlockState, ChunkPos};
+use ironleaf_storage::{
+    RecordLimits,
+    actors::{ActorRecord, ActorRecordLimits, StoredActor, StoredStack, StoredToolWear},
+    host::shared_alpha::{SharedBinding, SharedOpenInputs, SharedStore},
+    playable::{IdentityEntry, MotionEntry, PlayableLimits, PlayableRecord},
+    resources::StoredGroundState,
+    shared_alpha_record::*,
+};
+use ironleaf_world::{ChunkSnapshot, LocalBlockPos, snapshot::SnapshotLimits};
+
+fn limits() -> SurvivalLimits {
+    SurvivalLimits {
+        maximum_bytes: 65536,
+        maximum_ground_items: 16,
+        maximum_tool_durability: 100,
+        playable: PlayableLimits {
+            maximum_bytes: 64000,
+            maximum_identities: 2,
+            world: SnapshotLimits {
+                maximum_bytes: 16000,
+                maximum_entries: 1024,
+            },
+            actors: ActorRecordLimits {
+                maximum_bytes: 4096,
+                maximum_actors: 2,
+                maximum_slots_per_actor: 42,
+                maximum_total_slots: 84,
+            },
+        },
+    }
+}
+fn stack(item: u32, count: u32) -> StoredStack {
+    StoredStack {
+        item,
+        count,
+        wear: None,
+    }
+}
+fn tool(item: u32, damage: u32, maximum: u32) -> StoredStack {
+    StoredStack {
+        item,
+        count: 1,
+        wear: Some(StoredToolWear { damage, maximum }),
+    }
+}
+fn fixture() -> SharedAlphaRecord {
+    let mut a = vec![None; 42];
+    a[41] = Some(stack(103, 2));
+    a[0] = Some(tool(106, 1, 11));
+    let mut b = vec![None; 42];
+    b[0] = Some(tool(107, 2, 19));
+    let actor = |slot, inventory| StoredActor {
+        slot,
+        revision: 7,
+        position: BlockPos { x: 0, y: 1, z: 0 },
+        maximum_stack_count: 64,
+        inventory,
+    };
+    let motion = |slot| MotionEntry {
+        slot,
+        revision: 7,
+        position_bits: [0.5f64.to_bits(), 1f64.to_bits(), 0.5f64.to_bits()],
+        vertical_velocity_bits: 0f64.to_bits(),
+        jump_delay: 0,
+        flags: 1,
+    };
+    let mut table = [None; 9];
+    table[0] = Some(stack(102, 2));
+    SharedAlphaRecord {
+        playable: PlayableRecord {
+            world_id: [5; 16],
+            world: ChunkSnapshot {
+                position: ChunkPos { x: 0, z: 0 },
+                default_state: BlockState(0),
+                entries: vec![
+                    (LocalBlockPos { x: 0, y: 0, z: 0 }, BlockState(11)),
+                    (LocalBlockPos { x: 1, y: 0, z: 0 }, BlockState(12)),
+                ],
+            },
+            actors: ActorRecord {
+                entries: vec![actor(0, a), actor(1, b)],
+            },
+            identities: vec![
+                IdentityEntry {
+                    key: [1; 16],
+                    slot: 0,
+                    revision: 7,
+                },
+                IdentityEntry {
+                    key: [2; 16],
+                    slot: 1,
+                    revision: 7,
+                },
+            ],
+            motions: vec![motion(0), motion(1)],
+            resources: None,
+        },
+        profile: SurvivalProfile {
+            binding: [1; 16],
+            items: [101, 102, 103, 104, 105, 106, 107],
+            states: [0, 11, 12, 13, 14, 15].map(BlockState),
+            tool_durability: [11, 19],
+            stack_limit: 64,
+            protected: vec![],
+        },
+        ledger: SurvivalLedger {
+            revision: 4,
+            source: MaterialUnits { wood: 24, stone: 4 },
+            destroyed: MaterialUnits::default(),
+            tools: [
+                ToolBudget {
+                    issued: 1,
+                    broken: 0,
+                    issued_wear: 11,
+                    spent_wear: 1,
+                },
+                ToolBudget {
+                    issued: 1,
+                    broken: 0,
+                    issued_wear: 19,
+                    spent_wear: 2,
+                },
+            ],
+        },
+        table,
+        table_owner: Some([1; 16]),
+        ground: StoredGroundState {
+            revision: 2,
+            tick: 9,
+            next_id: 1,
+            entries: vec![],
+        },
+    }
+}
+
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+static NEXT: AtomicU64 = AtomicU64::new(1);
+fn fresh_dir() -> Result<PathBuf, String> {
+    let path = std::env::temp_dir().join(format!(
+        "ironleaf-shared-host-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&path).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+fn inputs(root: PathBuf) -> SharedOpenInputs {
+    let record = fixture();
+    SharedOpenInputs {
+        root,
+        protected_roots: vec![],
+        host_limits: RecordLimits {
+            maximum_bytes: 16000,
+            maximum_entries: 1024,
+        },
+        record_limits: limits(),
+        binding: SharedBinding {
+            world_id: record.playable.world_id,
+            identities: record.playable.identities.iter().map(|x| x.key).collect(),
+            chunk: record.playable.world.position,
+            profile: record.profile,
+            source: record.ledger.source,
+            protected_positions: vec![],
+        },
+    }
+}
+#[cfg(unix)]
+#[test]
+fn fresh_rejects_legacy_or_temp_without_creating_marker() -> Result<(), String> {
+    for name in [
+        "playable.ilpf",
+        "survival.ilpf",
+        "shared-alpha.ilxf.tmp",
+        ".ironleaf-writer.lock",
+    ] {
+        let dir = fresh_dir()?;
+        fs::write(dir.join(name), b"sentinel").map_err(|e| e.to_string())?;
+        let failure =
+            SharedStore::open_fresh(inputs(dir.clone())).expect_err("collision must refuse");
+        assert!(failure.store.is_none());
+        assert_eq!(
+            fs::read(dir.join(name)).map_err(|e| e.to_string())?,
+            b"sentinel"
+        );
+        fs::remove_file(dir.join(name)).map_err(|e| e.to_string())?;
+        fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+#[cfg(unix)]
+#[test]
+fn failed_resume_is_never_fresh() -> Result<(), String> {
+    let dir = fresh_dir()?;
+    let failure =
+        SharedStore::open_resume(inputs(dir.clone()), 1).expect_err("missing target must refuse");
+    assert!(failure.store.is_none());
+    assert!(!dir.join("shared-alpha.ilxf").exists());
+    fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[cfg(unix)]
+#[test]
+fn corrupt_resume_after_open_retains_owned_marker_across_drop() -> Result<(), String> {
+    let dir = fresh_dir()?;
+    fs::write(dir.join("shared-alpha.ilxf"), b"corrupt").map_err(|e| e.to_string())?;
+    let failure =
+        SharedStore::open_resume(inputs(dir.clone()), 1).expect_err("corrupt must refuse");
+    assert!(failure.store.is_some());
+    drop(failure);
+    assert!(dir.join(".ironleaf-writer.lock").is_file());
+    // This synthetic test owns the isolated temp directory and removes only its files.
+    fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
+    fs::remove_file(dir.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
+    fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[cfg(unix)]
+#[test]
+fn rejected_binding_or_wrong_generation_freezes_and_retains_marker() -> Result<(), String> {
+    let dir = fresh_dir()?;
+    let mut store = SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
+    let mut record = fixture();
+    record.playable.world_id = [7; 16];
+    assert!(store.commit_shared(&record, None).is_err());
+    drop(store);
+    assert!(dir.join(".ironleaf-writer.lock").is_file());
+    fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
+    fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn valid_fresh_commit_then_explicit_resume_preserves_complete_record() -> Result<(), String> {
+    let dir = fresh_dir()?;
+    let record = fixture();
+    let mut store = SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
+    let receipt = store
+        .commit_shared(&record, None)
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(receipt.report.generation, 1);
+    drop(store);
+    assert!(dir.join(".ironleaf-writer.lock").is_file());
+    // Only this synthetic directory is manually reconciled to test the resume branch.
+    fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
+    let (store, loaded) =
+        SharedStore::open_resume(inputs(dir.clone()), 1).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(loaded.record, record);
+    drop(store);
+    fs::remove_file(dir.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
+    fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[cfg(unix)]
+#[test]
+fn target_hardlink_refused_before_marker() -> Result<(), String> {
+    let dir = fresh_dir()?;
+    let external = fresh_dir()?;
+    let source = external.join("owned");
+    fs::write(&source, b"synthetic").map_err(|e| e.to_string())?;
+    fs::hard_link(&source, dir.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
+    let failure = SharedStore::open_resume(inputs(dir.clone()), 1).expect_err("hardlink refuses");
+    assert!(failure.store.is_none());
+    assert!(!dir.join(".ironleaf-writer.lock").exists());
+    fs::remove_file(dir.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
+    fs::remove_file(source).map_err(|e| e.to_string())?;
+    fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    fs::remove_dir(external).map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[cfg(not(unix))]
+#[test]
+fn unsupported_identity_host_refuses_before_marker() -> Result<(), String> {
+    let dir = fresh_dir()?;
+    let failure = SharedStore::open_fresh(inputs(dir.clone())).expect_err("identity unsupported");
+    assert!(failure.store.is_none());
+    assert!(!dir.join(".ironleaf-writer.lock").exists());
+    fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn wrong_epoch_and_bad_profile_keep_lock_and_do_not_refill() -> Result<(), String> {
+    for wrong_epoch in [true, false] {
+        let dir = fresh_dir()?;
+        let mut store =
+            SharedStore::open_fresh(inputs(dir.clone())).map_err(|e| format!("{e:?}"))?;
+        store
+            .commit_shared(&fixture(), None)
+            .map_err(|e| format!("{e:?}"))?;
+        drop(store);
+        fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
+        let mut request = inputs(dir.clone());
+        if !wrong_epoch {
+            request.binding.profile.binding = [9; 16];
+        }
+        let failure = SharedStore::open_resume(request, if wrong_epoch { 2 } else { 1 })
+            .expect_err("must refuse");
+        assert!(failure.store.is_some());
+        drop(failure);
+        assert!(dir.join(".ironleaf-writer.lock").is_file());
+        fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
+        fs::remove_file(dir.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
+        fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+#[cfg(unix)]
+#[test]
+fn protected_position_map_mismatch_freezes_before_publication() -> Result<(), String> {
+    let dir = fresh_dir()?;
+    let mut record = fixture();
+    record.profile.protected.push(BlockState(99));
+    let mut request = inputs(dir.clone());
+    request.binding.profile = record.profile.clone();
+    request
+        .binding
+        .protected_positions
+        .push((LocalBlockPos { x: 3, y: 0, z: 0 }, BlockState(99)));
+    let mut store = SharedStore::open_fresh(request).map_err(|e| format!("{e:?}"))?;
+    assert!(store.commit_shared(&record, None).is_err());
+    drop(store);
+    assert!(!dir.join("shared-alpha.ilxf").exists());
+    assert!(dir.join(".ironleaf-writer.lock").is_file());
+    fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
+    fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[cfg(unix)]
+#[test]
+fn incompatible_envelope_retains_marker_after_resume() -> Result<(), String> {
+    let dir = fresh_dir()?;
+    fs::write(dir.join("shared-alpha.ilxf"), b"ILPF\x01\0\0\0\0\0\0\0\x01")
+        .map_err(|e| e.to_string())?;
+    let failure = SharedStore::open_resume(inputs(dir.clone()), 1).expect_err("wrong namespace");
+    assert!(failure.store.is_some());
+    drop(failure);
+    assert!(dir.join(".ironleaf-writer.lock").is_file());
+    fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
+    fs::remove_file(dir.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
+    fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    Ok(())
+}

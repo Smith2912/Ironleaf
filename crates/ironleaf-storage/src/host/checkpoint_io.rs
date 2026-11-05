@@ -5,7 +5,7 @@ use super::Durability;
 use super::{CommitReport, HostError, IoStage, check_file_bound, directory_durability, io_error};
 use std::{
     fs::{self, File, Metadata, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 pub(super) const HEADER: usize = 13;
@@ -14,24 +14,28 @@ const ATTEMPTS: usize = 128;
 pub(super) enum Namespace {
     Playable,
     Survival,
+    SharedAlpha,
 }
 impl Namespace {
     fn magic(self) -> &'static [u8; 5] {
         match self {
             Self::Playable => b"ILPF\x01",
             Self::Survival => b"ILSF\x01",
+            Self::SharedAlpha => b"ILXF\x01",
         }
     }
     fn target(self) -> &'static str {
         match self {
             Self::Playable => "playable.ilpf",
             Self::Survival => "survival.ilpf",
+            Self::SharedAlpha => "shared-alpha.ilxf",
         }
     }
     fn temporary(self) -> &'static str {
         match self {
             Self::Playable => "playable.ilpf.tmp",
             Self::Survival => "survival.ilpf.tmp",
+            Self::SharedAlpha => "shared-alpha.ilxf.tmp",
         }
     }
 }
@@ -59,7 +63,7 @@ pub(super) enum Fault {
     RenameUncertain,
 }
 fn extra_metadata(namespace: Namespace, metadata: &Metadata) -> Result<(), CheckpointError> {
-    if matches!(namespace, Namespace::Survival) {
+    if matches!(namespace, Namespace::Survival | Namespace::SharedAlpha) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -121,6 +125,19 @@ fn read_opened(
         }
     }
     Err(CheckpointError::AttemptLimit)
+}
+
+/// Re-read the same already-open descriptor with the original byte ceiling.
+/// This detects same-inode content changes observed at the recheck point; it is
+/// not an atomic guarantee against writes after the recheck or hostile ancestry.
+pub(super) fn reread(
+    file: &mut File,
+    maximum: usize,
+    namespace: Namespace,
+) -> Result<Vec<u8>, CheckpointError> {
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| io_error(IoStage::TargetRead, e))?;
+    read_opened(file, maximum, namespace)
 }
 
 pub(super) fn envelope(
@@ -255,4 +272,63 @@ pub(super) fn publish(
         generation,
         durability,
     })
+}
+
+#[cfg(all(test, unix))]
+mod shared_alpha_source_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    fn root() -> io::Result<std::path::PathBuf> {
+        let p = std::env::temp_dir().join(format!(
+            "ironleaf-shared-io-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&p)?;
+        Ok(p)
+    }
+    #[test]
+    fn same_open_inode_reread_observes_content_change() -> io::Result<()> {
+        let dir = root()?;
+        let target = dir.join("shared-alpha.ilxf");
+        fs::write(&target, b"old")?;
+        let mut held = File::open(&target)?;
+        let before = reread(&mut held, 32, Namespace::SharedAlpha)
+            .map_err(|e| io::Error::other(format!("{e:?}")))?;
+        fs::write(&target, b"new")?;
+        let after = reread(&mut held, 32, Namespace::SharedAlpha)
+            .map_err(|e| io::Error::other(format!("{e:?}")))?;
+        assert_ne!(before, after);
+        drop(held);
+        fs::remove_file(target)?;
+        fs::remove_dir(dir)
+    }
+    #[test]
+    fn uncertain_rename_never_publishes_and_retains_temp() -> io::Result<()> {
+        let dir = root()?;
+        assert!(matches!(
+            publish(
+                &dir,
+                Namespace::SharedAlpha,
+                1,
+                b"body",
+                Fault::RenameUncertain
+            ),
+            Err(CheckpointError::OutcomeUncertain(_))
+        ));
+        assert!(!dir.join("shared-alpha.ilxf").exists());
+        assert!(dir.join("shared-alpha.ilxf.tmp").is_file());
+        fs::remove_file(dir.join("shared-alpha.ilxf.tmp"))?;
+        fs::remove_dir(dir)
+    }
+    #[test]
+    fn unconfirmed_directory_sync_is_not_durable_receipt() -> io::Result<()> {
+        let dir = root()?;
+        let report = publish(&dir, Namespace::SharedAlpha, 1, b"body", Fault::Unconfirmed)
+            .map_err(|e| io::Error::other(format!("{e:?}")))?;
+        assert_eq!(report.durability, Durability::DirectoryUnconfirmed);
+        fs::remove_file(dir.join("shared-alpha.ilxf"))?;
+        fs::remove_dir(dir)
+    }
 }

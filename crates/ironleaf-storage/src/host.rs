@@ -3,6 +3,7 @@
 mod checkpoint_io;
 pub mod observation;
 pub mod playable;
+pub mod shared_alpha;
 pub mod survival;
 
 use crate::actors::{
