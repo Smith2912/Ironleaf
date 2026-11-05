@@ -44,6 +44,7 @@ pub enum SharedResumeError {
 
 /// Failure returns the identical store-bound resume bundle; it must not be
 /// dropped as a substitute for reconciliation or rebuilt from DTOs.
+/// Boxing a failure may abort on OOM; in-memory custody is not then guaranteed.
 #[must_use]
 pub struct SharedResumeFailure {
     pub bundle: ResumeBundle,
@@ -205,14 +206,14 @@ impl SharedAlphaOwner {
     /// Only the exact bundle returned by the storage opener is admitted. No
     /// caller-constructed record, receipt, authenticity flag or identity proof
     /// can substitute for it. This creates private custody, not gameplay access.
-    pub fn resume(bundle: ResumeBundle) -> Result<Self, SharedResumeFailure> {
+    pub fn resume(bundle: ResumeBundle) -> Result<Self, Box<SharedResumeFailure>> {
         Self::resume_with_limit(bundle, MAX_PLAYERS)
     }
 
     fn resume_with_limit(
         bundle: ResumeBundle,
         maximum_players: usize,
-    ) -> Result<Self, SharedResumeFailure> {
+    ) -> Result<Self, Box<SharedResumeFailure>> {
         let prepared = (|| {
             let saved = bundle.record();
             let generation = bundle.generation();
@@ -387,7 +388,7 @@ impl SharedAlphaOwner {
                     unresolved: None,
                 })
             }
-            Err(error) => Err(SharedResumeFailure { bundle, error }),
+            Err(error) => Err(Box::new(SharedResumeFailure { bundle, error })),
         }
     }
 
