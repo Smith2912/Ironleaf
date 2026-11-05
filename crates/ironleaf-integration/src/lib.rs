@@ -305,5 +305,5 @@ pub mod collision_motion_queue;
 
 pub mod body_actor_frame;
 pub mod body_actor_intents;
-pub mod survival_resources;
 pub mod shared_alpha_owner;
+pub mod survival_resources;
