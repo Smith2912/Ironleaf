@@ -260,6 +260,84 @@ impl ConfigurationExchange {
             core_finish_start: Some(finish_start),
         })
     }
+    /// Fixed core plan with the mandatory brand/features preamble. No input here
+    /// qualifies a reference context or grants permission to send.
+    pub fn new_core_profile_with_preamble(
+        preamble: &[CandidateConfigurationPayload<'_>],
+        limits: ExchangeLimits,
+    ) -> Result<Self, ExchangeError> {
+        if limits.maximum_plan_frames < PREVIEW_FRAMES + 2 {
+            return Err(ExchangeError::PlanLimit);
+        }
+        let [
+            CandidateConfigurationPayload::Simple(
+                brand @ ClientboundConfiguration::CustomPayload { identifier, .. },
+            ),
+            CandidateConfigurationPayload::Simple(features @ ClientboundConfiguration::Features(_)),
+        ] = preamble
+        else {
+            return Err(ExchangeError::InvalidPlan);
+        };
+        if *identifier != "minecraft:brand" {
+            return Err(ExchangeError::InvalidPlan);
+        }
+        let mut exchange = Self::new_core_profile(limits)?;
+        let mut frames = Vec::new();
+        for packet in [brand, features] {
+            let body = configuration::encode_clientbound(packet, limits.simple)
+                .map_err(ExchangeError::Simple)?;
+            let frame = encode_uncompressed(packet.id(), &body, limits.frame)
+                .map_err(ExchangeError::Wire)?;
+            let total = frames
+                .len()
+                .checked_add(frame.len())
+                .and_then(|n| n.checked_add(exchange.offer.len()))
+                .and_then(|n| n.checked_add(exchange.data.len()))
+                .ok_or(ExchangeError::QueueLimit)?;
+            if total > limits.maximum_queued_bytes {
+                return Err(ExchangeError::QueueLimit);
+            }
+            frames
+                .try_reserve(frame.len())
+                .map_err(|_| ExchangeError::AllocationCapacity)?;
+            frames.extend_from_slice(&frame);
+        }
+        frames
+            .try_reserve(exchange.offer.len())
+            .map_err(|_| ExchangeError::AllocationCapacity)?;
+        frames.extend_from_slice(&exchange.offer);
+        exchange.offer = frames;
+        Ok(exchange)
+    }
+    /// Compare the entire initial preamble and offer before transport exposure.
+    pub fn compare_digest_pre_offer(
+        &self,
+        plan: &crate::configuration_digest::DigestPlanV1,
+    ) -> Result<bool, ExchangeError> {
+        if !self.is_initial_output_boundary() || self.core_finish_start.is_none() {
+            return Err(ExchangeError::UnexpectedPacket);
+        }
+        plan.compare_pre_offer(&self.offer, self.limits.frame)
+            .ok_or(ExchangeError::InvalidPlan)
+    }
+    /// This phase is reachable for core only after this exchange validated its
+    /// own exact known-packs reply. No caller claim can advance that phase.
+    pub fn compare_digest_sequence(
+        &self,
+        plan: &crate::configuration_digest::DigestPlanV1,
+    ) -> Result<bool, ExchangeError> {
+        if self.phase != ExchangePhase::SendingDataAndFinish {
+            return Err(ExchangeError::UnexpectedPacket);
+        }
+        let finish = self.core_finish_start.ok_or(ExchangeError::InvalidPlan)?;
+        plan.compare_sequence(
+            &self.offer,
+            &self.data[..finish],
+            &self.data[finish..],
+            self.limits.frame,
+        )
+        .ok_or(ExchangeError::InvalidPlan)
+    }
     pub fn output_plan(&self) -> ExchangeOutputPlan {
         let finish_bytes = 2; // fixed original uncompressed [1,3]
         ExchangeOutputPlan {

@@ -516,6 +516,7 @@ dependencies = [
  "ironleaf-storage",
  "ironleaf-wire",
  "ironleaf-world",
+ "ring",
 ]
 
 [[package]]
@@ -537,6 +538,7 @@ version = "0.1.0"
 dependencies = [
  "ironleaf-nbt",
  "ironleaf-wire",
+ "ring",
 ]
 
 [[package]]

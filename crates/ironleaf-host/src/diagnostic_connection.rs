@@ -5,6 +5,7 @@ use crate::candidate_bootstrap::{BootstrapError, CandidateBootstrap, MAXIMUM_BOO
 use crate::session_authority::{OwnedSliceAuthority, SessionAuthority};
 use crate::slice::NetworkRefusal;
 use ironleaf_java::{
+    configuration_digest::DigestPlanV1,
     configuration_exchange::{ConfigurationExchange, ExchangeError, ExchangePhase},
     driver::{BoundedTransport, CandidateTransport, ReadResult, TransportFault, WriteResult},
 };
@@ -93,6 +94,8 @@ pub enum ConfigurationPlanMode {
     LegacyUnqualified,
     GuardedPending,
     GuardedMatched,
+    DigestPending,
+    DigestMatched,
 }
 
 #[derive(Debug)]
@@ -294,6 +297,7 @@ pub struct DiagnosticConnection<T: CandidateTransport, A: SessionAuthority = Own
     transport: Option<T>,
     configuration: ConfigurationExchange,
     configuration_plan: Option<GuardedConfigurationPlan>,
+    digest_plan: Option<DigestPlanV1>,
     configuration_plan_mode: ConfigurationPlanMode,
     bootstrap: CandidateBootstrap<A>,
     input: Vec<u8>,
@@ -584,6 +588,35 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
             Some(plan),
         )
     }
+    /// Versioned digest guard; compare preamble and offer before the transport
+    /// can stage them. A matching caller-supplied plan is not admission proof.
+    pub fn new_bounded_digest_guarded(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap<A>,
+        deadline: Instant,
+        retained_input: &[u8],
+        plan: Option<DigestPlanV1>,
+    ) -> Result<Self, DiagnosticError> {
+        let plan = plan.ok_or(DiagnosticError::ConfigurationPlanUnavailable)?;
+        if !configuration
+            .compare_digest_pre_offer(&plan)
+            .map_err(DiagnosticError::Configuration)?
+        {
+            return Err(DiagnosticError::ConfigurationPlanMismatch);
+        }
+        let mut result = Self::new_bounded_inner(
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            retained_input,
+            None,
+        )?;
+        result.inner.digest_plan = Some(plan);
+        result.inner.configuration_plan_mode = ConfigurationPlanMode::DigestPending;
+        Ok(result)
+    }
     fn new_bounded_inner(
         transport: T,
         configuration: ConfigurationExchange,
@@ -769,6 +802,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             clock_override: None,
             configuration,
             configuration_plan,
+            digest_plan: None,
             configuration_plan_mode,
             bootstrap,
             input,
@@ -944,6 +978,23 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             }
             self.configuration_plan.take();
             self.configuration_plan_mode = ConfigurationPlanMode::GuardedMatched;
+        }
+        if self.configuration.phase() == ExchangePhase::SendingDataAndFinish
+            && self.configuration_plan_mode == ConfigurationPlanMode::DigestPending
+        {
+            let plan = self
+                .digest_plan
+                .as_ref()
+                .ok_or(DiagnosticError::ConfigurationPlanUnavailable)?;
+            if !self
+                .configuration
+                .compare_digest_sequence(plan)
+                .map_err(DiagnosticError::Configuration)?
+            {
+                return Err(DiagnosticError::ConfigurationPlanMismatch);
+            }
+            self.digest_plan.take();
+            self.configuration_plan_mode = ConfigurationPlanMode::DigestMatched;
         }
         self.stage_output()?;
         // A fragmented retained configuration frame must complete in its

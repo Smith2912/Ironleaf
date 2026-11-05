@@ -19,5 +19,8 @@ ironleaf-wire = { path = "../ironleaf-wire" }
 
 ironleaf-nbt = { path = "../ironleaf-nbt" }
 
+[dev-dependencies]
+ring = "=0.17.14"
+
 [lints]
 workspace = true

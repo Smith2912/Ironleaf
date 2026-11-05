@@ -6,6 +6,7 @@ pub mod binding_observation;
 pub mod candidate;
 pub mod chunk_semantics;
 pub mod configuration;
+pub mod configuration_digest;
 pub mod configuration_exchange;
 pub mod configuration_frame;
 pub mod configuration_nested;

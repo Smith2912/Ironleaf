@@ -1,3 +1,5 @@
+#[path = "configuration_digest_guard_tests.rs"]
+mod configuration_digest_guard_tests;
 use super::*;
 #[path = "same_exchange_plan_tests.rs"]
 mod same_exchange_plan_tests;
