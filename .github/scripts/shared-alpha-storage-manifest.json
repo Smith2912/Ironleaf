@@ -1,0 +1,41 @@
+{
+  "branch": "codex/actions-shared-alpha-storage-53492-20261105-01",
+  "helper_paths": [
+    {
+      "bytes": 26171,
+      "path": ".github/scripts/qualify_nativefrontend26a5520.py",
+      "sha256": "19dc9e602ce47db97b102e39d9762006d8c6bb8ee988891c3452f19b6d93d814"
+    },
+    {
+      "bytes": 1040,
+      "path": ".github/scripts/bootstrap_storage693886.sh",
+      "sha256": "465430f2e2c19a8868e8a2317e4ac605a485a992258cdc17e9a93af4466ab1c7"
+    },
+    {
+      "bytes": 7299,
+      "path": ".github/scripts/test_headroom_mock.py",
+      "sha256": "a51838eeb2eea33d3ba2042f3eabe1dd593ad17b1ccaedf6f92a807bf75f79ed"
+    },
+    {
+      "bytes": 11357,
+      "path": ".github/scripts/test_supervision_mock.py",
+      "sha256": "41995145205cbea4a43e2a6ba97e88c641fa0300c5ed909525aeaf6c737802e4"
+    },
+    {
+      "bytes": 9678,
+      "path": ".github/scripts/receipt_logic.py",
+      "sha256": "b7bfe14d063c500f742d32b592d76344c15b3d52af21856d3c91bc4bd5676d24"
+    },
+    {
+      "bytes": 13483,
+      "path": ".github/scripts/test_storage_settlement_mock.py",
+      "sha256": "b7a2386fb6e6ccd7ba5e67481e2b7a3e905c422ae0d13d795109cc1dfae7da9d"
+    }
+  ],
+  "job_timeout_minutes": 45,
+  "schema": "ironleaf-shared-alpha-storage-actions-manifest-v2",
+  "source": "53492b65fa83d839f7ce9ea359f99f930811f03b",
+  "source_parent": "693886545d1f20e7b59fb5415416371f0d64e50d",
+  "source_tree": "c3f26da3309ab55abeba94bb7802f1d0d0f8766b",
+  "status": "SOURCE_ONLY_NOT_PUBLISHED_NOT_EXECUTED_REVIEW_REQUIRED"
+}
