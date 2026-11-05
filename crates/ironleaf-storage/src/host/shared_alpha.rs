@@ -812,9 +812,12 @@ mod identity_source_tests {
 }
 
 #[cfg(test)]
+type PathHook = Box<dyn FnOnce(&Path) -> io::Result<()>>;
+
+#[cfg(test)]
 thread_local! {
-    static AFTER_OPEN_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce(&Path) -> io::Result<()>>>> = std::cell::RefCell::new(None);
-    static BEFORE_REREAD_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce(&Path) -> io::Result<()>>>> = std::cell::RefCell::new(None);
+    static AFTER_OPEN_HOOK: std::cell::RefCell<Option<PathHook>> = std::cell::RefCell::new(None);
+    static BEFORE_REREAD_HOOK: std::cell::RefCell<Option<PathHook>> = std::cell::RefCell::new(None);
 }
 #[cfg(test)]
 fn test_after_open(root: &Path) -> io::Result<()> {
