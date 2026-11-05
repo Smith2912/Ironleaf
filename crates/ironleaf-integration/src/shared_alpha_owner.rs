@@ -761,7 +761,7 @@ mod bundle_integration_tests {
 
     use std::{
         fs,
-        path::PathBuf,
+        path::{Path, PathBuf},
         sync::atomic::{AtomicU64, Ordering},
     };
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -799,15 +799,16 @@ mod bundle_integration_tests {
             },
         }
     }
-    fn checkpoint_fixture(root: &PathBuf) -> Result<ResumeBundle, String> {
-        let fresh = SharedStore::open_fresh(input(root.clone())).map_err(|e| format!("{e:?}"))?;
+    fn checkpoint_fixture(root: &Path) -> Result<ResumeBundle, String> {
+        let fresh =
+            SharedStore::open_fresh(input(root.to_path_buf())).map_err(|e| format!("{e:?}"))?;
         let bundle = fresh.initialize(fixture()).map_err(|e| format!("{e:?}"))?;
         drop(bundle);
         // Exact owned synthetic fixture only: reconcile marker for this test.
         fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| format!("{e:?}"))?;
-        SharedStore::open_resume(input(root.clone()), 1).map_err(|e| format!("{e:?}"))
+        SharedStore::open_resume(input(root.to_path_buf()), 1).map_err(|e| format!("{e:?}"))
     }
-    fn remove_fixture(root: &PathBuf) -> Result<(), String> {
+    fn remove_fixture(root: &Path) -> Result<(), String> {
         fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| format!("{e:?}"))?;
         fs::remove_file(root.join("shared-alpha.ilxf")).map_err(|e| format!("{e:?}"))?;
         fs::remove_dir(root).map_err(|e| format!("{e:?}"))
