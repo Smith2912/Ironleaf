@@ -2003,7 +2003,7 @@ fn malformed_player_input_closes_once_and_preserves_world() -> Result<(), String
             );
             assert_eq!(
                 c.bootstrap().gameplay().accepted_inputs(),
-                u16::from(loaded)
+                u32::from(loaded)
             );
             c.close();
             assert_eq!(t.borrow().drops, 1);
