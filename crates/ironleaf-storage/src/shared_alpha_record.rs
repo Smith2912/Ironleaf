@@ -217,12 +217,16 @@ impl Totals {
         Ok(())
     }
 }
+struct TableCustody<'a> {
+    cells: &'a [Option<StoredStack>; 9],
+    owner: Option<[u8; 16]>,
+}
+
 fn validate_parts(
     base: &PlayableRecord,
     p: &SurvivalProfile,
     ledger: SurvivalLedger,
-    table: &[Option<StoredStack>; 9],
-    table_owner: Option<[u8; 16]>,
+    table: TableCustody<'_>,
     next_id: u64,
     entries: impl Iterator<Item = Result<StoredGroundItem, SurvivalError>>,
     limits: SurvivalLimits,
@@ -242,9 +246,11 @@ fn validate_parts(
     {
         return Err(ResourceRecordError::ActorShape.into());
     }
-    let has_table = table.iter().any(Option::is_some);
-    if has_table != table_owner.is_some()
-        || table_owner.is_some_and(|key| !base.identities.iter().any(|id| id.key == key))
+    let has_table = table.cells.iter().any(Option::is_some);
+    if has_table != table.owner.is_some()
+        || table
+            .owner
+            .is_some_and(|key| !base.identities.iter().any(|id| id.key == key))
     {
         return Err(SurvivalError::NonCanonicalTable);
     }
@@ -261,7 +267,7 @@ fn validate_parts(
             totals.stack(view, stack)?;
         }
     }
-    for stack in table.iter().flatten().copied() {
+    for stack in table.cells.iter().flatten().copied() {
         totals.stack(view, stack)?;
     }
     let mut previous = 0;
@@ -295,8 +301,10 @@ pub fn validate_shared_alpha_record(
         &record.playable,
         &record.profile,
         record.ledger,
-        &record.table,
-        record.table_owner,
+        TableCustody {
+            cells: &record.table,
+            owner: record.table_owner,
+        },
         record.ground.next_id,
         record.ground.entries.iter().copied().map(Ok),
         limits,
@@ -789,8 +797,10 @@ pub fn decode_shared_alpha_record(
         &base,
         &s.profile,
         s.ledger,
-        &s.table,
-        s.table_owner,
+        TableCustody {
+            cells: &s.table,
+            owner: s.table_owner,
+        },
         s.next_id,
         s.ground
             .chunks_exact(GROUND_BYTES)
