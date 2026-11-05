@@ -5,37 +5,37 @@ use ironleaf_java::{
     configuration_digest::{DigestPlanV1, SectionV1},
 };
 
-fn hex(s: &str) -> [u8; 32] {
+fn hex(s: &str) -> Result<[u8; 32], String> {
     let mut result = [0; 32];
     for (i, b) in result.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap();
+        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|e| e.to_string())?;
     }
-    result
+    Ok(result)
 }
-fn plan() -> DigestPlanV1 {
+fn plan() -> Result<DigestPlanV1, String> {
     let zero = SectionV1 {
         packets: 0,
         bytes: 0,
         digest: [0; 32],
     };
-    DigestPlanV1 {
+    Ok(DigestPlanV1 {
         base_context: [0; 32],
         preamble: SectionV1 {
             packets: 2,
             bytes: 28,
-            digest: hex("90331639096a6b7a7057c582a9590d4e72d25060bf1a7f756e64b6b998d81dcd"),
+            digest: hex("90331639096a6b7a7057c582a9590d4e72d25060bf1a7f756e64b6b998d81dcd")?,
         },
         offer: SectionV1 {
             packets: 1,
             bytes: 23,
-            digest: hex("94559f7d1b097d7e4cf6bb7f4d35438b5fba986de4a818e1228ec66fbb2a2be4"),
+            digest: hex("94559f7d1b097d7e4cf6bb7f4d35438b5fba986de4a818e1228ec66fbb2a2be4")?,
         },
         data: zero,
         finish: zero,
-        pre_offer: hex("11961887c586e50545d2eb2f1ec3d88f4abbe53e12c914cb5732dccf93f1fbbf"),
+        pre_offer: hex("11961887c586e50545d2eb2f1ec3d88f4abbe53e12c914cb5732dccf93f1fbbf")?,
         reply_binding: [0; 32],
         sequence: [0; 32],
-    }
+    })
 }
 fn core() -> Result<ConfigurationExchange, String> {
     let mut limits = exchange_limits();
@@ -66,7 +66,7 @@ fn transport(trace: Rc<RefCell<Trace>>, input: Vec<Vec<u8>>, cap: usize) -> Scri
 #[test]
 fn initial_mismatch_and_absent_preamble_never_write() -> Result<(), String> {
     let trace = Rc::new(RefCell::new(Trace::default()));
-    let mut bad = plan();
+    let mut bad = plan()?;
     bad.pre_offer[0] ^= 1;
     let result = BoundedConnection::new_bounded_digest_guarded(
         transport(trace.clone(), vec![], 1),
@@ -84,7 +84,7 @@ fn initial_mismatch_and_absent_preamble_never_write() -> Result<(), String> {
         fixture()?,
         Instant::now() + Duration::from_secs(78),
         &[],
-        Some(plan()),
+        Some(plan()?),
     );
     assert!(result.is_err());
     assert!(trace.borrow().writes.is_empty());
@@ -104,7 +104,7 @@ fn fragmented_reply_and_partial_writes_refuse_mismatched_data_before_exposure() 
         fixture()?,
         Instant::now() + Duration::from_secs(78),
         &[],
-        Some(plan()),
+        Some(plan()?),
     )
     .map_err(show)?;
     let mut refused = false;

@@ -187,8 +187,8 @@ mod tests {
         }
     }
     #[test]
-    fn fresh_record_derives_world_custody_and_empty_actors() {
-        let r = record([1; 16], [[1; 16], [2; 16]], profile()).unwrap();
+    fn fresh_record_derives_world_custody_and_empty_actors() -> Result<(), String> {
+        let r = record([1; 16], [[1; 16], [2; 16]], profile()).map_err(|e| format!("{e:?}"))?;
         assert_eq!(r.ledger.source, MaterialUnits { wood: 32, stone: 6 });
         assert_eq!(r.playable.world.entries.len(), 266);
         assert!(
@@ -201,6 +201,7 @@ mod tests {
         assert!(r.table.iter().all(Option::is_none));
         assert!(r.ground.entries.is_empty());
         assert!(validate_shared_alpha_record(&r, limits()).is_ok());
+        Ok(())
     }
     #[test]
     fn invalid_identity_and_profile_refuse_before_store_use() {
@@ -219,7 +220,7 @@ mod tests {
         };
         use std::{
             fs,
-            path::PathBuf,
+            path::{Path, PathBuf},
             sync::atomic::{AtomicU64, Ordering},
         };
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -260,7 +261,7 @@ mod tests {
                 },
             })
         }
-        fn cleanup(path: &PathBuf, target: bool) -> Result<(), String> {
+        fn cleanup(path: &Path, target: bool) -> Result<(), String> {
             fs::remove_file(path.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
             if target {
                 fs::remove_file(path.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;

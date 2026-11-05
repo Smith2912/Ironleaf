@@ -172,43 +172,43 @@ impl DigestPlanV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn hex(s: &str) -> [u8; 32] {
+    fn hex(s: &str) -> Result<[u8; 32], String> {
         let mut out = [0; 32];
         for (i, value) in out.iter_mut().enumerate() {
-            *value = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap();
+            *value = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|e| e.to_string())?;
         }
-        out
+        Ok(out)
     }
-    fn fixture() -> DigestPlanV1 {
-        DigestPlanV1 {
+    fn fixture() -> Result<DigestPlanV1, String> {
+        Ok(DigestPlanV1 {
             base_context: [0; 32],
             preamble: SectionV1 {
                 packets: 2,
                 bytes: 5,
-                digest: hex("f5fc1478286e8ce1285236898e71abf86842252bead1f4922833a30500bc4a68"),
+                digest: hex("f5fc1478286e8ce1285236898e71abf86842252bead1f4922833a30500bc4a68")?,
             },
             offer: SectionV1 {
                 packets: 1,
                 bytes: 2,
-                digest: hex("4d8e0377046aa1afe4cd6a61740072a6307fc7eda731acefeb1e89daf57ee929"),
+                digest: hex("4d8e0377046aa1afe4cd6a61740072a6307fc7eda731acefeb1e89daf57ee929")?,
             },
             data: SectionV1 {
                 packets: 2,
                 bytes: 4,
-                digest: hex("18c78a320540fa23891d60173b9a2a47067e1cb73c193004202c2cd8d3db6727"),
+                digest: hex("18c78a320540fa23891d60173b9a2a47067e1cb73c193004202c2cd8d3db6727")?,
             },
             finish: SectionV1 {
                 packets: 1,
                 bytes: 2,
-                digest: hex("5bbc136e6bb350c366a20dd7bb648d75168d58a3185d55bc8a91c4ca03dd6aa6"),
+                digest: hex("5bbc136e6bb350c366a20dd7bb648d75168d58a3185d55bc8a91c4ca03dd6aa6")?,
             },
-            pre_offer: hex("8f9ed4c0b34b2b175f2648ebb8518d590aebbb9447824e3ab4033298451d9e65"),
-            reply_binding: hex("2cf1b028ca209e5fd29f21f550ae54567dbe780b0af03d6b0d379fdbf03523a3"),
-            sequence: hex("2ae49c563efe2d4cc145877085044f8b1bdbd25fefbfa888a1a9ecd93dc52fbb"),
-        }
+            pre_offer: hex("8f9ed4c0b34b2b175f2648ebb8518d590aebbb9447824e3ab4033298451d9e65")?,
+            reply_binding: hex("2cf1b028ca209e5fd29f21f550ae54567dbe780b0af03d6b0d379fdbf03523a3")?,
+            sequence: hex("2ae49c563efe2d4cc145877085044f8b1bdbd25fefbfa888a1a9ecd93dc52fbb")?,
+        })
     }
     #[test]
-    fn synthetic_sha256_vector_and_refusals() {
+    fn synthetic_sha256_vector_and_refusals() -> Result<(), String> {
         // Python hashlib-generated metadata for arbitrary synthetic frame bytes;
         // these are not observed reference packets or valid semantic payloads.
         let offer = b"\x02\x01\x00\x01\x0d\x01\x0f";
@@ -218,7 +218,7 @@ mod tests {
             maximum_body_bytes: 100,
             maximum_length_prefix_bytes: 3,
         };
-        let plan = fixture();
+        let plan = fixture()?;
         assert_eq!(plan.compare_pre_offer(offer, limits), Some(true));
         assert_eq!(
             plan.compare_sequence(offer, data, finish, limits),
@@ -253,20 +253,21 @@ mod tests {
             plan.compare_sequence(offer, data, b"\x01\x04", limits),
             None
         );
-        let mut altered = fixture();
+        let mut altered = fixture()?;
         altered.base_context[0] = 1;
         assert_eq!(altered.compare_pre_offer(offer, limits), Some(false));
-        let mut altered = fixture();
+        let mut altered = fixture()?;
         altered.reply_binding[0] ^= 1;
         assert_eq!(
             altered.compare_sequence(offer, data, finish, limits),
             Some(false)
         );
-        let mut altered = fixture();
+        let mut altered = fixture()?;
         altered.data.packets += 1;
         assert_eq!(
             altered.compare_sequence(offer, data, finish, limits),
             Some(false)
         );
+        Ok(())
     }
 }
