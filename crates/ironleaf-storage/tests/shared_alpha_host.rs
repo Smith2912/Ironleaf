@@ -353,7 +353,7 @@ fn incompatible_envelope_retains_marker_after_resume() -> Result<(), String> {
 
 #[cfg(unix)]
 #[test]
-fn independent_resume_bundles_keep_exact_records_and_failure_returns_candidate()
+fn independent_resume_bundles_keep_exact_records_and_failure_preserves_snapshot()
 -> Result<(), String> {
     let a = fresh_dir()?;
     let b = fresh_dir()?;
@@ -374,20 +374,33 @@ fn independent_resume_bundles_keep_exact_records_and_failure_returns_candidate()
     let two = SharedStore::open_resume(inputs(b.clone()), 1).map_err(|e| format!("{e:?}"))?;
     assert_eq!(one.record(), &first);
     assert_eq!(two.record(), &second);
-    let mut bad = first.clone();
-    bad.playable.world_id = [9; 16];
-    let rejected = one
-        .checkpoint(bad.clone())
-        .expect_err("wrong world refused");
-    assert_eq!(rejected.record, bad);
+    let receipt = one
+        .prepare_checkpoint()
+        .map_err(|e| format!("{e:?}"))?
+        .commit()
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(receipt.generation(), 2);
+    assert_eq!(one.generation(), 2);
+    assert_eq!(two.generation(), 1);
     assert_eq!(one.record(), &first);
-    assert_eq!(one.generation(), 1);
+    assert_eq!(two.record(), &second);
+    // No API accepts either the other store's snapshot or an old clone.
+    // Force an I/O refusal on this exact owner and verify its snapshot and marker.
+    fs::remove_file(a.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
+    let prepared = one.prepare_checkpoint().map_err(|e| format!("{e:?}"))?;
+    assert!(prepared.commit().is_err());
+    assert_eq!(one.record(), &first);
+    assert_eq!(one.generation(), 2);
+    assert!(one.prepare_checkpoint().is_err());
     drop(one);
     drop(two);
     for root in [a, b] {
         assert!(root.join(".ironleaf-writer.lock").is_file());
         fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
-        fs::remove_file(root.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
+        let target = root.join("shared-alpha.ilxf");
+        if target.exists() {
+            fs::remove_file(target).map_err(|e| e.to_string())?;
+        }
         fs::remove_dir(root).map_err(|e| e.to_string())?;
     }
     Ok(())

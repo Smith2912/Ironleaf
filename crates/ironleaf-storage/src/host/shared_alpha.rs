@@ -113,7 +113,7 @@ struct LoadedShared {
 /// ```
 /// ```compile_fail
 /// use ironleaf_storage::host::shared_alpha::ResumeBundle;
-/// fn copy(value: &ResumeBundle) { let _ = value.clone(); }
+/// fn copy(value: &ResumeBundle) { let _: ResumeBundle = value.clone(); }
 /// ```
 /// ```compile_fail
 /// use ironleaf_storage::host::shared_alpha::ResumeBundle;
@@ -124,13 +124,48 @@ pub struct ResumeBundle {
     store: SharedStore,
     loaded: LoadedShared,
 }
-/// A failed checkpoint returns the exact proposed snapshot; the bundle remains
-/// borrowed by its owner and the underlying store freezes/retains on failure.
+/// An exclusive, one-shot borrow of the exact bundle and its current snapshot.
+/// It accepts no caller record, store, token or generation. This intentionally
+/// cannot checkpoint changed gameplay state; that requires a reviewed staging API.
+///
+/// ```compile_fail
+/// use ironleaf_storage::host::shared_alpha::ResumeBundle;
+/// fn reuse(value: &mut ResumeBundle) {
+///     let prepared = value.prepare_checkpoint().unwrap();
+///     let _ = prepared.commit();
+///     let _ = prepared.commit();
+/// }
+/// ```
+/// ```compile_fail
+/// use ironleaf_storage::host::shared_alpha::ResumeBundle;
+/// fn cross_store(one: &mut ResumeBundle, other: &mut ResumeBundle) {
+///     let prepared = one.prepare_checkpoint().unwrap();
+///     other.checkpoint(prepared);
+/// }
+/// ```
+/// ```compile_fail
+/// use ironleaf_storage::{host::shared_alpha::ResumeBundle, shared_alpha_record::SharedAlphaRecord};
+/// fn stale(value: &mut ResumeBundle, old: SharedAlphaRecord) { value.checkpoint(old); }
+/// ```
 #[must_use]
 #[derive(Debug)]
-pub struct SharedCheckpointFailure {
-    pub record: SharedAlphaRecord,
-    pub error: SharedError,
+pub struct PreparedSharedCheckpoint<'a> {
+    bundle: &'a mut ResumeBundle,
+}
+impl PreparedSharedCheckpoint<'_> {
+    pub fn commit(self) -> Result<SharedReceipt, SharedError> {
+        let bundle = self.bundle;
+        let expected = Some(bundle.loaded.receipt.generation());
+        let receipt = bundle
+            .store
+            .commit_shared(&bundle.loaded.record, expected)?;
+        // Advance only after the exact owning store confirms durable publication.
+        bundle.loaded.receipt = SharedReceipt {
+            world_id: receipt.world_id,
+            report: receipt.report,
+        };
+        Ok(receipt)
+    }
 }
 impl ResumeBundle {
     pub fn record(&self) -> &SharedAlphaRecord {
@@ -139,26 +174,14 @@ impl ResumeBundle {
     pub fn generation(&self) -> u64 {
         self.loaded.receipt.generation()
     }
-    pub fn checkpoint(
-        &mut self,
-        record: SharedAlphaRecord,
-    ) -> Result<SharedReceipt, SharedCheckpointFailure> {
-        let expected = Some(self.generation());
-        match self.store.commit_shared(&record, expected) {
-            Ok(receipt) => {
-                // Keep a private immutable diagnostic copy of the new durable
-                // outcome; only the exact consumed proposal becomes the snapshot.
-                self.loaded.record = record;
-                self.loaded.receipt = SharedReceipt {
-                    world_id: receipt.world_id,
-                    report: receipt.report,
-                };
-                Ok(receipt)
-            }
-            Err(error) => Err(SharedCheckpointFailure { record, error }),
+    pub fn prepare_checkpoint(&mut self) -> Result<PreparedSharedCheckpoint<'_>, SharedError> {
+        if self.store.frozen {
+            return Err(SharedError::Frozen);
         }
+        Ok(PreparedSharedCheckpoint { bundle: self })
     }
 }
+
 impl Drop for ResumeBundle {
     fn drop(&mut self) {
         self.store.store.retain_reconciliation_marker();
