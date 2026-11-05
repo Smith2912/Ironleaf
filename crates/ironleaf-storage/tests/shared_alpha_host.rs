@@ -244,15 +244,17 @@ fn valid_fresh_commit_then_explicit_resume_preserves_complete_record() -> Result
     let receipt = store
         .commit_shared(&record, None)
         .map_err(|e| format!("{e:?}"))?;
-    assert_eq!(receipt.report.generation, 1);
+    assert_eq!(receipt.generation(), 1);
     drop(store);
     assert!(dir.join(".ironleaf-writer.lock").is_file());
     // Only this synthetic directory is manually reconciled to test the resume branch.
     fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
-    let (store, loaded) =
-        SharedStore::open_resume(inputs(dir.clone()), 1).map_err(|e| format!("{e:?}"))?;
-    assert_eq!(loaded.record, record);
-    drop(store);
+    let bundle = SharedStore::open_resume(inputs(dir.clone()), 1).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(bundle.record(), &record);
+    assert_eq!(bundle.generation(), 1);
+    drop(bundle);
+    assert!(dir.join(".ironleaf-writer.lock").is_file());
+    fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
     fs::remove_file(dir.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
     fs::remove_dir(dir).map_err(|e| e.to_string())?;
     Ok(())
@@ -346,5 +348,47 @@ fn incompatible_envelope_retains_marker_after_resume() -> Result<(), String> {
     fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
     fs::remove_file(dir.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
     fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn independent_resume_bundles_keep_exact_records_and_failure_returns_candidate()
+-> Result<(), String> {
+    let a = fresh_dir()?;
+    let b = fresh_dir()?;
+    let first = fixture();
+    let mut second = fixture();
+    second.playable.actors.entries[0].inventory[1] =
+        second.playable.actors.entries[0].inventory[41].take();
+    for (root, record) in [(&a, &first), (&b, &second)] {
+        let mut store =
+            SharedStore::open_fresh(inputs(root.clone())).map_err(|e| format!("{e:?}"))?;
+        store
+            .commit_shared(record, None)
+            .map_err(|e| format!("{e:?}"))?;
+        drop(store);
+        fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
+    }
+    let mut one = SharedStore::open_resume(inputs(a.clone()), 1).map_err(|e| format!("{e:?}"))?;
+    let two = SharedStore::open_resume(inputs(b.clone()), 1).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(one.record(), &first);
+    assert_eq!(two.record(), &second);
+    let mut bad = first.clone();
+    bad.playable.world_id = [9; 16];
+    let rejected = one
+        .checkpoint(bad.clone())
+        .expect_err("wrong world refused");
+    assert_eq!(rejected.record, bad);
+    assert_eq!(one.record(), &first);
+    assert_eq!(one.generation(), 1);
+    drop(one);
+    drop(two);
+    for root in [a, b] {
+        assert!(root.join(".ironleaf-writer.lock").is_file());
+        fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
+        fs::remove_file(root.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?;
+        fs::remove_dir(root).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }

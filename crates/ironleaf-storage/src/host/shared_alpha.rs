@@ -81,15 +81,88 @@ pub struct SharedOpenFailure {
     pub store: Option<HostStore>,
     pub error: SharedError,
 }
+/// Diagnostic publication outcome; possession is not authentication or admission.
 #[derive(Debug)]
 pub struct SharedReceipt {
-    pub world_id: [u8; 16],
-    pub report: CommitReport,
+    world_id: [u8; 16],
+    report: CommitReport,
+}
+impl SharedReceipt {
+    pub fn world_id(&self) -> [u8; 16] {
+        self.world_id
+    }
+    pub fn generation(&self) -> u64 {
+        self.report.generation
+    }
+    pub fn durability(&self) -> Durability {
+        self.report.durability
+    }
 }
 #[derive(Debug)]
-pub struct LoadedShared {
+struct LoadedShared {
+    record: SharedAlphaRecord,
+    receipt: SharedReceipt,
+}
+/// One inseparable, move-only saved snapshot and its exact writer-store owner.
+/// No accessor yields a mutable record, a store, or a detached authority token.
+/// Dropping an unretired bundle conservatively retains its reconciliation marker.
+///
+/// ```compile_fail
+/// use ironleaf_storage::host::shared_alpha::ResumeBundle;
+/// fn forge() -> ResumeBundle { ResumeBundle {} }
+/// ```
+/// ```compile_fail
+/// use ironleaf_storage::host::shared_alpha::ResumeBundle;
+/// fn copy(value: &ResumeBundle) { let _ = value.clone(); }
+/// ```
+/// ```compile_fail
+/// use ironleaf_storage::host::shared_alpha::ResumeBundle;
+/// fn split(value: ResumeBundle) { let _ = value.into_parts(); }
+/// ```
+#[derive(Debug)]
+pub struct ResumeBundle {
+    store: SharedStore,
+    loaded: LoadedShared,
+}
+/// A failed checkpoint returns the exact proposed snapshot; the bundle remains
+/// borrowed by its owner and the underlying store freezes/retains on failure.
+#[must_use]
+#[derive(Debug)]
+pub struct SharedCheckpointFailure {
     pub record: SharedAlphaRecord,
-    pub receipt: SharedReceipt,
+    pub error: SharedError,
+}
+impl ResumeBundle {
+    pub fn record(&self) -> &SharedAlphaRecord {
+        &self.loaded.record
+    }
+    pub fn generation(&self) -> u64 {
+        self.loaded.receipt.generation()
+    }
+    pub fn checkpoint(
+        &mut self,
+        record: SharedAlphaRecord,
+    ) -> Result<SharedReceipt, SharedCheckpointFailure> {
+        let expected = Some(self.generation());
+        match self.store.commit_shared(&record, expected) {
+            Ok(receipt) => {
+                // Keep a private immutable diagnostic copy of the new durable
+                // outcome; only the exact consumed proposal becomes the snapshot.
+                self.loaded.record = record;
+                self.loaded.receipt = SharedReceipt {
+                    world_id: receipt.world_id,
+                    report: receipt.report,
+                };
+                Ok(receipt)
+            }
+            Err(error) => Err(SharedCheckpointFailure { record, error }),
+        }
+    }
+}
+impl Drop for ResumeBundle {
+    fn drop(&mut self) {
+        self.store.store.retain_reconciliation_marker();
+    }
 }
 #[derive(Debug)]
 pub struct SharedStore {
@@ -268,10 +341,13 @@ impl SharedStore {
     pub fn open_resume(
         inputs: SharedOpenInputs,
         expected_epoch: u64,
-    ) -> Result<(Self, LoadedShared), SharedOpenFailure> {
+    ) -> Result<ResumeBundle, SharedOpenFailure> {
         let (mut store, loaded) = Self::open(inputs, Some(expected_epoch))?;
         match loaded {
-            Some(value) => Ok((store, value)),
+            Some(value) => Ok(ResumeBundle {
+                store,
+                loaded: value,
+            }),
             None => {
                 store.store.retain_reconciliation_marker();
                 Err(SharedOpenFailure {
