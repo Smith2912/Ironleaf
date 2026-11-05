@@ -1,0 +1,37 @@
+{
+  "source": "e47806e194ba95c0fd4e2283a58b6745e6da3a5d",
+  "tree": "9b65825c129976d620bc9e44d849a5e9edcaa953",
+  "required": {
+    "ironleaf_storage": [
+      "host::checkpoint_io::shared_alpha_source_tests::same_open_inode_reread_observes_content_change",
+      "host::checkpoint_io::shared_alpha_source_tests::uncertain_rename_never_publishes_and_retains_temp",
+      "host::checkpoint_io::shared_alpha_source_tests::unconfirmed_directory_sync_is_not_durable_receipt",
+      "host::shared_alpha::identity_source_tests::opened_file_and_replacement_have_distinct_identity",
+      "host::shared_alpha::full_store_source_tests::full_fresh_resume_target_replacement_refuses_and_retains_marker",
+      "host::shared_alpha::full_store_source_tests::full_store_faults_freeze_and_marker_survives_drop",
+      "host::shared_alpha::full_store_source_tests::full_store_same_inode_mutation_before_reread_refuses"
+    ],
+    "shared_alpha_host": [
+      "fresh_rejects_legacy_or_temp_without_creating_marker", "failed_resume_is_never_fresh",
+      "corrupt_resume_after_open_retains_owned_marker_across_drop", "rejected_binding_or_wrong_generation_freezes_and_retains_marker",
+      "valid_fresh_commit_then_explicit_resume_preserves_complete_record", "target_hardlink_refused_before_marker",
+      "wrong_epoch_and_bad_profile_keep_lock_and_do_not_refill", "protected_position_map_mismatch_freezes_before_publication",
+      "incompatible_envelope_retains_marker_after_resume", "independent_resume_bundles_keep_exact_records_and_failure_preserves_snapshot",
+      "low_level_persist_advances_owned_snapshot_and_stale_epoch_retains_proposal"
+    ],
+    "shared_alpha_record": [
+      "two_actor_cursor_table_and_wear_roundtrip", "custody_tamper_and_cross_type_offsets_refuse",
+      "malformed_truncated_and_wrong_version_refuse", "ground_once_and_owner_associations_are_validated",
+      "late_ground_corruption_and_table_owner_encoding_are_refused", "typed_and_encoded_tamper_refuse_without_cross_type_offsets",
+      "explicit_world_and_profile_binding_is_required_without_mutating_input"
+    ],
+    "ironleaf_integration": [
+      "shared_alpha_owner::tests::restored_cursor_preserves_count_and_tool_wear_and_rejects_invalid_stack",
+      "shared_alpha_owner::bundle_integration_tests::two_actor_resume_projects_exact_world_cursors_wear_motion_and_keeps_bundle",
+      "shared_alpha_owner::bundle_integration_tests::conversion_refusal_returns_original_bound_bundle_and_retains_marker",
+      "shared_alpha_owner::bundle_integration_tests::stale_or_malformed_saved_input_never_creates_owner_or_fresh_state",
+      "shared_alpha_owner::bundle_integration_tests::owner_bound_checkpoint_drop_then_durable_commit_advances_all_epochs",
+      "shared_alpha_owner::bundle_integration_tests::rejected_publication_freezes_and_retains_exact_staged_candidate"
+    ]
+  }
+}
