@@ -15,6 +15,20 @@ def verify_list(data, exe, case):
     if names != [(case+': test').encode()]: raise ValueError('missing or extra listed case')
     if sum(1 for s in lines if s==b'1 test, 0 benchmarks') != 1: raise ValueError('invalid list count')
 
+
+def failure_diagnostics(data, reason):
+    # Allowlisted structure only: never emit compiler prose, snippets, paths,
+    # environment values or arbitrary child output. Bound both scan and output.
+    codes = re.findall(rb"(?m)^error\[(E[0-9]{4})\]:", data[:1024*1024])[:32]
+    plain = len(re.findall(rb"(?m)^error(?:\[[^\]\r\n]*\])?:", data[:1024*1024]))
+    out = sys.stderr.buffer
+    out.write(("IRONLEAF_FOCUSED_DISCOVERY_FAILURE reason=" + reason +
+               " error_lines=" + str(plain) + "\n").encode("ascii"))
+    for code in codes:
+        out.write(b"rustc_error_code=" + code + b"\n")
+    out.flush()
+
+
 def discover(cmd, limit=1024*1024):
     # A pipe makes the cap active even for unlinked or anonymous files.  On
     # overflow, close the reader and return without reaping: the outer owned
@@ -28,12 +42,18 @@ def discover(cmd, limit=1024*1024):
             chunk=child.stdout.read(min(65536, limit+1-total))
             if not chunk: break
             total += len(chunk)
-            if total > limit: return None
+            if total > limit:
+                chunks.append(chunk[:limit - (total - len(chunk))])
+                failure_diagnostics(b"".join(chunks), "overflow")
+                return None
             chunks.append(chunk)
     finally:
         child.stdout.close()
-    if child.wait()!=0: return None
-    return b''.join(chunks)
+    raw = b''.join(chunks)
+    if child.wait()!=0:
+        failure_diagnostics(raw, "nonzero")
+        return None
+    return raw
 
 def main():
     if len(sys.argv)!=2:return 64

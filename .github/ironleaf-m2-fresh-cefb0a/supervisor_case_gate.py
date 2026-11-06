@@ -37,6 +37,7 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    "test_focused_gate_mock.FocusedGateTests.test_discovery_failure_emits_only_bounded_redacted_diagnostics",
     "test_storage_settlement_mock.SettlementRegression.test_actual_main_pass_and_late_clippy_failure_parse",
     "test_phase_order_mock.PhaseOrderTests.test_check_focused_clippy_format_and_pass_after_loop",
     "test_phase_order_mock.PhaseOrderTests.test_bookend_census_matches_unique_source_inventory",
