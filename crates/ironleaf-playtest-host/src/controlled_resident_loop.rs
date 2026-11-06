@@ -379,6 +379,7 @@ pub(crate) enum ControlledResidentEntryError {
     },
 }
 pub(crate) struct ResidentEntryCustody {
+    purpose: crate::session_pipeline::ControlledPurpose,
     error: SessionError,
     _input: ControlledSocketInput,
     _arm: ReleaseArm,
@@ -390,6 +391,7 @@ impl std::fmt::Debug for ControlledResidentEntryError {
             Self::Resident { custody } => f
                 .debug_struct("Resident")
                 .field("error", &custody.retained().map(|value| &value.error))
+                .field("purpose", &custody.retained().map(|value| value.purpose))
                 .field("input_arm_receiver_retained", &true)
                 .finish(),
             Self::Socket { error, .. } => f
@@ -460,6 +462,7 @@ pub(crate) async fn run_one_requested<'a, 'r>(
     if let Err(error) = resident.reserve_release_arm(&arm) {
         return Err(ControlledResidentEntryError::Resident {
             custody: resident_custody.retain(ResidentEntryCustody {
+                purpose,
                 error,
                 _input: input,
                 _arm: arm,

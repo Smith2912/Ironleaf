@@ -270,6 +270,7 @@ pub struct ControlledPreAuthorityCustody {
     plan: crate::assembly::ControlledConnectionPlan,
     arm: Option<crate::controlled_resident_loop::ReleaseArm>,
     expected_configuration: Option<GuardedConfigurationPlan>,
+    purpose: ControlledPurpose,
     error: AdmissionError,
     credits_cells: usize,
     credits_comparisons: usize,
@@ -278,6 +279,7 @@ pub(crate) fn retain_controlled_pre_authority(
     configuration: ConfigurationExchange,
     plan: crate::assembly::ControlledConnectionPlan,
     arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+    purpose: ControlledPurpose,
     error: AdmissionError,
     credits: &ironleaf_integration::section_projection::ProjectionCredits,
 ) -> ControlledPreAuthorityCustody {
@@ -286,6 +288,7 @@ pub(crate) fn retain_controlled_pre_authority(
         plan,
         arm,
         expected_configuration: None,
+        purpose,
         error,
         credits_cells: credits.cells,
         credits_comparisons: credits.comparisons,
@@ -299,6 +302,7 @@ impl std::fmt::Debug for ControlledPreAuthorityCustody {
                 &self.configuration.is_initial_output_boundary(),
             )
             .field("arm_retained", &self.arm.is_some())
+            .field("purpose", &self.purpose)
             .field("expected_configuration", &self.expected_configuration.as_ref().map(GuardedConfigurationPlan::retained_lengths))
             .field("error", &self.error)
             .field("credits_cells", &self.credits_cells)
@@ -1530,7 +1534,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
     macro_rules! retain_pre_authority {
         ($error:expr) => {
             return Err(ControlledFinishFailure::PreAuthority(preauthority.retain(
-                retain_controlled_pre_authority(configuration, plan, arm, $error, credits),
+                retain_controlled_pre_authority(configuration, plan, arm, purpose, $error, credits),
             )))
         };
     }
@@ -1562,7 +1566,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
     // The config-only handoff is not yet implemented. Retain all original
     // authority inputs; never fall through to legacy resident attachment.
     if purpose == ControlledPurpose::ConfigurationOnly {
-        let mut retained = retain_controlled_pre_authority(configuration, plan, arm, AdmissionError::Refused, credits);
+        let mut retained = retain_controlled_pre_authority(configuration, plan, arm, purpose, AdmissionError::Refused, credits);
         retained.expected_configuration = Some(expected_configuration);
         return Err(ControlledFinishFailure::PreAuthority(preauthority.retain(retained)));
     }
@@ -1733,6 +1737,7 @@ pub struct ControlledSocketEntryError {
     state: NativeCustodySlot<ControlledSocketEntryState>,
 }
 pub(crate) struct ControlledSocketEntryState {
+    purpose: ControlledPurpose,
     cause: ControlledSocketEntryCause,
     input: ControlledSocketCustody,
     arm: Option<crate::controlled_resident_loop::ReleaseArm>,
@@ -1782,6 +1787,7 @@ impl std::fmt::Debug for ControlledSocketEntryError {
         let mut result = f.debug_struct("ControlledSocketEntryError");
         result
             .field("cause", &state.cause)
+            .field("purpose", &state.purpose)
             .field("arm_retained", &state.arm.is_some());
         if let Some(input) = &state.input.whole {
             result
@@ -2059,6 +2065,7 @@ async fn run_controlled_socket_inner<'a, 'r>(
         };
         return Err(ControlledSocketEntryError {
             state: entry_slot.retain(ControlledSocketEntryState {
+                purpose,
                 cause: ControlledSocketEntryCause::Occupied,
                 input: ControlledSocketCustody {
                     whole: Some(input),
@@ -2085,6 +2092,7 @@ async fn run_controlled_socket_inner<'a, 'r>(
             };
             return Err(ControlledSocketEntryError {
                 state: entry_slot.retain(ControlledSocketEntryState {
+                    purpose,
                     cause: ControlledSocketEntryCause::Reservation(error),
                     input: ControlledSocketCustody {
                         whole: Some(input),
@@ -2126,6 +2134,7 @@ async fn run_controlled_socket_inner<'a, 'r>(
             };
             return Err(ControlledSocketEntryError {
                 state: entry_slot.retain(ControlledSocketEntryState {
+                    purpose,
                     cause: ControlledSocketEntryCause::Preparation(error),
                     input: ControlledSocketCustody {
                         whole: None,
