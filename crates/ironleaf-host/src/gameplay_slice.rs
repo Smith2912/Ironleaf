@@ -1359,15 +1359,15 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             });
             history.length += 1;
         }
-        // Infallible synchronous suffix: no encoding/allocation/checkpoint after
-        // the first owner commit; both guards still borrow the original owners.
+        // Reserve the exact peer output and history before any owner commits.
+        let reserved = self
+            .peer
+            .reserve_inventory_output(packet, history, next.state_id())?;
+        // No encoding/allocation/checkpoint follows the first owner commit.
         candidate.commit();
         publication.commit();
         self.sequence.cancel_mining();
-        self.peer.inventory_drag = None;
-        *self.peer.inventory_clicks = history;
-        self.peer.inventory_state = next.state_id();
-        self.install(&[packet]);
+        reserved.commit();
         Ok(GameplayReport::InventoryApplied {
             state_id: next.state_id(),
         })
