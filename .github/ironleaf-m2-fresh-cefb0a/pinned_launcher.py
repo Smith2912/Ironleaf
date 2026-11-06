@@ -13,7 +13,7 @@ import re
 import runpy
 import stat
 
-MANIFEST_SHA256 = "85ebeac40554e85854c28b07cbe43e1893ed10ea60758a8c570e5ebf6de6211a"
+MANIFEST_SHA256 = "d8679b70ee4e75f37e7b98282fb65d920c6220bb5e5c2ec33419b8bbff692631"
 FILES = frozenset({'bootstrap_storage693886.sh', 'test_integrated_run_mock.py', 'log_acceptance.py', 'batches.json', 'README.md', 'test_batch_gate_mock.py', 'cargo_adapter.py', 'receipt_logic.py', 'test_launcher_mock.py', 'batch_adapter.py', 'test_posix_owned_run_mock.py', 'test_batch_adapter_mock.py', 'test_storage_settlement_mock.py', 'qualify_nativefrontend26a5520.py', 'test_smoke_gate_mock.py', 'batch_gate.py', 'test_log_draft_mock.py', 'test_build_env_mock.py', 'required_tests.json', 'supervisor_case_gate.py', 'test_supervision_mock.py', 'test_headroom_mock.py', 'ORIGIN_REVIEW.md'})
 
 
