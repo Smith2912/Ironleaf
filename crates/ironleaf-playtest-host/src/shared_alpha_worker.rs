@@ -309,6 +309,21 @@ impl SharedAlphaGroup {
         }
     }
 
+    /// Explicitly undo only a paired-setup refusal, before Hello or any native
+    /// output. The B owner validates the original issuer, handle, association
+    /// and unpublished state; on refusal the failure retains every input and
+    /// the handle. This does not settle a socket, receipt or exposed output.
+    pub(crate) fn rollback_pair_refusal(
+        &mut self,
+        failure: &mut SharedGroupSlotFailure,
+    ) -> Result<(), SharedOperationError> {
+        if failure.pair_error.is_none() {
+            return Err(SharedOperationError::Stale);
+        }
+        self.owner
+            .rollback_v2_loading_peer(&self.issuer, &mut failure.handle)
+    }
+
     pub(crate) fn has_retained_loading_custody(&self) -> bool {
         self.owner.has_retained_v2_loading_custody()
     }
