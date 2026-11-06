@@ -38,7 +38,7 @@ fn show(e: impl core::fmt::Debug) -> String {
 fn framing_limit_failure_retains_popped_bootstrap_packet() -> Result<(), String> {
     let (mut connection, _) = ready()?;
     let (fence, _resolver) = host_terminal_pair();
-    connection.inner.terminal_fence = Some(fence);
+    connection.inner.core.terminal_fence = Some(fence);
     let mut bootstrap = fixture()?;
     let packet = bootstrap.pop_output().ok_or("fixture has no packet")?;
     let id = packet.id();
@@ -50,7 +50,7 @@ fn framing_limit_failure_retains_popped_bootstrap_packet() -> Result<(), String>
     let retained = connection.inner.staged_packet.as_ref().ok_or("packet lost")?;
     assert_eq!(retained.id(), id);
     assert_eq!(retained.as_bytes(), bytes);
-    assert!(connection.inner.output.is_empty());
+    assert!(connection.inner.core.output.is_empty());
     connection.close();
     let retained = connection.inner.staged_packet.as_ref().ok_or("packet lost on close")?;
     assert_eq!(retained.id(), id);
@@ -59,10 +59,10 @@ fn framing_limit_failure_retains_popped_bootstrap_packet() -> Result<(), String>
     success.inner.bootstrap = fixture()?;
     success.inner.stage_output_limited(OUTPUT).map_err(show)?;
     assert!(success.inner.staged_packet.is_none());
-    let framed = success.inner.output.clone();
+    let framed = success.inner.core.output.clone();
     assert!(!framed.is_empty());
     success.inner.stage_output_limited(OUTPUT).map_err(show)?;
-    assert_eq!(success.inner.output, framed);
+    assert_eq!(success.inner.core.output, framed);
     Ok(())
 }
 
@@ -70,16 +70,16 @@ fn framing_limit_failure_retains_popped_bootstrap_packet() -> Result<(), String>
 fn invalid_outer_write_count_freezes_frame_and_blocks_model_extraction() -> Result<(), String> {
     let (mut connection, trace) = ready()?;
     let (fence, _resolver) = host_terminal_pair();
-    connection.inner.terminal_fence = Some(fence);
+    connection.inner.core.terminal_fence = Some(fence);
     connection.inner.bootstrap = fixture()?;
     connection.inner.stage_output_limited(OUTPUT).map_err(show)?;
-    let frame = connection.inner.output.clone();
-    connection.inner.transport.as_mut().ok_or("missing scripted transport")?.bad_write = true;
+    let frame = connection.inner.core.output.clone();
+    connection.inner.core.transport.as_mut().ok_or("missing scripted transport")?.bad_write = true;
     assert!(matches!(connection.poll(), Err(DiagnosticError::InvalidCount)));
     assert!(connection.is_closed());
-    assert_eq!(connection.inner.output, frame);
-    assert_eq!(connection.inner.offset, 0);
-    assert!(matches!(connection.inner.last_write_attempt, Some(WriteAttempt { source: WriteSource::Frame, outcome: WriteOutcome::Unknown, .. })));
+    assert_eq!(connection.inner.core.output, frame);
+    assert_eq!(connection.inner.core.offset, 0);
+    assert!(matches!(connection.inner.core.last_write_attempt, Some(WriteAttempt { source: WriteSource::Frame, outcome: WriteOutcome::Unknown, .. })));
     let writes = trace.borrow().writes.len();
     assert!(connection.poll().is_err());
     assert_eq!(trace.borrow().writes.len(), writes);
@@ -87,7 +87,7 @@ fn invalid_outer_write_count_freezes_frame_and_blocks_model_extraction() -> Resu
         Err(TerminalSessionFailure::Unsettled(connection)) => connection,
         _ => return Err("unsettled frame did not retain connection".into()),
     };
-    assert_eq!(retained.inner.output, frame);
+    assert_eq!(retained.inner.core.output, frame);
     let detached = retained.detach_closed();
     assert_eq!(detached.output, frame);
     assert_eq!(detached.offset, 0);
@@ -99,7 +99,7 @@ fn invalid_outer_write_count_freezes_frame_and_blocks_model_extraction() -> Resu
 fn queued_not_yet_staged_output_blocks_model_extraction() -> Result<(), String> {
     let (mut connection, _) = ready()?;
     let (fence, _resolver) = host_terminal_pair();
-    connection.inner.terminal_fence = Some(fence);
+    connection.inner.core.terminal_fence = Some(fence);
     connection.inner.bootstrap = fixture()?;
     assert!(connection.inner.bootstrap.queued_bootstrap() > 0);
     connection.close();
@@ -119,8 +119,8 @@ fn fenced_empty_queue_cannot_release_or_extract() -> Result<(), String> {
     require_send::<HostTerminalResolver>();
     let (mut connection, _) = ready()?;
     let (fence, resolver) = host_terminal_pair();
-    connection.inner.terminal_fence = Some(fence);
-    assert!(connection.inner.output.is_empty());
+    connection.inner.core.terminal_fence = Some(fence);
+    assert!(connection.inner.core.output.is_empty());
     assert!(connection.inner.staged_packet.is_none());
     connection.close();
     let connection = match connection.release_closed() {
@@ -154,7 +154,7 @@ fn both_fenced_constructors_install_before_connection_escapes() -> Result<(), St
         } else {
             BoundedConnection::new_bounded_fenced(transport, exchange()?, fixture()?, deadline, RetainedLoginTail::new([0; 4096], 0, 0), fence)
         }.map_err(show)?;
-        assert!(connection.inner.terminal_fence.is_some());
+        assert!(connection.inner.core.terminal_fence.is_some());
         connection.close();
         let retained = match connection.close_into_session_parts() {
             Err(TerminalSessionFailure::Unsettled(connection)) => connection,
@@ -194,22 +194,43 @@ fn fenced_constructor_refusal_retains_original_host_inputs() -> Result<(), Strin
 }
 
 #[test]
+fn one_poll_advances_one_partial_frame_write_without_reading() -> Result<(), String> {
+    let (mut connection, trace) = ready()?;
+    connection.inner.bootstrap = fixture()?;
+    connection.inner.stage_output_limited(OUTPUT).map_err(show)?;
+    let frame_len = connection.inner.core.output.len();
+    assert!(frame_len > 1);
+    trace.borrow_mut().write_override = Some(1);
+    let (reads_before, bytes_before) = {
+        let trace = trace.borrow();
+        (trace.reads, trace.writes.len())
+    };
+    let polls_before = connection.inner.core.polls;
+    assert!(matches!(connection.poll(), Ok(DiagnosticProgress::Output)));
+    assert_eq!(connection.inner.core.polls, polls_before + 1);
+    assert_eq!(connection.inner.core.offset, 1);
+    assert_eq!(trace.borrow().reads, reads_before);
+    assert_eq!(trace.borrow().writes.len(), bytes_before + 1);
+    Ok(())
+}
+
+#[test]
 fn partial_outer_write_then_failure_retains_confirmed_offset() -> Result<(), String> {
     let (mut connection, trace) = ready()?;
     let (fence, _resolver) = host_terminal_pair();
-    connection.inner.terminal_fence = Some(fence);
+    connection.inner.core.terminal_fence = Some(fence);
     connection.inner.bootstrap = fixture()?;
     connection.inner.stage_output_limited(OUTPUT).map_err(show)?;
-    let frame = connection.inner.output.clone();
+    let frame = connection.inner.core.output.clone();
     trace.borrow_mut().write_override = Some(1);
     assert!(matches!(connection.poll(), Ok(DiagnosticProgress::Output)));
-    assert_eq!(connection.inner.offset, 1);
-    assert!(matches!(connection.inner.last_write_attempt, Some(WriteAttempt { source: WriteSource::Frame, offset: Some(0), outcome: WriteOutcome::Bytes(1), .. })));
-    connection.inner.transport.as_mut().ok_or("missing scripted transport")?.bad_write = true;
+    assert_eq!(connection.inner.core.offset, 1);
+    assert!(matches!(connection.inner.core.last_write_attempt, Some(WriteAttempt { source: WriteSource::Frame, offset: Some(0), outcome: WriteOutcome::Bytes(1), .. })));
+    connection.inner.core.transport.as_mut().ok_or("missing scripted transport")?.bad_write = true;
     assert!(matches!(connection.poll(), Err(DiagnosticError::InvalidCount)));
-    assert_eq!(connection.inner.output, frame);
-    assert_eq!(connection.inner.offset, 1);
-    assert!(matches!(connection.inner.last_write_attempt, Some(WriteAttempt { source: WriteSource::Frame, offset: Some(1), outcome: WriteOutcome::Unknown, .. })));
+    assert_eq!(connection.inner.core.output, frame);
+    assert_eq!(connection.inner.core.offset, 1);
+    assert!(matches!(connection.inner.core.last_write_attempt, Some(WriteAttempt { source: WriteSource::Frame, offset: Some(1), outcome: WriteOutcome::Unknown, .. })));
     Ok(())
 }
 fn mapping() -> GameplayMapping {
@@ -503,15 +524,15 @@ fn alpha30_connection_enforces_preplay_play_and_terminal_deadlines() -> Result<(
     let mut c = alpha_owner(deadline)?;
     assert_eq!(c.inner.active_deadline(), started + Duration::from_secs(15));
     assert_eq!(
-        c.inner.play_work_deadline,
+        c.inner.core.play_work_deadline,
         deadline - Duration::from_secs(15)
     );
     let before = Instant::now();
     c.inner.enter_play().map_err(show)?;
     let after = Instant::now();
-    assert!(c.inner.play_work_deadline >= before + Duration::from_secs(1800));
-    assert!(c.inner.play_work_deadline <= after + Duration::from_secs(1800));
-    assert!(c.inner.rate.is_some());
+    assert!(c.inner.core.play_work_deadline >= before + Duration::from_secs(1800));
+    assert!(c.inner.core.play_work_deadline <= after + Duration::from_secs(1800));
+    assert!(c.inner.core.rate.is_some());
     c.poll_quiesce().map_err(show)?;
     assert_eq!(c.inner.active_deadline(), deadline);
     Ok(())
@@ -520,8 +541,8 @@ fn alpha30_connection_enforces_preplay_play_and_terminal_deadlines() -> Result<(
 fn alpha30_connection_retains_burst_rate_limit() -> Result<(), String> {
     let mut c = alpha_owner(Instant::now() + Duration::from_secs(1830))?;
     c.inner.enter_play().map_err(show)?;
-    c.inner.rate = Some(FrameRate::new(0));
-    let rate = c.inner.rate.as_mut().ok_or("missing rate")?;
+    c.inner.core.rate = Some(FrameRate::new(0));
+    let rate = c.inner.core.rate.as_mut().ok_or("missing rate")?;
     for _ in 0..200 {
         assert!(rate.admit(0));
     }
@@ -585,7 +606,7 @@ fn ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
     Ok((c, t))
 }
 fn set_time(c: &mut BoundedConnection<Script>, ns: u64) {
-    c.inner.clock_override = Some(ns);
+    c.inner.core.clock_override = Some(ns);
 }
 
 fn tick_frame() -> Vec<u8> {
@@ -627,8 +648,8 @@ fn railway_virtual_sixty_seconds_movement_ticks_and_keepalive() -> Result<(), St
         t.borrow_mut().injected.push_back(incoming);
         for _ in 0..8 {
             c.poll().map_err(show)?;
-            let issued = c.inner.control.issued();
-            if issued > replies && c.inner.control.output().is_none() {
+            let issued = c.inner.core.control.issued();
+            if issued > replies && c.inner.core.control.output().is_none() {
                 t.borrow_mut().injected.push_back(
                     encode_uncompressed(
                         0x1c,
@@ -645,12 +666,12 @@ fn railway_virtual_sixty_seconds_movement_ticks_and_keepalive() -> Result<(), St
         }
     }
     assert_eq!(replies, 6);
-    assert_eq!(c.inner.control.accepted(), 6);
+    assert_eq!(c.inner.core.control.accepted(), 6);
     assert!(c.observation().actions >= 2400);
     assert!(c.bootstrap().gameplay().accepted_inputs() >= 1200);
     assert!(c.bootstrap().gameplay().host().accepted_actions() >= 1200);
     assert!(!c.is_closed());
-    assert!(c.inner.polls < 16384);
+    assert!(c.inner.core.polls < 16384);
     c.close();
     assert_eq!(t.borrow().drops, 1);
     Ok(())
@@ -659,9 +680,9 @@ fn railway_virtual_sixty_seconds_movement_ticks_and_keepalive() -> Result<(), St
 fn railway_rate_burst_cap_preserves_model_on_refused_frame() -> Result<(), String> {
     let (mut c, t) = ready()?;
     set_time(&mut c, 0);
-    c.inner.rate = Some(FrameRate::new(0));
+    c.inner.core.rate = Some(FrameRate::new(0));
     for _ in 0..200 {
-        c.inner.input.extend(tick_frame());
+        c.inner.core.input.extend(tick_frame());
         c.inner.dispatch().map_err(show)?;
     }
     let before = (
@@ -669,9 +690,9 @@ fn railway_rate_burst_cap_preserves_model_on_refused_frame() -> Result<(), Strin
         c.bootstrap().gameplay().host().editor().revision(),
         c.bootstrap().gameplay().accepted_inputs(),
     );
-    c.inner.input.extend(tick_frame());
+    c.inner.core.input.extend(tick_frame());
     assert!(matches!(c.inner.dispatch(), Err(DiagnosticError::Budget)));
-    assert_eq!(c.inner.budget, Some(DiagnosticBudget::FrameRate));
+    assert_eq!(c.inner.core.budget, Some(DiagnosticBudget::FrameRate));
     assert_eq!(
         before,
         (
@@ -689,8 +710,8 @@ fn railway_probe_fairness_rejects_preexisting_reply_and_preserves_partial_output
 -> Result<(), String> {
     let (mut c, t) = ready()?;
     set_time(&mut c, 6_000_000_000);
-    c.inner.input.extend(tick_frame());
-    c.inner.input.extend(
+    c.inner.core.input.extend(tick_frame());
+    c.inner.core.input.extend(
         encode_uncompressed(
             0x1c,
             &1_i64.to_be_bytes(),
@@ -703,8 +724,8 @@ fn railway_probe_fairness_rejects_preexisting_reply_and_preserves_partial_output
     );
     t.borrow_mut().write_override = Some(1);
     c.poll().map_err(show)?;
-    assert_eq!(c.inner.control.issued(), 1);
-    assert!(c.inner.control.output().is_some());
+    assert_eq!(c.inner.core.control.issued(), 1);
+    assert!(c.inner.core.control.output().is_some());
     let mut early = false;
     for _ in 0..64 {
         match c.poll() {
@@ -724,13 +745,13 @@ fn railway_probe_fairness_rejects_preexisting_reply_and_preserves_partial_output
 #[test]
 fn railway_precommit_io_reserve_and_absolute_loading_deadline() -> Result<(), String> {
     let (mut c, _) = ready()?;
-    c.inner.bytes = SessionPolicy::Railway60.io_bytes() - 4095;
+    c.inner.core.bytes = SessionPolicy::Railway60.io_bytes() - 4095;
     let before = (
         c.bootstrap().gameplay().host().position(),
         c.bootstrap().gameplay().host().editor().revision(),
         c.bootstrap().gameplay().accepted_inputs(),
     );
-    c.inner.input.extend(tick_frame());
+    c.inner.core.input.extend(tick_frame());
     assert!(matches!(c.inner.dispatch(), Err(DiagnosticError::Budget)));
     assert_eq!(
         before,
@@ -751,13 +772,13 @@ fn railway_driver_exact_caps_and_output_preflight_before_placement() -> Result<(
     for which in 0..4 {
         let (mut c, t) = ready()?;
         match which {
-            0 => c.inner.frames = 8192,
-            1 => c.inner.polls = 16384,
-            2 => c.inner.bytes = 16 * 1024 * 1024,
-            _ => c.inner.actions = 8192,
+            0 => c.inner.core.frames = 8192,
+            1 => c.inner.core.polls = 16384,
+            2 => c.inner.core.bytes = 16 * 1024 * 1024,
+            _ => c.inner.core.actions = 8192,
         }
         if which == 3 {
-            c.inner.input.extend(tick_frame());
+            c.inner.core.input.extend(tick_frame());
         }
         assert!(matches!(c.poll(), Err(DiagnosticError::Budget)));
         assert!(c.is_closed());
@@ -809,9 +830,9 @@ fn railway_driver_exact_caps_and_output_preflight_before_placement() -> Result<(
         if native_refusal {
             t.borrow_mut().refuse_action = true;
         } else {
-            c.inner.bytes = 16 * 1024 * 1024 - 4095;
+            c.inner.core.bytes = 16 * 1024 * 1024 - 4095;
         }
-        c.inner.input.extend(
+        c.inner.core.input.extend(
             encode_uncompressed(
                 value.id(),
                 body.as_bytes(),
@@ -917,7 +938,7 @@ fn railway_shutdown_above_old_byte_limit_and_exact_new_boundary() -> Result<(), 
                 break;
             }
         }
-        c.inner.bytes = bytes;
+        c.inner.core.bytes = bytes;
         t.borrow_mut().write_override = Some(1);
         if bytes + frame.len() > 16 * 1024 * 1024 {
             assert!(matches!(
@@ -935,7 +956,7 @@ fn railway_shutdown_above_old_byte_limit_and_exact_new_boundary() -> Result<(), 
             }
             assert!(done);
             assert_eq!(t.borrow().shutdown_stages, 1);
-            assert_eq!(c.inner.bytes, bytes + frame.len());
+            assert_eq!(c.inner.core.bytes, bytes + frame.len());
         }
         assert!(c.is_closed());
         assert_eq!(t.borrow().drops, 1);
@@ -950,19 +971,19 @@ fn partial_shutdown_then_invalid_count_retains_frame_and_unknown() -> Result<(),
         FrameLimits { maximum_body_bytes: 511, maximum_length_prefix_bytes: 5 }).map_err(show)?;
     let (mut connection, trace) = ready()?;
     let (fence, _resolver) = host_terminal_pair();
-    connection.inner.terminal_fence = Some(fence);
+    connection.inner.core.terminal_fence = Some(fence);
     for _ in 0..128 {
         if matches!(connection.poll_quiesce().map_err(show)?, DiagnosticProgress::Quiesced) { break; }
     }
     trace.borrow_mut().write_override = Some(1);
     assert!(!connection.poll_shutdown_frame(&frame).map_err(show)?);
-    assert_eq!(connection.shutdown_offset, 1);
-    connection.inner.transport.as_mut().ok_or("missing scripted transport")?.bad_write = true;
+    assert_eq!(connection.inner.core.shutdown_offset, 1);
+    connection.inner.core.transport.as_mut().ok_or("missing scripted transport")?.bad_write = true;
     assert!(matches!(connection.poll_shutdown_frame(&frame), Err(DiagnosticError::InvalidCount)));
     assert!(connection.is_closed());
-    assert_eq!(connection.shutdown, frame);
-    assert_eq!(connection.shutdown_offset, 1);
-    assert!(matches!(connection.inner.last_write_attempt, Some(WriteAttempt { source: WriteSource::Shutdown, offset: Some(1), outcome: WriteOutcome::Unknown, .. })));
+    assert_eq!(connection.inner.core.shutdown, frame);
+    assert_eq!(connection.inner.core.shutdown_offset, 1);
+    assert!(matches!(connection.inner.core.last_write_attempt, Some(WriteAttempt { source: WriteSource::Shutdown, offset: Some(1), outcome: WriteOutcome::Unknown, .. })));
     assert!(connection.poll_shutdown_frame(&frame).is_err());
     Ok(())
 }
@@ -1034,8 +1055,8 @@ fn railway_real_sixty_seconds_supported_actions_and_graceful_deadline() -> Resul
         t.borrow_mut().injected.push_back(incoming);
         for _ in 0..8 {
             c.poll().map_err(show)?;
-            let issued = c.inner.control.issued();
-            if issued > replies && c.inner.control.output().is_none() {
+            let issued = c.inner.core.control.issued();
+            if issued > replies && c.inner.core.control.output().is_none() {
                 t.borrow_mut().injected.push_back(
                     encode_uncompressed(0x1c, &i64::from(issued).to_be_bytes(), frame_limits)
                         .map_err(show)?,
@@ -1045,7 +1066,7 @@ fn railway_real_sixty_seconds_supported_actions_and_graceful_deadline() -> Resul
         }
         if c.bootstrap().queued_bootstrap() == 0
             && c.bootstrap().gameplay().queued_outputs() == 0
-            && c.inner.output.is_empty()
+            && c.inner.core.output.is_empty()
         {
             c.tick().map_err(show)?;
         }
@@ -1068,7 +1089,7 @@ fn railway_real_sixty_seconds_supported_actions_and_graceful_deadline() -> Resul
     }
     assert!(c.observation().actions > 2300);
     assert_eq!(replies, 6);
-    assert_eq!(c.inner.control.accepted(), 6);
+    assert_eq!(c.inner.core.control.accepted(), 6);
     assert_eq!(
         c.bootstrap()
             .gameplay()
@@ -1110,11 +1131,11 @@ fn railway_real_sixty_seconds_supported_actions_and_graceful_deadline() -> Resul
 fn railway_work_expiry_refuses_input_but_terminal_drain_uses_original_whole_deadline()
 -> Result<(), String> {
     let (mut c, t) = ready()?;
-    c.inner.play_work_deadline = Instant::now();
+    c.inner.core.play_work_deadline = Instant::now();
     assert!(matches!(c.poll(), Err(DiagnosticError::Expired)));
     assert_eq!(t.borrow().drops, 1);
     let (mut c, t) = ready()?;
-    c.inner.play_work_deadline = Instant::now();
+    c.inner.core.play_work_deadline = Instant::now();
     for _ in 0..128 {
         if matches!(
             c.poll_quiesce().map_err(show)?,
@@ -1124,7 +1145,7 @@ fn railway_work_expiry_refuses_input_but_terminal_drain_uses_original_whole_dead
         }
     }
     let before = t.borrow().writes.len();
-    c.inner.deadline = Instant::now();
+    c.inner.core.deadline = Instant::now();
     assert!(matches!(
         c.poll_shutdown_frame(&[1, 0x20]),
         Err(DiagnosticError::Expired)
@@ -1139,8 +1160,8 @@ fn railway_work_expiry_refuses_input_but_terminal_drain_uses_original_whole_dead
 fn railway_player_input_after_fifty_four_controls_allows_following_movement() -> Result<(), String>
 {
     let (mut c, t) = ready()?;
-    let work_deadline = c.inner.play_work_deadline;
-    let whole_deadline = c.inner.deadline;
+    let work_deadline = c.inner.core.play_work_deadline;
+    let whole_deadline = c.inner.core.deadline;
     let mut incoming = tick_frame().repeat(54);
     incoming.extend([2, 0x2b, 0x7f]); // Original fixture: all seven advisory flags.
     t.borrow_mut().injected.push_back(incoming);
@@ -1156,8 +1177,8 @@ fn railway_player_input_after_fifty_four_controls_allows_following_movement() ->
     assert_eq!(t.borrow().actions, 55);
     assert_eq!(c.bootstrap().gameplay().accepted_inputs(), 2); // Teleport only.
     assert_eq!(c.bootstrap().gameplay().host().position(), [8.0, 1.0, 8.0]);
-    assert_eq!(c.inner.play_work_deadline, work_deadline);
-    assert_eq!(c.inner.deadline, whole_deadline);
+    assert_eq!(c.inner.core.play_work_deadline, work_deadline);
+    assert_eq!(c.inner.core.deadline, whole_deadline);
     let controls = controls_and_actions(0)?.len();
     t.borrow_mut()
         .injected
@@ -1178,16 +1199,16 @@ fn railway_player_input_preserves_rate_and_envelope_refusal() -> Result<(), Stri
     for envelope in [false, true] {
         let (mut c, t) = ready()?;
         set_time(&mut c, 0);
-        c.inner.rate = Some(FrameRate::new(0));
+        c.inner.core.rate = Some(FrameRate::new(0));
         if envelope {
-            c.inner.actions = 8191;
+            c.inner.core.actions = 8191;
         }
         let count = if envelope { 1 } else { 200 };
         for _ in 0..count {
-            c.inner.input.extend([2, 0x2b, 1]);
+            c.inner.core.input.extend([2, 0x2b, 1]);
             c.inner.dispatch().map_err(show)?;
         }
-        c.inner.input.extend([2, 0x2b, 1]);
+        c.inner.core.input.extend([2, 0x2b, 1]);
         assert!(matches!(c.inner.dispatch(), Err(DiagnosticError::Budget)));
         assert_eq!(
             c.diagnostics().budget,

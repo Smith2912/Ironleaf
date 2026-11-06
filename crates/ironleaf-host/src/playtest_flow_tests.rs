@@ -229,9 +229,9 @@ fn configuration_loading_normal_actions_reconcile_and_terminal_flow() -> Result<
     for _ in 0..16 {
         c.poll().map_err(show)?;
     }
-    assert_eq!(c.inner.control.issued(), 1);
+    assert_eq!(c.inner.core.control.issued(), 1);
     send(&mut c, &t, wire(0x1c, &1_i64.to_be_bytes())?)?;
-    assert_eq!(c.inner.control.accepted(), 1);
+    assert_eq!(c.inner.core.control.accepted(), 1);
     for _ in 0..128 {
         if matches!(
             c.poll_quiesce().map_err(show)?,
@@ -256,7 +256,7 @@ fn normal_flow_all_payload_byte_fragmentation_preserves_results() -> Result<(), 
         controls_and_actions(0)?,
         Instant::now() + Duration::from_secs(78),
     )?;
-    let transport = c.inner.transport.as_mut().ok_or("transport")?;
+    let transport = c.inner.core.transport.as_mut().ok_or("transport")?;
     transport.input = transport
         .input
         .drain(..)
