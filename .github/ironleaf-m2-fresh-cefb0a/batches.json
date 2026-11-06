@@ -1,0 +1,19 @@
+{
+  "source": "bfaefb0210739323fd9a33f43e7f90849ce9ae14",
+  "tree": "02401f74b4d1f41f75f8a079abf9c0f689a0484d",
+  "batches": [
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--test",
+        "diagnostic_connection"
+      ],
+      "filter": "resource_framed::resource_framed_flat_motion_correction_ack_and_failed_output_keep_custody",
+      "exact": true,
+      "exe": "diagnostic_connection",
+      "cases": [
+        "resource_framed::resource_framed_flat_motion_correction_ack_and_failed_output_keep_custody"
+      ]
+    }
+  ]
+}
