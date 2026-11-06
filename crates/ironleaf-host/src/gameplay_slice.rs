@@ -566,76 +566,95 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         player_entity: i32,
     ) -> Result<Self, GameplayBuildFailure<A>> {
         let prepared = (|| -> Result<_, GameplaySliceError> {
-        host.check_mutation().map_err(authority_motion)?;
-        if player_entity <= 0 {
-            return Err(GameplaySliceError::Mapping);
-        }
-        let view = host
-            .borrow_controlled_snapshot()
-            .map_err(authority_motion)?;
-        if view.config().profile() != bindings.profile() || view.ground().items().len() > 256 {
-            return Err(GameplaySliceError::Mapping);
-        }
-        let retained = view.context() == ControlledMenuContext::RetainedTable;
-        if !matches!(
-            view.context(),
-            ControlledMenuContext::Player | ControlledMenuContext::RetainedTable
-        ) {
-            return Err(GameplaySliceError::Mapping);
-        }
-        let states = bindings.profile().states();
-        let mapping = GameplayMapping {
-            default_state: states[0],
-            fill_state: host.fill_state(),
-            default_id: bindings
-                .block_id(states[0])
-                .map_err(|_| GameplaySliceError::Mapping)?,
-            fill_id: bindings
-                .block_id(host.fill_state())
-                .map_err(|_| GameplaySliceError::Mapping)?,
-            item: host.starter_item(),
-            item_id: bindings
-                .stack(Stack::new(host.starter_item(), 1).map_err(|_| GameplaySliceError::Mapping)?)
-                .map_err(|_| GameplaySliceError::Mapping)?
-                .item_id,
-        };
-        let progress = host
-            .controlled_mining_progress()
-            .map_err(authority_motion)?;
-        let snapshot = host
-            .motion_snapshot()
-            .ok_or(GameplaySliceError::Unsupported)?;
-        let tick = host.motion_tick().ok_or(GameplaySliceError::Unsupported)?;
-        drop(view);
-        let mut binding = ControlledMenuBinding::new(MenuBindingLimits::default())
-            .map_err(|_| GameplaySliceError::Mapping)?;
-        let initial = binding.current().map_err(|_| GameplaySliceError::Mapping)?;
-        let recovery_open = if retained {
-            let publication = binding
-                .prepare_open_recovery(initial)
+            host.check_mutation().map_err(authority_motion)?;
+            if player_entity <= 0 {
+                return Err(GameplaySliceError::Mapping);
+            }
+            let view = host
+                .borrow_controlled_snapshot()
+                .map_err(authority_motion)?;
+            if view.config().profile() != bindings.profile() || view.ground().items().len() > 256 {
+                return Err(GameplaySliceError::Mapping);
+            }
+            let retained = view.context() == ControlledMenuContext::RetainedTable;
+            if !matches!(
+                view.context(),
+                ControlledMenuContext::Player | ControlledMenuContext::RetainedTable
+            ) {
+                return Err(GameplaySliceError::Mapping);
+            }
+            let states = bindings.profile().states();
+            let mapping = GameplayMapping {
+                default_state: states[0],
+                fill_state: host.fill_state(),
+                default_id: bindings
+                    .block_id(states[0])
+                    .map_err(|_| GameplaySliceError::Mapping)?,
+                fill_id: bindings
+                    .block_id(host.fill_state())
+                    .map_err(|_| GameplaySliceError::Mapping)?,
+                item: host.starter_item(),
+                item_id: bindings
+                    .stack(
+                        Stack::new(host.starter_item(), 1)
+                            .map_err(|_| GameplaySliceError::Mapping)?,
+                    )
+                    .map_err(|_| GameplaySliceError::Mapping)?
+                    .item_id,
+            };
+            let progress = host
+                .controlled_mining_progress()
+                .map_err(authority_motion)?;
+            let snapshot = host
+                .motion_snapshot()
+                .ok_or(GameplaySliceError::Unsupported)?;
+            let tick = host.motion_tick().ok_or(GameplaySliceError::Unsupported)?;
+            drop(view);
+            let mut binding = ControlledMenuBinding::new(MenuBindingLimits::default())
                 .map_err(|_| GameplaySliceError::Mapping)?;
-            let finite_wire = wire.0;
-            let open = finite_wire
-                .prepare_recovery_open(publication.publication())
-                .map_err(|_| GameplaySliceError::Mapping)?;
-            // This new connection is not visible yet; construction failure drops
-            // metadata without changing the resident model or retained custody.
-            publication.commit();
-            Some(open)
-        } else {
-            None
-        };
-        Ok((mapping, progress, snapshot, tick, binding, recovery_open))
+            let initial = binding.current().map_err(|_| GameplaySliceError::Mapping)?;
+            let recovery_open = if retained {
+                let publication = binding
+                    .prepare_open_recovery(initial)
+                    .map_err(|_| GameplaySliceError::Mapping)?;
+                let finite_wire = wire.0;
+                let open = finite_wire
+                    .prepare_recovery_open(publication.publication())
+                    .map_err(|_| GameplaySliceError::Mapping)?;
+                // This new connection is not visible yet; construction failure drops
+                // metadata without changing the resident model or retained custody.
+                publication.commit();
+                Some(open)
+            } else {
+                None
+            };
+            Ok((mapping, progress, snapshot, tick, binding, recovery_open))
         })();
         let (mapping, progress, snapshot, tick, binding, recovery_open) = match prepared {
             Ok(value) => value,
-            Err(error) => return Err(GameplayBuildFailure { authority: host, error }),
+            Err(error) => {
+                return Err(GameplayBuildFailure {
+                    authority: host,
+                    error,
+                });
+            }
         };
         Self::build_mode_lossless(
-            host, mapping, limits,
+            host,
+            mapping,
+            limits,
             Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
-            Some(progress), None,
-            BuildControlled { controlled: Some(ControlledProtocol { binding, bindings, wire }), recovery_open, player_entity },
+            Some(progress),
+            None,
+            BuildControlled {
+                controlled: Some(ControlledProtocol {
+                    binding,
+                    bindings,
+                    wire,
+                }),
+                recovery_open,
+                player_entity,
+            },
         )
     }
     fn controlled_projection(&self) -> Result<ControlledMenuProjection, GameplaySliceError> {
@@ -756,8 +775,16 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         tool: Option<ToolProjection>,
         configuration: BuildControlled,
     ) -> Result<Self, GameplaySliceError> {
-        Self::build_mode_lossless(host, mapping, limits, locomotion, mining, tool, configuration)
-            .map_err(|failure| failure.error)
+        Self::build_mode_lossless(
+            host,
+            mapping,
+            limits,
+            locomotion,
+            mining,
+            tool,
+            configuration,
+        )
+        .map_err(|failure| failure.error)
     }
     fn build_mode_lossless(
         host: A,
@@ -768,53 +795,64 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         tool: Option<ToolProjection>,
         configuration: BuildControlled,
     ) -> Result<Self, GameplayBuildFailure<A>> {
-        let BuildControlled { controlled, recovery_open, player_entity } = configuration;
+        let BuildControlled {
+            controlled,
+            recovery_open,
+            player_entity,
+        } = configuration;
         let prepared = (|| -> Result<PeerProtocol, GameplaySliceError> {
-        Self::validate_mapping(&host, mapping)?;
-        let initialization =
-            ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(recovery_open)
-                .map_err(publication_error)?;
-        Self::validate_initial_count(&host, mapping, tool, controlled.as_ref())?;
-        // Prepare the complete initial output before creating the controller;
-        // no empty/publicly reusable queue or replacement owner is exposed.
-        let peer = if let Some(controlled) = &controlled {
-            let stamp = controlled
-                .binding
-                .current()
-                .map_err(|_| GameplaySliceError::Mapping)?;
-            let view = host
-                .borrow_controlled_snapshot()
-                .map_err(authority_motion)?;
-            let projection = if stamp.kind() == ControlledMenuKind::Recovery {
-                controlled.bindings.project_recovery_current(&view)
-            } else {
-                controlled.bindings.project_current(&view)
-            }
-            .map_err(|_| GameplaySliceError::Mapping)?;
-            drop(view);
-            initialization
-                .initial_controlled(stamp, &projection, limits.inventory, limits.gameplay)
-                .map_err(publication_error)?
-        } else {
-            let actor = host
-                .actor()
-                .map_err(|_| GameplaySliceError::ActorUnavailable)?;
-            initialization
-                .initial_legacy(
-                    mapping,
-                    tool,
-                    actor.inventory,
-                    host.cursor(),
-                    limits.inventory,
-                    limits.gameplay,
+            Self::validate_mapping(&host, mapping)?;
+            let initialization =
+                ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(
+                    recovery_open,
                 )
-                .map_err(legacy_peer_error)?
-        };
-        Ok(peer)
+                .map_err(publication_error)?;
+            Self::validate_initial_count(&host, mapping, tool, controlled.as_ref())?;
+            // Prepare the complete initial output before creating the controller;
+            // no empty/publicly reusable queue or replacement owner is exposed.
+            let peer = if let Some(controlled) = &controlled {
+                let stamp = controlled
+                    .binding
+                    .current()
+                    .map_err(|_| GameplaySliceError::Mapping)?;
+                let view = host
+                    .borrow_controlled_snapshot()
+                    .map_err(authority_motion)?;
+                let projection = if stamp.kind() == ControlledMenuKind::Recovery {
+                    controlled.bindings.project_recovery_current(&view)
+                } else {
+                    controlled.bindings.project_current(&view)
+                }
+                .map_err(|_| GameplaySliceError::Mapping)?;
+                drop(view);
+                initialization
+                    .initial_controlled(stamp, &projection, limits.inventory, limits.gameplay)
+                    .map_err(publication_error)?
+            } else {
+                let actor = host
+                    .actor()
+                    .map_err(|_| GameplaySliceError::ActorUnavailable)?;
+                initialization
+                    .initial_legacy(
+                        mapping,
+                        tool,
+                        actor.inventory,
+                        host.cursor(),
+                        limits.inventory,
+                        limits.gameplay,
+                    )
+                    .map_err(legacy_peer_error)?
+            };
+            Ok(peer)
         })();
         let peer = match prepared {
             Ok(peer) => peer,
-            Err(error) => return Err(GameplayBuildFailure { authority: host, error }),
+            Err(error) => {
+                return Err(GameplayBuildFailure {
+                    authority: host,
+                    error,
+                });
+            }
         };
         let owner = Self {
             host,

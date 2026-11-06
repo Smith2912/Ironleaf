@@ -295,14 +295,30 @@ pub(crate) enum ControlledResidentAttempt<'a, 'r> {
 
 #[allow(dead_code)]
 pub(crate) enum ControlledResidentEntryError {
-    Resident { error: SessionError, input: ControlledSocketInput, arm: ReleaseArm, receiver: ReleaseReceiver },
-    Socket { error: ControlledSocketEntryError, receiver: ReleaseReceiver },
+    Resident {
+        error: SessionError,
+        input: ControlledSocketInput,
+        arm: ReleaseArm,
+        receiver: ReleaseReceiver,
+    },
+    Socket {
+        error: ControlledSocketEntryError,
+        receiver: ReleaseReceiver,
+    },
 }
 impl std::fmt::Debug for ControlledResidentEntryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Resident { error, .. } => f.debug_struct("Resident").field("error", error).field("input_arm_receiver_retained", &true).finish(),
-            Self::Socket { error, .. } => f.debug_struct("Socket").field("error", error).field("receiver_retained", &true).finish(),
+            Self::Resident { error, .. } => f
+                .debug_struct("Resident")
+                .field("error", error)
+                .field("input_arm_receiver_retained", &true)
+                .finish(),
+            Self::Socket { error, .. } => f
+                .debug_struct("Socket")
+                .field("error", error)
+                .field("receiver_retained", &true)
+                .finish(),
         }
     }
 }
@@ -350,7 +366,12 @@ pub(crate) async fn run_one<'a, 'r>(
 ) -> Result<ControlledResidentAttempt<'a, 'r>, ControlledResidentEntryError> {
     let (receiver, arm) = channel(input.whole_deadline);
     if let Err(error) = resident.reserve_release_arm(&arm) {
-        return Err(ControlledResidentEntryError::Resident { error, input, arm, receiver });
+        return Err(ControlledResidentEntryError::Resident {
+            error,
+            input,
+            arm,
+            receiver,
+        });
     }
     let outcome_result = crate::session_pipeline::run_owned_controlled_socket(
         slot, resident, input, membership, credits, stop, arm,
@@ -364,11 +385,28 @@ pub(crate) async fn run_one<'a, 'r>(
         ControlledConnectionOutcome::AdmissionRefused(error) => {
             ControlledResidentAttempt::AdmissionRefused(error)
         }
-        ControlledConnectionOutcome::Unstarted(custody) => ControlledResidentAttempt::Unstarted { custody, receiver },
-        ControlledConnectionOutcome::BootstrapRefused(custody) => ControlledResidentAttempt::BootstrapRefused { custody, receiver },
-        ControlledConnectionOutcome::PreAuthority(custody) => ControlledResidentAttempt::PreAuthority { custody, receiver },
-        ControlledConnectionOutcome::ArmBorrow(custody) => ControlledResidentAttempt::ArmBorrow { custody, receiver },
-        ControlledConnectionOutcome::NativeBlocked { connection, taken, result } => ControlledResidentAttempt::NativeBlocked { connection, taken, receiver, session_result: result },
+        ControlledConnectionOutcome::Unstarted(custody) => {
+            ControlledResidentAttempt::Unstarted { custody, receiver }
+        }
+        ControlledConnectionOutcome::BootstrapRefused(custody) => {
+            ControlledResidentAttempt::BootstrapRefused { custody, receiver }
+        }
+        ControlledConnectionOutcome::PreAuthority(custody) => {
+            ControlledResidentAttempt::PreAuthority { custody, receiver }
+        }
+        ControlledConnectionOutcome::ArmBorrow(custody) => {
+            ControlledResidentAttempt::ArmBorrow { custody, receiver }
+        }
+        ControlledConnectionOutcome::NativeBlocked {
+            connection,
+            taken,
+            result,
+        } => ControlledResidentAttempt::NativeBlocked {
+            connection,
+            taken,
+            receiver,
+            session_result: result,
+        },
         ControlledConnectionOutcome::Released { result } => ControlledResidentAttempt::Released {
             session_result: result,
             checkpoint: receiver.take(),

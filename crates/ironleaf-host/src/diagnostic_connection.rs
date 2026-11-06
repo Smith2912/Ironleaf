@@ -1,7 +1,9 @@
 //! Original caller-transport drivers. These facades never authenticate or admit a peer.
 //! Callbacks must be nonblocking. Deadline checks use the local monotonic clock;
 //! expiry is cooperative, not a timer or process-containment guarantee.
-use crate::candidate_bootstrap::{BootstrapError, BootstrapOutput, CandidateBootstrap, MAXIMUM_BOOTSTRAP_BYTES};
+use crate::candidate_bootstrap::{
+    BootstrapError, BootstrapOutput, CandidateBootstrap, MAXIMUM_BOOTSTRAP_BYTES,
+};
 use crate::session_authority::{OwnedSliceAuthority, SessionAuthority};
 use crate::slice::NetworkRefusal;
 use ironleaf_java::{
@@ -15,19 +17,28 @@ use ironleaf_wire::{
     frame::{FrameLimits, decode_uncompressed},
     primitive::encode_varint,
 };
-use std::time::{Duration, Instant};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const INPUT: usize = 4101;
 const OUTPUT: usize = MAXIMUM_BOOTSTRAP_BYTES + 10;
 const MAXIMUM_CONFIGURATION_PLAN_BYTES: usize = 1_048_576;
 
 /// Opaque owner-local custody pair. It is not authentication or readiness.
-pub struct HostTerminalFence { identity: Arc<()> }
-pub struct HostTerminalResolver { identity: Arc<()> }
+pub struct HostTerminalFence {
+    identity: Arc<()>,
+}
+pub struct HostTerminalResolver {
+    identity: Arc<()>,
+}
 pub fn host_terminal_pair() -> (HostTerminalFence, HostTerminalResolver) {
     let identity = Arc::new(());
-    (HostTerminalFence { identity: Arc::clone(&identity) }, HostTerminalResolver { identity })
+    (
+        HostTerminalFence {
+            identity: Arc::clone(&identity),
+        },
+        HostTerminalResolver { identity },
+    )
 }
 
 /// Owns the exact bounded login segment while a fenced constructor prepares.
@@ -61,20 +72,46 @@ pub struct FencedBuildFailure<T: BoundedTransport, A: SessionAuthority> {
 }
 impl<T: BoundedTransport, A: SessionAuthority> std::fmt::Debug for FencedBuildFailure<T, A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FencedBuildFailure").field("error", &self.error).finish_non_exhaustive()
+        f.debug_struct("FencedBuildFailure")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
     }
 }
 impl<T: BoundedTransport, A: SessionAuthority> FencedBuildFailure<T, A> {
     /// Shared view only: this does not transfer transport ownership or grant
     /// mutable access. Generic transports may have their own interior-mutating
     /// APIs; the native caller relies on its concrete type's private custody.
-    pub fn transport(&self) -> &T { &self.transport }
-    pub fn error(&self) -> &DiagnosticError { &self.error }
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+    pub fn error(&self) -> &DiagnosticError {
+        &self.error
+    }
     pub fn freeze(self) -> FrozenUnstartedHost<A> {
-        let Self { transport, configuration, bootstrap, plan, fence, tail,
-            input, output, control, error } = self;
+        let Self {
+            transport,
+            configuration,
+            bootstrap,
+            plan,
+            fence,
+            tail,
+            input,
+            output,
+            control,
+            error,
+        } = self;
         drop(transport); // Generic Drop is not proof of socket closure.
-        FrozenUnstartedHost { configuration, bootstrap, plan, fence, tail, input, output, control, error: Some(error) }
+        FrozenUnstartedHost {
+            configuration,
+            bootstrap,
+            plan,
+            fence,
+            tail,
+            input,
+            output,
+            control,
+            error: Some(error),
+        }
     }
 }
 #[must_use = "unstarted host custody remains unresolved"]
@@ -104,27 +141,61 @@ impl<A: SessionAuthority> FrozenUnstartedHost<A> {
     /// Retain original not-yet-constructed inputs after native custody was
     /// separately closed locally. This does not certify closure or settlement.
     pub fn retain_unstarted(
-        configuration: ConfigurationExchange, bootstrap: CandidateBootstrap<A>,
-        plan: Option<GuardedConfigurationPlan>, fence: HostTerminalFence, tail: RetainedLoginTail,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap<A>,
+        plan: Option<GuardedConfigurationPlan>,
+        fence: HostTerminalFence,
+        tail: RetainedLoginTail,
     ) -> Self {
-        Self { configuration, bootstrap, plan, fence, tail, input: Vec::new(), output: Vec::new(), control: None, error: None }
+        Self {
+            configuration,
+            bootstrap,
+            plan,
+            fence,
+            tail,
+            input: Vec::new(),
+            output: Vec::new(),
+            control: None,
+            error: None,
+        }
     }
     pub fn matches_terminal_resolver(&self, resolver: &HostTerminalResolver) -> bool {
         Arc::ptr_eq(&self.fence.identity, &resolver.identity)
     }
-    pub fn error(&self) -> Option<&DiagnosticError> { self.error.as_ref() }
+    pub fn error(&self) -> Option<&DiagnosticError> {
+        self.error.as_ref()
+    }
     pub fn retained_counts(&self) -> (usize, usize, usize, usize) {
-        (self.tail.slice().map_or(0, <[u8]>::len), self.input.len(), self.output.len(),
-            self.bootstrap.queued_bootstrap() + self.bootstrap.gameplay().queued_outputs())
+        (
+            self.tail.slice().map_or(0, <[u8]>::len),
+            self.input.len(),
+            self.output.len(),
+            self.bootstrap.queued_bootstrap() + self.bootstrap.gameplay().queued_outputs(),
+        )
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WriteSource { Configuration, Frame, Control, Shutdown }
+enum WriteSource {
+    Configuration,
+    Frame,
+    Control,
+    Shutdown,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WriteOutcome { Offered, Pending, Bytes(usize), Unknown }
+enum WriteOutcome {
+    Offered,
+    Pending,
+    Bytes(usize),
+    Unknown,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WriteAttempt { source: WriteSource, offset: Option<usize>, offered: usize, outcome: WriteOutcome }
+struct WriteAttempt {
+    source: WriteSource,
+    offset: Option<usize>,
+    offered: usize,
+    outcome: WriteOutcome,
+}
 
 /// A one-shot, authority-type-bound witness that this host checked a bounded
 /// connection was closed immediately before invoking its release hook.
@@ -179,7 +250,10 @@ pub struct GuardedConfigurationPlan {
 impl GuardedConfigurationPlan {
     /// Bounded transcript lengths for custody diagnostics, not qualification.
     pub fn retained_lengths(&self) -> (usize, usize) {
-        (self.expected_offer.len(), self.expected_data_and_finish.len())
+        (
+            self.expected_offer.len(),
+            self.expected_data_and_finish.len(),
+        )
     }
     pub fn new(
         expected_offer: Vec<u8>,
@@ -500,7 +574,10 @@ impl std::fmt::Debug for FrozenClosedHost {
             .field("terminal_fence_installed", &self.terminal_fence.is_some())
             .field("retained_counts", &self.retained_counts())
             .field("configuration_phase", &self.configuration.phase())
-            .field("configuration_plan_retained", &self.configuration_plan.is_some())
+            .field(
+                "configuration_plan_retained",
+                &self.configuration_plan.is_some(),
+            )
             .field("digest_plan_retained", &self.digest_plan.is_some())
             .field("output_offset", &self.offset)
             .field("write_attempt", &self.attempt)
@@ -531,15 +608,22 @@ impl std::fmt::Debug for FrozenClosedHost {
 }
 impl FrozenClosedHost {
     pub fn matches_terminal_resolver(&self, resolver: &HostTerminalResolver) -> bool {
-        self.terminal_fence.as_ref().is_some_and(|fence| Arc::ptr_eq(&fence.identity, &resolver.identity))
+        self.terminal_fence
+            .as_ref()
+            .is_some_and(|fence| Arc::ptr_eq(&fence.identity, &resolver.identity))
     }
     /// Diagnostic counts only; no bytes, mutable model or settlement authority.
     pub fn retained_counts(&self) -> (usize, usize, usize, usize) {
-        (self.input.len(), self.output.len(), self.shutdown.len(),
-            self.bootstrap.queued_bootstrap() + self.bootstrap.gameplay().queued_outputs()
+        (
+            self.input.len(),
+            self.output.len(),
+            self.shutdown.len(),
+            self.bootstrap.queued_bootstrap()
+                + self.bootstrap.gameplay().queued_outputs()
                 + usize::from(self.staged_packet.is_some())
                 + usize::from(self.configuration.peek_output().is_some())
-                + usize::from(self.control.output().is_some()))
+                + usize::from(self.control.output().is_some()),
+        )
     }
 }
 impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
@@ -564,8 +648,16 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
             bytes: self.inner.bytes,
             buffered_input_bytes: self.inner.input.len(),
             input_bytes_at_close: self.inner.input_bytes_at_close,
-            bootstrap_queued: self.inner.bootstrap.queued_bootstrap() + usize::from(matches!(self.inner.staged_packet.as_ref(), Some(BootstrapOutput::Bootstrap(_)))),
-            gameplay_queued: self.inner.bootstrap.gameplay().queued_outputs() + usize::from(matches!(self.inner.staged_packet.as_ref(), Some(BootstrapOutput::Gameplay(_)))),
+            bootstrap_queued: self.inner.bootstrap.queued_bootstrap()
+                + usize::from(matches!(
+                    self.inner.staged_packet.as_ref(),
+                    Some(BootstrapOutput::Bootstrap(_))
+                )),
+            gameplay_queued: self.inner.bootstrap.gameplay().queued_outputs()
+                + usize::from(matches!(
+                    self.inner.staged_packet.as_ref(),
+                    Some(BootstrapOutput::Gameplay(_))
+                )),
             loaded: self.inner.bootstrap.loaded(),
             batch_received: self.inner.bootstrap.batch_received(),
             last_frame: self.inner.last_frame,
@@ -584,7 +676,8 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
         BoundedObservation {
             configuration_phase: self.inner.configuration.phase(),
             play_started: self.inner.play_started,
-            ready_for_actions: self.inner.bootstrap.ready_for_actions() && self.inner.staged_packet.is_none(),
+            ready_for_actions: self.inner.bootstrap.ready_for_actions()
+                && self.inner.staged_packet.is_none(),
             actions: self.inner.actions,
             keepalives_issued: self.inner.control.issued(),
             keepalives_accepted: self.inner.control.accepted(),
@@ -609,7 +702,9 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
     /// Requires prior output-only quiescence and actual Play phase. At most512
     /// bytes/one native final segment; no reads, ticks or renewed deadline.
     pub fn poll_shutdown_frame(&mut self, frame: &[u8]) -> Result<bool, DiagnosticError> {
-        if self.inner.is_closed() && self.inner.terminal_fence.is_some() { return Err(DiagnosticError::Closed); }
+        if self.inner.is_closed() && self.inner.terminal_fence.is_some() {
+            return Err(DiagnosticError::Closed);
+        }
         let result = (|| {
             if Instant::now() >= self.inner.deadline {
                 return Err(DiagnosticError::Expired);
@@ -683,7 +778,12 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
             }
             let source = &self.shutdown[self.shutdown_offset..];
             let offered = source.len();
-            self.inner.last_write_attempt = Some(WriteAttempt { source: WriteSource::Shutdown, offset: Some(self.shutdown_offset), offered, outcome: WriteOutcome::Offered });
+            self.inner.last_write_attempt = Some(WriteAttempt {
+                source: WriteSource::Shutdown,
+                offset: Some(self.shutdown_offset),
+                offered,
+                outcome: WriteOutcome::Offered,
+            });
             let written = match self
                 .inner
                 .transport
@@ -693,14 +793,26 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
             {
                 Ok(value) => value,
                 Err(_) => {
-                    if let Some(attempt) = &mut self.inner.last_write_attempt { attempt.outcome = WriteOutcome::Unknown; }
+                    if let Some(attempt) = &mut self.inner.last_write_attempt {
+                        attempt.outcome = WriteOutcome::Unknown;
+                    }
                     return Err(DiagnosticError::Transport);
                 }
             };
             if let Some(attempt) = &mut self.inner.last_write_attempt {
                 attempt.outcome = match written {
                     WriteResult::Pending => WriteOutcome::Pending,
-                    WriteResult::Bytes(n) if n > 0 && n <= offered && n <= self.inner.policy.io_bytes().saturating_sub(self.inner.bytes) => WriteOutcome::Bytes(n),
+                    WriteResult::Bytes(n)
+                        if n > 0
+                            && n <= offered
+                            && n <= self
+                                .inner
+                                .policy
+                                .io_bytes()
+                                .saturating_sub(self.inner.bytes) =>
+                    {
+                        WriteOutcome::Bytes(n)
+                    }
                     WriteResult::Bytes(_) => WriteOutcome::Unknown,
                 };
             }
@@ -739,7 +851,9 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
     }
     /// Output-only terminal transition. Quiesced is not a protocol-close receipt.
     pub fn poll_quiesce(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
-        if self.inner.is_closed() && self.inner.terminal_fence.is_some() { return Err(DiagnosticError::Closed); }
+        if self.inner.is_closed() && self.inner.terminal_fence.is_some() {
+            return Err(DiagnosticError::Closed);
+        }
         if !self.shutdown.is_empty() && !self.shutdown_done {
             return Err(DiagnosticError::ShutdownInProgress);
         }
@@ -812,67 +926,179 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
     }
     /// Installs the opaque native custody fence before the connection escapes.
     pub fn new_bounded_fenced(
-        transport: T, configuration: ConfigurationExchange, bootstrap: CandidateBootstrap<A>,
-        deadline: Instant, tail: RetainedLoginTail, fence: HostTerminalFence,
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap<A>,
+        deadline: Instant,
+        tail: RetainedLoginTail,
+        fence: HostTerminalFence,
     ) -> Result<Self, FencedBuildFailure<T, A>> {
-        Self::new_bounded_fenced_inner(transport, configuration, bootstrap, deadline, tail, None, fence, false)
+        Self::new_bounded_fenced_inner(
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            tail,
+            None,
+            fence,
+            false,
+        )
     }
     pub fn new_bounded_guarded_fenced(
-        transport: T, configuration: ConfigurationExchange, bootstrap: CandidateBootstrap<A>,
-        deadline: Instant, tail: RetainedLoginTail, plan: Option<GuardedConfigurationPlan>, fence: HostTerminalFence,
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap<A>,
+        deadline: Instant,
+        tail: RetainedLoginTail,
+        plan: Option<GuardedConfigurationPlan>,
+        fence: HostTerminalFence,
     ) -> Result<Self, FencedBuildFailure<T, A>> {
-        Self::new_bounded_fenced_inner(transport, configuration, bootstrap, deadline, tail, plan, fence, true)
+        Self::new_bounded_fenced_inner(
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            tail,
+            plan,
+            fence,
+            true,
+        )
     }
     fn new_bounded_fenced_inner(
-        transport: T, configuration: ConfigurationExchange, bootstrap: CandidateBootstrap<A>,
-        deadline: Instant, tail: RetainedLoginTail, plan: Option<GuardedConfigurationPlan>,
-        fence: HostTerminalFence, guarded: bool,
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap<A>,
+        deadline: Instant,
+        tail: RetainedLoginTail,
+        plan: Option<GuardedConfigurationPlan>,
+        fence: HostTerminalFence,
+        guarded: bool,
     ) -> Result<Self, FencedBuildFailure<T, A>> {
         let mut input = Vec::new();
         let mut output = Vec::new();
         let mut control = None;
         let prepared = (|| {
-            if guarded && plan.is_none() { return Err(DiagnosticError::ConfigurationPlanUnavailable); }
+            if guarded && plan.is_none() {
+                return Err(DiagnosticError::ConfigurationPlanUnavailable);
+            }
             let bytes = tail.slice().ok_or(DiagnosticError::Budget)?;
-            if bytes.len() > INPUT || bytes.len() > bootstrap.policy().io_bytes() { return Err(DiagnosticError::Budget); }
+            if bytes.len() > INPUT || bytes.len() > bootstrap.policy().io_bytes() {
+                return Err(DiagnosticError::Budget);
+            }
             let now = Instant::now();
             let policy = bootstrap.policy();
             let maximum_duration = Duration::from_secs(policy.whole_seconds());
-            if deadline <= now || deadline.duration_since(now) > maximum_duration { return Err(DiagnosticError::InvalidDeadline); }
+            if deadline <= now || deadline.duration_since(now) > maximum_duration {
+                return Err(DiagnosticError::InvalidDeadline);
+            }
             if !configuration.is_initial_output_boundary()
                 || bootstrap.queued_bootstrap() != bootstrap.initial_packet_count()
-                || bootstrap.loaded() || bootstrap.batch_received() { return Err(DiagnosticError::InvalidInitialState); }
-            input.try_reserve_exact(INPUT).map_err(|_| DiagnosticError::AllocationCapacity)?;
-            output.try_reserve_exact(OUTPUT).map_err(|_| DiagnosticError::AllocationCapacity)?;
-            control = Some(crate::keepalive::KeepAlive::with_policy(policy).map_err(DiagnosticError::Control)?);
+                || bootstrap.loaded()
+                || bootstrap.batch_received()
+            {
+                return Err(DiagnosticError::InvalidInitialState);
+            }
+            input
+                .try_reserve_exact(INPUT)
+                .map_err(|_| DiagnosticError::AllocationCapacity)?;
+            output
+                .try_reserve_exact(OUTPUT)
+                .map_err(|_| DiagnosticError::AllocationCapacity)?;
+            control = Some(
+                crate::keepalive::KeepAlive::with_policy(policy)
+                    .map_err(DiagnosticError::Control)?,
+            );
             input.extend_from_slice(bytes);
             Ok((now, policy))
         })();
         let (now, policy) = match prepared {
             Ok(value) => value,
-            Err(error) => return Err(FencedBuildFailure { transport, configuration, bootstrap, plan, fence, tail, input, output, control, error }),
+            Err(error) => {
+                return Err(FencedBuildFailure {
+                    transport,
+                    configuration,
+                    bootstrap,
+                    plan,
+                    fence,
+                    tail,
+                    input,
+                    output,
+                    control,
+                    error,
+                });
+            }
         };
         let control = match control {
             Some(value) => value,
-            None => return Err(FencedBuildFailure { transport, configuration, bootstrap, plan, fence, tail, input, output, control: None, error: DiagnosticError::AllocationCapacity }),
+            None => {
+                return Err(FencedBuildFailure {
+                    transport,
+                    configuration,
+                    bootstrap,
+                    plan,
+                    fence,
+                    tail,
+                    input,
+                    output,
+                    control: None,
+                    error: DiagnosticError::AllocationCapacity,
+                });
+            }
         };
-        let configuration_plan_mode = if plan.is_some() { ConfigurationPlanMode::GuardedPending } else { ConfigurationPlanMode::LegacyUnqualified };
+        let configuration_plan_mode = if plan.is_some() {
+            ConfigurationPlanMode::GuardedPending
+        } else {
+            ConfigurationPlanMode::LegacyUnqualified
+        };
         let bytes = input.len();
         let inner = DiagnosticConnection {
-            policy, rate: None,
-            play_work_deadline: if policy.play_seconds().is_some() { deadline - Duration::from_secs(policy.terminal_seconds()) } else { deadline },
-            pre_probe_input_bytes: 0, quiescing: false, quiesce_drained: false,
-            control, clock_origin: now,
-            #[cfg(test)] clock_override: None,
-            transport: Some(transport), terminal_fence: Some(fence), configuration,
-            configuration_plan: plan, digest_plan: None, configuration_plan_mode,
-            bootstrap, staged_packet: None, last_write_attempt: None, input, output, offset: 0,
-            deadline, polls: 0, frames: 0, bytes,
-            hooks: Some(SessionHooks { begin_play: T::begin_play, before_action: T::before_action }),
-            play_started: false, initial_player_input: None, actions: 0,
-            last_frame: None, budget: None, input_bytes_at_close: None,
+            policy,
+            rate: None,
+            play_work_deadline: if policy.play_seconds().is_some() {
+                deadline - Duration::from_secs(policy.terminal_seconds())
+            } else {
+                deadline
+            },
+            pre_probe_input_bytes: 0,
+            quiescing: false,
+            quiesce_drained: false,
+            control,
+            clock_origin: now,
+            #[cfg(test)]
+            clock_override: None,
+            transport: Some(transport),
+            terminal_fence: Some(fence),
+            configuration,
+            configuration_plan: plan,
+            digest_plan: None,
+            configuration_plan_mode,
+            bootstrap,
+            staged_packet: None,
+            last_write_attempt: None,
+            input,
+            output,
+            offset: 0,
+            deadline,
+            polls: 0,
+            frames: 0,
+            bytes,
+            hooks: Some(SessionHooks {
+                begin_play: T::begin_play,
+                before_action: T::before_action,
+            }),
+            play_started: false,
+            initial_player_input: None,
+            actions: 0,
+            last_frame: None,
+            budget: None,
+            input_bytes_at_close: None,
         };
-        Ok(Self { inner, shutdown: Vec::new(), shutdown_offset: 0, shutdown_done: false })
+        Ok(Self {
+            inner,
+            shutdown: Vec::new(),
+            shutdown_offset: 0,
+            shutdown_done: false,
+        })
     }
     /// Versioned digest guard; compare preamble and offer before the transport
     /// can stage them. A matching caller-supplied plan is not admission proof.
@@ -980,24 +1206,79 @@ impl<T: BoundedTransport> BoundedConnection<T> {
         self.close();
         let diagnostics = self.diagnostics();
         let observation = self.observation();
-        let BoundedConnection { inner, shutdown, shutdown_offset, shutdown_done } = self;
+        let BoundedConnection {
+            inner,
+            shutdown,
+            shutdown_offset,
+            shutdown_done,
+        } = self;
         let DiagnosticConnection {
-            bootstrap, terminal_fence, configuration, configuration_plan, digest_plan, control,
-            input, output, offset, staged_packet, last_write_attempt, policy,
-            deadline, play_work_deadline, rate, pre_probe_input_bytes,
-            configuration_plan_mode, initial_player_input, clock_origin, quiescing,
-            quiesce_drained, polls, frames, bytes, play_started, actions, last_frame,
-            budget, input_bytes_at_close, ..
+            bootstrap,
+            terminal_fence,
+            configuration,
+            configuration_plan,
+            digest_plan,
+            control,
+            input,
+            output,
+            offset,
+            staged_packet,
+            last_write_attempt,
+            policy,
+            deadline,
+            play_work_deadline,
+            rate,
+            pre_probe_input_bytes,
+            configuration_plan_mode,
+            initial_player_input,
+            clock_origin,
+            quiescing,
+            quiesce_drained,
+            polls,
+            frames,
+            bytes,
+            play_started,
+            actions,
+            last_frame,
+            budget,
+            input_bytes_at_close,
+            ..
         } = inner;
         FrozenClosedHost {
             terminal_fence,
-            bootstrap, configuration, configuration_plan, digest_plan, control,
-            input, output, offset, staged_packet, attempt: last_write_attempt,
-            shutdown, shutdown_offset, shutdown_done, diagnostics, observation,
-            policy, deadline, play_work_deadline, rate, pre_probe_input_bytes,
-            configuration_plan_mode, initial_player_input,
-            clock_origin, quiescing, quiesce_drained, polls, frames, bytes,
-            play_started, actions, last_frame, budget, input_bytes_at_close,
+            bootstrap,
+            configuration,
+            configuration_plan,
+            digest_plan,
+            control,
+            input,
+            output,
+            offset,
+            staged_packet,
+            attempt: last_write_attempt,
+            shutdown,
+            shutdown_offset,
+            shutdown_done,
+            diagnostics,
+            observation,
+            policy,
+            deadline,
+            play_work_deadline,
+            rate,
+            pre_probe_input_bytes,
+            configuration_plan_mode,
+            initial_player_input,
+            clock_origin,
+            quiescing,
+            quiesce_drained,
+            polls,
+            frames,
+            bytes,
+            play_started,
+            actions,
+            last_frame,
+            budget,
+            input_bytes_at_close,
         }
     }
     /// Consumes only a closed connection; refusal returns complete live custody.
@@ -1022,7 +1303,9 @@ impl<T: BoundedTransport> BoundedConnection<T> {
         if !self.is_closed() {
             return Err(TerminalSessionFailure::Open(self));
         }
-        if self.output_unsettled() { return Err(TerminalSessionFailure::Unsettled(self)); }
+        if self.output_unsettled() {
+            return Err(TerminalSessionFailure::Unsettled(self));
+        }
         self.inner
             .bootstrap
             .into_session_parts()
@@ -1353,7 +1636,11 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             let length = source.len();
             self.last_write_attempt = Some(WriteAttempt {
                 source: write_source,
-                offset: if write_source == WriteSource::Frame { Some(self.offset) } else { None },
+                offset: if write_source == WriteSource::Frame {
+                    Some(self.offset)
+                } else {
+                    None
+                },
                 offered: length,
                 outcome: WriteOutcome::Offered,
             });
@@ -1365,12 +1652,18 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             {
                 Ok(value) => value,
                 Err(_) => {
-                    if let Some(attempt) = &mut self.last_write_attempt { attempt.outcome = WriteOutcome::Unknown; }
+                    if let Some(attempt) = &mut self.last_write_attempt {
+                        attempt.outcome = WriteOutcome::Unknown;
+                    }
                     return Err(DiagnosticError::Transport);
                 }
             };
             if let Some(attempt) = &mut self.last_write_attempt {
-                attempt.outcome = match written { WriteResult::Pending => WriteOutcome::Pending, WriteResult::Bytes(n) if n > 0 && n <= length => WriteOutcome::Bytes(n), WriteResult::Bytes(_) => WriteOutcome::Unknown };
+                attempt.outcome = match written {
+                    WriteResult::Pending => WriteOutcome::Pending,
+                    WriteResult::Bytes(n) if n > 0 && n <= length => WriteOutcome::Bytes(n),
+                    WriteResult::Bytes(_) => WriteOutcome::Unknown,
+                };
             }
             if Instant::now() >= self.active_deadline() {
                 return Err(DiagnosticError::Expired);
