@@ -1,9 +1,9 @@
 //! Original bounded chunk rendering helpers; no authentication or output grant.
 #[cfg(feature = "shared-snapshot-renderer")]
 use crate::edit_owner::MAXIMUM_STAGED_WORLD_ENTRIES;
-#[cfg(feature = "shared-snapshot-renderer")]
-use crate::section_projection::ProjectionCredits;
 use crate::section_projection::ProjectionError;
+#[cfg(feature = "shared-snapshot-renderer")]
+use crate::section_projection::{ProjectionCredits, ProjectionLimits};
 #[cfg(feature = "shared-snapshot-renderer")]
 use ironleaf_java::{chunk_semantics::encode_uniform_light, core_profile::CandidateCoreProfile};
 use ironleaf_java::{
