@@ -1,0 +1,31 @@
+{
+  "source": "0ef3a3367fc3a3f172ac13bd15b84bcbbab6709e",
+  "tree": "9b70781a7f503ce53003aee0374ffe9c817e0ef9",
+  "cases": [
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "case": "candidate_bootstrap::controlled_bootstrap_custody_tests::snapshot_chunk_matches_original_editor_payload_and_credit"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--test",
+        "candidate_bootstrap"
+      ],
+      "exe": "candidate_bootstrap",
+      "case": "initial_mesh_has_eight_unique_full_empty_light_enabled_neighbors_without_loading_grant"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "case": "candidate_chunk::loading_neighbor_tests::neighbor_block_coordinate_overflow_and_small_output_limit_are_refused"
+    }
+  ]
+}

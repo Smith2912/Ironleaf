@@ -1,0 +1,250 @@
+"""Actual bounded settlement logic around synthetic failures; no Rust or network."""
+import ast
+import contextlib
+import ctypes
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from receipt_logic import EXPECTED_PHASES, EXPECTED_SOURCE, EXPECTED_TREE, encode_settlement, inventory_digest, parse_settlement
+
+HERE = Path(__file__).resolve().parent
+
+
+class OsProxy:
+    def __init__(self, environ):
+        self.environ = environ
+        self.WNOWAIT = 1
+
+    def __getattr__(self, name):
+        if name == "waitid":
+            return lambda *args: None
+        if name == "pidfd_open":
+            return lambda *args: os.open(os.devnull, os.O_RDONLY)
+        return getattr(os, name)
+
+
+class SettlementRegression(unittest.TestCase):
+    @staticmethod
+    def phase(label, code=0):
+        return {"label": label, "exit": code, "stop_confirmed": True,
+                "reader_eof": {"stdout": True, "stderr": True},
+                "readers_closed": True, "outputs_closed": True}
+
+    def test_real_nonzero_child_finalizes_actual_main_failure_path(self):
+        """Real child failure; Linux admission/process supervision is explicitly mocked."""
+        tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text(encoding="utf8"))
+        selected = [n for n in tree.body if isinstance(n, ast.FunctionDef) and
+                    n.name in {"require", "error_details", "emit_result", "sanitize_build_environment", "main"}]
+        self.assertEqual({n.name for n in selected}, {"require", "error_details", "emit_result", "sanitize_build_environment", "main"})
+        with tempfile.TemporaryDirectory() as tmp:
+            environ = dict(os.environ, SOURCE_DIR=tmp, RUNNER_TEMP=tmp)
+            env = dict(environ)
+            events = []
+            namespace = {"__file__": str(HERE / "qualify_nativefrontend26a5520.py"),
+                         "os": OsProxy(environ), "sys": SimpleNamespace(platform="linux", executable=sys.executable),
+                         "signal": SimpleNamespace(SIGCHLD=1, SIG_IGN=2, getsignal=lambda _: 0,
+                                                   pidfd_send_signal=lambda *args: None),
+                         "ctypes": SimpleNamespace(CDLL=lambda _: SimpleNamespace(prctl=lambda *args: 0)),
+                         "Path": Path, "hashlib": hashlib, "json": json, "time": __import__("time"),
+                         "shutil": SimpleNamespace(which=lambda _: "synthetic-rustup"),
+                         "canonical": __import__("receipt_logic").canonical,
+                         "encode_settlement": encode_settlement, "inventory_digest": inventory_digest,
+                         "MIB": 1024**2, "COMMIT": EXPECTED_SOURCE, "TREE": EXPECTED_TREE,
+                         "FILES": {}, "TESTS": (), "ENV": env, "events": events,
+                         "console_bytes": 0, "phase": "initialization", "result_emitted": False,
+                         "qualification_passed": False, "bookend": lambda: {"file": "c" * 40},
+                         "sample": lambda: None, "check_mock_evidence": lambda *_: None}
+
+            def run(label, argv, seconds, cwd=None):
+                if label in ("supervision-models", "bootstrap"):
+                    events.append(self.phase(label))
+                    return ""
+                self.assertEqual(label, "storage-check")
+                child = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", "raise SystemExit(23)"],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+                events.append(dict(self.phase(label, child.returncode), primary_failure={"type": "RuntimeError"}))
+                namespace["phase"] = label + ":running"
+                raise RuntimeError("real nonzero synthetic child")
+
+            namespace["run"] = run
+            exec(compile(ast.Module(body=selected, type_ignores=[]), "selected-actual-helper", "exec"), namespace)
+            captured = io.StringIO()
+            with contextlib.redirect_stdout(captured), self.assertRaisesRegex(RuntimeError, "real nonzero"):
+                namespace["main"]()
+            lines = captured.getvalue().splitlines()
+            parsed = parse_settlement(lines)
+            self.assertEqual(parsed["status"], "FAIL")
+            self.assertEqual([row["label"] for row in parsed["phases"]],
+                             ["supervision-models", "bootstrap", "storage-check"])
+            self.assertEqual(parsed["phases"][-1]["exit"], 23)
+            self.assertIs(parsed["phases"][-1]["stop_confirmed"], True)
+            self.assertIs(parsed["final"]["source_bookend_passed"], True)
+            self.assertEqual(parsed["final"]["source_before_sha256"], parsed["final"]["source_after_sha256"])
+            self.assertFalse(namespace["qualification_passed"])
+            self.assertTrue(all(len(line.encode("ascii")) <= 4096 for line in lines))
+
+    def test_actual_main_pass_and_late_clippy_failure_parse(self):
+        tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text(encoding="utf8"))
+        selected = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"require", "error_details", "emit_result", "sanitize_build_environment", "main"}]
+        for fail_clippy in (False, True):
+            with self.subTest(fail_clippy=fail_clippy), tempfile.TemporaryDirectory() as tmp:
+                environ = dict(os.environ, SOURCE_DIR=tmp, RUNNER_TEMP=tmp)
+                events=[]; receipt=__import__("receipt_logic")
+                namespace={"__file__":str(HERE / "qualify_nativefrontend26a5520.py"),
+                    "os":OsProxy(environ), "sys":SimpleNamespace(platform="linux", executable=sys.executable),
+                    "signal":SimpleNamespace(SIGCHLD=1,SIG_IGN=2,getsignal=lambda _:0,pidfd_send_signal=lambda *args:None),
+                    "ctypes":SimpleNamespace(CDLL=lambda _:SimpleNamespace(prctl=lambda *args:0)),
+                    "Path":Path,"hashlib":hashlib,"json":json,"time":time,
+                    "shutil":SimpleNamespace(which=lambda _:"synthetic-rustup"),
+                    "canonical":receipt.canonical,"encode_settlement":encode_settlement,
+                    "inventory_digest":inventory_digest,"unique_pairs":receipt.unique_pairs,
+                    "MIB":1024**2,"COMMIT":EXPECTED_SOURCE,"TREE":EXPECTED_TREE,
+                    "FILES":{},"TESTS":(),"ENV":dict(environ),"events":events,
+                    "console_bytes":0,"phase":"initialization","result_emitted":False,
+                    "qualification_passed":False,"bookend":lambda:{"file":"c"*40},
+                    "sample":lambda:None,"check_mock_evidence":lambda *_:None,
+                    "phase_bytes":lambda *_:b"synthetic", "accept_focused":lambda *_:None}
+                def run(label, argv, seconds, cwd=None):
+                    if fail_clippy and label == "storage-clippy":
+                        events.append(dict(self.phase(label,101),primary_failure={"type":"RuntimeError"}))
+                        namespace["phase"]=label+":running"
+                        raise RuntimeError("synthetic later clippy failure")
+                    events.append(self.phase(label))
+                namespace["run"]=run
+                exec(compile(ast.Module(body=selected,type_ignores=[]),"selected-actual-helper","exec"),namespace)
+                captured=io.StringIO()
+                with contextlib.redirect_stdout(captured):
+                    if fail_clippy:
+                        with self.assertRaisesRegex(RuntimeError,"later clippy"):namespace["main"]()
+                    else:namespace["main"]()
+                parsed=parse_settlement(captured.getvalue().splitlines())
+                self.assertEqual(parsed["status"],"FAIL" if fail_clippy else "PASS")
+                self.assertEqual([x["label"] for x in parsed["phases"]],list(EXPECTED_PHASES[:6] if fail_clippy else EXPECTED_PHASES))
+                self.assertEqual(namespace["qualification_passed"],not fail_clippy)
+                self.assertEqual(parsed["final"]["source"],EXPECTED_SOURCE)
+                self.assertEqual(parsed["final"]["tree"],EXPECTED_TREE)
+
+    def test_incomplete_duplicated_and_reordered_settlement_is_unknown(self):
+        record = {"status": "FAIL", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
+                  "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
+                  "source_before_count": 1, "source_after_count": 1, "source_bookend_passed": True,
+                  "events": [self.phase("supervision-models"), self.phase("bootstrap", 23)]}
+        lines = encode_settlement(record, "d" * 64, True)
+        self.assertEqual(parse_settlement(lines)["status"], "FAIL")
+        for malformed in (lines[:-1], lines[1:], [lines[1], lines[0], lines[2]],
+                          [lines[0], lines[0], lines[1], lines[2]], lines + [lines[-1]],
+                          [lines[0], lines[1], lines[2][:-1]], [lines[0], lines[2]]):
+            self.assertEqual(parse_settlement(malformed)["status"], "UNKNOWN")
+
+    def test_success_requires_every_phase_and_matching_source_bookends(self):
+        record = {"status": "PASS", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
+                  "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
+                  "source_before_count": 2, "source_after_count": 2, "source_bookend_passed": True,
+                  "events": [self.phase(label) for label in EXPECTED_PHASES]}
+        lines = encode_settlement(record, "d" * 64, True)
+        self.assertEqual(parse_settlement(lines)["status"], "PASS")
+        changed = dict(record, source_after_sha256="e" * 64)
+        self.assertEqual(parse_settlement(encode_settlement(changed, "d" * 64, True))["status"], "UNKNOWN")
+        incomplete = dict(record, events=record["events"][:-1])
+        self.assertEqual(parse_settlement(encode_settlement(incomplete, "d" * 64, True))["status"], "UNKNOWN")
+        contradictory = dict(record, failure={"type": "RuntimeError", "phase": "test", "message": "failed"})
+        self.assertEqual(parse_settlement(encode_settlement(contradictory, "d" * 64, True))["status"], "UNKNOWN")
+        output_error = dict(record, events=[*record["events"][:-1], dict(record["events"][-1], log_finalization_failure={"type": "OSError"})])
+        self.assertEqual(parse_settlement(encode_settlement(output_error, "d" * 64, True))["status"], "UNKNOWN")
+
+    def test_actual_run_closes_readers_and_reports_log_finalization_failure(self):
+        """Actual run/finalize_io with a real child; Linux PID/selector mechanisms mocked."""
+        tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text(encoding="utf8"))
+        selected = [n for n in tree.body if isinstance(n, ast.FunctionDef) and
+                    n.name in {"require", "error_details", "finalize_io", "run"}]
+        self.assertEqual({n.name for n in selected}, {"require", "error_details", "finalize_io", "run"})
+
+        class Selector:
+            def __init__(self): self.mapping = {}
+            def register(self, stream, _events, data): self.mapping[stream] = SimpleNamespace(fileobj=stream, data=data)
+            def unregister(self, stream): self.mapping.pop(stream)
+            def get_map(self): return self.mapping
+            def select(self, _timeout): return [(value, 1) for value in list(self.mapping.values())]
+            def close(self): self.mapping.clear()
+
+        for inject_error, exit_code in ((False, 23), (True, 23), (True, 0)):
+            with self.subTest(inject_error=inject_error, exit_code=exit_code), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp); (base / "evidence").mkdir(); children = []; events = []
+                def launch(argv, **kwargs):
+                    kwargs.pop("preexec_fn", None); kwargs.pop("start_new_session", None)
+                    child = subprocess.Popen(argv, **kwargs); children.append(child); return child
+                def processes():
+                    if not children:
+                        return {os.getpid(): (0, 0, "owner", "R", 0)}
+                    pid = children[-1].pid
+                    return {pid: (os.getpid(), pid, "child", "R", pid), os.getpid(): (0, 0, "owner", "R", 0)}
+                proxy = SimpleNamespace(SIG_BLOCK=0, SIG_SETMASK=1, SIGTERM=15, SIGINT=2,
+                                        pthread_sigmask=lambda *args: set())
+                stream = SimpleNamespace(stdout=SimpleNamespace(buffer=io.BytesIO()),
+                                         stderr=SimpleNamespace(buffer=io.BytesIO()), exc_info=sys.exc_info)
+                namespace = {"Path": Path, "os": os, "sys": stream, "time": time, "hashlib": hashlib,
+                             "signal": proxy, "subprocess": SimpleNamespace(Popen=launch, PIPE=subprocess.PIPE),
+                             "selectors": SimpleNamespace(DefaultSelector=Selector, EVENT_READ=1),
+                             "BASE": base, "SOURCE": base, "ENV": dict(os.environ), "MIB": 1024**2,
+                             "EVIDENCE": 32 * 1024**2, "events": events, "known": {}, "ancestry": {},
+                             "console_bytes": 0, "phase": "init", "supervisor_identity": None,
+                             "sample": lambda: None, "headroom": lambda: 1024**3, "allocated": lambda _: 0,
+                             "processes": processes, "launch_identity": lambda _: (os.getpid(), "owner"),
+                             "owned_snapshot": lambda *args: {}, "peek_exit": lambda child: child.poll(),
+                             "stop": lambda child, _group: child.wait(timeout=3)}
+                exec(compile(ast.Module(body=selected, type_ignores=[]), "selected-real-run", "exec"), namespace)
+                patcher = mock.patch.object(Path, "read_bytes", side_effect=OSError("synthetic log read failure")) if inject_error else contextlib.nullcontext()
+                argv = [sys.executable, "-I", "-S", "-B", "-c",
+                        f"import sys; print('out'); print('err', file=sys.stderr); raise SystemExit({exit_code})"]
+                error_type = OSError if exit_code == 0 else RuntimeError
+                with patcher, self.assertRaises(error_type):
+                    namespace["run"]("storage-check", argv, 10)
+                row = events[0]
+                self.assertEqual(row["exit"], exit_code)
+                self.assertTrue(row["stop_confirmed"])
+                self.assertEqual(row["reader_eof"], {"stdout": True, "stderr": True})
+                self.assertTrue(row["readers_closed"])
+                self.assertTrue(row["outputs_closed"])
+                result = {"status": "FAIL", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
+                          "events": [self.phase("supervision-models"), self.phase("bootstrap"), row]}
+                receipt = parse_settlement(encode_settlement(result, "d" * 64, True))
+                self.assertEqual(receipt["status"], "FAIL")
+                self.assertEqual(receipt["phases"][-1]["readers_closed"], True)
+                if inject_error:
+                    self.assertEqual(row["log_finalization_failure"]["type"], "OSError")
+                    self.assertEqual(receipt["phases"][-1]["output_failure_type"], "OSError")
+                else:
+                    self.assertNotIn("log_finalization_failure", row)
+                    self.assertEqual(receipt["phases"][-1]["output_failure_type"], "")
+
+    def test_errexit_keeps_settlement_emitted_before_nonzero_exit(self):
+        bash = shutil.which("bash") or ("C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else None)
+        if not bash or not Path(bash).is_file():
+            self.skipTest("bash unavailable")
+        record = {"status": "FAIL", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE, "events": []}
+        payload = "\n".join(encode_settlement(record, "d" * 64, False))
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "emit_then_fail.py"
+            script.write_text("import sys\nprint(" + repr(payload) + ", flush=True)\nraise SystemExit(23)\n", encoding="utf8")
+            env = dict(os.environ, SETTLEMENT_PYTHON=sys.executable, SETTLEMENT_SCRIPT=str(script))
+            child = subprocess.run([bash, "--noprofile", "--norc", "-e", "-c",
+                                    '"$SETTLEMENT_PYTHON" "$SETTLEMENT_SCRIPT"'],
+                                   env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(child.returncode, 23, child.stderr)
+            self.assertEqual(parse_settlement(child.stdout.splitlines())["status"], "FAIL")
+
+
+if __name__ == "__main__":
+    unittest.main()
