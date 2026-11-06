@@ -48,12 +48,16 @@ type AE = AuthorityError;
 /// Implementations expose no mutable host, replacement or snapshot-adoption API.
 /// The driver alone owns time, framing, replay and complete output reservation.
 pub trait SessionAuthority: core::fmt::Debug {
+    /// Apply a controlled inventory operation through this authority and its
+    /// peer. Implementers must preserve their admission and mutation checks.
     fn apply_controlled_peer_inventory(
         &mut self,
         peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
         input: ironleaf_integration::peer_inventory::ControlledPeerInput<'_>,
         context: ironleaf_integration::peer_inventory::ControlledPeerContext<'_>,
     ) -> Result<Result<ironleaf_integration::peer_inventory::ControlledPeerTransition, ironleaf_integration::peer_inventory::ControlledPeerError>, AE>;
+    /// Apply a legacy inventory or drop operation through this authority.
+    /// Implementers must preserve their admission and mutation checks.
     fn apply_legacy_peer_inventory(
         &mut self,
         peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,

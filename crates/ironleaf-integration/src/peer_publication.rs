@@ -1,7 +1,7 @@
 //! Finite encoded publication plans for the in-progress peer owner.
 //!
 //! These plans do not reserve a peer, authorize an action, commit a model or
-//! frame/deliver output. This source leaf is not registered in the crate yet.
+//! frame or deliver output.
 use ironleaf_java::{
     gameplay::{self, ClientboundGameplay, GameplayError, GameplayLimits},
     gameplay_inventory::{self, InventoryCodecError, ContainerContent, ContainerContentEnvelope, ContainerSlot, InventoryLimits, InventoryPayload, InventoryStack},
