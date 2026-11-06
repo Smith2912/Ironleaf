@@ -257,7 +257,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 .pickup_intent(ground_id)
                 .map_err(authority_motion)?;
             let state = self
-                .inventory_state
+                .peer.inventory_state
                 .checked_add(1)
                 .ok_or(GameplaySliceError::CounterOverflow)?;
             let cursor = self.host.cursor();
@@ -327,7 +327,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     self.visible_drops[self.visible_count] = 0;
                 }
             }
-            self.inventory_state = state;
+            self.peer.inventory_state = state;
             self.install(&packets[..length]);
             return Ok(true);
         }
@@ -429,7 +429,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let mut published = None;
         if report.tool.is_some() {
             let next_state = self
-                .inventory_state
+                .peer.inventory_state
                 .checked_add(1)
                 .ok_or(GameplaySliceError::CounterOverflow)?;
             packets[0] = OutputPacket::entity(E::Bundle)?;
@@ -469,7 +469,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             }
         }
         if let Some(state) = state {
-            self.inventory_state = state;
+            self.peer.inventory_state = state;
         }
         if let Some(id) = published {
             self.visible_drops[self.visible_count] = id;
@@ -563,7 +563,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .transpose()?;
         let inventory = if value.action >= 4 {
             let state = self
-                .inventory_state
+                .peer.inventory_state
                 .checked_add(1)
                 .ok_or(GameplaySliceError::CounterOverflow)?;
             Some((state, self.snapshot(state, self.count()?)?))
@@ -713,7 +713,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             self.last_mining_action = Some(trace);
             self.mining_actions = self.mining_actions.saturating_add(1);
         }
-        if self.queued != 0 {
+        if self.peer.queued != 0 {
             return Ok(GameplayReport::Action {
                 sequence: value.sequence,
                 result,
@@ -726,7 +726,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             count += 1;
         }
         if let Some((state, packet)) = inventory {
-            self.inventory_state = state;
+            self.peer.inventory_state = state;
             packets[count] = packet;
             count += 1;
         }
@@ -978,8 +978,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         }
         self.visible_drops = visible;
         self.visible_count = visible_count;
-        self.inventory_state = next.state_id();
-        *self.inventory_clicks = InventoryClickHistory::EMPTY;
+        self.peer.inventory_state = next.state_id();
+        *self.peer.inventory_clicks = InventoryClickHistory::EMPTY;
         self.install(&packets[..count]);
         Ok(event.map(
             |world| ironleaf_integration::fractional_survival::FractionalAction {
@@ -1207,7 +1207,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             || context != ControlledMenuContext::Player
             || self.teleport.pending().is_some()
             || self.close_pending
-            || self.inventory_drag.is_some()
+            || self.peer.inventory_drag.is_some()
         {
             // Preserve the pending correction/menu/gesture and all legitimate
             // inventory, mining and sequence custody. No publication on refusal.
@@ -1275,7 +1275,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             {
                 // Correction derives from current authoritative cells, never the
                 // intended replacement. Sequence publication follows encoding.
-                let inventory = self.snapshot(self.inventory_state, self.count()?)?;
+                let inventory = self.snapshot(self.peer.inventory_state, self.count()?)?;
                 let hit = self
                     .block_id(support)
                     .map(|id| self.update(value.packed_position, id))
@@ -1337,8 +1337,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         publication.commit();
         receipt.commit();
         self.sequence.cancel_mining();
-        self.inventory_state = next.state_id();
-        *self.inventory_clicks = InventoryClickHistory::EMPTY;
+        self.peer.inventory_state = next.state_id();
+        *self.peer.inventory_clicks = InventoryClickHistory::EMPTY;
         self.install(&[open, inventory]);
         Ok(GameplayReport::Action {
             sequence,

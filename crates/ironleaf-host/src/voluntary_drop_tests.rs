@@ -173,29 +173,29 @@ fn drop_output_failure_keeps_all_owners_history_drag_and_mining_unchanged() -> R
     success(act(&mut owner, 0, 5)?)?;
     drain(&mut owner);
     let before = state(&owner)?;
-    let history = *owner.inventory_clicks;
+    let history = *owner.peer.inventory_clicks;
     let complete_history = format!("{history:?}");
     owner.limits.inventory.maximum_payload_bytes = 0;
     assert!(send(&mut owner, action(4, 0)?).is_err());
     assert_eq!(state(&owner)?, before);
-    assert_eq!(owner.inventory_clicks.length, history.length);
-    assert_eq!(format!("{:?}", owner.inventory_clicks), complete_history);
+    assert_eq!(owner.peer.inventory_clicks.length, history.length);
+    assert_eq!(format!("{:?}", owner.peer.inventory_clicks), complete_history);
     owner.limits = limits();
     click(&mut owner, 40, 0, 0, &[(40, None)], material(2))?;
     click(&mut owner, -999, 0, 5, &[], material(2))?;
     let before = state(&owner)?;
-    let drag = owner.inventory_drag.ok_or("drag")?;
+    let drag = owner.peer.inventory_drag.ok_or("drag")?;
     owner.limits.inventory.maximum_payload_bytes = 0;
     let outside = click_bytes(owner.inventory_state(), -999, 0, 0, &[], None);
     assert!(owner.trusted_payload(0x12, &outside).is_err());
     assert_eq!(state(&owner)?, before);
     assert_eq!(
-        owner.inventory_drag.ok_or("retained drag")?.targets,
+        owner.peer.inventory_drag.ok_or("retained drag")?.targets,
         drag.targets
     );
     owner.limits = limits();
     refusal(&mut owner, &outside, InventoryRefusal::DragInterrupted)?;
-    assert!(owner.inventory_drag.is_none());
+    assert!(owner.peer.inventory_drag.is_none());
     click(&mut owner, -999, 0, 0, &[], None)?;
     assert_eq!(ground_units(&owner), 2);
     Ok(())

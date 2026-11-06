@@ -329,31 +329,31 @@ fn failed_offhand_output_preserves_pending_mining_history_drag_and_all_revisions
     let pending = progress(&owner)?.pending_finish();
     assert!(pending.is_some());
     click(&mut owner, -999, 0, 5, &[], material(1))?;
-    let history = format!("{:?}", owner.inventory_clicks);
-    let drag = format!("{:?}", owner.inventory_drag);
+    let history = format!("{:?}", owner.peer.inventory_clicks);
+    let drag = format!("{:?}", owner.peer.inventory_drag);
     let before = state(&owner)?;
     owner.limits.inventory.maximum_payload_bytes = 1;
     assert!(send(&mut owner, ordinary(1, 3)?).is_err());
     assert_eq!(state(&owner)?, before);
     assert_eq!(progress(&owner)?.pending_finish(), pending);
-    assert_eq!(format!("{:?}", owner.inventory_clicks), history);
-    assert_eq!(format!("{:?}", owner.inventory_drag), drag);
+    assert_eq!(format!("{:?}", owner.peer.inventory_clicks), history);
+    assert_eq!(format!("{:?}", owner.peer.inventory_drag), drag);
     owner.limits = limits();
     // Current state127 fits exactly. Candidate state128 has a longer VarInt,
     // while offhand2 ->1 retains the same item/count widths. Thus the current
     // reconciliation encodes successfully and the prepared success snapshot
     // fails only after world/debit/motion/ledger/menu have all been staged.
-    owner.inventory_state = 127;
+    owner.peer.inventory_state = 127;
     let current_size = owner.snapshot(127, 0).map_err(show)?.as_bytes().len();
     owner.limits.inventory.maximum_payload_bytes = current_size;
     let before = state(&owner)?;
     assert!(send(&mut owner, ordinary(1, 3)?).is_err());
     assert_eq!(state(&owner)?, before);
     assert_eq!(progress(&owner)?.pending_finish(), pending);
-    assert_eq!(format!("{:?}", owner.inventory_clicks), history);
-    assert_eq!(format!("{:?}", owner.inventory_drag), drag);
+    assert_eq!(format!("{:?}", owner.peer.inventory_clicks), history);
+    assert_eq!(format!("{:?}", owner.peer.inventory_drag), drag);
     owner.limits = limits();
-    owner.inventory_state = i32::MAX;
+    owner.peer.inventory_state = i32::MAX;
     let before = state(&owner)?;
     assert!(matches!(
         send(&mut owner, ordinary(1, 3)?),
@@ -361,12 +361,12 @@ fn failed_offhand_output_preserves_pending_mining_history_drag_and_all_revisions
     ));
     assert_eq!(state(&owner)?, before);
     assert_eq!(progress(&owner)?.pending_finish(), pending);
-    owner.inventory_state = 127;
+    owner.peer.inventory_state = 127;
     success(send(&mut owner, ordinary(1, 3)?).map_err(show)?)?;
     drain(&mut owner);
     assert_eq!(progress(&owner)?.attempt(), None);
     assert_eq!(progress(&owner)?.pending_finish(), None);
-    assert!(owner.inventory_drag.is_none());
+    assert!(owner.peer.inventory_drag.is_none());
     assert_eq!(owner.inventory_state(), 128);
     assert_eq!(
         owner.host().actor().map_err(show)?.inventory.slots()[40].map(Stack::count),

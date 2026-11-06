@@ -223,7 +223,7 @@ fn collect_place_cycle_cannot_replay_a_previous_semantic_collection() -> Result<
         ));
         drain(&mut owner);
     }
-    assert_eq!(owner.inventory_clicks.length, 5);
+    assert_eq!(owner.peer.inventory_clicks.length, 5);
     refused(&mut owner, &collect, InventoryRefusal::Replay)?;
     refused(
         &mut owner,
@@ -251,14 +251,14 @@ fn collect_output_failure_retains_candidate_and_history_then_retry_commits_once(
         material(8),
     );
     let before = state(&owner)?;
-    let history = format!("{:?}", owner.inventory_clicks);
+    let history = format!("{:?}", owner.peer.inventory_clicks);
     owner.limits.inventory.maximum_payload_bytes = 1;
     assert!(matches!(
         owner.trusted_payload(0x12, &bytes),
         Err(GameplaySliceError::Inventory(_))
     ));
     assert_eq!(state(&owner)?, before);
-    assert_eq!(format!("{:?}", owner.inventory_clicks), history);
+    assert_eq!(format!("{:?}", owner.peer.inventory_clicks), history);
     owner.limits = limits();
     assert!(matches!(
         owner.trusted_payload(0x12, &bytes).map_err(show)?,
@@ -275,20 +275,20 @@ fn collection_interrupts_drag_on_a_separate_publication_before_any_transfer() ->
 {
     let mut owner = prepared(64, &[(9, 2)], 2)?;
     click(&mut owner, -999, 0, 5, &[], material(2))?;
-    assert!(owner.inventory_drag.is_some());
+    assert!(owner.peer.inventory_drag.is_some());
     let bytes = click_bytes(owner.inventory_state(), 39, 0, 6, &[(9, None)], material(4));
     let before = state(&owner)?;
-    let drag = format!("{:?}", owner.inventory_drag);
+    let drag = format!("{:?}", owner.peer.inventory_drag);
     owner.limits.inventory.maximum_payload_bytes = 1;
     assert!(matches!(
         owner.trusted_payload(0x12, &bytes),
         Err(GameplaySliceError::Inventory(_))
     ));
     assert_eq!(state(&owner)?, before);
-    assert_eq!(format!("{:?}", owner.inventory_drag), drag);
+    assert_eq!(format!("{:?}", owner.peer.inventory_drag), drag);
     owner.limits = limits();
     refused(&mut owner, &bytes, InventoryRefusal::DragInterrupted)?;
-    assert!(owner.inventory_drag.is_none());
+    assert!(owner.peer.inventory_drag.is_none());
     click(&mut owner, 39, 0, 6, &[(9, None)], material(4))?;
     Ok(())
 }

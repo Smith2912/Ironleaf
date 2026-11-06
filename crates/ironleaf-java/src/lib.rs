@@ -29,6 +29,7 @@ pub mod profile;
 pub mod section_wire;
 pub mod session;
 pub mod session_response_body;
+pub mod shared_fanout;
 pub mod status;
 pub mod stream;
 pub mod teleport;

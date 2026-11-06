@@ -20,7 +20,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         if let Some(reason) = self.inventory_base_refusal(request.state_id) {
             return self.refuse_inventory(reason);
         }
-        if self.inventory_drag.is_some() {
+        if self.peer.inventory_drag.is_some() {
             return self.refuse_inventory(InventoryRefusal::DragInterrupted);
         }
         let (source, all) = if request.slot == -999 && matches!(request.mode, 0 | 1) {
@@ -44,7 +44,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         request: Option<&play_inventory_request::InventoryRequest>,
     ) -> Result<GameplayReport, GameplaySliceError> {
         let state = self
-            .inventory_state
+            .peer.inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let actor = self
@@ -70,17 +70,17 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         } else {
             stack.map_or(0, |stack| if all { stack.count() } else { 1 })
         };
-        let current = request.is_none_or(|request| request.state_id == self.inventory_state);
+        let current = request.is_none_or(|request| request.state_id == self.peer.inventory_state);
         let mut history = if current {
             InventoryClickHistory::EMPTY
         } else {
-            *self.inventory_clicks
+            *self.peer.inventory_clicks
         };
         let mapping = self.mapping;
         let tool = self.tool;
         if count == 0 {
             let key = InventoryClickKey {
-                base_state: request.map_or(self.inventory_state, |request| request.state_id),
+                base_state: request.map_or(self.peer.inventory_state, |request| request.state_id),
                 action: InventoryClickAction::Drop { source, count },
                 owned_slots: owned_slots as u8,
                 slots: before_slots,
@@ -117,8 +117,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 });
                 history.length += 1;
             }
-            *self.inventory_clicks = history;
-            self.inventory_state = state;
+            *self.peer.inventory_clicks = history;
+            self.peer.inventory_state = state;
             self.install(&[packet]);
             return Ok(GameplayReport::InventoryApplied { state_id: state });
         }
@@ -146,7 +146,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let mut slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
         slots[..owned_slots].copy_from_slice(candidate.inventory().slots());
         let key = InventoryClickKey {
-            base_state: request.map_or(self.inventory_state, |request| request.state_id),
+            base_state: request.map_or(self.peer.inventory_state, |request| request.state_id),
             action: InventoryClickAction::Drop { source, count },
             owned_slots: owned_slots as u8,
             slots,
@@ -196,8 +196,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         self.visible_drops[self.visible_count] = item.id;
         self.visible_count += 1;
         self.sequence.cancel_mining();
-        *self.inventory_clicks = history;
-        self.inventory_state = state;
+        *self.peer.inventory_clicks = history;
+        self.peer.inventory_state = state;
         self.install(&packets);
         Ok(GameplayReport::InventoryApplied { state_id: state })
     }

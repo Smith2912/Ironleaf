@@ -687,6 +687,51 @@ struct ControlledProtocol {
     bindings: FiniteSurvivalBindings,
     wire: MenuWireDeclaration,
 }
+/// Peer-local inventory and output custody; it owns no world or actor authority.
+#[derive(Debug)]
+struct PeerProtocol {
+    inventory_state: i32,
+    inventory_clicks: InventoryClickHistoryOwner,
+    inventory_drag: Option<InventoryDrag>,
+    outbox: [OutputPacket; OUTBOX_SLOTS],
+    queued: usize,
+}
+/// Exclusive private reservation for one already-encoded inventory response.
+/// It grants no transport, session or cross-peer authority.
+#[must_use]
+struct PreparedPeerInventoryOutput<'a> {
+    peer: &'a mut PeerProtocol,
+    packet: OutputPacket,
+    history: InventoryClickHistory,
+    state: i32,
+}
+impl PeerProtocol {
+    fn reserve_inventory_output(
+        &mut self,
+        packet: OutputPacket,
+        history: InventoryClickHistory,
+        state: i32,
+    ) -> Result<PreparedPeerInventoryOutput<'_>, GameplaySliceError> {
+        if self.queued != 0 {
+            return Err(GameplaySliceError::OutputPending);
+        }
+        Ok(PreparedPeerInventoryOutput {
+            peer: self,
+            packet,
+            history,
+            state,
+        })
+    }
+}
+impl PreparedPeerInventoryOutput<'_> {
+    fn commit(self) {
+        *self.peer.inventory_clicks = self.history;
+        self.peer.inventory_state = self.state;
+        self.peer.inventory_drag = None;
+        self.peer.outbox[0] = self.packet;
+        self.peer.queued = 1;
+    }
+}
 #[derive(Debug)]
 pub struct GameplaySlice<A: SessionAuthority = OwnedSliceAuthority> {
     // Historical witness: later success does not erase the last refusal; this
@@ -708,16 +753,12 @@ pub struct GameplaySlice<A: SessionAuthority = OwnedSliceAuthority> {
     rotation: [f32; 2],
     flags: u8,
     selected: u8,
-    inventory_state: i32,
-    inventory_clicks: InventoryClickHistoryOwner,
-    inventory_drag: Option<InventoryDrag>,
+    peer: PeerProtocol,
     last_inventory_refusal: Option<InventoryRefusal>,
     last_inventory_refusal_request: Option<InventoryRefusalRequest>,
     inventory_refusals: u16,
     close_pending: bool,
     inputs: u32,
-    outbox: [OutputPacket; OUTBOX_SLOTS],
-    queued: usize,
 }
 #[derive(Debug)]
 enum Locomotion {
@@ -899,8 +940,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         )?;
         owner.player_entity = player_entity;
         if let Some(open) = recovery_open {
-            let inventory = owner.outbox[0];
-            let selected = owner.outbox[1];
+            let inventory = owner.peer.outbox[0];
+            let selected = owner.peer.outbox[1];
             owner.install(&[open, inventory, selected]);
         }
         Ok(owner)
@@ -992,8 +1033,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         candidate.commit();
         publication.commit();
         self.sequence.cancel_mining();
-        self.inventory_state = next.state_id();
-        *self.inventory_clicks = InventoryClickHistory::EMPTY;
+        self.peer.inventory_state = next.state_id();
+        *self.peer.inventory_clicks = InventoryClickHistory::EMPTY;
         self.close_pending = false;
         if let Some(close) = close {
             self.install(&[close, content]);
@@ -1021,7 +1062,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         if request.mode == 5 {
             return self.controlled_drag_request(request, &before);
         }
-        if self.inventory_drag.is_some() {
+        if self.peer.inventory_drag.is_some() {
             return self.refuse_inventory(InventoryRefusal::DragInterrupted);
         }
         let role = usize::try_from(request.slot)
@@ -1118,27 +1159,27 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let unchanged = request.changed_mask == 0
             && request.carried == Self::controlled_prediction(before.cursor());
         if phase == 0 {
-            if self.inventory_drag.is_some() || !unchanged {
+            if self.peer.inventory_drag.is_some() || !unchanged {
                 return self.refuse_inventory(InventoryRefusal::DragPhase);
             }
-            self.inventory_drag = Some(InventoryDrag {
+            self.peer.inventory_drag = Some(InventoryDrag {
                 policy,
                 targets: DistributionTargets::EMPTY,
                 inventory_revision: model_request.menu_revision,
-                wire_state: self.inventory_state,
+                wire_state: self.peer.inventory_state,
                 cursor,
                 started_tick: self.locomotion.tick(),
                 controlled: Some((model_request, identity)),
             });
             return Ok(GameplayReport::InventoryDragCollected { targets: 0 });
         }
-        let Some(mut drag) = self.inventory_drag else {
+        let Some(mut drag) = self.peer.inventory_drag else {
             return self.refuse_inventory(InventoryRefusal::DragPhase);
         };
         if drag.policy != policy
             || drag.controlled != Some((model_request, identity))
             || drag.inventory_revision != model_request.menu_revision
-            || drag.wire_state != self.inventory_state
+            || drag.wire_state != self.peer.inventory_state
             || drag.cursor != cursor
             || self.locomotion.tick().saturating_sub(drag.started_tick)
                 > MAXIMUM_INVENTORY_DRAG_TICKS
@@ -1180,7 +1221,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             drag.targets
                 .insert(slot)
                 .map_err(|_| GameplaySliceError::Mapping)?;
-            self.inventory_drag = Some(drag);
+            self.peer.inventory_drag = Some(drag);
             return Ok(GameplayReport::InventoryDragCollected {
                 targets: drag.targets.len() as u8,
             });
@@ -1215,11 +1256,11 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             &ControlledMenuProjection,
         )>,
     ) -> Result<GameplayReport, GameplaySliceError> {
-        let current = click.is_none_or(|(request, _)| request.state_id == self.inventory_state);
+        let current = click.is_none_or(|(request, _)| request.state_id == self.peer.inventory_state);
         let mut history = if current {
             InventoryClickHistory::EMPTY
         } else {
-            *self.inventory_clicks
+            *self.peer.inventory_clicks
         };
         if click.is_some() && history.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
             return self.refuse_inventory(InventoryRefusal::HistoryExhausted);
@@ -1322,9 +1363,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         candidate.commit();
         publication.commit();
         self.sequence.cancel_mining();
-        self.inventory_drag = None;
-        *self.inventory_clicks = history;
-        self.inventory_state = next.state_id();
+        self.peer.inventory_drag = None;
+        *self.peer.inventory_clicks = history;
+        self.peer.inventory_state = next.state_id();
         self.install(&[packet]);
         Ok(GameplayReport::InventoryApplied {
             state_id: next.state_id(),
@@ -1393,16 +1434,18 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             rotation: [0.0; 2],
             flags: 0,
             selected: 0,
-            inventory_state: 0,
-            inventory_clicks,
-            inventory_drag: None,
+            peer: PeerProtocol {
+                inventory_state: 0,
+                inventory_clicks,
+                inventory_drag: None,
+                outbox: [OutputPacket::EMPTY; OUTBOX_SLOTS],
+                queued: 0,
+            },
             last_inventory_refusal: None,
             last_inventory_refusal_request: None,
             inventory_refusals: 0,
             close_pending: false,
             inputs: 0,
-            outbox: [OutputPacket::EMPTY; OUTBOX_SLOTS],
-            queued: 0,
         };
         let count = owner.count()?;
         let initial_state = owner
@@ -1421,7 +1464,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let selected = OutputPacket::inventory(&InventoryPayload::Selected(0), limits.inventory)?;
         OutputPacket::gameplay(ClientboundGameplay::Acknowledgement(0), limits.gameplay)?;
         let mut owner = owner;
-        owner.inventory_state = initial_state;
+        owner.peer.inventory_state = initial_state;
         owner.install(&[snapshot, selected]);
         Ok(owner)
     }
@@ -1452,7 +1495,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     }
     pub(crate) fn trusted_ground_input(&mut self, flags: u8) -> Result<(), GameplaySliceError> {
         self.host.check_mutation().map_err(authority_motion)?;
-        if self.queued != 0 {
+        if self.peer.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
         if self.inputs >= self.host.policy().model_inputs() {
@@ -1472,7 +1515,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     }
     pub(crate) fn trusted_sprint(&mut self, active: bool) -> Result<(), GameplaySliceError> {
         self.host.check_mutation().map_err(authority_motion)?;
-        if self.queued != 0 {
+        if self.peer.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
         if self.inputs >= self.host.policy().model_inputs() {
@@ -1550,7 +1593,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         self.selected
     }
     pub fn inventory_state(&self) -> i32 {
-        self.inventory_state
+        self.peer.inventory_state
     }
     /// Historical fixed category only; no item contents or client hashes.
     pub fn last_inventory_refusal(&self) -> Option<InventoryRefusal> {
@@ -1572,7 +1615,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         self.teleport.pending()
     }
     pub fn queued_outputs(&self) -> usize {
-        self.queued
+        self.peer.queued
     }
     /// An already reserved trusted interval still owes its physics portion.
     /// This flag is not loading, network receipt or an additional elapsed tick.
@@ -1583,13 +1626,13 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         self.last_movement_refusal
     }
     pub fn pop_output(&mut self) -> Option<OutputPacket> {
-        if self.queued == 0 {
+        if self.peer.queued == 0 {
             return None;
         }
-        let first = self.outbox[0];
-        self.outbox.copy_within(1..self.queued, 0);
-        self.queued -= 1;
-        self.outbox[self.queued] = OutputPacket::EMPTY;
+        let first = self.peer.outbox[0];
+        self.peer.outbox.copy_within(1..self.peer.queued, 0);
+        self.peer.queued -= 1;
+        self.peer.outbox[self.peer.queued] = OutputPacket::EMPTY;
         Some(first)
     }
     pub fn network_input(&self, input: &[u8]) -> Result<(), NetworkRefusal> {
@@ -1602,9 +1645,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         // Private callers only: empty queue and fixed <=8 packet plans preflighted.
         // Any published correction or other response interrupts item-free drag
         // intent. Output preparation failure never reaches this publication.
-        self.inventory_drag = None;
-        self.outbox[..packets.len()].copy_from_slice(packets);
-        self.queued = packets.len();
+        self.peer.inventory_drag = None;
+        self.peer.outbox[..packets.len()].copy_from_slice(packets);
+        self.peer.queued = packets.len();
     }
     fn count(&self) -> Result<u8, GameplaySliceError> {
         if let Some(controlled) = &self.controlled {
@@ -1771,7 +1814,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             };
         }
         let state = self
-            .inventory_state
+            .peer.inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let mapping = self.mapping;
@@ -1790,7 +1833,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             candidate.cursor(),
         )?;
         candidate.commit();
-        self.inventory_state = state;
+        self.peer.inventory_state = state;
         self.install(&[packet]);
         Ok(GameplayReport::InventoryApplied { state_id: state })
     }
@@ -1808,7 +1851,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             self.last_inventory_refusal = Some(InventoryRefusal::DeferredClose);
             self.inventory_refusals = self.inventory_refusals.saturating_add(1);
             return Ok(GameplayReport::InventoryRefused {
-                state_id: self.inventory_state,
+                state_id: self.peer.inventory_state,
                 reason: InventoryRefusal::DeferredClose,
             });
         }
@@ -1868,26 +1911,26 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         }
         // A non-drag input interrupts an active gesture without collecting on
         // that same input. Correction preflight still precedes interruption.
-        if request.mode == 6 && self.inventory_drag.is_some() {
+        if request.mode == 6 && self.peer.inventory_drag.is_some() {
             return self.refuse_inventory(InventoryRefusal::DragInterrupted);
         }
         self.transact_click(
             action,
             &request,
-            request.state_id == self.inventory_state,
+            request.state_id == self.peer.inventory_state,
             matches!(request.mode, 1 | 6) || matches!(action, InventoryAction::SwapOffhand { .. }),
         )
     }
     fn inventory_base_refusal(&self, state: i32) -> Option<InventoryRefusal> {
-        if state == self.inventory_state {
+        if state == self.peer.inventory_state {
             None
-        } else if state > self.inventory_state {
+        } else if state > self.peer.inventory_state {
             Some(InventoryRefusal::FutureState)
-        } else if !self.inventory_clicks.continues(self.inventory_state)
-            || !self.inventory_clicks.knows_base(state)
+        } else if !self.peer.inventory_clicks.continues(self.peer.inventory_state)
+            || !self.peer.inventory_clicks.knows_base(state)
         {
             Some(InventoryRefusal::UnknownOrExpiredState)
-        } else if self.inventory_clicks.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
+        } else if self.peer.inventory_clicks.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
             Some(InventoryRefusal::HistoryExhausted)
         } else {
             None
@@ -1917,26 +1960,26 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         if phase == 0 {
             // Start/end do not select a destination. Accept the structurally
             // decoded sentinel or menu scalar without inventing a -999-only rule.
-            if self.inventory_drag.is_some() || !unchanged_prediction {
+            if self.peer.inventory_drag.is_some() || !unchanged_prediction {
                 return self.refuse_inventory(InventoryRefusal::DragPhase);
             }
-            self.inventory_drag = Some(InventoryDrag {
+            self.peer.inventory_drag = Some(InventoryDrag {
                 policy,
                 targets: DistributionTargets::EMPTY,
                 inventory_revision: self.host.inventory_session_revision(),
-                wire_state: self.inventory_state,
+                wire_state: self.peer.inventory_state,
                 cursor,
                 started_tick: self.locomotion.tick(),
                 controlled: None,
             });
             return Ok(GameplayReport::InventoryDragCollected { targets: 0 });
         }
-        let Some(mut drag) = self.inventory_drag else {
+        let Some(mut drag) = self.peer.inventory_drag else {
             return self.refuse_inventory(InventoryRefusal::DragPhase);
         };
         if drag.policy != policy
             || drag.inventory_revision != self.host.inventory_session_revision()
-            || drag.wire_state != self.inventory_state
+            || drag.wire_state != self.peer.inventory_state
             || drag.cursor != cursor
             || self.locomotion.tick().saturating_sub(drag.started_tick)
                 > MAXIMUM_INVENTORY_DRAG_TICKS
@@ -1966,7 +2009,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             if drag.targets.insert(slot).is_err() {
                 return Err(GameplaySliceError::Mapping);
             }
-            self.inventory_drag = Some(drag);
+            self.peer.inventory_drag = Some(drag);
             return Ok(GameplayReport::InventoryDragCollected {
                 targets: drag.targets.len() as u8,
             });
@@ -1980,7 +2023,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 policy,
             },
             request,
-            request.state_id == self.inventory_state,
+            request.state_id == self.peer.inventory_state,
             true,
         )
     }
@@ -1992,7 +2035,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         self.last_inventory_refusal = Some(reason);
         self.inventory_refusals = self.inventory_refusals.saturating_add(1);
         Ok(GameplayReport::InventoryRefused {
-            state_id: self.inventory_state,
+            state_id: self.peer.inventory_state,
             reason,
         })
     }
@@ -2011,7 +2054,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         require_prediction: bool,
     ) -> Result<GameplayReport, GameplaySliceError> {
         let state = self
-            .inventory_state
+            .peer.inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let before = self
@@ -2032,7 +2075,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let mut history = if current {
             InventoryClickHistory::EMPTY
         } else {
-            *self.inventory_clicks
+            *self.peer.inventory_clicks
         };
         let candidate = self
             .host
@@ -2084,11 +2127,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             published_state: state,
         });
         history.length += 1;
-        // All output and history admission preceded either publication.
+        // Reserve this peer's existing fixed outbox and history before model publication.
+        let reserved = self.peer.reserve_inventory_output(packet, history, state)?;
         candidate.commit();
-        *self.inventory_clicks = history;
-        self.inventory_state = state;
-        self.install(&[packet]);
+        reserved.commit();
         Ok(GameplayReport::InventoryApplied { state_id: state })
     }
     fn prediction_matches(
@@ -2514,7 +2556,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         Ok(count != 0)
     }
     pub fn tick(&mut self) -> Result<bool, GameplaySliceError> {
-        if self.queued != 0 {
+        if self.peer.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
         // A new scheduler call cannot turn an unfinished interval into another
@@ -2607,7 +2649,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let Some(owed) = owed else {
             return Ok(false);
         };
-        if self.queued != 0 {
+        if self.peer.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
         let current = self.owned_motion_stamp()?;
@@ -2628,7 +2670,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     /// is caller-owned payload custody, not proof of delivery or login admission.
     pub fn queue_initial_position(&mut self) -> Result<i32, GameplaySliceError> {
         self.host.check_mutation().map_err(authority_motion)?;
-        if self.queued != 0 {
+        if self.peer.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
         if matches!(self.locomotion, Locomotion::Motion(_)) {
@@ -2952,7 +2994,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         if let Err(error) = decision {
             let inventory = if value.action >= 4 {
                 let state = self
-                    .inventory_state
+                    .peer.inventory_state
                     .checked_add(1)
                     .ok_or(GameplaySliceError::CounterOverflow)?;
                 Some((state, self.snapshot(state, self.count()?)?))
@@ -2966,7 +3008,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             let mut packets = [OutputPacket::EMPTY; 2];
             let mut length = 0;
             if let Some((state, _)) = inventory {
-                self.inventory_state = state;
+                self.peer.inventory_state = state;
             }
             for packet in [current, inventory.map(|(_, packet)| packet)]
                 .into_iter()
@@ -3111,7 +3153,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             // encodes its complete snapshot before committing any custody.
             self.transact_inventory(InventoryAction::SwapOffhand { slot })?;
             self.sequence.cancel_mining();
-            *self.inventory_clicks = InventoryClickHistory::EMPTY;
+            *self.peer.inventory_clicks = InventoryClickHistory::EMPTY;
             return Ok(GameplayReport::Action {
                 sequence: 0,
                 result: Ok(None),
@@ -3155,7 +3197,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             });
         }
         let state = self
-            .inventory_state
+            .peer.inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let inventory = self.snapshot(state, self.count()?)?;
@@ -3171,7 +3213,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         }
         packets[length] = inventory;
         length += 1;
-        self.inventory_state = state;
+        self.peer.inventory_state = state;
         self.install(&packets[..length]);
         Ok(GameplayReport::Action {
             sequence: 0,
@@ -3248,15 +3290,15 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .filter(|stack| stack.item() == self.mapping.item && stack.wear().is_none())
             .map_or(0, Stack::count);
         let next_state = self
-            .inventory_state
+            .peer.inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let current_slot = if self.tool.is_some()
             || (value.hand == 1 && self.host.inventory_layout().offhand_slot().is_some())
         {
-            self.snapshot(self.inventory_state, selected_count)?
+            self.snapshot(self.peer.inventory_state, selected_count)?
         } else {
-            self.slot(self.inventory_state, selected_count)?
+            self.slot(self.peer.inventory_state, selected_count)?
         };
         // Complete tool/resource success uses the actual prepared inventory.
         // Generic and hand-only success retain their existing slot projection.
@@ -3349,7 +3391,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         self.sequence
             .invalidate_world(self.host.editor().revision());
         if changed {
-            self.inventory_state = next_state;
+            self.peer.inventory_state = next_state;
         }
         let mut packets = [OutputPacket::EMPTY; 3];
         let mut length = 0;
@@ -3381,7 +3423,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     /// menu slots and the actual carried stack; it never imports predictions.
     /// Only the parsed trusted entry may request this plan under its quota.
     fn resync_inventory(&mut self) -> Result<(), GameplaySliceError> {
-        if self.queued != 0 {
+        if self.peer.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
         if self.controlled.is_some() {
@@ -3401,24 +3443,24 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             let next = publication.publication();
             let packet = Self::controlled_content(&projection, next, self.limits.inventory)?;
             publication.commit();
-            self.inventory_state = next.state_id();
-            *self.inventory_clicks = InventoryClickHistory::EMPTY;
+            self.peer.inventory_state = next.state_id();
+            *self.peer.inventory_clicks = InventoryClickHistory::EMPTY;
             self.install(&[packet]);
             return Ok(());
         }
         let state = self
-            .inventory_state
+            .peer.inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let packet = self.snapshot(state, self.count()?)?;
-        self.inventory_state = state;
-        *self.inventory_clicks = InventoryClickHistory::EMPTY;
+        self.peer.inventory_state = state;
+        *self.peer.inventory_clicks = InventoryClickHistory::EMPTY;
         self.install(&[packet]);
         Ok(())
     }
     fn use_item(&mut self, value: gameplay::UseItem) -> Result<GameplayReport, GameplaySliceError> {
         if self.controlled.is_some() {
-            let packet = self.snapshot(self.inventory_state, self.count()?)?;
+            let packet = self.snapshot(self.peer.inventory_state, self.count()?)?;
             self.sequence
                 .stage_receipt(value.sequence)
                 .map_err(GameplaySliceError::Sequence)?
@@ -3432,7 +3474,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         // No usable item behavior exists in this milestone. Preencode complete
         // correction before receipt state: finite rotation is not movement.
         let state = self
-            .inventory_state
+            .peer.inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let packet = self.snapshot(state, self.count()?)?;
@@ -3440,7 +3482,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .stage_receipt(value.sequence)
             .map_err(GameplaySliceError::Sequence)?
             .commit();
-        self.inventory_state = state;
+        self.peer.inventory_state = state;
         self.install(&[packet]);
         Ok(GameplayReport::Action {
             sequence: value.sequence,
@@ -3453,7 +3495,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         payload: &[u8],
         reason: MovementDeferral,
     ) -> Result<GameplayReport, GameplaySliceError> {
-        if self.queued != 0 {
+        if self.peer.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
         if self.inputs >= self.host.policy().model_inputs() {
@@ -3477,7 +3519,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         payload: &[u8],
     ) -> Result<GameplayReport, GameplaySliceError> {
         self.host.check_mutation().map_err(authority_motion)?;
-        if self.queued != 0 {
+        if self.peer.queued != 0 {
             return Err(GameplaySliceError::OutputPending);
         }
         // Existing correction ACKs must remain serviceable if continuation
@@ -3511,7 +3553,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 button: request.button,
                 slot: request.slot,
                 changed_slots: request.changed_slots,
-                state_relation: match request.state_id.cmp(&self.inventory_state) {
+                state_relation: match request.state_id.cmp(&self.peer.inventory_state) {
                     core::cmp::Ordering::Less => InventoryStateRelation::Older,
                     core::cmp::Ordering::Equal => InventoryStateRelation::Current,
                     core::cmp::Ordering::Greater => InventoryStateRelation::Future,
@@ -3549,7 +3591,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     .map_err(GameplaySliceError::Control)?;
             }
             if self.teleport.pending().is_some() {
-                self.inventory_drag = None;
+                self.peer.inventory_drag = None;
                 self.close_pending = true;
                 GameplayReport::InventoryCloseDeferred
             } else {
@@ -3612,6 +3654,75 @@ mod resource_controller_tests;
 #[cfg(test)]
 mod history_storage_tests {
     use super::*;
+
+    #[test]
+    fn private_inventory_reservation_drops_or_publishes_exact_peer_state() -> Result<(), String> {
+        let cursor = Stack::new(ItemId(23), 2).map_err(|e| format!("{e:?}"))?;
+        let mut peer = PeerProtocol {
+            inventory_state: 3,
+            inventory_clicks: InventoryClickHistoryOwner::try_new()
+                .map_err(|e| format!("{e:?}"))?,
+            inventory_drag: Some(InventoryDrag {
+                policy: DistributionPolicy::EvenEach,
+                targets: DistributionTargets::EMPTY,
+                inventory_revision: 7,
+                wire_state: 3,
+                cursor,
+                started_tick: 0,
+                controlled: None,
+            }),
+            outbox: [OutputPacket::EMPTY; OUTBOX_SLOTS],
+            queued: 0,
+        };
+        let packet = OutputPacket::inventory(
+            &InventoryPayload::Selected(2),
+            InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let mut history = InventoryClickHistory::EMPTY;
+        history.entries[0] = Some(InventoryClickEntry {
+            key: InventoryClickKey {
+                base_state: 3,
+                action: InventoryClickAction::Transaction(InventoryAction::QuickMove {
+                    slot: 1,
+                }),
+                owned_slots: 41,
+                slots: [None; MAXIMUM_OWNED_INVENTORY_SLOTS],
+                cursor: Some(cursor),
+                controlled: None,
+            },
+            published_state: 4,
+        });
+        history.length = 1;
+        drop(
+            peer.reserve_inventory_output(packet, history, 4)
+                .map_err(|e| format!("{e:?}"))?,
+        );
+        assert_eq!(peer.inventory_state, 3);
+        assert_eq!(peer.queued, 0);
+        assert_eq!(peer.inventory_clicks.length, 0);
+        assert!(peer.inventory_drag.is_some());
+        peer.reserve_inventory_output(packet, history, 4)
+            .map_err(|e| format!("{e:?}"))?
+            .commit();
+        assert_eq!(peer.inventory_state, 4);
+        assert_eq!(peer.queued, 1);
+        assert_eq!(peer.outbox[0].id, packet.id);
+        assert_eq!(peer.outbox[0].as_bytes(), packet.as_bytes());
+        assert_eq!(
+            format!("{:?}", *peer.inventory_clicks),
+            format!("{history:?}")
+        );
+        assert!(peer.inventory_drag.is_none());
+        assert!(matches!(
+            peer.reserve_inventory_output(packet, history, 5),
+            Err(GameplaySliceError::OutputPending)
+        ));
+        assert_eq!(peer.inventory_state, 4);
+        Ok(())
+    }
 
     #[test]
     fn replay_owner_bounds_by_value_layout_and_reserves_fallibly_before_use() -> Result<(), String>

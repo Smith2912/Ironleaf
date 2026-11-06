@@ -6,11 +6,17 @@
 //! world or a rollback source. Output admission and live transactions are not
 //! implemented; no binding or gameplay operation is exposed here.
 use crate::{
-    actors::{ActorCheckpointError, ActorHandle, ActorLimits, Actors},
+    actors::{
+        ActorCheckpointError, ActorHandle, ActorInventoryError, ActorLimits, Actors,
+        PreparedActorInventory,
+    },
     bindings::{BindingError, BindingLimits, Bindings, HostPlayerKey},
     edit_owner::{ChunkEditor, EditError},
 };
-use ironleaf_sim::inventory::{InventoryError, InventorySession, ItemId, Stack, ToolWear};
+use ironleaf_sim::inventory::{
+    ClickButton, InventoryAction, InventoryError, InventoryLayout, InventorySession, ItemId, Stack,
+    ToolWear,
+};
 use ironleaf_storage::{
     actors::{ActorRecord, ActorRecordLimits, StoredActor, StoredStack},
     host::{
@@ -75,6 +81,51 @@ pub struct SharedAlphaOwner {
     ground: StoredGroundState,
     frozen: bool,
     unresolved: Option<SharedAlphaRecord>,
+}
+
+/// An inactive model preview. Identity is a resident key, not authenticated
+/// session evidence; this value grants no authority to encode or send output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedInventoryIntent {
+    pub player: HostPlayerKey,
+    pub slots: [Option<Stack>; PLAYER_SLOTS],
+    pub cursor: Option<Stack>,
+    pub actor_revision: u64,
+    pub menu_revision: u64,
+}
+
+#[derive(Debug)]
+pub enum SharedInventoryError {
+    Frozen,
+    ActiveBinding,
+    UnknownPlayer,
+    UnsupportedSlot,
+    StaleMotion,
+    Inventory(ActorInventoryError),
+    Shape,
+}
+
+/// Private owner/actor/cursor borrow with a read-only semantic candidate.
+/// No production commit exists until C owns a reviewed composite reservation.
+#[must_use = "dropping an uncommitted preview preserves actor and cursor custody"]
+pub struct PreparedSharedInventoryClick<'a> {
+    _prepared: PreparedActorInventory<'a>,
+    intent: SharedInventoryIntent,
+    #[cfg(test)]
+    motion: &'a mut MotionEntry,
+}
+impl PreparedSharedInventoryClick<'_> {
+    pub fn intent(&self) -> &SharedInventoryIntent {
+        &self.intent
+    }
+    /// This synthetic publication is unavailable to production callers. A
+    /// real compositor must reserve all output before any state mutation.
+    #[cfg(test)]
+    fn commit_model_only(self) -> SharedInventoryIntent {
+        let report = self._prepared.commit();
+        self.motion.revision = report.revision;
+        self.intent
+    }
 }
 
 /// Errors never expose a mutable store, arbitrary-record checkpoint or a
@@ -548,6 +599,67 @@ impl SharedAlphaOwner {
             owner: self,
             stamp,
             candidate,
+        })
+    }
+
+    /// Prepare only an offline model click. No player authentication, output
+    /// reservation, transport delivery or production publication is implied.
+    pub fn prepare_inventory_click(
+        &mut self,
+        player: HostPlayerKey,
+        expected_actor_revision: u64,
+        expected_menu_revision: u64,
+        slot: usize,
+        button: ClickButton,
+    ) -> Result<PreparedSharedInventoryClick<'_>, SharedInventoryError> {
+        if self.frozen || self.unresolved.is_some() {
+            return Err(SharedInventoryError::Frozen);
+        }
+        if self
+            .players
+            .iter()
+            .any(|p| self.bindings.lookup(p.identity).is_some())
+        {
+            return Err(SharedInventoryError::ActiveBinding);
+        }
+        if slot >= 36 {
+            return Err(SharedInventoryError::UnsupportedSlot);
+        }
+        let target = self
+            .players
+            .iter_mut()
+            .find(|p| p.identity == player)
+            .ok_or(SharedInventoryError::UnknownPlayer)?;
+        if target.motion.revision != expected_actor_revision {
+            return Err(SharedInventoryError::StaleMotion);
+        }
+        let prepared = self
+            .actors
+            .prepare_inventory(
+                target.actor,
+                expected_actor_revision,
+                &mut target.cursor,
+                InventoryAction::Click { slot, button },
+                InventoryLayout::player_custody(),
+                expected_menu_revision,
+                PLAYER_SLOTS,
+            )
+            .map_err(SharedInventoryError::Inventory)?;
+        if prepared.inventory().slots().len() != PLAYER_SLOTS {
+            return Err(SharedInventoryError::Shape);
+        }
+        let intent = SharedInventoryIntent {
+            player,
+            slots: std::array::from_fn(|i| prepared.inventory().slots()[i]),
+            cursor: prepared.cursor(),
+            actor_revision: prepared.actor_revision(),
+            menu_revision: prepared.menu_revision(),
+        };
+        Ok(PreparedSharedInventoryClick {
+            _prepared: prepared,
+            intent,
+            #[cfg(test)]
+            motion: &mut target.motion,
         })
     }
 
@@ -1033,6 +1145,114 @@ mod bundle_integration_tests {
         drop(owner);
         assert!(root.join(".ironleaf-writer.lock").is_file());
         fs::remove_file(root.join("unknown-test-entry")).map_err(|e| format!("{e:?}"))?;
+        remove_fixture(&root)
+    }
+    #[test]
+    fn model_click_preview_drop_and_commit_preserve_shared_custody() -> Result<(), String> {
+        let root = temp_root()?;
+        let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?)
+            .map_err(|failure| format!("{:?}", failure.error))?;
+        let before = owner.stamp().map_err(|e| format!("{e:?}"))?;
+        let ledger = owner.ledger;
+        let other = owner.players[1].actor;
+        let other_before = owner
+            .actors
+            .view(other)
+            .map_err(|e| format!("{e:?}"))?
+            .inventory
+            .clone();
+        let key = owner.players[0].identity;
+        {
+            let candidate = owner
+                .prepare_inventory_click(key, 7, 0, 1, ClickButton::Left)
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(candidate.intent().slots[1].map(|s| s.count()), Some(2));
+            assert_eq!(candidate.intent().cursor, None);
+        }
+        assert!(owner.stamp().map_err(|e| format!("{e:?}"))? == before);
+        assert!(
+            owner
+                .prepare_inventory_click(key, 6, 0, 1, ClickButton::Left)
+                .is_err()
+        );
+        assert!(
+            owner
+                .prepare_inventory_click(key, 7, 1, 1, ClickButton::Left)
+                .is_err()
+        );
+        assert!(
+            owner
+                .prepare_inventory_click(key, 7, 0, 36, ClickButton::Left)
+                .is_err()
+        );
+        let first = owner
+            .prepare_inventory_click(key, 7, 0, 1, ClickButton::Left)
+            .map_err(|e| format!("{e:?}"))?
+            .commit_model_only();
+        assert_eq!((first.actor_revision, first.menu_revision), (8, 1));
+        assert_eq!(owner.players[0].motion.revision, 8);
+        let split = owner
+            .prepare_inventory_click(key, 8, 1, 1, ClickButton::Right)
+            .map_err(|e| format!("{e:?}"))?
+            .commit_model_only();
+        assert_eq!(split.slots[1].map(|s| s.count()), Some(1));
+        assert_eq!(split.cursor.map(|s| s.count()), Some(1));
+        let merged = owner
+            .prepare_inventory_click(key, 9, 2, 1, ClickButton::Left)
+            .map_err(|e| format!("{e:?}"))?
+            .commit_model_only();
+        assert_eq!(merged.slots[1].map(|s| s.count()), Some(2));
+        assert_eq!(merged.cursor, None);
+        assert_eq!(owner.players[0].motion.revision, 10);
+        assert_eq!(owner.ledger, ledger);
+        assert_eq!(
+            owner
+                .actors
+                .view(other)
+                .map_err(|e| format!("{e:?}"))?
+                .inventory,
+            &other_before
+        );
+        let second_key = owner.players[1].identity;
+        let picked = owner
+            .prepare_inventory_click(second_key, 7, 0, 0, ClickButton::Left)
+            .map_err(|e| format!("{e:?}"))?
+            .commit_model_only();
+        assert!(picked.slots[0].is_none());
+        assert_eq!(
+            picked.cursor.and_then(|s| s.wear()).map(|w| w.damage()),
+            Some(2)
+        );
+        let placed = owner
+            .prepare_inventory_click(second_key, 8, 1, 1, ClickButton::Left)
+            .map_err(|e| format!("{e:?}"))?
+            .commit_model_only();
+        assert!(placed.cursor.is_none());
+        assert_eq!(
+            placed.slots[1].and_then(|s| s.wear()).map(|w| w.damage()),
+            Some(2)
+        );
+        assert_eq!(owner.players[1].motion.revision, 9);
+        assert_eq!(owner.ledger, ledger);
+        assert!(
+            owner
+                .prepare_inventory_click(HostPlayerKey([99; 16]), 0, 0, 0, ClickButton::Left)
+                .is_err()
+        );
+        let token = owner
+            .bindings
+            .grant(&owner.actors, key, owner.players[0].actor)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            owner.prepare_inventory_click(key, 10, 3, 1, ClickButton::Left),
+            Err(SharedInventoryError::ActiveBinding)
+        ));
+        owner.bindings.revoke(token).map_err(|e| format!("{e:?}"))?;
+        let candidate = owner.prepare_checkpoint().map_err(|e| format!("{e:?}"))?;
+        validate_shared_alpha_record(&candidate.candidate, checkpoint_limits())
+            .map_err(|e| format!("{e:?}"))?;
+        drop(candidate);
+        drop(owner);
         remove_fixture(&root)
     }
 }
