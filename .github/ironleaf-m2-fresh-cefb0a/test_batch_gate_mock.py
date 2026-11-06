@@ -15,7 +15,7 @@ def sample():
   out.extend(f'IRONLEAF_BATCH_END {i} exit=0\n'.encode())
  return bytes(out)+END
 class Tests(unittest.TestCase):
- def test_accept(self): self.assertEqual(accept_batches(sample(),B),60)
+ def test_accept(self): self.assertEqual(accept_batches(sample(),B),64)
  def test_reject(self):
   s=sample(); name=B[0]['cases'][0].encode()
   bad=[s[:-1],s.replace(name,b'other',1),s.replace(name,name+b'\ntest '+name,1),s.replace(b'... ok',b'... ignored',1),s.replace(f'{len(B[0]["cases"])} passed'.encode(),b'0 passed',1),s.replace(b'IRONLEAF_BATCH_BEGIN 0\n',b'IRONLEAF_BATCH_BEGIN 1\n',1),s.replace(b'IRONLEAF_BATCH_END 0 exit=0',b'IRONLEAF_BATCH_END 0 exit=1',1),s.replace((B[0]['exe']+'-abc123').encode(),b'other-abc123',1),s.replace(f'running {len(B[0]["cases"])} tests'.encode(),b'running 0 tests',1)]

@@ -22,7 +22,7 @@ class Tests(unittest.TestCase):
    return type('Child',(),{'wait':lambda self:0})()
   with mock.patch.object(batch_adapter.sys,'argv',['batch_adapter.py','fake-cargo']),mock.patch.object(batch_adapter.sys,'stdout',out),mock.patch.object(batch_adapter.subprocess,'Popen',side_effect=fake):
    self.assertEqual(batch_adapter.main(),0)
-  self.assertEqual(len(seen),26);self.assertEqual(accept_batches(out.buffer.getvalue(),B),60)
+  self.assertEqual(len(seen),30);self.assertEqual(accept_batches(out.buffer.getvalue(),B),64)
  def test_failed_child_does_not_emit_success_end(self):
   out=Output()
   with mock.patch.object(batch_adapter.sys,'argv',['x','fake-cargo']),mock.patch.object(batch_adapter.sys,'stdout',out),mock.patch.object(batch_adapter.subprocess,'Popen',return_value=type('Child',(),{'wait':lambda self:19})()):

@@ -5,7 +5,7 @@ from log_acceptance import InvalidLog,accept,MAX_BYTES
 from batch_adapter import BEGIN as SEQ_BEGIN,END as SEQ_END
 
 def accept_batches(raw,batches):
-    if not isinstance(raw,bytes) or len(raw)>MAX_BYTES or not isinstance(batches,list) or len(batches)!=26:
+    if not isinstance(raw,bytes) or len(raw)>MAX_BYTES or not isinstance(batches,list) or len(batches)!=30:
         raise InvalidLog('invalid sequence or cap')
     if not raw.startswith(SEQ_BEGIN) or not raw.endswith(SEQ_END): raise InvalidLog('sequence framing')
     body=raw[len(SEQ_BEGIN):-len(SEQ_END)]; found=[]
@@ -20,5 +20,5 @@ def accept_batches(raw,batches):
         expected={b['exe']:b['cases']}
         result=accept(BEGIN+block+END+b'0\n',expected,allow_filtered=bool(b['filter']),exact_cases=True)
         found.extend((b['exe'],case) for case in b['cases'])
-    if body or len(found)!=60 or len(set(found))!=60: raise InvalidLog('extra output or duplicate mapping')
+    if body or len(found)!=64 or len(set(found))!=64: raise InvalidLog('extra output or duplicate mapping')
     return len(found)

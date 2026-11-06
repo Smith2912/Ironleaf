@@ -357,6 +357,54 @@
       "cases": [
         "resource_framed::resource_framed_flat_motion_correction_ack_and_failed_output_keep_custody"
       ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resources::controlled_packet_bounds_tests::multi_item_candidate_refuses_before_output_and_single_changes_fit",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resources::controlled_packet_bounds_tests::multi_item_candidate_refuses_before_output_and_single_changes_fit"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_delayed_controller_tests::delayed_output_preflight_failure_preserves_all_owners_for_one_exact_retry",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_delayed_controller_tests::delayed_output_preflight_failure_preserves_all_owners_for_one_exact_retry"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_delayed_controller_tests::deferred_completion_counter_failure_preserves_pending_and_time",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_delayed_controller_tests::deferred_completion_counter_failure_preserves_pending_and_time"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::sixty_four_boundary_keeps_remainder_and_failed_output_or_forged_claims_keep_custody",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::sixty_four_boundary_keeps_remainder_and_failed_output_or_forged_claims_keep_custody"
+      ]
     }
   ],
   "source": "93bd2dedc24fd121435b17fa95f3a799c0b8667b"
