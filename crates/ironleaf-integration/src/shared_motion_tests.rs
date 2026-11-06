@@ -424,6 +424,25 @@ fn v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback() -> Res
         for (index, packet) in before.as_slice().iter().enumerate() {
             assert_eq!(lengths[index], packet.bytes().len());
         }
+        let frames = guard.prepare_frames().map_err(|e| format!("{e:?}"))?;
+        assert_eq!(frames.frame_count(), before.len());
+        for (index, packet) in before.as_slice().iter().enumerate() {
+            let bytes = frames.frame(index).ok_or("missing frame")?;
+            let decoded = ironleaf_wire::frame::decode_uncompressed(
+                bytes,
+                ironleaf_wire::frame::FrameLimits {
+                    maximum_body_bytes: 517,
+                    maximum_length_prefix_bytes: 5,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("incomplete frame")?;
+            assert_eq!(decoded.consumed, bytes.len());
+            assert_eq!(decoded.id, packet.id());
+            assert_eq!(decoded.payload, packet.bytes());
+            assert_eq!(frames.frame_lengths()[index], bytes.len());
+        }
+        assert!(frames.frame(before.len()).is_none());
     }
     let after = owner.players[1]
         .peer

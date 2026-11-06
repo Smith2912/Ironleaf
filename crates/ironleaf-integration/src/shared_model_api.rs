@@ -248,6 +248,52 @@ impl PreparedV2LoadingGuard<'_> {
     }
 }
 
+/// Preframed copies of the actual guarded heads. This value borrows the guard;
+/// it cannot commit, clear a queue, settle custody, or authorize network output.
+#[must_use = "dropping these frames does not transfer the pending heads"]
+pub struct PreparedV2LoadingFrames<'a, 'b> {
+    guard: &'a PreparedV2LoadingGuard<'b>,
+    frames: [Vec<u8>; 3],
+}
+impl PreparedV2LoadingFrames<'_, '_> {
+    pub fn frame_count(&self) -> usize {
+        self.guard.packet_count()
+    }
+    pub fn frame_lengths(&self) -> [usize; 3] {
+        self.frames.each_ref().map(Vec::len)
+    }
+    /// Test-only prototype view; no production frame transfer is available.
+    #[cfg(test)]
+    pub(crate) fn frame(&self, index: usize) -> Option<&[u8]> {
+        self.frames
+            .get(..self.frame_count())?
+            .get(index)
+            .map(Vec::as_slice)
+    }
+}
+impl<'b> PreparedV2LoadingGuard<'b> {
+    /// Use the original bounded framing encoder against actual guarded heads.
+    /// Any failure leaves the owner and queue unchanged. Native cutover remains
+    /// refused; no owned frames or queue mutation escape this borrowed value.
+    pub fn prepare_frames<'a>(
+        &'a self,
+    ) -> Result<PreparedV2LoadingFrames<'a, 'b>, SharedInitialFrameError> {
+        let limits = ironleaf_wire::frame::FrameLimits {
+            maximum_body_bytes: 517,
+            maximum_length_prefix_bytes: 5,
+        };
+        let mut frames = [Vec::new(), Vec::new(), Vec::new()];
+        for (packet, frame) in self.packets.as_slice().iter().zip(frames.iter_mut()) {
+            *frame = ironleaf_wire::frame::encode_uncompressed(packet.id(), packet.bytes(), limits)
+                .map_err(SharedInitialFrameError::Wire)?;
+        }
+        Ok(PreparedV2LoadingFrames {
+            guard: self,
+            frames,
+        })
+    }
+}
+
 /// One actual batch transfer. Dropping the receipt never settles its fence.
 #[must_use]
 pub struct SharedInitialBatchReceipt {

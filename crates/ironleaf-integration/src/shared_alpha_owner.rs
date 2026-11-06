@@ -134,12 +134,12 @@ pub use crate::shared_peer_profile::SharedProjectionError;
 pub use shared_association::AssociationError;
 pub use shared_model_api::{
     PreparedSharedInitialBatch, PreparedSharedInitialFrames, PreparedSharedOutput,
-    PreparedV2LoadingGuard, SharedInitialBatchReceipt, SharedInitialFrameError,
-    SharedLoadingCapture, SharedModelIssuer, SharedOperationError, SharedOperationOutcome,
-    SharedOperationResult, SharedOutputError, SharedOutputReceipt, SharedOutputSource,
-    SharedPeerRefusal, SharedResidentDeclaration, SharedResidentPermit, SharedV2IdentityComparison,
-    SharedV2LoadingHandle, SharedV2LoadingIssuer, SharedV2LoadingStartFailure,
-    SharedV2MotionRestoreFailure,
+    PreparedV2LoadingFrames, PreparedV2LoadingGuard, SharedInitialBatchReceipt,
+    SharedInitialFrameError, SharedLoadingCapture, SharedModelIssuer, SharedOperationError,
+    SharedOperationOutcome, SharedOperationResult, SharedOutputError, SharedOutputReceipt,
+    SharedOutputSource, SharedPeerRefusal, SharedResidentDeclaration, SharedResidentPermit,
+    SharedV2IdentityComparison, SharedV2LoadingHandle, SharedV2LoadingIssuer,
+    SharedV2LoadingStartFailure, SharedV2MotionRestoreFailure,
 };
 
 #[cfg(test)]
