@@ -102,3 +102,94 @@ fn v1_record_refuses_v2_before_marker_creation() -> Result<(), String> {
     std::fs::remove_dir(root).map_err(|e| format!("{e:?}"))?;
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn stale_persist_retains_original_bundle_and_exact_proposal() -> Result<(), String> {
+    use ironleaf_storage::host::shared_alpha::{SharedError, shared_alpha_v2::SharedV2Error};
+    let root = root()?;
+    let initial = data::fixture();
+    let mut bundle = open_fresh_v2(inputs(root.clone()))
+        .map_err(|e| format!("{e:?}"))?
+        .initialize(initial.clone())
+        .map_err(|e| format!("{e:?}"))?;
+    let target = root.join("shared-alpha.ilxf");
+    let marker = root.join(".ironleaf-writer.lock");
+    let bytes = std::fs::read(&target).map_err(|e| format!("{e:?}"))?;
+    let mut proposed = initial.clone();
+    proposed.record.ground.tick += 1;
+    let failure = bundle
+        .persist(proposed.clone(), 2)
+        .err()
+        .ok_or("stale epoch accepted")?;
+    assert!(matches!(
+        &failure.error,
+        SharedV2Error::Shared(SharedError::GenerationMismatch)
+    ));
+    assert_eq!(failure.proposed, proposed);
+    assert_eq!(bundle.record(), &initial);
+    assert_eq!(bundle.generation(), 1);
+    assert_eq!(std::fs::read(&target).map_err(|e| format!("{e:?}"))?, bytes);
+    assert!(marker.is_file());
+    let again = bundle
+        .persist(initial.clone(), 1)
+        .err()
+        .ok_or("frozen store accepted")?;
+    assert!(matches!(
+        &again.error,
+        SharedV2Error::Shared(SharedError::Frozen)
+    ));
+    assert_eq!(again.proposed, initial);
+    drop(bundle);
+    assert!(marker.is_file());
+    std::fs::remove_file(marker).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_file(target).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_dir(root).map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn replaced_target_refuses_without_touching_original_or_losing_proposal() -> Result<(), String> {
+    use ironleaf_storage::host::shared_alpha::{SharedError, shared_alpha_v2::SharedV2Error};
+    let root = root()?;
+    let initial = data::fixture();
+    let mut bundle = open_fresh_v2(inputs(root.clone()))
+        .map_err(|e| format!("{e:?}"))?
+        .initialize(initial.clone())
+        .map_err(|e| format!("{e:?}"))?;
+    let target = root.join("shared-alpha.ilxf");
+    let backup_root = self::root()?;
+    let backup = backup_root.join("synthetic-original");
+    let marker = root.join(".ironleaf-writer.lock");
+    let original = std::fs::read(&target).map_err(|e| format!("{e:?}"))?;
+    std::fs::rename(&target, &backup).map_err(|e| format!("{e:?}"))?;
+    std::fs::create_dir(&target).map_err(|e| format!("{e:?}"))?;
+    let mut proposed = initial.clone();
+    proposed.record.ground.tick += 1;
+    let failure = bundle
+        .persist(proposed.clone(), 1)
+        .err()
+        .ok_or("replaced target accepted")?;
+    assert!(matches!(
+        &failure.error,
+        SharedV2Error::Shared(SharedError::UnexpectedArtifact)
+    ));
+    assert_eq!(failure.proposed, proposed);
+    assert_eq!(bundle.record(), &initial);
+    assert_eq!(bundle.generation(), 1);
+    assert_eq!(
+        std::fs::read(&backup).map_err(|e| format!("{e:?}"))?,
+        original
+    );
+    assert!(target.is_dir());
+    assert!(marker.is_file());
+    drop(bundle);
+    assert!(marker.is_file());
+    std::fs::remove_dir(target).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_file(backup).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_file(marker).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_dir(root).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_dir(backup_root).map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
