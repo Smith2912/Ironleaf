@@ -83,7 +83,7 @@ mod shared_association;
 #[path = "shared_model_api.rs"]
 mod shared_model_api;
 pub use shared_model_api::{SharedModelIssuer, SharedResidentDeclaration, SharedResidentPermit,
-    SharedOperationError, SharedOperationResult, SharedPeerRefusal};
+    SharedOperationError, SharedOperationOutcome, SharedOperationResult, SharedPeerRefusal};
 pub use shared_association::AssociationError;
 pub use crate::shared_peer_profile::SharedProjectionError;
 
@@ -223,10 +223,26 @@ enum SharedPeerTransactionError {
 }
 
 #[derive(Debug)]
-enum SharedPeerTransition {
-    Applied(SharedInventoryIntent),
+enum SharedPeerOutcome {
+    Applied,
     DragCollected(u8),
     Refused(SharedPeerError),
+}
+#[derive(Debug)]
+struct SharedPeerTransition {
+    outcome: SharedPeerOutcome,
+    inventory: Option<SharedInventoryIntent>,
+}
+impl SharedPeerTransition {
+    fn applied(inventory: SharedInventoryIntent) -> Self {
+        Self { outcome: SharedPeerOutcome::Applied, inventory: Some(inventory) }
+    }
+    fn drag_collected(count: u8) -> Self {
+        Self { outcome: SharedPeerOutcome::DragCollected(count), inventory: None }
+    }
+    fn refused(error: SharedPeerError) -> Self {
+        Self { outcome: SharedPeerOutcome::Refused(error), inventory: None }
+    }
 }
 
 /// Private owner/actor/cursor borrow with a read-only semantic candidate.
@@ -695,7 +711,7 @@ impl SharedAlphaOwner {
             if error.permits_resync() {
                 peer.prepare_resync(peer_generation, actor.inventory, target.cursor.cursor())
                     .map_err(SharedPeerTransactionError::Peer)?.commit();
-                return Ok(SharedPeerTransition::Refused(error));
+                return Ok(SharedPeerTransition::refused(error));
             }
             return Err(SharedPeerTransactionError::Peer(error));
         }
@@ -705,12 +721,12 @@ impl SharedAlphaOwner {
                 Err(error) if error.permits_resync() => {
                     peer.prepare_resync(peer_generation, actor.inventory, target.cursor.cursor())
                         .map_err(SharedPeerTransactionError::Peer)?.commit();
-                    return Ok(SharedPeerTransition::Refused(error));
+                    return Ok(SharedPeerTransition::refused(error));
                 }
                 Err(error) => return Err(SharedPeerTransactionError::Peer(error)),
             };
             match step {
-                SharedDragStep::Collected(targets) => return Ok(SharedPeerTransition::DragCollected(targets)),
+                SharedDragStep::Collected(targets) => return Ok(SharedPeerTransition::drag_collected(targets)),
                 SharedDragStep::Finish(action) => action,
             }
         } else {
@@ -719,13 +735,13 @@ impl SharedAlphaOwner {
                 _ => {
                     peer.prepare_resync(peer_generation, actor.inventory, target.cursor.cursor())
                         .map_err(SharedPeerTransactionError::Peer)?.commit();
-                    return Ok(SharedPeerTransition::Refused(SharedPeerError::UnsupportedSlot));
+                    return Ok(SharedPeerTransition::refused(SharedPeerError::UnsupportedSlot));
                 }
             };
             if request.mode == 6 && peer.drag_active() {
                 peer.prepare_resync(peer_generation, actor.inventory, target.cursor.cursor())
                     .map_err(SharedPeerTransactionError::Peer)?.commit();
-                return Ok(SharedPeerTransition::Refused(SharedPeerError::DragInterrupted));
+                return Ok(SharedPeerTransition::refused(SharedPeerError::DragInterrupted));
             }
             match (request.mode, request.button) {
                 (0, 0) => InventoryAction::Click { slot, button: ClickButton::Left },
@@ -737,7 +753,7 @@ impl SharedAlphaOwner {
                 _ => {
                     peer.prepare_resync(peer_generation, actor.inventory, target.cursor.cursor())
                         .map_err(SharedPeerTransactionError::Peer)?.commit();
-                    return Ok(SharedPeerTransition::Refused(SharedPeerError::UnsupportedMode));
+                    return Ok(SharedPeerTransition::refused(SharedPeerError::UnsupportedMode));
                 }
             }
         };
@@ -752,7 +768,7 @@ impl SharedAlphaOwner {
             Ok(output) => {
                 let intent = model.commit_private();
                 output.commit();
-                return Ok(SharedPeerTransition::Applied(intent));
+                return Ok(SharedPeerTransition::applied(intent));
             }
             Err(error) => error,
         };
@@ -761,7 +777,7 @@ impl SharedAlphaOwner {
             let current = self.actors.view(handle).map_err(SharedPeerTransactionError::Actor)?;
             peer.prepare_resync(peer_generation, current.inventory, target.cursor.cursor())
                 .map_err(SharedPeerTransactionError::Peer)?.commit();
-            Ok(SharedPeerTransition::Refused(error))
+            Ok(SharedPeerTransition::refused(error))
         } else {
             Err(SharedPeerTransactionError::Peer(error))
         }

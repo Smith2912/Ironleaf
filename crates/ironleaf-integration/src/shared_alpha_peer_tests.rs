@@ -14,9 +14,10 @@ fn peer_test_state(owner: &SharedAlphaOwner) -> Result<String, String> {
 }
 fn peer_test_applied(result: Result<SharedPeerTransition, SharedPeerTransactionError>) -> Result<SharedInventoryIntent, String> {
     match result {
-        Ok(SharedPeerTransition::Applied(intent)) => Ok(intent),
-        Ok(SharedPeerTransition::DragCollected(_)) => Err("unexpected drag collection".into()),
-        Ok(SharedPeerTransition::Refused(_)) => Err("unexpected refusal".into()),
+        Ok(SharedPeerTransition { outcome: SharedPeerOutcome::Applied, inventory: Some(intent) }) => Ok(intent),
+        Ok(SharedPeerTransition { outcome: SharedPeerOutcome::DragCollected(_), inventory: None }) => Err("unexpected drag collection".into()),
+        Ok(SharedPeerTransition { outcome: SharedPeerOutcome::Refused(_), inventory: None }) => Err("unexpected refusal".into()),
+        Ok(_) => Err("inconsistent transition".into()),
         Err(error) => Err(format!("{error:?}")),
     }
 }
@@ -114,13 +115,13 @@ fn private_two_peer_transactions_preserve_custody_and_refuse_stale_work() -> Res
     peer_test_applied(owner.apply_shared_peer_click(a, ta, 11, &noop))?;
     assert!(owner.players[0].peer.as_mut().ok_or("peer A")?.pop().is_some());
     let before_replay = peer_test_state(&owner)?;
-    assert!(matches!(owner.apply_shared_peer_click(a, ta, 11, &noop), Ok(SharedPeerTransition::Refused(SharedPeerError::Replay))));
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 11, &noop), Ok(SharedPeerTransition { outcome: SharedPeerOutcome::Refused(SharedPeerError::Replay), inventory: None })));
     peer_test_resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 3)?;
     assert!(peer_test_state(&owner)? == before_replay);
     let mut opaque = noop;
     opaque.state_id = 3;
     opaque.opaque_components = true;
-    assert!(matches!(owner.apply_shared_peer_click(a, ta, 11, &opaque), Ok(SharedPeerTransition::Refused(SharedPeerError::Components))));
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 11, &opaque), Ok(SharedPeerTransition { outcome: SharedPeerOutcome::Refused(SharedPeerError::Components), inventory: None })));
     peer_test_resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 4)?;
     assert!(peer_test_state(&owner)? == before_replay);
     let original_limit = owner.profile.stack_limit;
@@ -273,7 +274,7 @@ fn private_decoded_drag_stages_then_distributes_without_touching_other_player() 
         (peer_test_decode_click(0, 37, 1, 5, &[], Some((203,2)))?, 1),
         (peer_test_decode_click(0, 38, 1, 5, &[], Some((203,2)))?, 2),
     ] {
-        assert!(matches!(owner.apply_shared_peer_click(a, ta, 51, &request), Ok(SharedPeerTransition::DragCollected(n)) if n == expected));
+        assert!(matches!(owner.apply_shared_peer_click(a, ta, 51, &request), Ok(SharedPeerTransition { outcome: SharedPeerOutcome::DragCollected(n), inventory: None }) if n == expected));
         assert_eq!(peer_test_state(&owner)?, before);
         assert!(owner.players[0].peer.as_ref().ok_or("peer A")?.drag_active());
         assert!(!owner.players[1].peer.as_ref().ok_or("peer B")?.drag_active());
@@ -371,11 +372,11 @@ fn private_unsupported_and_post_close_stale_requests_resync_authoritative_invent
     let tb = owner.bindings.grant(&owner.actors, b, owner.players[1].actor).map_err(|e| format!("{e:?}"))?;
     let before = peer_test_state(&owner)?;
     let slot = peer_test_decode_click(0, 1, 0, 0, &[], Some((203,2)))?;
-    assert!(matches!(owner.apply_shared_peer_click(a, ta, 71, &slot), Ok(SharedPeerTransition::Refused(SharedPeerError::UnsupportedSlot))));
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 71, &slot), Ok(SharedPeerTransition { outcome: SharedPeerOutcome::Refused(SharedPeerError::UnsupportedSlot), inventory: None })));
     resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 1, None, Some((203,2)))?;
     assert_eq!(peer_test_state(&owner)?, before);
     let mode = peer_test_decode_click(1, 37, 0, 3, &[], Some((203,2)))?;
-    assert!(matches!(owner.apply_shared_peer_click(a, ta, 71, &mode), Ok(SharedPeerTransition::Refused(SharedPeerError::UnsupportedMode))));
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 71, &mode), Ok(SharedPeerTransition { outcome: SharedPeerOutcome::Refused(SharedPeerError::UnsupportedMode), inventory: None })));
     resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 2, None, Some((203,2)))?;
     assert_eq!(peer_test_state(&owner)?, before);
     let place = peer_test_decode_click(2, 37, 0, 0, &[(37,Some((203,2)))], None)?;
@@ -384,7 +385,7 @@ fn private_unsupported_and_post_close_stale_requests_resync_authoritative_invent
     owner.apply_shared_peer_close(a, ta, 71).map_err(|e| format!("{e:?}"))?;
     resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 4, Some((203,2)), None)?;
     let after_close = peer_test_state(&owner)?;
-    assert!(matches!(owner.apply_shared_peer_click(a, ta, 71, &place), Ok(SharedPeerTransition::Refused(SharedPeerError::UnknownState))));
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 71, &place), Ok(SharedPeerTransition { outcome: SharedPeerOutcome::Refused(SharedPeerError::UnknownState), inventory: None })));
     resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 5, Some((203,2)), None)?;
     assert_eq!(peer_test_state(&owner)?, after_close);
     assert_eq!(owner.players[1].motion.revision, 7);
@@ -473,7 +474,7 @@ fn synthetic_two_recipient_drop_preserves_custody_when_mining_owner_missing() ->
     assert!(owner.players[0].peer.as_mut().ok_or("peer")?.pop().is_none());
     assert!(owner.players[1].peer.as_mut().ok_or("peer")?.pop().is_none());
     let drag = peer_test_decode_click(0, -999, 0, 5, &[], Some((203, 2)))?;
-    assert!(matches!(owner.apply_shared_peer_click(keys[0], tokens[0], 81, &drag), Ok(SharedPeerTransition::DragCollected(0))));
+    assert!(matches!(owner.apply_shared_peer_click(keys[0], tokens[0], 81, &drag), Ok(SharedPeerTransition { outcome: SharedPeerOutcome::DragCollected(0), inventory: None })));
     assert!(owner.players[0].peer.as_ref().ok_or("peer")?.drag_active());
     // Synthetic fixture installs the actual original sequence type directly;
     // no production admission or profile authority is implied.
@@ -762,9 +763,21 @@ fn declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic() -> R
     owner.players[0].tracking = Some(crate::action_tracking::ActionTracking::Legacy(crate::action_sequence::ActionSequence::new()));
     assert!(matches!(owner.apply_inventory(&mut permit, &request), Err(SharedOperationError::TrackerMismatch)));
     owner.players[0].tracking = Some(tracker);
-    assert!(matches!(owner.apply_inventory(&mut permit, &request), Ok(SharedOperationResult::Applied(_))));
+    let applied = owner.apply_inventory(&mut permit, &request).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(applied.outcome(), SharedOperationOutcome::Applied);
+    assert_eq!(applied.inventory().and_then(|view| view.slots[1]).map(|stack| stack.count()), Some(2));
+    assert!(applied.into_inventory().is_some());
     assert_eq!(owner.players[0].motion.revision, 8);
     assert_eq!(owner.ground.tick, 9);
+    assert!(owner.pop_output(&mut permit).map_err(|e| format!("{e:?}"))?.is_some());
+    let mut rejected = request;
+    rejected.state_id = 1;
+    rejected.opaque_components = true;
+    let refused = owner.apply_inventory(&mut permit, &rejected).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(refused.outcome(), SharedOperationOutcome::Refused(SharedPeerRefusal::Components));
+    assert!(refused.inventory().is_none());
+    assert!(refused.into_inventory().is_none());
+    assert_eq!(owner.players[0].motion.revision, 8);
     drop(permit);
     assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActiveBinding)));
     drop(owner); remove_fixture(&root)

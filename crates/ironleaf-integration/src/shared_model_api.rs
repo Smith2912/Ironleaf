@@ -38,8 +38,20 @@ pub enum SharedOperationError { WrongOwner, Association(AssociationError), Bindi
     Projection(SharedProjectionError), Snapshot(SharedCheckpointError),
     Motion(SharedMotionReadError), MiningPolicyMismatch,
     MiningPolicy(crate::fractional_survival::ControlledMiningPolicyError), Model, TrackingUnavailable, TrackerMismatch }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedOperationOutcome { Applied, DragCollected(u8), Refused(SharedPeerRefusal) }
+/// Applied results retain the full snapshot inline; other outcomes have none.
+/// Private fields prevent callers from constructing inconsistent combinations.
 #[derive(Debug)]
-pub enum SharedOperationResult { Applied(SharedInventoryIntent), DragCollected(u8), Refused(SharedPeerRefusal) }
+pub struct SharedOperationResult {
+    outcome: SharedOperationOutcome,
+    inventory: Option<SharedInventoryIntent>,
+}
+impl SharedOperationResult {
+    pub fn outcome(&self) -> SharedOperationOutcome { self.outcome }
+    pub fn inventory(&self) -> Option<&SharedInventoryIntent> { self.inventory.as_ref() }
+    pub fn into_inventory(self) -> Option<SharedInventoryIntent> { self.inventory }
+}
 
 fn refusal(value: SharedPeerError) -> Result<SharedPeerRefusal, SharedOperationError> {
     match value {
@@ -157,12 +169,14 @@ impl SharedAlphaOwner {
         -> Result<SharedOperationResult, SharedOperationError> {
         self.validate_permit(permit)?;
         self.validate_tracker(permit)?;
-        match self.apply_shared_peer_click(permit.association.player(), permit.association.token(), permit.association.generation(), request)
-            .map_err(transaction_error)? {
-            SharedPeerTransition::Applied(intent) => Ok(SharedOperationResult::Applied(intent)),
-            SharedPeerTransition::DragCollected(count) => Ok(SharedOperationResult::DragCollected(count)),
-            SharedPeerTransition::Refused(error) => Ok(SharedOperationResult::Refused(refusal(error)?)),
-        }
+        let transition = self.apply_shared_peer_click(permit.association.player(), permit.association.token(), permit.association.generation(), request)
+            .map_err(transaction_error)?;
+        let outcome = match transition.outcome {
+            SharedPeerOutcome::Applied => SharedOperationOutcome::Applied,
+            SharedPeerOutcome::DragCollected(count) => SharedOperationOutcome::DragCollected(count),
+            SharedPeerOutcome::Refused(error) => SharedOperationOutcome::Refused(refusal(error)?),
+        };
+        Ok(SharedOperationResult { outcome, inventory: transition.inventory })
     }
     pub fn close_inventory(&mut self, permit: &mut SharedResidentPermit) -> Result<SharedInventoryIntent, SharedOperationError> {
         self.validate_permit(permit)?;
