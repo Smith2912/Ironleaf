@@ -32,6 +32,13 @@ const PAUSE: Duration = Duration::from_millis(10);
 pub struct DeclaredAdmission {
     owner: ironleaf_auth_admission_candidate::ConnectionAdmissionOwner,
     declared: OriginalSessionContext,
+    binding: Option<ControlledPlanBinding>,
+}
+/// Minted only when the original input is split before Hello. Not identity.
+#[derive(Clone)]
+pub(crate) struct ControlledPlanBinding(std::rc::Rc<()>);
+impl ControlledPlanBinding {
+    pub(crate) fn same(&self, other: &Self) -> bool { std::rc::Rc::ptr_eq(&self.0, &other.0) }
 }
 struct OriginalSessionContext {
     window: crate::session_window::SessionWindow,
@@ -73,6 +80,7 @@ impl OriginalSessionContext {
         DeclaredAdmission {
             owner,
             declared: self,
+            binding: None,
         }
     }
 }
@@ -160,6 +168,223 @@ where
     release_controlled_connection(connection, result)
 }
 
+/// Unforgeable within sibling modules: only this module creates this checked
+/// move after real membership, resident, factory, and original-window checks.
+pub(crate) struct CheckedConfigAck<'a, 'r> { parts: CheckedConfigAckParts<'a, 'r> }
+pub(crate) struct CheckedConfigAckParts<'a, 'r> {
+    pub(crate) session: ironleaf_auth_admission_candidate::BoundedSessionOwner<'a>,
+    pub(crate) configuration: ConfigurationExchange,
+    pub(crate) plan: crate::assembly::ControlledConnectionPlan,
+    pub(crate) reservations: session_pipeline::ConfigOnlyReservations<'a, 'r>,
+    pub(crate) ack: Box<session_pipeline::AckTransfer>,
+    pub(crate) arm: crate::controlled_resident_loop::ReleaseArm,
+    pub(crate) resident: &'r mut crate::survival_session::ResidentSurvivalSession,
+    pub(crate) expected: ironleaf_host::diagnostic_connection::GuardedConfigurationPlan,
+    pub(crate) identity: [u8; 16],
+    pub(crate) auth_deadline: Instant,
+    pub(crate) whole_deadline: Instant,
+    pub(crate) policy: ironleaf_session_policy::SessionPolicy,
+    pub(crate) credits_cells: usize,
+    pub(crate) credits_comparisons: usize,
+}
+impl<'a, 'r> CheckedConfigAck<'a, 'r> {
+    pub(crate) fn into_parts(self) -> CheckedConfigAckParts<'a, 'r> { self.parts }
+}
+
+fn captured_window_matches(
+    expected_deadline: Instant, expected_policy: ironleaf_session_policy::SessionPolicy,
+    actual_deadline: Instant, actual_policy: ironleaf_session_policy::SessionPolicy,
+) -> bool { expected_deadline == actual_deadline && expected_policy == actual_policy }
+
+/// Caller-owned pre-authentication inputs and exact acquisition result.
+/// It must live outside any future borrowing it; Drop is not settlement.
+#[must_use = "pre-authentication resources remain in caller custody"]
+pub(crate) struct ConfigOnlyPreAuthCapsule<'a, 'r> {
+    binding: crate::session_loop::ControlledPlanBinding,
+    whole_deadline: Instant,
+    auth_deadline: Instant,
+    policy: ironleaf_session_policy::SessionPolicy,
+    configuration: Option<ironleaf_java::configuration_exchange::ConfigurationExchange>,
+    plan: Option<crate::assembly::ControlledConnectionPlan>,
+    reservations: Option<crate::session_pipeline::ConfigOnlyReservations<'a, 'r>>,
+    ack: Option<Box<crate::session_pipeline::AckTransfer>>,
+    phase: Option<crate::session_pipeline::ConfigOnlyPhaseSlot<'a, 'r>>,
+    arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+    receiver: Option<crate::controlled_resident_loop::ReleaseReceiver>,
+    session: Option<ironleaf_auth_admission_candidate::BoundedSessionOwner<'a>>,
+    capture_error: Option<ironleaf_auth_admission_candidate::AdmissionError>,
+}
+impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
+    /// Reserve the real release pair and empty phase before any Hello I/O.
+    pub(crate) fn new(
+        configuration: ironleaf_java::configuration_exchange::ConfigurationExchange,
+        plan: crate::assembly::ControlledConnectionPlan,
+        auth_deadline: Instant,
+        whole_deadline: Instant,
+        policy: ironleaf_session_policy::SessionPolicy,
+        binding: crate::session_loop::ControlledPlanBinding,
+    ) -> Self {
+        let (receiver, arm) = crate::controlled_resident_loop::channel(whole_deadline);
+        let (reservations, ack, phase) = crate::session_pipeline::reserve_config_only_parts();
+        Self { binding, whole_deadline, auth_deadline, policy, configuration: Some(configuration), plan: Some(plan), reservations: Some(reservations),
+            ack: Some(ack), phase: Some(phase), arm: Some(arm), receiver: Some(receiver), session: None, capture_error: None }
+    }
+    /// Bind the actual resident to this exact reserved arm before admission.
+    pub(crate) fn reserve_resident(&self, resident: &mut crate::survival_session::ResidentSurvivalSession) -> Result<(), crate::survival_session::SessionError> {
+        let arm = self.arm.as_ref().ok_or(crate::survival_session::SessionError::Policy)?;
+        resident.reserve_release_arm(arm)
+    }
+    pub(crate) fn arm(&self) -> Option<&crate::controlled_resident_loop::ReleaseArm> { self.arm.as_ref() }
+    pub(crate) fn matches_binding(&self, binding: &crate::session_loop::ControlledPlanBinding) -> bool {
+        self.binding.same(binding)
+    }
+    pub(crate) fn whole_deadline(&self) -> Instant { self.whole_deadline }
+    pub(crate) fn auth_deadline(&self) -> Instant { self.auth_deadline }
+    pub(crate) fn matches_reserved_owner(
+        &self, binding: &std::sync::Arc<crate::controlled_resident_loop::DeliveryState>,
+        resident: &crate::survival_session::ResidentSurvivalSession,
+    ) -> bool {
+        match (self.arm.as_ref(), self.receiver.as_ref()) {
+            (Some(arm), Some(receiver)) => std::sync::Arc::ptr_eq(binding, arm.state())
+                && receiver.matches_arm(arm) && resident.matches_reserved_release_arm(arm),
+            _ => false,
+        }
+    }
+    /// Qualify using the actual captured session and resident, then move the
+    /// entire owned bundle into the already allocated ACK slot synchronously.
+    /// Any refusal leaves every input in this capsule; no packet is offered.
+    pub(crate) fn prepare_ack(
+        &mut self,
+        resident: &'r mut crate::survival_session::ResidentSurvivalSession,
+        membership: &UuidAllowlist,
+        credits: &ironleaf_integration::section_projection::ProjectionCredits,
+        stop: Option<&Cancellation>,
+    ) -> Result<(), AdmissionError> {
+        if stop.is_some_and(Cancellation::is_cancelled) { return Err(AdmissionError::Cancelled); }
+        if Instant::now() >= self.auth_deadline { return Err(AdmissionError::Expired); }
+        if self.capture_error.is_some() || self.session.is_none()
+            || self.configuration.is_none() || self.plan.is_none()
+            || self.reservations.is_none() || self.ack.is_none()
+            || self.arm.is_none() || self.receiver.is_none()
+            || self.phase.as_ref().is_none_or(|phase| phase.is_some()) {
+            return Err(AdmissionError::Refused);
+        }
+        let session = self.session.as_ref().ok_or(AdmissionError::Refused)?;
+        session.check()?;
+        let identity = session.uuid()?;
+        if !captured_window_matches(self.whole_deadline, self.policy, session.deadline()?, session.profile()?) {
+            return Err(AdmissionError::Mismatch);
+        }
+        if !membership.contains(&identity) { return Err(AdmissionError::Refused); }
+        let arm = self.arm.as_ref().ok_or(AdmissionError::Refused)?;
+        if !resident.matches_session_identity(identity) || !resident.matches_reserved_release_arm(arm)
+            || !self.receiver.as_ref().is_some_and(|receiver| receiver.matches_arm(arm)) {
+            return Err(AdmissionError::Mismatch);
+        }
+        // Both existing qualified factories remain mandatory; no fallback IDs.
+        let (_bindings, _wire) = crate::assembly::qualified_controlled_bindings()?;
+        let expected = session_pipeline::qualified_controlled_configuration_plan()?;
+        // The factories must not silently extend the original auth window.
+        if stop.is_some_and(Cancellation::is_cancelled) { return Err(AdmissionError::Cancelled); }
+        if Instant::now() >= self.auth_deadline { return Err(AdmissionError::Expired); }
+        session.check()?;
+        let parts = (self.session.take(), self.configuration.take(), self.plan.take(),
+            self.reservations.take(), self.ack.take(), self.arm.take());
+        match parts {
+            (Some(session), Some(configuration), Some(plan), Some(reservations), Some(ack), Some(arm)) => {
+                let Some(phase) = self.phase.as_mut() else {
+                    self.session = Some(session); self.configuration = Some(configuration); self.plan = Some(plan);
+                    self.reservations = Some(reservations); self.ack = Some(ack); self.arm = Some(arm);
+                    return Err(AdmissionError::Refused);
+                };
+                if phase.is_some() {
+                    self.session = Some(session); self.configuration = Some(configuration); self.plan = Some(plan);
+                    self.reservations = Some(reservations); self.ack = Some(ack); self.arm = Some(arm);
+                    return Err(AdmissionError::Refused);
+                }
+                let checked = CheckedConfigAck { parts: CheckedConfigAckParts { session, configuration,
+                    plan, reservations, ack, arm, resident, expected, identity,
+                    auth_deadline: self.auth_deadline, whole_deadline: self.whole_deadline,
+                    policy: self.policy, credits_cells: credits.cells,
+                    credits_comparisons: credits.comparisons } };
+                **phase = Some(session_pipeline::into_checked_ack_phase(checked));
+                Ok(())
+            }
+            (session, configuration, plan, reservations, ack, arm) => {
+                self.session = session; self.configuration = configuration; self.plan = plan;
+                self.reservations = reservations; self.ack = ack; self.arm = arm;
+                Err(AdmissionError::Refused)
+            }
+        }
+    }
+    /// Borrow the actual phase during ACK; dropping this future latches the
+    /// phase as cancelled while the outer capsule retains all its owners.
+    pub(crate) async fn drive_ack(&mut self, stop: Option<&Cancellation>) -> Result<session_pipeline::ConfigAckOutcome, AdmissionError> {
+        let phase = self.phase.as_mut().ok_or(AdmissionError::Refused)?;
+        session_pipeline::drive_config_ack_phase(phase, stop).await
+    }
+    /// Transfer phase and its exact release receiver together, once. Pre-auth
+    /// refusal leaves the still-owned inputs in this capsule.
+    pub(crate) fn take_retained_result(&mut self) -> Option<crate::controlled_resident_loop::ConfigOnlyResultSlot<'r, session_pipeline::BoundedEncryptedTransport<'a>>> {
+        if self.session.is_some() || self.configuration.is_some() || self.plan.is_some()
+            || self.reservations.is_some() || self.ack.is_some() || self.arm.is_some()
+            || self.phase.as_ref().is_none_or(|phase| phase.is_none()) { return None; }
+        match (self.phase.take(), self.receiver.take()) {
+            (Some(phase), Some(receiver)) => Some(crate::controlled_resident_loop::ConfigOnlyResultSlot::new_with_receiver(phase, receiver)),
+            (phase, receiver) => { self.phase = phase; self.receiver = receiver; None }
+        }
+    }
+    /// Read-only preflight: the paired configuration and plan cannot be
+    /// replaced by a caller after their pre-Hello derivation.
+    pub(crate) fn capture_ready(&self) -> bool {
+        self.session.is_none() && self.capture_error.is_none()
+            && self.phase.as_ref().is_some_and(|phase| phase.is_none())
+            && self.configuration.as_ref().is_some_and(|configuration| configuration.is_initial_output_boundary())
+            && self.plan.is_some() && self.reservations.is_some() && self.ack.is_some()
+    }
+}
+
+/// Capture into an owner outside the supervised future. If the supervisor
+/// refuses after acquisition, the actual session is already held in capsule.
+/// The original declaration supplies the only authentication deadline.
+pub(crate) async fn capture_config_session_into<'a, 'r>(
+    permit: crate::session_pipeline::ConfigCapturePermit<'a>,
+    capsule: &mut crate::controlled_resident_loop::ConfigOnlyPreAuthCapsule<'a, 'r>,
+    stop: Option<&Cancellation>,
+) -> Result<(), AdmissionError> {
+    let admission = permit.into_admission();
+    if !admission.binding.as_ref().is_some_and(|binding| capsule.matches_binding(binding))
+        || admission.declared.window.auth_deadline() != capsule.auth_deadline()
+        || admission.declared.window.whole_deadline() != capsule.whole_deadline()
+    { return Err(AdmissionError::Mismatch); }
+    if !capsule.capture_ready() { return Err(AdmissionError::Refused); }
+    let deadline = admission.declared.window.auth_deadline();
+    if admission.declared.cancellation.is_cancelled() || Instant::now() >= deadline {
+        capsule.capture_error = Some(AdmissionError::Expired);
+        return Err(AdmissionError::Expired);
+    }
+    let result = if let Some(stop) = stop {
+        match ironleaf_attempt_budget_candidate::AttemptBudget::new(deadline, stop.clone()) {
+            Ok(budget) => match budget.supervise(async {
+                let acquired = admission.owner.obtain_bounded_session().await?;
+                capsule.session = Some(acquired);
+                Ok::<(), AdmissionError>(())
+            }).await {
+                Ok(result) => result,
+                Err(error) => Err(session_pipeline::budget_admission_error(error)),
+            },
+            Err(error) => Err(session_pipeline::budget_admission_error(error)),
+        }
+    } else {
+        match admission.owner.obtain_bounded_session().await {
+            Ok(acquired) => { capsule.session = Some(acquired); Ok(()) },
+            Err(error) => Err(error),
+        }
+    };
+    if let Err(error) = result { capsule.capture_error = Some(error); }
+    result
+}
+
 pub(crate) async fn run_declared_controlled<'a, 'r>(
     admission: &'a mut DeclaredAdmission,
     configuration_and_plan: (
@@ -188,7 +413,7 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
         arm_failure,
     } = reservations;
     let (configuration, plan) = configuration_and_plan;
-    let DeclaredAdmission { owner, declared } = admission;
+    let DeclaredAdmission { owner, declared, .. } = admission;
     let window = declared.window;
     let cancellation = &declared.cancellation;
     if let Err(error) = window.check_live(std::time::Instant::now()) {
@@ -399,6 +624,7 @@ pub(crate) enum RetainedAdmissionStage { Input, SetupFailure, Hello, Handshake, 
 #[must_use = "caller-owned admission state remains unresolved"]
 pub(crate) struct CallerOwnedAdmission {
     input: Option<AdmissionInput>,
+    binding: Option<ControlledPlanBinding>,
     declared: Option<OriginalSessionContext>,
     hello: Option<ironleaf_auth_admission_candidate::RetainedAuthTransition>,
     setup_failure: Option<ironleaf_auth_admission_candidate::RetainedPendingSetupFailure>,
@@ -411,7 +637,7 @@ pub(crate) struct CallerOwnedAdmission {
 }
 impl CallerOwnedAdmission {
     pub(crate) fn new(input: AdmissionInput) -> Self {
-        Self { input: Some(input), declared: None, hello: None, setup_failure: None,
+        Self { input: Some(input), binding: None, declared: None, hello: None, setup_failure: None,
             context: None, orphan_owner: None, pump: None, hello_polls: 0,
             complete: false, error: None }
     }
@@ -539,8 +765,44 @@ impl CallerOwnedAdmission {
     pub(crate) fn take_completed(&mut self, stop: Option<&Cancellation>) -> Option<DeclaredAdmission> {
         if !self.complete || self.poll_step(stop) != OwnedAdmissionProgress::HandshakeComplete { return None; }
         self.complete = false;
-        self.context.take()
+        let mut context = self.context.take()?;
+        context.binding = self.binding.take();
+        Some(context)
     }
+}
+
+/// A single pre-Hello derivation owns the input on refusal. Ready means only
+/// that the same immutable plan inputs were paired; no identity is asserted.
+#[must_use = "refused input and prepared admission require custody"]
+pub(crate) enum PairedControlledPreparation<'a, 'r> {
+    Ready { admission: CallerOwnedAdmission,
+        capsule: crate::controlled_resident_loop::ConfigOnlyPreAuthCapsule<'a, 'r> },
+    Refused { input: Box<crate::session_pipeline::ControlledSocketInput>, error: String },
+}
+pub(crate) fn prepare_paired_controlled<'a, 'r>(
+    input: crate::session_pipeline::ControlledSocketInput,
+) -> PairedControlledPreparation<'a, 'r> {
+    // Allocate failure custody before any admission I/O or ownership split.
+    let input = Box::new(input);
+    let policy = input.login.policy();
+    let actual_plan = match crate::assembly::controlled_session_plan(
+        input.started, input.auth_deadline, input.whole_deadline, policy,
+        &input.configuration, &input.plan,
+    ) {
+        Ok(plan) => plan,
+        Err(error) => return PairedControlledPreparation::Refused { input, error },
+    };
+    let crate::session_pipeline::ControlledSocketInput {
+        stream, login, configuration, started, auth_deadline, whole_deadline, plan,
+    } = *input;
+    let binding = ControlledPlanBinding(std::rc::Rc::new(()));
+    let mut admission = CallerOwnedAdmission::new(AdmissionInput {
+        stream, login, plan: actual_plan, policy, started, auth_deadline, whole_deadline,
+    });
+    admission.binding = Some(binding.clone());
+    let capsule = crate::controlled_resident_loop::ConfigOnlyPreAuthCapsule::new(
+        configuration, plan, auth_deadline, whole_deadline, policy, binding);
+    PairedControlledPreparation::Ready { admission, capsule }
 }
 
 /// Prepare the actual same-socket owner before any resident borrow. The returned
@@ -598,7 +860,7 @@ pub(crate) async fn prepare_declared_admission(
     // This is the only completion point: the exact pending login above received
     // declared.cancellation, and its actual owner is paired immediately here.
     let mut context = declared.complete(owner);
-    let DeclaredAdmission { owner, declared } = &mut context;
+    let DeclaredAdmission { owner, declared, .. } = &mut context;
     let window = declared.window;
     let cancellation = &declared.cancellation;
     // Write the actual retained challenge and process its response on this
@@ -735,6 +997,14 @@ mod admission_preparation_tests {
     }
 
     #[test]
+    fn captured_window_requires_the_original_policy_and_deadline() {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(captured_window_matches(deadline, SessionPolicy::Diagnostic, deadline, SessionPolicy::Diagnostic));
+        assert!(!captured_window_matches(deadline, SessionPolicy::Diagnostic, deadline + Duration::from_nanos(1), SessionPolicy::Diagnostic));
+        assert!(!captured_window_matches(deadline, SessionPolicy::Diagnostic, deadline, SessionPolicy::Railway60));
+    }
+
+    #[test]
     fn original_pre_auth_plan_binding_preserves_both_policy_windows_without_admission()
     -> Result<(), String> {
         for profile in [SessionPolicy::Diagnostic, SessionPolicy::Railway60] {
@@ -849,7 +1119,7 @@ pub(crate) async fn run(
         stop,
     )
     .await?;
-    let DeclaredAdmission { owner, declared } = &mut context;
+    let DeclaredAdmission { owner, declared, .. } = &mut context;
     let window = declared.window;
     let cancellation = &declared.cancellation;
     // Authentication and ACK are supervised internally over borrowed state;

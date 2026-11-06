@@ -903,7 +903,7 @@ fn login_limits() -> LoginLimits {
     }
 }
 
-fn budget_admission_error(error: ironleaf_attempt_budget_candidate::BudgetError) -> AdmissionError {
+pub(crate) fn budget_admission_error(error: ironleaf_attempt_budget_candidate::BudgetError) -> AdmissionError {
     match error {
         ironleaf_attempt_budget_candidate::BudgetError::InvalidDeadline => AdmissionError::Input,
         ironleaf_attempt_budget_candidate::BudgetError::Cancelled => AdmissionError::Cancelled,
@@ -964,6 +964,17 @@ pub(crate) struct ConfigOnlyReservations<'a, 'r> {
     failure: TransportFailureWitness,
 }
 pub(crate) type ConfigOnlyPhaseSlot<'a, 'r> = Box<Option<ConfigOnlyPhase<'r, BoundedEncryptedTransport<'a>>>>;
+
+/// Reserve the exact config-only native/host/ACK parts together, before I/O.
+pub(crate) fn reserve_config_only_parts<'a, 'r>() -> (ConfigOnlyReservations<'a, 'r>, Box<AckTransfer>, ConfigOnlyPhaseSlot<'a, 'r>) {
+    let (writer, receiver) = native_output_custody::pair();
+    let (fence, resolver) = ironleaf_host::diagnostic_connection::host_terminal_pair();
+    (ConfigOnlyReservations {
+        host: ironleaf_host::diagnostic_connection::VacantFencedCore::reserve(),
+        owner: None, writer, receiver, fence, resolver,
+        usage: CipherUsageWitness::reserve(), failure: TransportFailureWitness::default(),
+    }, AckTransfer::vacant(), Box::new(None))
+}
 
 pub(crate) struct ControlledReservations<'a, 'r> {
     pub(crate) config_only: Option<ConfigOnlyReservations<'a, 'r>>,
@@ -1211,6 +1222,8 @@ pub(crate) struct ConfigOnlyAckFailure<'r, T: ironleaf_java::driver::BoundedTran
     arm: crate::controlled_resident_loop::ReleaseArm,
     resident: &'r mut crate::survival_session::ResidentSurvivalSession,
     plan: crate::assembly::ControlledConnectionPlan,
+    auth_deadline: std::time::Instant,
+    expected_window: Option<(std::time::Instant, ironleaf_session_policy::SessionPolicy)>,
     deadline: Option<std::time::Instant>,
     policy: Option<ironleaf_session_policy::SessionPolicy>,
     uuid: [u8; 16],
@@ -1229,6 +1242,27 @@ pub(crate) struct ConfigOnlyHostBuildFailure<'r, T: ironleaf_java::driver::Bound
     login_written: usize,
     credits_cells: usize,
     credits_comparisons: usize,
+}
+/// Consume only the opaque seed minted by the checked paired capsule.
+/// No caller-supplied UUID, plan, or session can independently mint a phase.
+pub(crate) fn into_checked_ack_phase<'a, 'r>(
+    checked: crate::session_loop::CheckedConfigAck<'a, 'r>,
+) -> ConfigOnlyPhase<'r, BoundedEncryptedTransport<'a>> {
+    let crate::session_loop::CheckedConfigAckParts { session, configuration, plan, reservations,
+        ack, arm, resident, expected, identity, auth_deadline, whole_deadline, policy,
+        credits_cells, credits_comparisons } = checked.into_parts();
+    let ConfigOnlyReservations { host, owner: _, writer, receiver, fence, resolver, usage, failure } = reservations;
+    let transport = BoundedEncryptedTransport {
+        session, login_seal: None, pending: writer,
+        terminal_receiver: Cell::new(Some((receiver, resolver))), pending_writes: 0,
+        usage_witness: usage, failure_witness: failure,
+    };
+    ConfigOnlyPhase::AckPending(ConfigOnlyAckFailure {
+        ack_owner: NativeAckOwner { transport, transfer: ack }, configuration, expected,
+        fence, host_slot: host, arm, resident, plan, auth_deadline,
+        expected_window: Some((whole_deadline, policy)), deadline: None, policy: None,
+        uuid: identity, taken: None, error: None, credits_cells, credits_comparisons,
+    })
 }
 pub(crate) struct AckTransfer {
     frame: Vec<u8>,
@@ -1300,6 +1334,129 @@ async fn acknowledge_retained_transfer(
     }
     Err(AdmissionError::Exhausted)
 }
+/// A dropped borrowed ACK future latches cancellation in the still-owned phase.
+/// It never treats the latch as socket closure or peer receipt.
+struct ConfigAckPollGuard<'s, 'a, 'r> {
+    phase: &'s mut ConfigOnlyPhaseSlot<'a, 'r>,
+    settled: bool,
+}
+impl Drop for ConfigAckPollGuard<'_, '_, '_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            if let Some(ConfigOnlyPhase::AckPending(state)) = self.phase.as_mut() {
+                if state.error.is_none() { state.error = Some(AdmissionError::Cancelled); }
+            }
+        }
+    }
+}
+/// Drive the same preallocated actual phase. Errors and cancellation remain in
+/// its outer owner; no retry, delivery or Ready is inferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfigAckOutcome { Prepared, HostBuildRefused }
+pub(crate) async fn drive_config_ack_phase<'a, 'r>(
+    phase: &mut ConfigOnlyPhaseSlot<'a, 'r>,
+    stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+) -> Result<ConfigAckOutcome, AdmissionError> {
+    let auth_deadline = match phase.as_mut() {
+        Some(ConfigOnlyPhase::AckPending(state)) if state.error.is_none() => state.auth_deadline,
+        Some(ConfigOnlyPhase::AckPending(state)) => return Err(state.error.unwrap_or(AdmissionError::Refused)),
+        _ => return Err(AdmissionError::Refused),
+    };
+    let mut guard = ConfigAckPollGuard { phase, settled: false };
+    let prepared = match guard.phase.as_mut() {
+        Some(ConfigOnlyPhase::AckPending(state)) => (|| -> Result<(), AdmissionError> {
+            if std::time::Instant::now() >= auth_deadline { return Err(AdmissionError::Expired); }
+            if !state.resident.matches_session_identity(state.uuid)
+                || !state.resident.matches_reserved_release_arm(&state.arm) { return Err(AdmissionError::Mismatch); }
+            let transport = &state.ack_owner.transport;
+            let actual_deadline = transport.session.deadline()?;
+            let actual_policy = transport.session.profile()?;
+            if state.expected_window != Some((actual_deadline, actual_policy)) { return Err(AdmissionError::Mismatch); }
+            state.deadline = Some(actual_deadline);
+            state.policy = Some(actual_policy);
+            transport.usage_witness.initialize(transport.session.cipher_usage()?)?;
+            state.ack_owner.transfer.frame = encode_verified_login_finished(&transport.session, state.uuid)?;
+            Ok(())
+        })(),
+        _ => Err(AdmissionError::Refused),
+    };
+    if let Err(error) = prepared {
+        if let Some(ConfigOnlyPhase::AckPending(state)) = guard.phase.as_mut() { state.error = Some(error); }
+        guard.settled = true;
+        return Err(error);
+    }
+    let acknowledgment = match guard.phase.as_mut() {
+        Some(ConfigOnlyPhase::AckPending(state)) => {
+            let transfer = &mut state.ack_owner;
+            let future = acknowledge_retained_transfer(&mut transfer.transport, &mut transfer.transfer, state.uuid);
+            if let Some(stop) = stop {
+                match ironleaf_attempt_budget_candidate::AttemptBudget::new(auth_deadline, stop.clone()) {
+                    Ok(budget) => match budget.supervise(future).await {
+                        Ok(result) => result,
+                        Err(error) => Err(budget_admission_error(error)),
+                    },
+                    Err(error) => Err(budget_admission_error(error)),
+                }
+            } else { future.await }
+        },
+        _ => Err(AdmissionError::Refused),
+    };
+    let consumed = match acknowledgment {
+        Ok(consumed) => consumed,
+        Err(error) => {
+            if let Some(ConfigOnlyPhase::AckPending(state)) = guard.phase.as_mut() { state.error = Some(error); }
+            guard.settled = true;
+            return Err(error);
+        }
+    };
+    if let Some(ConfigOnlyPhase::AckPending(state)) = guard.phase.as_mut() {
+        state.taken = state.ack_owner.transport.take_terminal_custody();
+        if state.taken.as_ref().is_none_or(|native| !native.matches_resident(state.resident))
+            || state.deadline.is_none() || state.policy.is_none() {
+            state.error = Some(AdmissionError::Mismatch);
+            guard.settled = true;
+            return Err(AdmissionError::Mismatch);
+        }
+    } else {
+        guard.settled = true;
+        return Err(AdmissionError::Refused);
+    }
+    let Some(phase) = guard.phase.take() else { guard.settled = true; return Err(AdmissionError::Refused); };
+    let ConfigOnlyPhase::AckPending(mut state) = phase else {
+        **guard.phase = Some(phase); guard.settled = true; return Err(AdmissionError::Refused);
+    };
+    let native = match state.taken.take() {
+        Some(native) => native,
+        None => { **guard.phase = Some(ConfigOnlyPhase::AckPending(state)); guard.settled = true; return Err(AdmissionError::Refused); }
+    };
+    let (deadline, policy) = match (state.deadline, state.policy) {
+        (Some(deadline), Some(policy)) => (deadline, policy),
+        _ => { state.taken = Some(native); **guard.phase = Some(ConfigOnlyPhase::AckPending(state)); guard.settled = true; return Err(AdmissionError::Refused); }
+    };
+    let NativeAckOwner { transport, transfer } = state.ack_owner;
+    let AckTransfer { frame, written, ack, ack_len } = *transfer;
+    let tail = ironleaf_host::diagnostic_connection::RetainedLoginTail::new(ack, consumed, ack_len);
+    let host = state.host_slot.fill(ironleaf_host::diagnostic_connection::FencedCoreInputs {
+        transport, configuration: state.configuration, policy, deadline, tail,
+        plan: Some(state.expected), fence: state.fence,
+    }).prepare();
+    let (next_phase, outcome) = match host {
+        Ok(core) => (ConfigOnlyPhase::Prepared(ConfigOnlyPreattached {
+            core, native, arm: state.arm, resident: state.resident, plan: state.plan,
+            login_frame: frame, login_written: written,
+            credits_cells: state.credits_cells, credits_comparisons: state.credits_comparisons, poll_error: None,
+        }), ConfigAckOutcome::Prepared),
+        Err(host) => (ConfigOnlyPhase::HostBuildFailed(ConfigOnlyHostBuildFailure {
+            host, native, arm: state.arm, resident: state.resident, plan: state.plan,
+            login_frame: frame, login_written: written,
+            credits_cells: state.credits_cells, credits_comparisons: state.credits_comparisons,
+        }), ConfigAckOutcome::HostBuildRefused),
+    };
+    **guard.phase = Some(next_phase);
+    guard.settled = true;
+    Ok(outcome)
+}
+
 impl<A: ironleaf_host::session_authority::SessionAuthority> NativeTransferCapsule<'_, A> {
     async fn acknowledged(&mut self) -> Result<usize, AdmissionError> {
         let ack_owner = &mut self.ack_owner;
@@ -1323,7 +1480,7 @@ fn dispatch_configuration_handoff<C, R>(
 /// The independently qualified expected transcript is not yet available.
 /// This is not derived from the exchange or from a caller-provided fingerprint.
 /// Keep this refusal before resident attachment until the producer is qualified.
-fn qualified_controlled_configuration_plan() -> Result<GuardedConfigurationPlan, AdmissionError> {
+pub(crate) fn qualified_controlled_configuration_plan() -> Result<GuardedConfigurationPlan, AdmissionError> {
     Err(AdmissionError::Refused)
 }
 
@@ -1681,7 +1838,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
         **slot = Some(ConfigOnlyPhase::AckPending(ConfigOnlyAckFailure {
             ack_owner: NativeAckOwner { transport, transfer: ack },
             configuration, expected: expected_configuration, fence, host_slot: host,
-            arm, resident, plan, deadline: None, policy: None, uuid: identity,
+            arm, resident, plan, auth_deadline, expected_window: None, deadline: None, policy: None, uuid: identity,
             taken: None, error: None,
             credits_cells: credits.cells, credits_comparisons: credits.comparisons,
         }));
@@ -2167,6 +2324,14 @@ pub(crate) struct RetirementPermit(());
 pub(crate) fn test_retirement_permit() -> RetirementPermit {
     RetirementPermit(())
 }
+/// Private-field witness that the exact slot, resident, release arm and
+/// receiver were checked together. It is not authentication evidence.
+pub(crate) struct ConfigCapturePermit<'a> {
+    admission: &'a mut DeclaredAdmission,
+}
+impl<'a> ConfigCapturePermit<'a> {
+    pub(crate) fn into_admission(self) -> &'a mut DeclaredAdmission { self.admission }
+}
 impl AdmissionSlot {
     // Reserved for the controlled frontend owner, which is not wired yet.
     #[allow(dead_code)]
@@ -2176,6 +2341,42 @@ impl AdmissionSlot {
             bound: None,
         }
     }
+    /// Install only the exact completed owner after its current deadline and
+    /// cancellation checks. An occupied slot or refused handoff leaves both
+    /// this slot and the caller-owned admission unchanged.
+    pub(crate) fn install_completed(
+        &mut self,
+        source: &mut crate::session_loop::CallerOwnedAdmission,
+        arm: &crate::controlled_resident_loop::ReleaseArm,
+        stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+    ) -> bool {
+        if self.admission.is_some() || self.bound.is_some() || !arm.is_reserved() {
+            return false;
+        }
+        let Some(admission) = source.take_completed(stop) else { return false; };
+        self.bound = Some(arm.state().clone());
+        self.admission = Some(admission);
+        true
+    }
+
+    /// Borrow the exact previously installed admission for one acquisition.
+    /// The caller owns `capsule` outside the future and retains both the
+    /// actual session and errors if a final supervisor check refuses.
+    pub(crate) async fn capture_config_session_into<'a, 'r>(
+        &'a mut self,
+        capsule: &mut crate::controlled_resident_loop::ConfigOnlyPreAuthCapsule<'a, 'r>,
+        resident: &crate::survival_session::ResidentSurvivalSession,
+        stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+    ) -> Result<(), AdmissionError> {
+        let binding = self.bound.as_ref().ok_or(AdmissionError::Refused)?;
+        if !capsule.matches_reserved_owner(binding, resident) {
+            return Err(AdmissionError::Mismatch);
+        }
+        let admission = self.admission.as_mut().ok_or(AdmissionError::Refused)?;
+        let permit = ConfigCapturePermit { admission };
+        crate::session_loop::capture_config_session_into(permit, capsule, stop).await
+    }
+
     // Reserved for that owner after its authenticated admission is released.
     #[allow(dead_code)]
     pub(crate) fn acknowledge_and_retire(
@@ -2453,6 +2654,34 @@ mod tests {
         assert_eq!(owner.transfer.frame, [7, 8, 9]);
         assert_eq!(owner.transfer.written, 1);
         assert_eq!(owner.transfer.ack_len, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn ack_transfer_retains_fragmented_ack_and_coalesced_tail() -> Result<(), AdmissionError> {
+        struct Script { next: usize }
+        impl CandidateTransport for Script {
+            fn read(&mut self, output: &mut [u8]) -> Result<ReadResult, TransportFault> {
+                let bytes: &[u8] = match self.next {
+                    0 => &[1],
+                    1 => &[3, 2, 0, 0],
+                    _ => return Ok(ReadResult::Pending),
+                };
+                output[..bytes.len()].copy_from_slice(bytes);
+                self.next += 1;
+                Ok(ReadResult::Bytes(bytes.len()))
+            }
+            fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> {
+                Ok(WriteResult::Pending)
+            }
+        }
+        let mut transfer = AckTransfer::vacant();
+        let mut transport = Script { next: 0 };
+        assert_eq!(transfer.step(&mut transport)?, None);
+        assert_eq!(transfer.ack_len, 1);
+        assert_eq!(transfer.step(&mut transport)?, Some(2));
+        assert_eq!(&transfer.ack[..transfer.ack_len], &[1, 3, 2, 0, 0]);
+        assert_eq!(&transfer.ack[2..transfer.ack_len], &[2, 0, 0]);
         Ok(())
     }
 

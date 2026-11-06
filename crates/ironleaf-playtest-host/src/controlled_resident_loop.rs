@@ -196,7 +196,7 @@ impl DeliveryTicket {
     }
 }
 
-fn channel(deadline: Instant) -> (ReleaseReceiver, ReleaseArm) {
+pub(crate) fn channel(deadline: Instant) -> (ReleaseReceiver, ReleaseArm) {
     let shared = Rc::new(Shared {
         state: Arc::new(DeliveryState(AtomicU8::new(RESERVED))),
         result: RefCell::new(None),
@@ -222,7 +222,7 @@ impl Drop for ReleaseReceiver {
     }
 }
 impl ReleaseReceiver {
-    fn matches_arm(&self, arm: &ReleaseArm) -> bool {
+    pub(crate) fn matches_arm(&self, arm: &ReleaseArm) -> bool {
         Arc::ptr_eq(&self.shared.state, arm.state())
     }
     pub(crate) fn take(mut self) -> Option<Result<DeliveryTicket, SessionError>> {
@@ -320,6 +320,8 @@ impl Drop for ReleaseArm {
     }
 }
 
+pub(crate) use crate::session_loop::ConfigOnlyPreAuthCapsule;
+
 /// Unattached configuration custody. This value grants no Play or release;
 /// the admission owner remains borrowed by the actual transport in `core`.
 #[must_use = "configuration and native terminal custody remain unresolved"]
@@ -354,6 +356,9 @@ pub enum RetainedConfigPoll {
 impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T> {
     pub(crate) fn new(slot: Box<Option<crate::session_pipeline::ConfigOnlyPhase<'r, T>>>) -> Self {
         Self { slot, receiver: None, pair_conflict: false }
+    }
+    pub(crate) fn new_with_receiver(slot: Box<Option<crate::session_pipeline::ConfigOnlyPhase<'r, T>>>, receiver: ReleaseReceiver) -> Self {
+        Self { slot, receiver: Some(receiver), pair_conflict: false }
     }
     fn attach_receiver(&mut self, receiver: ReleaseReceiver) -> Result<(), ReleaseReceiver> {
         if self.receiver.is_none() {
