@@ -179,7 +179,10 @@ fn drop_output_failure_keeps_all_owners_history_drag_and_mining_unchanged() -> R
     assert!(send(&mut owner, action(4, 0)?).is_err());
     assert_eq!(state(&owner)?, before);
     assert_eq!(owner.peer.inventory_clicks.length, history.length);
-    assert_eq!(format!("{:?}", owner.peer.inventory_clicks), complete_history);
+    assert_eq!(
+        format!("{:?}", owner.peer.inventory_clicks),
+        complete_history
+    );
     owner.limits = limits();
     click(&mut owner, 40, 0, 0, &[(40, None)], material(2))?;
     click(&mut owner, -999, 0, 5, &[], material(2))?;

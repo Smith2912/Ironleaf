@@ -257,7 +257,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 .pickup_intent(ground_id)
                 .map_err(authority_motion)?;
             let state = self
-                .peer.inventory_state
+                .peer
+                .inventory_state
                 .checked_add(1)
                 .ok_or(GameplaySliceError::CounterOverflow)?;
             let cursor = self.host.cursor();
@@ -429,7 +430,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let mut published = None;
         if report.tool.is_some() {
             let next_state = self
-                .peer.inventory_state
+                .peer
+                .inventory_state
                 .checked_add(1)
                 .ok_or(GameplaySliceError::CounterOverflow)?;
             packets[0] = OutputPacket::entity(E::Bundle)?;
@@ -563,7 +565,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .transpose()?;
         let inventory = if value.action >= 4 {
             let state = self
-                .peer.inventory_state
+                .peer
+                .inventory_state
                 .checked_add(1)
                 .ok_or(GameplaySliceError::CounterOverflow)?;
             Some((state, self.snapshot(state, self.count()?)?))

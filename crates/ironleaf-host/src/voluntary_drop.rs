@@ -44,7 +44,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         request: Option<&play_inventory_request::InventoryRequest>,
     ) -> Result<GameplayReport, GameplaySliceError> {
         let state = self
-            .peer.inventory_state
+            .peer
+            .inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let actor = self

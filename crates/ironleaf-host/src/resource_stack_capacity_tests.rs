@@ -318,7 +318,8 @@ fn sixty_four_boundary_keeps_remainder_and_failed_output_or_forged_claims_keep_c
     assert_eq!(owner.peer.inventory_clicks.length, history.length);
     assert_eq!(
         owner
-            .peer.inventory_clicks
+            .peer
+            .inventory_clicks
             .entries
             .map(|e| e.map(|e| (e.key, e.published_state))),
         history

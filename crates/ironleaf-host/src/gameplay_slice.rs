@@ -1256,7 +1256,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             &ControlledMenuProjection,
         )>,
     ) -> Result<GameplayReport, GameplaySliceError> {
-        let current = click.is_none_or(|(request, _)| request.state_id == self.peer.inventory_state);
+        let current =
+            click.is_none_or(|(request, _)| request.state_id == self.peer.inventory_state);
         let mut history = if current {
             InventoryClickHistory::EMPTY
         } else {
@@ -1814,7 +1815,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             };
         }
         let state = self
-            .peer.inventory_state
+            .peer
+            .inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let mapping = self.mapping;
@@ -1926,7 +1928,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             None
         } else if state > self.peer.inventory_state {
             Some(InventoryRefusal::FutureState)
-        } else if !self.peer.inventory_clicks.continues(self.peer.inventory_state)
+        } else if !self
+            .peer
+            .inventory_clicks
+            .continues(self.peer.inventory_state)
             || !self.peer.inventory_clicks.knows_base(state)
         {
             Some(InventoryRefusal::UnknownOrExpiredState)
@@ -2054,7 +2059,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         require_prediction: bool,
     ) -> Result<GameplayReport, GameplaySliceError> {
         let state = self
-            .peer.inventory_state
+            .peer
+            .inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let before = self
@@ -2994,7 +3000,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         if let Err(error) = decision {
             let inventory = if value.action >= 4 {
                 let state = self
-                    .peer.inventory_state
+                    .peer
+                    .inventory_state
                     .checked_add(1)
                     .ok_or(GameplaySliceError::CounterOverflow)?;
                 Some((state, self.snapshot(state, self.count()?)?))
@@ -3197,7 +3204,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             });
         }
         let state = self
-            .peer.inventory_state
+            .peer
+            .inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let inventory = self.snapshot(state, self.count()?)?;
@@ -3290,7 +3298,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .filter(|stack| stack.item() == self.mapping.item && stack.wear().is_none())
             .map_or(0, Stack::count);
         let next_state = self
-            .peer.inventory_state
+            .peer
+            .inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let current_slot = if self.tool.is_some()
@@ -3449,7 +3458,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             return Ok(());
         }
         let state = self
-            .peer.inventory_state
+            .peer
+            .inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let packet = self.snapshot(state, self.count()?)?;
@@ -3474,7 +3484,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         // No usable item behavior exists in this milestone. Preencode complete
         // correction before receipt state: finite rotation is not movement.
         let state = self
-            .peer.inventory_state
+            .peer
+            .inventory_state
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
         let packet = self.snapshot(state, self.count()?)?;
@@ -3685,9 +3696,7 @@ mod history_storage_tests {
         history.entries[0] = Some(InventoryClickEntry {
             key: InventoryClickKey {
                 base_state: 3,
-                action: InventoryClickAction::Transaction(InventoryAction::QuickMove {
-                    slot: 1,
-                }),
+                action: InventoryClickAction::Transaction(InventoryAction::QuickMove { slot: 1 }),
                 owned_slots: 41,
                 slots: [None; MAXIMUM_OWNED_INVENTORY_SLOTS],
                 cursor: Some(cursor),
