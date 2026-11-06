@@ -444,6 +444,46 @@ pub struct DiagnosticConnection<T: CandidateTransport, A: SessionAuthority = Own
     staged_packet: Option<BootstrapOutput>,
 }
 impl<T: CandidateTransport> ConnectionCore<T> {
+    /// Classify a configuration frame in its current phase. A transition with
+    /// retained trailing input is refused while the original bootstrap is pending.
+    fn dispatch_configuration(&mut self, bootstrap_pending: bool) -> Result<bool, DiagnosticError> {
+        if let Ok(Some(frame)) = decode_uncompressed(
+            &self.input,
+            FrameLimits { maximum_body_bytes: 4096, maximum_length_prefix_bytes: 5 },
+        ) {
+            self.last_frame = Some(InboundFrameMetadata {
+                configuration: true, id: frame.id, payload_bytes: frame.payload.len(),
+            });
+        }
+        let consumed = self.configuration.receive(&self.input)
+            .map_err(DiagnosticError::Configuration)?.map(|step| step.consumed);
+        if let Some(n) = consumed {
+            if self.input.len() > n
+                && self.configuration.phase() == ExchangePhase::CandidateComplete
+                && bootstrap_pending
+            {
+                return Err(DiagnosticError::EarlyInput);
+            }
+            self.pre_probe_input_bytes = self.pre_probe_input_bytes.saturating_sub(n);
+            self.input.drain(..n);
+            self.frames += 1;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+    /// Preserve classification-before-output for fragmented retained input and
+    /// check the original guarded configuration plan before any output drain.
+    fn configuration_before_output(&mut self, bootstrap_pending: bool) -> Result<(bool, bool), DiagnosticError> {
+        let retained = !self.quiescing
+            && self.configuration.phase() != ExchangePhase::CandidateComplete
+            && !self.input.is_empty();
+        if retained && self.dispatch_configuration(bootstrap_pending)? {
+            return Ok((retained, true));
+        }
+        self.verify_configuration_plan()?;
+        Ok((retained, false))
+    }
     /// Start exactly one poll before any protocol output or input is consumed.
     fn begin_poll(&mut self) -> Result<(), DiagnosticError> {
         if self.transport.is_none() { return Err(DiagnosticError::Closed); }
@@ -1432,13 +1472,12 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             && self.core.output.is_empty()
             && (self.core.input.is_empty() || self.core.policy.play_seconds().is_some());
         self.core.poll_control(ready)?;
-        let retained_configuration = !self.core.quiescing
-            && self.core.configuration.phase() != ExchangePhase::CandidateComplete
-            && !self.core.input.is_empty();
-        if retained_configuration && self.dispatch()? {
+        let (retained_configuration, classified) = self.core.configuration_before_output(
+            self.bootstrap.queued_bootstrap() != 0,
+        )?;
+        if classified {
             return Ok(DiagnosticProgress::Input);
         }
-        self.core.verify_configuration_plan()?;
         self.stage_output()?;
         // A fragmented retained configuration frame must complete in its
         // original phase. Holding output here prevents an early progress ACK
@@ -1463,25 +1502,10 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
     }
 
     fn dispatch(&mut self) -> Result<bool, DiagnosticError> {
-        let consumed = if self.core.configuration.phase() != ExchangePhase::CandidateComplete {
-            if let Ok(Some(frame)) = decode_uncompressed(
-                &self.core.input,
-                FrameLimits {
-                    maximum_body_bytes: 4096,
-                    maximum_length_prefix_bytes: 5,
-                },
-            ) {
-                self.core.last_frame = Some(InboundFrameMetadata {
-                    configuration: true,
-                    id: frame.id,
-                    payload_bytes: frame.payload.len(),
-                });
-            }
-            self.core.configuration
-                .receive(&self.core.input)
-                .map_err(DiagnosticError::Configuration)?
-                .map(|step| step.consumed)
-        } else {
+        if self.core.configuration.phase() != ExchangePhase::CandidateComplete {
+            return self.core.dispatch_configuration(self.bootstrap.queued_bootstrap() != 0);
+        }
+        let consumed = {
             if self.bootstrap.ready_for_actions()
                 && self.staged_packet.is_none()
                 && self.bootstrap.queued_bootstrap() == 0
