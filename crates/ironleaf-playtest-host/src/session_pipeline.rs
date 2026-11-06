@@ -1147,23 +1147,32 @@ impl AckTransfer {
         Ok(None)
     }
 }
+// The actual retained ACK operation borrows the same transport and transfer
+// owners. Its result does not establish Configuration or Play readiness.
+async fn acknowledge_retained_transfer(
+    transport: &mut BoundedEncryptedTransport<'_>,
+    transfer: &mut AckTransfer,
+    authenticated_uuid: [u8; 16],
+) -> Result<usize, AdmissionError> {
+    for _ in 0..4096 {
+        transport.session.check()?;
+        if let Some(consumed) = transfer.step(transport)? {
+            transport.refresh_usage_witness()?;
+            let seal = AuthenticatedConnectionSeal::issue(&transport.session)?;
+            if seal.uuid != authenticated_uuid {
+                return Err(AdmissionError::Mismatch);
+            }
+            transport.pending.bind(seal.generation)?;
+            transport.login_seal = Some(seal);
+            return Ok(consumed);
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    Err(AdmissionError::Exhausted)
+}
 impl<A: ironleaf_host::session_authority::SessionAuthority> NativeTransferCapsule<'_, A> {
     async fn acknowledged(&mut self) -> Result<usize, AdmissionError> {
-        for _ in 0..4096 {
-            self.transport.session.check()?;
-            if let Some(consumed) = self.transfer.step(&mut self.transport)? {
-                self.transport.refresh_usage_witness()?;
-                let seal = AuthenticatedConnectionSeal::issue(&self.transport.session)?;
-                if seal.uuid != self.uuid {
-                    return Err(AdmissionError::Mismatch);
-                }
-                self.transport.pending.bind(seal.generation)?;
-                self.transport.login_seal = Some(seal);
-                return Ok(consumed);
-            }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        Err(AdmissionError::Exhausted)
+        acknowledge_retained_transfer(&mut self.transport, &mut self.transfer, self.uuid).await
     }
 }
 
