@@ -1161,7 +1161,16 @@ pub(crate) fn prepare_paired_shared<'a>(
     membership: UuidAllowlist,
     stop: &Cancellation,
 ) -> PairedSharedPreparation<'a> {
-    let input = Box::new(input);
+    prepare_paired_shared_boxed(Box::new(input), handle, membership, stop)
+}
+
+/// Reuse the exact caller-owned input allocation, including on refusal.
+pub(crate) fn prepare_paired_shared_boxed<'a>(
+    input: Box<crate::session_pipeline::ControlledSocketInput>,
+    handle: ironleaf_integration::shared_alpha_owner::SharedV2LoadingHandle,
+    membership: UuidAllowlist,
+    stop: &Cancellation,
+) -> PairedSharedPreparation<'a> {
     let policy = input.login.policy();
     let actual_plan = match crate::assembly::controlled_session_plan(
         input.started,

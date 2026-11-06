@@ -668,6 +668,15 @@ impl SharedAlphaOwner {
         issuer: &SharedV2LoadingIssuer,
         declaration: SharedResidentDeclaration,
     ) -> Result<SharedV2LoadingHandle, SharedOperationError> {
+        self.reserve_v2_loading_peer_borrowed(issuer, &declaration)
+    }
+
+    /// Preserve the caller's exact declaration on every refusal.
+    pub fn reserve_v2_loading_peer_borrowed(
+        &mut self,
+        issuer: &SharedV2LoadingIssuer,
+        declaration: &SharedResidentDeclaration,
+    ) -> Result<SharedV2LoadingHandle, SharedOperationError> {
         if issuer.owner != self.bindings.owner_identity() {
             return Err(SharedOperationError::WrongOwner);
         }

@@ -371,13 +371,16 @@ fn v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback() -> Res
             },
         )
     };
+    let declaration = declaration();
+    let original = &declaration as *const SharedResidentDeclaration;
     assert!(matches!(
-        owner.reserve_v2_loading_peer(&other_issuer, declaration()),
+        owner.reserve_v2_loading_peer_borrowed(&other_issuer, &declaration),
         Err(SharedOperationError::WrongOwner)
     ));
+    assert!(std::ptr::eq(original, &declaration));
     assert!(owner.players[1].peer.is_none());
     let permit = owner
-        .reserve_v2_loading_peer(&issuer, declaration())
+        .reserve_v2_loading_peer_borrowed(&issuer, &declaration)
         .map_err(|e| format!("{e:?}"))?;
     owner
         .validate_v2_loading_permit(&permit)
