@@ -333,24 +333,6 @@ impl PacketPlan {
         plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
         Ok(plan)
     }
-    pub(crate) fn item_stack(id: i32, stack: InventoryStack) -> Result<Self, PlanError> {
-        let mut plan = Self::new();
-        plan.push(EncodedPacket::entity(ItemEntityPacket::Stack {
-            id,
-            stack,
-        })?)?;
-        Ok(plan)
-    }
-    pub(crate) fn collect_remove(id: i32, collector: i32, amount: u8) -> Result<Self, PlanError> {
-        let mut plan = Self::new();
-        plan.push(EncodedPacket::entity(ItemEntityPacket::Collect {
-            id,
-            collector,
-            amount,
-        })?)?;
-        plan.push(EncodedPacket::entity(ItemEntityPacket::Remove { id })?)?;
-        Ok(plan)
-    }
     fn put_block(
         &mut self,
         block: BlockProjection,
