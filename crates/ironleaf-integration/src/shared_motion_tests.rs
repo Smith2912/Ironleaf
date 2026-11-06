@@ -1,0 +1,424 @@
+// Synthetic v2 stores only; no clock, authentication or live server.
+fn shared_motion_policy(
+    saved: &SharedAlphaRecordV2,
+) -> Result<crate::fractional_survival::ControlledMiningPolicy, String> {
+    use crate::fractional_survival::{
+        ControlledBreakability, ControlledMiningCell, ControlledMiningPolicy,
+    };
+    use crate::survival_resources::SurvivalResourceProfile;
+    use ironleaf_sim::crafting::{RecipeRules, SurvivalItems};
+    let ids = saved.record.profile.items;
+    let items = SurvivalItems {
+        log: ItemId(ids[0]),
+        planks: ItemId(ids[1]),
+        stick: ItemId(ids[2]),
+        table: ItemId(ids[3]),
+        cobblestone: ItemId(ids[4]),
+        wooden_pickaxe: ItemId(ids[5]),
+        stone_pickaxe: ItemId(ids[6]),
+    };
+    let rules = RecipeRules::new(11, 19, 19).map_err(|e| format!("{e:?}"))?;
+    let geometry = SurvivalResourceProfile::new(
+        items,
+        saved.record.profile.states,
+        rules,
+        saved.record.profile.stack_limit,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let cell = ControlledMiningCell::new(ControlledBreakability::Break, true, 2, 3, 0)
+        .map_err(|e| format!("{e:?}"))?;
+    ControlledMiningPolicy::new(geometry, [[cell; 4]; 5], 10, 40).map_err(|e| format!("{e:?}"))
+}
+
+#[test]
+fn v2_motion_restores_both_exact_snapshots_without_unfreezing() -> Result<(), String> {
+    let root = temp_root()?;
+    let saved = bridge_v2_fixture();
+    let policy = shared_motion_policy(&saved)?;
+    let bundle = bridge_v2_bundle(&root, saved.clone())?;
+    let mut owner = SharedAlphaOwner::resume_v2(bundle).map_err(|_| "resume failed".to_owned())?;
+    assert_eq!(owner.world.persisted_generation(), Some(owner.generation()));
+    assert_eq!(
+        owner.actors.persisted_generation(),
+        Some(owner.generation())
+    );
+    // Synthetic corruption verifies exact live-vs-store comparison; it is
+    // restored before testing the real same-bundle reconstruction.
+    let original_flags = owner.players[1].motion.flags;
+    owner.players[1].motion.flags ^= 2;
+    assert!(matches!(
+        owner.restore_v2_motion(policy),
+        Err(shared_motion::SharedMotionRestoreError::Policy)
+    ));
+    assert!(owner.v2_motion.is_none());
+    owner.players[1].motion.flags = original_flags;
+    owner
+        .restore_v2_motion(policy)
+        .map_err(|e| format!("{e:?}"))?;
+    let restored = owner.v2_motion.as_ref().ok_or("missing motion")?;
+    assert_eq!(restored.generation, owner.generation());
+    assert_eq!(restored.world_revision, owner.world.revision());
+    assert_eq!(restored.ground_tick, saved.record.ground.tick);
+    assert_eq!(restored.context.minimum_y, saved.policy.minimum_y);
+    assert_eq!(restored.geometry, policy.profile());
+    for resident in restored.residents.iter().flatten() {
+        let tick = saved
+            .resident_ticks
+            .iter()
+            .find(|tick| tick.identity == resident.player.0)
+            .ok_or("tick")?;
+        let expected = saved
+            .record
+            .playable
+            .motions
+            .iter()
+            .find(|entry| entry.slot == tick.actor_slot)
+            .ok_or("motion")?;
+        assert_eq!(resident.motion.tick(), tick.tick);
+        assert_eq!(
+            crate::motion_checkpoint::capture_motion(
+                tick.actor_slot,
+                expected.revision,
+                &resident.motion
+            ),
+            *expected
+        );
+        assert_eq!(resident.actor.slot(), tick.actor_slot as usize);
+    }
+    assert_eq!(restored.residents.iter().flatten().count(), 2);
+    let player = owner.players[0].identity;
+    let observed = owner
+        .read_v2_motion_stamp(player)
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(observed.actor_revision, owner.players[0].motion.revision);
+    assert_eq!(observed.world_revision, owner.world.revision());
+    assert_eq!(observed.stamp.tick, saved.resident_ticks[0].tick);
+    let original_flags = owner.players[0].motion.flags;
+    owner.players[0].motion.flags ^= 2;
+    assert!(matches!(
+        owner.read_v2_motion_stamp(player),
+        Err(shared_motion::SharedMotionRestoreError::Stale)
+    ));
+    owner.players[0].motion.flags = original_flags;
+    assert!(matches!(
+        owner.restore_v2_motion(policy),
+        Err(shared_motion::SharedMotionRestoreError::AlreadyRestored)
+    ));
+    assert!(matches!(
+        owner.prepare_checkpoint(),
+        Err(SharedCheckpointError::Frozen)
+    ));
+    assert_eq!(owner.retained_v2_record(), Some(&saved));
+    // Synthetic fault verifies that held admission never masks a B fault.
+    owner.mode = OwnerMode::Faulted;
+    assert!(owner.is_frozen());
+    assert!(matches!(
+        owner.read_v2_motion_stamp(player),
+        Err(shared_motion::SharedMotionRestoreError::Stale)
+    ));
+    drop(owner);
+    remove_fixture(&root)
+}
+
+#[test]
+fn v2_motion_rejects_unmatched_grounding_without_partial_install() -> Result<(), String> {
+    let root = temp_root()?;
+    let mut saved = bridge_v2_fixture();
+    saved.record.playable.motions[1].flags &= !1;
+    let policy = shared_motion_policy(&saved)?;
+    let bundle = bridge_v2_bundle(&root, saved.clone())?;
+    let mut owner = SharedAlphaOwner::resume_v2(bundle).map_err(|_| "resume failed".to_owned())?;
+    assert!(matches!(
+        owner.restore_v2_motion(policy),
+        Err(shared_motion::SharedMotionRestoreError::Checkpoint(_))
+    ));
+    assert!(owner.v2_motion.is_none());
+    assert_eq!(owner.retained_v2_record(), Some(&saved));
+    assert!(matches!(
+        owner.prepare_checkpoint(),
+        Err(SharedCheckpointError::Frozen)
+    ));
+    drop(owner);
+    remove_fixture(&root)
+}
+
+#[test]
+fn v2_loading_issuer_is_paired_with_consumed_owner_and_stays_held() -> Result<(), String> {
+    let root = temp_root()?;
+    let saved = bridge_v2_fixture();
+    let policy = shared_motion_policy(&saved)?;
+    let bundle = bridge_v2_bundle(&root, saved.clone())?;
+    let (owner, issuer) = match SharedAlphaOwner::resume_v2_loading(bundle, policy) {
+        Ok(value) => value,
+        Err(_) => return Err("V2 loading conversion refused".to_owned()),
+    };
+    assert_eq!(issuer.owner, owner.bindings.owner_identity());
+    assert!(owner.is_frozen());
+    assert_eq!(owner.retained_v2_record(), Some(&saved));
+    let _issuer = issuer;
+    drop(owner);
+    remove_fixture(&root)
+}
+
+#[test]
+fn v2_loading_issuers_remain_bound_to_distinct_actual_owners() -> Result<(), String> {
+    let root_a = temp_root()?;
+    let root_b = temp_root()?;
+    let saved = bridge_v2_fixture();
+    let policy = shared_motion_policy(&saved)?;
+    let first_bundle = bridge_v2_bundle(&root_a, saved.clone())?;
+    let second_bundle = bridge_v2_bundle(&root_b, saved)?;
+    let (first, first_issuer) = SharedAlphaOwner::resume_v2_loading(first_bundle, policy)
+        .map_err(|_| "first conversion refused")?;
+    let (second, second_issuer) = SharedAlphaOwner::resume_v2_loading(second_bundle, policy)
+        .map_err(|_| "second conversion refused")?;
+    assert_eq!(first_issuer.owner, first.bindings.owner_identity());
+    assert_eq!(second_issuer.owner, second.bindings.owner_identity());
+    assert_ne!(first_issuer.owner, second.bindings.owner_identity());
+    assert_ne!(second_issuer.owner, first.bindings.owner_identity());
+    let _issuers = (first_issuer, second_issuer);
+    drop(first);
+    drop(second);
+    remove_fixture(&root_a)?;
+    remove_fixture(&root_b)
+}
+
+#[test]
+fn v2_loading_restore_failure_retains_actual_owner() -> Result<(), String> {
+    let root = temp_root()?;
+    let mut saved = bridge_v2_fixture();
+    saved.record.playable.motions[1].flags &= !1;
+    let policy = shared_motion_policy(&saved)?;
+    let bundle = bridge_v2_bundle(&root, saved.clone())?;
+    let failure = match SharedAlphaOwner::resume_v2_loading(bundle, policy) {
+        Ok(_) => return Err("invalid grounding accepted".to_owned()),
+        Err(failure) => failure,
+    };
+    match failure {
+        shared_model_api::SharedV2LoadingStartFailure::Restore { owner, error } => {
+            assert!(matches!(
+                error,
+                shared_motion::SharedMotionRestoreError::Checkpoint(_)
+            ));
+            assert_eq!(owner.retained_v2_record(), Some(&saved));
+            assert!(owner.is_frozen());
+            assert!(owner.v2_motion.is_none());
+            drop(owner);
+        }
+        _ => return Err("wrong failure stage".to_owned()),
+    }
+    remove_fixture(&root)
+}
+
+#[test]
+fn v2_loading_store_observation_failure_retains_actual_owner() -> Result<(), String> {
+    let root = temp_root()?;
+    let saved = bridge_v2_fixture();
+    let policy = shared_motion_policy(&saved)?;
+    let bundle = bridge_v2_bundle(&root, saved.clone())?;
+    let target = root.join("shared-alpha.ilxf");
+    let backup = root.join("synthetic-original");
+    fs::rename(&target, &backup).map_err(|e| format!("{e:?}"))?;
+    let failure = match SharedAlphaOwner::resume_v2_loading(bundle, policy) {
+        Ok(_) => return Err("missing checkpoint accepted".to_owned()),
+        Err(failure) => failure,
+    };
+    match failure {
+        shared_model_api::SharedV2LoadingStartFailure::Store { owner, error: _ } => {
+            assert_eq!(owner.retained_v2_record(), Some(&saved));
+            assert!(owner.is_frozen());
+            assert!(owner.v2_motion.is_some());
+            assert!(root.join(".ironleaf-writer.lock").is_file());
+            drop(owner);
+        }
+        _ => return Err("wrong failure stage".to_owned()),
+    }
+    fs::rename(&backup, &target).map_err(|e| format!("{e:?}"))?;
+    remove_fixture(&root)
+}
+
+#[test]
+fn v2_structural_association_uses_exact_issuer_and_drop_keeps_owner_unchanged() -> Result<(), String>
+{
+    let first_root = temp_root()?;
+    let second_root = temp_root()?;
+    let saved = bridge_v2_fixture();
+    let policy = shared_motion_policy(&saved)?;
+    let first_bundle = bridge_v2_bundle(&first_root, saved.clone())?;
+    let second_bundle = bridge_v2_bundle(&second_root, saved)?;
+    let (mut owner, issuer) = SharedAlphaOwner::resume_v2_loading(first_bundle, policy)
+        .map_err(|_| "first conversion refused")?;
+    let (other, other_issuer) = SharedAlphaOwner::resume_v2_loading(second_bundle, policy)
+        .map_err(|_| "second conversion refused")?;
+    let first = owner.players[0].identity;
+    let second = owner.players[1].identity;
+    assert!(matches!(
+        owner.prepare_v2_association(&other_issuer, first, 1),
+        Err(AssociationError::Stale)
+    ));
+    {
+        let _pending = owner
+            .prepare_v2_association(&issuer, first, 1)
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    assert!(owner.bindings.lookup(first).is_none());
+    assert!(owner.players[0].association.is_none());
+    assert!(owner.is_frozen());
+    let handle = owner
+        .prepare_v2_association(&issuer, first, 1)
+        .map_err(|e| format!("{e:?}"))?
+        .commit()
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(
+        owner.prepare_v2_association(&issuer, second, 1),
+        Err(AssociationError::EntityIdentity)
+    ));
+    assert!(matches!(
+        owner.check_association(&handle),
+        Err(AssociationError::Frozen)
+    ));
+    assert!(matches!(
+        owner.prepare_checkpoint(),
+        Err(SharedCheckpointError::Frozen)
+    ));
+    let stale = handle.duplicate_for_stale_test();
+    let mut custody = Some(handle);
+    assert!(matches!(
+        owner.rollback_v2_unpublished(&other_issuer, &mut custody),
+        Err(AssociationError::Stale)
+    ));
+    assert!(custody.is_some());
+    assert!(owner.bindings.lookup(first).is_some());
+    let target = first_root.join("shared-alpha.ilxf");
+    let backup = first_root.join("synthetic-original");
+    fs::rename(&target, &backup).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(
+        owner.rollback_v2_unpublished(&issuer, &mut custody),
+        Err(AssociationError::Stale)
+    ));
+    assert!(custody.is_some());
+    assert!(owner.bindings.lookup(first).is_some());
+    fs::rename(&backup, &target).map_err(|e| format!("{e:?}"))?;
+    owner
+        .rollback_v2_unpublished(&issuer, &mut custody)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(custody.is_none());
+    assert!(owner.bindings.lookup(first).is_none());
+    assert!(owner.players[0].association.is_none());
+    let mut stale_custody = Some(stale);
+    assert!(matches!(
+        owner.rollback_v2_unpublished(&issuer, &mut stale_custody),
+        Err(AssociationError::Stale)
+    ));
+    assert!(stale_custody.is_some());
+    let _custody = (issuer, other_issuer, stale_custody);
+    drop(owner);
+    drop(other);
+    remove_fixture(&first_root)?;
+    remove_fixture(&second_root)
+}
+
+#[test]
+fn v2_structural_association_rechecks_actual_store_before_commit() -> Result<(), String> {
+    let root = temp_root()?;
+    let saved = bridge_v2_fixture();
+    let policy = shared_motion_policy(&saved)?;
+    let bundle = bridge_v2_bundle(&root, saved.clone())?;
+    let (mut owner, issuer) =
+        SharedAlphaOwner::resume_v2_loading(bundle, policy).map_err(|_| "conversion refused")?;
+    let player = owner.players[0].identity;
+    let pending = owner
+        .prepare_v2_association(&issuer, player, 1)
+        .map_err(|e| format!("{e:?}"))?;
+    let target = root.join("shared-alpha.ilxf");
+    let backup = root.join("synthetic-original");
+    fs::rename(&target, &backup).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(pending.commit(), Err(AssociationError::Stale)));
+    assert!(owner.bindings.lookup(player).is_none());
+    assert!(owner.players[0].association.is_none());
+    assert_eq!(owner.retained_v2_record(), Some(&saved));
+    let _issuer = issuer;
+    drop(owner);
+    fs::rename(&backup, &target).map_err(|e| format!("{e:?}"))?;
+    remove_fixture(&root)
+}
+
+#[test]
+fn v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback() -> Result<(), String> {
+    use ironleaf_java::{gameplay::GameplayLimits, gameplay_inventory::InventoryLimits};
+    let first_root = temp_root()?;
+    let second_root = temp_root()?;
+    let saved = bridge_v2_fixture();
+    let policy = shared_motion_policy(&saved)?;
+    let (mut owner, issuer) =
+        SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&first_root, saved.clone())?, policy)
+            .map_err(|_| "first conversion")?;
+    let (other, other_issuer) =
+        SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&second_root, saved)?, policy)
+            .map_err(|_| "second conversion")?;
+    let player = owner.players[1].identity;
+    let other_player = owner.players[0].identity;
+    let declaration = || {
+        SharedResidentDeclaration::new(
+            player,
+            3,
+            [201, 202, 203, 204, 205, 206, 207],
+            InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+    };
+    assert!(matches!(
+        owner.reserve_v2_loading_peer(&other_issuer, declaration()),
+        Err(SharedOperationError::WrongOwner)
+    ));
+    assert!(owner.players[1].peer.is_none());
+    let permit = owner
+        .reserve_v2_loading_peer(&issuer, declaration())
+        .map_err(|e| format!("{e:?}"))?;
+    owner
+        .validate_v2_loading_permit(&permit)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(
+        owner
+            .v2_loading_matches_player(&permit, player)
+            .map_err(|e| format!("{e:?}"))?
+    );
+    assert!(
+        !owner
+            .v2_loading_matches_player(&permit, other_player)
+            .map_err(|e| format!("{e:?}"))?
+    );
+    assert!(matches!(
+        other.validate_v2_loading_permit(&permit),
+        Err(SharedOperationError::WrongOwner)
+    ));
+    // Synthetic tamper verifies stale live motion is rejected, without claiming
+    // any actual gameplay transition or client identity.
+    owner.players[1].motion.flags ^= 2;
+    assert!(owner.validate_v2_loading_permit(&permit).is_err());
+    owner.players[1].motion.flags ^= 2;
+    let mut custody = Some(permit);
+    assert!(
+        owner
+            .rollback_v2_loading_peer(&other_issuer, &mut custody)
+            .is_err()
+    );
+    assert!(custody.is_some());
+    assert!(owner.players[1].peer.is_some());
+    owner
+        .rollback_v2_loading_peer(&issuer, &mut custody)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(custody.is_none());
+    assert!(owner.players[1].peer.is_none());
+    assert!(owner.bindings.lookup(player).is_none());
+    assert!(owner.is_frozen());
+    let _issuers = (issuer, other_issuer);
+    drop(owner);
+    drop(other);
+    remove_fixture(&first_root)?;
+    remove_fixture(&second_root)
+}

@@ -95,6 +95,9 @@ fn check(inputs: &SharedV2Inputs, record: &SharedAlphaRecordV2) -> Result<(), Sh
     Ok(())
 }
 type V2Opened = (fs::File, u64, SharedAlphaRecordV2, Vec<u8>);
+// The returned store and optional loaded record stay together by move.
+type V2Loaded = Option<(SharedAlphaRecordV2, SharedReceipt)>;
+type V2OpenResult = Result<(V2Store, V2Loaded), Box<SharedV2OpenFailure>>;
 fn read_open(
     root: &Path,
     inputs: &SharedV2Inputs,
@@ -121,11 +124,7 @@ fn read_open(
     Ok(Some((file, generation, record, bytes)))
 }
 impl V2Store {
-    fn open(
-        inputs: SharedV2Inputs,
-        epoch: Option<u64>,
-    ) -> Result<(Self, Option<(SharedAlphaRecordV2, SharedReceipt)>), Box<SharedV2OpenFailure>>
-    {
+    fn open(inputs: SharedV2Inputs, epoch: Option<u64>) -> V2OpenResult {
         let pre = (|| -> Result<_, SharedV2Error> {
             supported_host()?;
             inputs.policy.validate()?;
@@ -400,6 +399,41 @@ impl ResumeBundleV2 {
     }
     pub fn generation(&self) -> u64 {
         self.receipt.generation()
+    }
+    /// Sample this retained owner's current state and named checkpoint.
+    /// Success means the owner was not frozen, its in-memory generation and
+    /// receipt agreed, the exact writer marker was observed, and the bounded
+    /// named V2 record matched this bundle during this check. This is not a
+    /// durability, future availability, exclusive-access, native or readiness
+    /// guarantee; filesystem state can change immediately after observation.
+    /// Failure returns the actual error without altering this bundle or its marker.
+    pub fn observe_current(&self) -> Result<(), SharedV2Error> {
+        if self.owner.frozen {
+            return Err(SharedError::Frozen.into());
+        }
+        let expected = self.receipt.generation();
+        if self.owner.generation != Some(expected) {
+            return Err(SharedError::GenerationMismatch.into());
+        }
+        verify_marker(&self.owner.store)?;
+        let before = inspect(&self.owner.store.root, true, true)?;
+        let (mut file, generation, record, original) =
+            read_open(&self.owner.store.root, &self.owner.inputs, false)?
+                .ok_or(SharedError::Missing)?;
+        if generation != expected || record != self.record {
+            return Err(SharedError::TargetChanged.into());
+        }
+        let observed = checkpoint_io::reread(
+            &mut file,
+            bound(self.owner.inputs.shared.record_limits)?,
+            Namespace::SharedAlpha,
+        )
+        .map_err(SharedError::from)?;
+        if observed != original || inspect(&self.owner.store.root, true, true)? != before {
+            return Err(SharedError::TargetChanged.into());
+        }
+        verify_marker(&self.owner.store)?;
+        Ok(())
     }
     /// Low-level bound storage only. A live owner must derive proposals under
     /// its own authority; this does not authenticate or authorize actions.

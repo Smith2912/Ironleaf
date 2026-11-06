@@ -76,8 +76,8 @@ pub struct SharedResumeV2Failure {
 }
 
 enum SharedOwnerBundle {
-    V1(ResumeBundle),
-    V2(ResumeBundleV2),
+    V1(Box<ResumeBundle>),
+    V2(Box<ResumeBundleV2>),
 }
 
 impl SharedOwnerBundle {
@@ -127,6 +127,8 @@ struct PlayerCustody {
 mod shared_association;
 #[path = "shared_model_api.rs"]
 mod shared_model_api;
+#[path = "shared_motion.rs"]
+mod shared_motion;
 pub use crate::shared_peer_profile::SharedProjectionError;
 pub use shared_association::AssociationError;
 pub use shared_model_api::{
@@ -227,6 +229,13 @@ impl PreparedSharedDrop<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnerMode {
+    Operational,
+    V2AdvancementHeld,
+    Faulted,
+}
+
 /// Exclusive resumed model custody. Peer reservation is not network admission.
 /// Checkpointing requires no active association or retained private peer.
 #[must_use]
@@ -241,11 +250,12 @@ pub struct SharedAlphaOwner {
     table: [Option<StoredStack>; 9],
     table_owner: Option<[u8; 16]>,
     ground: StoredGroundState,
-    frozen: bool,
+    mode: OwnerMode,
     unresolved: Option<SharedAlphaRecord>,
     association_generation: u64,
     subscriber_generation: u64,
     loading_epoch: u64,
+    v2_motion: Option<shared_motion::SharedV2Motion>,
 }
 
 /// An inactive model preview. Identity is a resident key, not authenticated
@@ -414,7 +424,7 @@ impl PreparedSharedOwnerCheckpoint<'_> {
                 Ok(receipt)
             }
             Err(failure) => {
-                self.owner.frozen = true;
+                self.owner.mode = OwnerMode::Faulted;
                 self.owner.unresolved = Some(failure.proposed);
                 Err(SharedCheckpointError::Persist(failure.error))
             }
@@ -499,7 +509,7 @@ impl SharedAlphaOwner {
         generation: u64,
         selected: u8,
     ) -> Result<(), SharedPeerTransactionError> {
-        if self.frozen || self.unresolved.is_some() {
+        if self.is_frozen() || self.unresolved.is_some() {
             return Err(SharedPeerTransactionError::Frozen);
         }
         let handle = self
@@ -554,7 +564,7 @@ impl SharedAlphaOwner {
         observer: Option<(HostPlayerKey, BindingToken, u64)>,
         request: &ironleaf_java::play_inventory_request::InventoryRequest,
     ) -> Result<(), SharedDropError> {
-        if self.frozen || self.unresolved.is_some() {
+        if self.is_frozen() || self.unresolved.is_some() {
             return Err(SharedDropError::Frozen);
         }
         let handle = self
@@ -840,7 +850,7 @@ impl SharedAlphaOwner {
         expected_stack: Stack,
         count: u32,
     ) -> Result<PreparedSharedDrop<'_>, SharedDropError> {
-        if self.frozen || self.unresolved.is_some() {
+        if self.is_frozen() || self.unresolved.is_some() {
             return Err(SharedDropError::Frozen);
         }
         let handle = self
@@ -1059,7 +1069,7 @@ impl SharedAlphaOwner {
         binding: BindingToken,
         peer_generation: u64,
     ) -> Result<SharedInventoryIntent, SharedPeerTransactionError> {
-        if self.frozen || self.unresolved.is_some() {
+        if self.is_frozen() || self.unresolved.is_some() {
             return Err(SharedPeerTransactionError::Frozen);
         }
         let handle = self
@@ -1147,7 +1157,7 @@ impl SharedAlphaOwner {
         peer_generation: u64,
         request: &ironleaf_java::play_inventory_request::InventoryRequest,
     ) -> Result<SharedPeerTransition, SharedPeerTransactionError> {
-        if self.frozen || self.unresolved.is_some() {
+        if self.is_frozen() || self.unresolved.is_some() {
             return Err(SharedPeerTransactionError::Frozen);
         }
         let handle = self
@@ -1359,6 +1369,8 @@ impl SharedAlphaOwner {
         bundle: ResumeBundleV2,
         maximum_players: usize,
     ) -> Result<Self, Box<SharedResumeV2Failure>> {
+        // OOM aborts rather than returning an owned failure; it does not prove closure.
+        let bundle = Box::new(bundle);
         match Self::prepare_resume(
             &bundle.record().record,
             bundle.generation(),
@@ -1367,9 +1379,12 @@ impl SharedAlphaOwner {
             Ok(prepared) => Ok(Self::from_prepared(
                 SharedOwnerBundle::V2(bundle),
                 prepared,
-                true,
+                OwnerMode::V2AdvancementHeld,
             )),
-            Err(error) => Err(Box::new(SharedResumeV2Failure { bundle, error })),
+            Err(error) => Err(Box::new(SharedResumeV2Failure {
+                bundle: *bundle,
+                error,
+            })),
         }
     }
 
@@ -1377,13 +1392,18 @@ impl SharedAlphaOwner {
         bundle: ResumeBundle,
         maximum_players: usize,
     ) -> Result<Self, Box<SharedResumeFailure>> {
+        // Allocate before reconstruction; allocation failure may abort.
+        let bundle = Box::new(bundle);
         match Self::prepare_resume(bundle.record(), bundle.generation(), maximum_players) {
             Ok(prepared) => Ok(Self::from_prepared(
                 SharedOwnerBundle::V1(bundle),
                 prepared,
-                false,
+                OwnerMode::Operational,
             )),
-            Err(error) => Err(Box::new(SharedResumeFailure { bundle, error })),
+            Err(error) => Err(Box::new(SharedResumeFailure {
+                bundle: *bundle,
+                error,
+            })),
         }
     }
 
@@ -1569,7 +1589,7 @@ impl SharedAlphaOwner {
         })()
     }
 
-    fn from_prepared(bundle: SharedOwnerBundle, prepared: PreparedResume, frozen: bool) -> Self {
+    fn from_prepared(bundle: SharedOwnerBundle, prepared: PreparedResume, mode: OwnerMode) -> Self {
         let (world, actors, bindings, players, profile, ledger, table, table_owner, ground) =
             prepared;
         Self {
@@ -1583,16 +1603,17 @@ impl SharedAlphaOwner {
             table,
             table_owner,
             ground,
-            frozen,
+            mode,
             unresolved: None,
             association_generation: 0,
             subscriber_generation: 0,
             loading_epoch: 0,
+            v2_motion: None,
         }
     }
 
     fn stamp(&self) -> Result<OwnerStamp, SharedCheckpointError> {
-        if self.frozen || self.unresolved.is_some() {
+        if self.is_frozen() || self.unresolved.is_some() {
             return Err(SharedCheckpointError::Frozen);
         }
         if self.players.is_empty() || self.players.len() > MAX_PLAYERS {
@@ -1771,7 +1792,7 @@ impl SharedAlphaOwner {
         slot: usize,
         button: ClickButton,
     ) -> Result<PreparedSharedInventoryClick<'_>, SharedInventoryError> {
-        if self.frozen || self.unresolved.is_some() {
+        if self.is_frozen() || self.unresolved.is_some() {
             return Err(SharedInventoryError::Frozen);
         }
         if self.players.iter().any(|p| {
@@ -1826,7 +1847,7 @@ impl SharedAlphaOwner {
     }
 
     pub fn is_frozen(&self) -> bool {
-        self.frozen
+        self.mode != OwnerMode::Operational
     }
 
     pub fn generation(&self) -> u64 {
@@ -2304,6 +2325,7 @@ mod bundle_integration_tests {
             ))
         ));
         assert!(owner.is_frozen());
+        assert_eq!(owner.mode, OwnerMode::Faulted);
         assert_eq!(owner.unresolved.as_ref(), Some(&fixture()));
         assert_eq!(owner.bundle.record(), &fixture());
         assert!(matches!(
@@ -2425,4 +2447,5 @@ mod bundle_integration_tests {
     }
     include!("shared_alpha_v2_bridge_tests.rs");
     include!("shared_alpha_peer_tests.rs");
+    include!("shared_motion_tests.rs");
 }

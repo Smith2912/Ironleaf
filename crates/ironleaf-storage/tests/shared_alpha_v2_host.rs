@@ -56,11 +56,13 @@ fn isolated_fresh_commit_resume_requires_exact_policy_and_epoch() -> Result<(), 
         .map_err(|e| format!("{e:?}"))?;
     assert_eq!(bundle.record(), &value);
     assert_eq!(bundle.generation(), 1);
+    bundle.observe_current().map_err(|e| format!("{e:?}"))?;
     let receipt = bundle
         .persist(value.clone(), 1)
         .map_err(|e| format!("{e:?}"))?;
     assert_eq!(receipt.generation(), 2);
     assert_eq!(bundle.generation(), 2);
+    bundle.observe_current().map_err(|e| format!("{e:?}"))?;
     drop(bundle);
     let marker = root.join(".ironleaf-writer.lock");
     assert!(marker.is_file());
@@ -129,6 +131,10 @@ fn stale_persist_retains_original_bundle_and_exact_proposal() -> Result<(), Stri
     assert_eq!(failure.proposed, proposed);
     assert_eq!(bundle.record(), &initial);
     assert_eq!(bundle.generation(), 1);
+    assert!(matches!(
+        bundle.observe_current(),
+        Err(SharedV2Error::Shared(SharedError::Frozen))
+    ));
     assert_eq!(std::fs::read(&target).map_err(|e| format!("{e:?}"))?, bytes);
     assert!(marker.is_file());
     let again = bundle
@@ -165,6 +171,11 @@ fn replaced_target_refuses_without_touching_original_or_losing_proposal() -> Res
     let original = std::fs::read(&target).map_err(|e| format!("{e:?}"))?;
     std::fs::rename(&target, &backup).map_err(|e| format!("{e:?}"))?;
     std::fs::create_dir(&target).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(
+        bundle.observe_current(),
+        Err(SharedV2Error::Shared(SharedError::UnexpectedArtifact))
+    ));
+    assert_eq!(bundle.record(), &initial);
     let mut proposed = initial.clone();
     proposed.record.ground.tick += 1;
     let failure = bundle

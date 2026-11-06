@@ -1900,7 +1900,7 @@ fn loading_capture_revalidates_actual_initial_head_and_owner() -> Result<(), Str
         .clone();
     let before_cursor = owner.players[1].cursor.cursor();
     let before_menu = owner.players[1].cursor.revision();
-    let request = InventoryRequest {
+    let request = ironleaf_java::play_inventory_request::InventoryRequest {
         state_id: 0,
         slot: 36,
         button: 0,
@@ -2766,7 +2766,7 @@ fn retained_table_initialization_keeps_real_binding_and_holds_unfinished_routes(
         owner.prepare_output(&mut permit),
         Err(SharedOutputError::Association(SharedOperationError::Busy))
     ));
-    let request = InventoryRequest {
+    let request = ironleaf_java::play_inventory_request::InventoryRequest {
         state_id: 0,
         slot: 1,
         button: 0,

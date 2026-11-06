@@ -283,6 +283,53 @@ impl PreparedActorPosition<'_> {
         self.report
     }
 }
+/// One trusted requested position; this is not geometry or network authorization.
+#[derive(Debug, Clone, Copy)]
+pub struct ActorPositionRequest {
+    pub handle: ActorHandle,
+    pub expected_revision: u64,
+    pub expected_position: BlockPos,
+    pub target: BlockPos,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActorBatchPositionError {
+    Empty,
+    TooMany,
+    Duplicate,
+    Position(ActorPositionError),
+}
+/// At most two actual actors borrowed from one owner. No actor changes on drop.
+#[must_use = "commit explicitly or drop to preserve both live actors"]
+#[derive(Debug)]
+pub struct PreparedActorsPositions<'a> {
+    first: &'a mut ResidentActor,
+    second: Option<(&'a mut ResidentActor, ActorPositionReport)>,
+    change_revision: &'a mut u64,
+    dirty: &'a mut bool,
+    first_report: ActorPositionReport,
+}
+impl PreparedActorsPositions<'_> {
+    pub fn reports(&self) -> (ActorPositionReport, Option<ActorPositionReport>) {
+        (
+            self.first_report,
+            self.second.as_ref().map(|(_, report)| *report),
+        )
+    }
+    /// All checks precede this bounded, allocation-free publication. This does
+    /// not establish geometry, authentication or process-crash atomicity.
+    pub fn commit(self) -> (ActorPositionReport, Option<ActorPositionReport>) {
+        let second_report = self.second.as_ref().map(|(_, report)| *report);
+        self.first.state.position = self.first_report.position;
+        self.first.revision = self.first_report.revision;
+        if let Some((actor, report)) = self.second {
+            actor.state.position = report.position;
+            actor.revision = report.revision;
+        }
+        *self.change_revision = second_report.unwrap_or(self.first_report).change_revision;
+        *self.dirty = true;
+        (self.first_report, second_report)
+    }
+}
 const _: () = assert!(core::mem::size_of::<PreparedActorPosition<'static>>() <= 512);
 const _: () = assert!(core::mem::size_of::<PreparedActorToolWear<'static>>() <= 512);
 const _: () = assert!(core::mem::size_of::<ActorPositionReport>() <= 128);
@@ -1634,6 +1681,122 @@ impl Actors {
         })
     }
 
+    /// Stage one or two actual positions under one exclusive owner borrow.
+    /// Each actor and the owner revision are checked before either is borrowed
+    /// for publication; duplicate handles and batches outside 1..=2 are refused.
+    pub fn prepare_positions(
+        &mut self,
+        requests: &[ActorPositionRequest],
+    ) -> Result<PreparedActorsPositions<'_>, ActorBatchPositionError> {
+        if requests.is_empty() {
+            return Err(ActorBatchPositionError::Empty);
+        }
+        if requests.len() > 2 {
+            return Err(ActorBatchPositionError::TooMany);
+        }
+        let validate = |request: ActorPositionRequest, ordinal: u64| {
+            let index = self
+                .index(request.handle)
+                .map_err(|e| ActorBatchPositionError::Position(ActorPositionError::Actor(e)))?;
+            let actor =
+                self.slots[index]
+                    .actor
+                    .as_ref()
+                    .ok_or(ActorBatchPositionError::Position(
+                        ActorPositionError::Actor(ActorError::InvalidHandle),
+                    ))?;
+            if request.expected_revision != actor.revision {
+                return Err(ActorBatchPositionError::Position(
+                    ActorPositionError::Actor(ActorError::RevisionMismatch {
+                        expected: request.expected_revision,
+                        actual: actor.revision,
+                    }),
+                ));
+            }
+            if request.expected_position != actor.state.position {
+                return Err(ActorBatchPositionError::Position(
+                    ActorPositionError::PositionMismatch {
+                        expected: request.expected_position,
+                        actual: actor.state.position,
+                    },
+                ));
+            }
+            let revision =
+                actor
+                    .revision
+                    .checked_add(1)
+                    .ok_or(ActorBatchPositionError::Position(
+                        ActorPositionError::Actor(ActorError::RevisionOverflow),
+                    ))?;
+            let change_revision = self.change_revision.checked_add(ordinal).ok_or(
+                ActorBatchPositionError::Position(ActorPositionError::Actor(
+                    ActorError::ChangeRevisionOverflow,
+                )),
+            )?;
+            Ok((
+                index,
+                ActorPositionReport {
+                    handle: request.handle,
+                    previous: request.expected_position,
+                    position: request.target,
+                    revision,
+                    change_revision,
+                },
+            ))
+        };
+        let (first_index, first_report) = validate(requests[0], 1)?;
+        let second = if requests.len() == 2 {
+            let candidate = validate(requests[1], 2)?;
+            if candidate.0 == first_index {
+                return Err(ActorBatchPositionError::Duplicate);
+            }
+            Some(candidate)
+        } else {
+            None
+        };
+        let (first, second_actor) = match second {
+            None => (
+                self.slots[first_index]
+                    .actor
+                    .as_mut()
+                    .ok_or(ActorBatchPositionError::Position(
+                        ActorPositionError::Actor(ActorError::InvalidHandle),
+                    ))?,
+                None,
+            ),
+            Some((second_index, second_report)) => {
+                let (left, right) = if first_index < second_index {
+                    let (left, right) = self.slots.split_at_mut(second_index);
+                    (&mut left[first_index], &mut right[0])
+                } else {
+                    let (left, right) = self.slots.split_at_mut(first_index);
+                    (&mut right[0], &mut left[second_index])
+                };
+                let first = left
+                    .actor
+                    .as_mut()
+                    .ok_or(ActorBatchPositionError::Position(
+                        ActorPositionError::Actor(ActorError::InvalidHandle),
+                    ))?;
+                let second_actor =
+                    right
+                        .actor
+                        .as_mut()
+                        .ok_or(ActorBatchPositionError::Position(
+                            ActorPositionError::Actor(ActorError::InvalidHandle),
+                        ))?;
+                (first, Some((second_actor, second_report)))
+            }
+        };
+        Ok(PreparedActorsPositions {
+            first,
+            second: second_actor,
+            change_revision: &mut self.change_revision,
+            dirty: &mut self.dirty,
+            first_report,
+        })
+    }
+
     /// Private credit staging. The enclosing pickup guard must remove exactly
     /// the accepted count from an existing ground item before publishing either.
     #[allow(clippy::too_many_arguments)]
@@ -2200,3 +2363,7 @@ mod debit_counter_contract {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "actors_batch_position_tests.rs"]
+mod actors_batch_position_tests;

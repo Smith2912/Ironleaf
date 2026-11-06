@@ -1567,7 +1567,7 @@ impl FractionalSurvival {
     }
 }
 
-fn motion_cell(
+pub(crate) fn motion_cell(
     editor: &ChunkEditor,
     context: FlatContext,
     position: [f64; 3],
@@ -1588,6 +1588,17 @@ fn motion_cell(
     check_survival_boundary(editor.position(), context, cell)
         .map_err(|_| FractionalError::Boundary)?;
     Ok(cell)
+}
+
+/// Reuse the original controlled collision classifier for an owner-bound
+/// shared-motion candidate. This does not qualify a profile or admit motion.
+pub(crate) fn shared_controlled_occupancy(
+    editor: &ChunkEditor,
+    context: FlatContext,
+    profile: crate::survival_resources::SurvivalResourceProfile,
+    cell: BlockPos,
+) -> Option<bool> {
+    controlled::controlled_occupancy(editor, context, profile, cell)
 }
 
 fn motion_occupancy(

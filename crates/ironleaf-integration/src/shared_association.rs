@@ -96,6 +96,7 @@ pub(crate) struct PendingAssociation<'a> {
     association_generation: u64,
     subscriber_generation: u64,
     entity_id: i32,
+    held_v2: bool,
 }
 
 impl SharedAlphaOwner {
@@ -108,9 +109,56 @@ impl SharedAlphaOwner {
         player: HostPlayerKey,
         entity_id: i32,
     ) -> Result<PendingAssociation<'_>, AssociationError> {
-        if self.frozen || self.unresolved.is_some() {
+        if self.is_frozen() || self.unresolved.is_some() {
             return Err(AssociationError::Frozen);
         }
+        self.prepare_association_inner(player, entity_id, false)
+    }
+
+    /// Structural V2 only; this does not verify a native connection or Ready.
+    pub(super) fn prepare_v2_association(
+        &mut self,
+        issuer: &shared_model_api::SharedV2LoadingIssuer,
+        player: HostPlayerKey,
+        entity_id: i32,
+    ) -> Result<PendingAssociation<'_>, AssociationError> {
+        if issuer.owner != self.bindings.owner_identity() {
+            return Err(AssociationError::Stale);
+        }
+        self.check_v2_association_state(player)?;
+        self.prepare_association_inner(player, entity_id, true)
+    }
+
+    pub(super) fn check_v2_association_state(
+        &self,
+        player: HostPlayerKey,
+    ) -> Result<(), AssociationError> {
+        if self.players.iter().any(|resident| {
+            resident.native_output.is_some() || resident.loading_reservation.is_some()
+        }) {
+            return Err(AssociationError::ResidentUnavailable);
+        }
+        self.read_v2_motion_stamp(player)
+            .map_err(|_| AssociationError::Stale)?;
+        let SharedOwnerBundle::V2(bundle) = &self.bundle else {
+            return Err(AssociationError::Frozen);
+        };
+        let snapshot = self.snapshot().map_err(|_| AssociationError::Stale)?;
+        if snapshot != bundle.record().record {
+            return Err(AssociationError::Stale);
+        }
+        bundle
+            .observe_current()
+            .map_err(|_| AssociationError::Stale)?;
+        Ok(())
+    }
+
+    fn prepare_association_inner(
+        &mut self,
+        player: HostPlayerKey,
+        entity_id: i32,
+        held_v2: bool,
+    ) -> Result<PendingAssociation<'_>, AssociationError> {
         let index = self
             .players
             .iter()
@@ -123,7 +171,8 @@ impl SharedAlphaOwner {
         if resident.peer.is_some()
             || resident.tracking.is_some()
             || resident.mining_policy.is_some()
-            || resident.native_output.is_some() || resident.loading_reservation.is_some()
+            || resident.native_output.is_some()
+            || resident.loading_reservation.is_some()
         {
             return Err(AssociationError::ResidentUnavailable);
         }
@@ -183,6 +232,7 @@ impl SharedAlphaOwner {
             association_generation,
             subscriber_generation,
             entity_id,
+            held_v2,
         })
     }
 
@@ -191,9 +241,16 @@ impl SharedAlphaOwner {
         &self,
         handle: &AssociationHandle,
     ) -> Result<(), AssociationError> {
-        if self.frozen || self.unresolved.is_some() {
+        if self.is_frozen() || self.unresolved.is_some() {
             return Err(AssociationError::Frozen);
         }
+        self.check_association_lineage(handle)
+    }
+
+    pub(super) fn check_association_lineage(
+        &self,
+        handle: &AssociationHandle,
+    ) -> Result<(), AssociationError> {
         let resident = self
             .players
             .iter()
@@ -227,12 +284,59 @@ impl SharedAlphaOwner {
     ) -> Result<(), AssociationError> {
         let handle = custody.as_ref().ok_or(AssociationError::Stale)?;
         self.check_association(handle)?;
+        self.rollback_validated(custody, false)
+    }
+
+    /// Roll back only the actual unpublished V2 association. No connection
+    /// closure, output settlement, or authentication follows from this.
+    pub(super) fn rollback_v2_unpublished(
+        &mut self,
+        issuer: &shared_model_api::SharedV2LoadingIssuer,
+        custody: &mut Option<AssociationHandle>,
+    ) -> Result<(), AssociationError> {
+        if issuer.owner != self.bindings.owner_identity() {
+            return Err(AssociationError::Stale);
+        }
+        let handle = custody.as_ref().ok_or(AssociationError::Stale)?;
+        self.check_v2_association_state(handle.player)?;
+        self.check_association_lineage(handle)?;
+        self.rollback_validated(custody, false)
+    }
+
+    pub(super) fn rollback_v2_loading_unpublished(
+        &mut self,
+        issuer: &shared_model_api::SharedV2LoadingIssuer,
+        custody: &mut Option<AssociationHandle>,
+    ) -> Result<(), AssociationError> {
+        if issuer.owner != self.bindings.owner_identity() {
+            return Err(AssociationError::Stale);
+        }
+        let handle = custody.as_ref().ok_or(AssociationError::Stale)?;
+        self.check_v2_association_state(handle.player)?;
+        self.check_association_lineage(handle)?;
+        self.rollback_validated(custody, true)
+    }
+
+    fn rollback_validated(
+        &mut self,
+        custody: &mut Option<AssociationHandle>,
+        loading_peer: bool,
+    ) -> Result<(), AssociationError> {
+        let handle = custody.as_ref().ok_or(AssociationError::Stale)?;
         let index = self
             .players
             .iter()
             .position(|p| p.identity == handle.player)
             .ok_or(AssociationError::Stale)?;
-        if self.players[index].peer.is_some()
+        let peer_ok = if loading_peer {
+            self.players[index]
+                .peer
+                .as_ref()
+                .is_some_and(|peer| peer.initial_loading_pending())
+        } else {
+            self.players[index].peer.is_none()
+        };
+        if !peer_ok
             || self.players[index].tracking.is_some()
             || self.players[index].mining_policy.is_some()
         {
@@ -246,6 +350,9 @@ impl SharedAlphaOwner {
             .revoke(handle.record.token)
             .map_err(AssociationError::Binding)?;
         self.players[index].association = None;
+        if loading_peer {
+            self.players[index].peer = None;
+        }
         self.subscriber_generation = next_subscriber_generation;
         let _ = custody.take();
         Ok(())
@@ -255,6 +362,9 @@ impl SharedAlphaOwner {
 impl PendingAssociation<'_> {
     /// Commit only the local association. No authentication or readiness follows.
     pub(crate) fn commit(self) -> Result<AssociationHandle, AssociationError> {
+        if self.held_v2 {
+            self.owner.check_v2_association_state(self.player)?;
+        }
         let token = self
             .owner
             .bindings

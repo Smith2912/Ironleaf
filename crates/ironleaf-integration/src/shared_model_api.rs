@@ -11,11 +11,40 @@ use ironleaf_java::{
 pub struct SharedModelIssuer {
     owner: u64,
 }
+/// Model-local loading issuer paired only with the exact consumed V2 owner.
+/// It is not a connection, health, authentication, or readiness capability.
+#[must_use]
+pub(crate) struct SharedV2LoadingIssuer {
+    pub(super) owner: u64,
+}
+
+/// Retains the actual owner (or failed bundle conversion) on refusal.
+#[must_use]
+pub(crate) enum SharedV2LoadingStartFailure {
+    Resume(Box<SharedResumeV2Failure>),
+    Restore {
+        owner: Box<SharedAlphaOwner>,
+        error: shared_motion::SharedMotionRestoreError,
+    },
+    Store {
+        owner: Box<SharedAlphaOwner>,
+        error: ironleaf_storage::host::shared_alpha::shared_alpha_v2::SharedV2Error,
+    },
+}
+
 /// Opaque owner/resident association. Drop does not release a connection.
 #[must_use]
 pub struct SharedResidentPermit {
     owner: u64,
     association: shared_association::AssociationHandle,
+}
+
+/// Held-V2 structural loading custody, not a session or Ready capability.
+/// Drop does not revoke the association or settle any output.
+#[must_use]
+pub(crate) struct SharedV2LoadingPermit {
+    owner: u64,
+    association: Option<shared_association::AssociationHandle>,
 }
 
 /// Owner-derived, move-only loading capture. It grants no authentication,
@@ -415,7 +444,7 @@ fn transaction_error(value: SharedPeerTransactionError) -> SharedOperationError 
         SharedPeerTransactionError::Peer(error) => peer_error(error),
     }
 }
-fn policy_matches(
+pub(super) fn policy_matches(
     policy: crate::fractional_survival::ControlledMiningPolicy,
     stored: &SurvivalProfile,
 ) -> bool {
@@ -543,6 +572,154 @@ impl SharedAlphaOwner {
             source,
             packets,
         })
+    }
+
+    /// Pair one exact consumed V2 bundle with an owner-local loading issuer.
+    /// This sampled check is not an enduring store-health or native proof.
+    /// No loading admission is enabled until actual native custody is wired.
+    /// The owner box allocation can abort on OOM after bundle conversion.
+    pub(crate) fn resume_v2_loading(
+        bundle: ironleaf_storage::host::shared_alpha::shared_alpha_v2::ResumeBundleV2,
+        policy: crate::fractional_survival::ControlledMiningPolicy,
+    ) -> Result<(Self, SharedV2LoadingIssuer), SharedV2LoadingStartFailure> {
+        let mut owner =
+            Box::new(Self::resume_v2(bundle).map_err(SharedV2LoadingStartFailure::Resume)?);
+        if let Err(error) = owner.restore_v2_motion(policy) {
+            return Err(SharedV2LoadingStartFailure::Restore { owner, error });
+        }
+        let observation = match &owner.bundle {
+            SharedOwnerBundle::V2(bundle) => bundle.observe_current(),
+            SharedOwnerBundle::V1(_) => {
+                return Err(SharedV2LoadingStartFailure::Restore {
+                    owner,
+                    error: shared_motion::SharedMotionRestoreError::MissingV2,
+                });
+            }
+        };
+        if let Err(error) = observation {
+            return Err(SharedV2LoadingStartFailure::Store { owner, error });
+        }
+        let issuer = SharedV2LoadingIssuer {
+            owner: owner.bindings.owner_identity(),
+        };
+        Ok((*owner, issuer))
+    }
+
+    /// Create the real initial peer under a held V2 association. The wire
+    /// declaration is structural and does not qualify native facts or identity.
+    pub(crate) fn reserve_v2_loading_peer(
+        &mut self,
+        issuer: &SharedV2LoadingIssuer,
+        declaration: SharedResidentDeclaration,
+    ) -> Result<SharedV2LoadingPermit, SharedOperationError> {
+        if issuer.owner != self.bindings.owner_identity() {
+            return Err(SharedOperationError::WrongOwner);
+        }
+        if declaration.mining_policy.is_some()
+            || declaration.recovery_wire.is_some()
+            || self.table_owner == Some(declaration.player.0)
+        {
+            return Err(SharedOperationError::Mapping);
+        }
+        let index = self
+            .players
+            .iter()
+            .position(|p| p.identity == declaration.player)
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let generation = self
+            .association_generation
+            .checked_add(1)
+            .ok_or(SharedOperationError::CounterOverflow)?;
+        let projection = SharedPeerProfile::new(&self.profile, declaration.wire_items)
+            .map_err(SharedOperationError::Projection)?;
+        let resident = &self.players[index];
+        let actor = self
+            .actors
+            .view(resident.actor)
+            .map_err(SharedOperationError::Actor)?;
+        let peer = SharedPeerProtocol::new_declared(
+            projection,
+            generation,
+            declaration.entity_id,
+            actor.inventory,
+            resident.cursor.cursor(),
+            declaration.inventory_limits,
+            declaration.gameplay_limits,
+        )
+        .map_err(peer_error)?;
+        let association = self
+            .prepare_v2_association(issuer, declaration.player, declaration.entity_id)
+            .map_err(SharedOperationError::Association)?
+            .commit()
+            .map_err(SharedOperationError::Association)?;
+        self.players[index].peer = Some(peer);
+        Ok(SharedV2LoadingPermit {
+            owner: issuer.owner,
+            association: Some(association),
+        })
+    }
+
+    /// Revalidate exact held owner/association/peer before any later loading work.
+    /// This is not a live connection, output, or readiness proof.
+    pub(crate) fn validate_v2_loading_permit(
+        &self,
+        permit: &SharedV2LoadingPermit,
+    ) -> Result<(), SharedOperationError> {
+        if permit.owner != self.bindings.owner_identity() {
+            return Err(SharedOperationError::WrongOwner);
+        }
+        let handle = permit
+            .association
+            .as_ref()
+            .ok_or(SharedOperationError::Stale)?;
+        self.check_v2_association_state(handle.player())
+            .map_err(SharedOperationError::Association)?;
+        self.check_association_lineage(handle)
+            .map_err(SharedOperationError::Association)?;
+        let peer = self
+            .players
+            .iter()
+            .find(|p| p.identity == handle.player())
+            .and_then(|p| p.peer.as_ref())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        if peer.generation() != handle.generation()
+            || !peer.matches_profile(&self.profile)
+            || !peer.initial_loading_pending()
+        {
+            return Err(SharedOperationError::Stale);
+        }
+        Ok(())
+    }
+
+    /// Structural comparison only. The caller must obtain and validate any
+    /// actual authenticated identity independently from its own sealed session.
+    pub(crate) fn v2_loading_matches_player(
+        &self,
+        permit: &SharedV2LoadingPermit,
+        player: HostPlayerKey,
+    ) -> Result<bool, SharedOperationError> {
+        self.validate_v2_loading_permit(permit)?;
+        Ok(permit
+            .association
+            .as_ref()
+            .is_some_and(|handle| handle.player() == player))
+    }
+
+    /// Only unpublished peer setup can be revoked. Refusal retains the exact
+    /// permit; this does not prove transport closure or output settlement.
+    pub(crate) fn rollback_v2_loading_peer(
+        &mut self,
+        issuer: &SharedV2LoadingIssuer,
+        custody: &mut Option<SharedV2LoadingPermit>,
+    ) -> Result<(), SharedOperationError> {
+        let permit = custody.as_mut().ok_or(SharedOperationError::Stale)?;
+        if permit.owner != self.bindings.owner_identity() {
+            return Err(SharedOperationError::WrongOwner);
+        }
+        self.rollback_v2_loading_unpublished(issuer, &mut permit.association)
+            .map_err(SharedOperationError::Association)?;
+        let _ = custody.take();
+        Ok(())
     }
 
     /// Pair model issuer and owner only at one-shot bundle conversion. The
@@ -1026,7 +1203,7 @@ impl SharedAlphaOwner {
             .and_then(|p| p.peer.as_ref())
             .ok_or(SharedOperationError::UnknownResident)?;
         let request = peer.decode_recovery_click(payload).map_err(peer_error)?;
-        if self.frozen || self.unresolved.is_some() {
+        if self.is_frozen() || self.unresolved.is_some() {
             return Err(SharedOperationError::Frozen);
         }
         self.validate_tracker(permit)?;
@@ -1313,7 +1490,7 @@ impl SharedAlphaOwner {
             .and_then(|p| p.peer.as_ref())
             .ok_or(SharedOperationError::UnknownResident)?;
         peer.check_recovery_close(payload).map_err(peer_error)?;
-        if self.frozen || self.unresolved.is_some() {
+        if self.is_frozen() || self.unresolved.is_some() {
             return Err(SharedOperationError::Frozen);
         }
         self.validate_tracker(permit)?;
