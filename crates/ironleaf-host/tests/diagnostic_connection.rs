@@ -2539,6 +2539,123 @@ mod resource_framed {
         Ok(())
     }
 
+    // Resource-mode framed transport, with trusted server ticks; synthetic, not native authentication.
+    #[test]
+    fn resource_framed_flat_motion_correction_ack_and_failed_output_keep_custody()
+    -> Result<(), String> {
+        for split_mode in [false, true] {
+            let (mut c, t) = ready(1)?;
+            for sprint in [false, true] {
+                if sprint {
+                    inject(&mut c, &t, frame(42, &[1, 1, 0])?)?;
+                    assert!(c.bootstrap().gameplay().ground_controls().sprinting);
+                }
+                for step in 0..4 {
+                    let x = if step % 2 == 0 {
+                        if sprint { 8.8 } else { 8.6 }
+                    } else {
+                        8.5
+                    };
+                    let mut burst = game(ServerboundGameplay::Move(
+                        ironleaf_java::gameplay::Movement {
+                            position: Some([x, 1.0, 8.5]),
+                            rotation: None,
+                            flags: 0,
+                        },
+                    ))?;
+                    burst.extend(frame(0x0d, &[])?); // Client tick-end grants no server time.
+                    let prior_tick = clock(&c)?;
+                    let cut = if split_mode {
+                        burst.len() / 2
+                    } else {
+                        burst.len()
+                    };
+                    fragments(&mut c, &t, &burst, cut)?;
+                    assert_eq!(clock(&c)?, prior_tick);
+                    assert!(c.bootstrap().gameplay().pending_teleport().is_none());
+                    tick(&mut c)?;
+                    assert_eq!(clock(&c)?, prior_tick + 1);
+                    assert_eq!(c.bootstrap().gameplay().ground_tick(), prior_tick + 1);
+                    assert_eq!(c.bootstrap().gameplay().host().position(), [x, 1.0, 8.5]);
+                    assert!(c.bootstrap().gameplay().pending_teleport().is_none());
+                }
+            }
+            let before = state(&c)?;
+            inject(
+                &mut c,
+                &t,
+                game(ServerboundGameplay::Move(
+                    ironleaf_java::gameplay::Movement {
+                        position: Some([100.0, 1.0, 8.5]),
+                        rotation: None,
+                        flags: 0,
+                    },
+                ))?,
+            )?;
+            let pending = c
+                .bootstrap()
+                .gameplay()
+                .pending_teleport()
+                .ok_or("correction")?;
+            assert_eq!(state(&c)?.motion, before.motion);
+            let ack = teleport::encode_accept(
+                TeleportAccept {
+                    id: pending.id(),
+                    position: pending.position(),
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+                TeleportLimits {
+                    maximum_payload_bytes: 80,
+                },
+            )
+            .map_err(show)?;
+            inject(&mut c, &t, frame(teleport::ACCEPT_ID, ack.as_bytes())?)?;
+            assert!(c.bootstrap().gameplay().pending_teleport().is_none());
+            assert_eq!(state(&c)?.motion, before.motion);
+            tick(&mut c)?;
+            assert_eq!(clock(&c)?, before.tick + 1);
+            assert_eq!(state(&c)?.cursor, before.cursor);
+        }
+
+        let (mut c, t) = ready(1)?;
+        let before = state(&c)?;
+        t.borrow_mut().write_override = Some(1);
+        let written = t.borrow().writes.len();
+        t.borrow_mut()
+            .injected
+            .push_back(game(ServerboundGameplay::Move(
+                ironleaf_java::gameplay::Movement {
+                    position: Some([100.0, 1.0, 8.5]),
+                    rotation: None,
+                    flags: 0,
+                },
+            ))?);
+        for _ in 0..128 {
+            c.poll().map_err(show)?;
+            if t.borrow().writes.len() > written {
+                break;
+            }
+        }
+        assert_eq!(t.borrow().writes.len(), written + 1);
+        assert!(c.observation().pending_output_bytes > 0);
+        let held = state(&c)?;
+        assert_eq!(held.motion, before.motion);
+        assert_eq!(held.cursor, before.cursor);
+        assert_eq!(held.inventory, before.inventory);
+        assert_eq!(held.resources, before.resources);
+        // Synthetic writer reports an impossible byte count; this is not an OS I/O failure.
+        t.borrow_mut().late_bad_write = true;
+        assert!(matches!(c.poll(), Err(DiagnosticError::InvalidCount)));
+        assert!(c.is_closed());
+        let parts = c.into_session_parts().map_err(show)?;
+        assert_eq!(parts.motion, held.motion);
+        assert_eq!(parts.cursor.cursor(), held.cursor);
+        assert_eq!(parts.actor.inventory, held.inventory);
+        assert_eq!(parts.resources, held.resources);
+        Ok(())
+    }
+
     #[test]
     fn resource_partial_output_then_write_failure_retains_committed_cursor_motion_and_budget()
     -> Result<(), String> {
