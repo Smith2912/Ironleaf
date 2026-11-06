@@ -1096,6 +1096,387 @@ impl CallerOwnedAdmission {
     }
 }
 
+/// Opaque checked shared seed. Only this module can construct it, after the
+/// actual paired session and the existing qualification factories succeed.
+pub(crate) struct CheckedSharedAck<'a> {
+    parts: CheckedSharedAckParts<'a>,
+}
+pub(crate) struct CheckedSharedAckParts<'a> {
+    pub(crate) session: ironleaf_auth_admission_candidate::BoundedSessionOwner<'a>,
+    pub(crate) configuration: ConfigurationExchange,
+    pub(crate) plan: crate::assembly::ControlledConnectionPlan,
+    pub(crate) reservations: session_pipeline::ConfigOnlyReservations<'a, 'static>,
+    pub(crate) ack: Box<session_pipeline::AckTransfer>,
+    pub(crate) expected: ironleaf_host::diagnostic_connection::GuardedConfigurationPlan,
+    pub(crate) handle: ironleaf_integration::shared_alpha_owner::SharedV2LoadingHandle,
+    pub(crate) membership: UuidAllowlist,
+    pub(crate) auth_deadline: Instant,
+    pub(crate) whole_deadline: Instant,
+    pub(crate) policy: ironleaf_session_policy::SessionPolicy,
+    pub(crate) stop: Cancellation,
+}
+impl<'a> CheckedSharedAck<'a> {
+    pub(crate) fn into_parts(self) -> CheckedSharedAckParts<'a> {
+        self.parts
+    }
+}
+
+/// Owns the exact shared pre-Hello inputs across borrowed work. The real B
+/// owner remains separate and must outlive all handle-dependent operations.
+#[must_use = "shared pre-authentication custody remains unresolved"]
+pub(crate) struct SharedConfigPreAuth<'a> {
+    binding: ControlledPlanBinding,
+    auth_deadline: Instant,
+    whole_deadline: Instant,
+    policy: ironleaf_session_policy::SessionPolicy,
+    stop: Cancellation,
+    configuration: Option<ConfigurationExchange>,
+    plan: Option<crate::assembly::ControlledConnectionPlan>,
+    handle: Option<ironleaf_integration::shared_alpha_owner::SharedV2LoadingHandle>,
+    membership: Option<UuidAllowlist>,
+    reservations: Option<session_pipeline::ConfigOnlyReservations<'a, 'static>>,
+    ack: Option<Box<session_pipeline::AckTransfer>>,
+    session: Option<ironleaf_auth_admission_candidate::BoundedSessionOwner<'a>>,
+    capture_error: Option<AdmissionError>,
+    terminal: session_pipeline::shared_config_terminal::SharedTerminalSlot<'a>,
+}
+#[must_use = "a refused input and handle remain owned"]
+pub(crate) enum PairedSharedPreparation<'a> {
+    Ready {
+        admission: SharedCallerAdmission,
+        capsule: SharedConfigPreAuth<'a>,
+    },
+    Refused {
+        input: Box<crate::session_pipeline::ControlledSocketInput>,
+        handle: ironleaf_integration::shared_alpha_owner::SharedV2LoadingHandle,
+        membership: UuidAllowlist,
+        error: String,
+    },
+}
+/// Derive the actual SessionPlan once from the exact original input, before
+/// Hello. This operation neither authenticates nor proves B health.
+pub(crate) fn prepare_paired_shared<'a>(
+    input: crate::session_pipeline::ControlledSocketInput,
+    handle: ironleaf_integration::shared_alpha_owner::SharedV2LoadingHandle,
+    membership: UuidAllowlist,
+    stop: &Cancellation,
+) -> PairedSharedPreparation<'a> {
+    let input = Box::new(input);
+    let policy = input.login.policy();
+    let actual_plan = match crate::assembly::controlled_session_plan(
+        input.started,
+        input.auth_deadline,
+        input.whole_deadline,
+        policy,
+        &input.configuration,
+        &input.plan,
+    ) {
+        Ok(plan) => plan,
+        Err(error) => {
+            return PairedSharedPreparation::Refused {
+                input,
+                handle,
+                membership,
+                error,
+            };
+        }
+    };
+    let crate::session_pipeline::ControlledSocketInput {
+        stream,
+        login,
+        configuration,
+        started,
+        auth_deadline,
+        whole_deadline,
+        plan,
+    } = *input;
+    let binding = ControlledPlanBinding(std::rc::Rc::new(()));
+    let mut admission = CallerOwnedAdmission::new(AdmissionInput {
+        stream,
+        login,
+        plan: actual_plan,
+        policy,
+        started,
+        auth_deadline,
+        whole_deadline,
+    });
+    admission.binding = Some(binding.clone());
+    let (reservations, ack, unused_empty_phase) = session_pipeline::reserve_config_only_parts();
+    // This empty legacy allocation is discarded before any I/O; shared custody
+    // uses its own slot and never constructs a legacy resident or release arm.
+    drop(unused_empty_phase);
+    let admission = SharedCallerAdmission {
+        source: admission,
+        stop: stop.clone(),
+    };
+    let capsule = SharedConfigPreAuth {
+        binding,
+        auth_deadline,
+        whole_deadline,
+        policy,
+        stop: stop.clone(),
+        configuration: Some(configuration),
+        plan: Some(plan),
+        handle: Some(handle),
+        membership: Some(membership),
+        reservations: Some(reservations),
+        ack: Some(ack),
+        session: None,
+        capture_error: None,
+        terminal: session_pipeline::shared_config_terminal::SharedTerminalSlot::reserve(),
+    };
+    PairedSharedPreparation::Ready { admission, capsule }
+}
+
+/// The original stop source is bound before Hello and cannot be replaced by a
+/// later poll caller. This wrapper grants no authentication or readiness.
+pub(crate) struct SharedCallerAdmission {
+    source: CallerOwnedAdmission,
+    stop: Cancellation,
+}
+impl SharedCallerAdmission {
+    pub(crate) fn poll(&mut self) -> OwnedAdmissionProgress {
+        self.source.poll_step(Some(&self.stop))
+    }
+    pub(crate) fn error(&self) -> Option<&LaunchError> {
+        self.source.error()
+    }
+    pub(crate) fn retained_stage(&self) -> RetainedAdmissionStage {
+        self.source.retained_stage()
+    }
+    pub(crate) fn release_failed_setup_local(&mut self) -> bool {
+        self.source.release_failed_setup_local()
+    }
+}
+
+/// This slot owns only the exact real completed admission. It does not create
+/// an association, UUID, server readiness or native cleanup receipt.
+#[must_use = "the actual admission remains owned"]
+pub(crate) struct SharedAdmissionSlot {
+    admission: Option<DeclaredAdmission>,
+}
+impl SharedAdmissionSlot {
+    pub(crate) fn new() -> Self {
+        Self { admission: None }
+    }
+    pub(crate) fn install(
+        &mut self,
+        capsule: &SharedConfigPreAuth<'_>,
+        source: &mut SharedCallerAdmission,
+    ) -> bool {
+        if self.admission.is_some()
+            || !source
+                .source
+                .binding
+                .as_ref()
+                .is_some_and(|value| capsule.binding.same(value))
+        {
+            return false;
+        }
+        let Some(admission) = source.source.take_completed(Some(&capsule.stop)) else {
+            return false;
+        };
+        self.admission = Some(admission);
+        true
+    }
+    /// Retain the actual acquired session before the supervisor's final check.
+    pub(crate) async fn capture<'a>(
+        &'a mut self,
+        capsule: &mut SharedConfigPreAuth<'a>,
+    ) -> Result<(), AdmissionError> {
+        if capsule.session.is_some() || capsule.capture_error.is_some() {
+            return Err(AdmissionError::Refused);
+        }
+        let admission = self.admission.as_mut().ok_or(AdmissionError::Refused)?;
+        if !admission
+            .binding
+            .as_ref()
+            .is_some_and(|binding| capsule.binding.same(binding))
+            || admission.declared.window.auth_deadline() != capsule.auth_deadline
+            || admission.declared.window.whole_deadline() != capsule.whole_deadline
+            || admission.declared.window.policy() != capsule.policy
+        {
+            return Err(AdmissionError::Mismatch);
+        }
+        if admission.declared.cancellation.is_cancelled() {
+            capsule.capture_error = Some(AdmissionError::Cancelled);
+            return Err(AdmissionError::Cancelled);
+        }
+        if Instant::now() >= capsule.auth_deadline {
+            capsule.capture_error = Some(AdmissionError::Expired);
+            return Err(AdmissionError::Expired);
+        }
+        let stop = capsule.stop.clone();
+        let result = match ironleaf_attempt_budget_candidate::AttemptBudget::new(
+            capsule.auth_deadline,
+            stop,
+        ) {
+            Ok(budget) => match budget
+                .supervise(async {
+                    let session = admission.owner.obtain_bounded_session().await?;
+                    capsule.session = Some(session);
+                    Ok::<(), AdmissionError>(())
+                })
+                .await
+            {
+                Ok(result) => result,
+                Err(error) => Err(session_pipeline::budget_admission_error(error)),
+            },
+            Err(error) => Err(session_pipeline::budget_admission_error(error)),
+        };
+        if let Err(error) = result {
+            capsule.capture_error = Some(error);
+        }
+        result
+    }
+}
+
+impl<'a> SharedConfigPreAuth<'a> {
+    /// Drive only the phase owned by this capsule; outer cancellation never
+    /// moves the B handle, native pair or partial ACK state.
+    pub(crate) async fn drive_ack(
+        &mut self,
+        owner: &ironleaf_integration::shared_alpha_owner::SharedAlphaOwner,
+    ) -> session_pipeline::shared_config_terminal::SharedTerminalProgress {
+        self.terminal.drive_ack(owner).await
+    }
+    pub(crate) fn poll_configuration(
+        &mut self,
+        owner: &ironleaf_integration::shared_alpha_owner::SharedAlphaOwner,
+    ) -> session_pipeline::shared_config_terminal::SharedConfigPoll {
+        self.terminal.poll_configuration(owner)
+    }
+    /// Borrow the exact retained terminal error, if any; no custody is moved.
+    pub(crate) fn terminal_error(
+        &self,
+    ) -> Option<&session_pipeline::shared_config_terminal::SharedTerminalError> {
+        self.terminal.error()
+    }
+    /// Borrow the host builder's actual retained error, if host setup refused.
+    pub(crate) fn host_error(
+        &self,
+    ) -> Option<&ironleaf_host::diagnostic_connection::DiagnosticError> {
+        self.terminal.host_error()
+    }
+    /// Refusal retains actual inputs. No identity, session or handle is fabricated.
+    pub(crate) fn prepare_ack(&mut self) -> Result<(), AdmissionError> {
+        if self.stop.is_cancelled() {
+            return Err(AdmissionError::Cancelled);
+        }
+        if Instant::now() >= self.auth_deadline {
+            return Err(AdmissionError::Expired);
+        }
+        if self.capture_error.is_some()
+            || self.session.is_none()
+            || self.configuration.is_none()
+            || self.plan.is_none()
+            || self.handle.is_none()
+            || self.membership.is_none()
+            || self.reservations.is_none()
+            || self.ack.is_none()
+        {
+            return Err(AdmissionError::Refused);
+        }
+        let session = self.session.as_ref().ok_or(AdmissionError::Refused)?;
+        session.check()?;
+        if !captured_window_matches(
+            self.whole_deadline,
+            self.policy,
+            session.deadline()?,
+            session.profile()?,
+        ) {
+            return Err(AdmissionError::Mismatch);
+        }
+        let uuid = session.uuid()?;
+        if !self
+            .membership
+            .as_ref()
+            .is_some_and(|membership| membership.contains(&uuid))
+        {
+            return Err(AdmissionError::Refused);
+        }
+        let (_bindings, _wire) = crate::assembly::qualified_controlled_bindings()?;
+        let expected = session_pipeline::qualified_controlled_configuration_plan()?;
+        if self.stop.is_cancelled() {
+            return Err(AdmissionError::Cancelled);
+        }
+        if Instant::now() >= self.auth_deadline {
+            return Err(AdmissionError::Expired);
+        }
+        session.check()?;
+        let parts = (
+            self.session.take(),
+            self.configuration.take(),
+            self.plan.take(),
+            self.handle.take(),
+            self.membership.take(),
+            self.reservations.take(),
+            self.ack.take(),
+        );
+        match parts {
+            (
+                Some(session),
+                Some(configuration),
+                Some(plan),
+                Some(handle),
+                Some(membership),
+                Some(reservations),
+                Some(ack),
+            ) => {
+                let mut seed = Some(CheckedSharedAck {
+                    parts: CheckedSharedAckParts {
+                        session,
+                        configuration,
+                        plan,
+                        reservations,
+                        ack,
+                        expected,
+                        handle,
+                        membership,
+                        auth_deadline: self.auth_deadline,
+                        whole_deadline: self.whole_deadline,
+                        policy: self.policy,
+                        stop: self.stop.clone(),
+                    },
+                });
+                if self.terminal.install(&mut seed) {
+                    return Ok(());
+                }
+                if let Some(seed) = seed {
+                    let CheckedSharedAckParts {
+                        session,
+                        configuration,
+                        plan,
+                        reservations,
+                        ack,
+                        handle,
+                        membership,
+                        ..
+                    } = seed.into_parts();
+                    self.session = Some(session);
+                    self.configuration = Some(configuration);
+                    self.plan = Some(plan);
+                    self.reservations = Some(reservations);
+                    self.ack = Some(ack);
+                    self.handle = Some(handle);
+                    self.membership = Some(membership);
+                }
+                Err(AdmissionError::Refused)
+            }
+            (session, configuration, plan, handle, membership, reservations, ack) => {
+                self.session = session;
+                self.configuration = configuration;
+                self.plan = plan;
+                self.handle = handle;
+                self.membership = membership;
+                self.reservations = reservations;
+                self.ack = ack;
+                Err(AdmissionError::Refused)
+            }
+        }
+    }
+}
+
 /// A single pre-Hello derivation owns the input on refusal. Ready means only
 /// that the same immutable plan inputs were paired; no identity is asserted.
 #[must_use = "refused input and prepared admission require custody"]

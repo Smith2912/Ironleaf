@@ -57,10 +57,18 @@ mod connection_generation_tests {
 
     #[test]
     fn seal_identity_check_refuses_wrong_identity_or_zero_generation() {
-        let seal = AuthenticatedConnectionSeal { uuid: [7; 16], generation: 5, play_entered: false };
+        let seal = AuthenticatedConnectionSeal {
+            uuid: [7; 16],
+            generation: 5,
+            play_entered: false,
+        };
         assert!(seal.check_identity([7; 16]).is_ok());
         assert_eq!(seal.check_identity([8; 16]), Err(AdmissionError::Mismatch));
-        let zero = AuthenticatedConnectionSeal { uuid: [7; 16], generation: 0, play_entered: false };
+        let zero = AuthenticatedConnectionSeal {
+            uuid: [7; 16],
+            generation: 0,
+            play_entered: false,
+        };
         assert_eq!(zero.check_identity([7; 16]), Err(AdmissionError::Mismatch));
     }
 
@@ -102,11 +110,15 @@ impl AuthenticatedConnectionSeal {
     }
 
     fn check_identity(&self, identity: [u8; 16]) -> Result<(), AdmissionError> {
-        if self.generation == 0 || self.uuid != identity { return Err(AdmissionError::Mismatch); }
+        if self.generation == 0 || self.uuid != identity {
+            return Err(AdmissionError::Mismatch);
+        }
         Ok(())
     }
     fn check(&self, session: &BoundedSessionOwner<'_>) -> Result<(), AdmissionError> {
-        if self.generation == 0 { return Err(AdmissionError::Mismatch); }
+        if self.generation == 0 {
+            return Err(AdmissionError::Mismatch);
+        }
         self.check_identity(session.uuid()?)
     }
 }
@@ -132,6 +144,8 @@ fn acknowledged_prefix(bytes: &[u8]) -> Result<Option<usize>, AdmissionError> {
 }
 #[path = "native_output_custody.rs"]
 pub(crate) mod native_output_custody;
+#[path = "shared_config_terminal.rs"]
+pub(crate) mod shared_config_terminal;
 
 // Inline optional fields avoid allocating while custody is being detached.
 // Constructors below maintain at most one populated branch.
