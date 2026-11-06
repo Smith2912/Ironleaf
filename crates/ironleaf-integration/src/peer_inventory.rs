@@ -2107,7 +2107,7 @@ mod publication_tests {
     use ironleaf_java::gameplay_inventory::{ContainerContent, InventoryLimits, MENU_SLOTS};
 
     #[test]
-    fn dropped_preparation_keeps_peer_and_published_selection_is_owned() {
+    fn dropped_preparation_keeps_peer_and_published_selection_is_owned() -> Result<(), String> {
         let inventory_limits = InventoryLimits {
             maximum_payload_bytes: 512,
         };
@@ -2120,26 +2120,30 @@ mod publication_tests {
             carried: None,
         };
         let mut peer = HostPeerInitialization::reserve(None)
-            .expect("history")
+            .map_err(|e| format!("{e:?}"))?
             .initial_player(content, inventory_limits, gameplay_limits)
-            .expect("fixture");
+            .map_err(|e| format!("{e:?}"))?;
         assert_eq!(peer.queued_outputs(), 2);
         assert!(matches!(
             peer.prepare_selected(2, inventory_limits),
             Err(HostPublicationError::OutputPending)
         ));
         while peer.pop_output().is_some() {}
-        drop(peer.prepare_selected(2, inventory_limits).expect("prepare"));
+        drop(
+            peer.prepare_selected(2, inventory_limits)
+                .map_err(|e| format!("{e:?}"))?,
+        );
         assert_eq!(peer.queued_outputs(), 0);
         assert_eq!(peer.inventory_state(), 3);
         peer.prepare_selected(2, inventory_limits)
-            .expect("prepare")
+            .map_err(|e| format!("{e:?}"))?
             .publish();
-        let packet = peer.pop_output().expect("selected");
+        let packet = peer.pop_output().ok_or("selected")?;
         assert_eq!(
             packet.id,
             ironleaf_java::gameplay_inventory::InventoryPayload::Selected(2).id()
         );
         assert_eq!(peer.queued_outputs(), 0);
+        Ok(())
     }
 }
