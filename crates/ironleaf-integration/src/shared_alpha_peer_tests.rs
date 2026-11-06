@@ -659,3 +659,34 @@ fn pending_association_is_local_rollback_safe_and_stale_checked() -> Result<(), 
     assert!(owner.is_unactivated());
     drop(owner); remove_fixture(&root)
 }
+
+#[test]
+fn paired_model_permit_checks_owner_and_supports_loading_then_inventory() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    let root = temp_root()?;
+    let (mut owner, mut issuer) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let other_root = temp_root()?;
+    let (mut other, mut other_issuer) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&other_root)?).map_err(|e| format!("{:?}", e.error))?;
+    let player = owner.players[0].identity;
+    let declaration = || SharedResidentDeclaration::new(player, 3, [201,202,203,204,205,206,207],
+        InventoryLimits { maximum_payload_bytes: 512 }, GameplayLimits { maximum_payload_bytes: 64 });
+    assert!(matches!(owner.reserve_resident(&mut other_issuer, declaration()), Err(SharedOperationError::WrongOwner)));
+    let mut permit = owner.reserve_resident(&mut issuer, declaration()).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(other.loading_world(&permit), Err(SharedOperationError::WrongOwner)));
+    assert!(owner.loading_world(&permit).is_ok());
+    assert!(owner.loading_motion(&permit).map_err(|e| format!("{e:?}"))?.is_some());
+    while owner.pop_output(&mut permit).map_err(|e| format!("{e:?}"))?.is_some() {}
+    let request = peer_test_decode_click(0, 37, 0, 0, &[(37,Some((203,2)))], None)?;
+    let before = peer_test_state(&owner)?;
+    assert!(matches!(owner.apply_inventory(&mut permit, &request), Err(SharedOperationError::TrackingUnavailable)));
+    assert!(matches!(owner.close_inventory(&mut permit), Err(SharedOperationError::TrackingUnavailable)));
+    assert_eq!(peer_test_state(&owner)?, before);
+    owner.players[0].tracking = Some(crate::action_tracking::ActionTracking::Legacy(crate::action_sequence::ActionSequence::new()));
+    assert!(matches!(owner.apply_inventory(&mut permit, &request), Ok(SharedOperationResult::Applied(_))));
+    assert!(owner.pop_output(&mut permit).map_err(|e| format!("{e:?}"))?.is_some());
+    drop(permit);
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActiveBinding)));
+    drop(owner); drop(other);
+    remove_fixture(&root)?; remove_fixture(&other_root)
+}

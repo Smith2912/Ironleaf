@@ -1,0 +1,141 @@
+//! Complete model operations guarded by owner-local permits. These values do
+//! not establish authentication, configuration readiness or permission to send.
+use super::*;
+use ironleaf_java::{gameplay::GameplayLimits, gameplay_inventory::InventoryLimits, play_inventory_request::InventoryRequest};
+
+/// Issued once together with a freshly resumed owner; not authentication.
+#[must_use]
+pub struct SharedModelIssuer { owner: u64 }
+/// Opaque owner/resident association. Drop does not release a connection.
+#[must_use]
+pub struct SharedResidentPermit { owner: u64, association: shared_association::AssociationHandle }
+/// Trusted host-supplied structural declaration, never a reference qualification.
+/// The native compositor must derive identity from its actual session and entity
+/// registry; values from client packets grant no authority.
+pub struct SharedResidentDeclaration {
+    player: HostPlayerKey, entity_id: i32, wire_items: [i32; 7],
+    inventory_limits: InventoryLimits, gameplay_limits: GameplayLimits,
+}
+impl SharedResidentDeclaration {
+    pub fn new(player: HostPlayerKey, entity_id: i32, wire_items: [i32; 7],
+        inventory_limits: InventoryLimits, gameplay_limits: GameplayLimits) -> Self {
+        Self { player, entity_id, wire_items, inventory_limits, gameplay_limits }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedPeerRefusal { FutureState, UnknownState, Replay, HistoryFull, Components,
+    Prediction, Drag, UnsupportedSlot, UnsupportedMode }
+#[derive(Debug)]
+pub enum SharedOperationError { WrongOwner, Association(AssociationError), Binding(BindingError), Frozen, UnknownResident, Busy,
+    Stale, Mapping, CounterOverflow, Publication(crate::peer_inventory::HostPublicationError),
+    Inventory(ActorInventoryError), Actor(crate::actors::ActorError), Model, Motion, TrackingUnavailable }
+#[derive(Debug)]
+pub enum SharedOperationResult { Applied(SharedInventoryIntent), DragCollected(u8), Refused(SharedPeerRefusal) }
+
+fn refusal(value: SharedPeerError) -> Result<SharedPeerRefusal, SharedOperationError> {
+    match value {
+        SharedPeerError::FutureState => Ok(SharedPeerRefusal::FutureState),
+        SharedPeerError::UnknownState => Ok(SharedPeerRefusal::UnknownState),
+        SharedPeerError::Replay => Ok(SharedPeerRefusal::Replay),
+        SharedPeerError::HistoryFull => Ok(SharedPeerRefusal::HistoryFull),
+        SharedPeerError::Components => Ok(SharedPeerRefusal::Components),
+        SharedPeerError::Prediction => Ok(SharedPeerRefusal::Prediction),
+        SharedPeerError::DragPhase | SharedPeerError::DragInterrupted | SharedPeerError::DragTarget => Ok(SharedPeerRefusal::Drag),
+        SharedPeerError::UnsupportedSlot => Ok(SharedPeerRefusal::UnsupportedSlot),
+        SharedPeerError::UnsupportedMode => Ok(SharedPeerRefusal::UnsupportedMode),
+        SharedPeerError::Busy => Err(SharedOperationError::Busy),
+        SharedPeerError::StaleGeneration => Err(SharedOperationError::Stale),
+        SharedPeerError::Mapping => Err(SharedOperationError::Mapping),
+        SharedPeerError::CounterOverflow => Err(SharedOperationError::CounterOverflow),
+        SharedPeerError::Publication(error) => Err(SharedOperationError::Publication(error)),
+    }
+}
+fn peer_error(value: SharedPeerError) -> SharedOperationError {
+    match refusal(value) { Err(error) => error, Ok(_) => SharedOperationError::Model }
+}
+fn transaction_error(value: SharedPeerTransactionError) -> SharedOperationError {
+    match value {
+        SharedPeerTransactionError::Frozen => SharedOperationError::Frozen,
+        SharedPeerTransactionError::Binding(error) => SharedOperationError::Binding(error),
+        SharedPeerTransactionError::UnknownPlayer | SharedPeerTransactionError::PeerUnavailable => SharedOperationError::UnknownResident,
+        SharedPeerTransactionError::ProfileMismatch | SharedPeerTransactionError::Unsupported => SharedOperationError::Mapping,
+        SharedPeerTransactionError::StaleMotion => SharedOperationError::Stale,
+        SharedPeerTransactionError::Inventory(error) => SharedOperationError::Inventory(error),
+        SharedPeerTransactionError::Actor(error) => SharedOperationError::Actor(error),
+        SharedPeerTransactionError::Peer(error) => peer_error(error),
+    }
+}
+impl SharedAlphaOwner {
+    /// Pair model issuer and owner only at one-shot bundle conversion. The
+    /// model issuer never proves a network identity or authorizes Play.
+    pub fn resume_operational(bundle: ResumeBundle) -> Result<(Self, SharedModelIssuer), Box<SharedResumeFailure>> {
+        let owner = Self::resume(bundle)?;
+        let issuer = SharedModelIssuer { owner: owner.bindings.owner_identity() };
+        Ok((owner, issuer))
+    }
+    /// Install one structurally checked peer after staging all initial output.
+    /// A real private host must separately establish live authentication and
+    /// lifecycle before invoking this operation.
+    pub fn reserve_resident(&mut self, issuer: &mut SharedModelIssuer, declaration: SharedResidentDeclaration)
+        -> Result<SharedResidentPermit, SharedOperationError> {
+        if issuer.owner != self.bindings.owner_identity() { return Err(SharedOperationError::WrongOwner); }
+        let index = self.players.iter().position(|p| p.identity == declaration.player).ok_or(SharedOperationError::UnknownResident)?;
+        let generation = self.association_generation.checked_add(1).ok_or(SharedOperationError::Mapping)?;
+        let projection = SharedPeerProfile::new(&self.profile, declaration.wire_items).map_err(|_| SharedOperationError::Mapping)?;
+        let resident = &self.players[index];
+        let actor = self.actors.view(resident.actor).map_err(|_| SharedOperationError::Model)?;
+        let peer = SharedPeerProtocol::new_declared(projection, generation, declaration.entity_id,
+            actor.inventory, resident.cursor.cursor(), declaration.inventory_limits, declaration.gameplay_limits)
+            .map_err(peer_error)?;
+        let association = self.prepare_association(declaration.player, declaration.entity_id)
+            .map_err(SharedOperationError::Association)?.commit().map_err(SharedOperationError::Association)?;
+        self.players[index].peer = Some(peer);
+        Ok(SharedResidentPermit { owner: issuer.owner, association })
+    }
+    fn validate_permit(&self, permit: &SharedResidentPermit) -> Result<(), SharedOperationError> {
+        if permit.owner != self.bindings.owner_identity() { return Err(SharedOperationError::WrongOwner); }
+        self.check_association(&permit.association).map_err(SharedOperationError::Association)
+    }
+    /// Loading reads do not require a fabricated Ready value.
+    pub fn loading_world(&self, permit: &SharedResidentPermit) -> Result<ChunkSnapshot, SharedOperationError> {
+        self.validate_permit(permit)?;
+        Ok(self.snapshot().map_err(|_| SharedOperationError::Model)?.playable.world)
+    }
+    pub fn loading_motion(&self, permit: &SharedResidentPermit)
+        -> Result<Option<ironleaf_sim::player_motion::MotionSnapshot>, SharedOperationError> {
+        self.validate_permit(permit)?;
+        self.retained_player_motion(permit.association.player()).map_err(|_| SharedOperationError::Motion)
+    }
+    /// Host must check actual live Loaded state synchronously before dispatch.
+    pub fn apply_inventory(&mut self, permit: &mut SharedResidentPermit, request: &InventoryRequest)
+        -> Result<SharedOperationResult, SharedOperationError> {
+        self.validate_permit(permit)?;
+        if self.players.iter().find(|p| p.identity == permit.association.player()).and_then(|p| p.tracking.as_ref()).is_none() {
+            return Err(SharedOperationError::TrackingUnavailable);
+        }
+        match self.apply_shared_peer_click(permit.association.player(), permit.association.token(), permit.association.generation(), request)
+            .map_err(transaction_error)? {
+            SharedPeerTransition::Applied(intent) => Ok(SharedOperationResult::Applied(intent)),
+            SharedPeerTransition::DragCollected(count) => Ok(SharedOperationResult::DragCollected(count)),
+            SharedPeerTransition::Refused(error) => Ok(SharedOperationResult::Refused(refusal(error)?)),
+        }
+    }
+    pub fn close_inventory(&mut self, permit: &mut SharedResidentPermit) -> Result<SharedInventoryIntent, SharedOperationError> {
+        self.validate_permit(permit)?;
+        if self.players.iter().find(|p| p.identity == permit.association.player()).and_then(|p| p.tracking.as_ref()).is_none() {
+            return Err(SharedOperationError::TrackingUnavailable);
+        }
+        self.apply_shared_peer_close(permit.association.player(), permit.association.token(), permit.association.generation())
+            .map_err(transaction_error)
+    }
+    /// Internal model test seam. No native drainer bridge is admitted yet, so
+    /// this cannot be used as proof that bytes were written or delivered.
+    pub(crate) fn pop_output(&mut self, permit: &mut SharedResidentPermit)
+        -> Result<Option<crate::peer_inventory::EncodedPacket>, SharedOperationError> {
+        self.validate_permit(permit)?;
+        let resident = self.players.iter_mut().find(|p| p.identity == permit.association.player()).ok_or(SharedOperationError::UnknownResident)?;
+        let peer = resident.peer.as_mut().ok_or(SharedOperationError::UnknownResident)?;
+        if peer.generation() != permit.association.generation() { return Err(SharedOperationError::Stale); }
+        Ok(peer.pop())
+    }
+}

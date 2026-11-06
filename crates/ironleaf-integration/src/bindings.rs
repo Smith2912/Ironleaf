@@ -48,6 +48,7 @@ pub struct Bindings {
 }
 
 impl Bindings {
+    pub(crate) fn owner_identity(&self) -> u64 { self.owner }
     pub fn new(limits: BindingLimits) -> Result<Self, BindingError> {
         let mut slots = Vec::new();
         slots

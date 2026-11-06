@@ -1,6 +1,6 @@
-//! Private finite projection for an offline shared-peer experiment.
-//! Supplied wire IDs are explicit synthetic declarations, not observed registry
-//! facts, authentication, admission, persistence or permission to send packets.
+//! Private finite projection with explicit, structurally checked declarations.
+//! Wire IDs alone do not establish reference qualification, authentication,
+//! admission, persistence or permission to send packets.
 use ironleaf_java::gameplay_inventory::{InventoryStack, MAXIMUM_STACK_COUNT};
 use ironleaf_sim::inventory::Stack;
 use ironleaf_storage::shared_alpha_record::SurvivalProfile;
@@ -25,7 +25,6 @@ pub(crate) struct SharedPeerProfile {
     stack_limit: u32,
 }
 impl SharedPeerProfile {
-    #[cfg(test)]
     pub(crate) fn new(profile: &SurvivalProfile, wire_items: [i32; 7]) -> Result<Self, SharedProjectionError> {
         if profile.binding == [0; 16]
             || !(4..=u32::from(MAXIMUM_STACK_COUNT)).contains(&profile.stack_limit)

@@ -34,7 +34,7 @@ pub(super) struct AssociationRecord {
 }
 
 #[derive(Debug)]
-pub(crate) enum AssociationError {
+pub enum AssociationError {
     Frozen, UnknownResident, AlreadyAssociated, ResidentUnavailable, EntityIdentity,
     GenerationExhausted, Stale, Binding(BindingError),
 }
@@ -45,6 +45,11 @@ pub(crate) enum AssociationError {
 pub(crate) struct AssociationHandle {
     player: HostPlayerKey,
     record: AssociationRecord,
+}
+impl AssociationHandle {
+    pub(super) fn player(&self) -> HostPlayerKey { self.player }
+    pub(super) fn token(&self) -> BindingToken { self.record.token }
+    pub(super) fn generation(&self) -> u64 { self.record.association_generation }
 }
 #[cfg(test)]
 impl AssociationHandle {

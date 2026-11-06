@@ -3,8 +3,8 @@
 //! The one-shot storage bundle remains the sole checkpoint lineage. Temporary
 //! restoration projections are private until every conversion succeeds. The
 //! retained checkpoint is an immutable historical snapshot, never a second live
-//! world or a rollback source. A private guarded peer click is staged, but no
-//! production peer installation, authentication or frontend is exposed.
+//! world or a rollback source. Model permits can stage a structural peer; they
+//! do not establish authentication, readiness or a native frontend.
 use crate::{
     actors::{
         ActorCheckpointError, ActorHandle, ActorInventoryError, ActorLimits, Actors,
@@ -72,6 +72,11 @@ struct PlayerCustody {
 
 #[path = "shared_association.rs"]
 mod shared_association;
+#[path = "shared_model_api.rs"]
+mod shared_model_api;
+pub use shared_model_api::{SharedModelIssuer, SharedResidentDeclaration, SharedResidentPermit,
+    SharedOperationError, SharedOperationResult, SharedPeerRefusal};
+pub use shared_association::AssociationError;
 
 #[derive(Debug)]
 enum SharedDropError {
@@ -100,6 +105,23 @@ struct PreparedSharedDrop<'a> {
     item: ironleaf_sim::ground_items::GroundItem,
     _world: &'a ChunkEditor,
 }
+struct SharedDropOwners<'a> {
+    actors: &'a mut Actors,
+    cursor: &'a mut InventorySession,
+    motion: &'a mut MotionEntry,
+    ground: &'a mut StoredGroundState,
+    ledger: &'a mut SurvivalLedger,
+    world: &'a ChunkEditor,
+}
+struct SharedDropRequest {
+    stack_limit: u32,
+    candidate: SharedAlphaRecord,
+    player: HostPlayerKey,
+    handle: ActorHandle,
+    actor_revision: u64,
+    position: ironleaf_model::BlockPos,
+    extraction: InventoryExtraction,
+}
 impl PreparedSharedDrop<'_> {
     fn commit_private(self) {
         let report = self.extraction.commit();
@@ -109,8 +131,8 @@ impl PreparedSharedDrop<'_> {
     }
 }
 
-/// Exclusive unactivated resumed custody. No public peer admission or transport
-/// exists. Checkpointing requires no active association or retained private peer.
+/// Exclusive resumed model custody. Peer reservation is not network admission.
+/// Checkpointing requires no active association or retained private peer.
 #[must_use]
 pub struct SharedAlphaOwner {
     bundle: ResumeBundle,
@@ -446,9 +468,11 @@ impl SharedAlphaOwner {
         let expected = expected.ok_or(SharedDropError::Shape)?;
         let all = match source { InventorySource::Cursor => request.button == 0, InventorySource::Slot(_) => request.button == 1 };
         let count = if all { expected.count() } else { 1 };
-        let prepared = Self::prepare_shared_drop_fields(&mut self.actors, &mut target.cursor, &mut target.motion,
-            &mut self.ground, &mut self.ledger, &self.world, self.profile.stack_limit,
-            candidate.ok_or(SharedDropError::Shape)?, player, handle, revision, position, source, expected, count)?;
+        let prepared = Self::prepare_shared_drop_fields(SharedDropOwners { actors: &mut self.actors,
+            cursor: &mut target.cursor, motion: &mut target.motion, ground: &mut self.ground,
+            ledger: &mut self.ledger, world: &self.world }, SharedDropRequest { stack_limit: self.profile.stack_limit,
+            candidate: candidate.ok_or(SharedDropError::Shape)?, player, handle, actor_revision: revision,
+            position, extraction: InventoryExtraction { source, expected_stack: expected, count } })?;
         let error = match peer.prepare_drop(generation, prepared.item,
             Some((request, source, count, &before, prepared.extraction.inventory(), prepared.extraction.cursor()))) {
             Ok(first_output) => {
@@ -511,21 +535,20 @@ impl SharedAlphaOwner {
         let target = self.players.iter_mut().find(|p| p.identity == player).ok_or(SharedDropError::UnknownPlayer)?;
         if target.actor != handle { return Err(SharedDropError::Binding(BindingError::InvalidHandle)); }
         if target.motion.revision != actor_revision { return Err(SharedDropError::StaleMotion); }
-        Self::prepare_shared_drop_fields(&mut self.actors, &mut target.cursor, &mut target.motion,
-            &mut self.ground, &mut self.ledger, &self.world, self.profile.stack_limit,
-            candidate, player, handle, actor_revision, position, source, expected_stack, count)
+        Self::prepare_shared_drop_fields(SharedDropOwners { actors: &mut self.actors,
+            cursor: &mut target.cursor, motion: &mut target.motion, ground: &mut self.ground,
+            ledger: &mut self.ledger, world: &self.world }, SharedDropRequest { stack_limit: self.profile.stack_limit,
+            candidate, player, handle, actor_revision, position, extraction: InventoryExtraction { source, expected_stack, count } })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn prepare_shared_drop_fields<'a>(actors: &'a mut Actors, cursor: &'a mut InventorySession,
-        motion: &'a mut MotionEntry, ground: &'a mut StoredGroundState, ledger: &'a mut SurvivalLedger,
-        world: &'a ChunkEditor, stack_limit: u32, mut candidate: SharedAlphaRecord, player: HostPlayerKey,
-        handle: ActorHandle, actor_revision: u64, position: ironleaf_model::BlockPos,
-        source: InventorySource, expected_stack: Stack, count: u32) -> Result<PreparedSharedDrop<'a>, SharedDropError> {
+    fn prepare_shared_drop_fields<'a>(owners: SharedDropOwners<'a>, request: SharedDropRequest)
+        -> Result<PreparedSharedDrop<'a>, SharedDropError> {
         use ironleaf_sim::ground_items::{GroundChange, GroundItem, GroundItems, GroundItemsSnapshot};
+        let SharedDropOwners { actors, cursor, motion, ground, ledger, world } = owners;
+        let SharedDropRequest { stack_limit, mut candidate, player, handle, actor_revision, position, extraction } = request;
         let menu_revision = cursor.revision();
         let extraction = actors.prepare_extraction(handle, actor_revision, cursor,
-            InventoryExtraction { source, expected_stack, count }, InventoryLayout::player_custody(),
+            extraction, InventoryLayout::player_custody(),
             menu_revision, PLAYER_SLOTS).map_err(SharedDropError::Inventory)?;
 
         let mut entries = Vec::new();
@@ -609,7 +632,7 @@ impl SharedAlphaOwner {
     }
     /// Internal association-checked peer click. A BindingToken is only an
     /// owner-local association, never authentication or admission evidence.
-    /// No production path installs a peer until qualified bindings exist.
+    /// Structural model reservation does not qualify bindings or admit Play.
     fn apply_shared_peer_click(
         &mut self,
         player: HostPlayerKey,
@@ -1052,9 +1075,8 @@ impl SharedAlphaOwner {
         Ok(candidate)
     }
 
-    /// No authenticated bindings or output queue exist in this inactive slice;
-    /// any actual active binding refuses. This is a storage checkpoint, not a
-    /// gameplay, network-settlement, or client-acceptance capability.
+    /// Active associations or retained peer/tracker custody refuse. This is a
+    /// storage checkpoint, not a gameplay or network-settlement capability.
     pub fn prepare_checkpoint(
         &mut self,
     ) -> Result<PreparedSharedOwnerCheckpoint<'_>, SharedCheckpointError> {

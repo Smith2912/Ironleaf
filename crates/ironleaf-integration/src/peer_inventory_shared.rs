@@ -84,6 +84,10 @@ impl SharedPeerProtocol {
     /// admission and source-qualified profile. This does neither.
     #[cfg(test)]
     pub(crate) fn new(profile: SharedPeerProfile, generation: u64, inventory: &Inventory, cursor: Option<Stack>, limits: InventoryLimits, gameplay: ironleaf_java::gameplay::GameplayLimits) -> Result<Self, SharedPeerError> {
+        let synthetic_entity = i32::try_from(generation).map_err(|_| SharedPeerError::Mapping)?;
+        Self::new_declared(profile, generation, synthetic_entity, inventory, cursor, limits, gameplay)
+    }
+    pub(crate) fn new_declared(profile: SharedPeerProfile, generation: u64, entity_id: i32, inventory: &Inventory, cursor: Option<Stack>, limits: InventoryLimits, gameplay: ironleaf_java::gameplay::GameplayLimits) -> Result<Self, SharedPeerError> {
         if generation == 0 { return Err(SharedPeerError::StaleGeneration); }
         let content = snapshot(&profile, 0, inventory, cursor)?;
         let plan = crate::peer_publication::PacketPlan::initial(&crate::peer_publication::InitialContent::Player(content), limits, gameplay)
@@ -95,10 +99,7 @@ impl SharedPeerProtocol {
         let packets = plan.packets();
         state.outbox[..packets.len()].copy_from_slice(packets);
         state.queued = packets.len();
-        // This identity exists only in the synthetic fixture. No runtime
-        // player-entity identity has been admitted by this module.
-        let synthetic_entity = i32::try_from(generation).map_err(|_| SharedPeerError::Mapping)?;
-        Ok(Self { state, profile, generation, limits, visible: VisibleItems::new(synthetic_entity) })
+        Ok(Self { state, profile, generation, limits, visible: VisibleItems::new(entity_id) })
     }
     pub(crate) fn generation(&self) -> u64 { self.generation }
     pub(crate) fn matches_profile(&self, profile: &ironleaf_storage::shared_alpha_record::SurvivalProfile) -> bool { self.profile.matches_profile(profile) }
