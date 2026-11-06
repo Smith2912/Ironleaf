@@ -1,0 +1,323 @@
+{
+  "source": "56109fe24d2383a3a2bb2e30d30168ef7dc90b64",
+  "tree": "a12ef24fd5672e197dfb387537b539a0f3d59a08",
+  "cases": [
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_fresh_initializer_v2::tests::builds_original_yard_with_exact_explicit_provenance"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_fresh_initializer_v2::tests::refuses_invalid_provenance_and_mismatched_ticks"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_fresh_initializer_v2::tests::store::actual_store_preflight_retains_exact_input_then_initializes"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_fresh_initializer_v2::tests::store::actual_store_policy_refusal_preserves_input_and_proposed_record"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v1_owner_does_not_invent_v2_provenance"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_resume_retains_exact_record_and_refuses_mutation_and_checkpoint"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_reconstruction_preflight_refusal_keeps_original_bundle"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_reopened_store_remains_bound_to_the_resumed_owner"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_recovery_projection::tests::recovery_plan_preserves_actual_inputs_and_publishes_open_content_selected"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_recovery_projection::tests::recovery_refuses_wrong_owner_and_player_crafting_custody_without_changes"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_recovery_projection::tests::retained_table_staging_withdraws_without_mutating_original_custody"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "case": "shared_loading::tests::actual_stage_failure_success_and_rollback_keep_custody"
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--test",
+        "shared_alpha_v2"
+      ],
+      "exe": "shared_alpha_v2",
+      "case": "v2_roundtrip_and_explicit_identity_tick_policy_refusals"
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--test",
+        "shared_alpha_v2_host"
+      ],
+      "exe": "shared_alpha_v2_host",
+      "case": "isolated_fresh_commit_resume_requires_exact_policy_and_epoch"
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--test",
+        "shared_alpha_v2_host"
+      ],
+      "exe": "shared_alpha_v2_host",
+      "case": "v1_record_refuses_v2_before_marker_creation"
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--test",
+        "shared_alpha_v2_host"
+      ],
+      "exe": "shared_alpha_v2_host",
+      "case": "stale_persist_retains_original_bundle_and_exact_proposal"
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--test",
+        "shared_alpha_v2_host"
+      ],
+      "exe": "shared_alpha_v2_host",
+      "case": "replaced_target_refuses_without_touching_original_or_losing_proposal"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::private_two_peer_transactions_preserve_custody_and_refuse_stale_work"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::private_shared_peer_codec_capacity_refuses_before_model_commit"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::private_decoded_quick_move_hotbar_swap_and_collect_keep_other_player"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::private_decoded_drag_stages_then_distributes_without_touching_other_player"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::private_shared_close_busy_then_returns_cursor_without_touching_other_peer"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::private_unsupported_and_post_close_stale_requests_resync_authoritative_inventory"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::private_shared_drop_preview_preserves_live_custody_when_discarded"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::private_shared_drop_preserves_worn_tool_and_refuses_bad_extraction"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::synthetic_two_recipient_drop_preserves_custody_when_mining_owner_missing"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::synthetic_held_cursor_drop_only_resyncs_initiator"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::shared_motion_read_reuses_validated_retained_projection_without_advancing"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::pending_association_is_local_rollback_safe_and_stale_checked"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::combined_loading_projection_checks_owner_and_one_coherent_revision"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::loading_capture_revalidates_actual_initial_head_and_owner"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::retained_table_owner_loading_refuses_before_reservation"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::initial_loading_batch_drop_and_commit_preserve_one_fence"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::shared_output_head_positions_advance_within_one_queued_publication"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::shared_output_reservation_retains_head_and_fences_native_custody"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::paired_model_permit_checks_owner_and_loading_but_refuses_missing_policy"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::retained_table_initialization_keeps_real_binding_and_holds_unfinished_routes"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::synthetic_recovery_withdrawal_and_close_keep_peer_custody"
+    }
+  ]
+}
