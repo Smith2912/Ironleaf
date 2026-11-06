@@ -26,11 +26,15 @@ use ironleaf_java::{
     packed_position, play_inventory_request,
     teleport::{self, TeleportAccept, TeleportCorrection, TeleportLimits, TeleportState},
 };
-use ironleaf_model::{BlockPos, BlockState};
+use ironleaf_model::BlockPos;
+#[cfg(test)]
+use ironleaf_model::BlockState;
 use ironleaf_sim::ground_locomotion::{GroundControls, GroundMotionError, GroundMotionState};
 #[cfg(test)]
 use ironleaf_sim::inventory::Inventory;
-use ironleaf_sim::inventory::{InventoryAction, InventoryLayout, ItemId, Stack};
+#[cfg(test)]
+use ironleaf_sim::inventory::ItemId;
+use ironleaf_sim::inventory::{InventoryAction, InventoryLayout, Stack};
 #[path = "resource_gameplay.rs"]
 mod resources;
 use resources::ActionTracking;

@@ -108,17 +108,6 @@ fn require_single_ground_change(
     Ok(())
 }
 
-fn require_packet_room(count: usize, additional: usize) -> Result<(), GameplaySliceError> {
-    if count
-        .checked_add(additional)
-        .is_some_and(|end| end <= OUTBOX_SLOTS)
-    {
-        Ok(())
-    } else {
-        Err(GameplaySliceError::Mapping)
-    }
-}
-
 /// Last committed resource-action observation. Numeric custody metadata only;
 /// it is historical evidence, never a clock, replay or output-admission grant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1644,9 +1633,6 @@ mod controlled_packet_bounds_tests {
         assert!(require_single_ground_change(&before, &[]).is_err());
         assert!(require_single_ground_change(&[], &[first, second]).is_err());
         assert!(require_single_ground_change(&[Some(first)], &[second]).is_err());
-        assert!(require_packet_room(OUTBOX_SLOTS - 2, 2).is_ok());
-        assert!(require_packet_room(OUTBOX_SLOTS - 1, 2).is_err());
-        assert!(require_packet_room(usize::MAX, 1).is_err());
         Ok(())
     }
 }

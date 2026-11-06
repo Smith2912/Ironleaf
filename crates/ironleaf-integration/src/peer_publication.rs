@@ -692,3 +692,27 @@ impl PacketPlan {
         Ok(plan)
     }
 }
+
+#[cfg(test)]
+mod packet_capacity_tests {
+    use super::*;
+
+    #[test]
+    fn full_packet_plan_refuses_ninth_without_mutating_existing_packets() -> Result<(), String> {
+        let mut plan = PacketPlan::new();
+        for id in 0..MAX_PACKETS {
+            let packet = EncodedPacket::encoded(id as i32, &[id as u8])
+                .map_err(|error| format!("{error:?}"))?;
+            plan.push(packet).map_err(|error| format!("{error:?}"))?;
+        }
+        let before = plan.packets().to_vec();
+        let ninth = EncodedPacket::encoded(8, &[8]).map_err(|error| format!("{error:?}"))?;
+        assert!(matches!(plan.push(ninth), Err(PlanError::PacketLimit)));
+        assert_eq!(plan.packets().len(), MAX_PACKETS);
+        for (actual, expected) in plan.packets().iter().zip(before.iter()) {
+            assert_eq!(actual.id(), expected.id());
+            assert_eq!(actual.as_bytes(), expected.as_bytes());
+        }
+        Ok(())
+    }
+}
