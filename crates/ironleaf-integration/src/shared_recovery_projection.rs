@@ -18,13 +18,24 @@ use ironleaf_sim::inventory::{
 };
 use ironleaf_storage::shared_alpha_record::SurvivalProfile;
 
-#[derive(Debug)]
 pub(super) enum RecoveryProjectionError {
     Owner,
     Shape,
     Projection(SharedProjectionError),
     Binding(MenuBindingError),
     Plan(PlanError),
+}
+
+impl std::fmt::Debug for RecoveryProjectionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Owner => formatter.write_str("Owner"),
+            Self::Shape => formatter.write_str("Shape"),
+            Self::Projection(error) => formatter.debug_tuple("Projection").field(error).finish(),
+            Self::Binding(error) => formatter.debug_tuple("Binding").field(error).finish(),
+            Self::Plan(error) => formatter.debug_tuple("Plan").field(error).finish(),
+        }
+    }
 }
 
 /// This is the only binding/plan pair for the new connection; it must be
