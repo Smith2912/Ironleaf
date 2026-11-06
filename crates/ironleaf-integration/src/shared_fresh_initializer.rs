@@ -39,7 +39,7 @@ pub struct FreshPreflightFailure {
     pub error: FreshError,
 }
 
-fn limits() -> SurvivalLimits {
+pub(crate) fn limits() -> SurvivalLimits {
     SurvivalLimits {
         maximum_bytes: 1_048_576,
         maximum_ground_items: 256,
@@ -61,7 +61,7 @@ fn limits() -> SurvivalLimits {
     }
 }
 
-fn record(
+pub(crate) fn record(
     world_id: [u8; 16],
     identities: [[u8; 16]; 2],
     profile: SurvivalProfile,

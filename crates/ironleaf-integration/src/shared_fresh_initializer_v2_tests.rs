@@ -1,5 +1,6 @@
 use super::*;
 use ironleaf_model::BlockState;
+use ironleaf_storage::shared_alpha_record::MaterialUnits;
 use ironleaf_storage::shared_alpha_v2::{AlphaBiomeV2, AlphaDimensionV2, OriginalGenerationV2};
 
 fn input() -> FreshV2Input {
@@ -50,5 +51,85 @@ fn refuses_invalid_provenance_and_mismatched_ticks() {
     assert!(matches!(make_record(&value), Err(FreshV2Error::Provenance)));
     value.policy.scheduler_version = 1;
     value.identities[1] = value.identities[0];
-    assert!(matches!(make_record(&value), Err(FreshV2Error::InvalidInput)));
+    assert!(matches!(make_record(&value), Err(FreshV2Error::Yard(FreshError::InvalidInput))));
+}
+
+#[cfg(unix)]
+mod store {
+    use super::*;
+    use ironleaf_storage::{
+        RecordLimits,
+        host::shared_alpha::{SharedBinding, SharedOpenInputs, shared_alpha_v2::{SharedV2Inputs, open_fresh_v2}},
+    };
+    use std::{path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    fn root() -> Result<PathBuf, String> {
+        let path = std::env::temp_dir().join(format!("ironleaf-fresh-v2-init-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+    fn inputs(root: PathBuf, input: &FreshV2Input) -> Result<SharedV2Inputs, String> {
+        let value = make_record(input).map_err(|e| format!("{e:?}"))?;
+        let r = value.record;
+        let protected_positions = r.playable.world.entries.iter().copied()
+            .filter(|(_, state)| r.profile.protected.contains(state)).collect();
+        Ok(SharedV2Inputs {
+            shared: SharedOpenInputs {
+                root, protected_roots: vec![],
+                host_limits: RecordLimits { maximum_bytes: 1_048_576, maximum_entries: 4096 },
+                record_limits: shared_fresh_initializer::limits(),
+                binding: SharedBinding { world_id: r.playable.world_id,
+                    identities: input.identities.to_vec(), chunk: r.playable.world.position,
+                    profile: r.profile, source: r.ledger.source, protected_positions },
+            }, policy: input.policy.clone(),
+        })
+    }
+    fn cleanup(root: &Path, target: bool) -> Result<(), String> {
+        std::fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
+        if target { std::fs::remove_file(root.join("shared-alpha.ilxf")).map_err(|e| e.to_string())?; }
+        std::fs::remove_dir(root).map_err(|e| e.to_string())
+    }
+    #[test]
+    fn actual_store_preflight_retains_exact_input_then_initializes() -> Result<(), String> {
+        let root = root()?;
+        let original = input();
+        let fresh = open_fresh_v2(inputs(root.clone(), &original)?).map_err(|e| format!("{e:?}"))?;
+        let mut invalid = input();
+        invalid.resident_ticks[1].tick = 13;
+        let fresh = match initialize(fresh, invalid) {
+            Err(FreshV2Failure::Preflight(failure)) => {
+                assert_eq!(failure.input.resident_ticks[1].tick, 13);
+                assert!(matches!(failure.error, FreshV2Error::Provenance));
+                failure.fresh
+            }
+            _ => return Err("preflight did not retain fresh store".into()),
+        };
+        assert!(!root.join("shared-alpha.ilxf").exists());
+        let owner = initialize(fresh, original).map_err(|_| "initialization refused")?;
+        assert_eq!(owner.generation(), 1);
+        assert_eq!(owner.player_count(), 2);
+        assert!(owner.is_unactivated());
+        drop(owner);
+        assert!(root.join(".ironleaf-writer.lock").is_file());
+        cleanup(&root, true)
+    }
+    #[test]
+    fn actual_store_policy_refusal_preserves_input_and_proposed_record() -> Result<(), String> {
+        let root = root()?;
+        let bound = input();
+        let fresh = open_fresh_v2(inputs(root.clone(), &bound)?).map_err(|e| format!("{e:?}"))?;
+        let mut proposed = input();
+        proposed.policy.join_seed += 1;
+        let expected = make_record(&proposed).map_err(|e| format!("{e:?}"))?;
+        let failure = match initialize(fresh, proposed) {
+            Err(FreshV2Failure::Storage(failure)) => failure,
+            _ => return Err("storage mismatch accepted".into()),
+        };
+        assert_eq!(failure.input.policy, expected.policy);
+        assert_eq!(failure.failure.proposed(), &expected);
+        assert!(!root.join("shared-alpha.ilxf").exists());
+        drop(failure);
+        assert!(root.join(".ironleaf-writer.lock").is_file());
+        cleanup(&root, false)
+    }
 }

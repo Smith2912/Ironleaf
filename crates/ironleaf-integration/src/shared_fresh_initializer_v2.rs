@@ -3,21 +3,16 @@
 //! Allocation failure may abort and is not represented as a returned failure.
 use crate::{
     shared_alpha_owner::{SharedAlphaOwner, SharedResumeV2Failure},
-    shared_fresh_yard::{SPAWNS, YardStates, fresh_layout},
+    shared_fresh_initializer::{self, FreshError},
 };
 use ironleaf_storage::{
-    actors::{ActorRecord, ActorRecordLimits, StoredActor},
-    host::shared_alpha_v2::{FreshSharedV2, SharedV2FreshFailure},
-    playable::{IdentityEntry, MotionEntry, PlayableLimits, PlayableRecord},
-    resources::StoredGroundState,
-    shared_alpha_record::{MaterialUnits, SharedAlphaRecord, SurvivalLedger, SurvivalLimits,
-        SurvivalProfile, ToolBudget, validate_shared_alpha_record},
+    host::shared_alpha::shared_alpha_v2::{FreshSharedV2, SharedV2FreshFailure},
+    shared_alpha_record::SurvivalProfile,
     shared_alpha_v2::{AlphaWorldPolicyV2, ResidentTickV2, SharedAlphaRecordV2, validate_v2},
 };
-use ironleaf_world::snapshot::SnapshotLimits;
 
 #[derive(Debug)]
-pub enum FreshV2Error { InvalidInput, Layout, Arithmetic, Record, Provenance }
+pub enum FreshV2Error { Yard(FreshError), Provenance }
 #[must_use]
 pub enum FreshV2Failure {
     Preflight(Box<FreshV2PreflightFailure>),
@@ -45,117 +40,6 @@ pub struct FreshV2PreflightFailure {
     pub input: FreshV2Input,
     pub error: FreshV2Error,
 }
-fn limits() -> SurvivalLimits {
-    SurvivalLimits {
-        maximum_bytes: 1_048_576,
-        maximum_ground_items: 256,
-        maximum_tool_durability: u32::MAX,
-        playable: PlayableLimits {
-            maximum_bytes: 1_048_576,
-            maximum_identities: 2,
-            world: SnapshotLimits {
-                maximum_bytes: 1_048_576,
-                maximum_entries: 4096,
-            },
-            actors: ActorRecordLimits {
-                maximum_bytes: 1_048_576,
-                maximum_actors: 2,
-                maximum_slots_per_actor: 42,
-                maximum_total_slots: 84,
-            },
-        },
-    }
-}
-
-fn yard_record(
-    world_id: [u8; 16],
-    identities: [[u8; 16]; 2],
-    profile: SurvivalProfile,
-) -> Result<SharedAlphaRecord, FreshV2Error> {
-    if world_id == [0; 16]
-        || identities.contains(&[0; 16])
-        || identities[0] >= identities[1]
-        || profile.protected.len() != 1
-    {
-        return Err(FreshV2Error::InvalidInput);
-    }
-    let world = fresh_layout(YardStates {
-        air: profile.states[0],
-        protected: profile.protected[0],
-        log: profile.states[1],
-        stone: profile.states[2],
-        table: profile.states[5],
-    })
-    .ok_or(FreshV2Error::Layout)?;
-    let mut source = MaterialUnits::default();
-    for (_, state) in &world.entries {
-        if *state == profile.states[1] {
-            source.wood = source.wood.checked_add(8).ok_or(FreshV2Error::Arithmetic)?;
-        } else if *state == profile.states[2] {
-            source.stone = source.stone.checked_add(1).ok_or(FreshV2Error::Arithmetic)?;
-        } else if *state != profile.protected[0] {
-            return Err(FreshV2Error::Layout);
-        }
-    }
-    let mut actors = Vec::with_capacity(2);
-    let mut ids = Vec::with_capacity(2);
-    let mut motions = Vec::with_capacity(2);
-    for (index, spawn) in SPAWNS.into_iter().enumerate() {
-        let slot = index as u32;
-        actors.push(StoredActor {
-            slot,
-            revision: 0,
-            position: spawn,
-            maximum_stack_count: profile.stack_limit,
-            inventory: vec![None; 42],
-        });
-        ids.push(IdentityEntry {
-            key: identities[index],
-            slot,
-            revision: 0,
-        });
-        motions.push(MotionEntry {
-            slot,
-            revision: 0,
-            position_bits: [
-                (f64::from(spawn.x) + 0.5).to_bits(),
-                1.0f64.to_bits(),
-                (f64::from(spawn.z) + 0.5).to_bits(),
-            ],
-            vertical_velocity_bits: 0.0f64.to_bits(),
-            flags: 1,
-            jump_delay: 0,
-        });
-    }
-    let record = SharedAlphaRecord {
-        playable: PlayableRecord {
-            world_id,
-            world,
-            actors: ActorRecord { entries: actors },
-            identities: ids,
-            motions,
-            resources: None,
-        },
-        profile,
-        ledger: SurvivalLedger {
-            revision: 0,
-            source,
-            destroyed: MaterialUnits::default(),
-            tools: [ToolBudget::default(); 2],
-        },
-        table: [None; 9],
-        table_owner: None,
-        ground: StoredGroundState {
-            revision: 0,
-            tick: 0,
-            next_id: 1,
-            entries: Vec::new(),
-        },
-    };
-    validate_shared_alpha_record(&record, limits()).map_err(|_| FreshV2Error::Record)?;
-    Ok(record)
-}
-
 /// Constructs and validates one record before consuming the creation-only store.
 /// Storage and projection failures retain their respective actual record and store.
 pub fn initialize(fresh: FreshSharedV2, input: FreshV2Input) -> Result<SharedAlphaOwner, FreshV2Failure> {
@@ -174,14 +58,14 @@ pub fn initialize(fresh: FreshSharedV2, input: FreshV2Input) -> Result<SharedAlp
 }
 
 fn make_record(input: &FreshV2Input) -> Result<SharedAlphaRecordV2, FreshV2Error> {
-    let mut record = yard_record(input.policy.world_id, input.identities, input.profile.clone())?;
+    let mut record = shared_fresh_initializer::record(input.policy.world_id, input.identities, input.profile.clone()).map_err(FreshV2Error::Yard)?;
     record.ground.tick = input.ground_tick;
     let value = SharedAlphaRecordV2 {
         policy: input.policy.clone(),
         resident_ticks: input.resident_ticks.to_vec(),
         record,
     };
-    validate_v2(&value, limits()).map_err(|_| FreshV2Error::Provenance)?;
+    validate_v2(&value, shared_fresh_initializer::limits()).map_err(|_| FreshV2Error::Provenance)?;
     Ok(value)
 }
 
