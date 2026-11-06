@@ -279,9 +279,11 @@ impl GameplaySlice {
             Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
             Some(progress),
             Some(tool),
-            None,
-            None,
-            player_entity,
+            BuildControlled {
+                controlled: None,
+                recovery_open: None,
+                player_entity,
+            },
         )
     }
 }
