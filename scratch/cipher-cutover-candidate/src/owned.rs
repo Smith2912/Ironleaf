@@ -130,6 +130,41 @@ impl<B: Backend> Owner<B> {
             disconnect: false,
         })
     }
+    // Build the same fixed request while the caller retains the backend on
+    // every ordinary failure. No alternate key, token or policy is accepted.
+    #[cfg(any(test, feature = "native"))]
+    fn new_retaining(backend: B, deadline: Instant) -> Result<Self, (CutoverError, B)> {
+        let request_result = (|| -> Result<_, CutoverError> {
+            let now = Instant::now();
+            if deadline <= now || deadline.duration_since(now) > MAXIMUM_LIFETIME {
+                return Err(CutoverError::InvalidDeadline);
+            }
+            if ![162, 294].contains(&backend.key().len()) {
+                return Err(CutoverError::Malformed);
+            }
+            let token = backend.token();
+            let payload = login::encode_clientbound(&ClientboundLogin::Hello {
+                server_id: "", public_key: backend.key(), challenge: &token,
+                should_authenticate: true,
+            }, hello_limits()).map_err(|_| CutoverError::Malformed)?;
+            let bytes = frame::encode_uncompressed(1, &payload, framing(REQUEST - 3))
+                .map_err(|_| CutoverError::Malformed)?;
+            if bytes.len() > REQUEST { return Err(CutoverError::Malformed); }
+            let mut request = [0; REQUEST];
+            request[..bytes.len()].copy_from_slice(&bytes);
+            if Instant::now() >= deadline { return Err(CutoverError::Expired); }
+            Ok((request, bytes.len()))
+        })();
+        let (request, request_len) = match request_result {
+            Ok(value) => value,
+            Err(error) => return Err((error, backend)),
+        };
+        Ok(Self {
+            deadline, policy: None, backend: Some(backend), pair: None,
+            input: [0; INPUT], input_len: 0, plain: [0; INPUT], plain_len: 0,
+            request, request_len, request_written: 0, closed: false, disconnect: false,
+        })
+    }
     fn new_with_plan(backend: B, plan: SessionPlan) -> Result<Self, CutoverError> {
         let mut owner = Self::new(backend, plan.auth_deadline())?;
         owner.policy = Some(Ledger::new(plan));
@@ -523,6 +558,28 @@ impl NativeCutover {
             inner: Owner::new_with_plan(login, plan)?,
         })
     }
+    /// Preserve the exact login and plan on ordinary construction refusal.
+    pub fn new_with_plan_retaining(
+        login: ironleaf_native_offline_candidate::NativeLogin,
+        plan: SessionPlan,
+    ) -> Result<Self, (CutoverError, ironleaf_native_offline_candidate::NativeLogin, SessionPlan)> {
+        if login.policy() != plan.profile() {
+            return Err((CutoverError::Policy, login, plan));
+        }
+        let mut owner = match Owner::new_retaining(login, plan.auth_deadline()) {
+            Ok(owner) => owner,
+            Err((error, login)) => return Err((error, login, plan)),
+        };
+        owner.policy = Some(Ledger::new(plan));
+        Ok(Self { inner: owner })
+    }
+    /// Preserve the exact native login on ordinary construction refusal.
+    pub fn new_retaining(
+        login: ironleaf_native_offline_candidate::NativeLogin,
+        deadline: Instant,
+    ) -> Result<Self, (CutoverError, ironleaf_native_offline_candidate::NativeLogin)> {
+        Owner::new_retaining(login, deadline).map(|inner| Self { inner })
+    }
     pub fn new(
         login: ironleaf_native_offline_candidate::NativeLogin,
         deadline: Instant,
@@ -887,6 +944,19 @@ mod tests {
                 usage: [Usage::default(); 2],
             })
         }
+    }
+    #[test]
+    fn retaining_constructor_returns_the_same_backend_on_deadline_refusal() -> Result<(), &'static str> {
+        let calls = Rc::new(Cell::new(0));
+        let backend = Mock { offline: false, responses: calls.clone(), transforms: Rc::new(Cell::new(0)), reject: false, fail_at: None };
+        match Owner::new_retaining(backend, Instant::now()) {
+            Err((CutoverError::InvalidDeadline, retained)) => {
+                assert!(Rc::ptr_eq(&calls, &retained.responses));
+                assert_eq!(calls.get(), 0);
+            }
+            _ => return Err("expired deadline did not return the original backend"),
+        }
+        Ok(())
     }
     fn owner(reject: bool, fail_at: Option<usize>) -> Result<Owner<Mock>, CutoverError> {
         Owner::new(

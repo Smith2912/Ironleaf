@@ -16,7 +16,7 @@ mod socket;
 mod state;
 #[cfg(feature = "native-http")]
 pub use actual::{
-    BoundedSessionOwner, ConnectionAdmissionOwner, ListenerSessionOwner, PendingSocketLogin,
+    BoundedSessionOwner, ConnectionAdmissionOwner, ListenerSessionOwner, PendingSocketLogin, RetainedAuthTransition, RetainedAuthStatus, RetainedPendingSetupFailure,
 };
 #[cfg(feature = "native-http")]
 pub use intro::HelloStep;

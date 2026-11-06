@@ -316,6 +316,14 @@ mod native {
                 inner: Association::new(TcpIo(stream)),
             })
         }
+        /// A separate transition for caller-owned handoff: an ordinary
+        /// nonblocking setup failure returns the same stream to its owner.
+        pub(crate) fn new_retaining(stream: TcpStream) -> Result<Self, (SocketError, TcpStream)> {
+            if stream.set_nonblocking(true).is_err() {
+                return Err((SocketError::Transport, stream));
+            }
+            Ok(Self { inner: Association::new(TcpIo(stream)) })
+        }
         pub(crate) fn close(&mut self) {
             self.inner.close();
         }
