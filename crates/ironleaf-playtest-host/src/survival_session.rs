@@ -995,6 +995,25 @@ mod connection_authority {
         }
     }
     impl SessionAuthority for ResidentAuthority<'_> {
+        fn apply_controlled_peer_inventory(
+            &mut self,
+            peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+            input: ironleaf_integration::peer_inventory::ControlledPeerInput<'_>,
+            context: ironleaf_integration::peer_inventory::ControlledPeerContext<'_>,
+        ) -> Result<Result<ironleaf_integration::peer_inventory::ControlledPeerTransition, ironleaf_integration::peer_inventory::ControlledPeerError>, AE> {
+            self.check_mutation()?;
+            Ok(SliceHost::apply_controlled_peer_inventory(self.host_mut(), peer, input, context))
+        }
+        fn apply_legacy_peer_inventory(
+            &mut self,
+            _peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+            _visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+            _input: ironleaf_integration::peer_inventory::LegacyInventoryInput<'_>,
+            _wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+        ) -> Result<Result<ironleaf_integration::peer_inventory::LegacyInventoryTransition, ironleaf_integration::peer_inventory::LegacyPeerError>, AE> {
+            self.check_mutation()?;
+            Err(AE::Mode)
+        }
         fn end_controlled_connection(&mut self) -> Result<(), AE> {
             #[cfg(feature = "native-http")]
             if self.release_arm.is_some() {

@@ -8,10 +8,11 @@ use crate::{
     },
     gameplay_slice::{
         GameplayMapping, GameplayReport, GameplaySlice, GameplaySliceError, GameplaySliceLimits,
-        MenuWireDeclaration, MovementDeferral, OutputPacket, ToolProjection,
+        MenuWireDeclaration, MovementDeferral, ToolProjection,
     },
     slice::{NetworkRefusal, SliceHost},
 };
+use ironleaf_integration::peer_inventory::EncodedPacket as OutputPacket;
 use ironleaf_integration::section_projection::ProjectionCredits;
 use ironleaf_java::{
     bootstrap_state::{BootstrapState, BootstrapStateError, BootstrapStateLimits, encode_state},

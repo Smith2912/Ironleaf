@@ -306,7 +306,8 @@ fn sixty_four_boundary_keeps_remainder_and_failed_output_or_forged_claims_keep_c
     let before = physical(&owner)?;
     let wire = owner.inventory_state();
     let inputs = owner.accepted_inputs();
-    let history = *owner.peer.inventory_clicks;
+    let history = format!("{:?}", owner.peer.replay_history_observation());
+    let history_len = owner.peer.replay_history_len();
     owner.limits.inventory.maximum_payload_bytes = 1;
     assert!(matches!(
         owner.trusted_payload(0x12, &bytes),
@@ -315,18 +316,9 @@ fn sixty_four_boundary_keeps_remainder_and_failed_output_or_forged_claims_keep_c
     assert_eq!(physical(&owner)?, before);
     assert_eq!(owner.inventory_state(), wire);
     assert_eq!(owner.accepted_inputs(), inputs);
-    assert_eq!(owner.peer.inventory_clicks.length, history.length);
-    assert_eq!(
-        owner
-            .peer
-            .inventory_clicks
-            .entries
-            .map(|e| e.map(|e| (e.key, e.published_state))),
-        history
-            .entries
-            .map(|e| e.map(|e| (e.key, e.published_state)))
-    );
-    assert_eq!(owner.peer.queued, 0);
+    assert_eq!(owner.peer.replay_history_len(), history_len);
+    assert_eq!(format!("{:?}", owner.peer.replay_history_observation()), history);
+    assert_eq!(owner.peer.queued_outputs(), 0);
     owner.limits = limits();
     assert!(matches!(
         owner.trusted_payload(0x12, &bytes).map_err(show)?,

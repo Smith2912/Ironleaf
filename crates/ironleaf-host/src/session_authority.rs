@@ -48,6 +48,19 @@ type AE = AuthorityError;
 /// Implementations expose no mutable host, replacement or snapshot-adoption API.
 /// The driver alone owns time, framing, replay and complete output reservation.
 pub trait SessionAuthority: core::fmt::Debug {
+    fn apply_controlled_peer_inventory(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        input: ironleaf_integration::peer_inventory::ControlledPeerInput<'_>,
+        context: ironleaf_integration::peer_inventory::ControlledPeerContext<'_>,
+    ) -> Result<Result<ironleaf_integration::peer_inventory::ControlledPeerTransition, ironleaf_integration::peer_inventory::ControlledPeerError>, AE>;
+    fn apply_legacy_peer_inventory(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+        input: ironleaf_integration::peer_inventory::LegacyInventoryInput<'_>,
+        wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+    ) -> Result<Result<ironleaf_integration::peer_inventory::LegacyInventoryTransition, ironleaf_integration::peer_inventory::LegacyPeerError>, AE>;
     fn end_controlled_connection(&mut self) -> Result<(), AE>;
     /// Called only when the host has checked the complete bounded connection
     /// is closed. The default preserves existing terminal-release behavior.
@@ -258,6 +271,25 @@ pub trait SessionAuthority: core::fmt::Debug {
 }
 
 impl SessionAuthority for SliceHost {
+    fn apply_controlled_peer_inventory(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        input: ironleaf_integration::peer_inventory::ControlledPeerInput<'_>,
+        context: ironleaf_integration::peer_inventory::ControlledPeerContext<'_>,
+    ) -> Result<Result<ironleaf_integration::peer_inventory::ControlledPeerTransition, ironleaf_integration::peer_inventory::ControlledPeerError>, AE> {
+        self.check_mutation()?;
+        Ok(SliceHost::apply_controlled_peer_inventory(self, peer, input, context))
+    }
+    fn apply_legacy_peer_inventory(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+        input: ironleaf_integration::peer_inventory::LegacyInventoryInput<'_>,
+        wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+    ) -> Result<Result<ironleaf_integration::peer_inventory::LegacyInventoryTransition, ironleaf_integration::peer_inventory::LegacyPeerError>, AE> {
+        self.check_mutation()?;
+        Ok(SliceHost::apply_legacy_peer_inventory(self, peer, visible, input, wire))
+    }
     fn end_controlled_connection(&mut self) -> Result<(), AE> {
         Ok(())
     }

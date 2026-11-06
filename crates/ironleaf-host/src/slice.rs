@@ -74,6 +74,25 @@ pub struct SliceHost {
 }
 
 impl SliceHost {
+    /// Synchronous controlled transaction on this host's existing owner.
+    pub fn apply_controlled_peer_inventory(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        input: ironleaf_integration::peer_inventory::ControlledPeerInput<'_>,
+        context: ironleaf_integration::peer_inventory::ControlledPeerContext<'_>,
+    ) -> Result<ironleaf_integration::peer_inventory::ControlledPeerTransition, ironleaf_integration::peer_inventory::ControlledPeerError> {
+        self.owner.apply_controlled_peer_inventory(peer, input, context)
+    }
+    /// Synchronous trusted legacy transaction on this host's existing owner.
+    pub fn apply_legacy_peer_inventory(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+        input: ironleaf_integration::peer_inventory::LegacyInventoryInput<'_>,
+        wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+    ) -> Result<ironleaf_integration::peer_inventory::LegacyInventoryTransition, ironleaf_integration::peer_inventory::LegacyPeerError> {
+        self.owner.apply_legacy_peer_inventory(peer, visible, input, wire)
+    }
     /// Adopt the already validated controlled owner without replacing its actor,
     /// connection, source budget or custody. Wrong-mode refusal returns it whole.
     #[allow(clippy::result_large_err)]

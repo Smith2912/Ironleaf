@@ -15,6 +15,9 @@ fn delayed_config() -> Result<ResourceModeConfig, String> {
     .map_err(show)
 }
 fn delayed_owner(tool_present: bool) -> Result<GameplaySlice, String> {
+    delayed_owner_seeded(tool_present, 0)
+}
+fn delayed_owner_seeded(tool_present: bool, seed: i32) -> Result<GameplaySlice, String> {
     let parts = host(tool_present, false)?
         .into_motion_session_parts()
         .map_err(show)?;
@@ -22,8 +25,23 @@ fn delayed_owner(tool_present: bool) -> Result<GameplaySlice, String> {
         SliceHost::restore_resource_mode(parts, CONTEXT, delayed_config()?, Some((physics()?, 0)))
             .map_err(show)?;
     if tool_present {
-        client_owner(host)
+        let mut owner = GameplaySlice::new_resource_motion(host, mapping(), tool(), limits(), 1).map_err(show)?;
+        let initial = drain(&mut owner);
+        if seed != 0 {
+            assert_eq!(owner.host().cursor(), None);
+            assert_eq!(owner.peer.replay_history_len(), 0);
+            assert!(!owner.peer.has_active_drag());
+            assert!(owner.visible.is_empty());
+            assert_eq!(owner.queued_outputs(), 0);
+            let mut content = full_inventory(&initial)?;
+            content.state_id = seed;
+            owner.peer = ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(None)
+                .map_err(show)?.initial_player(content, limits().inventory, limits().gameplay).map_err(show)?;
+            drain(&mut owner);
+        }
+        Ok(owner)
     } else {
+        assert_eq!(seed, 0);
         let mut owner =
             GameplaySlice::new_resource_hand_motion(host, mapping(), limits()).map_err(show)?;
         drain(&mut owner);
@@ -39,7 +57,7 @@ fn early(owner: &mut GameplaySlice) -> Result<(), String> {
     success(act(owner, 3, 2)?)?;
     assert_eq!(pending(owner)?.map(|p| p.0), Some(2));
     assert_eq!(owner.ground_tick(), 0);
-    assert_eq!(owner.peer.queued, 0);
+    assert_eq!(owner.peer.queued_outputs(), 0);
     Ok(())
 }
 fn advance(owner: &mut GameplaySlice, count: u64) -> Result<(), String> {
@@ -113,7 +131,7 @@ fn delayed_output_preflight_failure_preserves_all_owners_for_one_exact_retry() -
     assert_eq!(pending(&owner)?, attempt);
     assert_eq!(owner.inventory_state(), state_id);
     assert_eq!(owner.ground_tick(), 4);
-    assert_eq!(owner.peer.queued, 0);
+    assert_eq!(owner.peer.queued_outputs(), 0);
     owner.limits = limits();
     assert_eq!(packet_ids(&tick(&mut owner)?), [0, 8, 0x12, 1, 0x65, 0]);
     assert_eq!(selected_wear(&owner)?, Some(4));
@@ -121,12 +139,11 @@ fn delayed_output_preflight_failure_preserves_all_owners_for_one_exact_retry() -
     Ok(())
 }
 #[test]
-fn deferred_completion_counter_failure_and_output_backpressure_grant_no_extra_tick()
+fn deferred_completion_counter_failure_preserves_pending_and_time()
 -> Result<(), String> {
-    let mut owner = delayed_owner(true)?;
+    let mut owner = delayed_owner_seeded(true, i32::MAX)?;
     early(&mut owner)?;
     advance(&mut owner, 4)?;
-    owner.peer.inventory_state = i32::MAX;
     let before = ledger(&owner)?;
     let attempt = pending(&owner)?;
     assert!(matches!(
@@ -135,7 +152,16 @@ fn deferred_completion_counter_failure_and_output_backpressure_grant_no_extra_ti
     ));
     assert_eq!(pending(&owner)?, attempt);
     assert_eq!(ledger(&owner)?, before);
-    owner.peer.inventory_state = 0;
+    assert_eq!(owner.inventory_state(), i32::MAX);
+    assert_eq!(owner.ground_tick(), 4);
+    assert_eq!(owner.queued_outputs(), 0);
+    Ok(())
+}
+#[test]
+fn deferred_completion_output_backpressure_grants_no_extra_tick() -> Result<(), String> {
+    let mut owner = delayed_owner(true)?;
+    early(&mut owner)?;
+    advance(&mut owner, 4)?;
     assert!(owner.tick().map_err(show)?);
     let after = ledger(&owner)?;
     assert!(matches!(

@@ -1,7 +1,7 @@
 //! Original trusted-host motion/correction transaction. No clock, authenticated
 //! admission, socket delivery or active client movement policy is supplied here.
 use crate::{
-    gameplay_slice::{GameplaySliceError, OutputPacket},
+    gameplay_slice::{GameplaySliceError, PreflightPacket as OutputPacket},
     slice::SliceHost,
 };
 use ironleaf_integration::{

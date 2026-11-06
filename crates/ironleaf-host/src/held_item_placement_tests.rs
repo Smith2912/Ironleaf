@@ -2,6 +2,9 @@
 use super::*;
 
 fn placement_owner(capacity: u32, offhand_count: u32) -> Result<GameplaySlice, String> {
+    placement_owner_seeded(capacity, offhand_count, 0)
+}
+fn placement_owner_seeded(capacity: u32, offhand_count: u32, seed: i32) -> Result<GameplaySlice, String> {
     let mut entries = Vec::new();
     for x in 0..16 {
         for z in 0..16 {
@@ -80,7 +83,23 @@ fn placement_owner(capacity: u32, offhand_count: u32) -> Result<GameplaySlice, S
     let host =
         SliceHost::restore_resource_mode(parts, CONTEXT, configuration, Some((physics()?, 0)))
             .map_err(show)?;
-    let mut owner = client_owner(host)?;
+    let mut owner = GameplaySlice::new_resource_motion(host, mapping(), tool(), limits(), 1).map_err(show)?;
+    let initial = drain(&mut owner);
+    if seed != 0 {
+        // Unpublished fixture setup: seed the one peer before any input,
+        // mining, replay history or drag is created.
+        assert_eq!(owner.host().cursor(), None);
+        assert_eq!(owner.peer.replay_history_len(), 0);
+        assert!(!owner.peer.has_active_drag());
+        assert!(owner.visible.is_empty());
+        assert_eq!(owner.queued_outputs(), 0);
+        let mut content = full_inventory(&initial)?;
+        content.state_id = seed;
+        let peer = ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(None)
+            .map_err(show)?.initial_player(content, limits().inventory, limits().gameplay).map_err(show)?;
+        owner.peer = peer;
+        drain(&mut owner);
+    }
     send(&mut owner, ServerboundGameplay::SelectedSlot(3)).map_err(show)?;
     drain(&mut owner);
     click(&mut owner, 9, 1, 0, &[(9, material(1))], material(1))?;
@@ -323,55 +342,73 @@ fn offhand_world_refusals_and_stale_or_negative_sequences_keep_owned_custody() -
 #[test]
 fn failed_offhand_output_preserves_pending_mining_history_drag_and_all_revisions()
 -> Result<(), String> {
-    let mut owner = placement_owner(64, 2)?;
+    let mut owner = placement_owner_seeded(64, 2, 126)?;
     success(act(&mut owner, 0, 1)?)?;
     success(act(&mut owner, 3, 2)?)?;
     let pending = progress(&owner)?.pending_finish();
     assert!(pending.is_some());
     click(&mut owner, -999, 0, 5, &[], material(1))?;
-    let history = format!("{:?}", owner.peer.inventory_clicks);
-    let drag = format!("{:?}", owner.peer.inventory_drag);
+    let history = format!("{:?}", owner.peer.replay_history_observation());
+    let drag = format!("{:?}", owner.peer.drag_observation());
     let before = state(&owner)?;
     owner.limits.inventory.maximum_payload_bytes = 1;
     assert!(send(&mut owner, ordinary(1, 3)?).is_err());
     assert_eq!(state(&owner)?, before);
     assert_eq!(progress(&owner)?.pending_finish(), pending);
-    assert_eq!(format!("{:?}", owner.peer.inventory_clicks), history);
-    assert_eq!(format!("{:?}", owner.peer.inventory_drag), drag);
+    assert_eq!(format!("{:?}", owner.peer.replay_history_observation()), history);
+    assert_eq!(format!("{:?}", owner.peer.drag_observation()), drag);
     owner.limits = limits();
     // Current state127 fits exactly. Candidate state128 has a longer VarInt,
     // while offhand2 ->1 retains the same item/count widths. Thus the current
     // reconciliation encodes successfully and the prepared success snapshot
     // fails only after world/debit/motion/ledger/menu have all been staged.
-    owner.peer.inventory_state = 127;
-    let current_size = owner.snapshot(127, 0).map_err(show)?.as_bytes().len();
+    assert_eq!(owner.inventory_state(), 127);
+    let actor = owner.host().actor().map_err(show)?;
+    let mut content = ironleaf_integration::peer_inventory::project_legacy_inventory(
+        owner.mapping(), owner.tool_projection(), actor.inventory, owner.host().cursor(),
+    ).map_err(show)?;
+    content.state_id = owner.inventory_state();
+    let current_size = gameplay_inventory::encode_inventory_payload(
+        &InventoryPayload::Content(content), limits().inventory,
+    ).map_err(show)?.len();
     owner.limits.inventory.maximum_payload_bytes = current_size;
     let before = state(&owner)?;
     assert!(send(&mut owner, ordinary(1, 3)?).is_err());
     assert_eq!(state(&owner)?, before);
     assert_eq!(progress(&owner)?.pending_finish(), pending);
-    assert_eq!(format!("{:?}", owner.peer.inventory_clicks), history);
-    assert_eq!(format!("{:?}", owner.peer.inventory_drag), drag);
+    assert_eq!(format!("{:?}", owner.peer.replay_history_observation()), history);
+    assert_eq!(format!("{:?}", owner.peer.drag_observation()), drag);
     owner.limits = limits();
-    owner.peer.inventory_state = i32::MAX;
-    let before = state(&owner)?;
-    assert!(matches!(
-        send(&mut owner, ordinary(1, 3)?),
-        Err(GameplaySliceError::CounterOverflow)
-    ));
-    assert_eq!(state(&owner)?, before);
-    assert_eq!(progress(&owner)?.pending_finish(), pending);
-    owner.peer.inventory_state = 127;
     success(send(&mut owner, ordinary(1, 3)?).map_err(show)?)?;
     drain(&mut owner);
     assert_eq!(progress(&owner)?.attempt(), None);
     assert_eq!(progress(&owner)?.pending_finish(), None);
-    assert!(owner.peer.inventory_drag.is_none());
+    assert!(!owner.peer.has_active_drag());
     assert_eq!(owner.inventory_state(), 128);
     assert_eq!(
         owner.host().actor().map_err(show)?.inventory.slots()[40].map(Stack::count),
         Some(1)
     );
+    Ok(())
+}
+
+#[test]
+fn max_wire_state_refuses_offhand_placement_without_losing_pending_custody() -> Result<(), String> {
+    let mut owner = placement_owner_seeded(64, 2, i32::MAX - 1)?;
+    assert_eq!(owner.inventory_state(), i32::MAX);
+    success(act(&mut owner, 0, 1)?)?;
+    success(act(&mut owner, 3, 2)?)?;
+    let pending = progress(&owner)?.pending_finish();
+    assert!(pending.is_some());
+    click(&mut owner, -999, 0, 5, &[], material(1))?;
+    let before = state(&owner)?;
+    let history = format!("{:?}", owner.peer.replay_history_observation());
+    let drag = format!("{:?}", owner.peer.drag_observation());
+    assert!(matches!(send(&mut owner, ordinary(1, 3)?), Err(GameplaySliceError::CounterOverflow)));
+    assert_eq!(state(&owner)?, before);
+    assert_eq!(progress(&owner)?.pending_finish(), pending);
+    assert_eq!(format!("{:?}", owner.peer.replay_history_observation()), history);
+    assert_eq!(format!("{:?}", owner.peer.drag_observation()), drag);
     Ok(())
 }
 

@@ -223,7 +223,7 @@ fn tool_harvest_delay_then_full_pickup_admits_inventory_collect_remove_bundle() 
     assert_eq!(after.ledger.material_budget, initial.ledger.material_budget);
     assert_eq!(after.ledger.spent_wear, initial.ledger.spent_wear);
     assert_eq!(after.ledger.destroyed_material, 0);
-    assert_eq!(owner.visible_count, 0);
+    assert_eq!(owner.visible.len(), 0);
     Ok(())
 }
 
@@ -236,7 +236,7 @@ fn initially_saved_drop_pairs_once_and_full_inventory_does_not_stall_clock_or_mi
     let packets = tick(&mut owner)?;
     assert_eq!(packet_ids(&packets), [0, 1, 0x65, 0]);
     assert_eq!(owner.ground_tick(), 1);
-    assert_eq!(owner.visible_count, 1);
+    assert_eq!(owner.visible.len(), 1);
     for next in 2..=4 {
         let packets = tick(&mut owner)?;
         assert!(
@@ -272,7 +272,7 @@ fn partial_pickup_updates_same_entity_stack_and_preserves_exact_remainder() -> R
     assert_eq!(owner.host().ground_items()[0].id, 1);
     assert_eq!(owner.host().ground_items()[0].stack.count(), 2);
     assert_eq!(owner.ground_tick(), 2);
-    assert_eq!(owner.visible_count, 1);
+    assert_eq!(owner.visible.len(), 1);
     assert_eq!(
         ledger(&owner)?.ledger.material_budget,
         before.ledger.material_budget
@@ -298,10 +298,10 @@ fn complete_output_preflight_failure_rolls_back_tool_finish_and_automatic_pickup
     start_and_wait(&mut owner, 1)?;
     owner.limits.inventory.maximum_payload_bytes = 1;
     let before = state(&owner)?;
-    let visible = (owner.visible_count, owner.visible_drops);
+    let visible = format!("{:?}", owner.visible);
     assert!(send(&mut owner, action(3, 2)?).is_err());
     assert_eq!(state(&owner)?, before);
-    assert_eq!((owner.visible_count, owner.visible_drops), visible);
+    assert_eq!(format!("{:?}", owner.visible), visible);
     owner.limits.inventory = limits().inventory;
     success(act(&mut owner, 3, 2)?)?; // Same sequence remains valid after discarded preparation.
     drain(&mut owner);
@@ -309,10 +309,10 @@ fn complete_output_preflight_failure_rolls_back_tool_finish_and_automatic_pickup
     tick(&mut owner)?;
     owner.limits.inventory.maximum_payload_bytes = 1;
     let before = state(&owner)?;
-    let visible = (owner.visible_count, owner.visible_drops);
+    let visible = format!("{:?}", owner.visible);
     assert!(owner.tick().is_err());
     assert_eq!(state(&owner)?, before);
-    assert_eq!((owner.visible_count, owner.visible_drops), visible);
+    assert_eq!(format!("{:?}", owner.visible), visible);
     owner.limits.inventory = limits().inventory;
     let packets = tick(&mut owner)?;
     assert_eq!(packet_ids(&packets), [0, 0x12, 0x7f, 0x4e, 0]);

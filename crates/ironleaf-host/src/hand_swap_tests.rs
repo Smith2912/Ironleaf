@@ -269,16 +269,16 @@ fn failed_swap_preserves_real_click_history_and_drag_until_successful_publicatio
         owner.trusted_payload(0x12, &click).map_err(show)?;
         drain(&mut owner);
     }
-    assert!(owner.peer.inventory_clicks.length != 0);
+    assert!(owner.peer.replay_history_len() != 0);
     let (state_bytes, length) = ironleaf_wire::primitive::encode_varint(owner.inventory_state());
     let mut drag = vec![0];
     drag.extend_from_slice(&state_bytes[..length]);
     drag.extend_from_slice(&(-999i16).to_be_bytes());
     drag.extend_from_slice(&[0, 5, 0, 1, 1, 2, 0, 0]);
     owner.trusted_payload(0x12, &drag).map_err(show)?;
-    assert!(owner.peer.inventory_drag.is_some());
-    let history = format!("{:?}", owner.peer.inventory_clicks);
-    let drag = format!("{:?}", owner.peer.inventory_drag);
+    assert!(owner.peer.has_active_drag());
+    let history = format!("{:?}", owner.peer.replay_history_observation());
+    let drag = format!("{:?}", owner.peer.drag_observation());
     let before = state(&owner)?;
     owner.limits.inventory.maximum_payload_bytes = 1;
     assert!(matches!(
@@ -286,12 +286,12 @@ fn failed_swap_preserves_real_click_history_and_drag_until_successful_publicatio
         Err(GameplaySliceError::Inventory(_))
     ));
     assert_eq!(state(&owner)?, before);
-    assert_eq!(format!("{:?}", owner.peer.inventory_clicks), history);
-    assert_eq!(format!("{:?}", owner.peer.inventory_drag), drag);
+    assert_eq!(format!("{:?}", owner.peer.replay_history_observation()), history);
+    assert_eq!(format!("{:?}", owner.peer.drag_observation()), drag);
     owner.limits = limits();
     swap(&mut owner)?;
-    assert_eq!(owner.peer.inventory_clicks.length, 0);
-    assert!(owner.peer.inventory_drag.is_none());
+    assert_eq!(owner.peer.replay_history_len(), 0);
+    assert!(!owner.peer.has_active_drag());
     Ok(())
 }
 
@@ -306,9 +306,9 @@ fn hand_swap_expires_old_click_history_drag_and_roundtrips_complete_custody() ->
     drag.extend_from_slice(&(-999i16).to_be_bytes());
     drag.extend_from_slice(&[0, 5, 0, 1, 1, 2, 0, 0]);
     owner.trusted_payload(0x12, &drag).map_err(show)?;
-    assert!(owner.peer.inventory_drag.is_some());
+    assert!(owner.peer.has_active_drag());
     swap(&mut owner)?;
-    assert!(owner.peer.inventory_drag.is_none());
+    assert!(!owner.peer.has_active_drag());
     drain(&mut owner);
     swap(&mut owner)?;
     drain(&mut owner);
@@ -319,10 +319,10 @@ fn hand_swap_expires_old_click_history_drag_and_roundtrips_complete_custody() ->
     let place = inventory_click(old_state, 9, 0, &[(9, Some(2))], None);
     owner.trusted_payload(0x12, &place).map_err(show)?;
     drain(&mut owner);
-    assert_eq!(owner.peer.inventory_clicks.length, 1);
+    assert_eq!(owner.peer.replay_history_len(), 1);
     swap(&mut owner)?;
     drain(&mut owner);
-    assert_eq!(owner.peer.inventory_clicks.length, 0);
+    assert_eq!(owner.peer.replay_history_len(), 0);
     let before = hands(&owner)?;
     owner.trusted_payload(0x12, &click).map_err(show)?;
     drain(&mut owner);

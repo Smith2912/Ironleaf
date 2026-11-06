@@ -1913,6 +1913,23 @@ mod fault_authority {
         }
     }
     impl<A: SessionAuthority> SessionAuthority for Gate<A> {
+        fn apply_controlled_peer_inventory(
+            &mut self,
+            peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+            input: ironleaf_integration::peer_inventory::ControlledPeerInput<'_>,
+            context: ironleaf_integration::peer_inventory::ControlledPeerContext<'_>,
+        ) -> Result<Result<ironleaf_integration::peer_inventory::ControlledPeerTransition, ironleaf_integration::peer_inventory::ControlledPeerError>, AE> {
+            SessionAuthority::apply_controlled_peer_inventory(&mut self.inner, peer, input, context)
+        }
+        fn apply_legacy_peer_inventory(
+            &mut self,
+            peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+            visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+            input: ironleaf_integration::peer_inventory::LegacyInventoryInput<'_>,
+            wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+        ) -> Result<Result<ironleaf_integration::peer_inventory::LegacyInventoryTransition, ironleaf_integration::peer_inventory::LegacyPeerError>, AE> {
+            SessionAuthority::apply_legacy_peer_inventory(&mut self.inner, peer, visible, input, wire)
+        }
         fn end_controlled_connection(&mut self) -> Result<(), AE> {
             #[cfg(feature = "native-http")]
             if let Some(calls) = &self.release_end_calls {
@@ -2445,11 +2462,11 @@ fn controlled_empty_click_then_outer_busy_gate_preserves_custody() -> Result<(),
     Ok(())
 }
 #[test]
-fn source_frozen_and_internal_preparation_faults_after_request_publish_nothing()
+fn placement_and_harvest_preparation_faults_after_request_publish_nothing()
 -> Result<(), String> {
     use fault_authority::{Fault, Point};
     use std::cell::Cell;
-    for point in [Point::Inventory, Point::Placement, Point::Harvest] {
+    for point in [Point::Placement, Point::Harvest] {
         for fault in [
             Fault::Source,
             Fault::Frozen,
@@ -2500,21 +2517,7 @@ fn source_frozen_and_internal_preparation_faults_after_request_publish_nothing()
             let attempt = controller.mining_attempt();
             armed.set(true);
             let result = match point {
-                Point::Inventory => controller.trusted_payload(
-                    0x12,
-                    &unchanged_click(
-                        &ContainerContentEnvelope {
-                            container_id: 0,
-                            content: gameplay_inventory::ContainerContent {
-                                state_id: state,
-                                slots: [None; 46],
-                                carried: None,
-                            },
-                        },
-                        36,
-                        state,
-                    ),
-                ),
+                Point::Inventory => return Err("inventory preparation faults are tested in the integration owner".into()),
                 Point::Placement => {
                     let value = ServerboundGameplay::UseItemOn(UseItemOn {
                         hand: 0,
@@ -4928,59 +4931,35 @@ fn controlled_hand_swap_encoding_capacity_failure_preserves_mining_and_every_own
     );
     Ok(())
 }
+// Actual resident authority checks; preparation-specific synthetic denials are
+// exercised at the private integration preparation seam, not this host Gate.
 #[test]
-fn controlled_hand_swap_preparation_faults_do_not_use_legacy_or_mutate_custody()
--> Result<(), String> {
-    use fault_authority::{Fault, Point};
-    use std::cell::Cell;
-    for fault in [
-        Fault::Source,
-        Fault::Frozen,
-        Fault::Stale,
-        Fault::Overflow,
-        Fault::Allocation,
-        Fault::Revision,
-    ] {
-        let mut resident = earned_resident()?;
-        let armed = Rc::new(Cell::new(false));
-        let requests = Rc::new(Cell::new(0));
-        let mut controller = lower_fault_controller(
-            &mut resident,
-            Point::Inventory,
-            fault,
-            armed.clone(),
-            requests.clone(),
-        )?;
-        let before = SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?);
-        let inputs = controller.accepted_inputs();
-        let state = controller.inventory_state();
-        let ack = controller.pending_ack();
-        let tick = controller.ground_tick();
-        let count = requests.get();
-        armed.set(true);
-        let bytes = gameplay::encode_serverbound(
-            &hand_control(),
-            GameplayLimits {
-                maximum_payload_bytes: 64,
-            },
-        )
-        .map_err(show)?;
-        assert!(
-            controller
-                .trusted_payload(hand_control().id(), bytes.as_bytes())
-                .is_err()
-        );
-        assert!(requests.get() > count);
-        assert_eq!(controller.accepted_inputs(), inputs);
-        assert_eq!(controller.inventory_state(), state);
-        assert_eq!(controller.pending_ack(), ack);
-        assert_eq!(controller.ground_tick(), tick);
-        assert_eq!(controller.queued_outputs(), 0);
-        assert_eq!(
-            SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?),
-            before
-        );
-    }
+fn resident_source_and_frozen_refusals_preserve_custody() -> Result<(), String> {
+    let mut resident = earned_resident()?;
+    let before = SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?);
+    let generation = resident.last_confirmed_generation();
+    let original_wood = resident.parts.policy.input.source_budget.wood;
+    resident.parts.policy.input.source_budget.wood = original_wood ^ 1;
+    let source_refused = matches!(
+        resident.borrow_checked([92; 16], ironleaf_session_policy::SessionPolicy::Railway60),
+        Err(AuthorityError::Source)
+    );
+    resident.parts.policy.input.source_budget.wood = original_wood;
+    assert!(source_refused);
+    assert!(resident.parts.owner.is_some());
+    assert_eq!(resident.last_confirmed_generation(), generation);
+    assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?), before);
+
+    resident.parts.frozen = true;
+    let frozen_refused = matches!(
+        resident.borrow_checked([92; 16], ironleaf_session_policy::SessionPolicy::Railway60),
+        Err(AuthorityError::Frozen)
+    );
+    resident.parts.frozen = false;
+    assert!(frozen_refused);
+    assert!(resident.parts.owner.is_some());
+    assert_eq!(resident.last_confirmed_generation(), generation);
+    assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?), before);
     Ok(())
 }
 #[test]
