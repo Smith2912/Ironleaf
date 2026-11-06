@@ -1,0 +1,3 @@
+# Draft shared-source qualification
+
+Source c3ad2225ee1fa745eb4be2d197ef745e30187f28, tree 304906298f4095283af9b3dc57c10b9c4f892400. The 42 batches cover 78 selected cases: 66 existing, 10 synthetic shared-owner/profile cases and two connection-generation allocator cases. The allocator batch alone enables native-http; it does not authenticate or open a connection. The workflow retains workspace all-target check, strict Clippy/fmt, and scratch-auth locked all-target check. No full suite, reference run, authenticated multiplayer, real-client acceptance, deployment or parity claim. Draft source only; no run or publication.
