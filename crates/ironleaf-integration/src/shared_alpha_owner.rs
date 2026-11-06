@@ -259,6 +259,7 @@ pub struct SharedAlphaOwner {
     subscriber_generation: u64,
     loading_epoch: u64,
     v2_motion: Option<shared_motion::SharedV2Motion>,
+    v2_cutover_hold: Option<shared_model_api::V2CutoverHold>,
 }
 
 /// An inactive model preview. Identity is a resident key, not authenticated
@@ -1613,6 +1614,7 @@ impl SharedAlphaOwner {
             subscriber_generation: 0,
             loading_epoch: 0,
             v2_motion: None,
+            v2_cutover_hold: None,
         }
     }
 

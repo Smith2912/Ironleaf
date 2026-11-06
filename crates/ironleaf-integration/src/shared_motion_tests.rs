@@ -551,3 +551,107 @@ fn v2_loading_handle_drop_retains_owner_permit_and_fence() -> Result<(), String>
     drop(owner);
     remove_fixture(&root)
 }
+
+#[test]
+fn v2_cutover_hold_retains_both_peer_mutation_gates() -> Result<(), String> {
+    use ironleaf_java::{gameplay::GameplayLimits, gameplay_inventory::InventoryLimits};
+    let first_root = temp_root()?;
+    let second_root = temp_root()?;
+    let saved = bridge_v2_fixture();
+    let policy = shared_motion_policy(&saved)?;
+    let (mut owner, issuer) =
+        SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&first_root, saved.clone())?, policy)
+            .map_err(|_| "first conversion")?;
+    let (mut other, _other_issuer) =
+        SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&second_root, saved.clone())?, policy)
+            .map_err(|_| "second conversion")?;
+    let first = owner.players[0].identity;
+    let second = owner.players[1].identity;
+    let declaration = |player, entity| {
+        SharedResidentDeclaration::new(
+            player,
+            entity,
+            [201, 202, 203, 204, 205, 206, 207],
+            InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+    };
+    let first_handle = owner
+        .reserve_v2_loading_peer_borrowed(&issuer, &declaration(first, 3))
+        .map_err(|e| format!("{e:?}"))?;
+    let second_handle = owner
+        .reserve_v2_loading_peer_borrowed(&issuer, &declaration(second, 4))
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(
+        other.install_v2_cutover_hold(&first_handle),
+        Err(SharedOperationError::WrongOwner)
+    ));
+    assert!(!other.has_v2_cutover_hold());
+    owner.players[0].motion.flags ^= 2;
+    assert!(owner.install_v2_cutover_hold(&first_handle).is_err());
+    assert!(!owner.has_v2_cutover_hold());
+    owner.players[0].motion.flags ^= 2;
+    owner
+        .install_v2_cutover_hold(&first_handle)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(owner.has_v2_cutover_hold());
+    assert!(matches!(
+        owner.prepare_v2_association(&issuer, first, 5),
+        Err(AssociationError::ResidentUnavailable)
+    ));
+    assert!(matches!(
+        owner.install_v2_cutover_hold(&first_handle),
+        Err(SharedOperationError::Busy)
+    ));
+    assert_eq!(
+        owner
+            .v2_loading_matches_player(&first_handle, first)
+            .map_err(|e| format!("{e:?}"))?,
+        SharedV2IdentityComparison::Match
+    );
+    assert_eq!(
+        owner
+            .v2_loading_matches_player(&second_handle, second)
+            .map_err(|e| format!("{e:?}"))?,
+        SharedV2IdentityComparison::Match
+    );
+    assert!(owner.prepare_v2_loading_guard(&first_handle).is_ok());
+    assert!(owner.prepare_v2_loading_guard(&second_handle).is_err());
+    let mut first_custody = Some(first_handle);
+    let mut second_custody = Some(second_handle);
+    assert!(matches!(
+        owner.rollback_v2_loading_peer(&issuer, &mut first_custody),
+        Err(SharedOperationError::Busy)
+    ));
+    assert!(matches!(
+        owner.rollback_v2_loading_peer(&issuer, &mut second_custody),
+        Err(SharedOperationError::Busy)
+    ));
+    assert!(first_custody.is_some() && second_custody.is_some());
+    assert!(matches!(
+        owner.reserve_v2_loading_peer_borrowed(&issuer, &declaration(first, 5)),
+        Err(SharedOperationError::Busy)
+    ));
+    assert!(matches!(
+        owner.prepare_checkpoint(),
+        Err(SharedCheckpointError::Frozen)
+    ));
+    assert!(
+        owner
+            .players
+            .iter()
+            .all(|player| player.peer.is_some() && player.v2_loading_permit.is_some())
+    );
+    assert_eq!(owner.retained_v2_record(), Some(&saved));
+    // Dropping an external handle cannot remove the model-owned hold or permit.
+    let _ = first_custody.take();
+    assert!(owner.has_v2_cutover_hold() && owner.has_retained_v2_loading_custody());
+    drop(owner);
+    drop(other);
+    remove_fixture(&first_root)?;
+    remove_fixture(&second_root)
+}

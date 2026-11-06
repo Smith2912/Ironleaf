@@ -223,6 +223,18 @@ pub struct PreparedV2LoadingGuard<'a> {
     motion: shared_motion::SharedMotionStamp,
     packets: InitialLoadingPackets,
 }
+/// Owner-retained model-only hold. It neither witnesses exposure nor settles output.
+pub(super) struct V2CutoverHold {
+    owner: u64,
+    player: HostPlayerKey,
+    association_generation: u64,
+    root_generation: u64,
+    actor_revision: u64,
+    world_revision: u64,
+    motion: crate::teleport_pending::MotionStamp,
+    packets: InitialLoadingPackets,
+}
+
 /// Immutable facts borrowed from the actual held V2 owner. Persisted registry
 /// IDs are deliberately absent: their qualification is not established here.
 pub struct GuardedV2LoadingFacts<'a> {
@@ -806,6 +818,9 @@ impl SharedAlphaOwner {
         issuer: &SharedV2LoadingIssuer,
         declaration: &SharedResidentDeclaration,
     ) -> Result<SharedV2LoadingHandle, SharedOperationError> {
+        if self.v2_cutover_hold.is_some() {
+            return Err(SharedOperationError::Busy);
+        }
         if issuer.owner != self.bindings.owner_identity() {
             return Err(SharedOperationError::WrongOwner);
         }
@@ -939,12 +954,61 @@ impl SharedAlphaOwner {
             .and_then(|p| p.peer.as_ref())
             .and_then(SharedPeerProtocol::initial_loading_packets)
             .ok_or(SharedOperationError::Stale)?;
+        if let Some(hold) = &self.v2_cutover_hold {
+            if hold.owner != handle.owner
+                || hold.player != handle.player
+                || hold.association_generation != handle.generation
+                || hold.root_generation != self.bundle.generation()
+                || hold.actor_revision != motion.actor_revision
+                || hold.world_revision != motion.world_revision
+                || hold.motion != motion.stamp
+                || hold.packets.len() != packets.len()
+                || hold
+                    .packets
+                    .as_slice()
+                    .iter()
+                    .zip(packets.as_slice())
+                    .any(|(left, right)| left.id() != right.id() || left.bytes() != right.bytes())
+            {
+                return Err(SharedOperationError::Stale);
+            }
+        }
         Ok(PreparedV2LoadingGuard {
             owner: self,
             player: handle.player,
             motion,
             packets,
         })
+    }
+
+    /// Install one sticky, model-local hold against actual validated V2 state.
+    /// This does not witness native exposure, authorize output, or settle custody.
+    /// There is deliberately no release operation until such evidence exists.
+    pub fn install_v2_cutover_hold(
+        &mut self,
+        handle: &SharedV2LoadingHandle,
+    ) -> Result<(), SharedOperationError> {
+        if self.v2_cutover_hold.is_some() {
+            return Err(SharedOperationError::Busy);
+        }
+        let guard = self.prepare_v2_loading_guard(handle)?;
+        let held = V2CutoverHold {
+            owner: handle.owner,
+            player: handle.player,
+            association_generation: handle.generation,
+            root_generation: guard.owner.bundle.generation(),
+            actor_revision: guard.motion.actor_revision,
+            world_revision: guard.motion.world_revision,
+            motion: guard.motion.stamp,
+            packets: guard.packets,
+        };
+        self.v2_cutover_hold = Some(held);
+        Ok(())
+    }
+
+    /// Reports an unresolved model hold, not connection or store health.
+    pub fn has_v2_cutover_hold(&self) -> bool {
+        self.v2_cutover_hold.is_some()
     }
 
     /// Structural identity comparison; the sealed session remains C's authority.
@@ -968,6 +1032,9 @@ impl SharedAlphaOwner {
         issuer: &SharedV2LoadingIssuer,
         custody: &mut Option<SharedV2LoadingHandle>,
     ) -> Result<(), SharedOperationError> {
+        if self.v2_cutover_hold.is_some() {
+            return Err(SharedOperationError::Busy);
+        }
         let handle = custody.as_ref().ok_or(SharedOperationError::Stale)?;
         self.validate_v2_loading_permit(handle)?;
         let index = self

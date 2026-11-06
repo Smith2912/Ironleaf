@@ -122,6 +122,9 @@ impl SharedAlphaOwner {
         player: HostPlayerKey,
         entity_id: i32,
     ) -> Result<PendingAssociation<'_>, AssociationError> {
+        if self.v2_cutover_hold.is_some() {
+            return Err(AssociationError::ResidentUnavailable);
+        }
         if issuer.owner != self.bindings.owner_identity() {
             return Err(AssociationError::Stale);
         }
@@ -309,6 +312,9 @@ impl SharedAlphaOwner {
         issuer: &shared_model_api::SharedV2LoadingIssuer,
         custody: &mut Option<AssociationHandle>,
     ) -> Result<(), AssociationError> {
+        if self.v2_cutover_hold.is_some() {
+            return Err(AssociationError::ResidentUnavailable);
+        }
         if issuer.owner != self.bindings.owner_identity() {
             return Err(AssociationError::Stale);
         }
