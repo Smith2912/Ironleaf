@@ -1,0 +1,47 @@
+{
+  "source": "b28cacc95a5ffaaf83cca5e671882e8e2b3924ae",
+  "tree": "2689ca208c62034bce0f8ebddef18f1f5e7cd588",
+  "cases": [
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "case": "candidate_bootstrap::controlled_bootstrap_custody_tests::snapshot_chunk_matches_original_editor_payload_and_credit"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--test",
+        "candidate_bootstrap"
+      ],
+      "exe": "candidate_bootstrap",
+      "case": "initial_mesh_has_eight_unique_full_empty_light_enabled_neighbors_without_loading_grant"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "case": "candidate_chunk::loading_neighbor_tests::neighbor_block_coordinate_overflow_and_small_output_limit_are_refused"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_motion_rejects_unmatched_grounding_without_partial_install"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_cutover_hold_retains_both_peer_mutation_gates"
+    }
+  ]
+}
