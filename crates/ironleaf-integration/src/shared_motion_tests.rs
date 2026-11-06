@@ -128,10 +128,17 @@ fn v2_motion_rejects_unmatched_grounding_without_partial_install() -> Result<(),
     let policy = shared_motion_policy(&saved)?;
     let bundle = bridge_v2_bundle(&root, saved.clone())?;
     let mut owner = SharedAlphaOwner::resume_v2(bundle).map_err(|_| "resume failed".to_owned())?;
-    assert!(matches!(
-        owner.restore_v2_motion(policy),
-        Err(shared_motion::SharedMotionRestoreError::Checkpoint(_))
-    ));
+    let error = owner
+        .restore_v2_motion(policy)
+        .err()
+        .ok_or("expected refusal")?;
+    let shared_motion::SharedMotionRestoreError::Checkpoint(cause) = &error else {
+        return Err(format!("unexpected refusal: {error:?}"));
+    };
+    let expected = format!("Checkpoint({cause:?})");
+    let diagnostic = SharedV2MotionRestoreFailure(error);
+    assert_eq!(diagnostic.category(), "checkpoint");
+    assert!(format!("{diagnostic:?}").contains(&expected));
     assert!(owner.v2_motion.is_none());
     assert_eq!(owner.retained_v2_record(), Some(&saved));
     assert!(matches!(

@@ -8,7 +8,6 @@ use crate::{
 };
 use ironleaf_sim::player_motion::{MotionError, MotionProfile, PlayerMotionState};
 
-#[derive(Debug)]
 pub(super) enum SharedMotionRestoreError {
     MissingV2,
     AlreadyRestored,
@@ -21,6 +20,26 @@ pub(super) enum SharedMotionRestoreError {
     Checkpoint(MotionCheckpointError),
     Snapshot(SharedCheckpointError),
     Boundary(crate::fractional_survival::FractionalError),
+}
+
+
+impl std::fmt::Debug for SharedMotionRestoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use SharedMotionRestoreError as E;
+        match self {
+            E::MissingV2 => f.write_str("MissingV2"),
+            E::AlreadyRestored => f.write_str("AlreadyRestored"),
+            E::ActiveOwner => f.write_str("ActiveOwner"),
+            E::Policy => f.write_str("Policy"),
+            E::Shape => f.write_str("Shape"),
+            E::Stale => f.write_str("Stale"),
+            E::Actor(cause) => f.debug_tuple("Actor").field(cause).finish(),
+            E::Motion(cause) => f.debug_tuple("Motion").field(cause).finish(),
+            E::Checkpoint(cause) => f.debug_tuple("Checkpoint").field(cause).finish(),
+            E::Snapshot(cause) => f.debug_tuple("Snapshot").field(cause).finish(),
+            E::Boundary(cause) => f.debug_tuple("Boundary").field(cause).finish(),
+        }
+    }
 }
 
 pub(super) struct ResidentMotion {
