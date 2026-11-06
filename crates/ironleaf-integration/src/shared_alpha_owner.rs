@@ -76,8 +76,8 @@ pub struct SharedResumeV2Failure {
 }
 
 enum SharedOwnerBundle {
-    V1(ResumeBundle),
-    V2(ResumeBundleV2),
+    V1(Box<ResumeBundle>),
+    V2(Box<ResumeBundleV2>),
 }
 
 impl SharedOwnerBundle {
@@ -1359,6 +1359,9 @@ impl SharedAlphaOwner {
         bundle: ResumeBundleV2,
         maximum_players: usize,
     ) -> Result<Self, Box<SharedResumeV2Failure>> {
+        // Allocate the bundle owner before reconstruction. OOM aborts rather
+        // than returning an owned failure; it does not prove durable closure.
+        let bundle = Box::new(bundle);
         match Self::prepare_resume(
             &bundle.record().record,
             bundle.generation(),
@@ -1369,7 +1372,10 @@ impl SharedAlphaOwner {
                 prepared,
                 true,
             )),
-            Err(error) => Err(Box::new(SharedResumeV2Failure { bundle, error })),
+            Err(error) => Err(Box::new(SharedResumeV2Failure {
+                bundle: *bundle,
+                error,
+            })),
         }
     }
 
@@ -1377,13 +1383,18 @@ impl SharedAlphaOwner {
         bundle: ResumeBundle,
         maximum_players: usize,
     ) -> Result<Self, Box<SharedResumeFailure>> {
+        // Allocate before reconstruction; allocation failure may abort.
+        let bundle = Box::new(bundle);
         match Self::prepare_resume(bundle.record(), bundle.generation(), maximum_players) {
             Ok(prepared) => Ok(Self::from_prepared(
                 SharedOwnerBundle::V1(bundle),
                 prepared,
                 false,
             )),
-            Err(error) => Err(Box::new(SharedResumeFailure { bundle, error })),
+            Err(error) => Err(Box::new(SharedResumeFailure {
+                bundle: *bundle,
+                error,
+            })),
         }
     }
 
