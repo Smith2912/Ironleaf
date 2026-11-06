@@ -1,6 +1,10 @@
 """Draft only: run pre-reviewed test batches inside the existing owned process group."""
 import json, signal, subprocess, sys
 from pathlib import Path
+# The launcher has verified this fixed bundle before starting this isolated
+# child. Python -I omits the script directory, so admit that directory only.
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).absolute().parent))
 BEGIN=b"IRONLEAF_BATCH_SEQUENCE_BEGIN_V1\n"
 END=b"IRONLEAF_BATCH_SEQUENCE_END_V1\n"
 

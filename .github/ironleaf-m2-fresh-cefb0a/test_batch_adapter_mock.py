@@ -1,4 +1,4 @@
-import io,json,unittest
+import io,json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from unittest import mock
 import batch_adapter
@@ -53,4 +53,19 @@ class Tests(unittest.TestCase):
    self.assertEqual(batch_adapter.main(),65)
   self.assertEqual(len(seen),1)
   self.assertNotIn(batch_adapter.END,out.buffer.getvalue())
+ @unittest.skipUnless(os.name == 'posix', 'owned Linux synthetic subprocess only')
+ def test_isolated_child_imports_pinned_siblings_and_stops_before_next(self):
+  with tempfile.TemporaryDirectory() as directory:
+   marker=Path(directory)/'calls';fake=Path(directory)/'fake-cargo'
+   raw=payload(B[0]); name=B[0]['cases'][0].encode()
+   raw=raw.replace(b'test '+name+b' ... ok\n',b'',1)
+   fake.write_text('#!'+sys.executable+'\nimport os,sys\nwith open(os.environ["FAKE_MARKER"],"a") as f: f.write("x")\nsys.stdout.buffer.write('+repr(raw)+')\n',encoding='utf-8')
+   fake.chmod(0o700)
+   env=os.environ.copy();env['FAKE_MARKER']=str(marker)
+   child=subprocess.run([sys.executable,'-I','-S','-B',str(Path(batch_adapter.__file__).resolve()),str(fake)],cwd=directory,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5,check=False)
+   self.assertEqual(child.returncode,65)
+   self.assertEqual(marker.read_text(encoding='utf-8'),'x')
+   self.assertNotIn(b'ModuleNotFoundError',child.stderr)
+   self.assertNotIn(b'IRONLEAF_BATCH_BEGIN 1\n',child.stdout)
+   self.assertNotIn(batch_adapter.END,child.stdout)
 if __name__=='__main__':unittest.main()

@@ -45,7 +45,7 @@ jobs:
           import hashlib
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '98a74f7a2ce35456219555813deba13fe1c9d248795749699e26b1edcb39ec58'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '845b936998f8744309bf32d01a5f84a7fccbc0bf2d168fa0f7e63c40c4cc9ed5'
           PYTHON
           python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
 # No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.
