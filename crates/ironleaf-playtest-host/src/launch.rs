@@ -78,7 +78,11 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
 #[derive(Debug)]
 pub enum LaunchError {
     #[cfg(feature = "native-http")]
-    UnstartedNative(crate::session_pipeline::UnstartedNativeCustody<ironleaf_host::session_authority::OwnedSliceAuthority>),
+    UnstartedNative(
+        crate::session_pipeline::UnstartedNativeCustody<
+            ironleaf_host::session_authority::OwnedSliceAuthority,
+        >,
+    ),
     #[cfg(feature = "native-http")]
     ClosedNative(crate::session_pipeline::ClosedNativeCustody),
     SessionRetained(Box<ironleaf_host::session_custody::SessionCustody>),

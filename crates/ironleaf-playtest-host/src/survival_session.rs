@@ -873,7 +873,7 @@ mod saved_stamp_tests {
 /// No public constructor, mutable host getter or consuming host extraction.
 pub use connection_authority::ResidentAuthority;
 #[cfg(feature = "native-http")]
-pub(crate) use connection_authority::{ResidentArmBorrowFailure, ResidentArmFailureStage};
+pub(crate) use connection_authority::ResidentArmBorrowFailure;
 mod connection_authority {
     use ironleaf_host::{
         motion_transaction as MT,
@@ -1747,44 +1747,6 @@ mod connection_authority {
                 return Err(AE::Policy);
             }
             let authority = ResidentAuthority::project(parts, identity)?;
-            authority.check_mutation()?;
-            Ok(authority)
-        }
-        #[cfg(feature = "native-http")]
-        pub(crate) fn borrow_authenticated_with_release_arm<'a>(
-            &'a mut self,
-            evidence: &ironleaf_auth_admission_candidate::BoundedSessionOwner<'_>,
-            arm: Option<crate::controlled_resident_loop::ReleaseArm>,
-        ) -> Result<ResidentAuthority<'a>, AE> {
-            evidence.check().map_err(|_| AE::Identity)?;
-            let identity = evidence.uuid().map_err(|_| AE::Identity)?;
-            let profile = evidence.profile().map_err(|_| AE::Policy)?;
-            let parts = &mut self.parts;
-            if parts.frozen {
-                return Err(AE::Frozen);
-            }
-            if identity != parts.policy.input.identity {
-                return Err(AE::Identity);
-            }
-            if parts.owner.as_ref().ok_or(AE::Frozen)?.policy() != profile {
-                return Err(AE::Policy);
-            }
-            match &arm {
-                Some(arm) => {
-                    if !parts
-                        .release_state
-                        .as_ref()
-                        .is_some_and(|state| std::sync::Arc::ptr_eq(state, arm.state()))
-                        || !arm.attach()
-                    {
-                        return Err(AE::Policy);
-                    }
-                }
-                None if super::delivery_blocked(parts) => return Err(AE::Frozen),
-                None => {}
-            }
-            let mut authority = ResidentAuthority::project(parts, identity)?;
-            authority.release_arm = arm;
             authority.check_mutation()?;
             Ok(authority)
         }

@@ -1,6 +1,9 @@
 //! Private process-local native output ownership. This is not delivery evidence.
 use ironleaf_auth_admission_candidate::AdmissionError;
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 const SEGMENT: usize = 4096;
 
@@ -8,10 +11,23 @@ const SEGMENT: usize = 4096;
 pub(crate) enum AttemptResult {
     None,
     StageUnknown,
-    Offered { offset: usize, length: usize },
-    Pending { offset: usize, length: usize },
-    Bytes { offset: usize, length: usize, actual: usize },
-    UnknownAfterWrite { offset: usize, length: usize },
+    Offered {
+        offset: usize,
+        length: usize,
+    },
+    Pending {
+        offset: usize,
+        length: usize,
+    },
+    Bytes {
+        offset: usize,
+        length: usize,
+        actual: usize,
+    },
+    UnknownAfterWrite {
+        offset: usize,
+        length: usize,
+    },
 }
 
 pub(crate) struct NativeOutputState {
@@ -37,17 +53,35 @@ pub(super) struct NativeOutputWriter(Rc<NativeOutputInner>);
 pub(crate) struct NativeOutputReceiver(Rc<NativeOutputInner>);
 
 pub(super) fn pair() -> (NativeOutputWriter, NativeOutputReceiver) {
-    let state = Rc::new(NativeOutputInner { state: RefCell::new(NativeOutputState {
-        bytes: [0; SEGMENT], length: 0, offset: 0, generation: None, attempt_id: 0,
-        attempt: AttemptResult::None, loss: false,
-    }), loss: Cell::new(false), fault: Cell::new(false), terminal: Cell::new(false) });
-    (NativeOutputWriter(Rc::clone(&state)), NativeOutputReceiver(state))
+    let state = Rc::new(NativeOutputInner {
+        state: RefCell::new(NativeOutputState {
+            bytes: [0; SEGMENT],
+            length: 0,
+            offset: 0,
+            generation: None,
+            attempt_id: 0,
+            attempt: AttemptResult::None,
+            loss: false,
+        }),
+        loss: Cell::new(false),
+        fault: Cell::new(false),
+        terminal: Cell::new(false),
+    });
+    (
+        NativeOutputWriter(Rc::clone(&state)),
+        NativeOutputReceiver(state),
+    )
 }
 
 impl NativeOutputWriter {
     pub(super) fn bind(&mut self, generation: u64) -> Result<(), AdmissionError> {
-        if self.0.loss.get() || self.0.fault.get() { return Err(AdmissionError::Refused); }
-        let mut s = self.0.state.try_borrow_mut().map_err(|_| { self.0.loss.set(true); AdmissionError::Refused })?;
+        if self.0.loss.get() || self.0.fault.get() {
+            return Err(AdmissionError::Refused);
+        }
+        let mut s = self.0.state.try_borrow_mut().map_err(|_| {
+            self.0.loss.set(true);
+            AdmissionError::Refused
+        })?;
         if generation == 0 || s.generation.is_some() || s.offset != s.length {
             return Err(AdmissionError::Mismatch);
         }
@@ -55,13 +89,23 @@ impl NativeOutputWriter {
         Ok(())
     }
     pub(super) fn remaining(&self) -> Result<usize, AdmissionError> {
-        if self.0.loss.get() || self.0.fault.get() { return Err(AdmissionError::Refused); }
-        let s = self.0.state.try_borrow().map_err(|_| { self.0.loss.set(true); AdmissionError::Refused })?;
+        if self.0.loss.get() || self.0.fault.get() {
+            return Err(AdmissionError::Refused);
+        }
+        let s = self.0.state.try_borrow().map_err(|_| {
+            self.0.loss.set(true);
+            AdmissionError::Refused
+        })?;
         Ok(s.length - s.offset)
     }
     pub(super) fn stage(&mut self, source: &[u8]) -> Result<(), AdmissionError> {
-        if self.0.loss.get() || self.0.fault.get() { return Err(AdmissionError::Refused); }
-        let mut s = self.0.state.try_borrow_mut().map_err(|_| { self.0.loss.set(true); AdmissionError::Refused })?;
+        if self.0.loss.get() || self.0.fault.get() {
+            return Err(AdmissionError::Refused);
+        }
+        let mut s = self.0.state.try_borrow_mut().map_err(|_| {
+            self.0.loss.set(true);
+            AdmissionError::Refused
+        })?;
         if s.offset != s.length || source.is_empty() || source.len() > SEGMENT {
             return Err(AdmissionError::Input);
         }
@@ -74,61 +118,131 @@ impl NativeOutputWriter {
         Ok(())
     }
     pub(super) fn staged(&mut self) -> Result<(), AdmissionError> {
-        if self.0.loss.get() || self.0.fault.get() { return Err(AdmissionError::Refused); }
-        let mut s = self.0.state.try_borrow_mut().map_err(|_| { self.0.loss.set(true); AdmissionError::Refused })?;
-        if s.attempt != AttemptResult::StageUnknown { return Err(AdmissionError::Mismatch); }
+        if self.0.loss.get() || self.0.fault.get() {
+            return Err(AdmissionError::Refused);
+        }
+        let mut s = self.0.state.try_borrow_mut().map_err(|_| {
+            self.0.loss.set(true);
+            AdmissionError::Refused
+        })?;
+        if s.attempt != AttemptResult::StageUnknown {
+            return Err(AdmissionError::Mismatch);
+        }
         s.attempt = AttemptResult::None;
         Ok(())
     }
     pub(super) fn stage_unknown(&mut self) -> Result<(), AdmissionError> {
         self.0.fault.set(true);
-        if self.0.loss.get() { return Err(AdmissionError::Refused); }
-        let mut s = self.0.state.try_borrow_mut().map_err(|_| { self.0.loss.set(true); AdmissionError::Refused })?;
+        if self.0.loss.get() {
+            return Err(AdmissionError::Refused);
+        }
+        let mut s = self.0.state.try_borrow_mut().map_err(|_| {
+            self.0.loss.set(true);
+            AdmissionError::Refused
+        })?;
         s.attempt = AttemptResult::StageUnknown;
         Ok(())
     }
     pub(super) fn offer(&mut self, source: &[u8]) -> Result<usize, AdmissionError> {
-        if self.0.loss.get() || self.0.fault.get() { return Err(AdmissionError::Refused); }
-        let mut s = self.0.state.try_borrow_mut().map_err(|_| { self.0.loss.set(true); AdmissionError::Refused })?;
-        if matches!(s.attempt, AttemptResult::StageUnknown | AttemptResult::Offered { .. } | AttemptResult::UnknownAfterWrite { .. }) {
+        if self.0.loss.get() || self.0.fault.get() {
+            return Err(AdmissionError::Refused);
+        }
+        let mut s = self.0.state.try_borrow_mut().map_err(|_| {
+            self.0.loss.set(true);
+            AdmissionError::Refused
+        })?;
+        if matches!(
+            s.attempt,
+            AttemptResult::StageUnknown
+                | AttemptResult::Offered { .. }
+                | AttemptResult::UnknownAfterWrite { .. }
+        ) {
             return Err(AdmissionError::Refused);
         }
         let n = source.len().min(s.length - s.offset);
         if n == 0 || s.bytes[s.offset..s.offset + n] != source[..n] {
             return Err(AdmissionError::Mismatch);
         }
-        s.attempt_id = s.attempt_id.checked_add(1).ok_or(AdmissionError::Exhausted)?;
-        s.attempt = AttemptResult::Offered { offset: s.offset, length: n };
+        s.attempt_id = s
+            .attempt_id
+            .checked_add(1)
+            .ok_or(AdmissionError::Exhausted)?;
+        s.attempt = AttemptResult::Offered {
+            offset: s.offset,
+            length: n,
+        };
         Ok(n)
     }
     pub(super) fn pending(&mut self, offered: usize) -> Result<(), AdmissionError> {
-        if self.0.loss.get() || self.0.fault.get() { return Err(AdmissionError::Refused); }
-        let mut s = self.0.state.try_borrow_mut().map_err(|_| { self.0.loss.set(true); AdmissionError::Refused })?;
-        if s.attempt != (AttemptResult::Offered { offset: s.offset, length: offered }) {
+        if self.0.loss.get() || self.0.fault.get() {
+            return Err(AdmissionError::Refused);
+        }
+        let mut s = self.0.state.try_borrow_mut().map_err(|_| {
+            self.0.loss.set(true);
+            AdmissionError::Refused
+        })?;
+        if s.attempt
+            != (AttemptResult::Offered {
+                offset: s.offset,
+                length: offered,
+            })
+        {
             return Err(AdmissionError::Mismatch);
         }
-        s.attempt = AttemptResult::Pending { offset: s.offset, length: offered };
+        s.attempt = AttemptResult::Pending {
+            offset: s.offset,
+            length: offered,
+        };
         Ok(())
     }
     pub(super) fn unknown(&mut self, offered: usize) -> Result<(), AdmissionError> {
         self.0.fault.set(true);
-        if self.0.loss.get() { return Err(AdmissionError::Refused); }
-        let mut s = self.0.state.try_borrow_mut().map_err(|_| { self.0.loss.set(true); AdmissionError::Refused })?;
-        if s.attempt != (AttemptResult::Offered { offset: s.offset, length: offered }) {
+        if self.0.loss.get() {
+            return Err(AdmissionError::Refused);
+        }
+        let mut s = self.0.state.try_borrow_mut().map_err(|_| {
+            self.0.loss.set(true);
+            AdmissionError::Refused
+        })?;
+        if s.attempt
+            != (AttemptResult::Offered {
+                offset: s.offset,
+                length: offered,
+            })
+        {
             return Err(AdmissionError::Mismatch);
         }
-        s.attempt = AttemptResult::UnknownAfterWrite { offset: s.offset, length: offered };
+        s.attempt = AttemptResult::UnknownAfterWrite {
+            offset: s.offset,
+            length: offered,
+        };
         Ok(())
     }
     pub(super) fn advance(&mut self, actual: usize, offered: usize) -> Result<(), AdmissionError> {
-        if self.0.loss.get() || self.0.fault.get() { return Err(AdmissionError::Refused); }
-        let mut s = self.0.state.try_borrow_mut().map_err(|_| { self.0.loss.set(true); AdmissionError::Refused })?;
-        if s.attempt != (AttemptResult::Offered { offset: s.offset, length: offered })
-            || actual == 0 || actual > offered || actual > s.length - s.offset {
+        if self.0.loss.get() || self.0.fault.get() {
+            return Err(AdmissionError::Refused);
+        }
+        let mut s = self.0.state.try_borrow_mut().map_err(|_| {
+            self.0.loss.set(true);
+            AdmissionError::Refused
+        })?;
+        if s.attempt
+            != (AttemptResult::Offered {
+                offset: s.offset,
+                length: offered,
+            })
+            || actual == 0
+            || actual > offered
+            || actual > s.length - s.offset
+        {
             self.0.fault.set(true);
             return Err(AdmissionError::Socket);
         }
-        s.attempt = AttemptResult::Bytes { offset: s.offset, length: offered, actual };
+        s.attempt = AttemptResult::Bytes {
+            offset: s.offset,
+            length: offered,
+            actual,
+        };
         s.offset += actual;
         // Retain the full segment until the next legitimate stage. The native
         // owner can still fail after the count but before the host sees it.
@@ -143,7 +257,13 @@ impl NativeOutputReceiver {
         if !self.0.terminal.get() {
             return Err(self);
         }
-        let mismatched = self.0.state.try_borrow().map_or_else(|_| { self.0.loss.set(true); true }, |s| s.generation != Some(generation));
+        let mismatched = self.0.state.try_borrow().map_or_else(
+            |_| {
+                self.0.loss.set(true);
+                true
+            },
+            |s| s.generation != Some(generation),
+        );
         if mismatched {
             return Err(self);
         }
@@ -152,7 +272,7 @@ impl NativeOutputReceiver {
                 let mut state = inner.state.into_inner();
                 state.loss = inner.loss.get() || inner.fault.get();
                 Ok(state)
-            },
+            }
             Err(state) => Err(Self(state)),
         }
     }
@@ -173,7 +293,13 @@ impl NativeOutputState {
         (self.length, self.offset)
     }
     pub(crate) fn has_unknown_outcome(&self) -> bool {
-        self.loss || matches!(self.attempt, AttemptResult::StageUnknown | AttemptResult::Offered { .. } | AttemptResult::UnknownAfterWrite { .. })
+        self.loss
+            || matches!(
+                self.attempt,
+                AttemptResult::StageUnknown
+                    | AttemptResult::Offered { .. }
+                    | AttemptResult::UnknownAfterWrite { .. }
+            )
     }
     pub(crate) fn identity_and_attempt(&self) -> (Option<u64>, u64, AttemptResult) {
         (self.generation, self.attempt_id, self.attempt)
@@ -199,17 +325,32 @@ mod tests {
         writer.advance(2, 4)?;
         assert_eq!(writer.offer(b"cd")?, 2);
         writer.unknown(2)?;
-        let receiver = match receiver.take(7) { Err(receiver) => receiver, Ok(_) => return Err(AdmissionError::Mismatch) };
+        let receiver = match receiver.take(7) {
+            Err(receiver) => receiver,
+            Ok(_) => return Err(AdmissionError::Mismatch),
+        };
         drop(writer);
-        let receiver = match receiver.take(8) { Err(receiver) => receiver, Ok(_) => return Err(AdmissionError::Mismatch) };
-        let state = match receiver.take(7) { Ok(state) => state, Err(_) => return Err(AdmissionError::Mismatch) };
+        let receiver = match receiver.take(8) {
+            Err(receiver) => receiver,
+            Ok(_) => return Err(AdmissionError::Mismatch),
+        };
+        let state = match receiver.take(7) {
+            Ok(state) => state,
+            Err(_) => return Err(AdmissionError::Mismatch),
+        };
         assert_eq!(&state.bytes[..state.length], b"abcd");
         assert!(state.matches_retained_segment(b"abcd"));
         assert!(!state.matches_retained_segment(b"abce"));
         assert_eq!(state.identity_and_attempt().0, Some(7));
         assert_eq!(state.identity_and_attempt().1, 2);
         assert_eq!(state.offset, 2);
-        assert_eq!(state.attempt, AttemptResult::UnknownAfterWrite { offset: 2, length: 2 });
+        assert_eq!(
+            state.attempt,
+            AttemptResult::UnknownAfterWrite {
+                offset: 2,
+                length: 2
+            }
+        );
         Ok(())
     }
 
@@ -224,9 +365,18 @@ mod tests {
         writer.pending(2)?;
         assert_eq!(writer.remaining()?, 2);
         drop(writer);
-        let state = match receiver.take(9) { Ok(state) => state, Err(_) => return Err(AdmissionError::Mismatch) };
+        let state = match receiver.take(9) {
+            Ok(state) => state,
+            Err(_) => return Err(AdmissionError::Mismatch),
+        };
         assert_eq!(state.offset, 0);
-        assert_eq!(state.attempt, AttemptResult::Pending { offset: 0, length: 2 });
+        assert_eq!(
+            state.attempt,
+            AttemptResult::Pending {
+                offset: 0,
+                length: 2
+            }
+        );
         Ok(())
     }
 
@@ -244,7 +394,10 @@ mod tests {
         drop(held);
         assert!(writer.offer(b"x").is_err());
         drop(writer);
-        let state = match receiver.take(11) { Ok(state) => state, Err(_) => return Err(AdmissionError::Mismatch) };
+        let state = match receiver.take(11) {
+            Ok(state) => state,
+            Err(_) => return Err(AdmissionError::Mismatch),
+        };
         assert!(state.has_unknown_outcome());
         assert_eq!(state.retained_segment(), (1, 0));
         Ok(())
@@ -267,7 +420,10 @@ mod tests {
             assert!(writer.offer(b"abc").is_err());
             assert!(writer.stage(b"abc").is_err());
             drop(writer);
-            let state = match receiver.take(13) { Ok(state) => state, Err(_) => return Err(AdmissionError::Mismatch) };
+            let state = match receiver.take(13) {
+                Ok(state) => state,
+                Err(_) => return Err(AdmissionError::Mismatch),
+            };
             assert!(state.has_unknown_outcome());
             assert!(state.matches_retained_segment(b"abc"));
             assert_eq!(state.retained_segment(), (3, 0));
