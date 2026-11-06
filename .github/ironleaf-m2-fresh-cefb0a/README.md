@@ -1,0 +1,3 @@
+# Draft shared-source qualification
+
+Source 6b5fb221247b900487ca599dded1d71c905fe199, tree 39621b5baa97da781f0e4afc8dcb3e70774e5d1d. The 42 batches cover 77 selected cases: 66 existing and 11 synthetic shared-owner/profile cases. The two native-http connection-generation allocator cases are deferred to a separately qualified OpenSSL workflow. Each batch is validated before the next begins. The workflow retains workspace all-target check, strict Clippy/fmt, and scratch-auth locked all-target check. No full suite, reference run, authenticated multiplayer, real-client acceptance, deployment or parity claim. Draft source only; no run or publication.
