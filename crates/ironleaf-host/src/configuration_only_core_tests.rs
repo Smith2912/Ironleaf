@@ -1,8 +1,14 @@
 use super::*;
-use ironleaf_java::{configuration::ConfigurationLimits, configuration_exchange::ExchangeLimits,
- configuration_frame::CandidateConfigurationPayload, configuration_nested::{self, NestedLimits}};
+use ironleaf_java::{
+    configuration::ConfigurationLimits,
+    configuration_exchange::ExchangeLimits,
+    configuration_frame::CandidateConfigurationPayload,
+    configuration_nested::{self, NestedLimits},
+};
 use ironleaf_nbt::NbtLimits;
-fn show(e: impl core::fmt::Debug) -> String { format!("{e:?}") }
+fn show(e: impl core::fmt::Debug) -> String {
+    format!("{e:?}")
+}
 fn exchange_limits() -> ExchangeLimits {
     ExchangeLimits {
         frame: FrameLimits {
@@ -53,19 +59,34 @@ fn exchange() -> Result<ConfigurationExchange, String> {
 
 struct Script;
 impl CandidateTransport for Script {
-    fn read(&mut self, _: &mut [u8]) -> Result<ReadResult, TransportFault> { Ok(ReadResult::Pending) }
-    fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> { Ok(WriteResult::Pending) }
+    fn read(&mut self, _: &mut [u8]) -> Result<ReadResult, TransportFault> {
+        Ok(ReadResult::Pending)
+    }
+    fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> {
+        Ok(WriteResult::Pending)
+    }
 }
 impl BoundedTransport for Script {
-    fn begin_play(&mut self) -> Result<(), TransportFault> { Ok(()) }
-    fn before_action(&mut self) -> Result<(), TransportFault> { Ok(()) }
+    fn begin_play(&mut self) -> Result<(), TransportFault> {
+        Ok(())
+    }
+    fn before_action(&mut self) -> Result<(), TransportFault> {
+        Ok(())
+    }
 }
 #[test]
 fn core_preparation_retains_fence_and_exact_tail_without_io() -> Result<(), String> {
     let (fence, resolver) = host_terminal_pair();
     let plan = GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?;
-    let state = VacantFencedCore::reserve().fill(FencedCoreInputs { transport: Script, configuration: exchange()?, policy: SessionPolicy::Diagnostic,
-        deadline: Instant::now() + Duration::from_secs(10), tail: RetainedLoginTail::new([5; 4096], 4, 7), plan: Some(plan), fence });
+    let state = VacantFencedCore::reserve().fill(FencedCoreInputs {
+        transport: Script,
+        configuration: exchange()?,
+        policy: SessionPolicy::Diagnostic,
+        deadline: Instant::now() + Duration::from_secs(10),
+        tail: RetainedLoginTail::new([5; 4096], 4, 7),
+        plan: Some(plan),
+        fence,
+    });
     let core = state.prepare().map_err(|f| show(f.error()))?;
     assert_eq!(core.core.input, [5, 5, 5]);
     assert_eq!(core.core.bytes, 3);
@@ -76,15 +97,48 @@ fn core_preparation_retains_fence_and_exact_tail_without_io() -> Result<(), Stri
 }
 #[test]
 fn invalid_tail_or_missing_plan_retains_actual_inputs() -> Result<(), String> {
-    for (tail, plan) in [(RetainedLoginTail::new([1; 4096], 8, 4), true),
-                          (RetainedLoginTail::new([2; 4096], 0, 1), false)] {
+    for (tail, plan) in [
+        (RetainedLoginTail::new([1; 4096], 8, 4), true),
+        (RetainedLoginTail::new([2; 4096], 0, 1), false),
+    ] {
         let (fence, resolver) = host_terminal_pair();
-        let plan = if plan { Some(GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?) } else { None };
-        let state = VacantFencedCore::reserve().fill(FencedCoreInputs { transport: Script, configuration: exchange()?, policy: SessionPolicy::Diagnostic,
-            deadline: Instant::now() + Duration::from_secs(10), tail, plan, fence });
-        let mut failure = match state.prepare() { Err(f) => f, Ok(_) => return Err("invalid input accepted".into()) };
-        assert!(Arc::ptr_eq(&failure.slot.as_ref().as_ref().ok_or("lost state")?.fence.identity, &resolver.identity));
-        assert!(failure.slot.as_ref().as_ref().ok_or("lost state")?.input.is_empty());
+        let plan = if plan {
+            Some(GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?)
+        } else {
+            None
+        };
+        let state = VacantFencedCore::reserve().fill(FencedCoreInputs {
+            transport: Script,
+            configuration: exchange()?,
+            policy: SessionPolicy::Diagnostic,
+            deadline: Instant::now() + Duration::from_secs(10),
+            tail,
+            plan,
+            fence,
+        });
+        let mut failure = match state.prepare() {
+            Err(f) => f,
+            Ok(_) => return Err("invalid input accepted".into()),
+        };
+        assert!(Arc::ptr_eq(
+            &failure
+                .slot
+                .as_ref()
+                .as_ref()
+                .ok_or("lost state")?
+                .fence
+                .identity,
+            &resolver.identity
+        ));
+        assert!(
+            failure
+                .slot
+                .as_ref()
+                .as_ref()
+                .ok_or("lost state")?
+                .input
+                .is_empty()
+        );
         let (_, wrong) = host_terminal_pair();
         assert!(!failure.stop_local(&wrong));
         assert!(failure.stop_local(&resolver));
@@ -99,9 +153,13 @@ fn core_poll_never_mints_play_and_failure_retains_fence() -> Result<(), String> 
     let (fence, resolver) = host_terminal_pair();
     let plan = GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?;
     let state = VacantFencedCore::reserve().fill(FencedCoreInputs {
-        transport: Script, configuration: exchange()?, policy: SessionPolicy::Diagnostic,
+        transport: Script,
+        configuration: exchange()?,
+        policy: SessionPolicy::Diagnostic,
         deadline: Instant::now() + Duration::from_secs(10),
-        tail: RetainedLoginTail::new([0; 4096], 0, 0), plan: Some(plan), fence,
+        tail: RetainedLoginTail::new([0; 4096], 0, 0),
+        plan: Some(plan),
+        fence,
     });
     let mut core = state.prepare().map_err(|f| show(f.error()))?;
     let _ = core.poll().map_err(show)?;
