@@ -356,22 +356,23 @@ impl SharedV2ResumeFailure {
 pub fn open_resume_v2(
     inputs: SharedV2Inputs,
     epoch: u64,
-) -> Result<ResumeBundleV2, SharedV2ResumeFailure> {
-    let (owner, loaded) =
-        V2Store::open(inputs, Some(epoch)).map_err(|error| SharedV2ResumeFailure {
+) -> Result<ResumeBundleV2, Box<SharedV2ResumeFailure>> {
+    let (owner, loaded) = V2Store::open(inputs, Some(epoch)).map_err(|error| {
+        Box::new(SharedV2ResumeFailure {
             open: Some(error),
             missing_owner: None,
-        })?;
+        })
+    })?;
     match loaded {
         Some((record, receipt)) => Ok(ResumeBundleV2 {
             owner,
             record,
             receipt,
         }),
-        None => Err(SharedV2ResumeFailure {
+        None => Err(Box::new(SharedV2ResumeFailure {
             open: None,
             missing_owner: Some(owner),
-        }),
+        })),
     }
 }
 impl FreshSharedV2 {

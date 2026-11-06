@@ -1,5 +1,6 @@
 //! Inactive typed shared checkpoint owner. No listener, authentication or migration.
 //! Boxed error allocation may abort on OOM; no in-memory custody is claimed then.
+#[path = "shared_alpha_v2.rs"]
 pub mod shared_alpha_v2;
 use super::checkpoint_io::{self, CheckpointError, Fault, HEADER, Namespace};
 use super::{CommitReport, Durability, HostError, HostStore, LOCK_NAME, directory_durability};
