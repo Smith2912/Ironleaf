@@ -33,7 +33,7 @@ fn content() -> ContainerContent {
 }
 fn new_peer() -> Result<HostPeerProtocol, String> {
     HostPeerInitialization::reserve(None)
-        .expect("history")
+        .map_err(show)?
         .initial_player(content(), inventory_limits(), gameplay_limits())
         .map_err(show)
 }
