@@ -1,15 +1,17 @@
 //! Original bounded chunk rendering helpers; no authentication or output grant.
 #[cfg(feature = "shared-snapshot-renderer")]
 use crate::edit_owner::MAXIMUM_STAGED_WORLD_ENTRIES;
-use crate::section_projection::{ProjectionCredits, ProjectionError};
 #[cfg(feature = "shared-snapshot-renderer")]
-use ironleaf_java::chunk_semantics::encode_uniform_light;
+use crate::section_projection::ProjectionCredits;
+use crate::section_projection::ProjectionError;
+#[cfg(feature = "shared-snapshot-renderer")]
+use ironleaf_java::{chunk_semantics::encode_uniform_light, core_profile::CandidateCoreProfile};
 use ironleaf_java::{
     chunk_semantics::{
         ChunkGeometry, LightInput, SemanticError, SemanticLimits, encode_heightmaps, encode_light,
         pack_heightmap,
     },
-    core_profile::{CandidateCoreProfile, CoreProfileError, ScopedId},
+    core_profile::{CoreProfileError, ScopedId},
     section_wire::{SectionError, SectionInput, SectionLimits, encode_section},
 };
 use ironleaf_model::{BlockState, ChunkPos};
@@ -21,8 +23,11 @@ pub const CHUNK_COMPARISONS: usize = 196_608;
 pub const FINITE_CHUNK_COMPARISONS: usize = CHUNK_CELLS * 14;
 // Air/one finite solid indirect4 plus singleton biome0; all24 sections present.
 const MAXIMUM_SECTION_BYTES: usize = 2058;
+#[cfg(feature = "shared-snapshot-renderer")]
 const HEIGHTMAP_BYTES: usize = 895;
+#[cfg(feature = "shared-snapshot-renderer")]
 const LIGHT_BYTES: usize = 53_314;
+#[cfg(feature = "shared-snapshot-renderer")]
 const MINIMUM_OUTPUT_BYTES: usize = 8 + HEIGHTMAP_BYTES + 2 + 24 * 8 + 1 + LIGHT_BYTES;
 
 #[derive(Debug, Clone, Copy)]
