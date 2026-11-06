@@ -38,7 +38,9 @@ pub struct DeclaredAdmission {
 #[derive(Clone)]
 pub(crate) struct ControlledPlanBinding(std::rc::Rc<()>);
 impl ControlledPlanBinding {
-    pub(crate) fn same(&self, other: &Self) -> bool { std::rc::Rc::ptr_eq(&self.0, &other.0) }
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
 }
 struct OriginalSessionContext {
     window: crate::session_window::SessionWindow,
@@ -170,7 +172,9 @@ where
 
 /// Unforgeable within sibling modules: only this module creates this checked
 /// move after real membership, resident, factory, and original-window checks.
-pub(crate) struct CheckedConfigAck<'a, 'r> { parts: CheckedConfigAckParts<'a, 'r> }
+pub(crate) struct CheckedConfigAck<'a, 'r> {
+    parts: CheckedConfigAckParts<'a, 'r>,
+}
 pub(crate) struct CheckedConfigAckParts<'a, 'r> {
     pub(crate) session: ironleaf_auth_admission_candidate::BoundedSessionOwner<'a>,
     pub(crate) configuration: ConfigurationExchange,
@@ -188,19 +192,48 @@ pub(crate) struct CheckedConfigAckParts<'a, 'r> {
     pub(crate) credits_comparisons: usize,
 }
 impl<'a, 'r> CheckedConfigAck<'a, 'r> {
-    pub(crate) fn into_parts(self) -> CheckedConfigAckParts<'a, 'r> { self.parts }
+    pub(crate) fn into_parts(self) -> CheckedConfigAckParts<'a, 'r> {
+        self.parts
+    }
 }
 
 fn captured_window_matches(
-    expected_deadline: Instant, expected_policy: ironleaf_session_policy::SessionPolicy,
-    actual_deadline: Instant, actual_policy: ironleaf_session_policy::SessionPolicy,
-) -> bool { expected_deadline == actual_deadline && expected_policy == actual_policy }
+    expected_deadline: Instant,
+    expected_policy: ironleaf_session_policy::SessionPolicy,
+    actual_deadline: Instant,
+    actual_policy: ironleaf_session_policy::SessionPolicy,
+) -> bool {
+    expected_deadline == actual_deadline && expected_policy == actual_policy
+}
+
+/// Only the capsule can construct this checked install request. It carries
+/// structural custody references, not identity or authentication evidence.
+pub(crate) struct CheckedAdmissionInstall<'s> {
+    source: &'s mut CallerOwnedAdmission,
+    arm: &'s crate::controlled_resident_loop::ReleaseArm,
+    stop: Option<&'s Cancellation>,
+}
+impl<'s> CheckedAdmissionInstall<'s> {
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        &'s mut CallerOwnedAdmission,
+        &'s crate::controlled_resident_loop::ReleaseArm,
+        Option<&'s Cancellation>,
+    ) {
+        (self.source, self.arm, self.stop)
+    }
+}
+
+// A one-shot reservation token, not identity or authentication evidence.
+struct ResidentReservationAvailable;
 
 /// Caller-owned pre-authentication inputs and exact acquisition result.
 /// It must live outside any future borrowing it; Drop is not settlement.
 #[must_use = "pre-authentication resources remain in caller custody"]
 pub(crate) struct ConfigOnlyPreAuthCapsule<'a, 'r> {
     binding: crate::session_loop::ControlledPlanBinding,
+    resident_reservation: Option<ResidentReservationAvailable>,
     whole_deadline: Instant,
     auth_deadline: Instant,
     policy: ironleaf_session_policy::SessionPolicy,
@@ -226,27 +259,100 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
     ) -> Self {
         let (receiver, arm) = crate::controlled_resident_loop::channel(whole_deadline);
         let (reservations, ack, phase) = crate::session_pipeline::reserve_config_only_parts();
-        Self { binding, whole_deadline, auth_deadline, policy, configuration: Some(configuration), plan: Some(plan), reservations: Some(reservations),
-            ack: Some(ack), phase: Some(phase), arm: Some(arm), receiver: Some(receiver), session: None, capture_error: None }
+        Self {
+            binding,
+            resident_reservation: Some(ResidentReservationAvailable),
+            whole_deadline,
+            auth_deadline,
+            policy,
+            configuration: Some(configuration),
+            plan: Some(plan),
+            reservations: Some(reservations),
+            ack: Some(ack),
+            phase: Some(phase),
+            arm: Some(arm),
+            receiver: Some(receiver),
+            session: None,
+            capture_error: None,
+        }
     }
     /// Bind the actual resident to this exact reserved arm before admission.
-    pub(crate) fn reserve_resident(&self, resident: &mut crate::survival_session::ResidentSurvivalSession) -> Result<(), crate::survival_session::SessionError> {
-        let arm = self.arm.as_ref().ok_or(crate::survival_session::SessionError::Policy)?;
-        resident.reserve_release_arm(arm)
+    pub(crate) fn reserve_resident(
+        &mut self,
+        resident: &mut crate::survival_session::ResidentSurvivalSession,
+    ) -> Result<(), crate::survival_session::SessionError> {
+        if self.resident_reservation.is_none() {
+            return Err(crate::survival_session::SessionError::Policy);
+        }
+        let arm = self
+            .arm
+            .as_ref()
+            .ok_or(crate::survival_session::SessionError::Policy)?;
+        if !self
+            .receiver
+            .as_ref()
+            .is_some_and(|receiver| receiver.matches_arm(arm))
+            || !arm.is_reserved()
+        {
+            return Err(crate::survival_session::SessionError::Policy);
+        }
+        // Failed reservation leaves the token and actual resident unchanged.
+        resident.reserve_release_arm(arm)?;
+        self.resident_reservation = None;
+        Ok(())
     }
-    pub(crate) fn arm(&self) -> Option<&crate::controlled_resident_loop::ReleaseArm> { self.arm.as_ref() }
-    pub(crate) fn matches_binding(&self, binding: &crate::session_loop::ControlledPlanBinding) -> bool {
+    /// Install the actual completed admission only after this capsule has
+    /// successfully reserved a resident. No raw arm escapes the capsule.
+    pub(crate) fn install_admission(
+        &self,
+        slot: &mut session_pipeline::AdmissionSlot,
+        source: &mut CallerOwnedAdmission,
+        stop: Option<&Cancellation>,
+    ) -> bool {
+        if self.resident_reservation.is_some()
+            || !source
+                .binding
+                .as_ref()
+                .is_some_and(|binding| self.binding.same(binding))
+        {
+            return false;
+        }
+        let Some(arm) = self.arm.as_ref() else {
+            return false;
+        };
+        if !arm.is_reserved()
+            || !self
+                .receiver
+                .as_ref()
+                .is_some_and(|receiver| receiver.matches_arm(arm))
+        {
+            return false;
+        }
+        slot.install_completed(CheckedAdmissionInstall { source, arm, stop })
+    }
+    pub(crate) fn matches_binding(
+        &self,
+        binding: &crate::session_loop::ControlledPlanBinding,
+    ) -> bool {
         self.binding.same(binding)
     }
-    pub(crate) fn whole_deadline(&self) -> Instant { self.whole_deadline }
-    pub(crate) fn auth_deadline(&self) -> Instant { self.auth_deadline }
+    pub(crate) fn whole_deadline(&self) -> Instant {
+        self.whole_deadline
+    }
+    pub(crate) fn auth_deadline(&self) -> Instant {
+        self.auth_deadline
+    }
     pub(crate) fn matches_reserved_owner(
-        &self, binding: &std::sync::Arc<crate::controlled_resident_loop::DeliveryState>,
+        &self,
+        binding: &std::sync::Arc<crate::controlled_resident_loop::DeliveryState>,
         resident: &crate::survival_session::ResidentSurvivalSession,
     ) -> bool {
         match (self.arm.as_ref(), self.receiver.as_ref()) {
-            (Some(arm), Some(receiver)) => std::sync::Arc::ptr_eq(binding, arm.state())
-                && receiver.matches_arm(arm) && resident.matches_reserved_release_arm(arm),
+            (Some(arm), Some(receiver)) => {
+                std::sync::Arc::ptr_eq(binding, arm.state())
+                    && receiver.matches_arm(arm)
+                    && resident.matches_reserved_release_arm(arm)
+            }
             _ => false,
         }
     }
@@ -260,87 +366,181 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
         credits: &ironleaf_integration::section_projection::ProjectionCredits,
         stop: Option<&Cancellation>,
     ) -> Result<(), AdmissionError> {
-        if stop.is_some_and(Cancellation::is_cancelled) { return Err(AdmissionError::Cancelled); }
-        if Instant::now() >= self.auth_deadline { return Err(AdmissionError::Expired); }
-        if self.capture_error.is_some() || self.session.is_none()
-            || self.configuration.is_none() || self.plan.is_none()
-            || self.reservations.is_none() || self.ack.is_none()
-            || self.arm.is_none() || self.receiver.is_none()
-            || self.phase.as_ref().is_none_or(|phase| phase.is_some()) {
+        if stop.is_some_and(Cancellation::is_cancelled) {
+            return Err(AdmissionError::Cancelled);
+        }
+        if Instant::now() >= self.auth_deadline {
+            return Err(AdmissionError::Expired);
+        }
+        if self.capture_error.is_some()
+            || self.session.is_none()
+            || self.configuration.is_none()
+            || self.plan.is_none()
+            || self.reservations.is_none()
+            || self.ack.is_none()
+            || self.arm.is_none()
+            || self.receiver.is_none()
+            || self.phase.as_ref().is_none_or(|phase| phase.is_some())
+        {
             return Err(AdmissionError::Refused);
         }
         let session = self.session.as_ref().ok_or(AdmissionError::Refused)?;
         session.check()?;
         let identity = session.uuid()?;
-        if !captured_window_matches(self.whole_deadline, self.policy, session.deadline()?, session.profile()?) {
+        if !captured_window_matches(
+            self.whole_deadline,
+            self.policy,
+            session.deadline()?,
+            session.profile()?,
+        ) {
             return Err(AdmissionError::Mismatch);
         }
-        if !membership.contains(&identity) { return Err(AdmissionError::Refused); }
+        if !membership.contains(&identity) {
+            return Err(AdmissionError::Refused);
+        }
         let arm = self.arm.as_ref().ok_or(AdmissionError::Refused)?;
-        if !resident.matches_session_identity(identity) || !resident.matches_reserved_release_arm(arm)
-            || !self.receiver.as_ref().is_some_and(|receiver| receiver.matches_arm(arm)) {
+        if !resident.matches_session_identity(identity)
+            || !resident.matches_reserved_release_arm(arm)
+            || !self
+                .receiver
+                .as_ref()
+                .is_some_and(|receiver| receiver.matches_arm(arm))
+        {
             return Err(AdmissionError::Mismatch);
         }
         // Both existing qualified factories remain mandatory; no fallback IDs.
         let (_bindings, _wire) = crate::assembly::qualified_controlled_bindings()?;
         let expected = session_pipeline::qualified_controlled_configuration_plan()?;
         // The factories must not silently extend the original auth window.
-        if stop.is_some_and(Cancellation::is_cancelled) { return Err(AdmissionError::Cancelled); }
-        if Instant::now() >= self.auth_deadline { return Err(AdmissionError::Expired); }
+        if stop.is_some_and(Cancellation::is_cancelled) {
+            return Err(AdmissionError::Cancelled);
+        }
+        if Instant::now() >= self.auth_deadline {
+            return Err(AdmissionError::Expired);
+        }
         session.check()?;
-        let parts = (self.session.take(), self.configuration.take(), self.plan.take(),
-            self.reservations.take(), self.ack.take(), self.arm.take());
+        let parts = (
+            self.session.take(),
+            self.configuration.take(),
+            self.plan.take(),
+            self.reservations.take(),
+            self.ack.take(),
+            self.arm.take(),
+        );
         match parts {
-            (Some(session), Some(configuration), Some(plan), Some(reservations), Some(ack), Some(arm)) => {
+            (
+                Some(session),
+                Some(configuration),
+                Some(plan),
+                Some(reservations),
+                Some(ack),
+                Some(arm),
+            ) => {
                 let Some(phase) = self.phase.as_mut() else {
-                    self.session = Some(session); self.configuration = Some(configuration); self.plan = Some(plan);
-                    self.reservations = Some(reservations); self.ack = Some(ack); self.arm = Some(arm);
+                    self.session = Some(session);
+                    self.configuration = Some(configuration);
+                    self.plan = Some(plan);
+                    self.reservations = Some(reservations);
+                    self.ack = Some(ack);
+                    self.arm = Some(arm);
                     return Err(AdmissionError::Refused);
                 };
                 if phase.is_some() {
-                    self.session = Some(session); self.configuration = Some(configuration); self.plan = Some(plan);
-                    self.reservations = Some(reservations); self.ack = Some(ack); self.arm = Some(arm);
+                    self.session = Some(session);
+                    self.configuration = Some(configuration);
+                    self.plan = Some(plan);
+                    self.reservations = Some(reservations);
+                    self.ack = Some(ack);
+                    self.arm = Some(arm);
                     return Err(AdmissionError::Refused);
                 }
-                let checked = CheckedConfigAck { parts: CheckedConfigAckParts { session, configuration,
-                    plan, reservations, ack, arm, resident, expected, identity,
-                    auth_deadline: self.auth_deadline, whole_deadline: self.whole_deadline,
-                    policy: self.policy, credits_cells: credits.cells,
-                    credits_comparisons: credits.comparisons } };
+                let checked = CheckedConfigAck {
+                    parts: CheckedConfigAckParts {
+                        session,
+                        configuration,
+                        plan,
+                        reservations,
+                        ack,
+                        arm,
+                        resident,
+                        expected,
+                        identity,
+                        auth_deadline: self.auth_deadline,
+                        whole_deadline: self.whole_deadline,
+                        policy: self.policy,
+                        credits_cells: credits.cells,
+                        credits_comparisons: credits.comparisons,
+                    },
+                };
                 **phase = Some(session_pipeline::into_checked_ack_phase(checked));
                 Ok(())
             }
             (session, configuration, plan, reservations, ack, arm) => {
-                self.session = session; self.configuration = configuration; self.plan = plan;
-                self.reservations = reservations; self.ack = ack; self.arm = arm;
+                self.session = session;
+                self.configuration = configuration;
+                self.plan = plan;
+                self.reservations = reservations;
+                self.ack = ack;
+                self.arm = arm;
                 Err(AdmissionError::Refused)
             }
         }
     }
     /// Borrow the actual phase during ACK; dropping this future latches the
     /// phase as cancelled while the outer capsule retains all its owners.
-    pub(crate) async fn drive_ack(&mut self, stop: Option<&Cancellation>) -> Result<session_pipeline::ConfigAckOutcome, AdmissionError> {
+    pub(crate) async fn drive_ack(
+        &mut self,
+        stop: Option<&Cancellation>,
+    ) -> Result<session_pipeline::ConfigAckOutcome, AdmissionError> {
         let phase = self.phase.as_mut().ok_or(AdmissionError::Refused)?;
         session_pipeline::drive_config_ack_phase(phase, stop).await
     }
     /// Transfer phase and its exact release receiver together, once. Pre-auth
     /// refusal leaves the still-owned inputs in this capsule.
-    pub(crate) fn take_retained_result(&mut self) -> Option<crate::controlled_resident_loop::ConfigOnlyResultSlot<'r, session_pipeline::BoundedEncryptedTransport<'a>>> {
-        if self.session.is_some() || self.configuration.is_some() || self.plan.is_some()
-            || self.reservations.is_some() || self.ack.is_some() || self.arm.is_some()
-            || self.phase.as_ref().is_none_or(|phase| phase.is_none()) { return None; }
+    pub(crate) fn take_retained_result(
+        &mut self,
+    ) -> Option<
+        crate::controlled_resident_loop::ConfigOnlyResultSlot<
+            'r,
+            session_pipeline::BoundedEncryptedTransport<'a>,
+        >,
+    > {
+        if self.session.is_some()
+            || self.configuration.is_some()
+            || self.plan.is_some()
+            || self.reservations.is_some()
+            || self.ack.is_some()
+            || self.arm.is_some()
+            || self.phase.as_ref().is_none_or(|phase| phase.is_none())
+        {
+            return None;
+        }
         match (self.phase.take(), self.receiver.take()) {
-            (Some(phase), Some(receiver)) => Some(crate::controlled_resident_loop::ConfigOnlyResultSlot::new_with_receiver(phase, receiver)),
-            (phase, receiver) => { self.phase = phase; self.receiver = receiver; None }
+            (Some(phase), Some(receiver)) => Some(
+                crate::controlled_resident_loop::ConfigOnlyResultSlot::new_with_receiver(
+                    phase, receiver,
+                ),
+            ),
+            (phase, receiver) => {
+                self.phase = phase;
+                self.receiver = receiver;
+                None
+            }
         }
     }
     /// Read-only preflight: the paired configuration and plan cannot be
     /// replaced by a caller after their pre-Hello derivation.
     pub(crate) fn capture_ready(&self) -> bool {
-        self.session.is_none() && self.capture_error.is_none()
+        self.session.is_none()
+            && self.capture_error.is_none()
             && self.phase.as_ref().is_some_and(|phase| phase.is_none())
-            && self.configuration.as_ref().is_some_and(|configuration| configuration.is_initial_output_boundary())
-            && self.plan.is_some() && self.reservations.is_some() && self.ack.is_some()
+            && self
+                .configuration
+                .as_ref()
+                .is_some_and(|configuration| configuration.is_initial_output_boundary())
+            && self.plan.is_some()
+            && self.reservations.is_some()
+            && self.ack.is_some()
     }
 }
 
@@ -353,11 +553,18 @@ pub(crate) async fn capture_config_session_into<'a, 'r>(
     stop: Option<&Cancellation>,
 ) -> Result<(), AdmissionError> {
     let admission = permit.into_admission();
-    if !admission.binding.as_ref().is_some_and(|binding| capsule.matches_binding(binding))
+    if !admission
+        .binding
+        .as_ref()
+        .is_some_and(|binding| capsule.matches_binding(binding))
         || admission.declared.window.auth_deadline() != capsule.auth_deadline()
         || admission.declared.window.whole_deadline() != capsule.whole_deadline()
-    { return Err(AdmissionError::Mismatch); }
-    if !capsule.capture_ready() { return Err(AdmissionError::Refused); }
+    {
+        return Err(AdmissionError::Mismatch);
+    }
+    if !capsule.capture_ready() {
+        return Err(AdmissionError::Refused);
+    }
     let deadline = admission.declared.window.auth_deadline();
     if admission.declared.cancellation.is_cancelled() || Instant::now() >= deadline {
         capsule.capture_error = Some(AdmissionError::Expired);
@@ -365,11 +572,14 @@ pub(crate) async fn capture_config_session_into<'a, 'r>(
     }
     let result = if let Some(stop) = stop {
         match ironleaf_attempt_budget_candidate::AttemptBudget::new(deadline, stop.clone()) {
-            Ok(budget) => match budget.supervise(async {
-                let acquired = admission.owner.obtain_bounded_session().await?;
-                capsule.session = Some(acquired);
-                Ok::<(), AdmissionError>(())
-            }).await {
+            Ok(budget) => match budget
+                .supervise(async {
+                    let acquired = admission.owner.obtain_bounded_session().await?;
+                    capsule.session = Some(acquired);
+                    Ok::<(), AdmissionError>(())
+                })
+                .await
+            {
                 Ok(result) => result,
                 Err(error) => Err(session_pipeline::budget_admission_error(error)),
             },
@@ -377,11 +587,16 @@ pub(crate) async fn capture_config_session_into<'a, 'r>(
         }
     } else {
         match admission.owner.obtain_bounded_session().await {
-            Ok(acquired) => { capsule.session = Some(acquired); Ok(()) },
+            Ok(acquired) => {
+                capsule.session = Some(acquired);
+                Ok(())
+            }
             Err(error) => Err(error),
         }
     };
-    if let Err(error) = result { capsule.capture_error = Some(error); }
+    if let Err(error) = result {
+        capsule.capture_error = Some(error);
+    }
     result
 }
 
@@ -401,7 +616,12 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     session_pipeline::BoundedEncryptedTransport<'a>,
     crate::survival_session::ResidentAuthority<'r>,
 > {
-    let session_pipeline::ControlledArmAndReservations { purpose, arm, reservations, config_slot } = custody;
+    let session_pipeline::ControlledArmAndReservations {
+        purpose,
+        arm,
+        reservations,
+        config_slot,
+    } = custody;
     let session_pipeline::ControlledReservations {
         config_only,
         ack,
@@ -413,7 +633,9 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
         arm_failure,
     } = reservations;
     let (configuration, plan) = configuration_and_plan;
-    let DeclaredAdmission { owner, declared, .. } = admission;
+    let DeclaredAdmission {
+        owner, declared, ..
+    } = admission;
     let window = declared.window;
     let cancellation = &declared.cancellation;
     if let Err(error) = window.check_live(std::time::Instant::now()) {
@@ -614,10 +836,21 @@ pub(crate) struct AdmissionInput {
 
 /// A bounded pre-admission poll result; it conveys no service identity or Play readiness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OwnedAdmissionProgress { Pending, HandshakeComplete, Refused }
+pub(crate) enum OwnedAdmissionProgress {
+    Pending,
+    HandshakeComplete,
+    Refused,
+}
 /// Actual local owner location; no variant proves transport closure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RetainedAdmissionStage { Input, SetupFailure, Hello, Handshake, Orphan, Empty }
+pub(crate) enum RetainedAdmissionStage {
+    Input,
+    SetupFailure,
+    Hello,
+    Handshake,
+    Orphan,
+    Empty,
+}
 
 /// The actual socket/login and each subsequent admission owner stay here while
 /// a caller awaits between `poll_step` calls. Dropping this owner is not settlement.
@@ -637,9 +870,19 @@ pub(crate) struct CallerOwnedAdmission {
 }
 impl CallerOwnedAdmission {
     pub(crate) fn new(input: AdmissionInput) -> Self {
-        Self { input: Some(input), binding: None, declared: None, hello: None, setup_failure: None,
-            context: None, orphan_owner: None, pump: None, hello_polls: 0,
-            complete: false, error: None }
+        Self {
+            input: Some(input),
+            binding: None,
+            declared: None,
+            hello: None,
+            setup_failure: None,
+            context: None,
+            orphan_owner: None,
+            pump: None,
+            hello_polls: 0,
+            complete: false,
+            error: None,
+        }
     }
     fn refuse(&mut self, error: LaunchError) -> OwnedAdmissionProgress {
         self.error = Some(error);
@@ -648,39 +891,76 @@ impl CallerOwnedAdmission {
     /// Perform one bounded synchronous phase step. The caller retains this
     /// owner before, during and after any asynchronous scheduling wait.
     pub(crate) fn poll_step(&mut self, stop: Option<&Cancellation>) -> OwnedAdmissionProgress {
-        if self.error.is_some() { return OwnedAdmissionProgress::Refused; }
-        if stop.is_some_and(Cancellation::is_cancelled) {
-            if let Some(declared) = self.declared.as_ref() { declared.cancellation.cancel(); }
-            if let Some(hello) = self.hello.as_mut() { let _ = hello.poll_hello(); }
-            if let Some(context) = self.context.as_mut() { context.owner.transport_fault(); context.declared.cancellation.cancel(); }
-            self.complete = false;
-            return self.refuse(LaunchError::Runtime("development stop requested"));
+        if self.error.is_some() {
+            return OwnedAdmissionProgress::Refused;
         }
-        if self.complete {
-            let valid = self.context.as_ref().is_some_and(|context|
-                !context.declared.cancellation.is_cancelled()
-                    && fresh(context.declared.window.auth_deadline()).is_ok());
-            if valid { return OwnedAdmissionProgress::HandshakeComplete; }
+        if stop.is_some_and(Cancellation::is_cancelled) {
+            if let Some(declared) = self.declared.as_ref() {
+                declared.cancellation.cancel();
+            }
+            if let Some(hello) = self.hello.as_mut() {
+                let _ = hello.poll_hello();
+            }
             if let Some(context) = self.context.as_mut() {
                 context.owner.transport_fault();
                 context.declared.cancellation.cancel();
             }
             self.complete = false;
-            return self.refuse(LaunchError::Runtime("original auth deadline or cancellation refused readiness"));
+            return self.refuse(LaunchError::Runtime("development stop requested"));
+        }
+        if self.complete {
+            let valid = self.context.as_ref().is_some_and(|context| {
+                !context.declared.cancellation.is_cancelled()
+                    && fresh(context.declared.window.auth_deadline()).is_ok()
+            });
+            if valid {
+                return OwnedAdmissionProgress::HandshakeComplete;
+            }
+            if let Some(context) = self.context.as_mut() {
+                context.owner.transport_fault();
+                context.declared.cancellation.cancel();
+            }
+            self.complete = false;
+            return self.refuse(LaunchError::Runtime(
+                "original auth deadline or cancellation refused readiness",
+            ));
         }
         if let Some(input) = self.input.take() {
-            let declared = match OriginalSessionContext::new(input.started, input.auth_deadline,
-                input.whole_deadline, input.policy, &input.plan) {
+            let declared = match OriginalSessionContext::new(
+                input.started,
+                input.auth_deadline,
+                input.whole_deadline,
+                input.policy,
+                &input.plan,
+            ) {
                 Ok(declared) => declared,
-                Err(error) => { self.input = Some(input); return self.refuse(error); }
+                Err(error) => {
+                    self.input = Some(input);
+                    return self.refuse(error);
+                }
             };
-            let AdmissionInput { stream, login, plan, .. } = input;
+            let AdmissionInput {
+                stream,
+                login,
+                plan,
+                ..
+            } = input;
             let listener = ListenerSessionOwner::new();
-            match PendingSocketLogin::new_with_plan_retaining(stream, login, plan,
-                declared.cancellation.clone(), &listener) {
-                Ok(pending) => self.hello = Some(ironleaf_auth_admission_candidate::RetainedAuthTransition::new(pending)),
+            match PendingSocketLogin::new_with_plan_retaining(
+                stream,
+                login,
+                plan,
+                declared.cancellation.clone(),
+                &listener,
+            ) {
+                Ok(pending) => {
+                    self.hello = Some(
+                        ironleaf_auth_admission_candidate::RetainedAuthTransition::new(pending),
+                    )
+                }
                 Err(failure) => {
-                    self.setup_failure = Some(failure); self.declared = Some(declared);
+                    self.setup_failure = Some(failure);
+                    self.declared = Some(declared);
                     return self.refuse(LaunchError::Runtime("same-socket login custody rejected"));
                 }
             }
@@ -688,10 +968,15 @@ impl CallerOwnedAdmission {
             return OwnedAdmissionProgress::Pending;
         }
         if self.hello.is_some() {
-            let Some(declared) = self.declared.as_ref() else { return self.refuse(LaunchError::Runtime("declared owner unavailable")); };
-            if self.hello_polls >= MAXIMUM_POLLS || fresh(declared.window.auth_deadline()).is_err() {
+            let Some(declared) = self.declared.as_ref() else {
+                return self.refuse(LaunchError::Runtime("declared owner unavailable"));
+            };
+            if self.hello_polls >= MAXIMUM_POLLS || fresh(declared.window.auth_deadline()).is_err()
+            {
                 declared.cancellation.cancel();
-                if let Some(hello) = self.hello.as_mut() { let _ = hello.poll_hello(); }
+                if let Some(hello) = self.hello.as_mut() {
+                    let _ = hello.poll_hello();
+                }
                 return self.refuse(LaunchError::Runtime("introduction budget exhausted"));
             }
             self.hello_polls += 1;
@@ -707,7 +992,10 @@ impl CallerOwnedAdmission {
             let owner = match self.hello.as_mut() {
                 Some(hello) => match hello.into_auth_once() {
                     Ok(owner) => owner,
-                    Err(_) => return self.refuse(LaunchError::Runtime("same-socket auth transfer rejected")),
+                    Err(_) => {
+                        return self
+                            .refuse(LaunchError::Runtime("same-socket auth transfer rejected"));
+                    }
                 },
                 None => return self.refuse(LaunchError::Runtime("hello owner unavailable")),
             };
@@ -728,42 +1016,79 @@ impl CallerOwnedAdmission {
         let window = context.declared.window;
         let cancellation = &context.declared.cancellation;
         let step = pump.poll(Instant::now(), cancellation.is_cancelled(), || {
-            let step = context.owner.poll_io().map_err(|_| LaunchError::Runtime("retained handshake rejected"))?;
-            Ok(if step.closed { HandshakeProgress::Closed } else if step.cipher_ready {
+            let step = context
+                .owner
+                .poll_io()
+                .map_err(|_| LaunchError::Runtime("retained handshake rejected"))?;
+            Ok(if step.closed {
+                HandshakeProgress::Closed
+            } else if step.cipher_ready {
                 HandshakeProgress::Ready
-            } else { HandshakeProgress::Pending })
+            } else {
+                HandshakeProgress::Pending
+            })
         });
         match step {
             Ok(HandshakeProgress::Pending) => OwnedAdmissionProgress::Pending,
-            Ok(HandshakeProgress::Ready) if !cancellation.is_cancelled() && fresh(window.auth_deadline()).is_ok() => {
-                self.complete = true; OwnedAdmissionProgress::HandshakeComplete
+            Ok(HandshakeProgress::Ready)
+                if !cancellation.is_cancelled() && fresh(window.auth_deadline()).is_ok() =>
+            {
+                self.complete = true;
+                OwnedAdmissionProgress::HandshakeComplete
             }
-            Ok(_) => { context.owner.transport_fault(); cancellation.cancel(); self.refuse(LaunchError::Runtime("handshake did not reach cipher readiness")) }
-            Err(error) => { context.owner.transport_fault(); cancellation.cancel(); self.refuse(error) }
+            Ok(_) => {
+                context.owner.transport_fault();
+                cancellation.cancel();
+                self.refuse(LaunchError::Runtime(
+                    "handshake did not reach cipher readiness",
+                ))
+            }
+            Err(error) => {
+                context.owner.transport_fault();
+                cancellation.cancel();
+                self.refuse(error)
+            }
         }
     }
-    pub(crate) fn error(&self) -> Option<&LaunchError> { self.error.as_ref() }
+    pub(crate) fn error(&self) -> Option<&LaunchError> {
+        self.error.as_ref()
+    }
     /// In particular, stop before the first poll leaves Input owned, while a
     /// setup failure can retain an acquired lease until explicitly released.
     pub(crate) fn retained_stage(&self) -> RetainedAdmissionStage {
-        if self.input.is_some() { RetainedAdmissionStage::Input }
-        else if self.setup_failure.is_some() { RetainedAdmissionStage::SetupFailure }
-        else if self.hello.is_some() { RetainedAdmissionStage::Hello }
-        else if self.context.is_some() { RetainedAdmissionStage::Handshake }
-        else if self.orphan_owner.is_some() { RetainedAdmissionStage::Orphan }
-        else { RetainedAdmissionStage::Empty }
+        if self.input.is_some() {
+            RetainedAdmissionStage::Input
+        } else if self.setup_failure.is_some() {
+            RetainedAdmissionStage::SetupFailure
+        } else if self.hello.is_some() {
+            RetainedAdmissionStage::Hello
+        } else if self.context.is_some() {
+            RetainedAdmissionStage::Handshake
+        } else if self.orphan_owner.is_some() {
+            RetainedAdmissionStage::Orphan
+        } else {
+            RetainedAdmissionStage::Empty
+        }
     }
     /// Drop only the retained setup-failure resources locally. This is not a
     /// peer receipt or proof of OS closure and does not permit retry.
     pub(crate) fn release_failed_setup_local(&mut self) -> bool {
         match self.setup_failure.as_mut() {
-            Some(failure) => { failure.release_local(); true }
+            Some(failure) => {
+                failure.release_local();
+                true
+            }
             None => false,
         }
     }
     /// Move the exact completed admission once, only after its real handshake.
-    pub(crate) fn take_completed(&mut self, stop: Option<&Cancellation>) -> Option<DeclaredAdmission> {
-        if !self.complete || self.poll_step(stop) != OwnedAdmissionProgress::HandshakeComplete { return None; }
+    pub(crate) fn take_completed(
+        &mut self,
+        stop: Option<&Cancellation>,
+    ) -> Option<DeclaredAdmission> {
+        if !self.complete || self.poll_step(stop) != OwnedAdmissionProgress::HandshakeComplete {
+            return None;
+        }
         self.complete = false;
         let mut context = self.context.take()?;
         context.binding = self.binding.take();
@@ -775,9 +1100,14 @@ impl CallerOwnedAdmission {
 /// that the same immutable plan inputs were paired; no identity is asserted.
 #[must_use = "refused input and prepared admission require custody"]
 pub(crate) enum PairedControlledPreparation<'a, 'r> {
-    Ready { admission: CallerOwnedAdmission,
-        capsule: crate::controlled_resident_loop::ConfigOnlyPreAuthCapsule<'a, 'r> },
-    Refused { input: Box<crate::session_pipeline::ControlledSocketInput>, error: String },
+    Ready {
+        admission: CallerOwnedAdmission,
+        capsule: crate::controlled_resident_loop::ConfigOnlyPreAuthCapsule<'a, 'r>,
+    },
+    Refused {
+        input: Box<crate::session_pipeline::ControlledSocketInput>,
+        error: String,
+    },
 }
 pub(crate) fn prepare_paired_controlled<'a, 'r>(
     input: crate::session_pipeline::ControlledSocketInput,
@@ -786,22 +1116,44 @@ pub(crate) fn prepare_paired_controlled<'a, 'r>(
     let input = Box::new(input);
     let policy = input.login.policy();
     let actual_plan = match crate::assembly::controlled_session_plan(
-        input.started, input.auth_deadline, input.whole_deadline, policy,
-        &input.configuration, &input.plan,
+        input.started,
+        input.auth_deadline,
+        input.whole_deadline,
+        policy,
+        &input.configuration,
+        &input.plan,
     ) {
         Ok(plan) => plan,
         Err(error) => return PairedControlledPreparation::Refused { input, error },
     };
     let crate::session_pipeline::ControlledSocketInput {
-        stream, login, configuration, started, auth_deadline, whole_deadline, plan,
+        stream,
+        login,
+        configuration,
+        started,
+        auth_deadline,
+        whole_deadline,
+        plan,
     } = *input;
     let binding = ControlledPlanBinding(std::rc::Rc::new(()));
     let mut admission = CallerOwnedAdmission::new(AdmissionInput {
-        stream, login, plan: actual_plan, policy, started, auth_deadline, whole_deadline,
+        stream,
+        login,
+        plan: actual_plan,
+        policy,
+        started,
+        auth_deadline,
+        whole_deadline,
     });
     admission.binding = Some(binding.clone());
     let capsule = crate::controlled_resident_loop::ConfigOnlyPreAuthCapsule::new(
-        configuration, plan, auth_deadline, whole_deadline, policy, binding);
+        configuration,
+        plan,
+        auth_deadline,
+        whole_deadline,
+        policy,
+        binding,
+    );
     PairedControlledPreparation::Ready { admission, capsule }
 }
 
@@ -860,7 +1212,9 @@ pub(crate) async fn prepare_declared_admission(
     // This is the only completion point: the exact pending login above received
     // declared.cancellation, and its actual owner is paired immediately here.
     let mut context = declared.complete(owner);
-    let DeclaredAdmission { owner, declared, .. } = &mut context;
+    let DeclaredAdmission {
+        owner, declared, ..
+    } = &mut context;
     let window = declared.window;
     let cancellation = &declared.cancellation;
     // Write the actual retained challenge and process its response on this
@@ -951,8 +1305,10 @@ mod admission_preparation_tests {
     // This real native/loopback fixture is deliberately ignored until a
     // separate allocation authorizes its execution.
     fn owned_admission_fixture() -> Result<(CallerOwnedAdmission, TcpStream), String> {
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
-        let peer = TcpStream::connect(listener.local_addr().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .map_err(|e| e.to_string())?;
+        let peer = TcpStream::connect(listener.local_addr().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
         let (stream, _) = listener.accept().map_err(|e| e.to_string())?;
         let login = NativeLogin::new(ironleaf_native_offline_candidate::KeyMode::LegacyLogin1024)
             .map_err(|e| format!("{e:?}"))?;
@@ -961,15 +1317,29 @@ mod admission_preparation_tests {
         let whole_deadline = started + Duration::from_secs(20);
         let policy = SessionPolicy::Diagnostic;
         let plan = metadata_plan(policy, auth_deadline, whole_deadline)?;
-        Ok((CallerOwnedAdmission::new(AdmissionInput { stream, login, plan, policy, started,
-            auth_deadline, whole_deadline }), peer))
+        Ok((
+            CallerOwnedAdmission::new(AdmissionInput {
+                stream,
+                login,
+                plan,
+                policy,
+                started,
+                auth_deadline,
+                whole_deadline,
+            }),
+            peer,
+        ))
     }
     #[test]
     #[ignore = "requires separately authorized native and loopback fixture allocation"]
     fn stop_before_first_poll_retains_actual_input() -> Result<(), String> {
         let (mut owner, _peer) = owned_admission_fixture()?;
-        let stop = Cancellation::new(); stop.cancel();
-        assert_eq!(owner.poll_step(Some(&stop)), OwnedAdmissionProgress::Refused);
+        let stop = Cancellation::new();
+        stop.cancel();
+        assert_eq!(
+            owner.poll_step(Some(&stop)),
+            OwnedAdmissionProgress::Refused
+        );
         assert_eq!(owner.retained_stage(), RetainedAdmissionStage::Input);
         assert!(owner.take_completed(Some(&stop)).is_none());
         assert!(!owner.release_failed_setup_local());
@@ -978,9 +1348,15 @@ mod admission_preparation_tests {
     #[test]
     #[ignore = "requires separately authorized native and loopback fixture allocation"]
     fn dropping_borrowing_wait_retains_actual_hello_owner() -> Result<(), String> {
-        use std::{future::Future, sync::Arc, task::{Context, Poll, Wake, Waker}};
+        use std::{
+            future::Future,
+            sync::Arc,
+            task::{Context, Poll, Wake, Waker},
+        };
         struct Noop;
-        impl Wake for Noop { fn wake(self: Arc<Self>) {} }
+        impl Wake for Noop {
+            fn wake(self: Arc<Self>) {}
+        }
         let (mut owner, _peer) = owned_admission_fixture()?;
         let mut run = Box::pin(async {
             let progress = owner.poll_step(None);
@@ -999,9 +1375,24 @@ mod admission_preparation_tests {
     #[test]
     fn captured_window_requires_the_original_policy_and_deadline() {
         let deadline = Instant::now() + Duration::from_secs(10);
-        assert!(captured_window_matches(deadline, SessionPolicy::Diagnostic, deadline, SessionPolicy::Diagnostic));
-        assert!(!captured_window_matches(deadline, SessionPolicy::Diagnostic, deadline + Duration::from_nanos(1), SessionPolicy::Diagnostic));
-        assert!(!captured_window_matches(deadline, SessionPolicy::Diagnostic, deadline, SessionPolicy::Railway60));
+        assert!(captured_window_matches(
+            deadline,
+            SessionPolicy::Diagnostic,
+            deadline,
+            SessionPolicy::Diagnostic
+        ));
+        assert!(!captured_window_matches(
+            deadline,
+            SessionPolicy::Diagnostic,
+            deadline + Duration::from_nanos(1),
+            SessionPolicy::Diagnostic
+        ));
+        assert!(!captured_window_matches(
+            deadline,
+            SessionPolicy::Diagnostic,
+            deadline,
+            SessionPolicy::Railway60
+        ));
     }
 
     #[test]
@@ -1119,7 +1510,9 @@ pub(crate) async fn run(
         stop,
     )
     .await?;
-    let DeclaredAdmission { owner, declared, .. } = &mut context;
+    let DeclaredAdmission {
+        owner, declared, ..
+    } = &mut context;
     let window = declared.window;
     let cancellation = &declared.cancellation;
     // Authentication and ACK are supervised internally over borrowed state;

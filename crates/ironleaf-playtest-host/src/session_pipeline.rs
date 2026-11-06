@@ -170,14 +170,19 @@ pub struct TakenNativeCustody {
 }
 impl TakenNativeCustody {
     pub(crate) fn matches_configuration<T: ironleaf_java::driver::BoundedTransport>(
-        &self, core: &ironleaf_host::diagnostic_connection::ConfigurationOnly<T>,
+        &self,
+        core: &ironleaf_host::diagnostic_connection::ConfigurationOnly<T>,
     ) -> bool {
         self.generation.is_some_and(|generation| generation != 0)
             && self.identity.is_some()
             && core.matches_terminal_resolver(&self.resolver)
     }
-    pub(crate) fn matches_resident(&self, resident: &crate::survival_session::ResidentSurvivalSession) -> bool {
-        self.identity.is_some_and(|identity| resident.matches_session_identity(identity))
+    pub(crate) fn matches_resident(
+        &self,
+        resident: &crate::survival_session::ResidentSurvivalSession,
+    ) -> bool {
+        self.identity
+            .is_some_and(|identity| resident.matches_session_identity(identity))
     }
 }
 pub use crate::controlled_resident_loop::{ConfigOnlyPreattached, ConfigOnlyResultSlot};
@@ -303,7 +308,13 @@ impl std::fmt::Debug for ControlledPreAuthorityCustody {
             )
             .field("arm_retained", &self.arm.is_some())
             .field("purpose", &self.purpose)
-            .field("expected_configuration", &self.expected_configuration.as_ref().map(GuardedConfigurationPlan::retained_lengths))
+            .field(
+                "expected_configuration",
+                &self
+                    .expected_configuration
+                    .as_ref()
+                    .map(GuardedConfigurationPlan::retained_lengths),
+            )
             .field("error", &self.error)
             .field("credits_cells", &self.credits_cells)
             .field("credits_comparisons", &self.credits_comparisons)
@@ -353,8 +364,12 @@ impl<A: ironleaf_host::session_authority::SessionAuthority> std::fmt::Debug
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ConfigurationRetained(_) => f.write_str("ConfigurationRetained { custody: retained }"),
-            Self::ConfigurationCompleted => f.write_str("ConfigurationCompleted { outer_slot: held }"),
+            Self::ConfigurationRetained(_) => {
+                f.write_str("ConfigurationRetained { custody: retained }")
+            }
+            Self::ConfigurationCompleted => {
+                f.write_str("ConfigurationCompleted { outer_slot: held }")
+            }
             Self::PreAuthority(custody) => f.debug_tuple("PreAuthority").field(custody).finish(),
             Self::ArmBorrow(custody) => f.debug_tuple("ArmBorrow").field(custody).finish(),
             Self::Unstarted(custody) => f.debug_tuple("Unstarted").field(custody).finish(),
@@ -528,20 +543,34 @@ pub struct BoundedEncryptedTransport<'a> {
     failure_witness: TransportFailureWitness,
 }
 #[derive(Clone)]
-pub struct CipherUsageWitness(Rc<Cell<Option<ironleaf_native_offline_candidate::NativeDuplexUsage>>>);
+pub struct CipherUsageWitness(
+    Rc<Cell<Option<ironleaf_native_offline_candidate::NativeDuplexUsage>>>,
+);
 impl CipherUsageWitness {
     /// No value means no actual session usage has yet been observed.
     pub fn get(&self) -> Option<ironleaf_native_offline_candidate::NativeDuplexUsage> {
         self.0.get()
     }
-    fn reserve() -> Self { Self(Rc::new(Cell::new(None))) }
-    fn initialize(&self, usage: ironleaf_native_offline_candidate::NativeDuplexUsage) -> Result<(), AdmissionError> {
-        if self.0.get().is_some() { return Err(AdmissionError::Mismatch); }
+    fn reserve() -> Self {
+        Self(Rc::new(Cell::new(None)))
+    }
+    fn initialize(
+        &self,
+        usage: ironleaf_native_offline_candidate::NativeDuplexUsage,
+    ) -> Result<(), AdmissionError> {
+        if self.0.get().is_some() {
+            return Err(AdmissionError::Mismatch);
+        }
         self.0.set(Some(usage));
         Ok(())
     }
-    fn update(&self, usage: ironleaf_native_offline_candidate::NativeDuplexUsage) -> Result<(), AdmissionError> {
-        if self.0.get().is_none() { return Err(AdmissionError::Refused); }
+    fn update(
+        &self,
+        usage: ironleaf_native_offline_candidate::NativeDuplexUsage,
+    ) -> Result<(), AdmissionError> {
+        if self.0.get().is_none() {
+            return Err(AdmissionError::Refused);
+        }
         self.0.set(Some(usage));
         Ok(())
     }
@@ -625,7 +654,9 @@ impl BoundedEncryptedTransport<'_> {
         window: crate::session_window::SessionWindow,
     ) -> Result<(CipherUsageWitness, TransportFailureWitness), crate::launch::LaunchError> {
         if self.usage_witness.get().is_none() {
-            return Err(crate::launch::LaunchError::Runtime("cipher usage unavailable"));
+            return Err(crate::launch::LaunchError::Runtime(
+                "cipher usage unavailable",
+            ));
         }
         self.session
             .deadline()
@@ -903,7 +934,9 @@ fn login_limits() -> LoginLimits {
     }
 }
 
-pub(crate) fn budget_admission_error(error: ironleaf_attempt_budget_candidate::BudgetError) -> AdmissionError {
+pub(crate) fn budget_admission_error(
+    error: ironleaf_attempt_budget_candidate::BudgetError,
+) -> AdmissionError {
     match error {
         ironleaf_attempt_budget_candidate::BudgetError::InvalidDeadline => AdmissionError::Input,
         ironleaf_attempt_budget_candidate::BudgetError::Cancelled => AdmissionError::Cancelled,
@@ -963,17 +996,31 @@ pub(crate) struct ConfigOnlyReservations<'a, 'r> {
     usage: CipherUsageWitness,
     failure: TransportFailureWitness,
 }
-pub(crate) type ConfigOnlyPhaseSlot<'a, 'r> = Box<Option<ConfigOnlyPhase<'r, BoundedEncryptedTransport<'a>>>>;
+pub(crate) type ConfigOnlyPhaseSlot<'a, 'r> =
+    Box<Option<ConfigOnlyPhase<'r, BoundedEncryptedTransport<'a>>>>;
 
 /// Reserve the exact config-only native/host/ACK parts together, before I/O.
-pub(crate) fn reserve_config_only_parts<'a, 'r>() -> (ConfigOnlyReservations<'a, 'r>, Box<AckTransfer>, ConfigOnlyPhaseSlot<'a, 'r>) {
+pub(crate) fn reserve_config_only_parts<'a, 'r>() -> (
+    ConfigOnlyReservations<'a, 'r>,
+    Box<AckTransfer>,
+    ConfigOnlyPhaseSlot<'a, 'r>,
+) {
     let (writer, receiver) = native_output_custody::pair();
     let (fence, resolver) = ironleaf_host::diagnostic_connection::host_terminal_pair();
-    (ConfigOnlyReservations {
-        host: ironleaf_host::diagnostic_connection::VacantFencedCore::reserve(),
-        owner: None, writer, receiver, fence, resolver,
-        usage: CipherUsageWitness::reserve(), failure: TransportFailureWitness::default(),
-    }, AckTransfer::vacant(), Box::new(None))
+    (
+        ConfigOnlyReservations {
+            host: ironleaf_host::diagnostic_connection::VacantFencedCore::reserve(),
+            owner: None,
+            writer,
+            receiver,
+            fence,
+            resolver,
+            usage: CipherUsageWitness::reserve(),
+            failure: TransportFailureWitness::default(),
+        },
+        AckTransfer::vacant(),
+        Box::new(None),
+    )
 }
 
 pub(crate) struct ControlledReservations<'a, 'r> {
@@ -1014,7 +1061,10 @@ impl<'a, 'r> ControlledReservations<'a, 'r> {
             reservations.config_only = Some(ConfigOnlyReservations {
                 host: ironleaf_host::diagnostic_connection::VacantFencedCore::reserve(),
                 owner: Some(Box::new(None)),
-                writer, receiver, fence, resolver,
+                writer,
+                receiver,
+                fence,
+                resolver,
                 usage: CipherUsageWitness::reserve(),
                 failure: TransportFailureWitness::default(),
             });
@@ -1023,7 +1073,10 @@ impl<'a, 'r> ControlledReservations<'a, 'r> {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ControlledPurpose { Legacy, ConfigurationOnly }
+pub enum ControlledPurpose {
+    Legacy,
+    ConfigurationOnly,
+}
 pub(crate) struct ControlledArmAndReservations<'a, 'r, 'q> {
     pub purpose: ControlledPurpose,
     pub arm: Option<crate::controlled_resident_loop::ReleaseArm>,
@@ -1248,20 +1301,62 @@ pub(crate) struct ConfigOnlyHostBuildFailure<'r, T: ironleaf_java::driver::Bound
 pub(crate) fn into_checked_ack_phase<'a, 'r>(
     checked: crate::session_loop::CheckedConfigAck<'a, 'r>,
 ) -> ConfigOnlyPhase<'r, BoundedEncryptedTransport<'a>> {
-    let crate::session_loop::CheckedConfigAckParts { session, configuration, plan, reservations,
-        ack, arm, resident, expected, identity, auth_deadline, whole_deadline, policy,
-        credits_cells, credits_comparisons } = checked.into_parts();
-    let ConfigOnlyReservations { host, owner: _, writer, receiver, fence, resolver, usage, failure } = reservations;
+    let crate::session_loop::CheckedConfigAckParts {
+        session,
+        configuration,
+        plan,
+        reservations,
+        ack,
+        arm,
+        resident,
+        expected,
+        identity,
+        auth_deadline,
+        whole_deadline,
+        policy,
+        credits_cells,
+        credits_comparisons,
+    } = checked.into_parts();
+    let ConfigOnlyReservations {
+        host,
+        owner: _,
+        writer,
+        receiver,
+        fence,
+        resolver,
+        usage,
+        failure,
+    } = reservations;
     let transport = BoundedEncryptedTransport {
-        session, login_seal: None, pending: writer,
-        terminal_receiver: Cell::new(Some((receiver, resolver))), pending_writes: 0,
-        usage_witness: usage, failure_witness: failure,
+        session,
+        login_seal: None,
+        pending: writer,
+        terminal_receiver: Cell::new(Some((receiver, resolver))),
+        pending_writes: 0,
+        usage_witness: usage,
+        failure_witness: failure,
     };
     ConfigOnlyPhase::AckPending(ConfigOnlyAckFailure {
-        ack_owner: NativeAckOwner { transport, transfer: ack }, configuration, expected,
-        fence, host_slot: host, arm, resident, plan, auth_deadline,
-        expected_window: Some((whole_deadline, policy)), deadline: None, policy: None,
-        uuid: identity, taken: None, error: None, credits_cells, credits_comparisons,
+        ack_owner: NativeAckOwner {
+            transport,
+            transfer: ack,
+        },
+        configuration,
+        expected,
+        fence,
+        host_slot: host,
+        arm,
+        resident,
+        plan,
+        auth_deadline,
+        expected_window: Some((whole_deadline, policy)),
+        deadline: None,
+        policy: None,
+        uuid: identity,
+        taken: None,
+        error: None,
+        credits_cells,
+        credits_comparisons,
     })
 }
 pub(crate) struct AckTransfer {
@@ -1272,7 +1367,12 @@ pub(crate) struct AckTransfer {
 }
 impl AckTransfer {
     fn vacant() -> Box<Self> {
-        Box::new(Self { frame: Vec::new(), written: 0, ack: [0; SEGMENT], ack_len: 0 })
+        Box::new(Self {
+            frame: Vec::new(),
+            written: 0,
+            ack: [0; SEGMENT],
+            ack_len: 0,
+        })
     }
     fn step(
         &mut self,
@@ -1344,7 +1444,9 @@ impl Drop for ConfigAckPollGuard<'_, '_, '_> {
     fn drop(&mut self) {
         if !self.settled {
             if let Some(ConfigOnlyPhase::AckPending(state)) = self.phase.as_mut() {
-                if state.error.is_none() { state.error = Some(AdmissionError::Cancelled); }
+                if state.error.is_none() {
+                    state.error = Some(AdmissionError::Cancelled);
+                }
             }
         }
     }
@@ -1352,67 +1454,103 @@ impl Drop for ConfigAckPollGuard<'_, '_, '_> {
 /// Drive the same preallocated actual phase. Errors and cancellation remain in
 /// its outer owner; no retry, delivery or Ready is inferred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConfigAckOutcome { Prepared, HostBuildRefused }
+pub(crate) enum ConfigAckOutcome {
+    Prepared,
+    HostBuildRefused,
+}
 pub(crate) async fn drive_config_ack_phase<'a, 'r>(
     phase: &mut ConfigOnlyPhaseSlot<'a, 'r>,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
 ) -> Result<ConfigAckOutcome, AdmissionError> {
     let auth_deadline = match phase.as_mut() {
         Some(ConfigOnlyPhase::AckPending(state)) if state.error.is_none() => state.auth_deadline,
-        Some(ConfigOnlyPhase::AckPending(state)) => return Err(state.error.unwrap_or(AdmissionError::Refused)),
+        Some(ConfigOnlyPhase::AckPending(state)) => {
+            return Err(state.error.unwrap_or(AdmissionError::Refused));
+        }
         _ => return Err(AdmissionError::Refused),
     };
-    let mut guard = ConfigAckPollGuard { phase, settled: false };
+    let mut guard = ConfigAckPollGuard {
+        phase,
+        settled: false,
+    };
     let prepared = match guard.phase.as_mut() {
         Some(ConfigOnlyPhase::AckPending(state)) => (|| -> Result<(), AdmissionError> {
-            if std::time::Instant::now() >= auth_deadline { return Err(AdmissionError::Expired); }
+            if std::time::Instant::now() >= auth_deadline {
+                return Err(AdmissionError::Expired);
+            }
             if !state.resident.matches_session_identity(state.uuid)
-                || !state.resident.matches_reserved_release_arm(&state.arm) { return Err(AdmissionError::Mismatch); }
+                || !state.resident.matches_reserved_release_arm(&state.arm)
+            {
+                return Err(AdmissionError::Mismatch);
+            }
             let transport = &state.ack_owner.transport;
             let actual_deadline = transport.session.deadline()?;
             let actual_policy = transport.session.profile()?;
-            if state.expected_window != Some((actual_deadline, actual_policy)) { return Err(AdmissionError::Mismatch); }
+            if state.expected_window != Some((actual_deadline, actual_policy)) {
+                return Err(AdmissionError::Mismatch);
+            }
             state.deadline = Some(actual_deadline);
             state.policy = Some(actual_policy);
-            transport.usage_witness.initialize(transport.session.cipher_usage()?)?;
-            state.ack_owner.transfer.frame = encode_verified_login_finished(&transport.session, state.uuid)?;
+            transport
+                .usage_witness
+                .initialize(transport.session.cipher_usage()?)?;
+            state.ack_owner.transfer.frame =
+                encode_verified_login_finished(&transport.session, state.uuid)?;
             Ok(())
         })(),
         _ => Err(AdmissionError::Refused),
     };
     if let Err(error) = prepared {
-        if let Some(ConfigOnlyPhase::AckPending(state)) = guard.phase.as_mut() { state.error = Some(error); }
+        if let Some(ConfigOnlyPhase::AckPending(state)) = guard.phase.as_mut() {
+            state.error = Some(error);
+        }
         guard.settled = true;
         return Err(error);
     }
     let acknowledgment = match guard.phase.as_mut() {
         Some(ConfigOnlyPhase::AckPending(state)) => {
             let transfer = &mut state.ack_owner;
-            let future = acknowledge_retained_transfer(&mut transfer.transport, &mut transfer.transfer, state.uuid);
+            let future = acknowledge_retained_transfer(
+                &mut transfer.transport,
+                &mut transfer.transfer,
+                state.uuid,
+            );
             if let Some(stop) = stop {
-                match ironleaf_attempt_budget_candidate::AttemptBudget::new(auth_deadline, stop.clone()) {
+                match ironleaf_attempt_budget_candidate::AttemptBudget::new(
+                    auth_deadline,
+                    stop.clone(),
+                ) {
                     Ok(budget) => match budget.supervise(future).await {
                         Ok(result) => result,
                         Err(error) => Err(budget_admission_error(error)),
                     },
                     Err(error) => Err(budget_admission_error(error)),
                 }
-            } else { future.await }
-        },
+            } else {
+                future.await
+            }
+        }
         _ => Err(AdmissionError::Refused),
     };
     let consumed = match acknowledgment {
         Ok(consumed) => consumed,
         Err(error) => {
-            if let Some(ConfigOnlyPhase::AckPending(state)) = guard.phase.as_mut() { state.error = Some(error); }
+            if let Some(ConfigOnlyPhase::AckPending(state)) = guard.phase.as_mut() {
+                state.error = Some(error);
+            }
             guard.settled = true;
             return Err(error);
         }
     };
     if let Some(ConfigOnlyPhase::AckPending(state)) = guard.phase.as_mut() {
         state.taken = state.ack_owner.transport.take_terminal_custody();
-        if state.taken.as_ref().is_none_or(|native| !native.matches_resident(state.resident))
-            || state.deadline.is_none() || state.policy.is_none() {
+        if state
+            .taken
+            .as_ref()
+            .is_none_or(|native| !native.matches_resident(state.resident))
+            || state.deadline.is_none()
+            || state.policy.is_none()
+        {
             state.error = Some(AdmissionError::Mismatch);
             guard.settled = true;
             return Err(AdmissionError::Mismatch);
@@ -1421,36 +1559,85 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
         guard.settled = true;
         return Err(AdmissionError::Refused);
     }
-    let Some(phase) = guard.phase.take() else { guard.settled = true; return Err(AdmissionError::Refused); };
+    let Some(phase) = guard.phase.take() else {
+        guard.settled = true;
+        return Err(AdmissionError::Refused);
+    };
     let ConfigOnlyPhase::AckPending(mut state) = phase else {
-        **guard.phase = Some(phase); guard.settled = true; return Err(AdmissionError::Refused);
+        **guard.phase = Some(phase);
+        guard.settled = true;
+        return Err(AdmissionError::Refused);
     };
     let native = match state.taken.take() {
         Some(native) => native,
-        None => { **guard.phase = Some(ConfigOnlyPhase::AckPending(state)); guard.settled = true; return Err(AdmissionError::Refused); }
+        None => {
+            **guard.phase = Some(ConfigOnlyPhase::AckPending(state));
+            guard.settled = true;
+            return Err(AdmissionError::Refused);
+        }
     };
     let (deadline, policy) = match (state.deadline, state.policy) {
         (Some(deadline), Some(policy)) => (deadline, policy),
-        _ => { state.taken = Some(native); **guard.phase = Some(ConfigOnlyPhase::AckPending(state)); guard.settled = true; return Err(AdmissionError::Refused); }
+        _ => {
+            state.taken = Some(native);
+            **guard.phase = Some(ConfigOnlyPhase::AckPending(state));
+            guard.settled = true;
+            return Err(AdmissionError::Refused);
+        }
     };
-    let NativeAckOwner { transport, transfer } = state.ack_owner;
-    let AckTransfer { frame, written, ack, ack_len } = *transfer;
+    let NativeAckOwner {
+        transport,
+        transfer,
+    } = state.ack_owner;
+    let AckTransfer {
+        frame,
+        written,
+        ack,
+        ack_len,
+    } = *transfer;
     let tail = ironleaf_host::diagnostic_connection::RetainedLoginTail::new(ack, consumed, ack_len);
-    let host = state.host_slot.fill(ironleaf_host::diagnostic_connection::FencedCoreInputs {
-        transport, configuration: state.configuration, policy, deadline, tail,
-        plan: Some(state.expected), fence: state.fence,
-    }).prepare();
+    let host = state
+        .host_slot
+        .fill(ironleaf_host::diagnostic_connection::FencedCoreInputs {
+            transport,
+            configuration: state.configuration,
+            policy,
+            deadline,
+            tail,
+            plan: Some(state.expected),
+            fence: state.fence,
+        })
+        .prepare();
     let (next_phase, outcome) = match host {
-        Ok(core) => (ConfigOnlyPhase::Prepared(ConfigOnlyPreattached {
-            core, native, arm: state.arm, resident: state.resident, plan: state.plan,
-            login_frame: frame, login_written: written,
-            credits_cells: state.credits_cells, credits_comparisons: state.credits_comparisons, poll_error: None,
-        }), ConfigAckOutcome::Prepared),
-        Err(host) => (ConfigOnlyPhase::HostBuildFailed(ConfigOnlyHostBuildFailure {
-            host, native, arm: state.arm, resident: state.resident, plan: state.plan,
-            login_frame: frame, login_written: written,
-            credits_cells: state.credits_cells, credits_comparisons: state.credits_comparisons,
-        }), ConfigAckOutcome::HostBuildRefused),
+        Ok(core) => (
+            ConfigOnlyPhase::Prepared(ConfigOnlyPreattached {
+                core,
+                native,
+                arm: state.arm,
+                resident: state.resident,
+                plan: state.plan,
+                login_frame: frame,
+                login_written: written,
+                credits_cells: state.credits_cells,
+                credits_comparisons: state.credits_comparisons,
+                poll_error: None,
+            }),
+            ConfigAckOutcome::Prepared,
+        ),
+        Err(host) => (
+            ConfigOnlyPhase::HostBuildFailed(ConfigOnlyHostBuildFailure {
+                host,
+                native,
+                arm: state.arm,
+                resident: state.resident,
+                plan: state.plan,
+                login_frame: frame,
+                login_written: written,
+                credits_cells: state.credits_cells,
+                credits_comparisons: state.credits_comparisons,
+            }),
+            ConfigAckOutcome::HostBuildRefused,
+        ),
     };
     **guard.phase = Some(next_phase);
     guard.settled = true;
@@ -1480,7 +1667,8 @@ fn dispatch_configuration_handoff<C, R>(
 /// The independently qualified expected transcript is not yet available.
 /// This is not derived from the exchange or from a caller-provided fingerprint.
 /// Keep this refusal before resident attachment until the producer is qualified.
-pub(crate) fn qualified_controlled_configuration_plan() -> Result<GuardedConfigurationPlan, AdmissionError> {
+pub(crate) fn qualified_controlled_configuration_plan()
+-> Result<GuardedConfigurationPlan, AdmissionError> {
     Err(AdmissionError::Refused)
 }
 
@@ -1502,8 +1690,8 @@ fn encode_verified_login_finished(
     }
     for (slot, property) in borrowed.iter_mut().zip(properties) {
         *slot = Property {
-        name: property.name(),
-        value: property.value(),
+            name: property.name(),
+            value: property.value(),
             signature: property.signature(),
         };
     }
@@ -1514,10 +1702,9 @@ fn encode_verified_login_finished(
             .map_err(|_| AdmissionError::Input)?,
         session_id: evidence.session_nonce()?,
     };
-    let payload = login::encode_clientbound(&packet, login_limits())
-        .map_err(|_| AdmissionError::Input)?;
-    encode_uncompressed(packet.id(), &payload, framing())
-        .map_err(|_| AdmissionError::Input)
+    let payload =
+        login::encode_clientbound(&packet, login_limits()).map_err(|_| AdmissionError::Input)?;
+    encode_uncompressed(packet.id(), &payload, framing()).map_err(|_| AdmissionError::Input)
 }
 
 /// Same original authenticated LoginFinished/actual ACK/cipher handoff for both
@@ -1593,7 +1780,10 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
     let mut capsule = NativeTransferCapsule {
         ack_owner: {
             ack.frame = frame;
-            NativeAckOwner { transport, transfer: ack }
+            NativeAckOwner {
+                transport,
+                transfer: ack,
+            }
         },
         configuration,
         bootstrap,
@@ -1622,7 +1812,10 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
         deadline,
         uuid,
     } = capsule;
-    let NativeAckOwner { transport, transfer } = ack_owner;
+    let NativeAckOwner {
+        transport,
+        transfer,
+    } = ack_owner;
     let AckTransfer {
         frame,
         written,
@@ -1769,7 +1962,12 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
     ControlledFinishFailure<'a, 'r, crate::survival_session::ResidentAuthority<'r>>,
 > {
     let ControlledRunOptions { custody, timing } = options;
-    let ControlledArmAndReservations { purpose, arm, reservations, config_slot } = custody;
+    let ControlledArmAndReservations {
+        purpose,
+        arm,
+        reservations,
+        config_slot,
+    } = custody;
     let ControlledReservations {
         config_only,
         ack,
@@ -1820,12 +2018,30 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
         let (reserved, slot, arm) = match (config_only, config_slot, arm) {
             (Some(reserved), Some(slot), Some(arm)) if slot.is_none() => (reserved, slot, arm),
             (_, _, arm) => {
-                let mut retained = retain_controlled_pre_authority(configuration, plan, arm, purpose, AdmissionError::Refused, credits);
+                let mut retained = retain_controlled_pre_authority(
+                    configuration,
+                    plan,
+                    arm,
+                    purpose,
+                    AdmissionError::Refused,
+                    credits,
+                );
                 retained.expected_configuration = Some(expected_configuration);
-                return Err(ControlledFinishFailure::PreAuthority(preauthority.retain(retained)));
+                return Err(ControlledFinishFailure::PreAuthority(
+                    preauthority.retain(retained),
+                ));
             }
         };
-        let ConfigOnlyReservations { host, owner: _, writer, receiver, fence, resolver, usage, failure } = reserved;
+        let ConfigOnlyReservations {
+            host,
+            owner: _,
+            writer,
+            receiver,
+            fence,
+            resolver,
+            usage,
+            failure,
+        } = reserved;
         let transport = BoundedEncryptedTransport {
             session: evidence,
             login_seal: None,
@@ -1836,66 +2052,107 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
             failure_witness: failure,
         };
         **slot = Some(ConfigOnlyPhase::AckPending(ConfigOnlyAckFailure {
-            ack_owner: NativeAckOwner { transport, transfer: ack },
-            configuration, expected: expected_configuration, fence, host_slot: host,
-            arm, resident, plan, auth_deadline, expected_window: None, deadline: None, policy: None, uuid: identity,
-            taken: None, error: None,
-            credits_cells: credits.cells, credits_comparisons: credits.comparisons,
+            ack_owner: NativeAckOwner {
+                transport,
+                transfer: ack,
+            },
+            configuration,
+            expected: expected_configuration,
+            fence,
+            host_slot: host,
+            arm,
+            resident,
+            plan,
+            auth_deadline,
+            expected_window: None,
+            deadline: None,
+            policy: None,
+            uuid: identity,
+            taken: None,
+            error: None,
+            credits_cells: credits.cells,
+            credits_comparisons: credits.comparisons,
         }));
         // All preparation touches the exact retained session and slot. A failed
         // observation remains in the outer slot; no default usage is created.
         let prepared = match slot.as_mut() {
             Some(ConfigOnlyPhase::AckPending(state)) => (|| -> Result<(), AdmissionError> {
                 if !state.resident.matches_session_identity(state.uuid)
-                    || !state.resident.matches_reserved_release_arm(&state.arm) {
+                    || !state.resident.matches_reserved_release_arm(&state.arm)
+                {
                     return Err(AdmissionError::Mismatch);
                 }
                 let transport = &state.ack_owner.transport;
                 state.deadline = Some(transport.session.deadline()?);
                 state.policy = Some(transport.session.profile()?);
-                transport.usage_witness.initialize(transport.session.cipher_usage()?)?;
-                state.ack_owner.transfer.frame = encode_verified_login_finished(&transport.session, state.uuid)?;
+                transport
+                    .usage_witness
+                    .initialize(transport.session.cipher_usage()?)?;
+                state.ack_owner.transfer.frame =
+                    encode_verified_login_finished(&transport.session, state.uuid)?;
                 Ok(())
             })(),
             _ => Err(AdmissionError::Refused),
         };
         if let Err(error) = prepared {
-            if let Some(ConfigOnlyPhase::AckPending(state)) = slot.as_mut() { state.error = Some(error); }
+            if let Some(ConfigOnlyPhase::AckPending(state)) = slot.as_mut() {
+                state.error = Some(error);
+            }
             return Err(ControlledFinishFailure::ConfigurationCompleted);
         }
         // The supervisor only borrows the phase already owned by run_one.
         let acknowledgment = match slot.as_mut() {
             Some(ConfigOnlyPhase::AckPending(state)) => {
                 let transfer = &mut state.ack_owner;
-                let future = acknowledge_retained_transfer(&mut transfer.transport, &mut transfer.transfer, state.uuid);
+                let future = acknowledge_retained_transfer(
+                    &mut transfer.transport,
+                    &mut transfer.transfer,
+                    state.uuid,
+                );
                 if let Some(stop) = stop {
-                    match ironleaf_attempt_budget_candidate::AttemptBudget::new(auth_deadline, stop.clone()) {
+                    match ironleaf_attempt_budget_candidate::AttemptBudget::new(
+                        auth_deadline,
+                        stop.clone(),
+                    ) {
                         Ok(budget) => match budget.supervise(future).await {
                             Ok(result) => result,
                             Err(error) => Err(budget_admission_error(error)),
                         },
                         Err(error) => Err(budget_admission_error(error)),
                     }
-                } else { future.await }
+                } else {
+                    future.await
+                }
             }
             _ => Err(AdmissionError::Refused),
         };
         let consumed = match acknowledgment {
             Ok(consumed) => consumed,
             Err(error) => {
-                if let Some(ConfigOnlyPhase::AckPending(state)) = slot.as_mut() { state.error = Some(error); }
+                if let Some(ConfigOnlyPhase::AckPending(state)) = slot.as_mut() {
+                    state.error = Some(error);
+                }
                 return Err(ControlledFinishFailure::ConfigurationCompleted);
             }
         };
         if let Some(ConfigOnlyPhase::AckPending(state)) = slot.as_mut() {
             state.taken = state.ack_owner.transport.take_terminal_custody();
-            if state.taken.as_ref().is_none_or(|native| !native.matches_resident(state.resident))
-                || state.deadline.is_none() || state.policy.is_none() {
+            if state
+                .taken
+                .as_ref()
+                .is_none_or(|native| !native.matches_resident(state.resident))
+                || state.deadline.is_none()
+                || state.policy.is_none()
+            {
                 state.error = Some(AdmissionError::Mismatch);
                 return Err(ControlledFinishFailure::ConfigurationCompleted);
             }
-        } else { return Err(ControlledFinishFailure::ConfigurationCompleted); }
-        let Some(phase) = slot.take() else { return Err(ControlledFinishFailure::ConfigurationCompleted); };
+        } else {
+            return Err(ControlledFinishFailure::ConfigurationCompleted);
+        }
+        let Some(phase) = slot.take() else {
+            return Err(ControlledFinishFailure::ConfigurationCompleted);
+        };
         let ConfigOnlyPhase::AckPending(mut state) = phase else {
             **slot = Some(phase);
             return Err(ControlledFinishFailure::ConfigurationCompleted);
@@ -1915,24 +2172,53 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
                 return Err(ControlledFinishFailure::ConfigurationCompleted);
             }
         };
-        let NativeAckOwner { transport, transfer } = state.ack_owner;
-        let AckTransfer { frame, written, ack, ack_len } = *transfer;
-        let tail = ironleaf_host::diagnostic_connection::RetainedLoginTail::new(ack, consumed, ack_len);
-        let host = state.host_slot.fill(ironleaf_host::diagnostic_connection::FencedCoreInputs {
-            transport, configuration: state.configuration, policy, deadline, tail,
-            plan: Some(state.expected), fence: state.fence,
-        }).prepare();
+        let NativeAckOwner {
+            transport,
+            transfer,
+        } = state.ack_owner;
+        let AckTransfer {
+            frame,
+            written,
+            ack,
+            ack_len,
+        } = *transfer;
+        let tail =
+            ironleaf_host::diagnostic_connection::RetainedLoginTail::new(ack, consumed, ack_len);
+        let host = state
+            .host_slot
+            .fill(ironleaf_host::diagnostic_connection::FencedCoreInputs {
+                transport,
+                configuration: state.configuration,
+                policy,
+                deadline,
+                tail,
+                plan: Some(state.expected),
+                fence: state.fence,
+            })
+            .prepare();
         **slot = Some(match host {
             Ok(core) => ConfigOnlyPhase::Prepared(ConfigOnlyPreattached {
-                core, native, arm: state.arm, resident: state.resident, plan: state.plan,
-                login_frame: frame, login_written: written,
-                credits_cells: state.credits_cells, credits_comparisons: state.credits_comparisons,
+                core,
+                native,
+                arm: state.arm,
+                resident: state.resident,
+                plan: state.plan,
+                login_frame: frame,
+                login_written: written,
+                credits_cells: state.credits_cells,
+                credits_comparisons: state.credits_comparisons,
                 poll_error: None,
             }),
             Err(host) => ConfigOnlyPhase::HostBuildFailed(ConfigOnlyHostBuildFailure {
-                host, native, arm: state.arm, resident: state.resident, plan: state.plan,
-                login_frame: frame, login_written: written,
-                credits_cells: state.credits_cells, credits_comparisons: state.credits_comparisons,
+                host,
+                native,
+                arm: state.arm,
+                resident: state.resident,
+                plan: state.plan,
+                login_frame: frame,
+                login_written: written,
+                credits_cells: state.credits_cells,
+                credits_comparisons: state.credits_comparisons,
             }),
         });
         return Err(ControlledFinishFailure::ConfigurationCompleted);
@@ -2306,7 +2592,11 @@ pub async fn run_controlled_socket<'a, 'r>(
         membership,
         credits,
         stop,
-        (ControlledReservations::reserve(), ControlledPurpose::Legacy, None),
+        (
+            ControlledReservations::reserve(),
+            ControlledPurpose::Legacy,
+            None,
+        ),
     )
     .await
 }
@@ -2330,7 +2620,9 @@ pub(crate) struct ConfigCapturePermit<'a> {
     admission: &'a mut DeclaredAdmission,
 }
 impl<'a> ConfigCapturePermit<'a> {
-    pub(crate) fn into_admission(self) -> &'a mut DeclaredAdmission { self.admission }
+    pub(crate) fn into_admission(self) -> &'a mut DeclaredAdmission {
+        self.admission
+    }
 }
 impl AdmissionSlot {
     // Reserved for the controlled frontend owner, which is not wired yet.
@@ -2346,14 +2638,15 @@ impl AdmissionSlot {
     /// this slot and the caller-owned admission unchanged.
     pub(crate) fn install_completed(
         &mut self,
-        source: &mut crate::session_loop::CallerOwnedAdmission,
-        arm: &crate::controlled_resident_loop::ReleaseArm,
-        stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+        checked: crate::session_loop::CheckedAdmissionInstall<'_>,
     ) -> bool {
+        let (source, arm, stop) = checked.into_parts();
         if self.admission.is_some() || self.bound.is_some() || !arm.is_reserved() {
             return false;
         }
-        let Some(admission) = source.take_completed(stop) else { return false; };
+        let Some(admission) = source.take_completed(stop) else {
+            return false;
+        };
         self.bound = Some(arm.state().clone());
         self.admission = Some(admission);
         true
@@ -2448,7 +2741,11 @@ async fn run_controlled_socket_inner<'a, 'r>(
     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
-    requested: (ControlledReservations<'a, 'r>, ControlledPurpose, Option<&mut ConfigOnlyPhaseSlot<'a, 'r>>),
+    requested: (
+        ControlledReservations<'a, 'r>,
+        ControlledPurpose,
+        Option<&mut ConfigOnlyPhaseSlot<'a, 'r>>,
+    ),
 ) -> Result<
     ControlledConnectionOutcome<
         'r,
@@ -2635,7 +2932,10 @@ mod tests {
                 Ok(WriteResult::Bytes(1))
             }
         }
-        let mut owner = NativeAckOwner { transport: Script, transfer: AckTransfer::vacant() };
+        let mut owner = NativeAckOwner {
+            transport: Script,
+            transfer: AckTransfer::vacant(),
+        };
         owner.transfer.frame = vec![7, 8, 9];
         let reserved = &*owner.transfer as *const AckTransfer;
         let mut future = Box::pin(async {
@@ -2659,7 +2959,9 @@ mod tests {
 
     #[test]
     fn ack_transfer_retains_fragmented_ack_and_coalesced_tail() -> Result<(), AdmissionError> {
-        struct Script { next: usize }
+        struct Script {
+            next: usize,
+        }
         impl CandidateTransport for Script {
             fn read(&mut self, output: &mut [u8]) -> Result<ReadResult, TransportFault> {
                 let bytes: &[u8] = match self.next {
