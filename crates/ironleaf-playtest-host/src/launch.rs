@@ -79,12 +79,16 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
 pub enum LaunchError {
     #[cfg(feature = "native-http")]
     UnstartedNative(
-        crate::session_pipeline::UnstartedNativeCustody<
-            ironleaf_host::session_authority::OwnedSliceAuthority,
+        crate::session_pipeline::NativeCustodySlot<
+            crate::session_pipeline::UnstartedNativeCustody<
+                ironleaf_host::session_authority::OwnedSliceAuthority,
+            >,
         >,
     ),
     #[cfg(feature = "native-http")]
-    ClosedNative(crate::session_pipeline::ClosedNativeCustody),
+    ClosedNative(
+        crate::session_pipeline::NativeCustodySlot<crate::session_pipeline::ClosedNativeCustody>,
+    ),
     SessionRetained(Box<ironleaf_host::session_custody::SessionCustody>),
     SessionStore(Box<crate::session_custody::CustodyStoreFailure>),
     SessionRetirement(Box<ironleaf_integration::fractional_survival::FractionalRetirementFailure>),
@@ -99,9 +103,9 @@ impl PartialEq for LaunchError {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             #[cfg(feature = "native-http")]
-            (Self::UnstartedNative(a), Self::UnstartedNative(b)) => core::ptr::eq(a, b),
+            (Self::UnstartedNative(a), Self::UnstartedNative(b)) => a.same_slot(b),
             #[cfg(feature = "native-http")]
-            (Self::ClosedNative(a), Self::ClosedNative(b)) => core::ptr::eq(a, b),
+            (Self::ClosedNative(a), Self::ClosedNative(b)) => a.same_slot(b),
             (Self::SessionRetained(a), Self::SessionRetained(b)) => {
                 core::ptr::eq(a.as_ref(), b.as_ref())
             }

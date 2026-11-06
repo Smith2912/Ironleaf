@@ -306,6 +306,7 @@ impl NativeOutputState {
     }
     /// Compare only against the already-owned host offer; this does not write,
     /// expose plaintext, or establish that a peer received any bytes.
+    #[cfg(test)]
     pub(crate) fn matches_retained_segment(&self, expected: &[u8]) -> bool {
         expected.len() == self.length && self.bytes[..self.length] == *expected
     }

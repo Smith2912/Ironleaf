@@ -873,7 +873,7 @@ mod saved_stamp_tests {
 /// No public constructor, mutable host getter or consuming host extraction.
 pub use connection_authority::ResidentAuthority;
 #[cfg(feature = "native-http")]
-pub(crate) use connection_authority::ResidentArmBorrowFailure;
+pub(crate) use connection_authority::{ResidentArmBorrowFailure, ResidentArmFailureSlot};
 mod connection_authority {
     use ironleaf_host::{
         motion_transaction as MT,
@@ -909,7 +909,7 @@ mod connection_authority {
     #[must_use]
     pub(crate) struct ResidentArmBorrowFailure<'a> {
         error: AE,
-        _custody: ResidentArmFailureCustody<'a>,
+        _custody: Box<Option<ResidentArmFailureCustody<'a>>>,
     }
     #[cfg(feature = "native-http")]
     enum ResidentArmFailureCustody<'a> {
@@ -930,6 +930,8 @@ mod connection_authority {
             attached: bool,
         },
         Projected,
+        /// No custody was installed; indicates an internal invariant failure.
+        Missing,
     }
     #[cfg(feature = "native-http")]
     impl core::fmt::Debug for ResidentArmBorrowFailure<'_> {
@@ -946,14 +948,40 @@ mod connection_authority {
             &self.error
         }
         pub(crate) fn stage(&self) -> ResidentArmFailureStage {
-            match &self._custody {
-                ResidentArmFailureCustody::Unprojected { _attached, .. } => {
+            match self._custody.as_ref() {
+                Some(ResidentArmFailureCustody::Unprojected { _attached, .. }) => {
                     ResidentArmFailureStage::Unprojected {
                         attached: *_attached,
                     }
                 }
-                ResidentArmFailureCustody::Projected { .. } => ResidentArmFailureStage::Projected,
+                Some(ResidentArmFailureCustody::Projected { .. }) => {
+                    ResidentArmFailureStage::Projected
+                }
+                None => ResidentArmFailureStage::Missing,
             }
+        }
+    }
+
+    #[cfg(feature = "native-http")]
+    pub(crate) struct ResidentArmFailureSlot<'a>(Box<Option<ResidentArmFailureCustody<'a>>>);
+
+    #[cfg(feature = "native-http")]
+    impl ResidentArmFailureSlot<'_> {
+        pub(crate) fn new() -> Self {
+            Self(Box::new(None))
+        }
+    }
+
+    #[cfg(feature = "native-http")]
+    fn retained_arm_failure<'a>(
+        error: AE,
+        custody: ResidentArmFailureCustody<'a>,
+        mut slot: Box<Option<ResidentArmFailureCustody<'a>>>,
+    ) -> ResidentArmBorrowFailure<'a> {
+        *slot = Some(custody);
+        ResidentArmBorrowFailure {
+            error,
+            _custody: slot,
         }
     }
 
@@ -1617,40 +1645,55 @@ mod connection_authority {
             &'a mut self,
             evidence: &ironleaf_auth_admission_candidate::BoundedSessionOwner<'_>,
             arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+            slot: ResidentArmFailureSlot<'a>,
         ) -> Result<ResidentAuthority<'a>, ResidentArmBorrowFailure<'a>> {
+            let ResidentArmFailureSlot(slot) = slot;
             let identity = match evidence.check().and_then(|_| evidence.uuid()) {
                 Ok(identity) => identity,
                 Err(_) => {
-                    return Err(ResidentArmBorrowFailure {
-                        error: AE::Identity,
-                        _custody: ResidentArmFailureCustody::Unprojected {
+                    return Err(retained_arm_failure(
+                        AE::Identity,
+                        ResidentArmFailureCustody::Unprojected {
                             _arm: arm,
                             _attached: false,
                         },
-                    });
+                        slot,
+                    ));
                 }
             };
             let profile = match evidence.profile() {
                 Ok(profile) => profile,
                 Err(_) => {
-                    return Err(ResidentArmBorrowFailure {
-                        error: AE::Policy,
-                        _custody: ResidentArmFailureCustody::Unprojected {
+                    return Err(retained_arm_failure(
+                        AE::Policy,
+                        ResidentArmFailureCustody::Unprojected {
                             _arm: arm,
                             _attached: false,
                         },
-                    });
+                        slot,
+                    ));
                 }
             };
-            self.borrow_arm_after_authentication(identity, profile, arm)
+            self.borrow_arm_after_authentication_with_slot(identity, profile, arm, slot)
         }
 
-        #[cfg(feature = "native-http")]
+        #[cfg(all(feature = "native-http", test))]
         fn borrow_arm_after_authentication<'a>(
             &'a mut self,
             identity: [u8; 16],
             profile: ironleaf_session_policy::SessionPolicy,
             arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+        ) -> Result<ResidentAuthority<'a>, ResidentArmBorrowFailure<'a>> {
+            self.borrow_arm_after_authentication_with_slot(identity, profile, arm, Box::new(None))
+        }
+
+        #[cfg(feature = "native-http")]
+        fn borrow_arm_after_authentication_with_slot<'a>(
+            &'a mut self,
+            identity: [u8; 16],
+            profile: ironleaf_session_policy::SessionPolicy,
+            arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+            slot: Box<Option<ResidentArmFailureCustody<'a>>>,
         ) -> Result<ResidentAuthority<'a>, ResidentArmBorrowFailure<'a>> {
             let parts = &mut self.parts;
             let error = if parts.frozen {
@@ -1669,13 +1712,14 @@ mod connection_authority {
                 None
             };
             if let Some(error) = error {
-                return Err(ResidentArmBorrowFailure {
+                return Err(retained_arm_failure(
                     error,
-                    _custody: ResidentArmFailureCustody::Unprojected {
+                    ResidentArmFailureCustody::Unprojected {
                         _arm: arm,
                         _attached: false,
                     },
-                });
+                    slot,
+                ));
             }
             let attached = match &arm {
                 Some(candidate) => {
@@ -1685,47 +1729,51 @@ mod connection_authority {
                         .is_some_and(|state| std::sync::Arc::ptr_eq(state, candidate.state()))
                         || !candidate.attach()
                     {
-                        return Err(ResidentArmBorrowFailure {
-                            error: AE::Policy,
-                            _custody: ResidentArmFailureCustody::Unprojected {
+                        return Err(retained_arm_failure(
+                            AE::Policy,
+                            ResidentArmFailureCustody::Unprojected {
                                 _arm: arm,
                                 _attached: false,
                             },
-                        });
+                            slot,
+                        ));
                     }
                     true
                 }
                 None if super::delivery_blocked(parts) => {
-                    return Err(ResidentArmBorrowFailure {
-                        error: AE::Frozen,
-                        _custody: ResidentArmFailureCustody::Unprojected {
+                    return Err(retained_arm_failure(
+                        AE::Frozen,
+                        ResidentArmFailureCustody::Unprojected {
                             _arm: arm,
                             _attached: false,
                         },
-                    });
+                        slot,
+                    ));
                 }
                 None => false,
             };
             let mut authority = match ResidentAuthority::project(parts, identity) {
                 Ok(authority) => authority,
                 Err(error) => {
-                    return Err(ResidentArmBorrowFailure {
+                    return Err(retained_arm_failure(
                         error,
-                        _custody: ResidentArmFailureCustody::Unprojected {
+                        ResidentArmFailureCustody::Unprojected {
                             _arm: arm,
                             _attached: attached,
                         },
-                    });
+                        slot,
+                    ));
                 }
             };
             authority.release_arm = arm;
             if let Err(error) = authority.check_mutation() {
-                return Err(ResidentArmBorrowFailure {
+                return Err(retained_arm_failure(
                     error,
-                    _custody: ResidentArmFailureCustody::Projected {
+                    ResidentArmFailureCustody::Projected {
                         _authority: authority,
                     },
-                });
+                    slot,
+                ));
             }
             Ok(authority)
         }

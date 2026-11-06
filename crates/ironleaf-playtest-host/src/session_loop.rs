@@ -83,10 +83,16 @@ impl OriginalSessionContext {
 #[allow(clippy::large_enum_variant)]
 pub enum ControlledConnectionOutcome<'r, T: BoundedTransport, A: SessionAuthority> {
     AdmissionRefused(AdmissionError),
-    Unstarted(session_pipeline::UnstartedNativeCustody<A>),
-    BootstrapRefused(session_pipeline::ControlledBootstrapCustody<A>),
-    PreAuthority(session_pipeline::ControlledPreAuthorityCustody),
-    ArmBorrow(session_pipeline::ControlledArmBorrowCustody<'r>),
+    Unstarted(session_pipeline::NativeCustodySlot<session_pipeline::UnstartedNativeCustody<A>>),
+    BootstrapRefused(
+        session_pipeline::NativeCustodySlot<session_pipeline::ControlledBootstrapCustody<A>>,
+    ),
+    PreAuthority(
+        session_pipeline::NativeCustodySlot<session_pipeline::ControlledPreAuthorityCustody>,
+    ),
+    ArmBorrow(
+        session_pipeline::NativeCustodySlot<session_pipeline::ControlledArmBorrowCustody<'r>>,
+    ),
     NativeBlocked {
         connection: ironleaf_host::diagnostic_connection::BoundedConnection<T, A>,
         taken: Option<session_pipeline::TakenNativeCustody>,
@@ -161,12 +167,21 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
-    arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+    custody: session_pipeline::ControlledArmAndReservations<'r>,
 ) -> ControlledConnectionOutcome<
     'r,
     session_pipeline::BoundedEncryptedTransport<'a>,
     crate::survival_session::ResidentAuthority<'r>,
 > {
+    let session_pipeline::ControlledArmAndReservations { arm, reservations } = custody;
+    let session_pipeline::ControlledReservations {
+        entry,
+        preauthority,
+        arm_borrow,
+        bootstrap,
+        unstarted,
+        arm_failure,
+    } = reservations;
     let (configuration, plan) = configuration_and_plan;
     let DeclaredAdmission { owner, declared } = admission;
     let window = declared.window;
@@ -178,7 +193,7 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
             crate::session_window::WindowError::Expired => AdmissionError::Expired,
             _ => AdmissionError::Input,
         };
-        return ControlledConnectionOutcome::PreAuthority(
+        return ControlledConnectionOutcome::PreAuthority(preauthority.retain(
             session_pipeline::retain_controlled_pre_authority(
                 configuration,
                 plan,
@@ -186,14 +201,14 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
                 error,
                 credits,
             ),
-        );
+        ));
     }
     let shutdown_frame = match crate::session_loop::fixed_shutdown_frame() {
         Ok(frame) => frame,
         Err(_) => {
             owner.transport_fault();
             cancellation.cancel();
-            return ControlledConnectionOutcome::PreAuthority(
+            return ControlledConnectionOutcome::PreAuthority(preauthority.retain(
                 session_pipeline::retain_controlled_pre_authority(
                     configuration,
                     plan,
@@ -201,7 +216,7 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
                     AdmissionError::Input,
                     credits,
                 ),
-            );
+            ));
         }
     };
     // Only the authentication transfer keeps the existing dropping supervision.
@@ -216,9 +231,23 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
         membership,
         plan,
         credits,
-        arm,
-        stop,
-        window.auth_deadline(),
+        session_pipeline::ControlledRunOptions {
+            custody: session_pipeline::ControlledArmAndReservations {
+                arm,
+                reservations: session_pipeline::ControlledReservations {
+                    entry,
+                    preauthority,
+                    arm_borrow,
+                    bootstrap,
+                    unstarted,
+                    arm_failure,
+                },
+            },
+            timing: session_pipeline::NativeTiming {
+                stop,
+                auth_deadline: window.auth_deadline(),
+            },
+        },
     )
     .await;
     let (mut connection, _verified_uuid) = match transferred {
@@ -581,6 +610,8 @@ pub(crate) async fn run(
     let shutdown_frame = fixed_shutdown_frame()?;
     // Preallocate the terminal error owner before authentication or output.
     let mut result_slot = Box::new(None);
+    // Reserve the terminal owner before authentication or any output.
+    let closed_slot = session_pipeline::NativeCustodyReservation::reserve();
     let mut context = prepare_declared_admission(
         AdmissionInput {
             stream,
@@ -606,8 +637,10 @@ pub(crate) async fn run(
         membership,
         resumed,
         maximum_bootstrap_bytes,
-        stop,
-        window.auth_deadline(),
+        session_pipeline::NativeTiming {
+            stop,
+            auth_deadline: window.auth_deadline(),
+        },
     )
     .await;
     let (connection, _verified_uuid) = match transferred {
@@ -629,9 +662,12 @@ pub(crate) async fn run(
     let Some(transport) = connection.transport() else {
         *result_slot = Some(LaunchError::Runtime("transport missing"));
         let host = connection.detach_closed();
-        return Err(LaunchError::ClosedNative(
-            session_pipeline::ClosedNativeCustody::new(host, None, result_slot),
+        let closed_slot = closed_slot.retain(session_pipeline::ClosedNativeCustody::new(
+            host,
+            None,
+            result_slot,
         ));
+        return Err(LaunchError::ClosedNative(closed_slot));
     };
     let usage_witness = transport.usage_witness();
     let failure_witness = transport.failure_witness();
@@ -641,9 +677,12 @@ pub(crate) async fn run(
     if taken.is_none() {
         *result_slot = Some(LaunchError::Runtime("native terminal custody unavailable"));
         let host = connection.detach_closed();
-        return Err(LaunchError::ClosedNative(
-            session_pipeline::ClosedNativeCustody::new(host, taken, result_slot),
+        let closed_slot = closed_slot.retain(session_pipeline::ClosedNativeCustody::new(
+            host,
+            taken,
+            result_slot,
         ));
+        return Err(LaunchError::ClosedNative(closed_slot));
     }
     let (connection, result) = drive_connection(
         connection,
@@ -676,9 +715,12 @@ pub(crate) async fn run(
     // `transferred` can retain a borrow of `context` until its destructor.
     // Scope exit drops it first, then the admission owner, after the detached
     // host and native custody have moved into the return value.
-    Err(LaunchError::ClosedNative(
-        session_pipeline::ClosedNativeCustody::new(host, taken, result_slot),
-    ))
+    let closed_slot = closed_slot.retain(session_pipeline::ClosedNativeCustody::new(
+        host,
+        taken,
+        result_slot,
+    ));
+    Err(LaunchError::ClosedNative(closed_slot))
 }
 
 /// Drive an already admitted connection without taking over its authority.

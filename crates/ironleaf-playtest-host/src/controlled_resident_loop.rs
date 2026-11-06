@@ -265,19 +265,27 @@ impl Drop for ReleaseArm {
 pub(crate) enum ControlledResidentAttempt<'a, 'r> {
     AdmissionRefused(AdmissionError),
     Unstarted {
-        custody: crate::session_pipeline::UnstartedNativeCustody<ResidentAuthority<'r>>,
+        custody: crate::session_pipeline::NativeCustodySlot<
+            crate::session_pipeline::UnstartedNativeCustody<ResidentAuthority<'r>>,
+        >,
         receiver: ReleaseReceiver,
     },
     BootstrapRefused {
-        custody: crate::session_pipeline::ControlledBootstrapCustody<ResidentAuthority<'r>>,
+        custody: crate::session_pipeline::NativeCustodySlot<
+            crate::session_pipeline::ControlledBootstrapCustody<ResidentAuthority<'r>>,
+        >,
         receiver: ReleaseReceiver,
     },
     PreAuthority {
-        custody: crate::session_pipeline::ControlledPreAuthorityCustody,
+        custody: crate::session_pipeline::NativeCustodySlot<
+            crate::session_pipeline::ControlledPreAuthorityCustody,
+        >,
         receiver: ReleaseReceiver,
     },
     ArmBorrow {
-        custody: crate::session_pipeline::ControlledArmBorrowCustody<'r>,
+        custody: crate::session_pipeline::NativeCustodySlot<
+            crate::session_pipeline::ControlledArmBorrowCustody<'r>,
+        >,
         receiver: ReleaseReceiver,
     },
     NativeBlocked {
@@ -296,22 +304,25 @@ pub(crate) enum ControlledResidentAttempt<'a, 'r> {
 #[allow(dead_code)]
 pub(crate) enum ControlledResidentEntryError {
     Resident {
-        error: SessionError,
-        input: ControlledSocketInput,
-        arm: ReleaseArm,
-        receiver: ReleaseReceiver,
+        custody: crate::session_pipeline::NativeCustodySlot<ResidentEntryCustody>,
     },
     Socket {
         error: ControlledSocketEntryError,
         receiver: ReleaseReceiver,
     },
 }
+pub(crate) struct ResidentEntryCustody {
+    error: SessionError,
+    _input: ControlledSocketInput,
+    _arm: ReleaseArm,
+    _receiver: ReleaseReceiver,
+}
 impl std::fmt::Debug for ControlledResidentEntryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Resident { error, .. } => f
+            Self::Resident { custody } => f
                 .debug_struct("Resident")
-                .field("error", error)
+                .field("error", &custody.retained().map(|value| &value.error))
                 .field("input_arm_receiver_retained", &true)
                 .finish(),
             Self::Socket { error, .. } => f
@@ -364,17 +375,27 @@ pub(crate) async fn run_one<'a, 'r>(
     credits: &mut ProjectionCredits,
     stop: Option<&Cancellation>,
 ) -> Result<ControlledResidentAttempt<'a, 'r>, ControlledResidentEntryError> {
+    let resident_custody = crate::session_pipeline::NativeCustodyReservation::reserve();
+    let reservations = crate::session_pipeline::ControlledReservations::reserve();
     let (receiver, arm) = channel(input.whole_deadline);
     if let Err(error) = resident.reserve_release_arm(&arm) {
         return Err(ControlledResidentEntryError::Resident {
-            error,
-            input,
-            arm,
-            receiver,
+            custody: resident_custody.retain(ResidentEntryCustody {
+                error,
+                _input: input,
+                _arm: arm,
+                _receiver: receiver,
+            }),
         });
     }
     let outcome_result = crate::session_pipeline::run_owned_controlled_socket(
-        slot, resident, input, membership, credits, stop, arm,
+        slot,
+        resident,
+        input,
+        membership,
+        credits,
+        stop,
+        (arm, reservations),
     )
     .await;
     let outcome = match outcome_result {

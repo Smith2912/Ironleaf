@@ -12,7 +12,10 @@ use ironleaf_storage::{
 };
 
 #[derive(Debug)]
-pub enum FreshV2Error { Yard(FreshError), Provenance }
+pub enum FreshV2Error {
+    Yard(FreshError),
+    Provenance,
+}
 #[must_use]
 pub enum FreshV2Failure {
     Preflight(Box<FreshV2PreflightFailure>),
@@ -42,30 +45,54 @@ pub struct FreshV2PreflightFailure {
 }
 /// Constructs and validates one record before consuming the creation-only store.
 /// Storage and projection failures retain their respective actual record and store.
-pub fn initialize(fresh: FreshSharedV2, input: FreshV2Input) -> Result<SharedAlphaOwner, FreshV2Failure> {
+pub fn initialize(
+    fresh: FreshSharedV2,
+    input: FreshV2Input,
+) -> Result<SharedAlphaOwner, FreshV2Failure> {
     let record = match make_record(&input) {
         Ok(record) => record,
-        Err(error) => return Err(FreshV2Failure::Preflight(Box::new(FreshV2PreflightFailure { fresh, input, error }))),
+        Err(error) => {
+            return Err(FreshV2Failure::Preflight(Box::new(
+                FreshV2PreflightFailure {
+                    fresh,
+                    input,
+                    error,
+                },
+            )));
+        }
     };
     let bundle = match fresh.initialize(record) {
         Ok(bundle) => bundle,
-        Err(failure) => return Err(FreshV2Failure::Storage(Box::new(FreshV2StorageFailure { input, failure }))),
+        Err(failure) => {
+            return Err(FreshV2Failure::Storage(Box::new(FreshV2StorageFailure {
+                input,
+                failure,
+            })));
+        }
     };
     match SharedAlphaOwner::resume_v2(bundle) {
         Ok(owner) => Ok(owner),
-        Err(failure) => Err(FreshV2Failure::Projection(Box::new(FreshV2ProjectionFailure { input, failure }))),
+        Err(failure) => Err(FreshV2Failure::Projection(Box::new(
+            FreshV2ProjectionFailure { input, failure },
+        ))),
     }
 }
 
 fn make_record(input: &FreshV2Input) -> Result<SharedAlphaRecordV2, FreshV2Error> {
-    let mut record = shared_fresh_initializer::record(input.policy.world_id, input.identities, input.profile.clone()).map_err(FreshV2Error::Yard)?;
+    let mut record = shared_fresh_initializer::record(
+        input.policy.world_id,
+        input.identities,
+        input.profile.clone(),
+    )
+    .map_err(FreshV2Error::Yard)?;
     record.ground.tick = input.ground_tick;
     let value = SharedAlphaRecordV2 {
         policy: input.policy.clone(),
         resident_ticks: input.resident_ticks.to_vec(),
         record,
     };
-    validate_v2(&value, shared_fresh_initializer::limits()).map_err(|_| FreshV2Error::Provenance)?;
+    validate_v2(&value, shared_fresh_initializer::limits())
+        .map_err(|_| FreshV2Error::Provenance)?;
     Ok(value)
 }
 

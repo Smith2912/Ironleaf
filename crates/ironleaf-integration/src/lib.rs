@@ -51,6 +51,7 @@ pub mod section_projection;
 pub mod session;
 pub mod session_queue;
 pub mod shared_fresh_initializer;
+pub mod shared_fresh_initializer_v2;
 pub mod shared_fresh_yard;
 pub mod survival_projection;
 pub mod survival_slice;
