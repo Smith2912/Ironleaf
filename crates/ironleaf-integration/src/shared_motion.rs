@@ -22,7 +22,6 @@ pub(super) enum SharedMotionRestoreError {
     Boundary(crate::fractional_survival::FractionalError),
 }
 
-
 impl std::fmt::Debug for SharedMotionRestoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use SharedMotionRestoreError as E;
@@ -55,6 +54,8 @@ pub(super) struct SharedV2Motion {
     pub(super) world_revision: u64,
     pub(super) ground_tick: u64,
     pub(super) context: FlatContext,
+    // Retain the restored collision policy for the not-yet-connected shared cadence.
+    #[allow(dead_code, reason = "shared cadence is not connected yet")]
     pub(super) geometry: SurvivalResourceProfile,
     pub(super) residents: [Option<ResidentMotion>; MAX_PLAYERS],
 }
