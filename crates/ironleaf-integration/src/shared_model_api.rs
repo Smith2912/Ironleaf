@@ -818,9 +818,6 @@ impl SharedAlphaOwner {
         issuer: &SharedV2LoadingIssuer,
         declaration: &SharedResidentDeclaration,
     ) -> Result<SharedV2LoadingHandle, SharedOperationError> {
-        if self.v2_cutover_hold.is_some() {
-            return Err(SharedOperationError::Busy);
-        }
         if issuer.owner != self.bindings.owner_identity() {
             return Err(SharedOperationError::WrongOwner);
         }
@@ -1032,11 +1029,14 @@ impl SharedAlphaOwner {
         issuer: &SharedV2LoadingIssuer,
         custody: &mut Option<SharedV2LoadingHandle>,
     ) -> Result<(), SharedOperationError> {
+        let handle = custody.as_ref().ok_or(SharedOperationError::Stale)?;
+        self.validate_v2_loading_permit(handle)?;
+        if issuer.owner != self.bindings.owner_identity() {
+            return Err(SharedOperationError::Association(AssociationError::Stale));
+        }
         if self.v2_cutover_hold.is_some() {
             return Err(SharedOperationError::Busy);
         }
-        let handle = custody.as_ref().ok_or(SharedOperationError::Stale)?;
-        self.validate_v2_loading_permit(handle)?;
         let index = self
             .players
             .iter()

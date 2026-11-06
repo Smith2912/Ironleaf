@@ -562,7 +562,7 @@ fn v2_cutover_hold_retains_both_peer_mutation_gates() -> Result<(), String> {
     let (mut owner, issuer) =
         SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&first_root, saved.clone())?, policy)
             .map_err(|_| "first conversion")?;
-    let (mut other, _other_issuer) =
+    let (mut other, other_issuer) =
         SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&second_root, saved.clone())?, policy)
             .map_err(|_| "second conversion")?;
     let first = owner.players[0].identity;
@@ -623,6 +623,22 @@ fn v2_cutover_hold_retains_both_peer_mutation_gates() -> Result<(), String> {
     assert!(owner.prepare_v2_loading_guard(&second_handle).is_err());
     let mut first_custody = Some(first_handle);
     let mut second_custody = Some(second_handle);
+    assert!(matches!(
+        owner.reserve_v2_loading_peer_borrowed(&other_issuer, &declaration(first, 5)),
+        Err(SharedOperationError::WrongOwner)
+    ));
+    assert!(matches!(
+        owner.rollback_v2_loading_peer(&other_issuer, &mut first_custody),
+        Err(SharedOperationError::Association(AssociationError::Stale))
+    ));
+    assert!(first_custody.is_some());
+    owner.mode = OwnerMode::Faulted;
+    assert!(matches!(
+        owner.rollback_v2_loading_peer(&issuer, &mut first_custody),
+        Err(SharedOperationError::Association(AssociationError::Stale))
+    ));
+    assert!(first_custody.is_some());
+    owner.mode = OwnerMode::V2AdvancementHeld;
     assert!(matches!(
         owner.rollback_v2_loading_peer(&issuer, &mut first_custody),
         Err(SharedOperationError::Busy)
