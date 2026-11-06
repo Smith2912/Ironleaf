@@ -62,10 +62,10 @@ fn early_arm_refusals_retain_original_reserved_attempt() -> Result<(), String> {
     );
     assert!(crate::controlled_resident_loop::blocks_user(&state));
     assert!(!crate::controlled_resident_loop::authority_allowed(&state));
-    match &failure._custody {
-        ResidentArmFailureCustody::Unprojected {
+    match failure._custody.as_ref() {
+        Some(ResidentArmFailureCustody::Unprojected {
             _arm: Some(arm), ..
-        } => assert!(std::sync::Arc::ptr_eq(arm.state(), &state)),
+        }) => assert!(std::sync::Arc::ptr_eq(arm.state(), &state)),
         _ => return Err("lost arm".into()),
     }
     drop(failure);
@@ -90,8 +90,8 @@ fn attached_check_refusal_retains_real_authority_and_arm() -> Result<(), String>
     };
     assert_eq!(failure.stage(), ResidentArmFailureStage::Projected);
     assert!(crate::controlled_resident_loop::authority_allowed(&state));
-    match &failure._custody {
-        ResidentArmFailureCustody::Projected { _authority } => {
+    match failure._custody.as_ref() {
+        Some(ResidentArmFailureCustody::Projected { _authority }) => {
             assert!(
                 _authority
                     .release_arm
@@ -130,10 +130,10 @@ fn wrong_pointer_and_failed_attach_keep_exact_arm() -> Result<(), String> {
     assert!(!crate::controlled_resident_loop::authority_allowed(
         &second_state
     ));
-    match &failure._custody {
-        ResidentArmFailureCustody::Unprojected {
+    match failure._custody.as_ref() {
+        Some(ResidentArmFailureCustody::Unprojected {
             _arm: Some(arm), ..
-        } => assert!(std::sync::Arc::ptr_eq(arm.state(), &second_state)),
+        }) => assert!(std::sync::Arc::ptr_eq(arm.state(), &second_state)),
         _ => return Err("lost wrong arm".into()),
     }
     drop(failure);
@@ -151,10 +151,10 @@ fn wrong_pointer_and_failed_attach_keep_exact_arm() -> Result<(), String> {
     assert!(crate::controlled_resident_loop::authority_allowed(
         &first_state
     ));
-    match &failure._custody {
-        ResidentArmFailureCustody::Unprojected {
+    match failure._custody.as_ref() {
+        Some(ResidentArmFailureCustody::Unprojected {
             _arm: Some(arm), ..
-        } => assert!(std::sync::Arc::ptr_eq(arm.state(), &first_state)),
+        }) => assert!(std::sync::Arc::ptr_eq(arm.state(), &first_state)),
         _ => return Err("lost already attached arm".into()),
     }
     drop(failure);
