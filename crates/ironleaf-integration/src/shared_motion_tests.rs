@@ -652,6 +652,7 @@ fn v2_cutover_hold_retains_both_peer_mutation_gates() -> Result<(), String> {
     assert!(owner.has_v2_cutover_hold() && owner.has_retained_v2_loading_custody());
     drop(owner);
     drop(other);
-    remove_fixture(&first_root)?;
-    remove_fixture(&second_root)
+    // Neither owner has a retirement receipt. Retain both synthetic stores and
+    // their markers in the CI-owned isolated TMPDIR; dropping is not retirement.
+    Ok(())
 }
