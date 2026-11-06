@@ -1,5 +1,7 @@
 """Linux-only original child fixtures for actual draft run(), not Cargo proof."""
+import contextlib
 import ctypes
+import io
 import importlib.util
 import os
 from pathlib import Path
@@ -90,8 +92,15 @@ sys.exit(71)
         fake = self.base / "overflow-cargo"
         fake.write_text("#!" + sys.executable + "\n" + "import os,signal,time\nsignal.signal(signal.SIGPIPE,signal.SIG_IGN)\ntry:\n while True: os.write(1,b'x'*65536)\nexcept BrokenPipeError:\n time.sleep(60)\n", encoding="utf8")
         fake.chmod(0o700)
-        with self.assertRaises(RuntimeError):
+        # Keep the expected child diagnostic out of unittest's own one-line
+        # progress stream while still checking the real supervisor output.
+        captured = io.BytesIO()
+        stderr = io.TextIOWrapper(captured, encoding="utf8", write_through=True)
+        with contextlib.redirect_stderr(stderr), self.assertRaises(RuntimeError):
             self.mod.run("storage-tests", [sys.executable, "-I", "-S", "-B", str(HERE / "focused_adapter.py"), str(fake)], 20)
+        diagnostic = captured.getvalue()
+        self.assertIn(b"IRONLEAF_FOCUSED_DISCOVERY_FAILURE class=overflow", diagnostic)
+        self.assertEqual(diagnostic, (self.base / "evidence/storage-tests.stderr.log").read_bytes())
         row = self.row()
         self.assertTrue(row.get("stop_confirmed"))
         self.assertEqual(row["reader_eof"], {"stdout": True, "stderr": True})
