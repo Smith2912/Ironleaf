@@ -2381,6 +2381,70 @@ fn lower_fault_controller_with_inventory_limit<'a>(
     Ok(controller)
 }
 #[test]
+fn controlled_empty_click_then_outer_busy_gate_preserves_custody() -> Result<(), String> {
+    use fault_authority::{Fault, Point};
+    use ironleaf_host::gameplay_slice::{GameplayReport, GameplaySliceError};
+    use std::cell::Cell;
+    let mut resident = earned_resident()?;
+    let armed = Rc::new(Cell::new(false));
+    let requests = Rc::new(Cell::new(0));
+    let mut controller = lower_fault_controller(
+        &mut resident,
+        Point::Inventory,
+        Fault::Source,
+        armed,
+        requests.clone(),
+    )?;
+    let initial = controller.controlled_snapshot().map_err(show)?;
+    assert!(
+        initial
+            .actor()
+            .inventory
+            .slots()
+            .iter()
+            .all(Option::is_none)
+    );
+    assert!(initial.menu().cursor().is_none());
+    let mut click = Vec::new();
+    varint(&mut click, 0); // player container
+    varint(&mut click, controller.inventory_state());
+    click.extend_from_slice(&9i16.to_be_bytes());
+    click.push(0); // left pickup
+    varint(&mut click, 0); // pickup mode
+    varint(&mut click, 0); // no predicted slot changes
+    hashed(&mut click, None);
+    assert!(matches!(
+        controller.trusted_payload(0x12, &click),
+        Ok(GameplayReport::InventoryApplied { .. })
+    ));
+    assert_eq!(controller.queued_outputs(), 1);
+    let state = controller.inventory_state();
+    let inputs = controller.accepted_inputs();
+    let calls = requests.get();
+    let before = SavedSourceStamp::observe(&controller.controlled_snapshot().map_err(show)?);
+    let before_slots = controller
+        .controlled_snapshot()
+        .map_err(show)?
+        .actor()
+        .inventory
+        .slots()
+        .to_vec();
+    // This is the public entry gate, not a direct test of the internal guard.
+    assert!(matches!(
+        controller.trusted_payload(0x12, &click),
+        Err(GameplaySliceError::OutputPending)
+    ));
+    assert_eq!(controller.inventory_state(), state);
+    assert_eq!(controller.accepted_inputs(), inputs);
+    assert_eq!(requests.get(), calls);
+    assert_eq!(controller.queued_outputs(), 1);
+    let after = controller.controlled_snapshot().map_err(show)?;
+    assert_eq!(SavedSourceStamp::observe(&after), before);
+    assert_eq!(after.actor().inventory.slots(), before_slots.as_slice());
+    assert!(after.menu().cursor().is_none());
+    Ok(())
+}
+#[test]
 fn source_frozen_and_internal_preparation_faults_after_request_publish_nothing()
 -> Result<(), String> {
     use fault_authority::{Fault, Point};
