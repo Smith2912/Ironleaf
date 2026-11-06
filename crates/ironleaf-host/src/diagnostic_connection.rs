@@ -484,6 +484,37 @@ impl<T: CandidateTransport> ConnectionCore<T> {
         self.verify_configuration_plan()?;
         Ok((retained, false))
     }
+    /// The one configuration-phase poll body. The caller has already charged
+    /// the poll and checked control; on error it retains its normal close duty.
+    /// No bootstrap, Play transition, or readiness is created here.
+    fn poll_configuration(&mut self, bootstrap_pending: bool) -> Result<DiagnosticProgress, DiagnosticError> {
+        let (retained, classified) = self.configuration_before_output(bootstrap_pending)?;
+        if classified {
+            return Ok(DiagnosticProgress::Input);
+        }
+        // The legacy stage_output is a no-op while configuration is incomplete.
+        if let Some(progress) = self.write_once(retained)? {
+            return Ok(progress);
+        }
+        if self.quiescing {
+            self.quiesce_drained = true;
+            return Ok(DiagnosticProgress::Quiesced);
+        }
+        if self.dispatch_configuration(bootstrap_pending)? {
+            return Ok(DiagnosticProgress::Input);
+        }
+        match self.read_once()? {
+            ReadResult::Pending => Ok(DiagnosticProgress::Pending),
+            ReadResult::Eof => Err(DiagnosticError::Eof),
+            ReadResult::Bytes(_) => {
+                if self.dispatch_configuration(bootstrap_pending)? {
+                    Ok(DiagnosticProgress::Input)
+                } else {
+                    Ok(DiagnosticProgress::Pending)
+                }
+            }
+        }
+    }
     /// Start exactly one poll before any protocol output or input is consumed.
     fn begin_poll(&mut self) -> Result<(), DiagnosticError> {
         if self.transport.is_none() { return Err(DiagnosticError::Closed); }
@@ -1472,6 +1503,9 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             && self.core.output.is_empty()
             && (self.core.input.is_empty() || self.core.policy.play_seconds().is_some());
         self.core.poll_control(ready)?;
+        if self.core.configuration.phase() != ExchangePhase::CandidateComplete {
+            return self.core.poll_configuration(self.bootstrap.queued_bootstrap() != 0);
+        }
         let (retained_configuration, classified) = self.core.configuration_before_output(
             self.bootstrap.queued_bootstrap() != 0,
         )?;
