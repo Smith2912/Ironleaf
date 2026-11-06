@@ -497,7 +497,9 @@ mod tests {
                 bytes: &bytes,
             },
         ];
-        drop(q.prepare_all(&frames).map_err(|e| format!("{e:?}"))?);
+        {
+            let _prepared = q.prepare_all(&frames).map_err(|e| format!("{e:?}"))?;
+        }
         assert_eq!(bytes, [1, 2]);
         assert_eq!(q.sequence(), 0);
         q.prepare_all(&frames)
