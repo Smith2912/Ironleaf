@@ -436,6 +436,151 @@ struct ConnectionCore<T: CandidateTransport> {
     shutdown_offset: usize,
     shutdown_done: bool,
 }
+/// Owned inputs; the exact fence and transport remain together on all refusals.
+struct CoreOnlyBuildState<T: BoundedTransport> {
+    transport: T,
+    configuration: ConfigurationExchange,
+    policy: SessionPolicy,
+    deadline: Instant,
+    tail: RetainedLoginTail,
+    plan: Option<GuardedConfigurationPlan>,
+    fence: HostTerminalFence,
+    input: Vec<u8>,
+    output: Vec<u8>,
+    control: Option<crate::keepalive::KeepAlive>,
+}
+
+/// Allocate before processing a LoginFinished ACK; no authentication is implied.
+#[must_use = "unfilled allocation has not transferred custody"]
+pub struct VacantFencedCore<T: BoundedTransport> {
+    slot: Box<Option<CoreOnlyBuildState<T>>>,
+}
+/// The existing model-free core, without a readiness or output API.
+#[must_use = "fenced core custody is not settled by dropping"]
+pub struct ConfigurationOnly<T: BoundedTransport> { core: ConnectionCore<T> }
+/// Opaque owning failure; the original transport remains borrowed, never replaced.
+#[must_use = "failed core retains unresolved transport and fence"]
+pub struct CoreOnlyBuildFailure<T: BoundedTransport> {
+    slot: Box<Option<CoreOnlyBuildState<T>>>,
+    error: DiagnosticError,
+}
+/// Explicit owned handoff inputs; none are authentication evidence by themselves.
+pub struct FencedCoreInputs<T: BoundedTransport> {
+    pub transport: T,
+    pub configuration: ConfigurationExchange,
+    pub policy: SessionPolicy,
+    pub deadline: Instant,
+    pub tail: RetainedLoginTail,
+    pub plan: Option<GuardedConfigurationPlan>,
+    pub fence: HostTerminalFence,
+}
+impl<T: BoundedTransport> VacantFencedCore<T> {
+    /// Allocate before external side effects; allocation failure may abort.
+    pub fn reserve() -> Self { Self { slot: Box::new(None) } }
+    /// Fill the existing allocation without an allocation or fallible operation.
+    pub fn fill(mut self, input: FencedCoreInputs<T>) -> FilledFencedCore<T> {
+        let FencedCoreInputs { transport, configuration, policy, deadline, tail, plan, fence } = input;
+        *self.slot = Some(CoreOnlyBuildState { transport, configuration, policy, deadline,
+            tail, plan, fence, input: Vec::new(), output: Vec::new(), control: None });
+        FilledFencedCore { slot: self.slot }
+    }
+}
+/// Holds the exact transport and host inputs; preparation may refuse with custody.
+#[must_use = "filled core retains unresolved transport and fence"]
+pub struct FilledFencedCore<T: BoundedTransport> { slot: Box<Option<CoreOnlyBuildState<T>>> }
+impl<T: BoundedTransport> FilledFencedCore<T> {
+    /// Buffer reservations may allocate after ACK; any ordinary error retains
+    /// the exact transport, fence, tail and partially prepared buffers.
+    pub fn prepare(mut self) -> Result<ConfigurationOnly<T>, CoreOnlyBuildFailure<T>> {
+        let prepared = (|| {
+            let state = self.slot.as_mut().as_mut().ok_or(DiagnosticError::InvalidInitialState)?;
+            let bytes = state.tail.slice().ok_or(DiagnosticError::Budget)?;
+            if bytes.len() > INPUT || bytes.len() > state.policy.io_bytes() {
+                return Err(DiagnosticError::Budget);
+            }
+            let now = Instant::now();
+            if state.deadline <= now || state.deadline.duration_since(now) > Duration::from_secs(state.policy.whole_seconds()) {
+                return Err(DiagnosticError::InvalidDeadline);
+            }
+            if !state.configuration.is_initial_output_boundary() {
+                return Err(DiagnosticError::InvalidInitialState);
+            }
+            if state.plan.is_none() {
+                return Err(DiagnosticError::ConfigurationPlanUnavailable);
+            }
+            state.input.try_reserve_exact(INPUT).map_err(|_| DiagnosticError::AllocationCapacity)?;
+            state.output.try_reserve_exact(OUTPUT).map_err(|_| DiagnosticError::AllocationCapacity)?;
+            state.control = Some(crate::keepalive::KeepAlive::with_policy(state.policy).map_err(DiagnosticError::Control)?);
+            state.input.extend_from_slice(bytes);
+            Ok(now)
+        })();
+        let now = match prepared {
+            Ok(now) => now,
+            Err(error) => return Err(CoreOnlyBuildFailure { slot: self.slot, error }),
+        };
+        let Some(mut state) = self.slot.take() else {
+            return Err(CoreOnlyBuildFailure { slot: self.slot, error: DiagnosticError::InvalidInitialState });
+        };
+        let control = match state.control.take() {
+            Some(control) => control,
+            None => {
+                *self.slot = Some(state);
+                return Err(CoreOnlyBuildFailure { slot: self.slot, error: DiagnosticError::InvalidInitialState });
+            }
+        };
+        let CoreOnlyBuildState { transport, configuration, policy, deadline, tail: _, plan,
+            fence, input, output, control: _ } = state;
+        let bytes = input.len();
+        Ok(ConfigurationOnly { core: ConnectionCore {
+            policy, rate: None,
+            play_work_deadline: if policy.play_seconds().is_some() { deadline - Duration::from_secs(policy.terminal_seconds()) } else { deadline },
+            pre_probe_input_bytes: 0, quiescing: false, quiesce_drained: false,
+            control, clock_origin: now,
+            #[cfg(test)] clock_override: None,
+            transport: Some(transport), terminal_fence: Some(fence), configuration,
+            configuration_plan: plan, digest_plan: None,
+            configuration_plan_mode: ConfigurationPlanMode::GuardedPending,
+            last_write_attempt: None, input, output, offset: 0,
+            deadline, polls: 0, frames: 0, bytes,
+            hooks: Some(SessionHooks { begin_play: T::begin_play, before_action: T::before_action }),
+            play_started: false, initial_player_input: None, actions: 0,
+            last_frame: None, budget: None, input_bytes_at_close: None,
+            shutdown: Vec::new(), shutdown_offset: 0, shutdown_done: false,
+        } })
+    }
+}
+impl<T: BoundedTransport> CoreOnlyBuildFailure<T> {
+    pub fn error(&self) -> &DiagnosticError { &self.error }
+    /// Compare only the actual retained host fence and resolver identity.
+    pub fn matches_terminal_resolver(&self, resolver: &HostTerminalResolver) -> bool {
+        self.slot.as_ref().as_ref().is_some_and(|state| Arc::ptr_eq(&state.fence.identity, &resolver.identity))
+    }
+}
+/// Configuration-only progress never grants Play, readiness or model authority.
+#[derive(Debug)]
+pub enum ConfigurationOnlyProgress { Poll(DiagnosticProgress), Held }
+impl<T: BoundedTransport> ConfigurationOnly<T> {
+    /// Reuse the sole core and retain it on every error. No Play transition is possible.
+    pub fn poll(&mut self) -> Result<ConfigurationOnlyProgress, DiagnosticError> {
+        self.core.begin_poll()?;
+        self.core.poll_control(false)?;
+        if self.core.configuration.phase() == ExchangePhase::CandidateComplete {
+            return Ok(ConfigurationOnlyProgress::Held);
+        }
+        self.core.poll_configuration(true).map(ConfigurationOnlyProgress::Poll)
+    }
+    pub fn matches_terminal_resolver(&self, resolver: &HostTerminalResolver) -> bool {
+        self.core.terminal_fence.as_ref().is_some_and(|fence| Arc::ptr_eq(&fence.identity, &resolver.identity))
+    }
+    /// Local transport drop preserves the remaining core and does not prove
+    /// native closure, successful output, peer receipt or settlement.
+    pub fn stop_local(&mut self) {
+        if self.core.transport.is_some() {
+            self.core.input_bytes_at_close = Some(self.core.input.len());
+        }
+        self.core.transport.take();
+    }
+}
 /// Owning a caller transport establishes only diagnostic association. No socket,
 /// HTTP receipt, identity, cipher, same-peer or network-admission proof is produced.
 pub struct DiagnosticConnection<T: CandidateTransport, A: SessionAuthority = OwnedSliceAuthority> {
@@ -1810,3 +1955,7 @@ fn custom_channel(identifier: &str) -> bool {
 #[cfg(test)]
 #[path = "railway60_tests.rs"]
 mod railway60_tests;
+
+#[cfg(test)]
+#[path = "configuration_only_core_tests.rs"]
+mod configuration_only_core_tests;
