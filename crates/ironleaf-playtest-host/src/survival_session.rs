@@ -873,7 +873,7 @@ mod saved_stamp_tests {
 /// No public constructor, mutable host getter or consuming host extraction.
 pub use connection_authority::ResidentAuthority;
 #[cfg(feature = "native-http")]
-pub(crate) use connection_authority::{ResidentArmBorrowFailure, ResidentArmFailureStage};
+pub(crate) use connection_authority::ResidentArmBorrowFailure;
 mod connection_authority {
     use ironleaf_host::{
         motion_transaction as MT,

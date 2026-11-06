@@ -673,11 +673,12 @@ pub(crate) async fn run(
     .await;
     *result_slot = result.err();
     let host = connection.detach_closed();
-    let finished = Err(LaunchError::ClosedNative(
+    // `transferred` can retain a borrow of `context` until its destructor.
+    // Scope exit drops it first, then the admission owner, after the detached
+    // host and native custody have moved into the return value.
+    Err(LaunchError::ClosedNative(
         session_pipeline::ClosedNativeCustody::new(host, taken, result_slot),
-    ));
-    drop(context);
-    finished
+    ))
 }
 
 /// Drive an already admitted connection without taking over its authority.
