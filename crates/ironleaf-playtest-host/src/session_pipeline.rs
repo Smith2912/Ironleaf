@@ -430,7 +430,10 @@ impl ironleaf_java::driver::BoundedTransport for BoundedEncryptedTransport<'_> {
             .as_ref()
             .ok_or(AdmissionError::Refused)
             .and_then(|seal| seal.check(&self.session))
-            .map_err(|error| self.failure_witness.record(TransportOperation::BeginPlay, error))?;
+            .map_err(|error| {
+                self.failure_witness
+                    .record(TransportOperation::BeginPlay, error)
+            })?;
         self.session.enter_play().map_err(|error| {
             self.failure_witness
                 .record(TransportOperation::BeginPlay, error)
@@ -451,7 +454,10 @@ impl ironleaf_java::driver::BoundedTransport for BoundedEncryptedTransport<'_> {
                 }
                 Ok(())
             })
-            .map_err(|error| self.failure_witness.record(TransportOperation::BeforeAction, error))?;
+            .map_err(|error| {
+                self.failure_witness
+                    .record(TransportOperation::BeforeAction, error)
+            })?;
         self.session.action().map_err(|error| {
             self.failure_witness
                 .record(TransportOperation::BeforeAction, error)

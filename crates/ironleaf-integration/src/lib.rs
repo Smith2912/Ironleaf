@@ -312,7 +312,7 @@ pub mod collision_motion_queue;
 
 pub mod body_actor_frame;
 pub mod body_actor_intents;
-pub mod shared_alpha_owner;
 pub mod motion_checkpoint;
+pub mod shared_alpha_owner;
 mod shared_peer_profile;
 pub mod survival_resources;

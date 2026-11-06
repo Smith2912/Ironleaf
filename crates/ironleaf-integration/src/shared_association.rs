@@ -13,11 +13,21 @@ struct ProfileStamp {
 }
 impl ProfileStamp {
     fn capture(profile: &SurvivalProfile) -> Result<Self, AssociationError> {
-        if profile.protected.len() > 8 { return Err(AssociationError::ResidentUnavailable); }
+        if profile.protected.len() > 8 {
+            return Err(AssociationError::ResidentUnavailable);
+        }
         let mut protected = [None; 8];
-        for (slot, state) in protected.iter_mut().zip(profile.protected.iter().copied()) { *slot = Some(state); }
-        Ok(Self { binding: profile.binding, items: profile.items, states: profile.states,
-            tool_durability: profile.tool_durability, stack_limit: profile.stack_limit, protected })
+        for (slot, state) in protected.iter_mut().zip(profile.protected.iter().copied()) {
+            *slot = Some(state);
+        }
+        Ok(Self {
+            binding: profile.binding,
+            items: profile.items,
+            states: profile.states,
+            tool_durability: profile.tool_durability,
+            stack_limit: profile.stack_limit,
+            protected,
+        })
     }
 }
 
@@ -35,8 +45,14 @@ pub(super) struct AssociationRecord {
 
 #[derive(Debug)]
 pub enum AssociationError {
-    Frozen, UnknownResident, AlreadyAssociated, ResidentUnavailable, EntityIdentity,
-    GenerationExhausted, Stale, Binding(BindingError),
+    Frozen,
+    UnknownResident,
+    AlreadyAssociated,
+    ResidentUnavailable,
+    EntityIdentity,
+    GenerationExhausted,
+    Stale,
+    Binding(BindingError),
 }
 
 /// This is an owner-local association, not a session or authentication proof.
@@ -47,14 +63,23 @@ pub(crate) struct AssociationHandle {
     record: AssociationRecord,
 }
 impl AssociationHandle {
-    pub(super) fn player(&self) -> HostPlayerKey { self.player }
-    pub(super) fn token(&self) -> BindingToken { self.record.token }
-    pub(super) fn generation(&self) -> u64 { self.record.association_generation }
+    pub(super) fn player(&self) -> HostPlayerKey {
+        self.player
+    }
+    pub(super) fn token(&self) -> BindingToken {
+        self.record.token
+    }
+    pub(super) fn generation(&self) -> u64 {
+        self.record.association_generation
+    }
 }
 #[cfg(test)]
 impl AssociationHandle {
     pub(super) fn duplicate_for_stale_test(&self) -> Self {
-        Self { player: self.player, record: self.record }
+        Self {
+            player: self.player,
+            record: self.record,
+        }
     }
 }
 
@@ -78,50 +103,114 @@ impl SharedAlphaOwner {
     /// responsible for actual authentication, allowlisting and a server-issued
     /// entity identity. This bounded local check covers resident and retained
     /// ground identities only; no general entity registry is admitted here.
-    pub(crate) fn prepare_association(&mut self, player: HostPlayerKey, entity_id: i32)
-        -> Result<PendingAssociation<'_>, AssociationError> {
-        if self.frozen || self.unresolved.is_some() { return Err(AssociationError::Frozen); }
-        let index = self.players.iter().position(|p| p.identity == player).ok_or(AssociationError::UnknownResident)?;
+    pub(crate) fn prepare_association(
+        &mut self,
+        player: HostPlayerKey,
+        entity_id: i32,
+    ) -> Result<PendingAssociation<'_>, AssociationError> {
+        if self.frozen || self.unresolved.is_some() {
+            return Err(AssociationError::Frozen);
+        }
+        let index = self
+            .players
+            .iter()
+            .position(|p| p.identity == player)
+            .ok_or(AssociationError::UnknownResident)?;
         let resident = &self.players[index];
-        if resident.association.is_some() || self.bindings.lookup(player).is_some() { return Err(AssociationError::AlreadyAssociated); }
-        if resident.peer.is_some() || resident.tracking.is_some() || resident.mining_policy.is_some() { return Err(AssociationError::ResidentUnavailable); }
-        let actor = self.actors.view(resident.actor).map_err(|e| AssociationError::Binding(BindingError::Actor(e)))?;
-        if resident.motion.revision != actor.revision { return Err(AssociationError::ResidentUnavailable); }
+        if resident.association.is_some() || self.bindings.lookup(player).is_some() {
+            return Err(AssociationError::AlreadyAssociated);
+        }
+        if resident.peer.is_some()
+            || resident.tracking.is_some()
+            || resident.mining_policy.is_some()
+        {
+            return Err(AssociationError::ResidentUnavailable);
+        }
+        let actor = self
+            .actors
+            .view(resident.actor)
+            .map_err(|e| AssociationError::Binding(BindingError::Actor(e)))?;
+        if resident.motion.revision != actor.revision {
+            return Err(AssociationError::ResidentUnavailable);
+        }
         // The existing controlled item projection reserves IDs above 16 for
         // retained/current and future ground items. This bounded reservation is
         // not a qualified native registry or a general entity allocator.
-        if !(1..=16).contains(&entity_id) || self.players.iter().any(|p|
-            p.association.as_ref().is_some_and(|a| a.entity_id == entity_id)
-                || p.peer.as_ref().is_some_and(|peer| peer.player_entity() == entity_id)) {
+        if !(1..=16).contains(&entity_id)
+            || self.players.iter().any(|p| {
+                p.association
+                    .as_ref()
+                    .is_some_and(|a| a.entity_id == entity_id)
+                    || p.peer
+                        .as_ref()
+                        .is_some_and(|peer| peer.player_entity() == entity_id)
+            })
+        {
             return Err(AssociationError::EntityIdentity);
         }
         // Original stationary-item projection uses id + 16. Unknown/overflowing
         // retained identities fail closed; this is not a complete entity registry.
         for item in &self.ground.entries {
-            let projected = i32::try_from(item.id).ok().and_then(|id| id.checked_add(16)).ok_or(AssociationError::EntityIdentity)?;
-            if projected == entity_id { return Err(AssociationError::EntityIdentity); }
+            let projected = i32::try_from(item.id)
+                .ok()
+                .and_then(|id| id.checked_add(16))
+                .ok_or(AssociationError::EntityIdentity)?;
+            if projected == entity_id {
+                return Err(AssociationError::EntityIdentity);
+            }
         }
-        let association_generation = self.association_generation.checked_add(1).ok_or(AssociationError::GenerationExhausted)?;
-        let subscriber_generation = self.subscriber_generation.checked_add(1).ok_or(AssociationError::GenerationExhausted)?;
+        let association_generation = self
+            .association_generation
+            .checked_add(1)
+            .ok_or(AssociationError::GenerationExhausted)?;
+        let subscriber_generation = self
+            .subscriber_generation
+            .checked_add(1)
+            .ok_or(AssociationError::GenerationExhausted)?;
         let actor = resident.actor;
         let world_id = self.bundle.record().playable.world_id;
         let root_generation = self.bundle.generation();
         let profile = ProfileStamp::capture(&self.profile)?;
-        Ok(PendingAssociation { owner: self, player, index, actor, world_id, root_generation,
-            profile, association_generation, subscriber_generation, entity_id })
+        Ok(PendingAssociation {
+            owner: self,
+            player,
+            index,
+            actor,
+            world_id,
+            root_generation,
+            profile,
+            association_generation,
+            subscriber_generation,
+            entity_id,
+        })
     }
 
     /// Checks association lineage only. This does not check a live connection.
-    pub(crate) fn check_association(&self, handle: &AssociationHandle) -> Result<(), AssociationError> {
-        if self.frozen || self.unresolved.is_some() { return Err(AssociationError::Frozen); }
-        let resident = self.players.iter().find(|p| p.identity == handle.player).ok_or(AssociationError::Stale)?;
+    pub(crate) fn check_association(
+        &self,
+        handle: &AssociationHandle,
+    ) -> Result<(), AssociationError> {
+        if self.frozen || self.unresolved.is_some() {
+            return Err(AssociationError::Frozen);
+        }
+        let resident = self
+            .players
+            .iter()
+            .find(|p| p.identity == handle.player)
+            .ok_or(AssociationError::Stale)?;
         if resident.association != Some(handle.record)
             || resident.actor != handle.record.actor
             || self.bundle.record().playable.world_id != handle.record.world_id
             || self.bundle.generation() != handle.record.root_generation
-            || ProfileStamp::capture(&self.profile).map_err(|_| AssociationError::Stale)? != handle.record.profile
+            || ProfileStamp::capture(&self.profile).map_err(|_| AssociationError::Stale)?
+                != handle.record.profile
             || self.bindings.lookup(handle.player) != Some(handle.record.token)
-            || self.bindings.resolve(handle.record.token, &self.actors).map_err(AssociationError::Binding)? != resident.actor {
+            || self
+                .bindings
+                .resolve(handle.record.token, &self.actors)
+                .map_err(AssociationError::Binding)?
+                != resident.actor
+        {
             return Err(AssociationError::Stale);
         }
         Ok(())
@@ -131,16 +220,30 @@ impl SharedAlphaOwner {
     /// custody. This is not connection closure, output settlement or retirement.
     /// On failure the caller's option retains the same handle unchanged.
     #[cfg(test)]
-    pub(crate) fn rollback_unpublished(&mut self, custody: &mut Option<AssociationHandle>)
-        -> Result<(), AssociationError> {
+    pub(crate) fn rollback_unpublished(
+        &mut self,
+        custody: &mut Option<AssociationHandle>,
+    ) -> Result<(), AssociationError> {
         let handle = custody.as_ref().ok_or(AssociationError::Stale)?;
         self.check_association(handle)?;
-        let index = self.players.iter().position(|p| p.identity == handle.player).ok_or(AssociationError::Stale)?;
-        if self.players[index].peer.is_some() || self.players[index].tracking.is_some() || self.players[index].mining_policy.is_some() {
+        let index = self
+            .players
+            .iter()
+            .position(|p| p.identity == handle.player)
+            .ok_or(AssociationError::Stale)?;
+        if self.players[index].peer.is_some()
+            || self.players[index].tracking.is_some()
+            || self.players[index].mining_policy.is_some()
+        {
             return Err(AssociationError::ResidentUnavailable);
         }
-        let next_subscriber_generation = self.subscriber_generation.checked_add(1).ok_or(AssociationError::GenerationExhausted)?;
-        self.bindings.revoke(handle.record.token).map_err(AssociationError::Binding)?;
+        let next_subscriber_generation = self
+            .subscriber_generation
+            .checked_add(1)
+            .ok_or(AssociationError::GenerationExhausted)?;
+        self.bindings
+            .revoke(handle.record.token)
+            .map_err(AssociationError::Binding)?;
         self.players[index].association = None;
         self.subscriber_generation = next_subscriber_generation;
         let _ = custody.take();
@@ -151,14 +254,27 @@ impl SharedAlphaOwner {
 impl PendingAssociation<'_> {
     /// Commit only the local association. No authentication or readiness follows.
     pub(crate) fn commit(self) -> Result<AssociationHandle, AssociationError> {
-        let token = self.owner.bindings.grant(&self.owner.actors, self.player, self.actor).map_err(AssociationError::Binding)?;
-        let record = AssociationRecord { token, actor: self.actor, world_id: self.world_id,
-            root_generation: self.root_generation, profile: self.profile,
-            association_generation: self.association_generation, subscriber_generation: self.subscriber_generation,
-            entity_id: self.entity_id };
+        let token = self
+            .owner
+            .bindings
+            .grant(&self.owner.actors, self.player, self.actor)
+            .map_err(AssociationError::Binding)?;
+        let record = AssociationRecord {
+            token,
+            actor: self.actor,
+            world_id: self.world_id,
+            root_generation: self.root_generation,
+            profile: self.profile,
+            association_generation: self.association_generation,
+            subscriber_generation: self.subscriber_generation,
+            entity_id: self.entity_id,
+        };
         self.owner.association_generation = self.association_generation;
         self.owner.subscriber_generation = self.subscriber_generation;
         self.owner.players[self.index].association = Some(record);
-        Ok(AssociationHandle { player: self.player, record })
+        Ok(AssociationHandle {
+            player: self.player,
+            record,
+        })
     }
 }

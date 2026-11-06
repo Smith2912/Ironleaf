@@ -64,19 +64,13 @@ impl ActionTracking {
             Self::Resource(_) => Err(SequenceError::UnsupportedAction),
         }
     }
-    pub fn stage_placement(
-        &mut self,
-        sequence: i32,
-    ) -> Result<PreparedAction<'_>, SequenceError> {
+    pub fn stage_placement(&mut self, sequence: i32) -> Result<PreparedAction<'_>, SequenceError> {
         match self {
             Self::Legacy(value) => value.stage_placement(sequence),
             Self::Resource(value) => value.prepare_placement(sequence),
         }
     }
-    pub fn stage_receipt(
-        &mut self,
-        sequence: i32,
-    ) -> Result<PreparedAction<'_>, SequenceError> {
+    pub fn stage_receipt(&mut self, sequence: i32) -> Result<PreparedAction<'_>, SequenceError> {
         match self {
             Self::Legacy(value) => value.stage_receipt(sequence),
             Self::Resource(value) => value.prepare_receipt(sequence),

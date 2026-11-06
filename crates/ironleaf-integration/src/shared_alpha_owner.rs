@@ -5,6 +5,8 @@
 //! retained checkpoint is an immutable historical snapshot, never a second live
 //! world or a rollback source. Model permits can stage a structural peer; they
 //! do not establish authentication, readiness or a native frontend.
+#[cfg(test)]
+use crate::actors::PreparedActorExtraction;
 use crate::{
     actors::{
         ActorCheckpointError, ActorHandle, ActorInventoryError, ActorLimits, Actors,
@@ -16,9 +18,13 @@ use crate::{
     shared_peer_profile::SharedPeerProfile,
 };
 use ironleaf_sim::inventory::{
-    ClickButton, CollectionDirection, InventoryAction, InventoryError, InventoryLayout, InventorySession, ItemId, Stack,
-    ToolWear,
+    ClickButton, CollectionDirection, InventoryAction, InventoryError, InventoryLayout,
+    InventorySession, ItemId, Stack, ToolWear,
 };
+#[cfg(test)]
+use ironleaf_sim::inventory::{InventoryExtraction, InventorySource};
+#[cfg(test)]
+use ironleaf_storage::resources::StoredGroundItem;
 use ironleaf_storage::{
     actors::{ActorRecord, ActorRecordLimits, StoredActor, StoredStack},
     host::{
@@ -34,12 +40,6 @@ use ironleaf_storage::{
 };
 use ironleaf_world::ChunkSnapshot;
 use ironleaf_world::snapshot::SnapshotLimits;
-#[cfg(test)]
-use crate::actors::PreparedActorExtraction;
-#[cfg(test)]
-use ironleaf_sim::inventory::{InventoryExtraction, InventorySource};
-#[cfg(test)]
-use ironleaf_storage::resources::StoredGroundItem;
 
 const MAX_ACTOR_SLOTS: usize = 256;
 const MAX_PLAYERS: usize = 2;
@@ -82,16 +82,29 @@ struct PlayerCustody {
 mod shared_association;
 #[path = "shared_model_api.rs"]
 mod shared_model_api;
-pub use shared_model_api::{SharedModelIssuer, SharedResidentDeclaration, SharedResidentPermit,
-    SharedOperationError, SharedOperationOutcome, SharedOperationResult, SharedPeerRefusal};
-pub use shared_association::AssociationError;
 pub use crate::shared_peer_profile::SharedProjectionError;
+pub use shared_association::AssociationError;
+pub use shared_model_api::{
+    SharedModelIssuer, SharedOperationError, SharedOperationOutcome, SharedOperationResult,
+    SharedPeerRefusal, SharedResidentDeclaration, SharedResidentPermit,
+};
 
 #[cfg(test)]
 enum SharedDropError {
-    Frozen, Binding(BindingError), UnknownPlayer, StaleMotion, Shape, Allocation,
-    Inventory(ActorInventoryError), Ground(ironleaf_sim::ground_items::GroundItemError),
-    Stack(InventoryError), Overflow, Snapshot(SharedCheckpointError), Record(SurvivalError), Peer(SharedPeerError), MiningOwnerUnavailable,
+    Frozen,
+    Binding(BindingError),
+    UnknownPlayer,
+    StaleMotion,
+    Shape,
+    Allocation,
+    Inventory(ActorInventoryError),
+    Ground(ironleaf_sim::ground_items::GroundItemError),
+    Stack(InventoryError),
+    Overflow,
+    Snapshot(SharedCheckpointError),
+    Record(SurvivalError),
+    Peer(SharedPeerError),
+    MiningOwnerUnavailable,
 }
 
 #[cfg(test)]
@@ -235,13 +248,22 @@ struct SharedPeerTransition {
 }
 impl SharedPeerTransition {
     fn applied(inventory: SharedInventoryIntent) -> Self {
-        Self { outcome: SharedPeerOutcome::Applied, inventory: Some(inventory) }
+        Self {
+            outcome: SharedPeerOutcome::Applied,
+            inventory: Some(inventory),
+        }
     }
     fn drag_collected(count: u8) -> Self {
-        Self { outcome: SharedPeerOutcome::DragCollected(count), inventory: None }
+        Self {
+            outcome: SharedPeerOutcome::DragCollected(count),
+            inventory: None,
+        }
     }
     fn refused(error: SharedPeerError) -> Self {
-        Self { outcome: SharedPeerOutcome::Refused(error), inventory: None }
+        Self {
+            outcome: SharedPeerOutcome::Refused(error),
+            inventory: None,
+        }
     }
 }
 
@@ -399,30 +421,75 @@ fn restore_stack(stored: StoredStack) -> Result<Stack, InventoryError> {
 impl SharedAlphaOwner {
     /// Read the already retained motion through the original validated adapter.
     /// This neither advances time nor selects a profile, geometry or admission.
-    fn retained_player_motion(&self, player: HostPlayerKey)
-        -> Result<Option<ironleaf_sim::player_motion::MotionSnapshot>, SharedMotionReadError> {
-        let resident = self.players.iter().find(|p| p.identity == player).ok_or(SharedMotionReadError::UnknownPlayer)?;
-        let slot = u32::try_from(resident.actor.slot()).map_err(|_| SharedMotionReadError::UnknownPlayer)?;
+    fn retained_player_motion(
+        &self,
+        player: HostPlayerKey,
+    ) -> Result<Option<ironleaf_sim::player_motion::MotionSnapshot>, SharedMotionReadError> {
+        let resident = self
+            .players
+            .iter()
+            .find(|p| p.identity == player)
+            .ok_or(SharedMotionReadError::UnknownPlayer)?;
+        let slot = u32::try_from(resident.actor.slot())
+            .map_err(|_| SharedMotionReadError::UnknownPlayer)?;
         let snapshot = self.snapshot().map_err(SharedMotionReadError::Snapshot)?;
-        crate::motion_checkpoint::retained_motion(&snapshot.playable, checkpoint_limits().playable, slot)
-            .map_err(SharedMotionReadError::Motion)
+        crate::motion_checkpoint::retained_motion(
+            &snapshot.playable,
+            checkpoint_limits().playable,
+            slot,
+        )
+        .map_err(SharedMotionReadError::Motion)
     }
 
     /// Synthetic ingress exercises the original selection state only; no
     /// production peer issuer or selected-item policy has been admitted.
     #[cfg(test)]
-    fn synthetic_select(&mut self, player: HostPlayerKey, binding: BindingToken,
-        generation: u64, selected: u8) -> Result<(), SharedPeerTransactionError> {
-        if self.frozen || self.unresolved.is_some() { return Err(SharedPeerTransactionError::Frozen); }
-        let handle = self.bindings.resolve(binding, &self.actors).map_err(SharedPeerTransactionError::Binding)?;
-        if self.bindings.lookup(player) != Some(binding) { return Err(SharedPeerTransactionError::Binding(BindingError::InvalidHandle)); }
-        let target = self.players.iter_mut().find(|p| p.identity == player).ok_or(SharedPeerTransactionError::UnknownPlayer)?;
-        if target.actor != handle { return Err(SharedPeerTransactionError::Binding(BindingError::InvalidHandle)); }
-        let peer = target.peer.as_mut().ok_or(SharedPeerTransactionError::PeerUnavailable)?;
-        if !peer.matches_profile(&self.profile) { return Err(SharedPeerTransactionError::ProfileMismatch); }
-        let tracking = target.tracking.as_mut().ok_or(SharedPeerTransactionError::Unsupported)?;
-        let output = peer.prepare_selection(generation, selected).map_err(SharedPeerTransactionError::Peer)?;
-        tracking.select(selected).map_err(|_| SharedPeerTransactionError::Unsupported)?;
+    fn synthetic_select(
+        &mut self,
+        player: HostPlayerKey,
+        binding: BindingToken,
+        generation: u64,
+        selected: u8,
+    ) -> Result<(), SharedPeerTransactionError> {
+        if self.frozen || self.unresolved.is_some() {
+            return Err(SharedPeerTransactionError::Frozen);
+        }
+        let handle = self
+            .bindings
+            .resolve(binding, &self.actors)
+            .map_err(SharedPeerTransactionError::Binding)?;
+        if self.bindings.lookup(player) != Some(binding) {
+            return Err(SharedPeerTransactionError::Binding(
+                BindingError::InvalidHandle,
+            ));
+        }
+        let target = self
+            .players
+            .iter_mut()
+            .find(|p| p.identity == player)
+            .ok_or(SharedPeerTransactionError::UnknownPlayer)?;
+        if target.actor != handle {
+            return Err(SharedPeerTransactionError::Binding(
+                BindingError::InvalidHandle,
+            ));
+        }
+        let peer = target
+            .peer
+            .as_mut()
+            .ok_or(SharedPeerTransactionError::PeerUnavailable)?;
+        if !peer.matches_profile(&self.profile) {
+            return Err(SharedPeerTransactionError::ProfileMismatch);
+        }
+        let tracking = target
+            .tracking
+            .as_mut()
+            .ok_or(SharedPeerTransactionError::Unsupported)?;
+        let output = peer
+            .prepare_selection(generation, selected)
+            .map_err(SharedPeerTransactionError::Peer)?;
+        tracking
+            .select(selected)
+            .map_err(|_| SharedPeerTransactionError::Unsupported)?;
         target.selected = selected;
         output.commit();
         Ok(())
@@ -431,55 +498,120 @@ impl SharedAlphaOwner {
     /// Synthetic fixed-subscriber exercise only. Production has no admitted
     /// player entity identities, subscriber set or connection generations.
     #[cfg(test)]
-    fn synthetic_drop_to_subscribers(&mut self, player: HostPlayerKey, binding: BindingToken,
-        generation: u64, observer: Option<(HostPlayerKey, BindingToken, u64)>,
-        request: &ironleaf_java::play_inventory_request::InventoryRequest) -> Result<(), SharedDropError> {
-        if self.frozen || self.unresolved.is_some() { return Err(SharedDropError::Frozen); }
-        let handle = self.bindings.resolve(binding, &self.actors).map_err(SharedDropError::Binding)?;
-        if self.bindings.lookup(player) != Some(binding) { return Err(SharedDropError::Binding(BindingError::InvalidHandle)); }
-        let actor = self.actors.view(handle).map_err(|_| SharedDropError::Shape)?;
+    fn synthetic_drop_to_subscribers(
+        &mut self,
+        player: HostPlayerKey,
+        binding: BindingToken,
+        generation: u64,
+        observer: Option<(HostPlayerKey, BindingToken, u64)>,
+        request: &ironleaf_java::play_inventory_request::InventoryRequest,
+    ) -> Result<(), SharedDropError> {
+        if self.frozen || self.unresolved.is_some() {
+            return Err(SharedDropError::Frozen);
+        }
+        let handle = self
+            .bindings
+            .resolve(binding, &self.actors)
+            .map_err(SharedDropError::Binding)?;
+        if self.bindings.lookup(player) != Some(binding) {
+            return Err(SharedDropError::Binding(BindingError::InvalidHandle));
+        }
+        let actor = self
+            .actors
+            .view(handle)
+            .map_err(|_| SharedDropError::Shape)?;
         let revision = actor.revision;
         let position = actor.position;
         let mut before = [None; PLAYER_SLOTS];
-        if actor.inventory.slots().len() != PLAYER_SLOTS { return Err(SharedDropError::Shape); }
+        if actor.inventory.slots().len() != PLAYER_SLOTS {
+            return Err(SharedDropError::Shape);
+        }
         before.copy_from_slice(actor.inventory.slots());
-        let source = if !matches!(request.button, 0 | 1) { Err(SharedPeerError::UnsupportedMode) }
-        else if request.slot == -999 && matches!(request.mode, 0 | 1) { Ok(InventorySource::Cursor) }
-        else if request.mode == 4 {
-            InventoryLayout::player_custody_slot(request.slot).ok().filter(|slot| *slot < 36).map(InventorySource::Slot).ok_or(SharedPeerError::UnsupportedSlot)
-        } else { Err(SharedPeerError::UnsupportedMode) };
-        let first = self.players.iter().position(|p| p.identity == player).ok_or(SharedDropError::UnknownPlayer)?;
-        if self.players[first].actor != handle || self.players[first].motion.revision != revision { return Err(SharedDropError::StaleMotion); }
+        let source = if !matches!(request.button, 0 | 1) {
+            Err(SharedPeerError::UnsupportedMode)
+        } else if request.slot == -999 && matches!(request.mode, 0 | 1) {
+            Ok(InventorySource::Cursor)
+        } else if request.mode == 4 {
+            InventoryLayout::player_custody_slot(request.slot)
+                .ok()
+                .filter(|slot| *slot < 36)
+                .map(InventorySource::Slot)
+                .ok_or(SharedPeerError::UnsupportedSlot)
+        } else {
+            Err(SharedPeerError::UnsupportedMode)
+        };
+        let first = self
+            .players
+            .iter()
+            .position(|p| p.identity == player)
+            .ok_or(SharedDropError::UnknownPlayer)?;
+        if self.players[first].actor != handle || self.players[first].motion.revision != revision {
+            return Err(SharedDropError::StaleMotion);
+        }
         let second = if let Some((key, token, observer_generation)) = observer {
-            let h = self.bindings.resolve(token, &self.actors).map_err(SharedDropError::Binding)?;
-            if self.bindings.lookup(key) != Some(token) { return Err(SharedDropError::Binding(BindingError::InvalidHandle)); }
-            let index = self.players.iter().position(|p| p.identity == key).ok_or(SharedDropError::UnknownPlayer)?;
-            if index == first || self.players[index].actor != h { return Err(SharedDropError::Shape); }
+            let h = self
+                .bindings
+                .resolve(token, &self.actors)
+                .map_err(SharedDropError::Binding)?;
+            if self.bindings.lookup(key) != Some(token) {
+                return Err(SharedDropError::Binding(BindingError::InvalidHandle));
+            }
+            let index = self
+                .players
+                .iter()
+                .position(|p| p.identity == key)
+                .ok_or(SharedDropError::UnknownPlayer)?;
+            if index == first || self.players[index].actor != h {
+                return Err(SharedDropError::Shape);
+            }
             Some((index, observer_generation))
-        } else { None };
-        let proposed_entity = i32::try_from(self.ground.next_id).ok().and_then(|id| id.checked_add(16));
-        let entity_collision = proposed_entity.is_none_or(|id| id <= 16 || self.players.iter()
-            .filter_map(|resident| resident.peer.as_ref())
-            .any(|peer| peer.player_entity() == id));
+        } else {
+            None
+        };
+        let proposed_entity = i32::try_from(self.ground.next_id)
+            .ok()
+            .and_then(|id| id.checked_add(16));
+        let entity_collision = proposed_entity.is_none_or(|id| {
+            id <= 16
+                || self
+                    .players
+                    .iter()
+                    .filter_map(|resident| resident.peer.as_ref())
+                    .any(|peer| peer.player_entity() == id)
+        });
         // Avoid the full validation snapshot when early peer or request checks
         // will refuse, or when the request has no extraction.
-        let initial_peer = self.players[first].peer.as_ref().ok_or(SharedDropError::Shape)?;
+        let initial_peer = self.players[first]
+            .peer
+            .as_ref()
+            .ok_or(SharedDropError::Shape)?;
         let current_cursor = self.players[first].cursor.cursor();
         let has_extraction = match source.as_ref() {
             Ok(InventorySource::Cursor) => current_cursor.is_some(),
             Ok(InventorySource::Slot(slot)) => current_cursor.is_none() && before[*slot].is_some(),
             Err(_) => false,
         };
-        let candidate = if has_extraction && !entity_collision && initial_peer.matches_profile(&self.profile)
-            && initial_peer.preflight(generation, request).is_ok() && !initial_peer.drag_active() {
+        let candidate = if has_extraction
+            && !entity_collision
+            && initial_peer.matches_profile(&self.profile)
+            && initial_peer.preflight(generation, request).is_ok()
+            && !initial_peer.drag_active()
+        {
             Some(self.snapshot().map_err(SharedDropError::Snapshot)?)
-        } else { None };
+        } else {
+            None
+        };
         let (target, other) = if let Some((index, _)) = second {
-            let (a, b) = Self::split_residents(&mut self.players, first, index).ok_or(SharedDropError::Shape)?;
+            let (a, b) = Self::split_residents(&mut self.players, first, index)
+                .ok_or(SharedDropError::Shape)?;
             (a, Some(b))
-        } else { (&mut self.players[first], None) };
+        } else {
+            (&mut self.players[first], None)
+        };
         let peer = target.peer.as_mut().ok_or(SharedDropError::Shape)?;
-        if !peer.matches_profile(&self.profile) { return Err(SharedDropError::Shape); }
+        if !peer.matches_profile(&self.profile) {
+            return Err(SharedDropError::Shape);
+        }
         let refusal = match peer.preflight(generation, request) {
             Err(error) => Some(error),
             Ok(()) if peer.drag_active() => Some(SharedPeerError::DragInterrupted),
@@ -487,52 +619,119 @@ impl SharedAlphaOwner {
         };
         if let Some(error) = refusal {
             if error.permits_resync() {
-                let current = self.actors.view(handle).map_err(|_| SharedDropError::Shape)?;
+                let current = self
+                    .actors
+                    .view(handle)
+                    .map_err(|_| SharedDropError::Shape)?;
                 peer.prepare_resync(generation, current.inventory, target.cursor.cursor())
-                    .map_err(SharedDropError::Peer)?.commit();
+                    .map_err(SharedDropError::Peer)?
+                    .commit();
             }
             return Err(SharedDropError::Peer(error));
         }
-        let source = match source { Ok(source) => source, Err(error) => {
-            let current = self.actors.view(handle).map_err(|_| SharedDropError::Shape)?;
-            peer.prepare_resync(generation, current.inventory, target.cursor.cursor())
-                .map_err(SharedDropError::Peer)?.commit();
-            return Err(SharedDropError::Peer(error));
-        }};
+        let source = match source {
+            Ok(source) => source,
+            Err(error) => {
+                let current = self
+                    .actors
+                    .view(handle)
+                    .map_err(|_| SharedDropError::Shape)?;
+                peer.prepare_resync(generation, current.inventory, target.cursor.cursor())
+                    .map_err(SharedDropError::Peer)?
+                    .commit();
+                return Err(SharedDropError::Peer(error));
+            }
+        };
         let current_cursor = target.cursor.cursor();
-        let expected = match source { InventorySource::Slot(slot) => before[slot], InventorySource::Cursor => current_cursor };
+        let expected = match source {
+            InventorySource::Slot(slot) => before[slot],
+            InventorySource::Cursor => current_cursor,
+        };
         let zero = (request.mode == 4 && current_cursor.is_some()) || expected.is_none();
         if zero {
-            let current = self.actors.view(handle).map_err(|_| SharedDropError::Shape)?;
-            let error = match peer.prepare_zero_drop(generation, request, source, &before,
-                current.inventory, target.cursor.cursor()) {
-                Ok(output) => { output.commit(); return Ok(()); }
+            let current = self
+                .actors
+                .view(handle)
+                .map_err(|_| SharedDropError::Shape)?;
+            let error = match peer.prepare_zero_drop(
+                generation,
+                request,
+                source,
+                &before,
+                current.inventory,
+                target.cursor.cursor(),
+            ) {
+                Ok(output) => {
+                    output.commit();
+                    return Ok(());
+                }
                 Err(error) => error,
             };
             if error.permits_resync() {
                 peer.prepare_resync(generation, current.inventory, target.cursor.cursor())
-                    .map_err(SharedDropError::Peer)?.commit();
+                    .map_err(SharedDropError::Peer)?
+                    .commit();
             }
             return Err(SharedDropError::Peer(error));
         }
-        if entity_collision { return Err(SharedDropError::Shape); }
+        if entity_collision {
+            return Err(SharedDropError::Shape);
+        }
         let expected = expected.ok_or(SharedDropError::Shape)?;
-        let all = match source { InventorySource::Cursor => request.button == 0, InventorySource::Slot(_) => request.button == 1 };
+        let all = match source {
+            InventorySource::Cursor => request.button == 0,
+            InventorySource::Slot(_) => request.button == 1,
+        };
         let count = if all { expected.count() } else { 1 };
-        let prepared = Self::prepare_shared_drop_fields(SharedDropOwners { actors: &mut self.actors,
-            cursor: &mut target.cursor, motion: &mut target.motion, ground: &mut self.ground,
-            ledger: &mut self.ledger, world: &self.world }, SharedDropRequest { stack_limit: self.profile.stack_limit,
-            candidate: candidate.ok_or(SharedDropError::Shape)?, player, handle, actor_revision: revision,
-            position, extraction: InventoryExtraction { source, expected_stack: expected, count } })?;
-        let error = match peer.prepare_drop(generation, prepared.item,
-            Some(crate::peer_inventory::SharedDropInitiator { request, source, count, before: &before,
-                candidate: prepared.extraction.inventory(), cursor: prepared.extraction.cursor() })) {
+        let prepared = Self::prepare_shared_drop_fields(
+            SharedDropOwners {
+                actors: &mut self.actors,
+                cursor: &mut target.cursor,
+                motion: &mut target.motion,
+                ground: &mut self.ground,
+                ledger: &mut self.ledger,
+                world: &self.world,
+            },
+            SharedDropRequest {
+                stack_limit: self.profile.stack_limit,
+                candidate: candidate.ok_or(SharedDropError::Shape)?,
+                player,
+                handle,
+                actor_revision: revision,
+                position,
+                extraction: InventoryExtraction {
+                    source,
+                    expected_stack: expected,
+                    count,
+                },
+            },
+        )?;
+        let error = match peer.prepare_drop(
+            generation,
+            prepared.item,
+            Some(crate::peer_inventory::SharedDropInitiator {
+                request,
+                source,
+                count,
+                before: &before,
+                candidate: prepared.extraction.inventory(),
+                cursor: prepared.extraction.cursor(),
+            }),
+        ) {
             Ok(first_output) => {
-                let second_output = if let (Some(other), Some((_, observer_generation))) = (other, second) {
-                    let peer = other.peer.as_mut().ok_or(SharedDropError::Shape)?;
-                    if !peer.matches_profile(&self.profile) { return Err(SharedDropError::Shape); }
-                    Some(peer.prepare_drop(observer_generation, prepared.item, None).map_err(SharedDropError::Peer)?)
-                } else { None };
+                let second_output =
+                    if let (Some(other), Some((_, observer_generation))) = (other, second) {
+                        let peer = other.peer.as_mut().ok_or(SharedDropError::Shape)?;
+                        if !peer.matches_profile(&self.profile) {
+                            return Err(SharedDropError::Shape);
+                        }
+                        Some(
+                            peer.prepare_drop(observer_generation, prepared.item, None)
+                                .map_err(SharedDropError::Peer)?,
+                        )
+                    } else {
+                        None
+                    };
                 let Some(tracking) = target.tracking.as_mut() else {
                     // Returning drops the second and first output guards, then
                     // the model candidate, in reverse acquisition order.
@@ -541,16 +740,22 @@ impl SharedAlphaOwner {
                 prepared.commit_private();
                 tracking.cancel_mining();
                 first_output.commit();
-                if let Some(output) = second_output { output.commit(); }
+                if let Some(output) = second_output {
+                    output.commit();
+                }
                 return Ok(());
             }
             Err(error) => error,
         };
         drop(prepared);
         if error.permits_resync() {
-            let current = self.actors.view(handle).map_err(|_| SharedDropError::Shape)?;
+            let current = self
+                .actors
+                .view(handle)
+                .map_err(|_| SharedDropError::Shape)?;
             peer.prepare_resync(generation, current.inventory, target.cursor.cursor())
-                .map_err(SharedDropError::Peer)?.commit();
+                .map_err(SharedDropError::Peer)?
+                .commit();
         }
         Err(SharedDropError::Peer(error))
     }
@@ -559,9 +764,14 @@ impl SharedAlphaOwner {
     /// an in-owner borrow split; identities and connection generations must be
     /// validated independently before either recipient can be reserved.
     #[cfg(test)]
-    fn split_residents(players: &mut [PlayerCustody], first: usize, second: usize)
-        -> Option<(&mut PlayerCustody, &mut PlayerCustody)> {
-        if first == second || first >= players.len() || second >= players.len() { return None; }
+    fn split_residents(
+        players: &mut [PlayerCustody],
+        first: usize,
+        second: usize,
+    ) -> Option<(&mut PlayerCustody, &mut PlayerCustody)> {
+        if first == second || first >= players.len() || second >= players.len() {
+            return None;
+        }
         if first < second {
             let (left, right) = players.split_at_mut(second);
             Some((&mut left[first], &mut right[0]))
@@ -575,111 +785,306 @@ impl SharedAlphaOwner {
     /// source slice grants neither admission nor permission to publish it.
     #[cfg(test)]
     fn prepare_shared_drop(
-        &mut self, player: HostPlayerKey, binding: BindingToken,
-        source: InventorySource, expected_stack: Stack, count: u32,
+        &mut self,
+        player: HostPlayerKey,
+        binding: BindingToken,
+        source: InventorySource,
+        expected_stack: Stack,
+        count: u32,
     ) -> Result<PreparedSharedDrop<'_>, SharedDropError> {
-        if self.frozen || self.unresolved.is_some() { return Err(SharedDropError::Frozen); }
-        let handle = self.bindings.resolve(binding, &self.actors).map_err(SharedDropError::Binding)?;
-        if self.bindings.lookup(player) != Some(binding) { return Err(SharedDropError::Binding(BindingError::InvalidHandle)); }
-        let actor = self.actors.view(handle).map_err(|_| SharedDropError::Shape)?;
+        if self.frozen || self.unresolved.is_some() {
+            return Err(SharedDropError::Frozen);
+        }
+        let handle = self
+            .bindings
+            .resolve(binding, &self.actors)
+            .map_err(SharedDropError::Binding)?;
+        if self.bindings.lookup(player) != Some(binding) {
+            return Err(SharedDropError::Binding(BindingError::InvalidHandle));
+        }
+        let actor = self
+            .actors
+            .view(handle)
+            .map_err(|_| SharedDropError::Shape)?;
         let actor_revision = actor.revision;
         let position = actor.position;
         let candidate = self.snapshot().map_err(SharedDropError::Snapshot)?;
-        let target = self.players.iter_mut().find(|p| p.identity == player).ok_or(SharedDropError::UnknownPlayer)?;
-        if target.actor != handle { return Err(SharedDropError::Binding(BindingError::InvalidHandle)); }
-        if target.motion.revision != actor_revision { return Err(SharedDropError::StaleMotion); }
-        Self::prepare_shared_drop_fields(SharedDropOwners { actors: &mut self.actors,
-            cursor: &mut target.cursor, motion: &mut target.motion, ground: &mut self.ground,
-            ledger: &mut self.ledger, world: &self.world }, SharedDropRequest { stack_limit: self.profile.stack_limit,
-            candidate, player, handle, actor_revision, position, extraction: InventoryExtraction { source, expected_stack, count } })
+        let target = self
+            .players
+            .iter_mut()
+            .find(|p| p.identity == player)
+            .ok_or(SharedDropError::UnknownPlayer)?;
+        if target.actor != handle {
+            return Err(SharedDropError::Binding(BindingError::InvalidHandle));
+        }
+        if target.motion.revision != actor_revision {
+            return Err(SharedDropError::StaleMotion);
+        }
+        Self::prepare_shared_drop_fields(
+            SharedDropOwners {
+                actors: &mut self.actors,
+                cursor: &mut target.cursor,
+                motion: &mut target.motion,
+                ground: &mut self.ground,
+                ledger: &mut self.ledger,
+                world: &self.world,
+            },
+            SharedDropRequest {
+                stack_limit: self.profile.stack_limit,
+                candidate,
+                player,
+                handle,
+                actor_revision,
+                position,
+                extraction: InventoryExtraction {
+                    source,
+                    expected_stack,
+                    count,
+                },
+            },
+        )
     }
 
     #[cfg(test)]
-    fn prepare_shared_drop_fields<'a>(owners: SharedDropOwners<'a>, request: SharedDropRequest)
-        -> Result<PreparedSharedDrop<'a>, SharedDropError> {
-        use ironleaf_sim::ground_items::{GroundChange, GroundItem, GroundItems, GroundItemsSnapshot};
-        let SharedDropOwners { actors, cursor, motion, ground, ledger, world } = owners;
-        let SharedDropRequest { stack_limit, mut candidate, player, handle, actor_revision, position, extraction } = request;
+    fn prepare_shared_drop_fields<'a>(
+        owners: SharedDropOwners<'a>,
+        request: SharedDropRequest,
+    ) -> Result<PreparedSharedDrop<'a>, SharedDropError> {
+        use ironleaf_sim::ground_items::{
+            GroundChange, GroundItem, GroundItems, GroundItemsSnapshot,
+        };
+        let SharedDropOwners {
+            actors,
+            cursor,
+            motion,
+            ground,
+            ledger,
+            world,
+        } = owners;
+        let SharedDropRequest {
+            stack_limit,
+            mut candidate,
+            player,
+            handle,
+            actor_revision,
+            position,
+            extraction,
+        } = request;
         let menu_revision = cursor.revision();
-        let extraction = actors.prepare_extraction(handle, actor_revision, cursor,
-            extraction, InventoryLayout::player_custody(),
-            menu_revision, PLAYER_SLOTS).map_err(SharedDropError::Inventory)?;
+        let extraction = actors
+            .prepare_extraction(
+                handle,
+                actor_revision,
+                cursor,
+                extraction,
+                InventoryLayout::player_custody(),
+                menu_revision,
+                PLAYER_SLOTS,
+            )
+            .map_err(SharedDropError::Inventory)?;
 
         let mut entries = Vec::new();
-        entries.try_reserve_exact(ground.entries.len()).map_err(|_| SharedDropError::Allocation)?;
+        entries
+            .try_reserve_exact(ground.entries.len())
+            .map_err(|_| SharedDropError::Allocation)?;
         for value in &ground.entries {
-            entries.push(GroundItem { id: value.id, position: value.position,
-                stack: restore_stack(value.stack).map_err(SharedDropError::Stack)?, available_at: value.available_at });
+            entries.push(GroundItem {
+                id: value.id,
+                position: value.position,
+                stack: restore_stack(value.stack).map_err(SharedDropError::Stack)?,
+                available_at: value.available_at,
+            });
         }
-        let snapshot = GroundItemsSnapshot { revision: ground.revision, tick: ground.tick,
-            next_id: ground.next_id, entries };
-        let maximum_count = u64::try_from(checkpoint_limits().maximum_ground_items).map_err(|_| SharedDropError::Overflow)?
-            .checked_mul(u64::from(stack_limit)).ok_or(SharedDropError::Overflow)?;
-        let mut temporary = GroundItems::from_snapshot(&snapshot, checkpoint_limits().maximum_ground_items, maximum_count)
-            .map_err(SharedDropError::Ground)?;
-        let change = temporary.prepare_spawn(snapshot.revision, position, extraction.removed(), 40)
-            .map_err(SharedDropError::Ground)?.commit();
-        let item = match change { GroundChange::Spawned(item) => item, _ => return Err(SharedDropError::Shape) };
+        let snapshot = GroundItemsSnapshot {
+            revision: ground.revision,
+            tick: ground.tick,
+            next_id: ground.next_id,
+            entries,
+        };
+        let maximum_count = u64::try_from(checkpoint_limits().maximum_ground_items)
+            .map_err(|_| SharedDropError::Overflow)?
+            .checked_mul(u64::from(stack_limit))
+            .ok_or(SharedDropError::Overflow)?;
+        let mut temporary = GroundItems::from_snapshot(
+            &snapshot,
+            checkpoint_limits().maximum_ground_items,
+            maximum_count,
+        )
+        .map_err(SharedDropError::Ground)?;
+        let change = temporary
+            .prepare_spawn(snapshot.revision, position, extraction.removed(), 40)
+            .map_err(SharedDropError::Ground)?
+            .commit();
+        let item = match change {
+            GroundChange::Spawned(item) => item,
+            _ => return Err(SharedDropError::Shape),
+        };
         let spawned = temporary.try_snapshot().map_err(SharedDropError::Ground)?;
         let mut stored = Vec::new();
-        stored.try_reserve_exact(spawned.entries.len()).map_err(|_| SharedDropError::Allocation)?;
+        stored
+            .try_reserve_exact(spawned.entries.len())
+            .map_err(|_| SharedDropError::Allocation)?;
         for value in spawned.entries {
-            stored.push(StoredGroundItem { id: value.id, position: value.position,
-                stack: stored_stack(value.stack), available_at: value.available_at });
+            stored.push(StoredGroundItem {
+                id: value.id,
+                position: value.position,
+                stack: stored_stack(value.stack),
+                available_at: value.available_at,
+            });
         }
-        let next_ground = StoredGroundState { revision: spawned.revision, tick: spawned.tick,
-            next_id: spawned.next_id, entries: stored };
+        let next_ground = StoredGroundState {
+            revision: spawned.revision,
+            tick: spawned.tick,
+            next_id: spawned.next_id,
+            entries: stored,
+        };
         let mut next_ledger = *ledger;
-        next_ledger.revision = next_ledger.revision.checked_add(1).ok_or(SharedDropError::Overflow)?;
-        let record = candidate.playable.actors.entries.iter_mut()
-            .find(|a| a.slot as usize == handle.slot()).ok_or(SharedDropError::Shape)?;
-        if record.inventory.len() != PLAYER_SLOTS + 1 || extraction.inventory().slots().len() != PLAYER_SLOTS {
+        next_ledger.revision = next_ledger
+            .revision
+            .checked_add(1)
+            .ok_or(SharedDropError::Overflow)?;
+        let record = candidate
+            .playable
+            .actors
+            .entries
+            .iter_mut()
+            .find(|a| a.slot as usize == handle.slot())
+            .ok_or(SharedDropError::Shape)?;
+        if record.inventory.len() != PLAYER_SLOTS + 1
+            || extraction.inventory().slots().len() != PLAYER_SLOTS
+        {
             return Err(SharedDropError::Shape);
         }
-        for (destination, value) in record.inventory[..PLAYER_SLOTS].iter_mut().zip(extraction.inventory().slots()) {
+        for (destination, value) in record.inventory[..PLAYER_SLOTS]
+            .iter_mut()
+            .zip(extraction.inventory().slots())
+        {
             *destination = value.map(stored_stack);
         }
         record.inventory[PLAYER_SLOTS] = extraction.cursor().map(stored_stack);
         record.revision = extraction.actor_revision();
-        candidate.playable.identities.iter_mut().find(|i| i.key == player.0)
-            .ok_or(SharedDropError::Shape)?.revision = extraction.actor_revision();
-        candidate.playable.motions.iter_mut().find(|m| m.slot as usize == handle.slot())
-            .ok_or(SharedDropError::Shape)?.revision = extraction.actor_revision();
+        candidate
+            .playable
+            .identities
+            .iter_mut()
+            .find(|i| i.key == player.0)
+            .ok_or(SharedDropError::Shape)?
+            .revision = extraction.actor_revision();
+        candidate
+            .playable
+            .motions
+            .iter_mut()
+            .find(|m| m.slot as usize == handle.slot())
+            .ok_or(SharedDropError::Shape)?
+            .revision = extraction.actor_revision();
         let mut candidate_entries = Vec::new();
-        candidate_entries.try_reserve_exact(next_ground.entries.len()).map_err(|_| SharedDropError::Allocation)?;
+        candidate_entries
+            .try_reserve_exact(next_ground.entries.len())
+            .map_err(|_| SharedDropError::Allocation)?;
         candidate_entries.extend_from_slice(&next_ground.entries);
-        candidate.ground = StoredGroundState { revision: next_ground.revision, tick: next_ground.tick,
-            next_id: next_ground.next_id, entries: candidate_entries };
+        candidate.ground = StoredGroundState {
+            revision: next_ground.revision,
+            tick: next_ground.tick,
+            next_id: next_ground.next_id,
+            entries: candidate_entries,
+        };
         candidate.ledger = next_ledger;
-        validate_shared_alpha_record(&candidate, checkpoint_limits()).map_err(SharedDropError::Record)?;
-        Ok(PreparedSharedDrop { extraction, ground, next_ground,
-            ledger, next_ledger, motion, item, _world: world })
+        validate_shared_alpha_record(&candidate, checkpoint_limits())
+            .map_err(SharedDropError::Record)?;
+        Ok(PreparedSharedDrop {
+            extraction,
+            ground,
+            next_ground,
+            ledger,
+            next_ledger,
+            motion,
+            item,
+            _world: world,
+        })
     }
 
     /// Close returns carried/crafting custody through the real actor guard.
     /// A retained peer still needs a separate closed-release retirement proof.
     fn apply_shared_peer_close(
-        &mut self, player: HostPlayerKey, binding: BindingToken, peer_generation: u64,
+        &mut self,
+        player: HostPlayerKey,
+        binding: BindingToken,
+        peer_generation: u64,
     ) -> Result<SharedInventoryIntent, SharedPeerTransactionError> {
-        if self.frozen || self.unresolved.is_some() { return Err(SharedPeerTransactionError::Frozen); }
-        let handle = self.bindings.resolve(binding, &self.actors).map_err(SharedPeerTransactionError::Binding)?;
-        if self.bindings.lookup(player) != Some(binding) { return Err(SharedPeerTransactionError::Binding(BindingError::InvalidHandle)); }
-        let actor = self.actors.view(handle).map_err(SharedPeerTransactionError::Actor)?;
+        if self.frozen || self.unresolved.is_some() {
+            return Err(SharedPeerTransactionError::Frozen);
+        }
+        let handle = self
+            .bindings
+            .resolve(binding, &self.actors)
+            .map_err(SharedPeerTransactionError::Binding)?;
+        if self.bindings.lookup(player) != Some(binding) {
+            return Err(SharedPeerTransactionError::Binding(
+                BindingError::InvalidHandle,
+            ));
+        }
+        let actor = self
+            .actors
+            .view(handle)
+            .map_err(SharedPeerTransactionError::Actor)?;
         let revision = actor.revision;
-        let target = self.players.iter_mut().find(|p| p.identity == player).ok_or(SharedPeerTransactionError::UnknownPlayer)?;
-        if target.actor != handle { return Err(SharedPeerTransactionError::Binding(BindingError::InvalidHandle)); }
-        if target.motion.revision != revision { return Err(SharedPeerTransactionError::StaleMotion); }
-        let peer = target.peer.as_mut().ok_or(SharedPeerTransactionError::PeerUnavailable)?;
-        if !peer.matches_profile(&self.profile) { return Err(SharedPeerTransactionError::ProfileMismatch); }
-        peer.preflight_close(peer_generation).map_err(SharedPeerTransactionError::Peer)?;
+        let target = self
+            .players
+            .iter_mut()
+            .find(|p| p.identity == player)
+            .ok_or(SharedPeerTransactionError::UnknownPlayer)?;
+        if target.actor != handle {
+            return Err(SharedPeerTransactionError::Binding(
+                BindingError::InvalidHandle,
+            ));
+        }
+        if target.motion.revision != revision {
+            return Err(SharedPeerTransactionError::StaleMotion);
+        }
+        let peer = target
+            .peer
+            .as_mut()
+            .ok_or(SharedPeerTransactionError::PeerUnavailable)?;
+        if !peer.matches_profile(&self.profile) {
+            return Err(SharedPeerTransactionError::ProfileMismatch);
+        }
+        peer.preflight_close(peer_generation)
+            .map_err(SharedPeerTransactionError::Peer)?;
         let menu_revision = target.cursor.revision();
-        let prepared = self.actors.prepare_inventory(handle, revision, &mut target.cursor, InventoryAction::Close,
-            InventoryLayout::player_custody(), menu_revision, PLAYER_SLOTS).map_err(SharedPeerTransactionError::Inventory)?;
-        if prepared.inventory().slots().len() != PLAYER_SLOTS { return Err(SharedPeerTransactionError::Unsupported); }
-        let intent = SharedInventoryIntent { player, slots: std::array::from_fn(|i| prepared.inventory().slots()[i]),
-            cursor: prepared.cursor(), actor_revision: prepared.actor_revision(), menu_revision: prepared.menu_revision() };
-        let model = PreparedSharedInventoryClick { _prepared: prepared, intent, motion: &mut target.motion };
-        let output = peer.prepare_close(peer_generation, model._prepared.inventory(), model._prepared.cursor()).map_err(SharedPeerTransactionError::Peer)?;
+        let prepared = self
+            .actors
+            .prepare_inventory(
+                handle,
+                revision,
+                &mut target.cursor,
+                InventoryAction::Close,
+                InventoryLayout::player_custody(),
+                menu_revision,
+                PLAYER_SLOTS,
+            )
+            .map_err(SharedPeerTransactionError::Inventory)?;
+        if prepared.inventory().slots().len() != PLAYER_SLOTS {
+            return Err(SharedPeerTransactionError::Unsupported);
+        }
+        let intent = SharedInventoryIntent {
+            player,
+            slots: std::array::from_fn(|i| prepared.inventory().slots()[i]),
+            cursor: prepared.cursor(),
+            actor_revision: prepared.actor_revision(),
+            menu_revision: prepared.menu_revision(),
+        };
+        let model = PreparedSharedInventoryClick {
+            _prepared: prepared,
+            intent,
+            motion: &mut target.motion,
+        };
+        let output = peer
+            .prepare_close(
+                peer_generation,
+                model._prepared.inventory(),
+                model._prepared.cursor(),
+            )
+            .map_err(SharedPeerTransactionError::Peer)?;
         let intent = model.commit_private();
         output.commit();
         Ok(intent)
@@ -694,39 +1099,79 @@ impl SharedAlphaOwner {
         peer_generation: u64,
         request: &ironleaf_java::play_inventory_request::InventoryRequest,
     ) -> Result<SharedPeerTransition, SharedPeerTransactionError> {
-        if self.frozen || self.unresolved.is_some() { return Err(SharedPeerTransactionError::Frozen); }
-        let handle = self.bindings.resolve(binding, &self.actors).map_err(SharedPeerTransactionError::Binding)?;
-        if self.bindings.lookup(player) != Some(binding) { return Err(SharedPeerTransactionError::Binding(BindingError::InvalidHandle)); }
-        let actor = self.actors.view(handle).map_err(SharedPeerTransactionError::Actor)?;
-        if actor.inventory.slots().len() != PLAYER_SLOTS { return Err(SharedPeerTransactionError::Unsupported); }
+        if self.frozen || self.unresolved.is_some() {
+            return Err(SharedPeerTransactionError::Frozen);
+        }
+        let handle = self
+            .bindings
+            .resolve(binding, &self.actors)
+            .map_err(SharedPeerTransactionError::Binding)?;
+        if self.bindings.lookup(player) != Some(binding) {
+            return Err(SharedPeerTransactionError::Binding(
+                BindingError::InvalidHandle,
+            ));
+        }
+        let actor = self
+            .actors
+            .view(handle)
+            .map_err(SharedPeerTransactionError::Actor)?;
+        if actor.inventory.slots().len() != PLAYER_SLOTS {
+            return Err(SharedPeerTransactionError::Unsupported);
+        }
         let actor_revision = actor.revision;
         let mut before = [None; PLAYER_SLOTS];
         before.copy_from_slice(actor.inventory.slots());
-        let target = self.players.iter_mut().find(|p| p.identity == player).ok_or(SharedPeerTransactionError::UnknownPlayer)?;
-        if target.actor != handle { return Err(SharedPeerTransactionError::Binding(BindingError::InvalidHandle)); }
-        if target.motion.revision != actor_revision { return Err(SharedPeerTransactionError::StaleMotion); }
-        let peer = target.peer.as_mut().ok_or(SharedPeerTransactionError::PeerUnavailable)?;
-        if !peer.matches_profile(&self.profile) { return Err(SharedPeerTransactionError::ProfileMismatch); }
+        let target = self
+            .players
+            .iter_mut()
+            .find(|p| p.identity == player)
+            .ok_or(SharedPeerTransactionError::UnknownPlayer)?;
+        if target.actor != handle {
+            return Err(SharedPeerTransactionError::Binding(
+                BindingError::InvalidHandle,
+            ));
+        }
+        if target.motion.revision != actor_revision {
+            return Err(SharedPeerTransactionError::StaleMotion);
+        }
+        let peer = target
+            .peer
+            .as_mut()
+            .ok_or(SharedPeerTransactionError::PeerUnavailable)?;
+        if !peer.matches_profile(&self.profile) {
+            return Err(SharedPeerTransactionError::ProfileMismatch);
+        }
         if let Err(error) = peer.preflight(peer_generation, request) {
             if error.permits_resync() {
                 peer.prepare_resync(peer_generation, actor.inventory, target.cursor.cursor())
-                    .map_err(SharedPeerTransactionError::Peer)?.commit();
+                    .map_err(SharedPeerTransactionError::Peer)?
+                    .commit();
                 return Ok(SharedPeerTransition::refused(error));
             }
             return Err(SharedPeerTransactionError::Peer(error));
         }
         let action = if request.mode == 5 {
-            let step = match peer.drag_step(peer_generation, request, actor.inventory, target.cursor.cursor(), target.cursor.revision(), self.ground.tick) {
+            let step = match peer.drag_step(
+                peer_generation,
+                request,
+                actor.inventory,
+                target.cursor.cursor(),
+                target.cursor.revision(),
+                self.ground.tick,
+            ) {
                 Ok(step) => step,
                 Err(error) if error.permits_resync() => {
                     peer.prepare_resync(peer_generation, actor.inventory, target.cursor.cursor())
-                        .map_err(SharedPeerTransactionError::Peer)?.commit();
+                        .map_err(SharedPeerTransactionError::Peer)?
+                        .commit();
                     return Ok(SharedPeerTransition::refused(error));
                 }
                 Err(error) => return Err(SharedPeerTransactionError::Peer(error)),
             };
             match step {
-                SharedDragStep::Collected(targets) => return Ok(SharedPeerTransition::drag_collected(targets)),
+                SharedDragStep::Collected(targets) => {
+                    return Ok(SharedPeerTransition::drag_collected(targets));
+                }
                 SharedDragStep::Finish(action) => action,
             }
         } else {
@@ -734,37 +1179,89 @@ impl SharedAlphaOwner {
                 Ok(slot) if slot < 36 => slot,
                 _ => {
                     peer.prepare_resync(peer_generation, actor.inventory, target.cursor.cursor())
-                        .map_err(SharedPeerTransactionError::Peer)?.commit();
-                    return Ok(SharedPeerTransition::refused(SharedPeerError::UnsupportedSlot));
+                        .map_err(SharedPeerTransactionError::Peer)?
+                        .commit();
+                    return Ok(SharedPeerTransition::refused(
+                        SharedPeerError::UnsupportedSlot,
+                    ));
                 }
             };
             if request.mode == 6 && peer.drag_active() {
                 peer.prepare_resync(peer_generation, actor.inventory, target.cursor.cursor())
-                    .map_err(SharedPeerTransactionError::Peer)?.commit();
-                return Ok(SharedPeerTransition::refused(SharedPeerError::DragInterrupted));
+                    .map_err(SharedPeerTransactionError::Peer)?
+                    .commit();
+                return Ok(SharedPeerTransition::refused(
+                    SharedPeerError::DragInterrupted,
+                ));
             }
             match (request.mode, request.button) {
-                (0, 0) => InventoryAction::Click { slot, button: ClickButton::Left },
-                (0, 1) => InventoryAction::Click { slot, button: ClickButton::Right },
+                (0, 0) => InventoryAction::Click {
+                    slot,
+                    button: ClickButton::Left,
+                },
+                (0, 1) => InventoryAction::Click {
+                    slot,
+                    button: ClickButton::Right,
+                },
                 (1, 0 | 1) => InventoryAction::QuickMove { slot },
-                (2, button @ 0..=8) => InventoryAction::SwapHotbar { slot, hotbar: button as usize },
-                (6, 0) => InventoryAction::CollectToCursor { slot, direction: CollectionDirection::Forward },
-                (6, 1) => InventoryAction::CollectToCursor { slot, direction: CollectionDirection::Reverse },
+                (2, button @ 0..=8) => InventoryAction::SwapHotbar {
+                    slot,
+                    hotbar: button as usize,
+                },
+                (6, 0) => InventoryAction::CollectToCursor {
+                    slot,
+                    direction: CollectionDirection::Forward,
+                },
+                (6, 1) => InventoryAction::CollectToCursor {
+                    slot,
+                    direction: CollectionDirection::Reverse,
+                },
                 _ => {
                     peer.prepare_resync(peer_generation, actor.inventory, target.cursor.cursor())
-                        .map_err(SharedPeerTransactionError::Peer)?.commit();
-                    return Ok(SharedPeerTransition::refused(SharedPeerError::UnsupportedMode));
+                        .map_err(SharedPeerTransactionError::Peer)?
+                        .commit();
+                    return Ok(SharedPeerTransition::refused(
+                        SharedPeerError::UnsupportedMode,
+                    ));
                 }
             }
         };
         let menu_revision = target.cursor.revision();
-        let prepared = self.actors.prepare_inventory(handle, actor_revision, &mut target.cursor, action,
-            InventoryLayout::player_custody(), menu_revision, PLAYER_SLOTS).map_err(SharedPeerTransactionError::Inventory)?;
-        if prepared.inventory().slots().len() != PLAYER_SLOTS { return Err(SharedPeerTransactionError::Unsupported); }
-        let intent = SharedInventoryIntent { player, slots: std::array::from_fn(|i| prepared.inventory().slots()[i]),
-            cursor: prepared.cursor(), actor_revision: prepared.actor_revision(), menu_revision: prepared.menu_revision() };
-        let model = PreparedSharedInventoryClick { _prepared: prepared, intent, motion: &mut target.motion };
-        let error = match peer.prepare(peer_generation, request, action, &before, model._prepared.inventory(), model._prepared.cursor()) {
+        let prepared = self
+            .actors
+            .prepare_inventory(
+                handle,
+                actor_revision,
+                &mut target.cursor,
+                action,
+                InventoryLayout::player_custody(),
+                menu_revision,
+                PLAYER_SLOTS,
+            )
+            .map_err(SharedPeerTransactionError::Inventory)?;
+        if prepared.inventory().slots().len() != PLAYER_SLOTS {
+            return Err(SharedPeerTransactionError::Unsupported);
+        }
+        let intent = SharedInventoryIntent {
+            player,
+            slots: std::array::from_fn(|i| prepared.inventory().slots()[i]),
+            cursor: prepared.cursor(),
+            actor_revision: prepared.actor_revision(),
+            menu_revision: prepared.menu_revision(),
+        };
+        let model = PreparedSharedInventoryClick {
+            _prepared: prepared,
+            intent,
+            motion: &mut target.motion,
+        };
+        let error = match peer.prepare(
+            peer_generation,
+            request,
+            action,
+            &before,
+            model._prepared.inventory(),
+            model._prepared.cursor(),
+        ) {
             Ok(output) => {
                 let intent = model.commit_private();
                 output.commit();
@@ -774,9 +1271,13 @@ impl SharedAlphaOwner {
         };
         drop(model);
         if error.permits_resync() {
-            let current = self.actors.view(handle).map_err(SharedPeerTransactionError::Actor)?;
+            let current = self
+                .actors
+                .view(handle)
+                .map_err(SharedPeerTransactionError::Actor)?;
             peer.prepare_resync(peer_generation, current.inventory, target.cursor.cursor())
-                .map_err(SharedPeerTransactionError::Peer)?.commit();
+                .map_err(SharedPeerTransactionError::Peer)?
+                .commit();
             Ok(SharedPeerTransition::refused(error))
         } else {
             Err(SharedPeerTransactionError::Peer(error))
@@ -909,8 +1410,14 @@ impl SharedAlphaOwner {
                     .ok_or(SharedResumeError::Shape)?;
                 // Reuse the validated original adapter, without inventing a
                 // motion profile or admitting a runtime clock.
-                if crate::motion_checkpoint::retained_motion(&saved.playable, checkpoint_limits().playable, identity.slot)
-                    .map_err(|_| SharedResumeError::Shape)?.is_none() {
+                if crate::motion_checkpoint::retained_motion(
+                    &saved.playable,
+                    checkpoint_limits().playable,
+                    identity.slot,
+                )
+                .map_err(|_| SharedResumeError::Shape)?
+                .is_none()
+                {
                     return Err(SharedResumeError::Shape);
                 }
                 players.push(PlayerCustody {
@@ -1001,7 +1508,12 @@ impl SharedAlphaOwner {
         }
         // Until a real closed-release/retirement path proves output custody,
         // revoking an association alone cannot authorize a checkpoint.
-        if self.players.iter().any(|p| p.peer.is_some() || p.tracking.is_some() || p.mining_policy.is_some() || p.association.is_some()) {
+        if self.players.iter().any(|p| {
+            p.peer.is_some()
+                || p.tracking.is_some()
+                || p.mining_policy.is_some()
+                || p.association.is_some()
+        }) {
             return Err(SharedCheckpointError::ActivePeer);
         }
         let generation = self.bundle.generation();
@@ -1161,11 +1673,13 @@ impl SharedAlphaOwner {
         if self.frozen || self.unresolved.is_some() {
             return Err(SharedInventoryError::Frozen);
         }
-        if self
-            .players
-            .iter()
-            .any(|p| self.bindings.lookup(p.identity).is_some() || p.association.is_some() || p.peer.is_some() || p.tracking.is_some() || p.mining_policy.is_some())
-        {
+        if self.players.iter().any(|p| {
+            self.bindings.lookup(p.identity).is_some()
+                || p.association.is_some()
+                || p.peer.is_some()
+                || p.tracking.is_some()
+                || p.mining_policy.is_some()
+        }) {
             return Err(SharedInventoryError::ActiveBinding);
         }
         if slot >= 36 {

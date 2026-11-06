@@ -120,7 +120,6 @@ pub struct MiningActionTrace {
     pub correction_pending: bool,
 }
 
-
 impl<A: SessionAuthority> GameplaySlice<A> {
     pub fn mining_attempt(&self) -> Option<ironleaf_integration::mining_progress::TimedAttempt> {
         match &self.sequence {
