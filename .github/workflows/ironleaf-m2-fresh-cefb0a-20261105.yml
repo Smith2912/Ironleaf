@@ -16,7 +16,7 @@ jobs:
     steps:
       - name: Checkout exact automation commit
         timeout-minutes: 2
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ github.sha }}
           path: automation
@@ -26,7 +26,7 @@ jobs:
           lfs: false
       - name: Checkout exact original candidate
         timeout-minutes: 2
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: 53b3912a8e78a16f959dbf33f4f7cb60d207e62e
           path: source
