@@ -94,8 +94,15 @@ impl SharedOwnerBundle {
 }
 
 type PreparedResume = (
-    ChunkEditor, Actors, Bindings, Vec<PlayerCustody>, SurvivalProfile, SurvivalLedger,
-    [Option<StoredStack>; 9], Option<[u8; 16]>, StoredGroundState,
+    ChunkEditor,
+    Actors,
+    Bindings,
+    Vec<PlayerCustody>,
+    SurvivalProfile,
+    SurvivalLedger,
+    [Option<StoredStack>; 9],
+    Option<[u8; 16]>,
+    StoredGroundState,
 );
 
 struct PlayerCustody {
@@ -120,9 +127,9 @@ mod shared_model_api;
 pub use crate::shared_peer_profile::SharedProjectionError;
 pub use shared_association::AssociationError;
 pub use shared_model_api::{
-    PreparedSharedOutput, SharedLoadingCapture, SharedModelIssuer, SharedOperationError, SharedOperationOutcome,
-    SharedOperationResult, SharedOutputError, SharedOutputReceipt, SharedOutputSource,
-    SharedPeerRefusal, SharedResidentDeclaration, SharedResidentPermit,
+    PreparedSharedOutput, SharedLoadingCapture, SharedModelIssuer, SharedOperationError,
+    SharedOperationOutcome, SharedOperationResult, SharedOutputError, SharedOutputReceipt,
+    SharedOutputSource, SharedPeerRefusal, SharedResidentDeclaration, SharedResidentPermit,
 };
 
 #[cfg(test)]
@@ -1328,7 +1335,9 @@ impl SharedAlphaOwner {
 
     /// Borrow only the record held by the exact v2 store; v1 has no v2 provenance.
     /// This exposes declarations for inspection, not qualified loading or cadence.
-    pub fn retained_v2_record(&self) -> Option<&ironleaf_storage::shared_alpha_v2::SharedAlphaRecordV2> {
+    pub fn retained_v2_record(
+        &self,
+    ) -> Option<&ironleaf_storage::shared_alpha_v2::SharedAlphaRecordV2> {
         match &self.bundle {
             SharedOwnerBundle::V1(_) => None,
             SharedOwnerBundle::V2(bundle) => Some(bundle.record()),
@@ -1345,8 +1354,16 @@ impl SharedAlphaOwner {
         bundle: ResumeBundleV2,
         maximum_players: usize,
     ) -> Result<Self, Box<SharedResumeV2Failure>> {
-        match Self::prepare_resume(&bundle.record().record, bundle.generation(), maximum_players) {
-            Ok(prepared) => Ok(Self::from_prepared(SharedOwnerBundle::V2(bundle), prepared, true)),
+        match Self::prepare_resume(
+            &bundle.record().record,
+            bundle.generation(),
+            maximum_players,
+        ) {
+            Ok(prepared) => Ok(Self::from_prepared(
+                SharedOwnerBundle::V2(bundle),
+                prepared,
+                true,
+            )),
             Err(error) => Err(Box::new(SharedResumeV2Failure { bundle, error })),
         }
     }
@@ -1356,7 +1373,11 @@ impl SharedAlphaOwner {
         maximum_players: usize,
     ) -> Result<Self, Box<SharedResumeFailure>> {
         match Self::prepare_resume(bundle.record(), bundle.generation(), maximum_players) {
-            Ok(prepared) => Ok(Self::from_prepared(SharedOwnerBundle::V1(bundle), prepared, false)),
+            Ok(prepared) => Ok(Self::from_prepared(
+                SharedOwnerBundle::V1(bundle),
+                prepared,
+                false,
+            )),
             Err(error) => Err(Box::new(SharedResumeFailure { bundle, error })),
         }
     }
@@ -1544,11 +1565,24 @@ impl SharedAlphaOwner {
     }
 
     fn from_prepared(bundle: SharedOwnerBundle, prepared: PreparedResume, frozen: bool) -> Self {
-        let (world, actors, bindings, players, profile, ledger, table, table_owner, ground) = prepared;
+        let (world, actors, bindings, players, profile, ledger, table, table_owner, ground) =
+            prepared;
         Self {
-            bundle, world, actors, bindings, players, profile, ledger, table,
-            table_owner, ground, frozen, unresolved: None, association_generation: 0,
-            subscriber_generation: 0, loading_epoch: 0,
+            bundle,
+            world,
+            actors,
+            bindings,
+            players,
+            profile,
+            ledger,
+            table,
+            table_owner,
+            ground,
+            frozen,
+            unresolved: None,
+            association_generation: 0,
+            subscriber_generation: 0,
+            loading_epoch: 0,
         }
     }
 
@@ -1573,7 +1607,8 @@ impl SharedAlphaOwner {
                 || p.tracking.is_some()
                 || p.mining_policy.is_some()
                 || p.association.is_some()
-                || p.native_output.is_some() || p.loading_reservation.is_some()
+                || p.native_output.is_some()
+                || p.loading_reservation.is_some()
         }) {
             return Err(SharedCheckpointError::ActivePeer);
         }
@@ -1740,7 +1775,8 @@ impl SharedAlphaOwner {
                 || p.peer.is_some()
                 || p.tracking.is_some()
                 || p.mining_policy.is_some()
-                || p.native_output.is_some() || p.loading_reservation.is_some()
+                || p.native_output.is_some()
+                || p.loading_reservation.is_some()
         }) {
             return Err(SharedInventoryError::ActiveBinding);
         }
