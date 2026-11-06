@@ -2,11 +2,11 @@
 name: Ironleaf integrated 5657 renderer source qualification
 on:
   push:
-    branches: [codex/actions-v2-renderer-5657-uncoded-20261106]
+    branches: [codex/actions-v2-renderer-5657-categories-20261106]
 permissions:
   contents: read
 concurrency:
-  group: ironleaf-v2-renderer-5657-uncoded-20261106
+  group: ironleaf-v2-renderer-5657-categories-20261106
   cancel-in-progress: false
 jobs:
   qualification:
@@ -45,7 +45,7 @@ jobs:
           import hashlib
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '16a12c66de32886b41b58b2596e2ea91d3981ee49047f3e4837a7f9133f41326'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'dafbdf91afcab203fbef6a37d91f92047e66f427ef767eb586991e30c4e8f19c'
           PYTHON
           python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
 # No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.

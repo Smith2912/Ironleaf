@@ -57,6 +57,12 @@ class FocusedGateTests(unittest.TestCase):
   self.assertIn(b'uncoded_category=cargo_compile_summary',output)
   self.assertIn(b'uncoded_category=unknown',output)
   self.assertNotIn(b'secret-value',output);self.assertNotIn(b'private-value',output);self.assertNotIn(b'/secret/',output)
+  examples=[(b"error: lifetime may not live long enough",b"lifetime"),
+            (b"error: no rules expected `secret-value`",b"macro_rules"),
+            (b"error: environment variable secret-value not defined",b"environment_variable"),
+            (b"error: unsupported private-value",b"unknown")]
+  for line,expected in examples:
+   with self.subTest(line=line):self.assertEqual(focused_adapter.uncoded_category(line),expected)
  def test_list_failure_classification_is_fail_closed(self):
   self.assertEqual(focused_adapter.list_failure_kind(ValueError('missing or extra listed case')),'selector')
   self.assertEqual(focused_adapter.list_failure_kind(ValueError('invalid list count')),'selector')

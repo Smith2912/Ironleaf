@@ -25,7 +25,21 @@ def uncoded_category(line):
                 (b"error: mismatched closing delimiter", b"syntax_delimiter"),
                 (b"error: unused ", b"unused_denied"),
                 (b"error: linking with ", b"link_failure"),
-                (b"error: couldn't read ", b"source_read_failure"))
+                (b"error: couldn't read ", b"source_read_failure"),
+                (b"error: lifetime may not live long enough", b"lifetime"),
+                (b"error: implementation of ", b"implementation"),
+                (b"error: future cannot be sent between threads safely", b"future_not_send"),
+                (b"error: captured variable cannot escape ", b"escaping_capture"),
+                (b"error: could not find ", b"unresolved_name"),
+                (b"error: macro expansion ignores token", b"macro_expansion"),
+                (b"error: no rules expected ", b"macro_rules"),
+                (b"error: proc macro panicked", b"proc_macro_panic"),
+                (b"error: unknown start of token", b"syntax_token"),
+                (b"error: this file contains an unclosed delimiter", b"syntax_delimiter"),
+                (b"error: unexpected closing delimiter", b"syntax_delimiter"),
+                (b"error: invalid format string", b"format_string"),
+                (b"error: format argument must be a string literal", b"format_string"),
+                (b"error: environment variable ", b"environment_variable"))
     for prefix, category in prefixes:
         if line.startswith(prefix): return category
     return b"unknown"
