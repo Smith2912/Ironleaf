@@ -1,0 +1,18 @@
+{
+  "source": "328f83bb6a2ded4477638228e1ac3bd9b99ca9c1",
+  "tree": "572379862444ac1bec90e04dbb9d4461d0ba387c",
+  "batches": [
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib"
+      ],
+      "filter": "survival_session::controlled_connection_tests::framed_worn_tool_hand_swap_partial_failure_reconnect_preserves_wear",
+      "exact": true,
+      "exe": "ironleaf_playtest_host",
+      "cases": [
+        "survival_session::controlled_connection_tests::framed_worn_tool_hand_swap_partial_failure_reconnect_preserves_wear"
+      ]
+    }
+  ]
+}
