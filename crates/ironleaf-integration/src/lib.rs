@@ -27,6 +27,7 @@ pub mod item_placement;
 pub mod item_placement_queue;
 pub mod lifecycle;
 pub mod loading_chunk;
+pub mod loading_join;
 pub mod mining_harvest;
 pub mod mining_progress;
 pub mod mining_rates;

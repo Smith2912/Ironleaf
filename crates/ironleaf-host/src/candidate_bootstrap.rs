@@ -17,7 +17,7 @@ use ironleaf_integration::section_projection::ProjectionCredits;
 use ironleaf_java::{
     bootstrap_state::{BootstrapState, BootstrapStateError, BootstrapStateLimits, encode_state},
     core_profile::{CandidateCoreProfile, CoreProfileError},
-    join::{CommonSpawnInfo, JoinError, JoinFields, JoinInput, JoinLimits, encode_join},
+    join::JoinError,
     level_setup::{
         Border, ClockList, LevelError, LevelLimits, LevelSetup, WorldClock, encode_level,
     },
@@ -467,39 +467,11 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
         .map_err(BootstrapError::Chunk)?;
         let neighbors =
             render_loading_neighbors(center, limits.chunk).map_err(BootstrapError::Chunk)?;
-        let join = encode_join(
-            JoinInput {
-                dimensions: &["minecraft:overworld"],
-                fields: JoinFields {
-                    player_id: spec.player_id,
-                    hardcore: false,
-                    maximum_players: 1,
-                    chunk_radius: 1,
-                    simulation_distance: 1,
-                    reduced_debug_info: false,
-                    show_death_screen: true,
-                    limited_crafting: false,
-                    spawn: CommonSpawnInfo {
-                        dimension_type: dimension.wire_id(),
-                        dimension_key: "minecraft:overworld",
-                        seed: spec.seed,
-                        current_mode: 0,
-                        previous_mode: None,
-                        debug: false,
-                        flat: true,
-                        last_death: None,
-                        portal_cooldown: 0,
-                        sea_level: spec.sea_level,
-                    },
-                    online_mode: true,
-                    secure_chat: false,
-                },
-            },
-            JoinLimits {
-                maximum_payload_bytes: 1024,
-                maximum_dimensions: 4,
-                maximum_identifier_bytes: 128,
-            },
+        let join = ironleaf_integration::loading_join::encode_candidate_join(
+            spec.player_id,
+            spec.seed,
+            spec.sea_level,
+            dimension,
         )
         .map_err(BootstrapError::Join)?;
         let mut gameplay = if let Some((bindings, wire, _)) = controlled {
@@ -822,39 +794,11 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             .map_err(BootstrapError::Chunk)?;
             let neighbors =
                 render_loading_neighbors(center, limits.chunk).map_err(BootstrapError::Chunk)?;
-            let join = encode_join(
-                JoinInput {
-                    dimensions: &["minecraft:overworld"],
-                    fields: JoinFields {
-                        player_id: spec.player_id,
-                        hardcore: false,
-                        maximum_players: 1,
-                        chunk_radius: 1,
-                        simulation_distance: 1,
-                        reduced_debug_info: false,
-                        show_death_screen: true,
-                        limited_crafting: false,
-                        spawn: CommonSpawnInfo {
-                            dimension_type: dimension.wire_id(),
-                            dimension_key: "minecraft:overworld",
-                            seed: spec.seed,
-                            current_mode: 0,
-                            previous_mode: None,
-                            debug: false,
-                            flat: true,
-                            last_death: None,
-                            portal_cooldown: 0,
-                            sea_level: spec.sea_level,
-                        },
-                        online_mode: true,
-                        secure_chat: false,
-                    },
-                },
-                JoinLimits {
-                    maximum_payload_bytes: 1024,
-                    maximum_dimensions: 4,
-                    maximum_identifier_bytes: 128,
-                },
+            let join = ironleaf_integration::loading_join::encode_candidate_join(
+                spec.player_id,
+                spec.seed,
+                spec.sea_level,
+                dimension,
             )
             .map_err(BootstrapError::Join)?;
             let original = authority.take().ok_or(BootstrapError::Context)?;
