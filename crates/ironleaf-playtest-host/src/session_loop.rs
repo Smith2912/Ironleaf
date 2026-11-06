@@ -93,6 +93,7 @@ pub enum ControlledConnectionOutcome<'r, T: BoundedTransport, A: SessionAuthorit
     ArmBorrow(
         session_pipeline::NativeCustodySlot<session_pipeline::ControlledArmBorrowCustody<'r>>,
     ),
+    ConfigurationRetained(Box<crate::session_pipeline::ConfigOnlyPreattached<'r, T>>),
     NativeBlocked {
         connection: ironleaf_host::diagnostic_connection::BoundedConnection<T, A>,
         taken: Option<session_pipeline::TakenNativeCustody>,

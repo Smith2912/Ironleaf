@@ -98,6 +98,18 @@ fn same_delivery(
 mod retirement_identity_tests {
     use super::*;
     #[test]
+    fn unattached_cancel_changes_only_reserved_and_refuses_attached() {
+        let (_receiver, arm) = channel(Instant::now());
+        assert!(arm.is_reserved());
+        assert!(arm.cancel_unattached());
+        assert!(!blocks_user(arm.state()));
+        assert!(!arm.cancel_unattached());
+        let (_receiver, arm) = channel(Instant::now());
+        assert!(arm.attach());
+        assert!(!arm.cancel_unattached());
+        assert!(blocks_user(arm.state()));
+    }
+    #[test]
     fn synthetic_attempt_identity_rejects_cross_resident_and_cross_admission() {
         let a = Arc::new(DeliveryState(AtomicU8::new(AWAITING_ACK)));
         let b = Arc::new(DeliveryState(AtomicU8::new(AWAITING_ACK)));
@@ -196,6 +208,12 @@ impl ReleaseArm {
     pub(crate) fn state(&self) -> &Arc<DeliveryState> {
         &self.0.state
     }
+    pub(crate) fn is_reserved(&self) -> bool {
+        self.0.state.0.load(Ordering::Acquire) == RESERVED
+    }
+    fn cancel_unattached(&self) -> bool {
+        self.0.state.0.compare_exchange(RESERVED, CANCELLED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
     pub(crate) fn attach(&self) -> bool {
         self.0
             .state
@@ -260,6 +278,33 @@ impl Drop for ReleaseArm {
     }
 }
 
+/// Unattached configuration custody. This value grants no Play or release;
+/// the admission owner remains borrowed by the actual transport in `core`.
+#[must_use = "configuration and native terminal custody remain unresolved"]
+pub struct ConfigOnlyPreattached<'r, T: ironleaf_java::driver::BoundedTransport> {
+    pub(crate) core: ironleaf_host::diagnostic_connection::ConfigurationOnly<T>,
+    pub(crate) native: crate::session_pipeline::TakenNativeCustody,
+    pub(crate) arm: ReleaseArm,
+    pub(crate) resident: &'r mut ResidentSurvivalSession,
+}
+impl<T: ironleaf_java::driver::BoundedTransport> ConfigOnlyPreattached<'_, T> {
+    /// Compare the real native resolver and reserved resident arm. This is
+    /// local custody consistency, not authentication or peer delivery.
+    pub fn is_consistent(&self) -> bool {
+        self.native.matches_configuration(&self.core)
+            && self.resident.matches_reserved_release_arm(&self.arm)
+    }
+    /// Cancel only the original RESERVED arm and stop local transport. The
+    /// retained core and receiver remain unresolved; this is not Released.
+    pub fn cancel_unattached(&mut self) -> bool {
+        if !self.is_consistent() || !self.arm.cancel_unattached() {
+            return false;
+        }
+        self.core.stop_local();
+        true
+    }
+}
+
 #[must_use]
 #[allow(dead_code, clippy::large_enum_variant)]
 pub(crate) enum ControlledResidentAttempt<'a, 'r> {
@@ -286,6 +331,10 @@ pub(crate) enum ControlledResidentAttempt<'a, 'r> {
         custody: crate::session_pipeline::NativeCustodySlot<
             crate::session_pipeline::ControlledArmBorrowCustody<'r>,
         >,
+        receiver: ReleaseReceiver,
+    },
+    ConfigurationRetained {
+        state: Box<ConfigOnlyPreattached<'r, BoundedEncryptedTransport<'a>>>,
         receiver: ReleaseReceiver,
     },
     NativeBlocked {
@@ -417,6 +466,9 @@ pub(crate) async fn run_one<'a, 'r>(
         }
         ControlledConnectionOutcome::ArmBorrow(custody) => {
             ControlledResidentAttempt::ArmBorrow { custody, receiver }
+        }
+        ControlledConnectionOutcome::ConfigurationRetained(state) => {
+            ControlledResidentAttempt::ConfigurationRetained { state, receiver }
         }
         ControlledConnectionOutcome::NativeBlocked {
             connection,

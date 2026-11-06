@@ -168,6 +168,15 @@ pub struct TakenNativeCustody {
     generation: Option<u64>,
     identity: Option<[u8; 16]>,
 }
+impl TakenNativeCustody {
+    pub(crate) fn matches_configuration<T: ironleaf_java::driver::BoundedTransport>(
+        &self, core: &ironleaf_host::diagnostic_connection::ConfigurationOnly<T>,
+    ) -> bool {
+        self.generation.is_some() && self.identity.is_some()
+            && core.matches_terminal_resolver(&self.resolver)
+    }
+}
+pub use crate::controlled_resident_loop::ConfigOnlyPreattached;
 /// Native admission before the fenced handoff may refuse without a bundle;
 /// after the handoff boundary, the actual unstarted host and native pair stay
 /// together. The authority type may retain a resident borrow.

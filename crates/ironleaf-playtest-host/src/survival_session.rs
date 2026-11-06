@@ -448,6 +448,15 @@ impl ResidentSurvivalSession {
     }
 
     #[cfg(feature = "native-http")]
+    pub(crate) fn matches_reserved_release_arm(
+        &self,
+        arm: &crate::controlled_resident_loop::ReleaseArm,
+    ) -> bool {
+        arm.is_reserved() && self.parts.release_state.as_ref()
+            .is_some_and(|state| std::sync::Arc::ptr_eq(state, arm.state()))
+    }
+
+    #[cfg(feature = "native-http")]
     pub(crate) fn begin_delivery_retirement(
         &self,
         ticket: &crate::controlled_resident_loop::DeliveryTicket,
