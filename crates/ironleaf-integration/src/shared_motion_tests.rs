@@ -557,7 +557,58 @@ fn v2_cutover_hold_retains_both_peer_mutation_gates() -> Result<(), String> {
     use ironleaf_java::{gameplay::GameplayLimits, gameplay_inventory::InventoryLimits};
     let first_root = temp_root()?;
     let second_root = temp_root()?;
-    let saved = bridge_v2_fixture();
+    let mut saved = bridge_v2_fixture();
+    // This test needs two ordinary loading peers. The shared fixture has a
+    // retained table for resident one, which correctly refuses that path.
+    // Move its actual stack into an empty inventory slot before initialization,
+    // preserving the synthetic record's material rather than clearing it.
+    let before_total: u32 = saved
+        .record
+        .table
+        .iter()
+        .flatten()
+        .map(|stack| stack.count)
+        .sum::<u32>()
+        + saved
+            .record
+            .playable
+            .actors
+            .entries
+            .iter()
+            .flat_map(|actor| actor.inventory.iter().flatten())
+            .map(|stack| stack.count)
+            .sum::<u32>();
+    assert_eq!(saved.record.table_owner, Some([1; 16]));
+    let table_stack = saved.record.table[0].take().ok_or("missing table stack")?;
+    assert_eq!(table_stack, stack(102, 2));
+    let inventory = &mut saved.record.playable.actors.entries[0].inventory;
+    if inventory[9].is_some() {
+        return Err("fixture destination occupied".to_owned());
+    }
+    inventory[9] = Some(table_stack);
+    saved.record.table_owner = None;
+    assert!(saved.record.table.iter().all(Option::is_none));
+    assert_eq!(
+        saved.record.playable.actors.entries[0].inventory[9],
+        Some(table_stack)
+    );
+    let after_total: u32 = saved
+        .record
+        .table
+        .iter()
+        .flatten()
+        .map(|stack| stack.count)
+        .sum::<u32>()
+        + saved
+            .record
+            .playable
+            .actors
+            .entries
+            .iter()
+            .flat_map(|actor| actor.inventory.iter().flatten())
+            .map(|stack| stack.count)
+            .sum::<u32>();
+    assert_eq!(after_total, before_total);
     let policy = shared_motion_policy(&saved)?;
     let (mut owner, issuer) =
         SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&first_root, saved.clone())?, policy)
