@@ -2,7 +2,7 @@
 name: Ironleaf cefb0a native candidate qualification
 on:
   push:
-    branches: [codex/actions-native-cefb0a-20261105]
+    branches: [codex/actions-native-cefb0a-sizefix-20261105]
 permissions:
   contents: read
 concurrency:
