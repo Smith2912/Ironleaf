@@ -2,11 +2,11 @@
 name: Ironleaf integrated 53b3 Job A source qualification
 on:
   push:
-    branches: [codex/actions-integrated-53b3-job-a-20261106]
+    branches: [codex/actions-integrated-53b3-settlement-20261106]
 permissions:
   contents: read
 concurrency:
-  group: ironleaf-integrated-53b3-job-a-20261106
+  group: ironleaf-integrated-53b3-settlement-20261106
   cancel-in-progress: false
 jobs:
   qualification:
