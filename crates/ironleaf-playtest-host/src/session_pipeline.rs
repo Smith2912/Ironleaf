@@ -1195,6 +1195,42 @@ fn qualified_controlled_configuration_plan() -> Result<GuardedConfigurationPlan,
     Err(AdmissionError::Refused)
 }
 
+// Derive the actual LoginFinished frame from the already service-verified
+// session. This produces neither a seal nor a configuration/Play grant.
+fn encode_verified_login_finished(
+    evidence: &BoundedSessionOwner<'_>,
+    uuid: [u8; 16],
+) -> Result<Vec<u8>, AdmissionError> {
+    let name = evidence.name()?;
+    let properties = evidence.properties()?;
+    let mut borrowed = [Property {
+        name: "",
+        value: "",
+        signature: None,
+    }; 16];
+    if properties.len() > borrowed.len() {
+        return Err(AdmissionError::Input);
+    }
+    for (slot, property) in borrowed.iter_mut().zip(properties) {
+        *slot = Property {
+        name: property.name(),
+        value: property.value(),
+            signature: property.signature(),
+        };
+    }
+    let packet = ClientboundLogin::Finished {
+        profile_id: uuid,
+        name,
+        properties: Properties::from_slice(&borrowed[..properties.len()])
+            .map_err(|_| AdmissionError::Input)?,
+        session_id: evidence.session_nonce()?,
+    };
+    let payload = login::encode_clientbound(&packet, login_limits())
+        .map_err(|_| AdmissionError::Input)?;
+    encode_uncompressed(packet.id(), &payload, framing())
+        .map_err(|_| AdmissionError::Input)
+}
+
 /// Same original authenticated LoginFinished/actual ACK/cipher handoff for both
 /// owned and borrowed controllers. Policy hooks never manufacture admission.
 async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthority>(
@@ -1227,34 +1263,7 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
         if bootstrap.staged_bytes() > maximum_bootstrap_bytes {
             return Err(AdmissionError::Input);
         }
-        let name = evidence.name()?;
-        let properties = evidence.properties()?;
-        let mut borrowed = [Property {
-            name: "",
-            value: "",
-            signature: None,
-        }; 16];
-        if properties.len() > borrowed.len() {
-            return Err(AdmissionError::Input);
-        }
-        for (slot, property) in borrowed.iter_mut().zip(properties) {
-            *slot = Property {
-                name: property.name(),
-                value: property.value(),
-                signature: property.signature(),
-            };
-        }
-        let packet = ClientboundLogin::Finished {
-            profile_id: uuid,
-            name,
-            properties: Properties::from_slice(&borrowed[..properties.len()])
-                .map_err(|_| AdmissionError::Input)?,
-            session_id: evidence.session_nonce()?,
-        };
-        let payload = login::encode_clientbound(&packet, login_limits())
-            .map_err(|_| AdmissionError::Input)?;
-        let frame = encode_uncompressed(packet.id(), &payload, framing())
-            .map_err(|_| AdmissionError::Input)?;
+        let frame = encode_verified_login_finished(&evidence, uuid)?;
         if evidence.profile()? != bootstrap.policy() {
             return Err(AdmissionError::Mismatch);
         }
