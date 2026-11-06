@@ -18,7 +18,17 @@ def verify_list(data, exe, case):
 
 def uncoded_category(line):
     # Fixed prefixes classify, never reproduce a message or its arguments.
-    prefixes = ((b"error: could not compile ", b"cargo_compile_summary"),
+    prefixes = ((b"error: cannot find macro ", b"missing_macro"),
+                (b"error: cannot find attribute ", b"missing_attribute"),
+                (b"error: cannot find derive macro ", b"missing_derive_macro"),
+                (b"error: cannot find type ", b"missing_type"),
+                (b"error: cannot find function ", b"missing_function"),
+                (b"error: cannot find value ", b"missing_value"),
+                (b"error: cannot find module ", b"missing_module"),
+                (b"error: unexpected closing delimiter", b"syntax_unexpected_close"),
+                (b"error: this file contains an unclosed delimiter", b"syntax_unclosed_delimiter"),
+                (b"error: format argument must be a string literal", b"format_nonliteral"),
+                (b"error: could not compile ", b"cargo_compile_summary"),
                 (b"error: aborting due to ", b"rustc_abort_summary"),
                 (b"error: cannot find ", b"unresolved_name"),
                 (b"error: expected ", b"syntax_expected"),

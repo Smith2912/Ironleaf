@@ -48,16 +48,19 @@ class FocusedGateTests(unittest.TestCase):
   raw=(b"error: cannot find macro `secret-value` in this scope\n"
        b" --> crates/ironleaf-integration/src/shared_motion.rs:19:23\n"
        b"error: could not compile secret-value\n"
-       b"error: private-value\n --> /secret/path.rs:3:9\n")
+       b"error: password is my-private-value on private.example.net in /home/a b/private\n --> /secret/path.rs:3:9\n")
   sink=mock.Mock();sink.buffer=io.BytesIO()
   with mock.patch.object(focused_adapter.sys,'stderr',sink):
    focused_adapter.failure_diagnostics(raw,'exit',101)
   output=sink.buffer.getvalue()
-  self.assertIn(b'uncoded_category=unresolved_name location=crates/ironleaf-integration/src/shared_motion.rs:19:23',output)
+  self.assertIn(b'uncoded_category=missing_macro location=crates/ironleaf-integration/src/shared_motion.rs:19:23',output)
   self.assertIn(b'uncoded_category=cargo_compile_summary',output)
   self.assertIn(b'uncoded_category=unknown',output)
-  self.assertNotIn(b'secret-value',output);self.assertNotIn(b'private-value',output);self.assertNotIn(b'/secret/',output)
-  examples=[(b"error: lifetime may not live long enough",b"lifetime"),
+  for secret in (b'secret-value',b'private-value',b'/secret/',b'private.example.net',b'/home/a',b'b/private'):
+   self.assertNotIn(secret,output)
+  examples=[(b"error: cannot find macro `password is my-private-value` at /home/a b/private",b"missing_macro"),
+            (b"error: unexpected closing delimiter private.example.net",b"syntax_unexpected_close"),
+            (b"error: lifetime may not live long enough",b"lifetime"),
             (b"error: no rules expected `secret-value`",b"macro_rules"),
             (b"error: environment variable secret-value not defined",b"environment_variable"),
             (b"error: unsupported private-value",b"unknown")]
