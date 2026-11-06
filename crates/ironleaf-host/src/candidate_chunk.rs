@@ -425,6 +425,7 @@ pub fn render_candidate_chunk_with_catalogue(
         },
     )
 }
+#[cfg(test)]
 pub(crate) fn render_shared_snapshot_chunk(
     snapshot: &ironleaf_world::ChunkSnapshot,
     context: CandidateChunkContext,
