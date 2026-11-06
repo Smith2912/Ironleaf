@@ -934,7 +934,12 @@ fn explicit_motion_framed_output_failure_retains_midair_cursor_and_storage() -> 
     t.borrow_mut().write_override = Some(0);
     send(&mut c, &t, drag_frame(state, -999, 6, &[(9, 1)], 7)?)?;
     assert_eq!(total_items(&c)?, 8);
-    c.inner.core.transport.as_mut().ok_or("transport")?.bad_write = true;
+    c.inner
+        .core
+        .transport
+        .as_mut()
+        .ok_or("transport")?
+        .bad_write = true;
     let mut failed = false;
     for _ in 0..24 {
         if c.poll().is_err() {
@@ -1078,7 +1083,12 @@ fn offhand_swap_failed_transport_output_retains_offhand_until_terminal_handback(
             .map(|value| value.count()),
         Some(8)
     );
-    c.inner.core.transport.as_mut().ok_or("transport")?.bad_write = true;
+    c.inner
+        .core
+        .transport
+        .as_mut()
+        .ok_or("transport")?
+        .bad_write = true;
     let mut failed = false;
     for _ in 0..24 {
         if c.poll().is_err() {
@@ -1302,7 +1312,12 @@ fn quick_move_failed_transport_output_keeps_committed_destination_for_retained_h
             .map(|value| value.count()),
         Some(8)
     );
-    c.inner.core.transport.as_mut().ok_or("transport")?.bad_write = true;
+    c.inner
+        .core
+        .transport
+        .as_mut()
+        .ok_or("transport")?
+        .bad_write = true;
     let mut failed = false;
     for _ in 0..24 {
         if c.poll().is_err() {
@@ -1481,7 +1496,12 @@ fn failed_drag_transport_output_retains_committed_cursor_and_storage_for_handbac
         Some(7)
     );
     assert_eq!(total_items(&c)?, 8);
-    c.inner.core.transport.as_mut().ok_or("transport")?.bad_write = true;
+    c.inner
+        .core
+        .transport
+        .as_mut()
+        .ok_or("transport")?
+        .bad_write = true;
     let mut failed = false;
     for _ in 0..24 {
         if c.poll().is_err() {
@@ -1686,7 +1706,12 @@ fn failed_transport_output_keeps_committed_cursor_on_closed_connection() -> Resu
         c.bootstrap().gameplay().host().cursor().map(|s| s.count()),
         Some(8)
     );
-    c.inner.core.transport.as_mut().ok_or("transport")?.bad_write = true;
+    c.inner
+        .core
+        .transport
+        .as_mut()
+        .ok_or("transport")?
+        .bad_write = true;
     let mut rejected = false;
     for _ in 0..24 {
         if c.poll().is_err() {

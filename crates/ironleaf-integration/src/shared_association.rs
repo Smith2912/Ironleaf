@@ -289,6 +289,7 @@ impl SharedAlphaOwner {
 
     /// Roll back only the actual unpublished V2 association. No connection
     /// closure, output settlement, or authentication follows from this.
+    #[cfg(test)]
     pub(super) fn rollback_v2_unpublished(
         &mut self,
         issuer: &shared_model_api::SharedV2LoadingIssuer,

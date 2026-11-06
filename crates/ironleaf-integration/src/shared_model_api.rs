@@ -212,6 +212,135 @@ pub struct PreparedSharedInitialBatch<'a> {
     source: SharedOutputSource,
     packets: InitialLoadingPackets,
 }
+/// Holds the actual owner exclusively while observing its restored V2 motion
+/// and exact pending initial heads. There is intentionally no cutover/commit:
+/// the native terminal custody capability is not yet connected. Drop changes no
+/// model state and does not release an association or settle output.
+#[must_use = "dropping this guard leaves the owner and queue unchanged"]
+pub struct PreparedV2LoadingGuard<'a> {
+    owner: &'a mut SharedAlphaOwner,
+    player: HostPlayerKey,
+    motion: shared_motion::SharedMotionStamp,
+    packets: InitialLoadingPackets,
+}
+/// Immutable facts borrowed from the actual held V2 owner. Persisted registry
+/// IDs are deliberately absent: their qualification is not established here.
+pub struct GuardedV2LoadingFacts<'a> {
+    world: &'a ironleaf_world::ChunkSnapshot,
+    policy: &'a ironleaf_storage::shared_alpha_v2::AlphaWorldPolicyV2,
+    entity_id: i32,
+}
+impl GuardedV2LoadingFacts<'_> {
+    pub fn world(&self) -> &ironleaf_world::ChunkSnapshot {
+        self.world
+    }
+    /// Original declared Join seed, not a generation or native fact.
+    pub fn join_seed(&self) -> i64 {
+        self.policy.join_seed
+    }
+    pub fn minimum_y(&self) -> i32 {
+        self.policy.minimum_y
+    }
+    pub fn height(&self) -> u16 {
+        self.policy.height
+    }
+    /// Actual model peer's declared entity identifier, not authentication.
+    pub fn entity_id(&self) -> i32 {
+        self.entity_id
+    }
+}
+
+impl PreparedV2LoadingGuard<'_> {
+    /// Read structural facts only while this guard retains the same owner.
+    /// This does not qualify registry identifiers or authorize an encoder.
+    pub fn facts(&self) -> Result<GuardedV2LoadingFacts<'_>, SharedOperationError> {
+        let SharedOwnerBundle::V2(bundle) = &self.owner.bundle else {
+            return Err(SharedOperationError::Stale);
+        };
+        let peer = self
+            .owner
+            .players
+            .iter()
+            .find(|p| p.identity == self.player)
+            .and_then(|p| p.peer.as_ref())
+            .ok_or(SharedOperationError::Stale)?;
+        Ok(GuardedV2LoadingFacts {
+            world: &bundle.record().record.playable.world,
+            policy: &bundle.record().policy,
+            entity_id: peer.player_entity(),
+        })
+    }
+    /// Valid only while the owner remains exclusively borrowed by this guard.
+    pub fn motion(&self) -> &crate::teleport_pending::MotionStamp {
+        &self.motion.stamp
+    }
+    pub fn actor_revision(&self) -> u64 {
+        self.motion.actor_revision
+    }
+    pub fn world_revision(&self) -> u64 {
+        self.motion.world_revision
+    }
+    pub fn root_generation(&self) -> u64 {
+        self.owner.bundle.generation()
+    }
+    pub fn packet_count(&self) -> usize {
+        self.packets.len()
+    }
+    pub fn packet_lengths(&self) -> [usize; 3] {
+        let mut lengths = [0; 3];
+        for (length, packet) in lengths.iter_mut().zip(self.packets.as_slice()) {
+            *length = packet.bytes().len();
+        }
+        lengths
+    }
+}
+
+/// Preframed copies of the actual guarded heads. This value borrows the guard;
+/// it cannot commit, clear a queue, settle custody, or authorize network output.
+#[must_use = "dropping these frames does not transfer the pending heads"]
+pub struct PreparedV2LoadingFrames<'a, 'b> {
+    guard: &'a PreparedV2LoadingGuard<'b>,
+    frames: [Vec<u8>; 3],
+}
+impl PreparedV2LoadingFrames<'_, '_> {
+    pub fn frame_count(&self) -> usize {
+        self.guard.packet_count()
+    }
+    pub fn frame_lengths(&self) -> [usize; 3] {
+        self.frames.each_ref().map(Vec::len)
+    }
+    /// Test-only prototype view; no production frame transfer is available.
+    #[cfg(test)]
+    pub(crate) fn frame(&self, index: usize) -> Option<&[u8]> {
+        self.frames
+            .get(..self.frame_count())?
+            .get(index)
+            .map(Vec::as_slice)
+    }
+}
+impl<'b> PreparedV2LoadingGuard<'b> {
+    /// Use the original bounded framing encoder against actual guarded heads.
+    /// Any failure leaves the owner and queue unchanged. Native cutover remains
+    /// refused; no owned frames or queue mutation escape this borrowed value.
+    pub fn prepare_frames<'a>(
+        &'a self,
+    ) -> Result<PreparedV2LoadingFrames<'a, 'b>, SharedInitialFrameError> {
+        let limits = ironleaf_wire::frame::FrameLimits {
+            maximum_body_bytes: 517,
+            maximum_length_prefix_bytes: 5,
+        };
+        let mut frames = [Vec::new(), Vec::new(), Vec::new()];
+        for (packet, frame) in self.packets.as_slice().iter().zip(frames.iter_mut()) {
+            *frame = ironleaf_wire::frame::encode_uncompressed(packet.id(), packet.bytes(), limits)
+                .map_err(SharedInitialFrameError::Wire)?;
+        }
+        Ok(PreparedV2LoadingFrames {
+            guard: self,
+            frames,
+        })
+    }
+}
+
 /// One actual batch transfer. Dropping the receipt never settles its fence.
 #[must_use]
 pub struct SharedInitialBatchReceipt {
@@ -791,6 +920,31 @@ impl SharedAlphaOwner {
             return Err(SharedOperationError::Stale);
         }
         Ok(())
+    }
+
+    /// Reserve the actual held owner and its pending initial output while
+    /// observing its restored motion. No cutover or delivery is authorized.
+    pub fn prepare_v2_loading_guard<'a>(
+        &'a mut self,
+        handle: &SharedV2LoadingHandle,
+    ) -> Result<PreparedV2LoadingGuard<'a>, SharedOperationError> {
+        self.validate_v2_loading_permit(handle)?;
+        let motion = self
+            .read_v2_motion_stamp(handle.player)
+            .map_err(|_| SharedOperationError::Stale)?;
+        let packets = self
+            .players
+            .iter()
+            .find(|p| p.identity == handle.player)
+            .and_then(|p| p.peer.as_ref())
+            .and_then(SharedPeerProtocol::initial_loading_packets)
+            .ok_or(SharedOperationError::Stale)?;
+        Ok(PreparedV2LoadingGuard {
+            owner: self,
+            player: handle.player,
+            motion,
+            packets,
+        })
     }
 
     /// Structural identity comparison; the sealed session remains C's authority.
