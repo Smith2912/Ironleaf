@@ -1,0 +1,661 @@
+// Test-only model observation while a private peer and synthetic binding exist.
+// Peer history is private to its module; replay behavior below checks it indirectly.
+fn peer_test_state(owner: &SharedAlphaOwner) -> Result<String, String> {
+    let a = owner.actors.view(owner.players[0].actor).map_err(|e| format!("{e:?}"))?;
+    let b = owner.actors.view(owner.players[1].actor).map_err(|e| format!("{e:?}"))?;
+    let blocks = (owner.world.block(BlockPos { x: 0, y: 0, z: 0 }).map_err(|e| format!("{e:?}"))?,
+        owner.world.block(BlockPos { x: 1, y: 0, z: 0 }).map_err(|e| format!("{e:?}"))?);
+    Ok(format!("{:?}", (
+        (a.revision, a.inventory, owner.players[0].cursor.cursor(), owner.players[0].cursor.revision(), owner.players[0].motion),
+        (b.revision, b.inventory, owner.players[1].cursor.cursor(), owner.players[1].cursor.revision(), owner.players[1].motion),
+        (owner.world.revision(), blocks, &owner.ledger, &owner.table, owner.table_owner, &owner.ground),
+        (owner.players[0].peer.as_ref().map(|p| p.output_pending()), owner.players[1].peer.as_ref().map(|p| p.output_pending()))
+    )))
+}
+fn peer_test_applied(result: Result<SharedPeerTransition, SharedPeerTransactionError>) -> Result<SharedInventoryIntent, String> {
+    match result {
+        Ok(SharedPeerTransition::Applied(intent)) => Ok(intent),
+        Ok(SharedPeerTransition::DragCollected(_)) => Err("unexpected drag collection".into()),
+        Ok(SharedPeerTransition::Refused(_)) => Err("unexpected refusal".into()),
+        Err(error) => Err(format!("{error:?}")),
+    }
+}
+fn peer_test_resync(peer: &mut SharedPeerProtocol, expected_state: i32) -> Result<(), String> {
+    let packet = peer.pop().ok_or("missing resync")?;
+    let payload = ironleaf_java::gameplay_inventory::decode_inventory_payload(
+        packet.id(), packet.bytes(), ironleaf_java::gameplay_inventory::InventoryLimits { maximum_payload_bytes: 512 },
+    ).map_err(|e| format!("{e:?}"))?;
+    match payload {
+        ironleaf_java::gameplay_inventory::InventoryPayload::Content(content) => {
+            assert_eq!(content.state_id, expected_state);
+            assert_eq!(content.slots[37].map(|stack| (stack.item_id, stack.count)), Some((203, 2)));
+            assert_eq!(content.carried, None);
+        }
+        _ => return Err("resync is not content".into()),
+    }
+    assert!(peer.pop().is_none());
+    Ok(())
+}
+// Synthetic associations, IDs and packets only; no authentication or client claim.
+#[test]
+fn private_two_peer_transactions_preserve_custody_and_refuse_stale_work() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    use ironleaf_java::play_inventory_request::{InventoryRequest, PredictedStack, damage_hash};
+    let root = temp_root()?;
+    let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let wire = SharedPeerProfile::new(&owner.profile, [201,202,203,204,205,206,207]).map_err(|e| format!("{e:?}"))?;
+    for index in 0..2 {
+        let actor = owner.actors.view(owner.players[index].actor).map_err(|e| format!("{e:?}"))?;
+        let mut peer = SharedPeerProtocol::new(wire, 11 + index as u64, actor.inventory,
+            owner.players[index].cursor.cursor(), InventoryLimits { maximum_payload_bytes: 512 },
+            GameplayLimits { maximum_payload_bytes: 64 }).map_err(|e| format!("{e:?}"))?;
+        while peer.pop().is_some() {}
+        owner.players[index].peer = Some(peer);
+    }
+    let a = owner.players[0].identity; let b = owner.players[1].identity;
+    let ta = owner.bindings.grant(&owner.actors, a, owner.players[0].actor).map_err(|e| format!("{e:?}"))?;
+    let tb = owner.bindings.grant(&owner.actors, b, owner.players[1].actor).map_err(|e| format!("{e:?}"))?;
+    for index in 0..2 {
+        let mut sequence = crate::action_sequence::ActionSequence::new();
+        sequence.stage_action(4, 0, BlockPos { x: 0, y: 0, z: 0 }, 7, owner.world.revision())
+            .map_err(|e| format!("{e:?}"))?.commit();
+        owner.players[index].tracking = Some(crate::action_tracking::ActionTracking::Legacy(sequence));
+    }
+    let ledger = owner.ledger; let world_revision = owner.world.revision();
+    let mut place = InventoryRequest { state_id: 0, slot: 37, button: 0, mode: 0,
+        changed_slots: 1, changed_mask: 1u64 << 37, predicted_slots: [None; 46],
+        carried: None, opaque_components: false };
+    place.predicted_slots[37] = Some(PredictedStack { item_id: 203, count: 2, damage_hash: None });
+    let placed = peer_test_applied(owner.apply_shared_peer_click(a, ta, 11, &place))?;
+    assert_eq!(placed.slots[1].map(|s| s.count()), Some(2));
+    assert_eq!(placed.cursor, None);
+    assert_eq!((placed.actor_revision, placed.menu_revision), (8, 1));
+    assert_eq!(owner.players[0].motion.revision, 8);
+    assert_eq!(owner.players[1].motion.revision, 7);
+    match owner.players[0].tracking.as_mut().ok_or("tracking A")? {
+        crate::action_tracking::ActionTracking::Legacy(sequence) => {
+            assert!(sequence.attempt().is_some());
+            assert!(matches!(sequence.stage_action(5, 1, BlockPos { x: 0, y: 0, z: 0 }, 8, owner.world.revision()), Err(crate::action_sequence::SequenceError::RevisionMismatch)));
+            assert_eq!(sequence.pending_ack(), Some(4));
+        }
+        _ => return Err("unexpected tracking mode".into()),
+    }
+    assert!(owner.players[0].peer.as_ref().ok_or("peer A")?.output_pending());
+    assert!(!owner.players[1].peer.as_ref().ok_or("peer B")?.output_pending());
+    let before_busy = peer_test_state(&owner)?;
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 11, &place), Err(SharedPeerTransactionError::Peer(SharedPeerError::Busy))));
+    assert!(peer_test_state(&owner)? == before_busy);
+    assert!(owner.players[0].peer.as_mut().ok_or("peer A")?.pop().is_some());
+    assert!(!owner.players[0].peer.as_ref().ok_or("peer A")?.output_pending());
+    let before_stale = peer_test_state(&owner)?;
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 12, &place), Err(SharedPeerTransactionError::Peer(SharedPeerError::StaleGeneration))));
+    assert!(peer_test_state(&owner)? == before_stale);
+    let pickup = InventoryRequest { state_id: 0, slot: 36, button: 0, mode: 0,
+        changed_slots: 1, changed_mask: 1u64 << 36, predicted_slots: [None;46],
+        carried: Some(PredictedStack { item_id: 207, count: 1, damage_hash: Some(damage_hash(2)) }), opaque_components: false };
+    let picked = peer_test_applied(owner.apply_shared_peer_click(b, tb, 12, &pickup))?;
+    assert!(picked.slots[0].is_none());
+    assert_eq!(picked.cursor.and_then(|s| s.wear()).map(|w| w.damage()), Some(2));
+    assert_eq!((picked.actor_revision, picked.menu_revision), (8, 1));
+    assert_eq!(owner.players[0].motion.revision, 8);
+    assert_eq!(owner.players[1].motion.revision, 8);
+    match owner.players[1].tracking.as_mut().ok_or("tracking B")? {
+        crate::action_tracking::ActionTracking::Legacy(sequence) => {
+            assert!(sequence.attempt().is_some());
+            assert!(matches!(sequence.stage_action(5, 1, BlockPos { x: 0, y: 0, z: 0 }, 8, owner.world.revision()), Err(crate::action_sequence::SequenceError::RevisionMismatch)));
+            assert_eq!(sequence.pending_ack(), Some(4));
+        }
+        _ => return Err("unexpected tracking mode".into()),
+    }
+    assert!(owner.players[1].peer.as_mut().ok_or("peer B")?.pop().is_some());
+    let noop = InventoryRequest { state_id: 1, slot: 38, button: 0, mode: 0, changed_slots: 0,
+        changed_mask: 0, predicted_slots: [None;46], carried: None, opaque_components: false };
+    peer_test_applied(owner.apply_shared_peer_click(a, ta, 11, &noop))?;
+    assert!(owner.players[0].peer.as_mut().ok_or("peer A")?.pop().is_some());
+    let before_replay = peer_test_state(&owner)?;
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 11, &noop), Ok(SharedPeerTransition::Refused(SharedPeerError::Replay))));
+    peer_test_resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 3)?;
+    assert!(peer_test_state(&owner)? == before_replay);
+    let mut opaque = noop;
+    opaque.state_id = 3;
+    opaque.opaque_components = true;
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 11, &opaque), Ok(SharedPeerTransition::Refused(SharedPeerError::Components))));
+    peer_test_resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 4)?;
+    assert!(peer_test_state(&owner)? == before_replay);
+    let original_limit = owner.profile.stack_limit;
+    owner.profile.stack_limit = original_limit - 1;
+    let mismatch = matches!(owner.apply_shared_peer_click(a, ta, 11, &noop), Err(SharedPeerTransactionError::ProfileMismatch));
+    owner.profile.stack_limit = original_limit;
+    assert!(mismatch);
+    assert!(peer_test_state(&owner)? == before_replay);
+    assert_eq!(owner.ledger, ledger); assert_eq!(owner.world.revision(), world_revision);
+    owner.bindings.revoke(ta).map_err(|e| format!("{e:?}"))?;
+    owner.bindings.revoke(tb).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActivePeer)));
+    drop(owner); remove_fixture(&root)
+}
+
+#[test]
+fn private_shared_peer_codec_capacity_refuses_before_model_commit() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    use ironleaf_java::play_inventory_request::{InventoryRequest, PredictedStack};
+    let root = temp_root()?;
+    let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let profile = SharedPeerProfile::new(&owner.profile, [201,202,203,204,205,206,207]).map_err(|e| format!("{e:?}"))?;
+    let actor = owner.actors.view(owner.players[0].actor).map_err(|e| format!("{e:?}"))?;
+    let cursor = owner.players[0].cursor.cursor();
+    let mut probe = SharedPeerProtocol::new(profile, 31, actor.inventory, cursor,
+        InventoryLimits { maximum_payload_bytes: 512 }, GameplayLimits { maximum_payload_bytes: 64 })
+        .map_err(|e| format!("{e:?}"))?;
+    let initial_length = probe.pop().ok_or("initial content")?.bytes().len();
+    drop(probe);
+    let mut bounded = SharedPeerProtocol::new(profile, 31, actor.inventory, cursor,
+        InventoryLimits { maximum_payload_bytes: initial_length }, GameplayLimits { maximum_payload_bytes: 64 })
+        .map_err(|e| format!("{e:?}"))?;
+    while bounded.pop().is_some() {}
+    owner.players[0].peer = Some(bounded);
+    let key = owner.players[0].identity;
+    let token = owner.bindings.grant(&owner.actors, key, owner.players[0].actor).map_err(|e| format!("{e:?}"))?;
+    let mut sequence = crate::action_sequence::ActionSequence::new();
+    sequence.stage_action(4, 0, BlockPos { x: 0, y: 0, z: 0 }, 7, owner.world.revision())
+        .map_err(|e| format!("{e:?}"))?.commit();
+    owner.players[0].tracking = Some(crate::action_tracking::ActionTracking::Legacy(sequence));
+    let before = peer_test_state(&owner)?;
+    let mut request = InventoryRequest { state_id: 0, slot: 37, button: 1, mode: 0,
+        changed_slots: 1, changed_mask: 1u64 << 37, predicted_slots: [None;46],
+        carried: Some(PredictedStack { item_id: 203, count: 1, damage_hash: None }), opaque_components: false };
+    request.predicted_slots[37] = Some(PredictedStack { item_id: 203, count: 1, damage_hash: None });
+    assert!(matches!(owner.apply_shared_peer_click(key, token, 31, &request),
+        Err(SharedPeerTransactionError::Peer(SharedPeerError::Publication(_)))));
+    assert!(peer_test_state(&owner)? == before);
+    assert!(!owner.players[0].peer.as_ref().ok_or("peer")?.output_pending());
+    assert_eq!(owner.players[0].motion.revision, 7);
+    match owner.players[0].tracking.as_ref().ok_or("tracking")? {
+        crate::action_tracking::ActionTracking::Legacy(sequence) => {
+            assert!(sequence.attempt().is_some());
+            assert_eq!(sequence.pending_ack(), Some(4));
+        }
+        _ => return Err("unexpected tracking mode".into()),
+    }
+    owner.bindings.revoke(token).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActivePeer)));
+    drop(owner); remove_fixture(&root)
+}
+
+// Original byte fixture for this test's component-free 26.3 request decoder.
+fn peer_test_decode_click(state: i32, slot: i16, button: u8, mode: i32,
+    changed: &[(i16, Option<(i32, i32)>)], carried: Option<(i32, i32)>)
+    -> Result<ironleaf_java::play_inventory_request::InventoryRequest, String> {
+    fn vi(out: &mut Vec<u8>, value: i32) {
+        let (raw, len) = ironleaf_wire::primitive::encode_varint(value);
+        out.extend_from_slice(&raw[..len]);
+    }
+    fn stack(out: &mut Vec<u8>, value: Option<(i32, i32)>) {
+        if let Some((id, count)) = value {
+            out.push(1); vi(out, id); vi(out, count); vi(out, 0); vi(out, 0);
+        } else { out.push(0); }
+    }
+    let mut raw = Vec::new(); vi(&mut raw, 0); vi(&mut raw, state);
+    raw.extend_from_slice(&slot.to_be_bytes()); raw.push(button); vi(&mut raw, mode);
+    vi(&mut raw, changed.len() as i32);
+    for (slot, value) in changed { raw.extend_from_slice(&slot.to_be_bytes()); stack(&mut raw, *value); }
+    stack(&mut raw, carried);
+    ironleaf_java::play_inventory_request::decode(&raw).map_err(|e| format!("{e:?}"))
+}
+
+#[test]
+fn private_decoded_quick_move_hotbar_swap_and_collect_keep_other_player() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    let root = temp_root()?;
+    let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let profile = SharedPeerProfile::new(&owner.profile, [201,202,203,204,205,206,207]).map_err(|e| format!("{e:?}"))?;
+    for index in 0..2 {
+        let actor = owner.actors.view(owner.players[index].actor).map_err(|e| format!("{e:?}"))?;
+        let mut peer = SharedPeerProtocol::new(profile, 41 + index as u64, actor.inventory,
+            owner.players[index].cursor.cursor(), InventoryLimits { maximum_payload_bytes: 512 },
+            GameplayLimits { maximum_payload_bytes: 64 }).map_err(|e| format!("{e:?}"))?;
+        while peer.pop().is_some() {} owner.players[index].peer = Some(peer);
+    }
+    let a = owner.players[0].identity; let b = owner.players[1].identity;
+    let ta = owner.bindings.grant(&owner.actors, a, owner.players[0].actor).map_err(|e| format!("{e:?}"))?;
+    let tb = owner.bindings.grant(&owner.actors, b, owner.players[1].actor).map_err(|e| format!("{e:?}"))?;
+    let other = owner.actors.view(owner.players[1].actor).map_err(|e| format!("{e:?}"))?.inventory.clone();
+    let ledger = owner.ledger; let world = owner.world.revision();
+    let cases = [
+        peer_test_decode_click(0, 37, 0, 0, &[(37, Some((203,2)))], None)?,
+        peer_test_decode_click(1, 37, 0, 1, &[(37,None), (9,Some((203,2)))], None)?,
+        peer_test_decode_click(2, 9, 2, 2, &[(9,None), (38,Some((203,2)))], None)?,
+        peer_test_decode_click(3, 38, 1, 0, &[(38,Some((203,1)))], Some((203,1)))?,
+        peer_test_decode_click(4, 39, 0, 6, &[(38,None)], Some((203,2)))?,
+    ];
+    for (index, request) in cases.iter().enumerate() {
+        let result = peer_test_applied(owner.apply_shared_peer_click(a, ta, 41, request))?;
+        let total: u32 = result.slots.iter().flatten().filter(|s| s.item().0 == 103).map(|s| s.count()).sum::<u32>()
+            + result.cursor.filter(|s| s.item().0 == 103).map_or(0, |s| s.count());
+        assert_eq!(total, 2); assert_eq!(result.actor_revision, 8 + index as u64);
+        assert_eq!(owner.players[0].motion.revision, result.actor_revision);
+        assert!(owner.players[0].peer.as_mut().ok_or("peer A")?.pop().is_some());
+        assert!(!owner.players[1].peer.as_ref().ok_or("peer B")?.output_pending());
+        assert_eq!(owner.players[1].motion.revision, 7);
+        assert_eq!(owner.actors.view(owner.players[1].actor).map_err(|e| format!("{e:?}"))?.inventory, &other);
+        assert_eq!(owner.ledger, ledger); assert_eq!(owner.world.revision(), world);
+    }
+    assert_eq!(owner.players[0].cursor.cursor().map(|s| s.count()), Some(2));
+    owner.bindings.revoke(ta).map_err(|e| format!("{e:?}"))?;
+    owner.bindings.revoke(tb).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActivePeer)));
+    drop(owner); remove_fixture(&root)
+}
+
+#[test]
+fn private_decoded_drag_stages_then_distributes_without_touching_other_player() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    let root = temp_root()?;
+    let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let profile = SharedPeerProfile::new(&owner.profile, [201,202,203,204,205,206,207]).map_err(|e| format!("{e:?}"))?;
+    for index in 0..2 {
+        let actor = owner.actors.view(owner.players[index].actor).map_err(|e| format!("{e:?}"))?;
+        let mut peer = SharedPeerProtocol::new(profile, 51 + index as u64, actor.inventory,
+            owner.players[index].cursor.cursor(), InventoryLimits { maximum_payload_bytes: 512 },
+            GameplayLimits { maximum_payload_bytes: 64 }).map_err(|e| format!("{e:?}"))?;
+        while peer.pop().is_some() {} owner.players[index].peer = Some(peer);
+    }
+    let a = owner.players[0].identity; let b = owner.players[1].identity;
+    let ta = owner.bindings.grant(&owner.actors, a, owner.players[0].actor).map_err(|e| format!("{e:?}"))?;
+    let tb = owner.bindings.grant(&owner.actors, b, owner.players[1].actor).map_err(|e| format!("{e:?}"))?;
+    let before = peer_test_state(&owner)?;
+    for (request, expected) in [
+        (peer_test_decode_click(0, -999, 0, 5, &[], Some((203,2)))?, 0),
+        (peer_test_decode_click(0, 37, 1, 5, &[], Some((203,2)))?, 1),
+        (peer_test_decode_click(0, 38, 1, 5, &[], Some((203,2)))?, 2),
+    ] {
+        assert!(matches!(owner.apply_shared_peer_click(a, ta, 51, &request), Ok(SharedPeerTransition::DragCollected(n)) if n == expected));
+        assert_eq!(peer_test_state(&owner)?, before);
+        assert!(owner.players[0].peer.as_ref().ok_or("peer A")?.drag_active());
+        assert!(!owner.players[1].peer.as_ref().ok_or("peer B")?.drag_active());
+        if expected == 0 {
+            let drop_request = peer_test_decode_click(0, 36, 0, 4, &[(36, None)], None)?;
+            assert!(matches!(owner.synthetic_drop_to_subscribers(b, tb, 52, Some((a, ta, 51)), &drop_request),
+                Err(SharedDropError::MiningOwnerUnavailable)));
+            assert!(owner.players[0].peer.as_ref().ok_or("peer A")?.drag_active());
+            assert!(!owner.players[1].peer.as_ref().ok_or("peer B")?.drag_active());
+            assert_eq!(peer_test_state(&owner)?, before);
+        }
+    }
+    let finish = peer_test_decode_click(0, -999, 2, 5, &[(37,Some((203,1))), (38,Some((203,1)))], None)?;
+    let applied = peer_test_applied(owner.apply_shared_peer_click(a, ta, 51, &finish))?;
+    assert_eq!(applied.slots[1].map(|s| s.count()), Some(1));
+    assert_eq!(applied.slots[2].map(|s| s.count()), Some(1));
+    assert_eq!(applied.cursor, None);
+    assert_eq!((applied.actor_revision, applied.menu_revision), (8, 1));
+    assert_eq!(owner.players[0].motion.revision, 8);
+    assert_eq!(owner.players[1].motion.revision, 7);
+    assert!(!owner.players[0].peer.as_ref().ok_or("peer A")?.drag_active());
+    assert!(owner.players[0].peer.as_mut().ok_or("peer A")?.pop().is_some());
+    assert!(!owner.players[1].peer.as_ref().ok_or("peer B")?.output_pending());
+    owner.bindings.revoke(ta).map_err(|e| format!("{e:?}"))?;
+    owner.bindings.revoke(tb).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActivePeer)));
+    drop(owner); remove_fixture(&root)
+}
+
+#[test]
+fn private_shared_close_busy_then_returns_cursor_without_touching_other_peer() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    let root = temp_root()?;
+    let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let profile = SharedPeerProfile::new(&owner.profile, [201,202,203,204,205,206,207]).map_err(|e| format!("{e:?}"))?;
+    for index in 0..2 {
+        let actor = owner.actors.view(owner.players[index].actor).map_err(|e| format!("{e:?}"))?;
+        let peer = SharedPeerProtocol::new(profile, 61 + index as u64, actor.inventory,
+            owner.players[index].cursor.cursor(), InventoryLimits { maximum_payload_bytes: 512 },
+            GameplayLimits { maximum_payload_bytes: 64 }).map_err(|e| format!("{e:?}"))?;
+        owner.players[index].peer = Some(peer);
+    }
+    let a = owner.players[0].identity; let b = owner.players[1].identity;
+    let ta = owner.bindings.grant(&owner.actors, a, owner.players[0].actor).map_err(|e| format!("{e:?}"))?;
+    let tb = owner.bindings.grant(&owner.actors, b, owner.players[1].actor).map_err(|e| format!("{e:?}"))?;
+    let before = peer_test_state(&owner)?;
+    assert!(matches!(owner.apply_shared_peer_close(a, ta, 61), Err(SharedPeerTransactionError::Peer(SharedPeerError::Busy))));
+    assert_eq!(peer_test_state(&owner)?, before);
+    while owner.players[0].peer.as_mut().ok_or("peer A")?.pop().is_some() {}
+    let other = owner.actors.view(owner.players[1].actor).map_err(|e| format!("{e:?}"))?.inventory.clone();
+    let ledger = owner.ledger; let world = owner.world.revision();
+    let closed = owner.apply_shared_peer_close(a, ta, 61).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(closed.cursor, None);
+    assert_eq!(closed.slots.iter().flatten().filter(|s| s.item().0 == 103).map(|s| s.count()).sum::<u32>(), 2);
+    assert_eq!((closed.actor_revision, closed.menu_revision), (8, 1));
+    assert_eq!(owner.players[0].motion.revision, 8);
+    assert_eq!(owner.players[1].motion.revision, 7);
+    assert_eq!(owner.actors.view(owner.players[1].actor).map_err(|e| format!("{e:?}"))?.inventory, &other);
+    assert!(owner.players[0].peer.as_mut().ok_or("peer A")?.pop().is_some());
+    assert!(owner.players[1].peer.as_ref().ok_or("peer B")?.output_pending());
+    assert_eq!(owner.ledger, ledger); assert_eq!(owner.world.revision(), world);
+    owner.bindings.revoke(ta).map_err(|e| format!("{e:?}"))?;
+    owner.bindings.revoke(tb).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActivePeer)));
+    drop(owner); remove_fixture(&root)
+}
+
+#[test]
+fn private_unsupported_and_post_close_stale_requests_resync_authoritative_inventory() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::{InventoryLimits, InventoryPayload, decode_inventory_payload};
+    use ironleaf_java::gameplay::GameplayLimits;
+    fn resync(peer: &mut SharedPeerProtocol, state: i32, slot37: Option<(i32,u8)>, cursor: Option<(i32,u8)>) -> Result<(), String> {
+        let packet = peer.pop().ok_or("missing authoritative content")?;
+        let decoded = decode_inventory_payload(packet.id(), packet.bytes(), InventoryLimits { maximum_payload_bytes: 512 }).map_err(|e| format!("{e:?}"))?;
+        let InventoryPayload::Content(content) = decoded else { return Err("unexpected packet".into()); };
+        assert_eq!(content.state_id, state);
+        assert_eq!(content.slots[37].map(|s| (s.item_id, s.count)), slot37);
+        assert_eq!(content.carried.map(|s| (s.item_id, s.count)), cursor);
+        assert!(peer.pop().is_none());
+        Ok(())
+    }
+    let root = temp_root()?;
+    let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let profile = SharedPeerProfile::new(&owner.profile, [201,202,203,204,205,206,207]).map_err(|e| format!("{e:?}"))?;
+    for index in 0..2 {
+        let actor = owner.actors.view(owner.players[index].actor).map_err(|e| format!("{e:?}"))?;
+        let mut peer = SharedPeerProtocol::new(profile, 71 + index as u64, actor.inventory,
+            owner.players[index].cursor.cursor(), InventoryLimits { maximum_payload_bytes: 512 },
+            GameplayLimits { maximum_payload_bytes: 64 }).map_err(|e| format!("{e:?}"))?;
+        while peer.pop().is_some() {} owner.players[index].peer = Some(peer);
+    }
+    let a = owner.players[0].identity; let b = owner.players[1].identity;
+    let ta = owner.bindings.grant(&owner.actors, a, owner.players[0].actor).map_err(|e| format!("{e:?}"))?;
+    let tb = owner.bindings.grant(&owner.actors, b, owner.players[1].actor).map_err(|e| format!("{e:?}"))?;
+    let before = peer_test_state(&owner)?;
+    let slot = peer_test_decode_click(0, 1, 0, 0, &[], Some((203,2)))?;
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 71, &slot), Ok(SharedPeerTransition::Refused(SharedPeerError::UnsupportedSlot))));
+    resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 1, None, Some((203,2)))?;
+    assert_eq!(peer_test_state(&owner)?, before);
+    let mode = peer_test_decode_click(1, 37, 0, 3, &[], Some((203,2)))?;
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 71, &mode), Ok(SharedPeerTransition::Refused(SharedPeerError::UnsupportedMode))));
+    resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 2, None, Some((203,2)))?;
+    assert_eq!(peer_test_state(&owner)?, before);
+    let place = peer_test_decode_click(2, 37, 0, 0, &[(37,Some((203,2)))], None)?;
+    peer_test_applied(owner.apply_shared_peer_click(a, ta, 71, &place))?;
+    assert!(owner.players[0].peer.as_mut().ok_or("peer A")?.pop().is_some());
+    owner.apply_shared_peer_close(a, ta, 71).map_err(|e| format!("{e:?}"))?;
+    resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 4, Some((203,2)), None)?;
+    let after_close = peer_test_state(&owner)?;
+    assert!(matches!(owner.apply_shared_peer_click(a, ta, 71, &place), Ok(SharedPeerTransition::Refused(SharedPeerError::UnknownState))));
+    resync(owner.players[0].peer.as_mut().ok_or("peer A")?, 5, Some((203,2)), None)?;
+    assert_eq!(peer_test_state(&owner)?, after_close);
+    assert_eq!(owner.players[1].motion.revision, 7);
+    assert!(!owner.players[1].peer.as_ref().ok_or("peer B")?.output_pending());
+    owner.bindings.revoke(ta).map_err(|e| format!("{e:?}"))?;
+    owner.bindings.revoke(tb).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActivePeer)));
+    drop(owner); remove_fixture(&root)
+}
+
+#[test]
+fn private_shared_drop_preview_preserves_live_custody_when_discarded() -> Result<(), String> {
+    use ironleaf_sim::inventory::InventorySource;
+    let root = temp_root()?;
+    let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let player = owner.players[0].identity;
+    let binding = owner.bindings.grant(&owner.actors, player, owner.players[0].actor).map_err(|e| format!("{e:?}"))?;
+    let before = peer_test_state(&owner)?;
+    let stack = owner.players[0].cursor.cursor().ok_or("missing fixture cursor")?;
+    {
+        let candidate = owner.prepare_shared_drop(player, binding, InventorySource::Cursor, stack, 1)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(candidate.extraction.removed().count(), 1);
+        assert_eq!(candidate.extraction.cursor().map(|s| s.count()), Some(1));
+        assert_eq!(candidate.item.stack.count(), 1);
+        assert_eq!(candidate.next_ground.entries.last().map(|item| item.id), Some(candidate.item.id));
+        assert_eq!(candidate.next_ledger.revision, candidate.ledger.revision + 1);
+    }
+    assert_eq!(peer_test_state(&owner)?, before);
+    owner.bindings.revoke(binding).map_err(|e| format!("{e:?}"))?;
+    drop(owner); remove_fixture(&root)
+}
+
+#[test]
+fn private_shared_drop_preserves_worn_tool_and_refuses_bad_extraction() -> Result<(), String> {
+    use ironleaf_sim::inventory::InventorySource;
+    let root = temp_root()?;
+    let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let player = owner.players[1].identity;
+    let handle = owner.players[1].actor;
+    let binding = owner.bindings.grant(&owner.actors, player, handle).map_err(|e| format!("{e:?}"))?;
+    let stack = owner.actors.view(handle).map_err(|e| format!("{e:?}"))?.inventory.slots()[0].ok_or("missing fixture tool")?;
+    let before = peer_test_state(&owner)?;
+    assert!(owner.prepare_shared_drop(player, binding, InventorySource::Slot(0), stack, 2).is_err());
+    assert_eq!(peer_test_state(&owner)?, before);
+    {
+        let candidate = owner.prepare_shared_drop(player, binding, InventorySource::Slot(0), stack, 1).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(candidate.item.stack.wear(), stack.wear());
+        assert_eq!(candidate.next_ground.entries.last().and_then(|v| v.stack.wear).map(|v| (v.damage, v.maximum)), Some((2, 19)));
+        assert_eq!(candidate.next_ledger.tools, candidate.ledger.tools);
+    }
+    assert_eq!(peer_test_state(&owner)?, before);
+    owner.bindings.revoke(binding).map_err(|e| format!("{e:?}"))?;
+    drop(owner); remove_fixture(&root)
+}
+
+#[test]
+fn synthetic_two_recipient_drop_preserves_custody_when_mining_owner_missing() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    use ironleaf_java::play_inventory_request::InventoryRequest;
+    let root = temp_root()?;
+    let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let profile = SharedPeerProfile::new(&owner.profile, [201,202,203,204,205,206,207]).map_err(|e| format!("{e:?}"))?;
+    for index in 0..2 {
+        let actor = owner.actors.view(owner.players[index].actor).map_err(|e| format!("{e:?}"))?;
+        let mut peer = SharedPeerProtocol::new(profile, 81 + index as u64, actor.inventory, owner.players[index].cursor.cursor(),
+            InventoryLimits { maximum_payload_bytes: 512 }, GameplayLimits { maximum_payload_bytes: 64 }).map_err(|e| format!("{e:?}"))?;
+        if index == 1 { while peer.pop().is_some() {} }
+        owner.players[index].peer = Some(peer);
+    }
+    let keys = [owner.players[0].identity, owner.players[1].identity];
+    let tokens = [owner.bindings.grant(&owner.actors, keys[0], owner.players[0].actor).map_err(|e| format!("{e:?}"))?,
+        owner.bindings.grant(&owner.actors, keys[1], owner.players[1].actor).map_err(|e| format!("{e:?}"))?];
+    let request = InventoryRequest { state_id: 0, slot: 36, button: 0, mode: 4, changed_slots: 1,
+        changed_mask: 1u64 << 36, predicted_slots: [None; 46], carried: None, opaque_components: false };
+    let before = peer_test_state(&owner)?;
+    assert!(matches!(owner.synthetic_drop_to_subscribers(keys[1], tokens[1], 82, Some((keys[0], tokens[0], 81)), &request),
+        Err(SharedDropError::Peer(SharedPeerError::Busy))));
+    assert_eq!(peer_test_state(&owner)?, before);
+    while owner.players[0].peer.as_mut().ok_or("peer")?.pop().is_some() {}
+    let before_refusal = peer_test_state(&owner)?;
+    assert!(matches!(owner.synthetic_drop_to_subscribers(keys[1], tokens[1], 82, Some((keys[0], tokens[0], 81)), &request),
+        Err(SharedDropError::MiningOwnerUnavailable)));
+    assert_eq!(peer_test_state(&owner)?, before_refusal);
+    assert!(owner.players[0].peer.as_mut().ok_or("peer")?.pop().is_none());
+    assert!(owner.players[1].peer.as_mut().ok_or("peer")?.pop().is_none());
+    let drag = peer_test_decode_click(0, -999, 0, 5, &[], Some((203, 2)))?;
+    assert!(matches!(owner.apply_shared_peer_click(keys[0], tokens[0], 81, &drag), Ok(SharedPeerTransition::DragCollected(0))));
+    assert!(owner.players[0].peer.as_ref().ok_or("peer")?.drag_active());
+    // Synthetic fixture installs the actual original sequence type directly;
+    // no production admission or profile authority is implied.
+    let mut sequence = crate::action_sequence::ActionSequence::new();
+    sequence.stage_action(9, 0, BlockPos { x: 0, y: 0, z: 0 }, 7, owner.world.revision())
+        .map_err(|e| format!("{e:?}"))?.commit();
+    assert!(sequence.attempt().is_some());
+    owner.players[1].tracking = Some(crate::action_tracking::ActionTracking::Legacy(sequence));
+    assert!(matches!(owner.synthetic_select(keys[1], tokens[1], 81, 3), Err(SharedPeerTransactionError::Peer(SharedPeerError::StaleGeneration))));
+    assert!(matches!(owner.synthetic_select(keys[1], tokens[1], 82, 9), Err(SharedPeerTransactionError::Peer(SharedPeerError::Mapping))));
+    assert_eq!(owner.players[1].selected, 0);
+    assert!(!owner.players[1].peer.as_ref().ok_or("peer")?.output_pending());
+    owner.synthetic_select(keys[1], tokens[1], 82, 3).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(owner.players[1].selected, 3);
+    let selection = owner.players[1].peer.as_mut().ok_or("peer")?.pop().ok_or("missing selection echo")?;
+    assert!(matches!(ironleaf_java::gameplay_inventory::decode_inventory_payload(selection.id(), selection.bytes(), InventoryLimits { maximum_payload_bytes: 512 }).map_err(|e| format!("{e:?}"))?,
+        ironleaf_java::gameplay_inventory::InventoryPayload::Selected(3)));
+    match owner.players[1].tracking.as_ref().ok_or("tracking")? {
+        crate::action_tracking::ActionTracking::Legacy(sequence) => assert!(sequence.attempt().is_some()),
+        _ => return Err("unexpected tracking mode".into()),
+    }
+    owner.synthetic_drop_to_subscribers(keys[1], tokens[1], 82, Some((keys[0], tokens[0], 81)), &request).map_err(|e| format!("{e:?}"))?;
+    assert!(!owner.players[0].peer.as_ref().ok_or("peer")?.drag_active());
+    match owner.players[1].tracking.as_ref().ok_or("missing tracking")? {
+        crate::action_tracking::ActionTracking::Legacy(sequence) => {
+            assert_eq!(sequence.attempt(), None);
+            assert_eq!(sequence.pending_ack(), Some(9));
+            assert_eq!(sequence.last_sequence(), Some(9));
+        }
+        _ => return Err("unexpected tracking mode".into()),
+    }
+    let mut count = [0, 0];
+    for (index, total) in count.iter_mut().enumerate() {
+        while let Some(packet) = owner.players[index].peer.as_mut().ok_or("peer")?.pop() {
+            if index == 1 && *total == 0 {
+                match ironleaf_java::gameplay_inventory::decode_inventory_payload(packet.id(), packet.bytes(), InventoryLimits { maximum_payload_bytes: 512 }).map_err(|e| format!("{e:?}"))? {
+                    ironleaf_java::gameplay_inventory::InventoryPayload::Content(content) => {
+                        assert_eq!(content.state_id, 1); assert_eq!(content.slots[36], None);
+                    }
+                    _ => return Err("expected drop inventory".into()),
+                }
+            }
+            *total += 1;
+        }
+    }
+    assert_eq!(count, [4, 5]);
+    validate_shared_alpha_record(&owner.snapshot().map_err(|e| format!("{e:?}"))?, checkpoint_limits()).map_err(|e| format!("{e:?}"))?;
+    for token in tokens { owner.bindings.revoke(token).map_err(|e| format!("{e:?}"))?; }
+    drop(owner); remove_fixture(&root)
+}
+
+#[test]
+fn synthetic_held_cursor_drop_only_resyncs_initiator() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    use ironleaf_java::play_inventory_request::{InventoryRequest, PredictedStack};
+    let root = temp_root()?;
+    let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let profile = SharedPeerProfile::new(&owner.profile, [201,202,203,204,205,206,207]).map_err(|e| format!("{e:?}"))?;
+    for index in 0..2 {
+        let actor = owner.actors.view(owner.players[index].actor).map_err(|e| format!("{e:?}"))?;
+        let mut peer = SharedPeerProtocol::new(profile, 91 + index as u64, actor.inventory, owner.players[index].cursor.cursor(),
+            InventoryLimits { maximum_payload_bytes: 512 }, GameplayLimits { maximum_payload_bytes: 64 }).map_err(|e| format!("{e:?}"))?;
+        while peer.pop().is_some() {} owner.players[index].peer = Some(peer);
+    }
+    let keys = [owner.players[0].identity, owner.players[1].identity];
+    let tokens = [owner.bindings.grant(&owner.actors, keys[0], owner.players[0].actor).map_err(|e| format!("{e:?}"))?,
+        owner.bindings.grant(&owner.actors, keys[1], owner.players[1].actor).map_err(|e| format!("{e:?}"))?];
+    let request = InventoryRequest { state_id: 0, slot: 36, button: 0, mode: 4, changed_slots: 0,
+        changed_mask: 0, predicted_slots: [None; 46], carried: Some(PredictedStack { item_id: 203, count: 2, damage_hash: None }), opaque_components: false };
+    let before = peer_test_state(&owner)?;
+    let cursor_drop = InventoryRequest { slot: -999, button: 1, mode: 0,
+        carried: Some(PredictedStack { item_id: 203, count: 1, damage_hash: None }), ..request };
+    assert!(matches!(owner.synthetic_drop_to_subscribers(keys[0], tokens[0], 91, Some((keys[1], tokens[1], 92)), &cursor_drop),
+        Err(SharedDropError::MiningOwnerUnavailable)));
+    assert_eq!(peer_test_state(&owner)?, before);
+    owner.synthetic_drop_to_subscribers(keys[0], tokens[0], 91, Some((keys[1], tokens[1], 92)), &request).map_err(|e| format!("{e:?}"))?;
+    let packet = owner.players[0].peer.as_mut().ok_or("peer")?.pop().ok_or("missing zero-drop content")?;
+    match ironleaf_java::gameplay_inventory::decode_inventory_payload(packet.id(), packet.bytes(), InventoryLimits { maximum_payload_bytes: 512 }).map_err(|e| format!("{e:?}"))? {
+        ironleaf_java::gameplay_inventory::InventoryPayload::Content(content) => {
+            assert_eq!(content.state_id, 1);
+            assert_eq!(content.carried.map(|s| (s.item_id, s.count)), Some((203, 2)));
+        }
+        _ => return Err("expected zero-drop content".into()),
+    }
+    assert!(owner.players[0].peer.as_mut().ok_or("peer")?.pop().is_none());
+    assert!(owner.players[1].peer.as_mut().ok_or("peer")?.pop().is_none());
+    assert_eq!(peer_test_state(&owner)?, before);
+    assert!(matches!(owner.synthetic_drop_to_subscribers(keys[0], tokens[0], 91, Some((keys[1], tokens[1], 92)), &request),
+        Err(SharedDropError::Peer(SharedPeerError::Replay))));
+    let correction = owner.players[0].peer.as_mut().ok_or("peer")?.pop().ok_or("missing replay correction")?;
+    match ironleaf_java::gameplay_inventory::decode_inventory_payload(correction.id(), correction.bytes(), InventoryLimits { maximum_payload_bytes: 512 }).map_err(|e| format!("{e:?}"))? {
+        ironleaf_java::gameplay_inventory::InventoryPayload::Content(content) => assert_eq!(content.state_id, 2),
+        _ => return Err("expected replay correction".into()),
+    }
+    assert!(owner.players[1].peer.as_mut().ok_or("peer")?.pop().is_none());
+    assert_eq!(peer_test_state(&owner)?, before);
+    let invalid = InventoryRequest { state_id: 2, button: -1, ..request };
+    assert!(matches!(owner.synthetic_drop_to_subscribers(keys[0], tokens[0], 91, Some((keys[1], tokens[1], 92)), &invalid),
+        Err(SharedDropError::Peer(SharedPeerError::UnsupportedMode))));
+    let correction = owner.players[0].peer.as_mut().ok_or("peer")?.pop().ok_or("missing invalid-button correction")?;
+    match ironleaf_java::gameplay_inventory::decode_inventory_payload(correction.id(), correction.bytes(), InventoryLimits { maximum_payload_bytes: 512 }).map_err(|e| format!("{e:?}"))? {
+        ironleaf_java::gameplay_inventory::InventoryPayload::Content(content) => assert_eq!(content.state_id, 3),
+        _ => return Err("expected invalid-button correction".into()),
+    }
+    assert!(owner.players[1].peer.as_mut().ok_or("peer")?.pop().is_none());
+    assert_eq!(peer_test_state(&owner)?, before);
+    for token in tokens { owner.bindings.revoke(token).map_err(|e| format!("{e:?}"))?; }
+    drop(owner); remove_fixture(&root)
+}
+
+#[test]
+fn shared_motion_read_reuses_validated_retained_projection_without_advancing() -> Result<(), String> {
+    let root = temp_root()?;
+    let owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let before = peer_test_state(&owner)?;
+    let key = owner.players[0].identity;
+    let motion = owner.retained_player_motion(key).map_err(|e| format!("{e:?}"))?.ok_or("missing motion")?;
+    assert_eq!(motion.position, [0.5, 1.0, 0.5]);
+    assert_eq!(motion.vertical_velocity, 0.0);
+    assert!(motion.grounded);
+    assert_eq!(motion.jump_delay, 0);
+    assert!(matches!(owner.retained_player_motion(HostPlayerKey([255; 16])), Err(SharedMotionReadError::UnknownPlayer)));
+    assert_eq!(peer_test_state(&owner)?, before);
+    drop(owner); remove_fixture(&root)
+}
+
+#[test]
+fn pending_association_is_local_rollback_safe_and_stale_checked() -> Result<(), String> {
+    use super::shared_association::AssociationError;
+    let root = temp_root()?;
+    let mut owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let keys = [owner.players[0].identity, owner.players[1].identity];
+    let before = peer_test_state(&owner)?;
+    { let _pending = owner.prepare_association(keys[0], 3).map_err(|e| format!("{e:?}"))?; }
+    assert_eq!(peer_test_state(&owner)?, before);
+    assert!(owner.bindings.lookup(keys[0]).is_none());
+    assert_eq!((owner.association_generation, owner.subscriber_generation), (0, 0));
+    assert!(matches!(owner.prepare_association(HostPlayerKey([255; 16]), 3), Err(AssociationError::UnknownResident)));
+    assert!(matches!(owner.prepare_association(keys[0], 0), Err(AssociationError::EntityIdentity)));
+    let first = owner.prepare_association(keys[0], 3).map_err(|e| format!("{e:?}"))?.commit().map_err(|e| format!("{e:?}"))?;
+    owner.check_association(&first).map_err(|e| format!("{e:?}"))?;
+    let other_root = temp_root()?;
+    let other_owner = SharedAlphaOwner::resume(checkpoint_fixture(&other_root)?).map_err(|e| format!("{:?}", e.error))?;
+    assert!(matches!(other_owner.check_association(&first), Err(AssociationError::Stale)));
+    drop(other_owner);
+    remove_fixture(&other_root)?;
+    assert!(matches!(owner.prepare_association(keys[0], 4), Err(AssociationError::AlreadyAssociated)));
+    assert!(matches!(owner.prepare_association(keys[1], 3), Err(AssociationError::EntityIdentity)));
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActiveBinding)));
+    let profile = SharedPeerProfile::new(&owner.profile, [201,202,203,204,205,206,207]).map_err(|e| format!("{e:?}"))?;
+    let actor = owner.actors.view(owner.players[0].actor).map_err(|e| format!("{e:?}"))?;
+    let peer = SharedPeerProtocol::new(profile, 101, actor.inventory, owner.players[0].cursor.cursor(),
+        ironleaf_java::gameplay_inventory::InventoryLimits { maximum_payload_bytes: 512 },
+        ironleaf_java::gameplay::GameplayLimits { maximum_payload_bytes: 64 }).map_err(|e| format!("{e:?}"))?;
+    owner.players[0].peer = Some(peer);
+    let first = match owner.rollback_unpublished(first) {
+        Err((handle, AssociationError::ResidentUnavailable)) => handle,
+        _ => return Err("expected retained association while output is owned".into()),
+    };
+    assert!(owner.players[0].peer.as_ref().ok_or("peer")?.output_pending());
+    // Synthetic fixture only: no real transport was created or released.
+    owner.players[0].peer = None;
+    let stale = first.duplicate_for_stale_test();
+    owner.rollback_unpublished(first).map_err(|(_, e)| format!("{e:?}"))?;
+    let second = owner.prepare_association(keys[0], 4).map_err(|e| format!("{e:?}"))?.commit().map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(owner.check_association(&stale), Err(AssociationError::Stale)));
+    assert!(matches!(owner.rollback_unpublished(stale), Err((_, AssociationError::Stale))));
+    owner.check_association(&second).map_err(|e| format!("{e:?}"))?;
+    assert_eq!((owner.association_generation, owner.subscriber_generation), (2, 3));
+    owner.subscriber_generation = u64::MAX;
+    let second = match owner.rollback_unpublished(second) {
+        Err((handle, AssociationError::GenerationExhausted)) => handle,
+        _ => return Err("expected retained association on generation exhaustion".into()),
+    };
+    owner.check_association(&second).map_err(|e| format!("{e:?}"))?;
+    owner.subscriber_generation = 3;
+    owner.rollback_unpublished(second).map_err(|(_, e)| format!("{e:?}"))?;
+    assert_eq!(owner.subscriber_generation, 4);
+    owner.association_generation = u64::MAX;
+    assert!(matches!(owner.prepare_association(keys[0], 3), Err(AssociationError::GenerationExhausted)));
+    owner.association_generation = 2;
+    assert!(owner.is_unactivated());
+    drop(owner); remove_fixture(&root)
+}

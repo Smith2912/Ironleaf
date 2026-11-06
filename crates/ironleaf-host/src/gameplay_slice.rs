@@ -37,7 +37,7 @@ use ironleaf_sim::inventory::ItemId;
 use ironleaf_sim::inventory::{InventoryAction, InventoryLayout, Stack};
 #[path = "resource_gameplay.rs"]
 mod resources;
-use resources::ActionTracking;
+use ironleaf_integration::action_tracking::ActionTracking;
 pub use resources::MiningActionTrace;
 #[expect(
     clippy::large_enum_variant,
@@ -2847,7 +2847,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                         .peer
                         .prepare_selected(selected, self.limits.inventory)
                         .map_err(publication_error)?;
-                    self.sequence.select(selected)?;
+                    self.sequence
+                        .select(selected)
+                        .map_err(|_| GameplaySliceError::Unsupported)?;
                     self.selected = selected;
                     publication.publish();
                     GameplayReport::Selected(selected)

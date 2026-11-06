@@ -2,10 +2,7 @@
 //! Hand-only and finite tool/drop modes have separate constructors; native
 //! admission remains an independent caller responsibility.
 use super::*;
-use ironleaf_integration::{
-    action_sequence::{PreparedAction, PreparedControl},
-    mining_progress::MiningProgress,
-};
+use ironleaf_integration::mining_progress::MiningProgress;
 
 // Private finite publication adapter for the same peer. The nested variant is
 // reborrowed from the enclosing resource action; no packet or model guard escapes.
@@ -123,94 +120,6 @@ pub struct MiningActionTrace {
     pub correction_pending: bool,
 }
 
-#[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "fixed bounded same-owner action state stays inline to avoid allocation on custody/output paths"
-)]
-pub(super) enum ActionTracking {
-    Legacy(ActionSequence),
-    Resource(MiningProgress),
-}
-impl ActionTracking {
-    pub(super) fn pending_ack(&self) -> Option<i32> {
-        match self {
-            Self::Legacy(value) => value.pending_ack(),
-            Self::Resource(value) => value.pending_ack(),
-        }
-    }
-    pub(super) fn take_tick_ack(&mut self) -> Option<i32> {
-        match self {
-            Self::Legacy(value) => value.take_tick_ack(),
-            Self::Resource(value) => value.take_tick_ack(),
-        }
-    }
-    pub(super) fn invalidate_world(&mut self, revision: u64) {
-        match self {
-            Self::Legacy(value) => value.invalidate_world(revision),
-            Self::Resource(value) => value.invalidate_world(revision),
-        }
-    }
-    /// A committed held-item custody change invalidates mining, while keeping
-    /// the last prediction and its pending acknowledgement intact.
-    pub(super) fn cancel_mining(&mut self) {
-        match self {
-            Self::Legacy(value) => value.cancel_attempt(),
-            Self::Resource(value) => value.cancel(),
-        }
-    }
-    pub(super) fn stage_action(
-        &mut self,
-        sequence: i32,
-        action: u8,
-        target: BlockPos,
-        ar: u64,
-        wr: u64,
-    ) -> Result<PreparedAction<'_>, SequenceError> {
-        match self {
-            Self::Legacy(value) => value.stage_action(sequence, action, target, ar, wr),
-            Self::Resource(_) => Err(SequenceError::UnsupportedAction),
-        }
-    }
-    pub(super) fn stage_control(
-        &mut self,
-        action: u8,
-        target: BlockPos,
-        ar: u64,
-        wr: u64,
-    ) -> Result<PreparedControl<'_>, SequenceError> {
-        match self {
-            Self::Legacy(value) => value.stage_control(action, target, ar, wr),
-            Self::Resource(_) => Err(SequenceError::UnsupportedAction),
-        }
-    }
-    pub(super) fn stage_placement(
-        &mut self,
-        sequence: i32,
-    ) -> Result<PreparedAction<'_>, SequenceError> {
-        match self {
-            Self::Legacy(value) => value.stage_placement(sequence),
-            Self::Resource(value) => value.prepare_placement(sequence),
-        }
-    }
-    pub(super) fn stage_receipt(
-        &mut self,
-        sequence: i32,
-    ) -> Result<PreparedAction<'_>, SequenceError> {
-        match self {
-            Self::Legacy(value) => value.stage_receipt(sequence),
-            Self::Resource(value) => value.prepare_receipt(sequence),
-        }
-    }
-    pub(super) fn select(&mut self, selected: u8) -> Result<(), GameplaySliceError> {
-        if let Self::Resource(value) = self {
-            value
-                .select_slot(selected)
-                .map_err(|_| GameplaySliceError::Unsupported)?;
-        }
-        Ok(())
-    }
-}
 
 impl<A: SessionAuthority> GameplaySlice<A> {
     pub fn mining_attempt(&self) -> Option<ironleaf_integration::mining_progress::TimedAttempt> {

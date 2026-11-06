@@ -1,5 +1,6 @@
 //! Original internal mutation envelope, never a Minecraft packet schema.
 pub mod action_sequence;
+pub mod action_tracking;
 pub mod actor_checkpoint;
 pub mod actor_intents;
 pub mod actors;
@@ -312,4 +313,6 @@ pub mod collision_motion_queue;
 pub mod body_actor_frame;
 pub mod body_actor_intents;
 pub mod shared_alpha_owner;
+pub mod motion_checkpoint;
+mod shared_peer_profile;
 pub mod survival_resources;

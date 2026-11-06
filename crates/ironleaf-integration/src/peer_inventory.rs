@@ -3,6 +3,9 @@
 mod controlled;
 #[path = "peer_inventory_drop.rs"]
 mod drop;
+#[path = "peer_inventory_shared.rs"]
+mod shared;
+pub(crate) use shared::{SharedDragStep, SharedPeerError, SharedPeerProtocol};
 #[cfg(test)]
 #[path = "peer_inventory_history_tests.rs"]
 mod history_tests;
