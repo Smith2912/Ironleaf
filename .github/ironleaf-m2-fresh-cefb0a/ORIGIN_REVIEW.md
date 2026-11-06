@@ -1,0 +1,3 @@
+# Source and test scope
+
+Source 5e09f718085100265a66c12eb5d17d965183b57c, tree 939c9df913103b5e57db34c526824621300513aa. Existing host binding/projection implementations move into integration with one self-crate import change; host paths re-export them. Selected host fixtures exercise the retained public paths, menu wire staging, custody and controlled actions. The integration unit case covers binding allocator and lifecycle boundaries. All selector names are sourced from the exact target tree; this document does not claim any have run. Independent review must check source transfer, lockfile, selector inventory, test effects, supervisor and manifest pins.

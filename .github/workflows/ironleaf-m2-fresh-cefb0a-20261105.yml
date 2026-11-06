@@ -1,0 +1,51 @@
+# Source-only candidate: do not publish or run without ROOT admission.
+name: Ironleaf 5e09 projection migration qualification
+on:
+  push:
+    branches: [codex/actions-projection-move-20261105]
+permissions:
+  contents: read
+concurrency:
+  group: ironleaf-projection-move-20261105
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.event.created == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact automation commit
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: automation
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Checkout exact original candidate
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5e09f718085100265a66c12eb5d17d965183b57c
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify launcher and run bounded qualification
+        timeout-minutes: 40
+        shell: bash
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -I -S -B - <<'PYTHON'
+          import hashlib
+          from pathlib import Path
+          p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'dc333f089b79b24e4480a48de8efe490800a8d4e3c4bd1f633465aac8c69e8c5'
+          PYTHON
+          python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
+# No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.

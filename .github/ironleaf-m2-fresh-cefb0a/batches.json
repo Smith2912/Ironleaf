@@ -1,0 +1,143 @@
+{
+  "tree": "939c9df913103b5e57db34c526824621300513aa",
+  "batches": [
+    {
+      "package": "ironleaf-integration",
+      "exact": false,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "controlled_menu_binding::tests::identity_allocator_and_lifecycle_arithmetic_refuse_without_wrap"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "controlled_menu_binding::tests::"
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_menu_binding",
+      "cases": [
+        "foreign_stale_and_closed_expectations_cannot_change_metadata",
+        "discarded_publication_retries_identically_and_consuming_commit_advances_once",
+        "table_lifecycle_fences_previous_player_zero_and_never_reuses_closed_table",
+        "configured_exhaustion_preserves_state_and_terminal_teardown_remains_possible",
+        "actual_state_boundary_refuses_wrap_instead_of_reauthorizing_state_zero",
+        "publication_guards_and_staged_bytes_do_not_change_actual_owner_or_grant_table_context"
+      ],
+      "target": [
+        "--test",
+        "controlled_menu_binding"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_menu_projection",
+      "cases": [
+        "current_player_all_literal_roles_result_cursor_and_legacy_encoder_are_separate",
+        "current_table_all_literal_roles_follow_verified_backing_and_never_project_offhand45",
+        "prepared_player_and_table_use_candidate_result_not_consumed_recipe_and_discard_retry",
+        "profile_and_retained_context_refusals_preserve_actual_custody",
+        "unreachable_active_table_projects_inputs_without_result_or_new_permission"
+      ],
+      "target": [
+        "--test",
+        "controlled_menu_projection"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_menu_content",
+      "cases": [
+        "current_player_staged_body_matches_literal_roles_result_cursor_and_preserves_legacy",
+        "current_table_staged_body_uses_nonzero_identity_and_hotbar45_without_offhand",
+        "prepared_body_is_post_action_and_quota_discard_retry_never_commits_or_mints_output",
+        "current_metadata_profile_and_retained_context_failures_preserve_owner_and_guard",
+        "unreachable_table_staged_body_retains_inputs_with_no_result_or_take_permission"
+      ],
+      "target": [
+        "--test",
+        "controlled_menu_content"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_bound_menu_content",
+      "cases": [
+        "bound_current_player_literal_body_and_legacy_bytes_leave_publication_uncommitted",
+        "bound_current_table_literal_body_keeps_hotbar45_and_separate_cursor",
+        "both_prepared_guards_keep_post_action_result_and_retry_without_any_commit",
+        "kind_mismatches_fail_and_matching_table_transition_only_stages",
+        "foreign_stale_closed_stamps_profile_and_limits_discard_both_guards_unchanged",
+        "retained_context_refuses_bound_current_and_prepared_staging_without_custody_loss",
+        "unreachable_table_has_no_bound_result_or_new_take_permission"
+      ],
+      "target": [
+        "--test",
+        "controlled_bound_menu_content"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "survival_projection",
+      "cases": [
+        "all_items_exact_tool_wear_and_actual_player_cursor_use_one_catalogue",
+        "updates_and_stationary_drop_stack_have_independent_literal_wire_identity",
+        "incomplete_alias_unknown_and_worn_material_bindings_refuse",
+        "all_eight_protected_bindings_and_oversized_real_wire_output_are_explicit"
+      ],
+      "target": [
+        "--test",
+        "survival_projection"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_slice",
+      "cases": [
+        "gathered_log_recipe_uses_original_guard_and_keeps_owner_on_discard_and_stale_request",
+        "failed_shared_capture_keeps_original_request_and_next_valid_operation",
+        "full_storage_quick_take_is_atomic_then_original_guard_succeeds",
+        "complete_handback_keeps_retained_table_cursor_ground_tools_motion_and_fresh_routing",
+        "wrong_mode_adoption_and_handback_return_the_same_usable_legacy_owner",
+        "lossy_legacy_handbacks_still_refuse_complete_controlled_custody"
+      ],
+      "target": [
+        "--test",
+        "controlled_slice"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_actions",
+      "cases": [
+        "full_earned_host_loop_offhand_build_and_terminal_reopen_preserve_one_complete_owner",
+        "real_c1_output_refusal_discards_harvest_and_pickup_without_clock_or_proof_credit",
+        "original_start_pending_cancel_and_stale_held_guards_retain_the_same_host",
+        "every_controlled_action_forward_refuses_legacy_mode_without_replacing_custody",
+        "followup_six_faces_both_hands_discard_retry_and_replay_at_negative_chunk_edges",
+        "followup_full_inventory_result_close_failure_and_stale_retry_conserve_earned_inputs",
+        "followup_nonempty_typed_reopen_preserves_custody_without_restoring_menu_permission",
+        "followup_failed_harvest_output_can_cancel_then_restart_without_sequence_or_item_credit"
+      ],
+      "target": [
+        "--test",
+        "controlled_actions"
+      ],
+      "filter": ""
+    }
+  ],
+  "source": "5e09f718085100265a66c12eb5d17d965183b57c"
+}
