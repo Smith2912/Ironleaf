@@ -2487,6 +2487,7 @@ fn declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic() -> R
     use crate::survival_resources::SurvivalResourceProfile;
     use ironleaf_java::gameplay::GameplayLimits;
     use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::play_inventory_request::{InventoryRequest, PredictedStack, damage_hash};
     use ironleaf_sim::crafting::{RecipeRules, SurvivalItems};
     let root = temp_root()?;
     let (mut owner, mut issuer) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&root)?)
@@ -2609,7 +2610,21 @@ fn declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic() -> R
         .map_err(|e| format!("{e:?}"))?
         .is_some()
     {}
-    let request = peer_test_decode_click(0, 37, 0, 0, &[(37, Some((203, 2)))], None)?;
+    let request = InventoryRequest {
+        state_id: 0,
+        slot: 36,
+        button: 0,
+        mode: 0,
+        changed_slots: 1,
+        changed_mask: 1u64 << 36,
+        predicted_slots: [None; 46],
+        carried: Some(PredictedStack {
+            item_id: 207,
+            count: 1,
+            damage_hash: Some(damage_hash(2)),
+        }),
+        opaque_components: false,
+    };
     let tracker = owner.players[1].tracking.take().ok_or("missing tracker")?;
     owner.players[1].tracking = Some(crate::action_tracking::ActionTracking::Legacy(
         crate::action_sequence::ActionSequence::new(),
@@ -2623,13 +2638,12 @@ fn declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic() -> R
         .apply_inventory(&mut permit, &request)
         .map_err(|e| format!("{e:?}"))?;
     assert_eq!(applied.outcome(), SharedOperationOutcome::Applied);
-    assert_eq!(
-        applied
-            .inventory()
-            .and_then(|view| view.slots[1])
-            .map(|stack| stack.count()),
-        Some(2)
-    );
+    let inventory = applied.inventory().ok_or("missing inventory")?;
+    assert!(inventory.slots[0].is_none());
+    let carried = inventory.cursor.ok_or("missing stone pickaxe")?;
+    assert_eq!(carried.item(), ItemId(ids[6]));
+    assert_eq!(carried.count(), 1);
+    assert_eq!(carried.wear().map(|wear| wear.damage()), Some(2));
     assert!(applied.into_inventory().is_some());
     assert_eq!(owner.players[1].motion.revision, 8);
     assert_eq!(owner.ground.tick, 9);
