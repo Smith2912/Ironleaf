@@ -153,7 +153,11 @@ impl SharedPeerProtocol {
         self.state.queued -= 1;
         self.state.outbox[self.state.queued] = EncodedPacket::EMPTY;
         self.output_publication = publication;
-        self.output_head = if self.state.queued == 0 { 0 } else { self.output_head + 1 };
+        self.output_head = if self.state.queued == 0 {
+            0
+        } else {
+            self.output_head + 1
+        };
     }
     /// Private setup only: caller must separately establish any actual session
     /// admission and source-qualified profile. This does neither.

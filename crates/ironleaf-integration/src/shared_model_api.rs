@@ -61,7 +61,9 @@ pub struct SharedOutputReceipt {
     source: SharedOutputSource,
 }
 impl SharedOutputReceipt {
-    pub fn source(&self) -> SharedOutputSource { self.source }
+    pub fn source(&self) -> SharedOutputSource {
+        self.source
+    }
 }
 impl PreparedSharedOutput<'_> {
     pub fn packet_id(&self) -> i32 {
@@ -70,13 +72,17 @@ impl PreparedSharedOutput<'_> {
     pub fn payload(&self) -> &[u8] {
         self.packet.bytes()
     }
-    pub fn source(&self) -> SharedOutputSource { self.source }
+    pub fn source(&self) -> SharedOutputSource {
+        self.source
+    }
     /// The caller must first reserve and copy the frame into its sole I/O
     /// owner. This operation alone does not establish framing or delivery.
     pub fn commit(self) -> SharedOutputReceipt {
         *self.fence = Some(self.source);
         self.peer.transfer_head(self.source.publication);
-        SharedOutputReceipt { source: self.source }
+        SharedOutputReceipt {
+            source: self.source,
+        }
     }
 }
 /// Trusted host-supplied structural declaration, never a reference qualification.
@@ -252,25 +258,49 @@ impl SharedAlphaOwner {
         &'a mut self,
         permit: &mut SharedResidentPermit,
     ) -> Result<Option<PreparedSharedOutput<'a>>, SharedOutputError> {
-        self.validate_permit(permit).map_err(SharedOutputError::Association)?;
+        self.validate_permit(permit)
+            .map_err(SharedOutputError::Association)?;
         let owner = self.bindings.owner_identity();
         let root_generation = self.bundle.generation();
         let player = permit.association.player();
         let resident_generation = permit.association.generation();
-        let resident = self.players.iter_mut().find(|p| p.identity == player)
-            .ok_or(SharedOutputError::Association(SharedOperationError::UnknownResident))?;
+        let resident = self
+            .players
+            .iter_mut()
+            .find(|p| p.identity == player)
+            .ok_or(SharedOutputError::Association(
+                SharedOperationError::UnknownResident,
+            ))?;
         if resident.native_output.is_some() {
             return Err(SharedOutputError::NativeCustodyOutstanding);
         }
-        let peer = resident.peer.as_mut()
-            .ok_or(SharedOutputError::Association(SharedOperationError::UnknownResident))?;
+        let peer = resident
+            .peer
+            .as_mut()
+            .ok_or(SharedOutputError::Association(
+                SharedOperationError::UnknownResident,
+            ))?;
         let packet = match peer.output_head() {
             Some(packet) => *packet,
             None => return Ok(None),
         };
-        let (publication, head) = peer.output_position().ok_or(SharedOutputError::CounterOverflow)?;
-        let source = SharedOutputSource { owner, root_generation, player, resident_generation, publication, head };
-        Ok(Some(PreparedSharedOutput { peer, fence: &mut resident.native_output, source, packet }))
+        let (publication, head) = peer
+            .output_position()
+            .ok_or(SharedOutputError::CounterOverflow)?;
+        let source = SharedOutputSource {
+            owner,
+            root_generation,
+            player,
+            resident_generation,
+            publication,
+            head,
+        };
+        Ok(Some(PreparedSharedOutput {
+            peer,
+            fence: &mut resident.native_output,
+            source,
+            packet,
+        }))
     }
     /// Pair model issuer and owner only at one-shot bundle conversion. The
     /// model issuer never proves a network identity or authorizes Play.
