@@ -529,6 +529,7 @@ dependencies = [
 name = "ironleaf-integration"
 version = "0.1.0"
 dependencies = [
+ "ironleaf-java",
  "ironleaf-model",
  "ironleaf-nbt",
  "ironleaf-session-policy",

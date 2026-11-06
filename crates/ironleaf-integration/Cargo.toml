@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 ironleaf-session-policy = { path = "../ironleaf-session-policy" }
 
+ironleaf-java = { path = "../ironleaf-java" }
 ironleaf-model = { path = "../ironleaf-model" }
 ironleaf-wire = { path = "../ironleaf-wire" }
 ironleaf-world = { path = "../ironleaf-world" }
