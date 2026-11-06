@@ -71,7 +71,7 @@ class SettlementRegression(unittest.TestCase):
                 if label in ("supervision-models", "bootstrap"):
                     events.append(self.phase(label))
                     return ""
-                self.assertEqual(label, "storage-check")
+                self.assertEqual(label, "workspace-all-targets")
                 child = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", "raise SystemExit(23)"],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
                 events.append(dict(self.phase(label, child.returncode), primary_failure={"type": "RuntimeError"}))
@@ -87,7 +87,7 @@ class SettlementRegression(unittest.TestCase):
             parsed = parse_settlement(lines)
             self.assertEqual(parsed["status"], "FAIL")
             self.assertEqual([row["label"] for row in parsed["phases"]],
-                             ["supervision-models", "bootstrap", "storage-check"])
+                             ["supervision-models", "bootstrap", "workspace-all-targets"])
             self.assertEqual(parsed["phases"][-1]["exit"], 23)
             self.assertIs(parsed["phases"][-1]["stop_confirmed"], True)
             self.assertIs(parsed["final"]["source_bookend_passed"], True)
@@ -169,7 +169,7 @@ class SettlementRegression(unittest.TestCase):
                         f"import sys; print('out'); print('err', file=sys.stderr); raise SystemExit({exit_code})"]
                 error_type = OSError if exit_code == 0 else RuntimeError
                 with patcher, self.assertRaises(error_type):
-                    namespace["run"]("storage-check", argv, 10)
+                    namespace["run"]("workspace-all-targets", argv, 10)
                 row = events[0]
                 self.assertEqual(row["exit"], exit_code)
                 self.assertTrue(row["stop_confirmed"])

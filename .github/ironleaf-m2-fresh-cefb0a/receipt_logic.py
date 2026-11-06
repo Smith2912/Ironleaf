@@ -6,7 +6,7 @@ PHASE = "IRONLEAF_STORAGE_PHASE_V1 "
 FINAL = "IRONLEAF_STORAGE_FINAL_V1 "
 MAX_PHASES = 32
 MAX_LINE_BYTES = 4096
-EXPECTED_PHASES = ("supervision-models", "bootstrap", "storage-check", "storage-tests", "storage-clippy", "storage-format")
+EXPECTED_PHASES = ("supervision-models", "bootstrap", "workspace-all-targets", "workspace-doctests")
 EXPECTED_SOURCE = "328f83bb6a2ded4477638228e1ac3bd9b99ca9c1"
 EXPECTED_TREE = "572379862444ac1bec90e04dbb9d4461d0ba387c"
 

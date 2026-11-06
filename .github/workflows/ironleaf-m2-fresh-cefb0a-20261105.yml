@@ -2,7 +2,7 @@
 name: Ironleaf 328f default workspace regression
 on:
   push:
-    branches: [codex/actions-full-workspace-328f-20261105]
+    branches: [codex/actions-full-workspace-receipt-20261105]
 permissions:
   contents: read
 concurrency:
@@ -45,7 +45,7 @@ jobs:
           import hashlib
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'ef36cd29313b066325a22266dd1027f2b23e198fa9057ff4aa4c4ad40a40fe70'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '0ff4e1f78805393c65402e5f1114604725cd36106e47ccd5336f77a6bf8af251'
           PYTHON
           python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
 # No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.

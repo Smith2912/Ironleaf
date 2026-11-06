@@ -239,3 +239,9 @@ class FullWorkspaceSummary(unittest.TestCase):
         for data in (b"test result: ok. 3 passed", b"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.0s\n", b"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.0s\n"):
             with self.assertRaises(RuntimeError):
                 self.parser()(data)
+
+    def test_failed_or_malformed_summary_among_successes_refuses(self):
+        good = b"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.0s\n"
+        for bad in (b"test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.0s\n", b"test result: nonsense\n", b"test result: ok. 1 passed"):
+            with self.assertRaises(RuntimeError):
+                self.parser()(good + bad)
