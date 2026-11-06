@@ -1,0 +1,51 @@
+# Source-only candidate: do not publish or run without ROOT admission.
+name: Ironleaf integrated 8f8f renderer source qualification
+on:
+  push:
+    branches: [codex/actions-v2-look-8f8f-20261106]
+permissions:
+  contents: read
+concurrency:
+  group: ironleaf-v2-renderer-8f8f-20261106
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.event.created == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact automation commit
+        timeout-minutes: 2
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          path: automation
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Checkout exact original candidate
+        timeout-minutes: 2
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 8f8f91e1082fe59b1648560393e7bfc45b8a71c9
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify launcher and run bounded qualification
+        timeout-minutes: 40
+        shell: bash
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -I -S -B - <<'PYTHON'
+          import hashlib
+          from pathlib import Path
+          p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'e7266881f0fa8454296c4db48715a7ee0aa367c3f97435d15ed16ed4aa7f64da'
+          PYTHON
+          python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
+# No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.
