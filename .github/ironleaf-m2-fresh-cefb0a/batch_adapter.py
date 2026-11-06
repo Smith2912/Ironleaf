@@ -1,0 +1,33 @@
+"""Draft only: run pre-reviewed test batches inside the existing owned process group."""
+import json, signal, subprocess, sys
+from pathlib import Path
+BEGIN=b"IRONLEAF_BATCH_SEQUENCE_BEGIN_V1\n"
+END=b"IRONLEAF_BATCH_SEQUENCE_END_V1\n"
+
+def main():
+    if len(sys.argv)!=2: return 64
+    cargo=sys.argv[1]
+    data=json.loads(Path(__file__).with_name('batches.json').read_text())
+    out=sys.stdout.buffer
+    class Interrupted(Exception):
+        def __init__(self, sig): self.sig=sig
+    def stop(sig, _frame): raise Interrupted(sig)
+    old={s:signal.signal(s,stop) for s in (signal.SIGTERM,signal.SIGINT)}
+    try:
+        out.write(BEGIN); out.flush()
+        for i,b in enumerate(data['batches']):
+            out.write(f'IRONLEAF_BATCH_BEGIN {i}\n'.encode());out.flush()
+            cmd=[cargo,'test','-p',b['package'],*b['target'],'--locked','--offline','-j1']
+            if b.get('features'): cmd += ['--features', ','.join(b['features'])]
+            if b['filter']: cmd.append(b['filter'])
+            cmd += ['--','--test-threads=1']
+            if b['exact']: cmd.append('--exact')
+            child=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,close_fds=True)
+            rc=child.wait()
+            if rc: return rc if rc>0 else 128-rc
+            out.write(f'IRONLEAF_BATCH_END {i} exit=0\n'.encode());out.flush()
+        out.write(END);out.flush();return 0
+    except Interrupted as e: return 128+e.sig
+    finally:
+        for sig,handler in old.items():signal.signal(sig,handler)
+if __name__=='__main__': sys.exit(main())
