@@ -14,17 +14,48 @@ pub struct SharedModelIssuer {
 /// Model-local loading issuer paired only with the exact consumed V2 owner.
 /// It is not a connection, health, authentication, or readiness capability.
 #[must_use]
-pub(crate) struct SharedV2LoadingIssuer {
+pub struct SharedV2LoadingIssuer {
     pub(super) owner: u64,
+}
+
+/// Opaque motion-restore refusal. It carries no native or readiness proof.
+#[derive(Debug)]
+pub struct SharedV2MotionRestoreFailure(pub(super) shared_motion::SharedMotionRestoreError);
+
+impl SharedV2MotionRestoreFailure {
+    /// A bounded diagnostic category, never an authorization or health result.
+    pub fn category(&self) -> &'static str {
+        use shared_motion::SharedMotionRestoreError as E;
+        match &self.0 {
+            E::MissingV2 => "missing-v2",
+            E::AlreadyRestored => "already-restored",
+            E::ActiveOwner => "active-owner",
+            E::Policy => "policy",
+            E::Shape => "shape",
+            E::Stale => "stale",
+            E::Actor(_) => "actor",
+            E::Motion(_) => "motion",
+            E::Checkpoint(_) => "checkpoint",
+            E::Snapshot(_) => "snapshot",
+            E::Boundary(_) => "boundary",
+        }
+    }
+}
+
+/// Structural equality only; a caller must independently validate its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedV2IdentityComparison {
+    Match,
+    Mismatch,
 }
 
 /// Retains the actual owner (or failed bundle conversion) on refusal.
 #[must_use]
-pub(crate) enum SharedV2LoadingStartFailure {
+pub enum SharedV2LoadingStartFailure {
     Resume(Box<SharedResumeV2Failure>),
     Restore {
         owner: Box<SharedAlphaOwner>,
-        error: shared_motion::SharedMotionRestoreError,
+        error: SharedV2MotionRestoreFailure,
     },
     Store {
         owner: Box<SharedAlphaOwner>,
@@ -50,7 +81,7 @@ pub(crate) struct SharedV2LoadingPermit {
 /// Non-clone external reference to owner-held V2 custody. Dropping it never
 /// releases the actual permit or settles output.
 #[must_use]
-pub(crate) struct SharedV2LoadingHandle {
+pub struct SharedV2LoadingHandle {
     owner: u64,
     player: HostPlayerKey,
     generation: u64,
@@ -598,21 +629,26 @@ impl SharedAlphaOwner {
     /// This sampled check is not an enduring store-health or native proof.
     /// No loading admission is enabled until actual native custody is wired.
     /// The owner box allocation can abort on OOM after bundle conversion.
-    pub(crate) fn resume_v2_loading(
+    pub fn resume_v2_loading(
         bundle: ironleaf_storage::host::shared_alpha::shared_alpha_v2::ResumeBundleV2,
         policy: crate::fractional_survival::ControlledMiningPolicy,
     ) -> Result<(Self, SharedV2LoadingIssuer), SharedV2LoadingStartFailure> {
         let mut owner =
             Box::new(Self::resume_v2(bundle).map_err(SharedV2LoadingStartFailure::Resume)?);
         if let Err(error) = owner.restore_v2_motion(policy) {
-            return Err(SharedV2LoadingStartFailure::Restore { owner, error });
+            return Err(SharedV2LoadingStartFailure::Restore {
+                owner,
+                error: SharedV2MotionRestoreFailure(error),
+            });
         }
         let observation = match &owner.bundle {
             SharedOwnerBundle::V2(bundle) => bundle.observe_current(),
             SharedOwnerBundle::V1(_) => {
                 return Err(SharedV2LoadingStartFailure::Restore {
                     owner,
-                    error: shared_motion::SharedMotionRestoreError::MissingV2,
+                    error: SharedV2MotionRestoreFailure(
+                        shared_motion::SharedMotionRestoreError::MissingV2,
+                    ),
                 });
             }
         };
@@ -627,7 +663,7 @@ impl SharedAlphaOwner {
 
     /// Create the real initial peer under a held V2 association. The wire
     /// declaration is structural and does not qualify native facts or identity.
-    pub(crate) fn reserve_v2_loading_peer(
+    pub fn reserve_v2_loading_peer(
         &mut self,
         issuer: &SharedV2LoadingIssuer,
         declaration: SharedResidentDeclaration,
@@ -688,10 +724,8 @@ impl SharedAlphaOwner {
     }
 
     /// Reports retained model custody only; it does not imply a live peer or settlement.
-    pub(crate) fn has_v2_loading_custody(&self, player: HostPlayerKey) -> bool {
-        self.players
-            .iter()
-            .any(|p| p.identity == player && p.v2_loading_permit.is_some())
+    pub fn has_retained_v2_loading_custody(&self) -> bool {
+        self.players.iter().any(|p| p.v2_loading_permit.is_some())
     }
 
     /// Resolve only the exact owner-held permit and association generation.
@@ -751,18 +785,22 @@ impl SharedAlphaOwner {
     }
 
     /// Structural identity comparison; the sealed session remains C's authority.
-    pub(crate) fn v2_loading_matches_player(
+    pub fn v2_loading_matches_player(
         &self,
         handle: &SharedV2LoadingHandle,
         player: HostPlayerKey,
-    ) -> Result<bool, SharedOperationError> {
+    ) -> Result<SharedV2IdentityComparison, SharedOperationError> {
         self.validate_v2_loading_permit(handle)?;
-        Ok(handle.player == player)
+        Ok(if handle.player == player {
+            SharedV2IdentityComparison::Match
+        } else {
+            SharedV2IdentityComparison::Mismatch
+        })
     }
 
     /// Explicitly revoke only unpublished owner-held custody. On refusal both
     /// the actual permit and the caller's handle remain in their original owners.
-    pub(crate) fn rollback_v2_loading_peer(
+    pub fn rollback_v2_loading_peer(
         &mut self,
         issuer: &SharedV2LoadingIssuer,
         custody: &mut Option<SharedV2LoadingHandle>,

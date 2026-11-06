@@ -137,7 +137,8 @@ pub use shared_model_api::{
     SharedInitialBatchReceipt, SharedInitialFrameError, SharedLoadingCapture, SharedModelIssuer,
     SharedOperationError, SharedOperationOutcome, SharedOperationResult, SharedOutputError,
     SharedOutputReceipt, SharedOutputSource, SharedPeerRefusal, SharedResidentDeclaration,
-    SharedResidentPermit,
+    SharedResidentPermit, SharedV2IdentityComparison, SharedV2LoadingHandle, SharedV2LoadingIssuer,
+    SharedV2LoadingStartFailure, SharedV2MotionRestoreFailure,
 };
 
 #[cfg(test)]

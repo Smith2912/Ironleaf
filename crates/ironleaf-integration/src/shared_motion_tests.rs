@@ -197,7 +197,7 @@ fn v2_loading_restore_failure_retains_actual_owner() -> Result<(), String> {
     match failure {
         shared_model_api::SharedV2LoadingStartFailure::Restore { owner, error } => {
             assert!(matches!(
-                error,
+                error.0,
                 shared_motion::SharedMotionRestoreError::Checkpoint(_)
             ));
             assert_eq!(owner.retained_v2_record(), Some(&saved));
@@ -382,15 +382,17 @@ fn v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback() -> Res
     owner
         .validate_v2_loading_permit(&permit)
         .map_err(|e| format!("{e:?}"))?;
-    assert!(
+    assert_eq!(
         owner
             .v2_loading_matches_player(&permit, player)
-            .map_err(|e| format!("{e:?}"))?
+            .map_err(|e| format!("{e:?}"))?,
+        SharedV2IdentityComparison::Match
     );
-    assert!(
-        !owner
+    assert_eq!(
+        owner
             .v2_loading_matches_player(&permit, other_player)
-            .map_err(|e| format!("{e:?}"))?
+            .map_err(|e| format!("{e:?}"))?,
+        SharedV2IdentityComparison::Mismatch
     );
     assert!(matches!(
         other.validate_v2_loading_permit(&permit),
@@ -451,12 +453,13 @@ fn v2_loading_handle_drop_retains_owner_permit_and_fence() -> Result<(), String>
             },
         )
     };
+    assert!(!owner.has_retained_v2_loading_custody());
     {
         let _handle = owner
             .reserve_v2_loading_peer(&issuer, declaration())
             .map_err(|e| format!("{e:?}"))?;
     }
-    assert!(owner.has_v2_loading_custody(player));
+    assert!(owner.has_retained_v2_loading_custody());
     assert!(owner.players[1].v2_loading_permit.is_some());
     assert!(owner.players[1].peer.is_some());
     assert!(owner.bindings.lookup(player).is_some());
