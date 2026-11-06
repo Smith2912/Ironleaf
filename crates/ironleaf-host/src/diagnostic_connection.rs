@@ -534,6 +534,21 @@ pub struct VacantFencedCore<T: BoundedTransport> {
 pub struct ConfigurationOnly<T: BoundedTransport> {
     core: ConnectionCore<T>,
 }
+/// Opaque retained configuration core. This owner cannot poll or expose the
+/// transport. Dropping it is not native closure, delivery, or settlement.
+#[must_use = "frozen core custody is not settled by dropping"]
+pub struct FrozenConfiguration<T: BoundedTransport> {
+    core: ConnectionCore<T>,
+}
+impl<T: BoundedTransport> FrozenConfiguration<T> {
+    /// Compare the actual retained fence; this grants no release authority.
+    pub fn matches_terminal_resolver(&self, resolver: &HostTerminalResolver) -> bool {
+        self.core
+            .terminal_fence
+            .as_ref()
+            .is_some_and(|fence| Arc::ptr_eq(&fence.identity, &resolver.identity))
+    }
+}
 /// Opaque owning failure; the original transport remains borrowed, never replaced.
 #[must_use = "failed core retains unresolved transport and fence"]
 pub struct CoreOnlyBuildFailure<T: BoundedTransport> {
@@ -757,6 +772,12 @@ pub enum ConfigurationOnlyProgress {
     Held,
 }
 impl<T: BoundedTransport> ConfigurationOnly<T> {
+    /// Stop exposing the polling interface while retaining the entire actual
+    /// core and transport. No I/O, closure or settlement is performed.
+    pub fn freeze(self) -> FrozenConfiguration<T> {
+        FrozenConfiguration { core: self.core }
+    }
+
     /// Reuse the sole core and retain it on every error. No Play transition is possible.
     pub fn poll(&mut self) -> Result<ConfigurationOnlyProgress, DiagnosticError> {
         self.core.begin_poll()?;

@@ -170,3 +170,124 @@ fn core_poll_never_mints_play_and_failure_retains_fence() -> Result<(), String> 
     assert!(core.matches_terminal_resolver(&resolver));
     Ok(())
 }
+
+#[test]
+fn freeze_retains_exact_core_after_held_or_expired_without_io() -> Result<(), String> {
+    use std::{cell::Cell, rc::Rc};
+    struct CountingTransport {
+        reads: Rc<Cell<usize>>,
+        writes: Rc<Cell<usize>>,
+        drops: Rc<Cell<usize>>,
+    }
+    impl CandidateTransport for CountingTransport {
+        fn read(&mut self, _: &mut [u8]) -> Result<ReadResult, TransportFault> {
+            self.reads.set(self.reads.get() + 1);
+            Ok(ReadResult::Pending)
+        }
+        fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> {
+            self.writes.set(self.writes.get() + 1);
+            Ok(WriteResult::Pending)
+        }
+    }
+    impl BoundedTransport for CountingTransport {
+        fn begin_play(&mut self) -> Result<(), TransportFault> {
+            Ok(())
+        }
+        fn before_action(&mut self) -> Result<(), TransportFault> {
+            Ok(())
+        }
+    }
+    impl Drop for CountingTransport {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+        }
+    }
+
+    for held in [true, false] {
+        let reads = Rc::new(Cell::new(0));
+        let writes = Rc::new(Cell::new(0));
+        let drops = Rc::new(Cell::new(0));
+        {
+            let (fence, resolver) = host_terminal_pair();
+            let (_, wrong_resolver) = host_terminal_pair();
+            let plan = GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?;
+            let state = VacantFencedCore::reserve().fill(FencedCoreInputs {
+                transport: CountingTransport {
+                    reads: Rc::clone(&reads),
+                    writes: Rc::clone(&writes),
+                    drops: Rc::clone(&drops),
+                },
+                configuration: exchange()?,
+                policy: SessionPolicy::Diagnostic,
+                deadline: Instant::now() + Duration::from_secs(10),
+                tail: RetainedLoginTail::new([5; 4096], 4, 7),
+                plan: Some(plan),
+                fence,
+            });
+            let mut owner = state.prepare().map_err(|f| show(f.error()))?;
+            if held {
+                let n = owner.core.configuration.peek_output().ok_or("offer")?.len();
+                owner.core.configuration.consume_written(n).map_err(show)?;
+                owner
+                    .core
+                    .configuration
+                    .receive(&[2, 7, 0])
+                    .map_err(show)?
+                    .ok_or("known packs")?;
+                let n = owner.core.configuration.peek_output().ok_or("data")?.len();
+                owner.core.configuration.consume_written(n).map_err(show)?;
+                owner
+                    .core
+                    .configuration
+                    .receive(&[1, 3])
+                    .map_err(show)?
+                    .ok_or("finish")?;
+                assert!(matches!(owner.poll(), Ok(ConfigurationOnlyProgress::Held)));
+            } else {
+                owner.core.play_work_deadline = Instant::now();
+                assert!(matches!(owner.poll(), Err(DiagnosticError::Expired)));
+            }
+            owner.core.output.extend_from_slice(&[9, 8, 7]);
+            owner.core.offset = 1;
+            owner.core.last_write_attempt = Some(WriteAttempt {
+                source: WriteSource::Frame,
+                offset: Some(1),
+                offered: 2,
+                outcome: WriteOutcome::Unknown,
+            });
+            let phase = owner.core.configuration.phase();
+            let deadline = owner.core.deadline;
+            let polls = owner.core.polls;
+            let before_reads = reads.get();
+            let before_writes = writes.get();
+            assert_eq!(before_reads, 0);
+            assert_eq!(before_writes, 0);
+            let frozen = owner.freeze();
+            assert_eq!(reads.get(), before_reads);
+            assert_eq!(writes.get(), before_writes);
+            assert_eq!(drops.get(), 0);
+            assert!(frozen.matches_terminal_resolver(&resolver));
+            assert!(!frozen.matches_terminal_resolver(&wrong_resolver));
+            assert_eq!(frozen.core.input, [5, 5, 5]);
+            assert_eq!(frozen.core.output, [9, 8, 7]);
+            assert_eq!(frozen.core.offset, 1);
+            assert_eq!(
+                frozen.core.last_write_attempt,
+                Some(WriteAttempt {
+                    source: WriteSource::Frame,
+                    offset: Some(1),
+                    offered: 2,
+                    outcome: WriteOutcome::Unknown,
+                })
+            );
+            assert_eq!(frozen.core.configuration.phase(), phase);
+            assert_eq!(frozen.core.deadline, deadline);
+            assert_eq!(frozen.core.polls, polls);
+            assert!(frozen.core.transport.is_some());
+        }
+        assert_eq!(drops.get(), 1);
+        assert_eq!(reads.get(), 0);
+        assert_eq!(writes.get(), 0);
+    }
+    Ok(())
+}
