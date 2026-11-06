@@ -2,7 +2,7 @@
 name: Ironleaf 5e09 projection migration qualification
 on:
   push:
-    branches: [codex/actions-projection-move-20261105]
+    branches: [codex/actions-projection-move-lf-20261105]
 permissions:
   contents: read
 concurrency:
@@ -45,7 +45,7 @@ jobs:
           import hashlib
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'dc333f089b79b24e4480a48de8efe490800a8d4e3c4bd1f633465aac8c69e8c5'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'ca8b9e4b0c5dec371e0c9d8d2e920168e493afbbeadccd0cc575287feb0b82dc'
           PYTHON
           python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
 # No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.
