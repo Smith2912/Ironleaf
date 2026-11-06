@@ -456,6 +456,12 @@ impl ResidentSurvivalSession {
             .is_some_and(|state| std::sync::Arc::ptr_eq(state, arm.state()))
     }
 
+    /// Compare against the exact identity bound to this resident's policy.
+    #[cfg(feature = "native-http")]
+    pub(crate) fn matches_session_identity(&self, identity: [u8; 16]) -> bool {
+        self.parts.policy.input.identity == identity
+    }
+
     #[cfg(feature = "native-http")]
     pub(crate) fn begin_delivery_retirement(
         &self,

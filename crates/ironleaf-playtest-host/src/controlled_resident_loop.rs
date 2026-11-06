@@ -98,6 +98,16 @@ fn same_delivery(
 mod retirement_identity_tests {
     use super::*;
     #[test]
+    fn release_receiver_refuses_cross_pair_without_consuming_either() {
+        let (receiver_a, arm_a) = channel(Instant::now());
+        let (receiver_b, arm_b) = channel(Instant::now());
+        assert!(receiver_a.matches_arm(&arm_a));
+        assert!(!receiver_a.matches_arm(&arm_b));
+        assert!(receiver_b.matches_arm(&arm_b));
+        assert!(arm_a.is_reserved());
+        assert!(arm_b.is_reserved());
+    }
+    #[test]
     fn unattached_cancel_changes_only_reserved_and_refuses_attached() {
         let (_receiver, arm) = channel(Instant::now());
         assert!(arm.is_reserved());
@@ -183,6 +193,9 @@ impl Drop for ReleaseReceiver {
     }
 }
 impl ReleaseReceiver {
+    fn matches_arm(&self, arm: &ReleaseArm) -> bool {
+        Arc::ptr_eq(&self.shared.state, arm.state())
+    }
     pub(crate) fn take(mut self) -> Option<Result<DeliveryTicket, SessionError>> {
         let result = self.shared.result.try_borrow_mut().ok()?.take()?;
         match result {
@@ -285,6 +298,7 @@ pub struct ConfigOnlyPreattached<'r, T: ironleaf_java::driver::BoundedTransport>
     pub(crate) core: ironleaf_host::diagnostic_connection::ConfigurationOnly<T>,
     pub(crate) native: crate::session_pipeline::TakenNativeCustody,
     pub(crate) arm: ReleaseArm,
+    pub(crate) receiver: Option<ReleaseReceiver>,
     pub(crate) resident: &'r mut ResidentSurvivalSession,
 }
 impl<T: ironleaf_java::driver::BoundedTransport> ConfigOnlyPreattached<'_, T> {
@@ -292,7 +306,9 @@ impl<T: ironleaf_java::driver::BoundedTransport> ConfigOnlyPreattached<'_, T> {
     /// local custody consistency, not authentication or peer delivery.
     pub fn is_consistent(&self) -> bool {
         self.native.matches_configuration(&self.core)
+            && self.native.matches_resident(self.resident)
             && self.resident.matches_reserved_release_arm(&self.arm)
+            && self.receiver.as_ref().is_some_and(|receiver| receiver.matches_arm(&self.arm))
     }
     /// Cancel only the original RESERVED arm and stop local transport. The
     /// retained core and receiver remain unresolved; this is not Released.
@@ -335,7 +351,7 @@ pub(crate) enum ControlledResidentAttempt<'a, 'r> {
     },
     ConfigurationRetained {
         state: Box<ConfigOnlyPreattached<'r, BoundedEncryptedTransport<'a>>>,
-        receiver: ReleaseReceiver,
+        extra_receiver: Option<ReleaseReceiver>,
     },
     NativeBlocked {
         connection: BoundedConnection<BoundedEncryptedTransport<'a>, ResidentAuthority<'r>>,
@@ -467,8 +483,15 @@ pub(crate) async fn run_one<'a, 'r>(
         ControlledConnectionOutcome::ArmBorrow(custody) => {
             ControlledResidentAttempt::ArmBorrow { custody, receiver }
         }
-        ControlledConnectionOutcome::ConfigurationRetained(state) => {
-            ControlledResidentAttempt::ConfigurationRetained { state, receiver }
+        ControlledConnectionOutcome::ConfigurationRetained(mut state) => {
+            // Never replace or drop an existing receiver on an invariant failure.
+            let extra_receiver = if state.receiver.is_none() {
+                state.receiver = Some(receiver);
+                None
+            } else {
+                Some(receiver)
+            };
+            ControlledResidentAttempt::ConfigurationRetained { state, extra_receiver }
         }
         ControlledConnectionOutcome::NativeBlocked {
             connection,

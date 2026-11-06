@@ -172,8 +172,12 @@ impl TakenNativeCustody {
     pub(crate) fn matches_configuration<T: ironleaf_java::driver::BoundedTransport>(
         &self, core: &ironleaf_host::diagnostic_connection::ConfigurationOnly<T>,
     ) -> bool {
-        self.generation.is_some() && self.identity.is_some()
+        self.generation.is_some_and(|generation| generation != 0)
+            && self.identity.is_some()
             && core.matches_terminal_resolver(&self.resolver)
+    }
+    pub(crate) fn matches_resident(&self, resident: &crate::survival_session::ResidentSurvivalSession) -> bool {
+        self.identity.is_some_and(|identity| resident.matches_session_identity(identity))
     }
 }
 pub use crate::controlled_resident_loop::ConfigOnlyPreattached;
