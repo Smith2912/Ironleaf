@@ -353,7 +353,7 @@ fn v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback() -> Res
     let (mut owner, issuer) =
         SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&first_root, saved.clone())?, policy)
             .map_err(|_| "first conversion")?;
-    let (other, other_issuer) =
+    let (mut other, other_issuer) =
         SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&second_root, saved)?, policy)
             .map_err(|_| "second conversion")?;
     let player = owner.players[1].identity;
@@ -398,10 +398,54 @@ fn v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback() -> Res
         other.validate_v2_loading_permit(&permit),
         Err(SharedOperationError::WrongOwner)
     ));
+    assert!(matches!(
+        other.prepare_v2_loading_guard(&permit),
+        Err(SharedOperationError::WrongOwner)
+    ));
+    let expected = owner
+        .read_v2_motion_stamp(player)
+        .map_err(|e| format!("{e:?}"))?;
+    let before = owner.players[1]
+        .peer
+        .as_ref()
+        .ok_or("missing peer")?
+        .initial_loading_packets()
+        .ok_or("missing initial heads")?;
+    {
+        let guard = owner
+            .prepare_v2_loading_guard(&permit)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(guard.motion(), &expected.stamp);
+        assert_eq!(guard.actor_revision(), expected.actor_revision);
+        assert_eq!(guard.world_revision(), expected.world_revision);
+        assert_eq!(guard.root_generation(), 1);
+        assert_eq!(guard.packet_count(), before.len());
+        let lengths = guard.packet_lengths();
+        for (index, packet) in before.as_slice().iter().enumerate() {
+            assert_eq!(lengths[index], packet.bytes().len());
+        }
+    }
+    let after = owner.players[1]
+        .peer
+        .as_ref()
+        .ok_or("missing peer")?
+        .initial_loading_packets()
+        .ok_or("heads changed")?;
+    assert_eq!(before.len(), after.len());
+    for (left, right) in before.as_slice().iter().zip(after.as_slice()) {
+        assert_eq!(left.id(), right.id());
+        assert_eq!(left.bytes(), right.bytes());
+    }
+    assert!(owner.players[1].native_output.is_none());
+    assert!(owner.players[1].loading_reservation.is_none());
     // Synthetic tamper verifies stale live motion is rejected, without claiming
     // any actual gameplay transition or client identity.
     owner.players[1].motion.flags ^= 2;
     assert!(owner.validate_v2_loading_permit(&permit).is_err());
+    assert!(matches!(
+        owner.prepare_v2_loading_guard(&permit),
+        Err(SharedOperationError::Association(_))
+    ));
     owner.players[1].motion.flags ^= 2;
     let stale = permit.duplicate_for_stale_test();
     let mut custody = Some(permit);

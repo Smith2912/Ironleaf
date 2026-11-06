@@ -212,6 +212,42 @@ pub struct PreparedSharedInitialBatch<'a> {
     source: SharedOutputSource,
     packets: InitialLoadingPackets,
 }
+/// Holds the actual owner exclusively while observing its restored V2 motion
+/// and exact pending initial heads. There is intentionally no cutover/commit:
+/// the native terminal custody capability is not yet connected. Drop changes no
+/// model state and does not release an association or settle output.
+#[must_use = "dropping this guard leaves the owner and queue unchanged"]
+pub struct PreparedV2LoadingGuard<'a> {
+    owner: &'a mut SharedAlphaOwner,
+    motion: shared_motion::SharedMotionStamp,
+    packets: InitialLoadingPackets,
+}
+impl PreparedV2LoadingGuard<'_> {
+    /// Valid only while the owner remains exclusively borrowed by this guard.
+    pub fn motion(&self) -> &crate::teleport_pending::MotionStamp {
+        &self.motion.stamp
+    }
+    pub fn actor_revision(&self) -> u64 {
+        self.motion.actor_revision
+    }
+    pub fn world_revision(&self) -> u64 {
+        self.motion.world_revision
+    }
+    pub fn root_generation(&self) -> u64 {
+        self.owner.bundle.generation()
+    }
+    pub fn packet_count(&self) -> usize {
+        self.packets.len()
+    }
+    pub fn packet_lengths(&self) -> [usize; 3] {
+        let mut lengths = [0; 3];
+        for (length, packet) in lengths.iter_mut().zip(self.packets.as_slice()) {
+            *length = packet.bytes().len();
+        }
+        lengths
+    }
+}
+
 /// One actual batch transfer. Dropping the receipt never settles its fence.
 #[must_use]
 pub struct SharedInitialBatchReceipt {
@@ -782,6 +818,30 @@ impl SharedAlphaOwner {
             return Err(SharedOperationError::Stale);
         }
         Ok(())
+    }
+
+    /// Reserve the actual held owner and its pending initial output while
+    /// observing its restored motion. No cutover or delivery is authorized.
+    pub fn prepare_v2_loading_guard<'a>(
+        &'a mut self,
+        handle: &SharedV2LoadingHandle,
+    ) -> Result<PreparedV2LoadingGuard<'a>, SharedOperationError> {
+        self.validate_v2_loading_permit(handle)?;
+        let motion = self
+            .read_v2_motion_stamp(handle.player)
+            .map_err(|_| SharedOperationError::Stale)?;
+        let packets = self
+            .players
+            .iter()
+            .find(|p| p.identity == handle.player)
+            .and_then(|p| p.peer.as_ref())
+            .and_then(SharedPeerProtocol::initial_loading_packets)
+            .ok_or(SharedOperationError::Stale)?;
+        Ok(PreparedV2LoadingGuard {
+            owner: self,
+            motion,
+            packets,
+        })
     }
 
     /// Structural identity comparison; the sealed session remains C's authority.
