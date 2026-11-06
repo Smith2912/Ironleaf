@@ -1,0 +1,1 @@
+Source-only successor of 49b2c832: exact nested owner selectors, per-batch fail-fast validation and native-http allocator cases deferred for separate OpenSSL qualification. Independent source/effect review required before admission.
