@@ -664,6 +664,75 @@ fn pending_association_is_local_rollback_safe_and_stale_checked() -> Result<(), 
 }
 
 #[test]
+fn shared_output_head_positions_advance_within_one_queued_publication() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    let root = temp_root()?;
+    let owner = SharedAlphaOwner::resume(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let profile = SharedPeerProfile::new(&owner.profile, [201,202,203,204,205,206,207]).map_err(|e| format!("{e:?}"))?;
+    let actor = owner.actors.view(owner.players[0].actor).map_err(|e| format!("{e:?}"))?;
+    let mut peer = SharedPeerProtocol::new(profile, 1, actor.inventory, owner.players[0].cursor.cursor(),
+        InventoryLimits { maximum_payload_bytes: 512 }, GameplayLimits { maximum_payload_bytes: 64 }).map_err(|e| format!("{e:?}"))?;
+    assert!(peer.output_head().is_some());
+    assert_eq!(peer.output_position(), Some((1, 0)));
+    // Exercise the private queue primitive only; this is not native settlement.
+    peer.transfer_head(1);
+    assert!(peer.output_head().is_some());
+    assert_eq!(peer.output_position(), Some((1, 1)));
+    peer.transfer_head(1);
+    assert!(peer.output_head().is_none());
+    drop(peer); drop(owner); remove_fixture(&root)
+}
+
+#[test]
+fn shared_output_reservation_retains_head_and_fences_native_custody() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    let root = temp_root()?;
+    let other_root = temp_root()?;
+    let (mut owner, mut issuer) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let (mut other, _) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&other_root)?).map_err(|e| format!("{:?}", e.error))?;
+    let player = owner.players[0].identity;
+    let declaration = SharedResidentDeclaration::new(player, 3, [201,202,203,204,205,206,207],
+        InventoryLimits { maximum_payload_bytes: 512 }, GameplayLimits { maximum_payload_bytes: 64 });
+    let mut permit = owner.reserve_resident(&mut issuer, declaration).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(other.prepare_output(&mut permit), Err(shared_model_api::SharedOutputError::Association(SharedOperationError::WrongOwner))));
+    let generation = owner.players[0].peer.as_ref().ok_or("peer")?.generation();
+    owner.players[0].peer.as_mut().ok_or("peer")?.test_set_generation(generation + 1);
+    assert!(matches!(owner.prepare_output(&mut permit), Err(shared_model_api::SharedOutputError::Association(SharedOperationError::Stale))));
+    owner.players[0].peer.as_mut().ok_or("peer")?.test_set_generation(generation);
+    owner.players[0].peer.as_mut().ok_or("peer")?.test_set_output_publication(u64::MAX);
+    assert!(matches!(owner.prepare_output(&mut permit), Err(shared_model_api::SharedOutputError::CounterOverflow)));
+    assert!(owner.players[0].peer.as_ref().ok_or("peer")?.output_head().is_some());
+    owner.players[0].peer.as_mut().ok_or("peer")?.test_set_output_publication(0);
+    let before = owner.players[0].peer.as_ref().ok_or("peer")?.output_head().ok_or("head")?;
+    let expected = (before.id(), before.bytes().to_vec());
+    let reservation = owner.prepare_output(&mut permit).map_err(|e| format!("{e:?}"))?.ok_or("empty")?;
+    assert_eq!((reservation.packet_id(), reservation.payload()), (expected.0, expected.1.as_slice()));
+    let source = reservation.source();
+    drop(reservation);
+    let reservation = owner.prepare_output(&mut permit).map_err(|e| format!("{e:?}"))?.ok_or("empty")?;
+    assert_eq!(reservation.source(), source);
+    assert_eq!((reservation.packet_id(), reservation.payload()), (expected.0, expected.1.as_slice()));
+    let receipt = reservation.commit();
+    assert_eq!(receipt.source(), source);
+    drop(receipt);
+    assert!(matches!(owner.prepare_output(&mut permit), Err(shared_model_api::SharedOutputError::NativeCustodyOutstanding)));
+    assert!(owner.players[0].native_output.is_some());
+    assert!(!owner.is_unactivated());
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActiveBinding)));
+    // Isolate the fence from the other active-peer checks: this synthetic
+    // assignment does not constitute a real cross-owner receipt or release.
+    other.players[0].native_output = Some(source);
+    assert!(matches!(other.prepare_checkpoint(), Err(SharedCheckpointError::ActivePeer)));
+    let other_player = other.players[0].identity;
+    assert!(matches!(other.prepare_inventory_click(other_player, 7, 0, 0, ClickButton::Left), Err(SharedInventoryError::ActiveBinding)));
+    assert!(!other.is_unactivated());
+    drop(permit); drop(owner); drop(other);
+    remove_fixture(&root)?; remove_fixture(&other_root)
+}
+
+#[test]
 fn paired_model_permit_checks_owner_and_loading_but_refuses_missing_policy() -> Result<(), String> {
     use ironleaf_java::gameplay_inventory::InventoryLimits;
     use ironleaf_java::gameplay::GameplayLimits;

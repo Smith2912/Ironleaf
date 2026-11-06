@@ -57,6 +57,8 @@ pub(crate) struct SharedPeerProtocol {
     generation: u64,
     limits: InventoryLimits,
     visible: VisibleItems,
+    output_publication: u64,
+    output_head: u8,
 }
 
 pub(crate) struct PreparedSharedPeerOutput<'a> {
@@ -124,6 +126,35 @@ impl PreparedSharedPeerOutput<'_> {
 }
 
 impl SharedPeerProtocol {
+    #[cfg(test)]
+    pub(crate) fn test_set_output_publication(&mut self, publication: u64) {
+        self.output_publication = publication;
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_generation(&mut self, generation: u64) {
+        self.generation = generation;
+    }
+    pub(crate) fn output_head(&self) -> Option<&EncodedPacket> {
+        (self.state.queued != 0).then(|| &self.state.outbox[0])
+    }
+
+    pub(crate) fn output_position(&self) -> Option<(u64, u8)> {
+        if self.output_head == 0 {
+            Some((self.output_publication.checked_add(1)?, 0))
+        } else {
+            Some((self.output_publication, self.output_head))
+        }
+    }
+
+    // Called only by the exclusive head guard, after its checked position was
+    // reserved. No encoding or allocation takes place here.
+    pub(crate) fn transfer_head(&mut self, publication: u64) {
+        self.state.outbox.copy_within(1..self.state.queued, 0);
+        self.state.queued -= 1;
+        self.state.outbox[self.state.queued] = EncodedPacket::EMPTY;
+        self.output_publication = publication;
+        self.output_head = if self.state.queued == 0 { 0 } else { self.output_head + 1 };
+    }
     /// Private setup only: caller must separately establish any actual session
     /// admission and source-qualified profile. This does neither.
     #[cfg(test)]
@@ -184,6 +215,8 @@ impl SharedPeerProtocol {
             state,
             profile,
             generation,
+            output_publication: 0,
+            output_head: 0,
             limits,
             visible: VisibleItems::new(entity_id),
         })

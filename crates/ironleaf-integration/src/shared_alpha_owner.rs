@@ -76,6 +76,7 @@ struct PlayerCustody {
     #[cfg(test)]
     selected: u8,
     association: Option<shared_association::AssociationRecord>,
+    native_output: Option<shared_model_api::SharedOutputSource>,
 }
 
 #[path = "shared_association.rs"]
@@ -1431,6 +1432,7 @@ impl SharedAlphaOwner {
                     #[cfg(test)]
                     selected: 0,
                     association: None,
+                    native_output: None,
                 });
             }
             let mut protected = Vec::new();
@@ -1513,6 +1515,7 @@ impl SharedAlphaOwner {
                 || p.tracking.is_some()
                 || p.mining_policy.is_some()
                 || p.association.is_some()
+                || p.native_output.is_some()
         }) {
             return Err(SharedCheckpointError::ActivePeer);
         }
@@ -1679,6 +1682,7 @@ impl SharedAlphaOwner {
                 || p.peer.is_some()
                 || p.tracking.is_some()
                 || p.mining_policy.is_some()
+                || p.native_output.is_some()
         }) {
             return Err(SharedInventoryError::ActiveBinding);
         }
@@ -1739,6 +1743,7 @@ impl SharedAlphaOwner {
                 && player.tracking.is_none()
                 && player.mining_policy.is_none()
                 && player.association.is_none()
+                && player.native_output.is_none()
                 && self.actors.view(player.actor).is_ok()
                 && player.cursor.revision() == 0
                 && player.motion.revision
