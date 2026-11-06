@@ -909,9 +909,11 @@ struct HostTerminalPair<A: ironleaf_host::session_authority::SessionAuthority> {
     unstarted_slot: NativeCustodyReservation<UnstartedNativeCustody<A>>,
     fence: ironleaf_host::diagnostic_connection::HostTerminalFence,
     resolver: ironleaf_host::diagnostic_connection::HostTerminalResolver,
+    ack: Box<AckTransfer>,
 }
 
 pub(crate) struct ControlledReservations<'r> {
+    pub ack: Box<AckTransfer>,
     pub entry: NativeCustodyReservation<ControlledSocketEntryState>,
     pub preauthority: NativeCustodyReservation<ControlledPreAuthorityCustody>,
     pub arm_borrow: NativeCustodyReservation<ControlledArmBorrowCustody<'r>>,
@@ -926,6 +928,7 @@ pub(crate) struct ControlledReservations<'r> {
 impl ControlledReservations<'_> {
     pub(crate) fn reserve() -> Self {
         Self {
+            ack: AckTransfer::vacant(),
             entry: NativeCustodyReservation::reserve(),
             preauthority: NativeCustodyReservation::reserve(),
             arm_borrow: NativeCustodyReservation::reserve(),
@@ -968,6 +971,9 @@ pub async fn run_bounded<'a>(
         stop,
         auth_deadline,
     } = timing;
+    // This entry is reached after the caller's hello/handshake; reserve before
+    // its service-auth capture and before LoginFinished/ACK I/O.
+    let ack = AckTransfer::vacant();
     let unstarted_slot = NativeCustodyReservation::reserve();
     let (fence, resolver) = ironleaf_host::diagnostic_connection::host_terminal_pair();
     if !configuration.is_initial_output_boundary()
@@ -1074,6 +1080,7 @@ pub async fn run_bounded<'a>(
             fence,
             resolver,
             unstarted_slot,
+            ack,
         },
         NativeTiming {
             stop,
@@ -1094,7 +1101,7 @@ enum ConfigurationHandoff {
 // This owner stays outside the supervised ACK future. The future only borrows
 // it and returns the consumed ACK length, never an owner or transport.
 struct NativeTransferCapsule<'a, A: ironleaf_host::session_authority::SessionAuthority> {
-    ack_owner: Box<NativeAckOwner<'a>>,
+    ack_owner: NativeAckOwner<BoundedEncryptedTransport<'a>>,
     configuration: ConfigurationExchange,
     bootstrap: CandidateBootstrap<A>,
     fence: ironleaf_host::diagnostic_connection::HostTerminalFence,
@@ -1104,18 +1111,21 @@ struct NativeTransferCapsule<'a, A: ironleaf_host::session_authority::SessionAut
 }
 // One actual same-session owner for all ACK bytes and offsets. The native
 // receiver/resolver remains in this transport until its one-shot transfer.
-// This is allocated before ACK I/O; allocation failure may abort.
-struct NativeAckOwner<'a> {
-    transport: BoundedEncryptedTransport<'a>,
-    transfer: AckTransfer,
+// Its boxed transfer storage is reserved before the controlled hello.
+struct NativeAckOwner<T: CandidateTransport> {
+    transport: T,
+    transfer: Box<AckTransfer>,
 }
-struct AckTransfer {
+pub(crate) struct AckTransfer {
     frame: Vec<u8>,
     written: usize,
     ack: [u8; SEGMENT],
     ack_len: usize,
 }
 impl AckTransfer {
+    fn vacant() -> Box<Self> {
+        Box::new(Self { frame: Vec::new(), written: 0, ack: [0; SEGMENT], ack_len: 0 })
+    }
     fn step(
         &mut self,
         transport: &mut impl CandidateTransport,
@@ -1178,7 +1188,7 @@ async fn acknowledge_retained_transfer(
 }
 impl<A: ironleaf_host::session_authority::SessionAuthority> NativeTransferCapsule<'_, A> {
     async fn acknowledged(&mut self) -> Result<usize, AdmissionError> {
-        let ack_owner = &mut *self.ack_owner;
+        let ack_owner = &mut self.ack_owner;
         acknowledge_retained_transfer(&mut ack_owner.transport, &mut ack_owner.transfer, self.uuid)
             .await
     }
@@ -1260,6 +1270,7 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
         fence,
         resolver,
         unstarted_slot,
+        mut ack,
     } = terminal;
     let NativeTiming {
         stop,
@@ -1306,15 +1317,10 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
         failure_witness: TransportFailureWitness::default(),
     };
     let mut capsule = NativeTransferCapsule {
-        ack_owner: Box::new(NativeAckOwner {
-            transport,
-            transfer: AckTransfer {
-                frame,
-                written: 0,
-                ack: [0; SEGMENT],
-                ack_len: 0,
-            },
-        }),
+        ack_owner: {
+            ack.frame = frame;
+            NativeAckOwner { transport, transfer: ack }
+        },
         configuration,
         bootstrap,
         fence,
@@ -1342,13 +1348,13 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
         deadline,
         uuid,
     } = capsule;
-    let NativeAckOwner { transport, transfer } = *ack_owner;
+    let NativeAckOwner { transport, transfer } = ack_owner;
     let AckTransfer {
         frame,
         written,
         ack,
         ack_len,
-    } = transfer;
+    } = *transfer;
     let consumed = match acknowledgment {
         Ok(consumed) => consumed,
         Err(error) => {
@@ -1489,6 +1495,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
     let ControlledRunOptions { custody, timing } = options;
     let ControlledArmAndReservations { arm, reservations } = custody;
     let ControlledReservations {
+        ack,
         entry: _entry,
         preauthority,
         arm_borrow,
@@ -1599,6 +1606,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
             fence,
             resolver,
             unstarted_slot,
+            ack,
         },
         NativeTiming {
             stop,
@@ -2003,6 +2011,7 @@ async fn run_controlled_socket_inner<'a, 'r>(
 > {
     // Every slot was reserved by the outer entry before socket I/O.
     let ControlledReservations {
+        ack,
         entry: entry_slot,
         preauthority,
         arm_borrow,
@@ -2122,6 +2131,7 @@ async fn run_controlled_socket_inner<'a, 'r>(
         ControlledArmAndReservations {
             arm,
             reservations: ControlledReservations {
+                ack,
                 entry: entry_slot,
                 preauthority,
                 arm_borrow,
@@ -2169,15 +2179,11 @@ mod tests {
                 Ok(WriteResult::Bytes(1))
             }
         }
-        let mut transfer = AckTransfer {
-            frame: vec![7, 8, 9],
-            written: 0,
-            ack: [0; SEGMENT],
-            ack_len: 0,
-        };
-        let mut transport = Script;
+        let mut owner = NativeAckOwner { transport: Script, transfer: AckTransfer::vacant() };
+        owner.transfer.frame = vec![7, 8, 9];
+        let reserved = &*owner.transfer as *const AckTransfer;
         let mut future = Box::pin(async {
-            transfer.step(&mut transport)?;
+            owner.transfer.step(&mut owner.transport)?;
             std::future::pending::<()>().await;
             Ok::<(), AdmissionError>(())
         });
@@ -2188,9 +2194,10 @@ mod tests {
             Poll::Pending
         ));
         drop(future);
-        assert_eq!(transfer.frame, [7, 8, 9]);
-        assert_eq!(transfer.written, 1);
-        assert_eq!(transfer.ack_len, 0);
+        assert!(std::ptr::eq(reserved, &*owner.transfer));
+        assert_eq!(owner.transfer.frame, [7, 8, 9]);
+        assert_eq!(owner.transfer.written, 1);
+        assert_eq!(owner.transfer.ack_len, 0);
         Ok(())
     }
 

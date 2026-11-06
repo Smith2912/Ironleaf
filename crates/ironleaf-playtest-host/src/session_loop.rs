@@ -175,6 +175,7 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
 > {
     let session_pipeline::ControlledArmAndReservations { arm, reservations } = custody;
     let session_pipeline::ControlledReservations {
+        ack,
         entry,
         preauthority,
         arm_borrow,
@@ -235,6 +236,7 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
             custody: session_pipeline::ControlledArmAndReservations {
                 arm,
                 reservations: session_pipeline::ControlledReservations {
+                    ack,
                     entry,
                     preauthority,
                     arm_borrow,
