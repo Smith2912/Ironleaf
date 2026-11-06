@@ -469,7 +469,7 @@ def main():
         ENV.update(IRONLEAF_OPENSSL_359_PREFIX=str(prefix), OPENSSL_DIR=str(prefix), OPENSSL_NO_VENDOR="1", LD_LIBRARY_PATH=str(prefix / "lib"), OPENSSL_CONF="/dev/null", OPENSSL_MODULES=str(prefix / "lib/ossl-modules"))
         ENV["RUSTFLAGS"] = "-C link-arg=-Wl,-rpath," + str(prefix / "lib")
         cargo = str(tool / "cargo")
-        bounded("native-typecheck", [cargo, "check", "-p", "ironleaf-playtest-host", "--lib", "--features", "native-http", "--locked", "--offline", "-j1"], 1200, BASE)
+        bounded("native-typecheck", [cargo, "check", "--manifest-path", str(SOURCE / "Cargo.toml"), "-p", "ironleaf-playtest-host", "--lib", "--features", "native-http", "--locked", "--offline", "-j1"], 1200, BASE)
         status = "PASS"
     except BaseException as error:
         failure = error_details(error); raise

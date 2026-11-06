@@ -57,6 +57,48 @@ class SettlementRegression(unittest.TestCase):
                 "reader_eof": {"stdout": True, "stderr": True},
                 "readers_closed": True, "outputs_closed": True}
 
+    def test_actual_typecheck_uses_verified_source_manifest_with_owned_cwd(self):
+        tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text(encoding="utf8"))
+        selected = [n for n in tree.body if isinstance(n, ast.FunctionDef) and
+                    n.name in {"require", "error_details", "emit_result", "sanitize_build_environment", "main"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            temp = Path(tmp)
+            source = temp / "source"
+            runner = temp / "runner"
+            source.mkdir(); runner.mkdir()
+            environ = dict(os.environ, SOURCE_DIR=str(source), RUNNER_TEMP=str(runner))
+            env = dict(environ); events = []
+            namespace = {"__file__": str(HERE / "qualify_nativefrontend26a5520.py"),
+                         "os": OsProxy(environ), "sys": SimpleNamespace(platform="linux", executable=sys.executable),
+                         "signal": SimpleNamespace(SIGCHLD=1, SIG_IGN=2, getsignal=lambda _: 0,
+                                                   pidfd_send_signal=lambda *args: None),
+                         "ctypes": SimpleNamespace(CDLL=lambda _: SimpleNamespace(prctl=lambda *args: 0)),
+                         "Path": Path, "hashlib": hashlib, "json": json, "time": time,
+                         "shutil": SimpleNamespace(which=lambda _: "synthetic-rustup"),
+                         "canonical": __import__("receipt_logic").canonical,
+                         "encode_settlement": encode_settlement, "inventory_digest": inventory_digest,
+                         "START": time.monotonic(), "MIB": 1024**2, "COMMIT": EXPECTED_SOURCE, "TREE": EXPECTED_TREE,
+                         "FILES": {}, "TESTS": (), "ENV": env, "events": events,
+                         "console_bytes": 0, "phase": "initialization", "result_emitted": False,
+                         "qualification_passed": False, "bookend": lambda: {"file": "c" * 40},
+                         "sample": lambda: None, "check_mock_evidence": lambda *_: None}
+            seen = []
+            def run(label, argv, seconds, cwd=None, absolute_deadline=None):
+                if label == "native-typecheck":
+                    seen.append((argv, cwd))
+                    raise RuntimeError("stopped after observing typecheck")
+                events.append(self.phase(label))
+            namespace["run"] = run
+            exec(compile(ast.Module(body=selected, type_ignores=[]), "selected-actual-helper", "exec"), namespace)
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "observing typecheck"):
+                namespace["main"]()
+            self.assertEqual(len(seen), 1)
+            argv, cwd = seen[0]
+            self.assertEqual(argv[1:], ["check", "--manifest-path", str(source / "Cargo.toml"),
+                "-p", "ironleaf-playtest-host", "--lib", "--features", "native-http", "--locked", "--offline", "-j1"])
+            self.assertEqual(cwd, runner / "ironleaf-m2-fresh-cefb0a")
+            self.assertNotEqual(cwd, source)
+
     def test_real_nonzero_child_finalizes_actual_main_failure_path(self):
         """Real child failure; Linux admission/process supervision is explicitly mocked."""
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text(encoding="utf8"))
