@@ -86,7 +86,8 @@ mod shared_model_api;
 pub use crate::shared_peer_profile::SharedProjectionError;
 pub use shared_association::AssociationError;
 pub use shared_model_api::{
-    SharedModelIssuer, SharedOperationError, SharedOperationOutcome, SharedOperationResult,
+    PreparedSharedOutput, SharedModelIssuer, SharedOperationError, SharedOperationOutcome,
+    SharedOperationResult, SharedOutputError, SharedOutputReceipt, SharedOutputSource,
     SharedPeerRefusal, SharedResidentDeclaration, SharedResidentPermit,
 };
 
