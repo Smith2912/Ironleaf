@@ -96,7 +96,6 @@ class SettlementRegression(unittest.TestCase):
             self.assertTrue(all(len(line.encode("ascii")) <= 4096 for line in lines))
 
     def test_actual_main_pass_and_late_clippy_failure_parse(self):
-        """Actual main/receipt encoder, synthetic phase execution and case evidence."""
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text(encoding="utf8"))
         selected = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"require", "error_details", "emit_result", "sanitize_build_environment", "main"}]
         for fail_clippy in (False, True):
