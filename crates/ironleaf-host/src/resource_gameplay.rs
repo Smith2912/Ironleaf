@@ -7,6 +7,42 @@ use ironleaf_integration::{
     mining_progress::MiningProgress,
 };
 
+// Refuse a malformed multi-item candidate before encoding or indexing its outbox.
+fn require_single_ground_change(
+    before: &[Option<ironleaf_sim::ground_items::GroundItem>],
+    after: &[ironleaf_sim::ground_items::GroundItem],
+) -> Result<(), GameplaySliceError> {
+    let mut changed = 0usize;
+    for old in before.iter().flatten() {
+        if after.iter().find(|item| item.id == old.id) != Some(old) {
+            changed += 1;
+            if changed > 1 {
+                return Err(GameplaySliceError::Mapping);
+            }
+        }
+    }
+    for item in after {
+        if !before.iter().flatten().any(|old| old.id == item.id) {
+            changed += 1;
+            if changed > 1 {
+                return Err(GameplaySliceError::Mapping);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn require_packet_room(count: usize, additional: usize) -> Result<(), GameplaySliceError> {
+    if count
+        .checked_add(additional)
+        .is_some_and(|end| end <= OUTBOX_SLOTS)
+    {
+        Ok(())
+    } else {
+        Err(GameplaySliceError::Mapping)
+    }
+}
+
 /// Last committed resource-action observation. Numeric custody metadata only;
 /// it is historical evidence, never a clock, replay or output-admission grant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -855,6 +891,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             }
         }
         .map_err(authority_motion)?;
+        require_single_ground_change(&before, candidate.ground())?;
         let projection = if stamp.kind() == ControlledMenuKind::Recovery {
             controlled.bindings.project_recovery_prepared(&candidate)
         } else {
@@ -867,6 +904,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .map_err(|_| GameplaySliceError::Mapping)?;
         let next = publication.publication();
         let mut packets = [OutputPacket::EMPTY; OUTBOX_SLOTS];
+        require_packet_room(0, 2)?;
         packets[0] = OutputPacket::entity(E::Bundle)?;
         packets[1] = Self::controlled_content(&projection, next, self.limits.inventory)?;
         let mut count = 2;
@@ -878,6 +916,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             let packed =
                 packed_position::pack(event.position.x, event.position.y, event.position.z)
                     .map_err(|_| GameplaySliceError::Mapping)?;
+            require_packet_room(count, 1)?;
             packets[count] = OutputPacket::gameplay(
                 ClientboundGameplay::BlockUpdate {
                     packed_position: packed,
@@ -892,18 +931,17 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         }
         let mut visible = self.visible_drops;
         let mut visible_count = self.visible_count;
-        let mut changed = 0;
         for old in before.iter().flatten() {
             let after = candidate.ground().iter().find(|item| item.id == old.id);
             if after == Some(old) {
                 continue;
             }
-            changed += 1;
             if !visible[..visible_count].contains(&old.id) {
                 continue;
             }
             let (id, _) = Self::drop_identity(old.id, self.player_entity)?;
             if let Some(after) = after {
+                require_packet_room(count, 1)?;
                 packets[count] = OutputPacket::entity(E::Stack {
                     id,
                     stack: controlled
@@ -913,6 +951,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 })?;
                 count += 1;
             } else {
+                require_packet_room(count, 2)?;
                 packets[count] = OutputPacket::entity(E::Collect {
                     id,
                     collector: self.player_entity,
@@ -934,11 +973,11 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             if before.iter().flatten().any(|old| old.id == item.id) {
                 continue;
             }
-            changed += 1;
             if visible_count >= visible.len() || visible[..visible_count].contains(&item.id) {
                 return Err(GameplaySliceError::Mapping);
             }
             let (id, uuid) = Self::drop_identity(item.id, self.player_entity)?;
+            require_packet_room(count, 2)?;
             packets[count] = OutputPacket::entity(E::Spawn {
                 id,
                 uuid,
@@ -959,10 +998,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             visible[visible_count] = item.id;
             visible_count += 1;
         }
-        // Each supported semantic operation may affect at most one ground item.
-        if changed > 1 || count >= OUTBOX_SLOTS {
-            return Err(GameplaySliceError::Mapping);
-        }
+        require_packet_room(count, 1)?;
         packets[count] = OutputPacket::entity(E::Bundle)?;
         count += 1;
         let motion = candidate.motion();
@@ -1347,5 +1383,36 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             sequence,
             result: Ok(None),
         })
+    }
+}
+
+#[cfg(test)]
+mod controlled_packet_bounds_tests {
+    use super::*;
+    use ironleaf_sim::ground_items::GroundItem;
+
+    fn item(id: u64) -> Result<GroundItem, String> {
+        Ok(GroundItem {
+            id,
+            position: BlockPos { x: 1, y: 1, z: 1 },
+            stack: Stack::new(ItemId(23), 1).map_err(|error| format!("{error:?}"))?,
+            available_at: 0,
+        })
+    }
+
+    #[test]
+    fn multi_item_candidate_refuses_before_output_and_single_changes_fit() -> Result<(), String> {
+        let first = item(1)?;
+        let second = item(2)?;
+        let before = [Some(first), Some(second)];
+        assert!(require_single_ground_change(&before, &[first, second]).is_ok());
+        assert!(require_single_ground_change(&before, &[first]).is_ok());
+        assert!(require_single_ground_change(&before, &[]).is_err());
+        assert!(require_single_ground_change(&[], &[first, second]).is_err());
+        assert!(require_single_ground_change(&[Some(first)], &[second]).is_err());
+        assert!(require_packet_room(OUTBOX_SLOTS - 2, 2).is_ok());
+        assert!(require_packet_room(OUTBOX_SLOTS - 1, 2).is_err());
+        assert!(require_packet_room(usize::MAX, 1).is_err());
+        Ok(())
     }
 }
