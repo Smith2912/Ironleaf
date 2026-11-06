@@ -219,3 +219,23 @@ class WaitAndStop(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FullWorkspaceSummary(unittest.TestCase):
+    def parser(self):
+        import re
+        tree = ast.parse(HELPER.read_text(encoding="utf-8"))
+        body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in {"require", "summarize_libtest"}]
+        scope = {"re": re}
+        exec(compile(ast.Module(body=body, type_ignores=[]), str(HELPER), "exec"), scope)
+        return scope["summarize_libtest"]
+
+    def test_actual_summary_counts_and_ignored(self):
+        data = b"test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+        self.assertEqual(self.parser()(data)["ignored"], 1)
+        self.assertEqual(self.parser()(data)["passed"], 3)
+
+    def test_truncated_zero_and_filtered_refuse(self):
+        for data in (b"test result: ok. 3 passed", b"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.0s\n", b"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.0s\n"):
+            with self.assertRaises(RuntimeError):
+                self.parser()(data)

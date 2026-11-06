@@ -1,12 +1,12 @@
 # Source-only candidate: do not publish or run without ROOT admission.
-name: Ironleaf 328f selected component Linux qualification
+name: Ironleaf 328f default workspace regression
 on:
   push:
-    branches: [codex/actions-controlled-wear-328f-20261105]
+    branches: [codex/actions-full-workspace-328f-20261105]
 permissions:
   contents: read
 concurrency:
-  group: ironleaf-controlled-wear-328f-20261105
+  group: ironleaf-full-workspace-328f-20261105
   cancel-in-progress: false
 jobs:
   qualification:
@@ -45,7 +45,7 @@ jobs:
           import hashlib
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '19259eddad76021f2754a5929ff1c639a55fa2927deba33121e9c4e121917bb4'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'ef36cd29313b066325a22266dd1027f2b23e198fa9057ff4aa4c4ad40a40fe70'
           PYTHON
           python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
 # No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.

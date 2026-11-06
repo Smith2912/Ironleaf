@@ -16,7 +16,6 @@ import sys
 import time
 from receipt_logic import canonical, encode_settlement, inventory_digest, unique_pairs
 from supervisor_case_gate import phase_bytes, check_mock_evidence
-from batch_gate import accept_batches
 
 COMMIT = "328f83bb6a2ded4477638228e1ac3bd9b99ca9c1"
 TREE = "572379862444ac1bec90e04dbb9d4461d0ba387c"
@@ -32,6 +31,15 @@ allocation_disappearances = 0
 supervisor_identity = None
 FILES = {'Cargo.lock': 'ce856e9766d02a89686f69f344a851849c4c147884695a77ce3a7c1f99585596', 'crates/ironleaf-host/Cargo.toml': '65d18319bc7ea6b613abfdc9ed90c414f3d10a9c56cb949065b2fe996950a2b1', 'crates/ironleaf-host/src/collect_cursor_tests.rs': 'd4752e50ba348f178e97a1f38299cb48983d528cf9cfd8c29aa8d055e4d80007', 'crates/ironleaf-host/src/configuration_digest_guard_tests.rs': '56ba98ac2451c26bdeb2c146ee10cb149002d844a975e5a8d344da2abe6ba591', 'crates/ironleaf-host/src/diagnostic_connection.rs': '5a18ab9c8808373fef4d6bd9def643705094511885f4a8639a4753a9f9665082', 'crates/ironleaf-host/src/gameplay_slice.rs': '96401111444b7bc19780a146cd5f276e69b60dec4cec9f72b624c3bfcc904ad9', 'crates/ironleaf-host/src/hand_swap_tests.rs': '5a8719af37ce6b6f4e3dc3df22fe6a3ec04994021352c910e6d6b617adfef562', 'crates/ironleaf-host/src/held_item_placement_tests.rs': '63fef13860d060efffb463ed158fe6075dcc204d3b4997ff3171281f084cbc97', 'crates/ironleaf-host/src/railway60_tests.rs': '3bd6fe1ecebab99488189a6a9c4c53a80bc5feb94706cf5167074d192a1f081c', 'crates/ironleaf-host/src/resource_controller_tests.rs': '629b5e57c0e9b5786944082695cd12cc943db7c81996422b846c8d4661a5d87b', 'crates/ironleaf-host/src/resource_delayed_controller_tests.rs': 'b59622f049d0734c8a56b1dc78d93cec81dedb963d7165ecb4f9bf4f24e56342', 'crates/ironleaf-host/src/resource_gameplay.rs': 'c03229073f88ab2799e27c45127fa9a71e5deeaadd29794da21826d7dd62b650', 'crates/ironleaf-host/src/resource_stack_capacity_tests.rs': 'b27238bb802d01164c9cfbb167afe9b281d934a557de9dbc8d130e3dd03ba64c', 'crates/ironleaf-host/src/voluntary_drop.rs': '7ba8fde419695d5b17dd84bd80110fd9e931ccd2f04bfebacffb2103e6d50c4d', 'crates/ironleaf-host/src/voluntary_drop_tests.rs': '4d79c6e703ab6382d27a26eb0becef547917a56f1b683df3399a4549855e717c', 'crates/ironleaf-host/tests/diagnostic_connection.rs': '9827121de8d8b969ccb6742a8e9a0dd613c7ac79aec7e26c9f1fdccfbb9b0a1f', 'crates/ironleaf-integration/src/lib.rs': '64fa57fd82621efce194caef5590b08e2004a7d486e7d8bada1f7a3bd98a9c58', 'crates/ironleaf-integration/src/shared_alpha_owner.rs': '30ab9eeec0a73f42b5c659a831b8925a988861aa2b66eafed8f374c0a9cef7d0', 'crates/ironleaf-integration/src/shared_fresh_initializer.rs': '65533c1d4c793164868faec9051d87918ab1001d395ae56c39098b1029cbb07d', 'crates/ironleaf-integration/src/shared_fresh_yard.rs': '114910ad3ee5b807c6682c8b295b3bd7b280782e1728e8aad860521360d13335', 'crates/ironleaf-integration/tests/shared_fresh_yard.rs': 'b5fc04b0fbbb03ca6bd1b0c58fa036bfe1c57ded793267e7f86f189495d175a9', 'crates/ironleaf-java/Cargo.toml': '027d4643364fa0a20d7baa51988cb706ff9b987b4649b322edb5c6ddb83e4cc6', 'crates/ironleaf-java/src/configuration_digest.rs': '236505442185f16142dc08084677f38411f4f35bb4bb8e361b15f3623f0e939f', 'crates/ironleaf-java/src/configuration_exchange.rs': '7e70dfd5636529d977aaf6dce01dad0400164113ed95e9b240741e328116ff25', 'crates/ironleaf-java/src/lib.rs': '982d6e5ce1fa7e6bb60a1349d4ac9766d5662efe0db5f221d16da04c10b4d26a', 'crates/ironleaf-java/src/shared_fanout.rs': 'f4615726412f02ee641b3d9eb6de56545232cf7f58bc56dab12b710d3468dc79', 'crates/ironleaf-playtest-host/src/controlled_connection_tests.rs': '5dfb62e96cfc9370b59d3b00e44d9dc2ee2901d2d66e751f149a97dfdddec58b', 'crates/ironleaf-playtest-host/src/survival_session.rs': '52f4c6b5ec1fbb33aaa3ce6f64087fe09a8995df3c6135cd15808922d4636f5a', 'crates/ironleaf-storage/src/host.rs': '5a77e1e4a75a994d5c9c0d831fd5361e542d32c38e52955ec256719cee575231', 'crates/ironleaf-storage/src/host/checkpoint_io.rs': '625411ce1f9bb47c0845944c31dad262f2591b8db85a2735092bf2c10d61725a', 'crates/ironleaf-storage/src/host/shared_alpha.rs': 'dcd6b1d769fd466faef5779b138fb4e00eb1e429f8c827df1ba0f3c93ca1af9f', 'crates/ironleaf-storage/tests/shared_alpha_host.rs': '9ce5f0a10c760bbf3c9995a88c3e6c5df36b0c438035e7f3e937892a9f5a63b1'}
 TESTS = ("two_actor_cursor_table_and_wear_roundtrip", "custody_tamper_and_cross_type_offsets_refuse", "malformed_truncated_and_wrong_version_refuse", "ground_once_and_owner_associations_are_validated", "late_ground_corruption_and_table_owner_encoding_are_refused", "typed_and_encoded_tamper_refuse_without_cross_type_offsets", "explicit_world_and_profile_binding_is_required_without_mutating_input")
+def summarize_libtest(data):
+    """Account only complete successful libtest summaries in retained raw output."""
+    pattern = rb"(?m)^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out; finished in [^\r\n]+\r?$"
+    rows = re.findall(pattern, data)
+    require(rows, "no complete successful libtest summaries")
+    totals = [sum(int(row[i]) for row in rows) for i in range(5)]
+    require(totals[0] > 0 and totals[1] == 0 and totals[4] == 0, "zero tests, failure, or filtered tests")
+    return dict(zip(("passed", "failed", "ignored", "measured", "filtered"), totals))
+
 def error_details(error):
     return {"type": type(error).__name__, "filename": getattr(error, "filename", None),
             "phase": phase, "message": str(error)[:1024]}
@@ -446,25 +454,19 @@ def main():
         cargo = str(tool / "cargo"); flags = ["--locked", "--offline", "-j1"]; started = time.monotonic()
         packages = [item for name in ("ironleaf-java", "ironleaf-host", "ironleaf-playtest-host", "ironleaf-integration", "ironleaf-storage") for item in ("-p", name)]
         checks = [
-            ("storage-check", ["check", *packages, "--all-targets", *flags]),
-            ("storage-tests", []),
-            ("storage-clippy", ["clippy", *packages, "--all-targets", *flags, "--", "-D", "warnings"]),
-            ("storage-format", ["fmt", *packages, "--", "--check"]),
+            ("workspace-all-targets", ["test", "--workspace", "--all-targets", *flags]),
+            ("workspace-doctests", ["test", "--workspace", "--doc", *flags]),
         ]
+        summaries = {}
         for label, args in checks:
-            remaining = 1320-(time.monotonic()-started); require(remaining > 0, "aggregate deadline exhausted")
-            command = [cargo, *args]
-            if label == "storage-tests":
-                command = [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("batch_adapter.py")), cargo]
-            run(label, command, min(1200, remaining))
-            if label == "storage-tests":
-                records = [event for event in events if event.get("label") == "storage-tests"]
-                require(len(records) == 1, "ambiguous test phase")
-                record = records[0]
-                manifest = json.loads(Path(__file__).with_name("batches.json").read_bytes(), object_pairs_hook=unique_pairs)
-                require(set(manifest) == {"source", "tree", "batches"}, "invalid manifest fields")
-                require(manifest["source"] == COMMIT and manifest["tree"] == TREE, "manifest source mismatch")
-                accept_batches(phase_bytes(BASE / "evidence" / "storage-tests.stdout.log", record, "storage-tests", "stdout"), manifest["batches"])
+            remaining = 1320-(time.monotonic()-started)
+            require(remaining > 0, "aggregate deadline exhausted")
+            run(label, [cargo, *args], min(1200, remaining))
+            records = [event for event in events if event.get("label") == label]
+            require(len(records) == 1, "ambiguous test phase")
+            raw = phase_bytes(BASE / "evidence" / f"{label}.stdout.log", records[0], label, "stdout")
+            summaries[label] = summarize_libtest(raw)
+        events.append({"workspace_test_summaries": summaries})
         status = "PASS"
     except BaseException as error:
         failure = error_details(error); raise
@@ -479,7 +481,7 @@ def main():
             if failure is None: failure = error_details(error)
             else: secondary_failures.append(error_details(error))
         finally:
-            emit_result({"status": status, "failure": failure, "source": COMMIT, "tree": TREE, "secondary_failures": secondary_failures, "source_blobs": before, "source_before_sha256": inventory_digest(before), "source_after_sha256": inventory_digest(after), "source_before_count": len(before), "source_after_count": len(after) if after is not None else None, "source_bookend_passed": verified, "events": events, "console_raw_bytes": console_bytes, "scope": "328f one focused simulated worn-tool case and five-package check/clippy/fmt; full five-package test suite unrun; cooperative trusted ephemeral runner and no concurrent authorized edits; no adversarial fence, independent binary attestation, client, deployment or parity qualification", "limits": "sampled observations; GitHub job VM teardown is final isolation"}, save=True)
+            emit_result({"status": status, "failure": failure, "source": COMMIT, "tree": TREE, "secondary_failures": secondary_failures, "source_blobs": before, "source_before_sha256": inventory_digest(before), "source_after_sha256": inventory_digest(after), "source_before_count": len(before), "source_after_count": len(after) if after is not None else None, "source_bookend_passed": verified, "events": events, "console_raw_bytes": console_bytes, "scope": "328f default workspace all-target and doc tests; ignored tests excluded; check/clippy/fmt and real-client acceptance not established by this run; cooperative trusted ephemeral runner and no concurrent authorized edits; no adversarial fence, independent binary attestation, client, deployment or parity qualification", "limits": "sampled observations; GitHub job VM teardown is final isolation"}, save=True)
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(RuntimeError("job termination")))
