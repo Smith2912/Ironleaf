@@ -1,3 +1,5 @@
-# 328f focused qualification candidate
+# 328f default workspace regression candidate
 
-Draft only; no job is authorized. One exact simulated worn-tool fault/reconnect case is selected. Five-package check, Clippy and format phases and all inherited resource and supervision limits remain. The earlier 3ef 63-case evidence is separate and is not an exact-source pass for 328f. Full-suite, native authentication, real client, generation parity and deployment remain unqualified. Independent review and fresh admission are required.
+Draft only; no job is authorized. The workflow is pinned to product source 328f83bb and runs default workspace all-target tests and workspace doctests in separate supervised phases. It reports observed passed and ignored counts, rejects malformed or incomplete summaries and zero passed tests, and retains the existing raw-output, time, process, storage and owned TMPDIR limits. Ignored tests and all-features runs are not enabled.
+
+This candidate has not run. The earlier selected-case, check, Clippy and format evidence is separate and does not establish a full-workspace pass. Native authentication, real-client acceptance, generation parity and deployment remain unqualified. Offline dependency availability and the existing caps may stop a full run safely. Independent review and fresh admission are required.
