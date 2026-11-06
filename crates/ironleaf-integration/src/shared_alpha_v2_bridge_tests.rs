@@ -1,5 +1,5 @@
 use ironleaf_storage::{
-    host::shared_alpha::shared_alpha_v2::{SharedV2Inputs, open_fresh_v2},
+    host::shared_alpha::shared_alpha_v2::{SharedV2Inputs, open_fresh_v2, open_resume_v2},
     shared_alpha_v2::{
         AlphaBiomeV2, AlphaDimensionV2, AlphaWorldPolicyV2, OriginalGenerationV2, ResidentTickV2,
         SharedAlphaRecordV2,
@@ -102,5 +102,45 @@ fn v2_reconstruction_preflight_refusal_keeps_original_bundle() -> Result<(), Str
     assert_eq!(failure.bundle.generation(), 1);
     assert!(root.join(".ironleaf-writer.lock").is_file());
     drop(failure);
+    remove_fixture(&root)
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_reopened_store_remains_bound_to_the_resumed_owner() -> Result<(), String> {
+    let root = temp_root()?;
+    let saved = bridge_v2_fixture();
+    let mut bundle = bridge_v2_bundle(&root, saved.clone())?;
+    let receipt = bundle
+        .persist(saved.clone(), 1)
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(receipt.generation(), 2);
+    drop(bundle);
+
+    // Test-only reconciliation of the marker in this synthetic root.
+    let marker = root.join(".ironleaf-writer.lock");
+    assert!(marker.is_file());
+    std::fs::remove_file(&marker).map_err(|e| format!("{e:?}"))?;
+    let inputs = || SharedV2Inputs {
+        shared: input(root.clone()),
+        policy: saved.policy.clone(),
+    };
+    let mut mismatch = inputs();
+    mismatch.policy.join_seed += 1;
+    assert!(open_resume_v2(mismatch, 2).is_err());
+    assert!(open_resume_v2(inputs(), 1).is_err());
+    assert!(!marker.exists());
+    let bundle = open_resume_v2(inputs(), 2).map_err(|e| format!("{e:?}"))?;
+    let mut owner =
+        SharedAlphaOwner::resume_v2(bundle).map_err(|_| "v2 resume failed".to_owned())?;
+    assert_eq!(owner.retained_v2_record(), Some(&saved));
+    assert_eq!(owner.generation(), 2);
+    assert!(matches!(
+        owner.prepare_checkpoint(),
+        Err(SharedCheckpointError::Frozen)
+    ));
+    assert_eq!(owner.retained_v2_record(), Some(&saved));
+    assert!(marker.is_file());
+    drop(owner);
     remove_fixture(&root)
 }
