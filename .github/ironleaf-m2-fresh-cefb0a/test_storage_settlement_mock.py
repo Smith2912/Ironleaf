@@ -95,6 +95,48 @@ class SettlementRegression(unittest.TestCase):
             self.assertFalse(namespace["qualification_passed"])
             self.assertTrue(all(len(line.encode("ascii")) <= 4096 for line in lines))
 
+    def test_actual_main_pass_and_late_clippy_failure_parse(self):
+        """Actual main/receipt encoder, synthetic phase execution and case evidence."""
+        tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text(encoding="utf8"))
+        selected = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"require", "error_details", "emit_result", "sanitize_build_environment", "main"}]
+        for fail_clippy in (False, True):
+            with self.subTest(fail_clippy=fail_clippy), tempfile.TemporaryDirectory() as tmp:
+                environ = dict(os.environ, SOURCE_DIR=tmp, RUNNER_TEMP=tmp)
+                events=[]; receipt=__import__("receipt_logic")
+                namespace={"__file__":str(HERE / "qualify_nativefrontend26a5520.py"),
+                    "os":OsProxy(environ), "sys":SimpleNamespace(platform="linux", executable=sys.executable),
+                    "signal":SimpleNamespace(SIGCHLD=1,SIG_IGN=2,getsignal=lambda _:0,pidfd_send_signal=lambda *args:None),
+                    "ctypes":SimpleNamespace(CDLL=lambda _:SimpleNamespace(prctl=lambda *args:0)),
+                    "Path":Path,"hashlib":hashlib,"json":json,"time":time,
+                    "shutil":SimpleNamespace(which=lambda _:"synthetic-rustup"),
+                    "canonical":receipt.canonical,"encode_settlement":encode_settlement,
+                    "inventory_digest":inventory_digest,"unique_pairs":receipt.unique_pairs,
+                    "MIB":1024**2,"COMMIT":EXPECTED_SOURCE,"TREE":EXPECTED_TREE,
+                    "FILES":{},"TESTS":(),"ENV":dict(environ),"events":events,
+                    "console_bytes":0,"phase":"initialization","result_emitted":False,
+                    "qualification_passed":False,"bookend":lambda:{"file":"c"*40},
+                    "sample":lambda:None,"check_mock_evidence":lambda *_:None,
+                    "phase_bytes":lambda *_:b"synthetic", "accept_focused":lambda *_:None}
+                def run(label, argv, seconds, cwd=None):
+                    if fail_clippy and label == "storage-clippy":
+                        events.append(dict(self.phase(label,101),primary_failure={"type":"RuntimeError"}))
+                        namespace["phase"]=label+":running"
+                        raise RuntimeError("synthetic later clippy failure")
+                    events.append(self.phase(label))
+                namespace["run"]=run
+                exec(compile(ast.Module(body=selected,type_ignores=[]),"selected-actual-helper","exec"),namespace)
+                captured=io.StringIO()
+                with contextlib.redirect_stdout(captured):
+                    if fail_clippy:
+                        with self.assertRaisesRegex(RuntimeError,"later clippy"):namespace["main"]()
+                    else:namespace["main"]()
+                parsed=parse_settlement(captured.getvalue().splitlines())
+                self.assertEqual(parsed["status"],"FAIL" if fail_clippy else "PASS")
+                self.assertEqual([x["label"] for x in parsed["phases"]],list(EXPECTED_PHASES[:5] if fail_clippy else EXPECTED_PHASES))
+                self.assertEqual(namespace["qualification_passed"],not fail_clippy)
+                self.assertEqual(parsed["final"]["source"],EXPECTED_SOURCE)
+                self.assertEqual(parsed["final"]["tree"],EXPECTED_TREE)
+
     def test_incomplete_duplicated_and_reordered_settlement_is_unknown(self):
         record = {"status": "FAIL", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
                   "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
