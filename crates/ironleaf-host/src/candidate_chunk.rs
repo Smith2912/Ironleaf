@@ -18,7 +18,7 @@ use ironleaf_java::{
     core_profile::CandidateCoreProfile,
     section_wire::{SectionInput, SectionLimits, encode_section_with_fill_id},
 };
-use ironleaf_model::{BlockState, ChunkPos};
+use ironleaf_model::ChunkPos;
 
 pub use ironleaf_integration::loading_chunk::{
     CHUNK_CELLS, CHUNK_COMPARISONS, CandidateChunkContext, CandidateChunkError,
