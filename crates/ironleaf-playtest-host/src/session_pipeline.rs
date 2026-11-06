@@ -56,6 +56,15 @@ mod connection_generation_tests {
     }
 
     #[test]
+    fn seal_identity_check_refuses_wrong_identity_or_zero_generation() {
+        let seal = AuthenticatedConnectionSeal { uuid: [7; 16], generation: 5, play_entered: false };
+        assert!(seal.check_identity([7; 16]).is_ok());
+        assert_eq!(seal.check_identity([8; 16]), Err(AdmissionError::Mismatch));
+        let zero = AuthenticatedConnectionSeal { uuid: [7; 16], generation: 0, play_entered: false };
+        assert_eq!(zero.check_identity([7; 16]), Err(AdmissionError::Mismatch));
+    }
+
+    #[test]
     fn concurrent_allocations_are_distinct() -> Result<(), AdmissionError> {
         let counter = AtomicU64::new(1);
         let mut generations = std::thread::scope(|scope| {
@@ -92,11 +101,13 @@ impl AuthenticatedConnectionSeal {
         })
     }
 
-    fn check(&self, session: &BoundedSessionOwner<'_>) -> Result<(), AdmissionError> {
-        if self.generation == 0 || self.uuid != session.uuid()? {
-            return Err(AdmissionError::Mismatch);
-        }
+    fn check_identity(&self, identity: [u8; 16]) -> Result<(), AdmissionError> {
+        if self.generation == 0 || self.uuid != identity { return Err(AdmissionError::Mismatch); }
         Ok(())
+    }
+    fn check(&self, session: &BoundedSessionOwner<'_>) -> Result<(), AdmissionError> {
+        if self.generation == 0 { return Err(AdmissionError::Mismatch); }
+        self.check_identity(session.uuid()?)
     }
 }
 // Explicit first-slice NoCompression framing; no SetCompression transition.
@@ -631,6 +642,14 @@ impl BoundedEncryptedTransport<'_> {
             generation: self.login_seal.as_ref().map(|seal| seal.generation),
             identity: self.login_seal.as_ref().map(|seal| seal.uuid),
         })
+    }
+    /// Move terminal custody only after rechecking the actual seal against the
+    /// same live session. Failure leaves the native receiver/resolver untouched.
+    /// This is not shared-model authorization or delivery evidence.
+    fn take_sealed_terminal_custody(&self) -> Result<TakenNativeCustody, AdmissionError> {
+        let seal = self.login_seal.as_ref().ok_or(AdmissionError::Refused)?;
+        seal.check(&self.session)?;
+        self.take_terminal_custody().ok_or(AdmissionError::Refused)
     }
     pub fn session_nonce(&self) -> Result<[u8; 16], AdmissionError> {
         self.session.session_nonce()
@@ -1543,7 +1562,14 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
         }
     };
     if let Some(ConfigOnlyPhase::AckPending(state)) = guard.phase.as_mut() {
-        state.taken = state.ack_owner.transport.take_terminal_custody();
+        state.taken = match state.ack_owner.transport.take_sealed_terminal_custody() {
+            Ok(native) => Some(native),
+            Err(error) => {
+                state.error = Some(error);
+                guard.settled = true;
+                return Err(error);
+            }
+        };
         if state
             .taken
             .as_ref()
