@@ -219,10 +219,57 @@ pub struct PreparedSharedInitialBatch<'a> {
 #[must_use = "dropping this guard leaves the owner and queue unchanged"]
 pub struct PreparedV2LoadingGuard<'a> {
     owner: &'a mut SharedAlphaOwner,
+    player: HostPlayerKey,
     motion: shared_motion::SharedMotionStamp,
     packets: InitialLoadingPackets,
 }
+/// Immutable facts borrowed from the actual held V2 owner. Persisted registry
+/// IDs are deliberately absent: their qualification is not established here.
+pub struct GuardedV2LoadingFacts<'a> {
+    world: &'a ironleaf_world::ChunkSnapshot,
+    policy: &'a ironleaf_storage::shared_alpha_v2::AlphaWorldPolicyV2,
+    entity_id: i32,
+}
+impl GuardedV2LoadingFacts<'_> {
+    pub fn world(&self) -> &ironleaf_world::ChunkSnapshot {
+        self.world
+    }
+    /// Original declared Join seed, not a generation or native fact.
+    pub fn join_seed(&self) -> i64 {
+        self.policy.join_seed
+    }
+    pub fn minimum_y(&self) -> i32 {
+        self.policy.minimum_y
+    }
+    pub fn height(&self) -> u16 {
+        self.policy.height
+    }
+    /// Actual model peer's declared entity identifier, not authentication.
+    pub fn entity_id(&self) -> i32 {
+        self.entity_id
+    }
+}
+
 impl PreparedV2LoadingGuard<'_> {
+    /// Read structural facts only while this guard retains the same owner.
+    /// This does not qualify registry identifiers or authorize an encoder.
+    pub fn facts(&self) -> Result<GuardedV2LoadingFacts<'_>, SharedOperationError> {
+        let SharedOwnerBundle::V2(bundle) = &self.owner.bundle else {
+            return Err(SharedOperationError::Stale);
+        };
+        let peer = self
+            .owner
+            .players
+            .iter()
+            .find(|p| p.identity == self.player)
+            .and_then(|p| p.peer.as_ref())
+            .ok_or(SharedOperationError::Stale)?;
+        Ok(GuardedV2LoadingFacts {
+            world: &bundle.record().record.playable.world,
+            policy: &bundle.record().policy,
+            entity_id: peer.player_entity(),
+        })
+    }
     /// Valid only while the owner remains exclusively borrowed by this guard.
     pub fn motion(&self) -> &crate::teleport_pending::MotionStamp {
         &self.motion.stamp
@@ -885,6 +932,7 @@ impl SharedAlphaOwner {
             .ok_or(SharedOperationError::Stale)?;
         Ok(PreparedV2LoadingGuard {
             owner: self,
+            player: handle.player,
             motion,
             packets,
         })

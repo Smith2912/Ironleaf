@@ -354,7 +354,7 @@ fn v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback() -> Res
         SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&first_root, saved.clone())?, policy)
             .map_err(|_| "first conversion")?;
     let (mut other, other_issuer) =
-        SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&second_root, saved)?, policy)
+        SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&second_root, saved.clone())?, policy)
             .map_err(|_| "second conversion")?;
     let player = owner.players[1].identity;
     let other_player = owner.players[0].identity;
@@ -415,6 +415,12 @@ fn v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback() -> Res
         let guard = owner
             .prepare_v2_loading_guard(&permit)
             .map_err(|e| format!("{e:?}"))?;
+        let facts = guard.facts().map_err(|e| format!("{e:?}"))?;
+        assert_eq!(facts.world(), &saved.record.playable.world);
+        assert_eq!(facts.entity_id(), 3);
+        assert_eq!(facts.join_seed(), saved.policy.join_seed);
+        assert_eq!(facts.minimum_y(), saved.policy.minimum_y);
+        assert_eq!(facts.height(), saved.policy.height);
         assert_eq!(guard.motion(), &expected.stamp);
         assert_eq!(guard.actor_revision(), expected.actor_revision);
         assert_eq!(guard.world_revision(), expected.world_revision);
