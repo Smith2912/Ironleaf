@@ -17,6 +17,7 @@ pub(crate) struct SharedTerminalSlot<'a> {
 enum SharedTerminalPhase<'a> {
     Ack(SharedAckPending<'a>),
     Prepared(SharedConfigTerminal<'a>),
+    Frozen(SharedFrozenConfig<'a>),
     HostRefused(SharedHostRefusal<'a>),
 }
 struct SharedAckPending<'a> {
@@ -48,7 +49,9 @@ struct SharedHostRefusal<'a> {
 }
 /// No direct transport or packet getter. This owner does not establish Ready.
 struct SharedConfigTerminal<'a> {
-    core: ironleaf_host::diagnostic_connection::ConfigurationOnly<BoundedEncryptedTransport<'a>>,
+    core: Option<
+        ironleaf_host::diagnostic_connection::ConfigurationOnly<BoundedEncryptedTransport<'a>>,
+    >,
     native: TakenNativeCustody,
     handle: SharedV2LoadingHandle,
     transfer: Box<AckTransfer>,
@@ -56,6 +59,12 @@ struct SharedConfigTerminal<'a> {
     membership: ironleaf_host::uuid_allowlist::UuidAllowlist,
     stop: ironleaf_attempt_budget_candidate::Cancellation,
     poll_error: Option<SharedTerminalError>,
+}
+/// The exact prepared remainder and non-pollable actual core stay together.
+struct SharedFrozenConfig<'a> {
+    // Retained for custody; no polling or settlement operation is exposed.
+    _core: ironleaf_host::diagnostic_connection::FrozenConfiguration<BoundedEncryptedTransport<'a>>,
+    retained: SharedConfigTerminal<'a>,
 }
 #[derive(Debug)]
 pub(crate) enum SharedTerminalError {
@@ -148,6 +157,7 @@ impl<'a> SharedTerminalSlot<'a> {
         match self.phase.as_ref() {
             Some(SharedTerminalPhase::Ack(pending)) => pending.error.as_ref(),
             Some(SharedTerminalPhase::Prepared(terminal)) => terminal.poll_error.as_ref(),
+            Some(SharedTerminalPhase::Frozen(terminal)) => terminal.retained.poll_error.as_ref(),
             _ => None,
         }
     }
@@ -368,7 +378,7 @@ impl<'a> SharedTerminalSlot<'a> {
         let (phase, progress) = match host {
             Ok(core) => (
                 SharedTerminalPhase::Prepared(SharedConfigTerminal {
-                    core,
+                    core: Some(core),
                     native,
                     handle: pending.handle,
                     transfer: pending.transfer,
@@ -406,47 +416,73 @@ pub(crate) enum SharedConfigPoll {
     Faulted,
 }
 impl<'a> SharedTerminalSlot<'a> {
+    fn freeze_prepared(&mut self) {
+        let Some(phase) = self.phase.take() else {
+            return;
+        };
+        *self.phase = Some(match phase {
+            SharedTerminalPhase::Prepared(mut terminal) => match terminal.core.take() {
+                Some(core) => SharedTerminalPhase::Frozen(SharedFrozenConfig {
+                    _core: core.freeze(),
+                    retained: terminal,
+                }),
+                None => SharedTerminalPhase::Prepared(terminal),
+            },
+            other => other,
+        });
+    }
+
     pub(crate) fn poll_configuration(&mut self, owner: &SharedAlphaOwner) -> SharedConfigPoll {
         let Some(SharedTerminalPhase::Prepared(terminal)) = self.phase.as_mut() else {
-            return SharedConfigPoll::Refused;
+            return if matches!(self.phase.as_ref(), Some(SharedTerminalPhase::Frozen(_))) {
+                SharedConfigPoll::Faulted
+            } else {
+                SharedConfigPoll::Refused
+            };
         };
         if terminal.poll_error.is_some() {
+            self.freeze_prepared();
             return SharedConfigPoll::Faulted;
         }
-        if terminal.stop.is_cancelled() {
-            terminal.poll_error = Some(SharedTerminalError::Admission(AdmissionError::Cancelled));
-            return SharedConfigPoll::Refused;
-        }
-        let Some(identity) = terminal.native.identity else {
-            terminal.poll_error = Some(SharedTerminalError::Mismatch);
-            return SharedConfigPoll::Refused;
+        let result = if terminal.stop.is_cancelled() {
+            Err(SharedTerminalError::Admission(AdmissionError::Cancelled))
+        } else if let Some(identity) = terminal.native.identity {
+            if !terminal
+                .core
+                .as_ref()
+                .is_some_and(|core| terminal.native.matches_configuration(core))
+                || !terminal.membership.contains(&identity)
+            {
+                Err(SharedTerminalError::Mismatch)
+            } else {
+                match owner.v2_loading_matches_player(&terminal.handle, HostPlayerKey(identity)) {
+                    Ok(SharedV2IdentityComparison::Match) => Ok(()),
+                    Ok(SharedV2IdentityComparison::Mismatch) => Err(SharedTerminalError::Mismatch),
+                    Err(error) => Err(SharedTerminalError::Association(error)),
+                }
+            }
+        } else {
+            Err(SharedTerminalError::Mismatch)
         };
-        if !terminal.native.matches_configuration(&terminal.core)
-            || !terminal.membership.contains(&identity)
-        {
-            terminal.poll_error = Some(SharedTerminalError::Mismatch);
+        if let Err(error) = result {
+            terminal.poll_error = Some(error);
+            self.freeze_prepared();
             return SharedConfigPoll::Refused;
         }
-        match owner.v2_loading_matches_player(&terminal.handle, HostPlayerKey(identity)) {
-            Ok(SharedV2IdentityComparison::Match) => {}
-            Ok(SharedV2IdentityComparison::Mismatch) => {
-                terminal.poll_error = Some(SharedTerminalError::Mismatch);
-                return SharedConfigPoll::Refused;
-            }
-            Err(error) => {
-                terminal.poll_error = Some(SharedTerminalError::Association(error));
-                return SharedConfigPoll::Refused;
-            }
-        }
-        // A stop that arrived during owner validation must also precede I/O.
         if terminal.stop.is_cancelled() {
             terminal.poll_error = Some(SharedTerminalError::Admission(AdmissionError::Cancelled));
+            self.freeze_prepared();
             return SharedConfigPoll::Refused;
         }
-        match terminal.core.poll() {
+        let Some(core) = terminal.core.as_mut() else {
+            terminal.poll_error = Some(SharedTerminalError::Mismatch);
+            return SharedConfigPoll::Faulted;
+        };
+        match core.poll() {
             Ok(progress) => SharedConfigPoll::Progress(progress),
             Err(error) => {
                 terminal.poll_error = Some(SharedTerminalError::Core(error));
+                self.freeze_prepared();
                 SharedConfigPoll::Faulted
             }
         }
