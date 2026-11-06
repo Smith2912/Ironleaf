@@ -113,7 +113,7 @@ class SettlementRegression(unittest.TestCase):
                     "MIB":1024**2,"COMMIT":EXPECTED_SOURCE,"TREE":EXPECTED_TREE,
                     "FILES":{},"TESTS":(),"ENV":dict(environ),"events":events,
                     "console_bytes":0,"phase":"initialization","result_emitted":False,
-                    "qualification_passed":False,"bookend":lambda:{"file":"c"*40},
+                    "qualification_passed":False,"bookend":lambda:{str(i):"c"*40 for i in range(1484)},
                     "sample":lambda:None,"check_mock_evidence":lambda *_:None,
                     "phase_bytes":lambda *_:b"synthetic", "accept_focused":lambda *_:None}
                 def run(label, argv, seconds, cwd=None):
@@ -151,10 +151,12 @@ class SettlementRegression(unittest.TestCase):
     def test_success_requires_every_phase_and_matching_source_bookends(self):
         record = {"status": "PASS", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
                   "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
-                  "source_before_count": 2, "source_after_count": 2, "source_bookend_passed": True,
+                  "source_before_count": 1484, "source_after_count": 1484, "source_bookend_passed": True,
                   "events": [self.phase(label) for label in EXPECTED_PHASES]}
         lines = encode_settlement(record, "d" * 64, True)
         self.assertEqual(parse_settlement(lines)["status"], "PASS")
+        wrong_count = dict(record, source_before_count=1477, source_after_count=1477)
+        self.assertEqual(parse_settlement(encode_settlement(wrong_count, "d" * 64, True))["status"], "UNKNOWN")
         changed = dict(record, source_after_sha256="e" * 64)
         self.assertEqual(parse_settlement(encode_settlement(changed, "d" * 64, True))["status"], "UNKNOWN")
         incomplete = dict(record, events=record["events"][:-1])

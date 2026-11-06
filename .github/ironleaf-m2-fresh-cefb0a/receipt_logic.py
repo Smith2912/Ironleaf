@@ -8,6 +8,7 @@ MAX_PHASES = 32
 MAX_LINE_BYTES = 4096
 EXPECTED_PHASES = ("supervision-models", "bootstrap", "storage-check", "integration-feature-check", "focused-tests", "storage-clippy", "storage-format")
 EXPECTED_SOURCE = "0ef3a3367fc3a3f172ac13bd15b84bcbbab6709e"
+EXPECTED_SOURCE_COUNT = 1484
 EXPECTED_TREE = "9b70781a7f503ce53003aee0374ffe9c817e0ef9"
 
 
@@ -144,7 +145,7 @@ def parse_settlement(lines):
         if final["status"] == "PASS" and (final.get("source_bookend_passed") is not True or
                 len(rows) != len(EXPECTED_PHASES) or not final["source_before_sha256"] or
                 final["source_before_sha256"] != final["source_after_sha256"] or
-                type(final["source_before_count"]) is not int or final["source_before_count"] <= 0 or
+                type(final["source_before_count"]) is not int or final["source_before_count"] != EXPECTED_SOURCE_COUNT or
                 final["source_before_count"] != final["source_after_count"] or not final["receipt_saved"] or
                 bool(final["secondary_failure_types"]) or bool(final["finalization_failure"]) or
                 bool(final["failure_type"]) or bool(final["failure_phase"]) or bool(final["failure_message"]) or

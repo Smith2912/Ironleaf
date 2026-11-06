@@ -396,7 +396,7 @@ def bookend():
     manifest = json.loads(Path(__file__).with_name("source_inventory.json").read_bytes(), object_pairs_hook=unique_pairs)
     require(manifest["source"] == COMMIT and manifest["tree"] == TREE, "source inventory mismatch")
     expected_sha = {item["path"]: item["sha256"] for item in manifest["entries"]}
-    require(len(expected_sha) == len(manifest["entries"]) == 1477, "source inventory count/duplicates")
+    require(len(expected_sha) == len(manifest["entries"]) == 1484, "source inventory count/duplicates")
     rows = git("ls-tree", "-rz", "HEAD").split(b"\0"); blobs = {}
     for row in filter(None, rows):
         metadata, name = row.split(b"\t", 1); mode, kind, oid = metadata.split()
