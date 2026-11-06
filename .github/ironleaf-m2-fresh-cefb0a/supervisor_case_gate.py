@@ -37,6 +37,7 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    "test_phase_order_mock.PhaseOrderTests.test_check_focused_clippy_format_and_pass_after_loop",
     "test_isolated_focused_mock.IsolatedFocusedTests.test_real_isolated_interpreter_runs_adapter_with_mock_cargo",
     "test_posix_owned_run_mock.OwnedRunTests.test_focused_list_overflow_stops_owned_group",
     "test_posix_owned_run_mock.OwnedRunTests.test_zero_exit_actual_group_eof_and_raw_gate",

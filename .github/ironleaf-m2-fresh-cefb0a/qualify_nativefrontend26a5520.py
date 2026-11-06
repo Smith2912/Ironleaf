@@ -455,9 +455,9 @@ def main():
         packages = ["--workspace"]
         checks = [
             ("storage-check", ["check", *packages, "--all-targets", *flags]),
+            ("focused-tests", []),
             ("storage-clippy", ["clippy", *packages, "--all-targets", *flags, "--", "-D", "warnings"]),
             ("storage-format", ["fmt", "--all", "--", "--check"]),
-            ("focused-tests", []),
         ]
         for label, args in checks:
             remaining = 1320-(time.monotonic()-started); require(remaining > 0, "aggregate deadline exhausted")
