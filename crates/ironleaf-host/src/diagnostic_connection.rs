@@ -1142,7 +1142,7 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
         self.inner.configuration_phase()
     }
     pub fn configuration_plan_mode(&self) -> ConfigurationPlanMode {
-        self.inner.core.configuration_plan_mode()
+        self.inner.core.configuration_plan_mode
     }
     pub fn is_closed(&self) -> bool {
         self.inner.is_closed()
