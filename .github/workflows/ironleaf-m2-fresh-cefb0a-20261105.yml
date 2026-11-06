@@ -1,0 +1,51 @@
+# Source-only candidate: do not publish or run without ROOT admission.
+name: Ironleaf shared source selected qualification
+on:
+  push:
+    branches: [codex/actions-shared-58f-20261106]
+permissions:
+  contents: read
+concurrency:
+  group: ironleaf-step2-a93-20261105
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.event.created == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact automation commit
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: automation
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Checkout exact original candidate
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 58f08bf53d9017f54b536e51e90460a423b5e682
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify launcher and run bounded qualification
+        timeout-minutes: 40
+        shell: bash
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -I -S -B - <<'PYTHON'
+          import hashlib
+          from pathlib import Path
+          p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '62777b4681ae8d86af3da24d5d4432b24ac1763b20fe239cf2e6227b3568bc41'
+          PYTHON
+          python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
+# No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.
