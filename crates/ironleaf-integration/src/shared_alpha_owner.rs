@@ -29,7 +29,7 @@ use ironleaf_storage::{
     actors::{ActorRecord, ActorRecordLimits, StoredActor, StoredStack},
     host::{
         StoredActors,
-        shared_alpha::{ResumeBundle, SharedError, SharedReceipt},
+        shared_alpha::{ResumeBundle, SharedError, SharedReceipt, shared_alpha_v2::ResumeBundleV2},
     },
     playable::{IdentityEntry, MotionEntry, PlayableLimits, PlayableRecord},
     resources::StoredGroundState,
@@ -64,6 +64,39 @@ pub struct SharedResumeFailure {
     pub bundle: ResumeBundle,
     pub error: SharedResumeError,
 }
+
+/// A v2 resume failure retains the exact storage owner and its receipt.
+#[must_use]
+pub struct SharedResumeV2Failure {
+    pub bundle: ResumeBundleV2,
+    pub error: SharedResumeError,
+}
+
+enum SharedOwnerBundle {
+    V1(ResumeBundle),
+    V2(ResumeBundleV2),
+}
+
+impl SharedOwnerBundle {
+    fn record(&self) -> &SharedAlphaRecord {
+        match self {
+            Self::V1(bundle) => bundle.record(),
+            Self::V2(bundle) => &bundle.record().record,
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        match self {
+            Self::V1(bundle) => bundle.generation(),
+            Self::V2(bundle) => bundle.generation(),
+        }
+    }
+}
+
+type PreparedResume = (
+    ChunkEditor, Actors, Bindings, Vec<PlayerCustody>, SurvivalProfile, SurvivalLedger,
+    [Option<StoredStack>; 9], Option<[u8; 16]>, StoredGroundState,
+);
 
 struct PlayerCustody {
     identity: HostPlayerKey,
@@ -186,7 +219,7 @@ impl PreparedSharedDrop<'_> {
 /// Checkpointing requires no active association or retained private peer.
 #[must_use]
 pub struct SharedAlphaOwner {
-    bundle: ResumeBundle,
+    bundle: SharedOwnerBundle,
     world: ChunkEditor,
     actors: Actors,
     bindings: Bindings,
@@ -353,11 +386,10 @@ impl PreparedSharedOwnerCheckpoint<'_> {
         }
         validate_shared_alpha_record(&self.candidate, checkpoint_limits())
             .map_err(SharedCheckpointError::Record)?;
-        match self
-            .owner
-            .bundle
-            .persist(self.candidate, self.stamp.generation)
-        {
+        let SharedOwnerBundle::V1(bundle) = &mut self.owner.bundle else {
+            return Err(SharedCheckpointError::Frozen);
+        };
+        match bundle.persist(self.candidate, self.stamp.generation) {
             Ok(receipt) => {
                 let generation = receipt.generation();
                 // A reports success only after durable, verified publication.
@@ -1294,13 +1326,40 @@ impl SharedAlphaOwner {
         Self::resume_with_limit(bundle, MAX_PLAYERS)
     }
 
+    /// Borrow only the record held by the exact v2 store; v1 has no v2 provenance.
+    /// This exposes declarations for inspection, not qualified loading or cadence.
+    pub fn retained_v2_record(&self) -> Option<&ironleaf_storage::shared_alpha_v2::SharedAlphaRecordV2> {
+        match &self.bundle {
+            SharedOwnerBundle::V1(_) => None,
+            SharedOwnerBundle::V2(bundle) => Some(bundle.record()),
+        }
+    }
+
+    /// Retains the actual v2 store and receipt. Mutation remains frozen until
+    /// trusted cadence and policy-bound loading are connected.
+    pub fn resume_v2(bundle: ResumeBundleV2) -> Result<Self, Box<SharedResumeV2Failure>> {
+        match Self::prepare_resume(&bundle.record().record, bundle.generation(), MAX_PLAYERS) {
+            Ok(prepared) => Ok(Self::from_prepared(SharedOwnerBundle::V2(bundle), prepared, true)),
+            Err(error) => Err(Box::new(SharedResumeV2Failure { bundle, error })),
+        }
+    }
+
     fn resume_with_limit(
         bundle: ResumeBundle,
         maximum_players: usize,
     ) -> Result<Self, Box<SharedResumeFailure>> {
-        let prepared = (|| {
-            let saved = bundle.record();
-            let generation = bundle.generation();
+        match Self::prepare_resume(bundle.record(), bundle.generation(), maximum_players) {
+            Ok(prepared) => Ok(Self::from_prepared(SharedOwnerBundle::V1(bundle), prepared, false)),
+            Err(error) => Err(Box::new(SharedResumeFailure { bundle, error })),
+        }
+    }
+
+    fn prepare_resume(
+        saved: &SharedAlphaRecord,
+        generation: u64,
+        maximum_players: usize,
+    ) -> Result<PreparedResume, SharedResumeError> {
+        (|| {
             if generation == 0
                 || saved.playable.actors.entries.is_empty()
                 || saved.playable.actors.entries.len() > maximum_players
@@ -1474,28 +1533,15 @@ impl SharedAlphaOwner {
                 saved.table_owner,
                 ground,
             ))
-        })();
-        match prepared {
-            Ok((world, actors, bindings, players, profile, ledger, table, table_owner, ground)) => {
-                Ok(Self {
-                    bundle,
-                    world,
-                    actors,
-                    bindings,
-                    players,
-                    profile,
-                    ledger,
-                    table,
-                    table_owner,
-                    ground,
-                    frozen: false,
-                    unresolved: None,
-                    association_generation: 0,
-                    subscriber_generation: 0,
-                    loading_epoch: 0,
-                })
-            }
-            Err(error) => Err(Box::new(SharedResumeFailure { bundle, error })),
+        })()
+    }
+
+    fn from_prepared(bundle: SharedOwnerBundle, prepared: PreparedResume, frozen: bool) -> Self {
+        let (world, actors, bindings, players, profile, ledger, table, table_owner, ground) = prepared;
+        Self {
+            bundle, world, actors, bindings, players, profile, ledger, table,
+            table_owner, ground, frozen, unresolved: None, association_generation: 0,
+            subscriber_generation: 0, loading_epoch: 0,
         }
     }
 
@@ -2329,5 +2375,6 @@ mod bundle_integration_tests {
         drop(owner);
         remove_fixture(&root)
     }
+    include!("shared_alpha_v2_bridge_tests.rs");
     include!("shared_alpha_peer_tests.rs");
 }
