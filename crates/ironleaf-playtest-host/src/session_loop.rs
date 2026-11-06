@@ -174,7 +174,7 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     session_pipeline::BoundedEncryptedTransport<'a>,
     crate::survival_session::ResidentAuthority<'r>,
 > {
-    let session_pipeline::ControlledArmAndReservations { arm, reservations } = custody;
+    let session_pipeline::ControlledArmAndReservations { purpose, arm, reservations } = custody;
     let session_pipeline::ControlledReservations {
         ack,
         entry,
@@ -235,6 +235,7 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
         credits,
         session_pipeline::ControlledRunOptions {
             custody: session_pipeline::ControlledArmAndReservations {
+                purpose,
                 arm,
                 reservations: session_pipeline::ControlledReservations {
                     ack,

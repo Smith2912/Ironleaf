@@ -269,6 +269,7 @@ pub struct ControlledPreAuthorityCustody {
     configuration: ConfigurationExchange,
     plan: crate::assembly::ControlledConnectionPlan,
     arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+    expected_configuration: Option<GuardedConfigurationPlan>,
     error: AdmissionError,
     credits_cells: usize,
     credits_comparisons: usize,
@@ -284,6 +285,7 @@ pub(crate) fn retain_controlled_pre_authority(
         configuration,
         plan,
         arm,
+        expected_configuration: None,
         error,
         credits_cells: credits.cells,
         credits_comparisons: credits.comparisons,
@@ -297,6 +299,7 @@ impl std::fmt::Debug for ControlledPreAuthorityCustody {
                 &self.configuration.is_initial_output_boundary(),
             )
             .field("arm_retained", &self.arm.is_some())
+            .field("expected_configuration", &self.expected_configuration.as_ref().map(GuardedConfigurationPlan::retained_lengths))
             .field("error", &self.error)
             .field("credits_cells", &self.credits_cells)
             .field("credits_comparisons", &self.credits_comparisons)
@@ -951,7 +954,10 @@ impl ControlledReservations<'_> {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlledPurpose { Legacy, ConfigurationOnly }
 pub(crate) struct ControlledArmAndReservations<'r> {
+    pub purpose: ControlledPurpose,
     pub arm: Option<crate::controlled_resident_loop::ReleaseArm>,
     pub reservations: ControlledReservations<'r>,
 }
@@ -1475,6 +1481,7 @@ pub async fn run_bounded_controlled<'a, 'r>(
         credits,
         ControlledRunOptions {
             custody: ControlledArmAndReservations {
+                purpose: ControlledPurpose::Legacy,
                 arm: None,
                 reservations: ControlledReservations::reserve(),
             },
@@ -1506,7 +1513,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
     ControlledFinishFailure<'r, crate::survival_session::ResidentAuthority<'r>>,
 > {
     let ControlledRunOptions { custody, timing } = options;
-    let ControlledArmAndReservations { arm, reservations } = custody;
+    let ControlledArmAndReservations { purpose, arm, reservations } = custody;
     let ControlledReservations {
         ack,
         entry: _entry,
@@ -1552,6 +1559,13 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
         Ok(value) => value,
         Err(error) => retain_pre_authority!(error),
     };
+    // The config-only handoff is not yet implemented. Retain all original
+    // authority inputs; never fall through to legacy resident attachment.
+    if purpose == ControlledPurpose::ConfigurationOnly {
+        let mut retained = retain_controlled_pre_authority(configuration, plan, arm, AdmissionError::Refused, credits);
+        retained.expected_configuration = Some(expected_configuration);
+        return Err(ControlledFinishFailure::PreAuthority(preauthority.retain(retained)));
+    }
     let authority = match resident.borrow_authenticated_with_release_arm_lossless(
         &evidence,
         arm,
@@ -1691,6 +1705,7 @@ pub async fn run_controlled_session<'a, 'r>(
         credits,
         stop,
         ControlledArmAndReservations {
+            purpose: ControlledPurpose::Legacy,
             arm: None,
             reservations: ControlledReservations::reserve(),
         },
@@ -1917,7 +1932,7 @@ pub async fn run_controlled_socket<'a, 'r>(
         membership,
         credits,
         stop,
-        ControlledReservations::reserve(),
+        (ControlledReservations::reserve(), ControlledPurpose::Legacy),
     )
     .await
 }
@@ -1984,6 +1999,7 @@ pub(crate) async fn run_owned_controlled_socket<'a, 'r>(
     custody: (
         crate::controlled_resident_loop::ReleaseArm,
         ControlledReservations<'r>,
+        ControlledPurpose,
     ),
 ) -> Result<
     ControlledConnectionOutcome<
@@ -1993,7 +2009,7 @@ pub(crate) async fn run_owned_controlled_socket<'a, 'r>(
     >,
     ControlledSocketEntryError,
 > {
-    let (arm, reservations) = custody;
+    let (arm, reservations, purpose) = custody;
     let destination = AdmissionDestination::Owned(slot, arm);
     run_controlled_socket_inner(
         destination,
@@ -2002,7 +2018,7 @@ pub(crate) async fn run_owned_controlled_socket<'a, 'r>(
         membership,
         credits,
         stop,
-        reservations,
+        (reservations, purpose),
     )
     .await
 }
@@ -2013,7 +2029,7 @@ async fn run_controlled_socket_inner<'a, 'r>(
     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
-    reservations: ControlledReservations<'r>,
+    requested: (ControlledReservations<'r>, ControlledPurpose),
 ) -> Result<
     ControlledConnectionOutcome<
         'r,
@@ -2023,6 +2039,7 @@ async fn run_controlled_socket_inner<'a, 'r>(
     ControlledSocketEntryError,
 > {
     // Every slot was reserved by the outer entry before socket I/O.
+    let (reservations, purpose) = requested;
     let ControlledReservations {
         ack,
         entry: entry_slot,
@@ -2142,6 +2159,7 @@ async fn run_controlled_socket_inner<'a, 'r>(
         credits,
         stop,
         ControlledArmAndReservations {
+            purpose,
             arm,
             reservations: ControlledReservations {
                 ack,

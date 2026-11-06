@@ -442,6 +442,18 @@ pub(crate) async fn run_one<'a, 'r>(
     credits: &mut ProjectionCredits,
     stop: Option<&Cancellation>,
 ) -> Result<ControlledResidentAttempt<'a, 'r>, ControlledResidentEntryError> {
+    run_one_requested(slot, resident, input, membership, credits, stop, crate::session_pipeline::ControlledPurpose::Legacy).await
+}
+
+pub(crate) async fn run_one_requested<'a, 'r>(
+    slot: &'a mut AdmissionSlot,
+    resident: &'r mut ResidentSurvivalSession,
+    input: ControlledSocketInput,
+    membership: &UuidAllowlist,
+    credits: &mut ProjectionCredits,
+    stop: Option<&Cancellation>,
+    purpose: crate::session_pipeline::ControlledPurpose,
+) -> Result<ControlledResidentAttempt<'a, 'r>, ControlledResidentEntryError> {
     let resident_custody = crate::session_pipeline::NativeCustodyReservation::reserve();
     let reservations = crate::session_pipeline::ControlledReservations::reserve();
     let (receiver, arm) = channel(input.whole_deadline);
@@ -462,7 +474,7 @@ pub(crate) async fn run_one<'a, 'r>(
         membership,
         credits,
         stop,
-        (arm, reservations),
+        (arm, reservations, purpose),
     )
     .await;
     let outcome = match outcome_result {
