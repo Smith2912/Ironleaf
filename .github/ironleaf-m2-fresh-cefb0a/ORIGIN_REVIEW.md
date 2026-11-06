@@ -1,0 +1,1 @@
+Historical 2da native workflow support material only; old batches.json is not executed by this native supervisor. The successor uses pinned 6b5 source, full upstream OpenSSL tests and selected native, Railway and allocator tests. No client or authentication qualification is implied.
