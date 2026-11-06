@@ -14,7 +14,7 @@ use ironleaf_java::{
 };
 use ironleaf_wire::frame::{FrameLimits, decode_uncompressed, encode_uncompressed};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -119,56 +119,14 @@ fn acknowledged_prefix(bytes: &[u8]) -> Result<Option<usize>, AdmissionError> {
     }
     Ok(Some(packet.consumed))
 }
-struct PendingWrite {
-    bytes: [u8; SEGMENT],
-    length: usize,
-    offset: usize,
-}
-impl PendingWrite {
-    fn new() -> Self {
-        Self {
-            bytes: [0; SEGMENT],
-            length: 0,
-            offset: 0,
-        }
-    }
-    fn remaining(&self) -> usize {
-        self.length - self.offset
-    }
-    fn stage(&mut self, source: &[u8]) -> Result<(), AdmissionError> {
-        if self.remaining() != 0 || source.is_empty() || source.len() > SEGMENT {
-            return Err(AdmissionError::Input);
-        }
-        self.bytes[..source.len()].copy_from_slice(source);
-        self.length = source.len();
-        self.offset = 0;
-        Ok(())
-    }
-    fn matches(&self, source: &[u8]) -> Result<usize, AdmissionError> {
-        let n = source.len().min(self.remaining());
-        if n == 0 || self.bytes[self.offset..self.offset + n] != source[..n] {
-            return Err(AdmissionError::Mismatch);
-        }
-        Ok(n)
-    }
-    fn advance(&mut self, actual: usize, offered: usize) -> Result<(), AdmissionError> {
-        if actual == 0 || actual > offered || actual > self.remaining() {
-            return Err(AdmissionError::Socket);
-        }
-        self.offset += actual;
-        if self.offset == self.length {
-            self.bytes[..self.length].fill(0);
-            self.length = 0;
-            self.offset = 0;
-        }
-        Ok(())
-    }
-}
+#[path = "native_output_custody.rs"]
+pub(crate) mod native_output_custody;
 
 pub struct BoundedEncryptedTransport<'a> {
     session: BoundedSessionOwner<'a>,
     login_seal: Option<AuthenticatedConnectionSeal>,
-    pending: PendingWrite,
+    pending: native_output_custody::NativeOutputWriter,
+    terminal_receiver: RefCell<Option<native_output_custody::NativeOutputReceiver>>,
     pending_writes: usize,
     usage_witness: CipherUsageWitness,
     failure_witness: TransportFailureWitness,
@@ -227,6 +185,20 @@ impl TransportFailureWitness {
     }
 }
 impl BoundedEncryptedTransport<'_> {
+    // One receiver may be taken only from this exact live, sealed transport.
+    // It cannot be consumed until the writer has been dropped.
+    pub(crate) fn take_terminal_receiver(
+        &self,
+    ) -> Result<(native_output_custody::NativeOutputReceiver, u64), AdmissionError> {
+        let seal = self.login_seal.as_ref().ok_or(AdmissionError::Refused)?;
+        seal.check(&self.session)?;
+        let receiver = self.terminal_receiver
+            .try_borrow_mut()
+            .map_err(|_| AdmissionError::Refused)?
+            .take()
+            .ok_or(AdmissionError::Refused)?;
+        Ok((receiver, seal.generation))
+    }
     pub fn session_nonce(&self) -> Result<[u8; 16], AdmissionError> {
         self.session.session_nonce()
     }
@@ -280,17 +252,20 @@ impl CandidateTransport for BoundedEncryptedTransport<'_> {
             self.failure_witness
                 .record(TransportOperation::Write, error)
         })?;
-        if self.pending.remaining() == 0 {
+        if self.pending.remaining().map_err(|error| self.failure_witness.record(TransportOperation::Write, error))? == 0 {
             let source = &source[..source.len().min(SEGMENT)];
             self.pending.stage(source).map_err(|error| {
                 self.failure_witness
                     .record(TransportOperation::Write, error)
             })?;
             self.session.stage_output(source).map_err(|error| {
+                let _ = self.pending.stage_unknown();
                 self.failure_witness
                     .record(TransportOperation::Write, error)
             })?;
+            self.pending.staged().map_err(|error| self.failure_witness.record(TransportOperation::Write, error))?;
             self.refresh_usage_witness().map_err(|error| {
+                let _ = self.pending.stage_unknown();
                 self.failure_witness
                     .record(TransportOperation::Write, error)
             })?;
@@ -298,31 +273,36 @@ impl CandidateTransport for BoundedEncryptedTransport<'_> {
                 .session
                 .cipher_output()
                 .map_err(|error| {
+                    let _ = self.pending.stage_unknown();
                     self.failure_witness
                         .record(TransportOperation::Write, error)
                 })?
                 .len()
                 != source.len()
             {
+                let _ = self.pending.stage_unknown();
                 return Err(self
                     .failure_witness
                     .record(TransportOperation::Write, AdmissionError::Input));
             }
         }
-        let offered = self.pending.matches(source).map_err(|error| {
+        let offered = self.pending.offer(source).map_err(|error| {
             self.failure_witness
                 .record(TransportOperation::Write, error)
         })?;
-        let Some(actual) = self.session.write_cipher(offered).map_err(|error| {
-            self.failure_witness
-                .record(TransportOperation::Write, error)
-        })?
+        let result = self.session.write_cipher(offered).map_err(|error| {
+            let _ = self.pending.unknown(offered);
+            self.failure_witness.record(TransportOperation::Write, error)
+        })?;
+        let Some(actual) = result
         else {
+            self.pending.pending(offered).map_err(|error| self.failure_witness.record(TransportOperation::Write, error))?;
             self.pending_writes = self.pending_writes.saturating_add(1);
             return Ok(WriteResult::Pending);
         };
         // Same CFB8 segment: logical plaintext receipt equals actual OS count.
         if actual == 0 || actual > offered {
+            let _ = self.pending.unknown(offered);
             return Err(self
                 .failure_witness
                 .record(TransportOperation::Write, AdmissionError::Input));
@@ -342,7 +322,7 @@ impl CandidateTransport for BoundedEncryptedTransport<'_> {
             self.failure_witness
                 .record(TransportOperation::ReadCheck, error)
         })?;
-        if self.pending.remaining() != 0 {
+        if self.pending.remaining().map_err(|error| self.failure_witness.record(TransportOperation::ReadCheck, error))? != 0 {
             return Ok(ReadResult::Pending);
         }
         let cap = destination.len().min(SEGMENT);
@@ -372,7 +352,7 @@ impl CandidateTransport for BoundedEncryptedTransport<'_> {
 }
 impl ironleaf_java::driver::BoundedTransport for BoundedEncryptedTransport<'_> {
     fn stage_shutdown(&mut self, frame: &[u8]) -> Result<(), TransportFault> {
-        if self.pending.remaining() != 0 || frame.is_empty() || frame.len() > 512 {
+        if self.pending.remaining().map_err(|error| self.failure_witness.record(TransportOperation::StageShutdown, error))? != 0 || frame.is_empty() || frame.len() > 512 {
             return Err(self
                 .failure_witness
                 .record(TransportOperation::StageShutdown, AdmissionError::Input));
@@ -382,10 +362,13 @@ impl ironleaf_java::driver::BoundedTransport for BoundedEncryptedTransport<'_> {
                 .record(TransportOperation::StageShutdown, error)
         })?;
         self.session.stage_shutdown_output(frame).map_err(|error| {
+            let _ = self.pending.stage_unknown();
             self.failure_witness
                 .record(TransportOperation::StageShutdown, error)
         })?;
+        self.pending.staged().map_err(|error| self.failure_witness.record(TransportOperation::StageShutdown, error))?;
         self.refresh_usage_witness().map_err(|error| {
+            let _ = self.pending.stage_unknown();
             self.failure_witness
                 .record(TransportOperation::StageShutdown, error)
         })?;
@@ -393,12 +376,14 @@ impl ironleaf_java::driver::BoundedTransport for BoundedEncryptedTransport<'_> {
             .session
             .cipher_output()
             .map_err(|error| {
+                let _ = self.pending.stage_unknown();
                 self.failure_witness
                     .record(TransportOperation::StageShutdown, error)
             })?
             .len()
             != frame.len()
         {
+            let _ = self.pending.stage_unknown();
             return Err(self
                 .failure_witness
                 .record(TransportOperation::StageShutdown, AdmissionError::Input));
@@ -406,17 +391,23 @@ impl ironleaf_java::driver::BoundedTransport for BoundedEncryptedTransport<'_> {
         Ok(())
     }
     fn write_shutdown(&mut self, source: &[u8]) -> Result<WriteResult, TransportFault> {
-        let offered = self.pending.matches(source).map_err(|error| {
+        let offered = self.pending.offer(source).map_err(|error| {
             self.failure_witness
                 .record(TransportOperation::WriteShutdown, error)
         })?;
-        let Some(actual) = self.session.write_cipher(offered).map_err(|error| {
-            self.failure_witness
-                .record(TransportOperation::WriteShutdown, error)
-        })?
+        let result = self.session.write_cipher(offered).map_err(|error| {
+            let _ = self.pending.unknown(offered);
+            self.failure_witness.record(TransportOperation::WriteShutdown, error)
+        })?;
+        let Some(actual) = result
         else {
+            self.pending.pending(offered).map_err(|error| self.failure_witness.record(TransportOperation::WriteShutdown, error))?;
             return Ok(WriteResult::Pending);
         };
+        if actual == 0 || actual > offered {
+            let _ = self.pending.unknown(offered);
+            return Err(self.failure_witness.record(TransportOperation::WriteShutdown, AdmissionError::Socket));
+        }
         self.pending.advance(actual, offered).map_err(|error| {
             self.failure_witness
                 .record(TransportOperation::WriteShutdown, error)
@@ -621,10 +612,12 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
     }
     let deadline = evidence.deadline()?;
     let usage = evidence.cipher_usage()?;
+    let (pending, terminal_receiver) = native_output_custody::pair();
     let mut transport = BoundedEncryptedTransport {
         session: evidence,
         login_seal: None,
-        pending: PendingWrite::new(),
+        pending,
+        terminal_receiver: RefCell::new(Some(terminal_receiver)),
         pending_writes: 0,
         usage_witness: CipherUsageWitness(Rc::new(Cell::new(usage))),
         failure_witness: TransportFailureWitness::default(),
@@ -660,6 +653,7 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
                 if seal.uuid != uuid {
                     return Err(AdmissionError::Mismatch);
                 }
+                transport.pending.bind(seal.generation)?;
                 transport.login_seal = Some(seal);
                 let context = (
                     transport,
