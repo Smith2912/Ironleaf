@@ -93,7 +93,9 @@ pub enum ControlledConnectionOutcome<'r, T: BoundedTransport, A: SessionAuthorit
     ArmBorrow(
         session_pipeline::NativeCustodySlot<session_pipeline::ControlledArmBorrowCustody<'r>>,
     ),
-    ConfigurationRetained(Box<crate::session_pipeline::ConfigOnlyPreattached<'r, T>>),
+    ConfigurationRetained(crate::session_pipeline::ConfigOnlyResultSlot<'r, T>),
+    /// Non-owning marker; the calling controlled entry retains the actual slot.
+    ConfigurationCompleted,
     NativeBlocked {
         connection: ironleaf_host::diagnostic_connection::BoundedConnection<T, A>,
         taken: Option<session_pipeline::TakenNativeCustody>,
@@ -168,14 +170,15 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
-    custody: session_pipeline::ControlledArmAndReservations<'r>,
+    custody: session_pipeline::ControlledArmAndReservations<'a, 'r, '_>,
 ) -> ControlledConnectionOutcome<
     'r,
     session_pipeline::BoundedEncryptedTransport<'a>,
     crate::survival_session::ResidentAuthority<'r>,
 > {
-    let session_pipeline::ControlledArmAndReservations { purpose, arm, reservations } = custody;
+    let session_pipeline::ControlledArmAndReservations { purpose, arm, reservations, config_slot } = custody;
     let session_pipeline::ControlledReservations {
+        config_only,
         ack,
         entry,
         preauthority,
@@ -239,7 +242,9 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
             custody: session_pipeline::ControlledArmAndReservations {
                 purpose,
                 arm,
+                config_slot,
                 reservations: session_pipeline::ControlledReservations {
+                    config_only,
                     ack,
                     entry,
                     preauthority,
@@ -258,6 +263,12 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     .await;
     let (mut connection, _verified_uuid) = match transferred {
         Ok(value) => value,
+        Err(session_pipeline::ControlledFinishFailure::ConfigurationCompleted) => {
+            return ControlledConnectionOutcome::ConfigurationCompleted;
+        }
+        Err(session_pipeline::ControlledFinishFailure::ConfigurationRetained(custody)) => {
+            return ControlledConnectionOutcome::ConfigurationRetained(custody);
+        }
         Err(session_pipeline::ControlledFinishFailure::Unstarted(custody)) => {
             cancellation.cancel();
             return ControlledConnectionOutcome::Unstarted(custody);
@@ -310,13 +321,16 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     };
     let (connection, result) = drive_connection(
         connection, window.started(), window.whole_deadline(), stop, || {
-            let usage = usage_witness.get();
             let (operation, category) = failure_witness.labels();
-            eprintln!(
-                "Original transport diagnostic operation={} category={} usage=last-observed incoming_updates={} incoming_bytes={} outgoing_updates={} outgoing_bytes={}",
-                operation, category, usage.incoming().updates(), usage.incoming().bytes(),
-                usage.outgoing().updates(), usage.outgoing().bytes(),
-            );
+            if let Some(usage) = usage_witness.get() {
+                eprintln!(
+                    "Original transport diagnostic operation={} category={} usage=last-observed incoming_updates={} incoming_bytes={} outgoing_updates={} outgoing_bytes={}",
+                    operation, category, usage.incoming().updates(), usage.incoming().bytes(),
+                    usage.outgoing().updates(), usage.outgoing().bytes(),
+                );
+            } else {
+                eprintln!("Original transport diagnostic operation={} category={} usage=unavailable", operation, category);
+            }
         },
     ).await;
     let (connection, result) = quiesce_connection(
@@ -371,6 +385,162 @@ pub(crate) struct AdmissionInput {
     pub started: Instant,
     pub auth_deadline: Instant,
     pub whole_deadline: Instant,
+}
+
+/// A bounded pre-admission poll result; it conveys no service identity or Play readiness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnedAdmissionProgress { Pending, HandshakeComplete, Refused }
+/// Actual local owner location; no variant proves transport closure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RetainedAdmissionStage { Input, SetupFailure, Hello, Handshake, Orphan, Empty }
+
+/// The actual socket/login and each subsequent admission owner stay here while
+/// a caller awaits between `poll_step` calls. Dropping this owner is not settlement.
+#[must_use = "caller-owned admission state remains unresolved"]
+pub(crate) struct CallerOwnedAdmission {
+    input: Option<AdmissionInput>,
+    declared: Option<OriginalSessionContext>,
+    hello: Option<ironleaf_auth_admission_candidate::RetainedAuthTransition>,
+    setup_failure: Option<ironleaf_auth_admission_candidate::RetainedPendingSetupFailure>,
+    context: Option<DeclaredAdmission>,
+    orphan_owner: Option<ironleaf_auth_admission_candidate::ConnectionAdmissionOwner>,
+    pump: Option<HandshakePump>,
+    hello_polls: usize,
+    complete: bool,
+    error: Option<LaunchError>,
+}
+impl CallerOwnedAdmission {
+    pub(crate) fn new(input: AdmissionInput) -> Self {
+        Self { input: Some(input), declared: None, hello: None, setup_failure: None,
+            context: None, orphan_owner: None, pump: None, hello_polls: 0,
+            complete: false, error: None }
+    }
+    fn refuse(&mut self, error: LaunchError) -> OwnedAdmissionProgress {
+        self.error = Some(error);
+        OwnedAdmissionProgress::Refused
+    }
+    /// Perform one bounded synchronous phase step. The caller retains this
+    /// owner before, during and after any asynchronous scheduling wait.
+    pub(crate) fn poll_step(&mut self, stop: Option<&Cancellation>) -> OwnedAdmissionProgress {
+        if self.error.is_some() { return OwnedAdmissionProgress::Refused; }
+        if stop.is_some_and(Cancellation::is_cancelled) {
+            if let Some(declared) = self.declared.as_ref() { declared.cancellation.cancel(); }
+            if let Some(hello) = self.hello.as_mut() { let _ = hello.poll_hello(); }
+            if let Some(context) = self.context.as_mut() { context.owner.transport_fault(); context.declared.cancellation.cancel(); }
+            self.complete = false;
+            return self.refuse(LaunchError::Runtime("development stop requested"));
+        }
+        if self.complete {
+            let valid = self.context.as_ref().is_some_and(|context|
+                !context.declared.cancellation.is_cancelled()
+                    && fresh(context.declared.window.auth_deadline()).is_ok());
+            if valid { return OwnedAdmissionProgress::HandshakeComplete; }
+            if let Some(context) = self.context.as_mut() {
+                context.owner.transport_fault();
+                context.declared.cancellation.cancel();
+            }
+            self.complete = false;
+            return self.refuse(LaunchError::Runtime("original auth deadline or cancellation refused readiness"));
+        }
+        if let Some(input) = self.input.take() {
+            let declared = match OriginalSessionContext::new(input.started, input.auth_deadline,
+                input.whole_deadline, input.policy, &input.plan) {
+                Ok(declared) => declared,
+                Err(error) => { self.input = Some(input); return self.refuse(error); }
+            };
+            let AdmissionInput { stream, login, plan, .. } = input;
+            let listener = ListenerSessionOwner::new();
+            match PendingSocketLogin::new_with_plan_retaining(stream, login, plan,
+                declared.cancellation.clone(), &listener) {
+                Ok(pending) => self.hello = Some(ironleaf_auth_admission_candidate::RetainedAuthTransition::new(pending)),
+                Err(failure) => {
+                    self.setup_failure = Some(failure); self.declared = Some(declared);
+                    return self.refuse(LaunchError::Runtime("same-socket login custody rejected"));
+                }
+            }
+            self.declared = Some(declared);
+            return OwnedAdmissionProgress::Pending;
+        }
+        if self.hello.is_some() {
+            let Some(declared) = self.declared.as_ref() else { return self.refuse(LaunchError::Runtime("declared owner unavailable")); };
+            if self.hello_polls >= MAXIMUM_POLLS || fresh(declared.window.auth_deadline()).is_err() {
+                declared.cancellation.cancel();
+                if let Some(hello) = self.hello.as_mut() { let _ = hello.poll_hello(); }
+                return self.refuse(LaunchError::Runtime("introduction budget exhausted"));
+            }
+            self.hello_polls += 1;
+            let step = match self.hello.as_mut() {
+                Some(hello) => hello.poll_hello(),
+                None => return self.refuse(LaunchError::Runtime("hello owner unavailable")),
+            };
+            match step {
+                Ok(HelloStep::Pending) => return OwnedAdmissionProgress::Pending,
+                Err(_) => return self.refuse(LaunchError::Runtime("login introduction rejected")),
+                Ok(HelloStep::Parsed) => {}
+            }
+            let owner = match self.hello.as_mut() {
+                Some(hello) => match hello.into_auth_once() {
+                    Ok(owner) => owner,
+                    Err(_) => return self.refuse(LaunchError::Runtime("same-socket auth transfer rejected")),
+                },
+                None => return self.refuse(LaunchError::Runtime("hello owner unavailable")),
+            };
+            // The exact transport is now in `owner`; the completed Hello
+            // transition contains no authority and has already wiped its tail.
+            self.hello = None;
+            let Some(declared) = self.declared.take() else {
+                self.orphan_owner = Some(owner);
+                return self.refuse(LaunchError::Runtime("declared owner unavailable"));
+            };
+            self.pump = Some(HandshakePump::new(declared.window.auth_deadline()));
+            self.context = Some(declared.complete(owner));
+            return OwnedAdmissionProgress::Pending;
+        }
+        let (Some(context), Some(pump)) = (self.context.as_mut(), self.pump.as_mut()) else {
+            return self.refuse(LaunchError::Runtime("handshake owner unavailable"));
+        };
+        let window = context.declared.window;
+        let cancellation = &context.declared.cancellation;
+        let step = pump.poll(Instant::now(), cancellation.is_cancelled(), || {
+            let step = context.owner.poll_io().map_err(|_| LaunchError::Runtime("retained handshake rejected"))?;
+            Ok(if step.closed { HandshakeProgress::Closed } else if step.cipher_ready {
+                HandshakeProgress::Ready
+            } else { HandshakeProgress::Pending })
+        });
+        match step {
+            Ok(HandshakeProgress::Pending) => OwnedAdmissionProgress::Pending,
+            Ok(HandshakeProgress::Ready) if !cancellation.is_cancelled() && fresh(window.auth_deadline()).is_ok() => {
+                self.complete = true; OwnedAdmissionProgress::HandshakeComplete
+            }
+            Ok(_) => { context.owner.transport_fault(); cancellation.cancel(); self.refuse(LaunchError::Runtime("handshake did not reach cipher readiness")) }
+            Err(error) => { context.owner.transport_fault(); cancellation.cancel(); self.refuse(error) }
+        }
+    }
+    pub(crate) fn error(&self) -> Option<&LaunchError> { self.error.as_ref() }
+    /// In particular, stop before the first poll leaves Input owned, while a
+    /// setup failure can retain an acquired lease until explicitly released.
+    pub(crate) fn retained_stage(&self) -> RetainedAdmissionStage {
+        if self.input.is_some() { RetainedAdmissionStage::Input }
+        else if self.setup_failure.is_some() { RetainedAdmissionStage::SetupFailure }
+        else if self.hello.is_some() { RetainedAdmissionStage::Hello }
+        else if self.context.is_some() { RetainedAdmissionStage::Handshake }
+        else if self.orphan_owner.is_some() { RetainedAdmissionStage::Orphan }
+        else { RetainedAdmissionStage::Empty }
+    }
+    /// Drop only the retained setup-failure resources locally. This is not a
+    /// peer receipt or proof of OS closure and does not permit retry.
+    pub(crate) fn release_failed_setup_local(&mut self) -> bool {
+        match self.setup_failure.as_mut() {
+            Some(failure) => { failure.release_local(); true }
+            None => false,
+        }
+    }
+    /// Move the exact completed admission once, only after its real handshake.
+    pub(crate) fn take_completed(&mut self, stop: Option<&Cancellation>) -> Option<DeclaredAdmission> {
+        if !self.complete || self.poll_step(stop) != OwnedAdmissionProgress::HandshakeComplete { return None; }
+        self.complete = false;
+        self.context.take()
+    }
 }
 
 /// Prepare the actual same-socket owner before any resident borrow. The returned
@@ -514,6 +684,54 @@ mod admission_preparation_tests {
             SessionPolicy::Alpha30 => SessionPlan::alpha30(auth, whole),
         }
         .map_err(|error| format!("{error:?}"))
+    }
+
+    // This real native/loopback fixture is deliberately ignored until a
+    // separate allocation authorizes its execution.
+    fn owned_admission_fixture() -> Result<(CallerOwnedAdmission, TcpStream), String> {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
+        let peer = TcpStream::connect(listener.local_addr().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let (stream, _) = listener.accept().map_err(|e| e.to_string())?;
+        let login = NativeLogin::new(ironleaf_native_offline_candidate::KeyMode::LegacyLogin1024)
+            .map_err(|e| format!("{e:?}"))?;
+        let started = Instant::now();
+        let auth_deadline = started + Duration::from_secs(5);
+        let whole_deadline = started + Duration::from_secs(20);
+        let policy = SessionPolicy::Diagnostic;
+        let plan = metadata_plan(policy, auth_deadline, whole_deadline)?;
+        Ok((CallerOwnedAdmission::new(AdmissionInput { stream, login, plan, policy, started,
+            auth_deadline, whole_deadline }), peer))
+    }
+    #[test]
+    #[ignore = "requires separately authorized native and loopback fixture allocation"]
+    fn stop_before_first_poll_retains_actual_input() -> Result<(), String> {
+        let (mut owner, _peer) = owned_admission_fixture()?;
+        let stop = Cancellation::new(); stop.cancel();
+        assert_eq!(owner.poll_step(Some(&stop)), OwnedAdmissionProgress::Refused);
+        assert_eq!(owner.retained_stage(), RetainedAdmissionStage::Input);
+        assert!(owner.take_completed(Some(&stop)).is_none());
+        assert!(!owner.release_failed_setup_local());
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires separately authorized native and loopback fixture allocation"]
+    fn dropping_borrowing_wait_retains_actual_hello_owner() -> Result<(), String> {
+        use std::{future::Future, sync::Arc, task::{Context, Poll, Wake, Waker}};
+        struct Noop;
+        impl Wake for Noop { fn wake(self: Arc<Self>) {} }
+        let (mut owner, _peer) = owned_admission_fixture()?;
+        let mut run = Box::pin(async {
+            let progress = owner.poll_step(None);
+            std::future::pending::<()>().await;
+            progress
+        });
+        let waker = Waker::from(Arc::new(Noop));
+        let mut context = Context::from_waker(&waker);
+        assert!(matches!(run.as_mut().poll(&mut context), Poll::Pending));
+        drop(run);
+        assert_eq!(owner.retained_stage(), RetainedAdmissionStage::Hello);
+        assert!(owner.take_completed(None).is_none());
+        Ok(())
     }
 
     #[test]
@@ -696,14 +914,16 @@ pub(crate) async fn run(
         window.whole_deadline(),
         stop,
         || {
-            let usage = usage_witness.get();
             let (operation, category) = failure_witness.labels();
-            eprintln!(
-                "Original transport diagnostic operation={} category={} usage=last-observed incoming_updates={} incoming_bytes={} outgoing_updates={} outgoing_bytes={}",
-                operation, category,
-                usage.incoming().updates(), usage.incoming().bytes(),
-                usage.outgoing().updates(), usage.outgoing().bytes(),
-            );
+            if let Some(usage) = usage_witness.get() {
+                eprintln!(
+                    "Original transport diagnostic operation={} category={} usage=last-observed incoming_updates={} incoming_bytes={} outgoing_updates={} outgoing_bytes={}",
+                    operation, category, usage.incoming().updates(), usage.incoming().bytes(),
+                    usage.outgoing().updates(), usage.outgoing().bytes(),
+                );
+            } else {
+                eprintln!("Original transport diagnostic operation={} category={} usage=unavailable", operation, category);
+            }
         },
     )
     .await;
