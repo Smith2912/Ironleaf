@@ -4990,25 +4990,108 @@ fn framed_worn_tool_hand_swap_partial_failure_reconnect_preserves_wear() -> Resu
     let mut sequence = 0;
     earn_table(&mut connection, &trace, &mut sequence)?;
     place(&mut connection, &trace, position(2, 1, 3), &mut sequence)?;
-    click(&mut connection, &trace, 37, 0, 0, &[(37, None)], item(102, 6))?;
+    click(
+        &mut connection,
+        &trace,
+        37,
+        0,
+        0,
+        &[(37, None)],
+        item(102, 6),
+    )?;
     for cell in 1..=3 {
-        click(&mut connection, &trace, cell, 1, 0,
-            &[(cell as usize, item(102, 1))], item(102, 6 - cell as u8))?;
+        click(
+            &mut connection,
+            &trace,
+            cell,
+            1,
+            0,
+            &[(cell as usize, item(102, 1))],
+            item(102, 6 - cell as u8),
+        )?;
     }
-    click(&mut connection, &trace, 37, 0, 0, &[(37, item(102, 3))], None)?;
-    click(&mut connection, &trace, 38, 0, 0, &[(38, None)], item(103, 4))?;
-    click(&mut connection, &trace, 5, 1, 0, &[(5, item(103, 1))], item(103, 3))?;
-    click(&mut connection, &trace, 8, 1, 0,
-        &[(8, item(103, 1)), (0, item(106, 1))], item(103, 2))?;
-    click(&mut connection, &trace, 38, 0, 0, &[(38, item(103, 2))], None)?;
-    click(&mut connection, &trace, 0, 0, 0,
-        &[(0, None), (1, None), (2, None), (3, None), (5, None), (8, None)],
-        item(106, 1))?;
-    click(&mut connection, &trace, 40, 0, 0, &[(40, item(106, 1))], None)?;
+    click(
+        &mut connection,
+        &trace,
+        37,
+        0,
+        0,
+        &[(37, item(102, 3))],
+        None,
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        38,
+        0,
+        0,
+        &[(38, None)],
+        item(103, 4),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        5,
+        1,
+        0,
+        &[(5, item(103, 1))],
+        item(103, 3),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        8,
+        1,
+        0,
+        &[(8, item(103, 1)), (0, item(106, 1))],
+        item(103, 2),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        38,
+        0,
+        0,
+        &[(38, item(103, 2))],
+        None,
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        0,
+        0,
+        0,
+        &[
+            (0, None),
+            (1, None),
+            (2, None),
+            (3, None),
+            (5, None),
+            (8, None),
+        ],
+        item(106, 1),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        40,
+        0,
+        0,
+        &[(40, item(106, 1))],
+        None,
+    )?;
     close_menu(&mut connection, &trace)?;
-    gameplay(&mut connection, &trace, ServerboundGameplay::SelectedSlot(3))?;
+    gameplay(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(3),
+    )?;
     mine(&mut connection, &trace, position(3, 1, 2), &mut sequence)?;
-    let worn = Some(InventoryStack { item_id: 106, count: 1, damage: Some(1) });
+    let worn = Some(InventoryStack {
+        item_id: 106,
+        count: 1,
+        damage: Some(1),
+    });
     assert_eq!(content(&trace)?.content.slots[39], worn);
     assert_eq!(content(&trace)?.content.slots[45], None);
     let before = content(&trace)?.content;
@@ -5032,27 +5115,46 @@ fn framed_worn_tool_hand_swap_partial_failure_reconnect_preserves_wear() -> Resu
     trace.borrow_mut().write_cap = 1;
     trace.borrow_mut().incoming.push_back(frame);
     for _ in 0..64 {
-        if trace.borrow().output.len() > drained { break; }
+        if trace.borrow().output.len() > drained {
+            break;
+        }
         connection.poll().map_err(show)?;
     }
     assert_eq!(trace.borrow().output.len() - drained, 1);
     trace.borrow_mut().write_cap = 0;
     let committed = drag_stamp(&connection)?;
     let committed_world = {
-        let view = connection.bootstrap().gameplay().controlled_snapshot().map_err(show)?;
+        let view = connection
+            .bootstrap()
+            .gameplay()
+            .controlled_snapshot()
+            .map_err(show)?;
         let slots = view.actor().inventory.slots();
         assert!(slots[3].is_none());
         let tool = slots[40].ok_or("worn offhand")?;
         assert_eq!((tool.item(), tool.count()), (ItemId(106), 1));
-        assert_eq!(tool.wear().map(|wear| (wear.damage(), wear.maximum())), Some((1, 11)));
-        assert_eq!(slots.iter().flatten().filter(|stack| stack.item() == ItemId(106)).count(), 1);
+        assert_eq!(
+            tool.wear().map(|wear| (wear.damage(), wear.maximum())),
+            Some((1, 11))
+        );
+        assert_eq!(
+            slots
+                .iter()
+                .flatten()
+                .filter(|stack| stack.item() == ItemId(106))
+                .count(),
+            1
+        );
         view.world().capture_projection_source(4096).map_err(show)?
     };
     trace.borrow_mut().fail_writes = true;
     assert!(connection.poll().is_err());
     assert!(connection.is_closed());
     connection.release_closed().map_err(|(_, e)| show(e))?;
-    assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?), committed);
+    assert_eq!(
+        SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?),
+        committed
+    );
     let (mut resumed, retrace) = connect(&mut resident)?;
     let restored = content(&retrace)?.content;
     let mut expected = before.slots;
