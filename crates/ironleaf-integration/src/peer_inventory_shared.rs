@@ -51,6 +51,15 @@ impl PreparedSharedSelection<'_> {
 
 /// Fixed item visibility and packet reservation for one synthetic recipient.
 #[cfg(test)]
+pub(crate) struct SharedDropInitiator<'a> {
+    pub(crate) request: &'a InventoryRequest,
+    pub(crate) source: ironleaf_sim::inventory::InventorySource,
+    pub(crate) count: u32,
+    pub(crate) before: &'a [Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS],
+    pub(crate) candidate: &'a Inventory,
+    pub(crate) cursor: Option<Stack>,
+}
+#[cfg(test)]
 pub(crate) struct PreparedSharedDropOutput<'a> {
     peer: &'a mut PeerState,
     visibility: PreparedVisibility<'a>,
@@ -128,8 +137,7 @@ impl SharedPeerProtocol {
     }
     #[cfg(test)]
     pub(crate) fn prepare_drop<'a>(&'a mut self, generation: u64, item: ironleaf_sim::ground_items::GroundItem,
-        initiator: Option<(&InventoryRequest, ironleaf_sim::inventory::InventorySource, u32,
-            &[Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS], &Inventory, Option<Stack>)>)
+        initiator: Option<SharedDropInitiator<'_>>)
         -> Result<PreparedSharedDropOutput<'a>, SharedPeerError> {
         if generation != self.generation { return Err(SharedPeerError::StaleGeneration); }
         if self.state.queued != 0 { return Err(SharedPeerError::Busy); }
@@ -137,7 +145,7 @@ impl SharedPeerProtocol {
         let stack = self.profile.project(Some(item.stack)).map_err(|_| SharedPeerError::Mapping)?.ok_or(SharedPeerError::Mapping)?;
         let spawn = crate::peer_publication::SpawnProjection { id, uuid,
             position: [f64::from(item.position.x) + 0.5, f64::from(item.position.y) + 0.25, f64::from(item.position.z) + 0.5], stack };
-        let (plan, inventory) = if let Some((request, source, count, before, candidate, cursor)) = initiator {
+        let (plan, inventory) = if let Some(SharedDropInitiator { request, source, count, before, candidate, cursor }) = initiator {
             self.preflight(generation, request)?;
             if self.state.inventory_drag.is_some() { return Err(SharedPeerError::DragInterrupted); }
             if candidate.slots().len() != MAXIMUM_OWNED_INVENTORY_SLOTS { return Err(SharedPeerError::Mapping); }

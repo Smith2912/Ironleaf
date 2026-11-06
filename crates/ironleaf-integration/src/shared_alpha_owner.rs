@@ -525,7 +525,8 @@ impl SharedAlphaOwner {
             candidate: candidate.ok_or(SharedDropError::Shape)?, player, handle, actor_revision: revision,
             position, extraction: InventoryExtraction { source, expected_stack: expected, count } })?;
         let error = match peer.prepare_drop(generation, prepared.item,
-            Some((request, source, count, &before, prepared.extraction.inventory(), prepared.extraction.cursor()))) {
+            Some(crate::peer_inventory::SharedDropInitiator { request, source, count, before: &before,
+                candidate: prepared.extraction.inventory(), cursor: prepared.extraction.cursor() })) {
             Ok(first_output) => {
                 let second_output = if let (Some(other), Some((_, observer_generation))) = (other, second) {
                     let peer = other.peer.as_mut().ok_or(SharedDropError::Shape)?;
@@ -533,9 +534,8 @@ impl SharedAlphaOwner {
                     Some(peer.prepare_drop(observer_generation, prepared.item, None).map_err(SharedDropError::Peer)?)
                 } else { None };
                 let Some(tracking) = target.tracking.as_mut() else {
-                    drop(second_output);
-                    drop(first_output);
-                    drop(prepared);
+                    // Returning drops the second and first output guards, then
+                    // the model candidate, in reverse acquisition order.
                     return Err(SharedDropError::MiningOwnerUnavailable);
                 };
                 prepared.commit_private();

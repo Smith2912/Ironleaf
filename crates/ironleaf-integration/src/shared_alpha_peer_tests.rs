@@ -631,28 +631,30 @@ fn pending_association_is_local_rollback_safe_and_stale_checked() -> Result<(), 
         ironleaf_java::gameplay_inventory::InventoryLimits { maximum_payload_bytes: 512 },
         ironleaf_java::gameplay::GameplayLimits { maximum_payload_bytes: 64 }).map_err(|e| format!("{e:?}"))?;
     owner.players[0].peer = Some(peer);
-    let first = match owner.rollback_unpublished(first) {
-        Err((handle, AssociationError::ResidentUnavailable)) => handle,
-        _ => return Err("expected retained association while output is owned".into()),
-    };
+    let mut first = Some(first);
+    assert!(matches!(owner.rollback_unpublished(&mut first), Err(AssociationError::ResidentUnavailable)));
+    owner.check_association(first.as_ref().ok_or("lost first handle")?).map_err(|e| format!("{e:?}"))?;
     assert!(owner.players[0].peer.as_ref().ok_or("peer")?.output_pending());
     // Synthetic fixture only: no real transport was created or released.
     owner.players[0].peer = None;
-    let stale = first.duplicate_for_stale_test();
-    owner.rollback_unpublished(first).map_err(|(_, e)| format!("{e:?}"))?;
+    let mut stale = Some(first.as_ref().ok_or("lost first handle")?.duplicate_for_stale_test());
+    owner.rollback_unpublished(&mut first).map_err(|e| format!("{e:?}"))?;
+    assert!(first.is_none());
     let second = owner.prepare_association(keys[0], 4).map_err(|e| format!("{e:?}"))?.commit().map_err(|e| format!("{e:?}"))?;
-    assert!(matches!(owner.check_association(&stale), Err(AssociationError::Stale)));
-    assert!(matches!(owner.rollback_unpublished(stale), Err((_, AssociationError::Stale))));
+    assert!(matches!(owner.check_association(stale.as_ref().ok_or("lost stale handle")?), Err(AssociationError::Stale)));
+    assert!(matches!(owner.rollback_unpublished(&mut stale), Err(AssociationError::Stale)));
+    assert!(stale.is_some());
     owner.check_association(&second).map_err(|e| format!("{e:?}"))?;
     assert_eq!((owner.association_generation, owner.subscriber_generation), (2, 3));
     owner.subscriber_generation = u64::MAX;
-    let second = match owner.rollback_unpublished(second) {
-        Err((handle, AssociationError::GenerationExhausted)) => handle,
-        _ => return Err("expected retained association on generation exhaustion".into()),
-    };
-    owner.check_association(&second).map_err(|e| format!("{e:?}"))?;
+    let mut second = Some(second);
+    assert!(matches!(owner.rollback_unpublished(&mut second), Err(AssociationError::GenerationExhausted)));
+    owner.check_association(second.as_ref().ok_or("lost second handle")?).map_err(|e| format!("{e:?}"))?;
     owner.subscriber_generation = 3;
-    owner.rollback_unpublished(second).map_err(|(_, e)| format!("{e:?}"))?;
+    owner.rollback_unpublished(&mut second).map_err(|e| format!("{e:?}"))?;
+    assert!(second.is_none());
+    assert!(matches!(owner.rollback_unpublished(&mut second), Err(AssociationError::Stale)));
+    assert!(second.is_none());
     assert_eq!(owner.subscriber_generation, 4);
     owner.association_generation = u64::MAX;
     assert!(matches!(owner.prepare_association(keys[0], 3), Err(AssociationError::GenerationExhausted)));

@@ -129,27 +129,21 @@ impl SharedAlphaOwner {
 
     /// Roll back only an association that has not acquired a peer or tracking
     /// custody. This is not connection closure, output settlement or retirement.
-    /// On failure return the same handle so its custody is not silently lost.
+    /// On failure the caller's option retains the same handle unchanged.
     #[cfg(test)]
-    pub(crate) fn rollback_unpublished(&mut self, handle: AssociationHandle)
-        -> Result<(), (AssociationHandle, AssociationError)> {
-        if let Err(error) = self.check_association(&handle) { return Err((handle, error)); }
-        let index = match self.players.iter().position(|p| p.identity == handle.player) {
-            Some(index) => index,
-            None => return Err((handle, AssociationError::Stale)),
-        };
+    pub(crate) fn rollback_unpublished(&mut self, custody: &mut Option<AssociationHandle>)
+        -> Result<(), AssociationError> {
+        let handle = custody.as_ref().ok_or(AssociationError::Stale)?;
+        self.check_association(handle)?;
+        let index = self.players.iter().position(|p| p.identity == handle.player).ok_or(AssociationError::Stale)?;
         if self.players[index].peer.is_some() || self.players[index].tracking.is_some() || self.players[index].mining_policy.is_some() {
-            return Err((handle, AssociationError::ResidentUnavailable));
+            return Err(AssociationError::ResidentUnavailable);
         }
-        let next_subscriber_generation = match self.subscriber_generation.checked_add(1) {
-            Some(next) => next,
-            None => return Err((handle, AssociationError::GenerationExhausted)),
-        };
-        if let Err(error) = self.bindings.revoke(handle.record.token) {
-            return Err((handle, AssociationError::Binding(error)));
-        }
+        let next_subscriber_generation = self.subscriber_generation.checked_add(1).ok_or(AssociationError::GenerationExhausted)?;
+        self.bindings.revoke(handle.record.token).map_err(AssociationError::Binding)?;
         self.players[index].association = None;
         self.subscriber_generation = next_subscriber_generation;
+        let _ = custody.take();
         Ok(())
     }
 }
