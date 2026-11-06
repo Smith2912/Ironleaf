@@ -36,6 +36,12 @@ class OsProxy:
 
 
 class SettlementRegression(unittest.TestCase):
+    def test_split_native_phase_order_is_required(self):
+        self.assertEqual(EXPECTED_PHASES, (
+            "supervision-models", "bootstrap", "native-build", "native-upstream-test",
+            "native-install", "native-provider", "feature-tests", "native-clippy",
+            "native-release", "config-startup"))
+
     @staticmethod
     def phase(label, code=0):
         return {"label": label, "exit": code, "stop_confirmed": True,
@@ -61,17 +67,17 @@ class SettlementRegression(unittest.TestCase):
                          "shutil": SimpleNamespace(which=lambda _: "synthetic-rustup"),
                          "canonical": __import__("receipt_logic").canonical,
                          "encode_settlement": encode_settlement, "inventory_digest": inventory_digest,
-                         "MIB": 1024**2, "COMMIT": EXPECTED_SOURCE, "TREE": EXPECTED_TREE,
+                         "START": __import__("time").monotonic(), "MIB": 1024**2, "COMMIT": EXPECTED_SOURCE, "TREE": EXPECTED_TREE,
                          "FILES": {}, "TESTS": (), "ENV": env, "events": events,
                          "console_bytes": 0, "phase": "initialization", "result_emitted": False,
                          "qualification_passed": False, "bookend": lambda: {"file": "c" * 40},
                          "sample": lambda: None, "check_mock_evidence": lambda *_: None}
 
-            def run(label, argv, seconds, cwd=None):
+            def run(label, argv, seconds, cwd=None, absolute_deadline=None):
                 if label in ("supervision-models", "bootstrap"):
                     events.append(self.phase(label))
                     return ""
-                self.assertEqual(label, "native-setup")
+                self.assertEqual(label, "native-build")
                 child = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", "raise SystemExit(23)"],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
                 events.append(dict(self.phase(label, child.returncode), primary_failure={"type": "RuntimeError"}))
@@ -87,7 +93,7 @@ class SettlementRegression(unittest.TestCase):
             parsed = parse_settlement(lines)
             self.assertEqual(parsed["status"], "FAIL")
             self.assertEqual([row["label"] for row in parsed["phases"]],
-                             ["supervision-models", "bootstrap", "native-setup"])
+                             ["supervision-models", "bootstrap", "native-build"])
             self.assertEqual(parsed["phases"][-1]["exit"], 23)
             self.assertIs(parsed["phases"][-1]["stop_confirmed"], True)
             self.assertIs(parsed["final"]["source_bookend_passed"], True)
@@ -169,7 +175,7 @@ class SettlementRegression(unittest.TestCase):
                         f"import sys; print('out'); print('err', file=sys.stderr); raise SystemExit({exit_code})"]
                 error_type = OSError if exit_code == 0 else RuntimeError
                 with patcher, self.assertRaises(error_type):
-                    namespace["run"]("native-setup", argv, 10)
+                    namespace["run"]("native-build", argv, 10)
                 row = events[0]
                 self.assertEqual(row["exit"], exit_code)
                 self.assertTrue(row["stop_confirmed"])

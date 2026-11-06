@@ -25,7 +25,7 @@ MIB = 1024**2
 TOTAL, EVIDENCE, FLOOR = 8192*MIB, 32*MIB, 512*MIB
 SOURCE = BASE = None
 ENV = os.environ.copy()
-START = time.monotonic()
+START = float(os.environ.get("IRONLEAF_CI_STEP_STARTED", time.monotonic()))
 events, known, ancestry = [], {}, {}
 console_bytes, result_emitted, qualification_passed = 0, False, False
 phase = "initialization"
@@ -307,11 +307,13 @@ def finalize_io(record, selector, handles, child):
         return errors[0]
     return None
 
-def run(label, argv, seconds, cwd=None):
+def run(label, argv, seconds, cwd=None, absolute_deadline=None):
     global console_bytes, phase, supervisor_identity
     cwd = SOURCE if cwd is None else cwd
     phase = label + ":resource-admission"
     sample(); require(headroom() >= 512*MIB, "512 MiB admission headroom unavailable")
+    if absolute_deadline is not None:
+        require(time.monotonic() < absolute_deadline, "whole-step deadline exhausted before launch")
     known.clear(); ancestry.clear(); beginning = time.monotonic(); last_sample = beginning-2
     supervisor_identity = launch_identity(processes())
     record = {"label": label, "argv": argv, "cwd": str(cwd), "logs": {}, "reader_eof": {"stdout": False, "stderr": False}, "readers_closed": False, "outputs_closed": False}
@@ -339,6 +341,8 @@ def run(label, argv, seconds, cwd=None):
         while selector.get_map() or peek_exit(child) is None:
             now = time.monotonic()
             require(now-beginning < seconds, f"{label} deadline exceeded")
+            if absolute_deadline is not None:
+                require(now < absolute_deadline, "whole-step deadline exceeded")
             owned_snapshot(processes(), group)
             if now-last_sample >= 2:
                 sample(); last_sample = now
@@ -415,6 +419,14 @@ def sanitize_build_environment(environment):
 
 def main():
     global SOURCE, BASE, phase
+    require(START <= time.monotonic() and time.monotonic() - START < 2340, "invalid or exhausted step start")
+    deadline = START + 2340  # Reserve 60 seconds of the 40-minute step for settlement.
+    def bounded(label, argv, seconds, cwd=None):
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "whole-step deadline exhausted")
+        result = run(label, argv, min(seconds, remaining), cwd, absolute_deadline=deadline)
+        require(time.monotonic() < deadline, "whole-step deadline exceeded during settlement")
+        return result
     require(sys.platform == "linux", "Linux required")
     require(all(hasattr(os, n) for n in ("waitid", "WNOWAIT", "pidfd_open")) and hasattr(signal, "pidfd_send_signal"), "Linux pidfd/nonreaping APIs required")
     require(signal.getsignal(signal.SIGCHLD) != signal.SIG_IGN, "child auto-reaping unsupported")
@@ -436,15 +448,16 @@ def main():
     try:
         for path, expected in FILES.items():
             require(hashlib.sha256((SOURCE / path).read_bytes()).hexdigest() == expected, "affected SHA mismatch: " + path)
-        run("supervision-models", [sys.executable, "-I", "-S", "-B", "-m", "unittest", "discover", "-v", "-s", str(Path(__file__).resolve().parent), "-p", "test_*_mock.py"], 60, BASE)
+        bounded("supervision-models", [sys.executable, "-I", "-S", "-B", "-m", "unittest", "discover", "-v", "-s", str(Path(__file__).resolve().parent), "-p", "test_*_mock.py"], 60, BASE)
         model_records = [event for event in events if event.get("label") == "supervision-models"]
         require(len(model_records) == 1, "ambiguous synthetic phase")
         check_mock_evidence(BASE / "evidence" / "supervision-models.stderr.log", model_records[0])
         launcher = shutil.which("rustup"); require(launcher, "existing rustup launcher required")
         ENV["STORAGE_RUSTUP_LAUNCHER"] = launcher
-        run("bootstrap", ["bash", str(Path(__file__).with_name("bootstrap_storage693886.sh"))], 900, BASE)
+        bounded("bootstrap", ["bash", str(Path(__file__).with_name("bootstrap_storage693886.sh"))], 900, BASE)
         ENV["CARGO_NET_OFFLINE"] = "true"
-        run("native-setup", ["bash", str(Path(__file__).with_name("bootstrap_openssl359.sh"))], 900, BASE)
+        for label, argument in (("native-build", "build"), ("native-upstream-test", "test"), ("native-install", "install")):
+            bounded(label, ["bash", str(Path(__file__).with_name("bootstrap_openssl359.sh")), argument], 900, BASE)
         prefix = BASE / "openssl"
         ENV.update(IRONLEAF_OPENSSL_359_PREFIX=str(prefix), OPENSSL_DIR=str(prefix), OPENSSL_NO_VENDOR="1", LD_LIBRARY_PATH=str(prefix / "lib"), OPENSSL_CONF="/dev/null", OPENSSL_MODULES=str(prefix / "lib/ossl-modules"))
         ENV["RUSTFLAGS"] = "-Dwarnings -C link-arg=-Wl,-rpath," + str(prefix / "lib")
@@ -460,7 +473,7 @@ def main():
             command = [cargo, *args]
             if label in ("native-provider", "feature-tests"):
                 command = [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("cargo_adapter.py")), *command]
-            run(label, command, min(1200, remaining))
+            bounded(label, command, min(1200, remaining))
             if label in ("native-provider", "feature-tests"):
                 records = [event for event in events if event.get("label") == label]
                 require(len(records) == 1, "ambiguous test phase")
@@ -468,7 +481,7 @@ def main():
                 accept(phase_bytes(BASE / "evidence" / (label + ".stdout.log"), records[0], label, "stdout"), expected, allow_filtered=True, exact_cases=True)
         ENV["IRONLEAF_ALLOWED_UUID"] = "01010101-0101-0101-0101-010101010101"
         ENV.pop("IRONLEAF_SESSION_ROOT", None); ENV.pop("IRONLEAF_SESSION_EPOCH", None); ENV.pop("IRONLEAF_YARD_PROFILE", None)
-        run("config-startup", [str(BASE / "target/x86_64-unknown-linux-gnu/release/ironleaf-railway-playtest"), "--check-config"], 10)
+        bounded("config-startup", [str(BASE / "target/x86_64-unknown-linux-gnu/release/ironleaf-railway-playtest"), "--check-config"], 10)
         records = [event for event in events if event.get("label") == "config-startup"]
         require(len(records) == 1, "ambiguous startup phase")
         startup = phase_bytes(BASE / "evidence/config-startup.stdout.log", records[0], "config-startup", "stdout")

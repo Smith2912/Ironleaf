@@ -2,7 +2,7 @@
 name: Ironleaf cefb0a native candidate qualification
 on:
   push:
-    branches: [codex/actions-native-cefb0a-sizefix-20261105]
+    branches: [codex/actions-native-cefb0a-split-20261105]
 permissions:
   contents: read
 concurrency:
@@ -42,10 +42,13 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
           python3 -I -S -B - <<'PYTHON'
-          import hashlib
+          import time
+          started = time.monotonic()
+          import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'da76b62966c6b81a1827593062f4c2b6c14a305f5b08aa8f374bb6b3423f3b81'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '7f27aedca72768ff648868bd54efb6f2846699122e884de8e6bcebe9cc25d3b2'
+          os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
+          runpy.run_path(str(p), run_name='__main__')
           PYTHON
-          python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
 # No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.

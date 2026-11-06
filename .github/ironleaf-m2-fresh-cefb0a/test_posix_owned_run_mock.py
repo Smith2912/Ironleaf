@@ -46,6 +46,12 @@ class OwnedRunTests(unittest.TestCase):
     def row(self):
         return next(item for item in self.mod.events if item.get("label") == "storage-tests")
 
+    def test_expired_whole_step_refuses_before_child_launch(self):
+        with self.assertRaisesRegex(RuntimeError, "whole-step deadline exhausted before launch"):
+            self.mod.run("expired", [sys.executable, "-c", "raise SystemExit(0)"], 10,
+                         absolute_deadline=time.monotonic() - 1)
+        self.assertEqual(self.mod.events, [])
+
     def test_zero_exit_actual_group_eof_and_raw_gate(self):
         script = ("import os; os.write(1,b'IRONLEAF_AB_TEST_LOG_BEGIN_V1\\n'); "
                   "os.write(1,b'     Running tests/shared_alpha_host.rs (/tmp/shared_alpha_host-abcdef01)\\n"
