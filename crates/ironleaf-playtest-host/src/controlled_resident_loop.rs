@@ -299,13 +299,15 @@ pub struct ConfigOnlyPreattached<'r, T: ironleaf_java::driver::BoundedTransport>
     pub(crate) native: crate::session_pipeline::TakenNativeCustody,
     pub(crate) arm: ReleaseArm,
     pub(crate) receiver: Option<ReleaseReceiver>,
+    pub(crate) pair_conflict: bool,
     pub(crate) resident: &'r mut ResidentSurvivalSession,
 }
 impl<T: ironleaf_java::driver::BoundedTransport> ConfigOnlyPreattached<'_, T> {
     /// Compare the real native resolver and reserved resident arm. This is
     /// local custody consistency, not authentication or peer delivery.
     pub fn is_consistent(&self) -> bool {
-        self.native.matches_configuration(&self.core)
+        !self.pair_conflict
+            && self.native.matches_configuration(&self.core)
             && self.native.matches_resident(self.resident)
             && self.resident.matches_reserved_release_arm(&self.arm)
             && self.receiver.as_ref().is_some_and(|receiver| receiver.matches_arm(&self.arm))
@@ -489,6 +491,7 @@ pub(crate) async fn run_one<'a, 'r>(
                 state.receiver = Some(receiver);
                 None
             } else {
+                state.pair_conflict = true;
                 Some(receiver)
             };
             ControlledResidentAttempt::ConfigurationRetained { state, extra_receiver }
