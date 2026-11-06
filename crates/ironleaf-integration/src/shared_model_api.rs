@@ -402,6 +402,72 @@ impl<'b> PreparedV2LoadingGuard<'b> {
     }
 }
 
+/// Opaque, uncommitted correction and frames of the same guarded initial heads.
+/// Dropping this value does not transfer output or alter correction custody.
+#[must_use = "drop leaves the guarded owner and initial heads unchanged"]
+pub struct PreparedV2Combined<'a> {
+    _correction: PreparedV2InitialCorrection<'a>,
+    _frames: [Vec<u8>; 3],
+    _count: usize,
+}
+
+#[derive(Debug)]
+pub enum PreparedV2CombinedError {
+    Frame(ironleaf_wire::WireError),
+    Correction(SharedOperationError),
+}
+
+#[cfg(test)]
+impl PreparedV2Combined<'_> {
+    pub(super) fn candidate_for_test(&self) -> crate::teleport_pending::PendingTeleport {
+        self._correction.candidate_for_test()
+    }
+    pub(super) fn frames_for_test(&self) -> &[Vec<u8>] {
+        &self._frames[..self._count]
+    }
+}
+
+impl PreparedV2LoadingGuard<'_> {
+    /// Preframe only the actual guarded heads, then stage the actual association's
+    /// correction. No output, commit, session or acknowledgement capability escapes.
+    pub fn prepare_initial_combined(
+        &mut self,
+    ) -> Result<PreparedV2Combined<'_>, PreparedV2CombinedError> {
+        self.prepare_combined_inner(ironleaf_wire::frame::FrameLimits {
+            maximum_body_bytes: 517,
+            maximum_length_prefix_bytes: 5,
+        })
+    }
+
+    fn prepare_combined_inner(
+        &mut self,
+        limits: ironleaf_wire::frame::FrameLimits,
+    ) -> Result<PreparedV2Combined<'_>, PreparedV2CombinedError> {
+        let mut frames = [Vec::new(), Vec::new(), Vec::new()];
+        let count = self.packets.len();
+        for (packet, frame) in self.packets.as_slice().iter().zip(frames.iter_mut()) {
+            *frame = ironleaf_wire::frame::encode_uncompressed(packet.id(), packet.bytes(), limits)
+                .map_err(PreparedV2CombinedError::Frame)?;
+        }
+        let correction = self
+            .prepare_initial_correction()
+            .map_err(PreparedV2CombinedError::Correction)?;
+        Ok(PreparedV2Combined {
+            _correction: correction,
+            _frames: frames,
+            _count: count,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn prepare_combined_with_limits_for_test(
+        &mut self,
+        limits: ironleaf_wire::frame::FrameLimits,
+    ) -> Result<PreparedV2Combined<'_>, PreparedV2CombinedError> {
+        self.prepare_combined_inner(limits)
+    }
+}
+
 /// One actual batch transfer. Dropping the receipt never settles its fence.
 #[must_use]
 pub struct SharedInitialBatchReceipt {

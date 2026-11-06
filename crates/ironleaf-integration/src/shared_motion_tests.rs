@@ -774,6 +774,19 @@ fn v2_initial_session_look_follows_exact_association_and_rollback() -> Result<()
         let mut guard = owner
             .prepare_v2_loading_guard(&first_handle)
             .map_err(|e| format!("{e:?}"))?;
+        let before_frames: Vec<Vec<u8>> = {
+            let heads = guard.prepare_frames().map_err(|e| format!("{e:?}"))?;
+            (0..heads.frame_count())
+                .map(|index| {
+                    heads
+                        .frame(index)
+                        .map(<[u8]>::to_vec)
+                        .ok_or("missing frame")
+                })
+                .collect::<Result<_, _>>()?
+        };
+        let before_count = guard.packet_count();
+        let before_lengths = guard.packet_lengths();
         let before = *guard.motion();
         let actor_revision = guard.actor_revision();
         let world_revision = guard.world_revision();
@@ -788,6 +801,28 @@ fn v2_initial_session_look_follows_exact_association_and_rollback() -> Result<()
             assert_eq!(candidate.world_revision(), world_revision);
             assert_eq!(candidate.id(), 1);
         }
+        assert!(
+            guard
+                .prepare_combined_with_limits_for_test(ironleaf_wire::frame::FrameLimits {
+                    maximum_body_bytes: 0,
+                    maximum_length_prefix_bytes: 5,
+                })
+                .is_err()
+        );
+        {
+            let combined = guard
+                .prepare_initial_combined()
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(combined.frames_for_test(), before_frames.as_slice());
+            let candidate = combined.candidate_for_test();
+            assert_eq!(candidate.motion_stamp(), Some(before));
+            assert_eq!(candidate.rotation(), [0.0; 2]);
+            assert_eq!(candidate.actor_revision(), actor_revision);
+            assert_eq!(candidate.world_revision(), world_revision);
+            assert_eq!(candidate.id(), 1);
+        }
+        assert_eq!(guard.packet_count(), before_count);
+        assert_eq!(guard.packet_lengths(), before_lengths);
         assert_eq!(*guard.motion(), before);
         assert_eq!(guard.actor_revision(), actor_revision);
         assert_eq!(guard.world_revision(), world_revision);
@@ -813,6 +848,13 @@ fn v2_initial_session_look_follows_exact_association_and_rollback() -> Result<()
         let mut second_guard = owner
             .prepare_v2_loading_guard(&second_handle)
             .map_err(|e| format!("{e:?}"))?;
+        {
+            let combined = second_guard
+                .prepare_initial_combined()
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(combined.candidate_for_test().id(), 1);
+            assert!(!combined.frames_for_test().is_empty());
+        }
         let prepared = second_guard
             .prepare_initial_correction()
             .map_err(|e| format!("{e:?}"))?;
