@@ -16,16 +16,40 @@ def verify_list(data, exe, case):
     if sum(1 for s in lines if s==b'1 test, 0 benchmarks') != 1: raise ValueError('invalid list count')
 
 
-def failure_diagnostics(data, reason):
-    # Allowlisted structure only: never emit compiler prose, snippets, paths,
-    # environment values or arbitrary child output. Bound both scan and output.
-    codes = re.findall(rb"(?m)^error\[(E[0-9]{4})\]:", data[:1024*1024])[:32]
-    plain = len(re.findall(rb"(?m)^error(?:\[[^\]\r\n]*\])?:", data[:1024*1024]))
+def failure_diagnostics(data, reason, status=None):
+    # Cargo stderr is merged with stdout. Expose only E-codes and locations
+    # exactly present in the pinned inventory, never arbitrary child text.
+    inventory = json.loads(Path(__file__).with_name('source_inventory.json').read_text())
+    paths = {e['path'].encode('ascii') for e in inventory['entries']
+             if re.fullmatch(r'crates/[A-Za-z0-9_./-]+\.rs', e['path'])}
+    records = []
+    pending = None
+    plain = 0
+    for line in data[:1024*1024].splitlines():
+        error = re.match(rb'^error(?:\[(E[0-9]{4})\])?:', line)
+        if error:
+            plain += 1
+            if pending is not None and len(records) < 32:
+                records.append((pending, None))
+            pending = error.group(1)
+            continue
+        if pending is not None:
+            loc = re.fullmatch(rb'\s*--> (crates/[A-Za-z0-9_./-]+\.rs):([1-9][0-9]{0,6}):([1-9][0-9]{0,6})\s*', line)
+            if loc and loc.group(1) in paths:
+                if len(records) < 32:
+                    records.append((pending, loc.groups()))
+                pending = None
+    if pending is not None and len(records) < 32:
+        records.append((pending, None))
     out = sys.stderr.buffer
+    status_text = 'unknown' if status is None else str(status)
     out.write(("IRONLEAF_FOCUSED_DISCOVERY_FAILURE reason=" + reason +
-               " error_lines=" + str(plain) + "\n").encode("ascii"))
-    for code in codes:
-        out.write(b"rustc_error_code=" + code + b"\n")
+               " status=" + status_text + " error_lines=" + str(plain) + "\n").encode("ascii"))
+    for code, location in records:
+        out.write(b"rustc_error_code=" + code)
+        if location is not None:
+            out.write(b" location=" + b":".join(location))
+        out.write(b"\n")
     out.flush()
 
 
@@ -50,8 +74,9 @@ def discover(cmd, limit=1024*1024):
     finally:
         child.stdout.close()
     raw = b''.join(chunks)
-    if child.wait()!=0:
-        failure_diagnostics(raw, "nonzero")
+    status = child.wait()
+    if status != 0:
+        failure_diagnostics(raw, "nonzero", status)
         return None
     return raw
 

@@ -27,14 +27,19 @@ class FocusedGateTests(unittest.TestCase):
   self.assertTrue(child.stdout.closed)
   child.wait.assert_not_called()
  def test_discovery_failure_emits_only_bounded_redacted_diagnostics(self):
-  for payload,limit,rc,reason in [(b"error[E0277]: token=secret-value\n",1024,1,b"nonzero"),(b"error[E0123]: secret-value\n"+b"x"*100,32,0,b"overflow")]:
-   child=mock.Mock();child.stdout=io.BytesIO(payload);child.wait.return_value=rc
+  payload=(b"error[E0277]: token=secret-value\n --> crates/ironleaf-integration/src/shared_motion.rs:19:23\n"
+           b"error[E0308]: private-value\n --> /secret/path.rs:8:4\n")
+  for data,limit,rc,reason in [(payload,1024,17,b"nonzero"),(payload+b"x"*100,110,0,b"overflow")]:
+   child=mock.Mock();child.stdout=io.BytesIO(data);child.wait.return_value=rc
    sink=mock.Mock();sink.buffer=io.BytesIO()
    with self.subTest(reason=reason),mock.patch.object(focused_adapter.subprocess,'Popen',return_value=child),mock.patch.object(focused_adapter.sys,'stderr',sink):
     self.assertIsNone(focused_adapter.discover(['fake'],limit=limit))
     output=sink.buffer.getvalue()
-    self.assertIn(reason,output);self.assertIn(b'rustc_error_code=E0',output)
-    self.assertNotIn(b'secret-value',output);self.assertLess(len(output),1024)
+    self.assertIn(reason,output);self.assertIn(b'rustc_error_code=E0277',output)
+    self.assertIn(b'crates/ironleaf-integration/src/shared_motion.rs:19:23',output)
+    self.assertNotIn(b'secret-value',output);self.assertNotIn(b'private-value',output);self.assertNotIn(b'/secret/',output)
+    self.assertIn(b'status=unknown' if reason==b'overflow' else b'status=17',output)
+    self.assertLess(len(output),1024)
    if reason==b'overflow':child.wait.assert_not_called()
    else:child.wait.assert_called_once()
  def test_discovery_exact_limit_and_eof_is_accepted(self):
