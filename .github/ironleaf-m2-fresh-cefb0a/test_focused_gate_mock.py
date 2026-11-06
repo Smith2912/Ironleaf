@@ -29,7 +29,7 @@ class FocusedGateTests(unittest.TestCase):
  def test_discovery_failure_emits_only_bounded_redacted_diagnostics(self):
   payload=(b"error[E0277]: token=secret-value\n --> crates/ironleaf-integration/src/shared_motion.rs:19:23\n"
            b"error[E0308]: private-value\n --> /secret/path.rs:8:4\n")
-  for data,limit,rc,reason in [(payload,1024,17,b"nonzero"),(payload+b"x"*100,110,0,b"overflow")]:
+  for data,limit,rc,reason in [(payload,1024,17,b"exit"),(payload+b"x"*100,110,0,b"overflow")]:
    child=mock.Mock();child.stdout=io.BytesIO(data);child.wait.return_value=rc
    sink=mock.Mock();sink.buffer=io.BytesIO()
    with self.subTest(reason=reason),mock.patch.object(focused_adapter.subprocess,'Popen',return_value=child),mock.patch.object(focused_adapter.sys,'stderr',sink):
@@ -42,6 +42,22 @@ class FocusedGateTests(unittest.TestCase):
     self.assertLess(len(output),1024)
    if reason==b'overflow':child.wait.assert_not_called()
    else:child.wait.assert_called_once()
+ def test_list_failure_classification_is_fail_closed(self):
+  self.assertEqual(focused_adapter.list_failure_kind(ValueError('missing or extra listed case')),'selector')
+  self.assertEqual(focused_adapter.list_failure_kind(ValueError('invalid list count')),'selector')
+  self.assertEqual(focused_adapter.list_failure_kind(ValueError('wrong or ambiguous list executable')),'protocol')
+ def test_discovery_spawn_and_signal_are_classified_without_child_text(self):
+  sink=mock.Mock();sink.buffer=io.BytesIO()
+  with mock.patch.object(focused_adapter.subprocess,'Popen',side_effect=OSError('secret-value')),mock.patch.object(focused_adapter.sys,'stderr',sink):
+   self.assertIsNone(focused_adapter.discover(['fake']))
+  self.assertIn(b'class=spawn status=unknown signal=unknown truncated=unknown timeout=unknown',sink.buffer.getvalue())
+  self.assertNotIn(b'secret-value',sink.buffer.getvalue())
+  child=mock.Mock();child.stdout=io.BytesIO(b'error[E0277]: secret-value\n');child.wait.return_value=-9
+  sink.buffer=io.BytesIO()
+  with mock.patch.object(focused_adapter.subprocess,'Popen',return_value=child),mock.patch.object(focused_adapter.sys,'stderr',sink):
+   self.assertIsNone(focused_adapter.discover(['fake']))
+  self.assertIn(b'class=signal status=-9 signal=9',sink.buffer.getvalue())
+  self.assertNotIn(b'secret-value',sink.buffer.getvalue())
  def test_discovery_exact_limit_and_eof_is_accepted(self):
   child=mock.Mock();child.stdout=io.BytesIO(b'x'*1024);child.wait.return_value=0
   with mock.patch.object(focused_adapter.subprocess,'Popen',return_value=child):

@@ -43,8 +43,12 @@ def failure_diagnostics(data, reason, status=None):
         records.append((pending, None))
     out = sys.stderr.buffer
     status_text = 'unknown' if status is None else str(status)
-    out.write(("IRONLEAF_FOCUSED_DISCOVERY_FAILURE reason=" + reason +
-               " status=" + status_text + " error_lines=" + str(plain) + "\n").encode("ascii"))
+    signal = -status if status is not None and status < 0 else None
+    signal_text = str(signal) if signal is not None else "none" if status is not None else "unknown"
+    truncated = "yes" if reason == "overflow" else "no" if status is not None else "unknown"
+    out.write(("IRONLEAF_FOCUSED_DISCOVERY_FAILURE class=" + reason +
+               " status=" + status_text + " signal=" + signal_text +
+               " truncated=" + truncated + " timeout=unknown error_lines=" + str(plain) + "\n").encode("ascii"))
     for code, location in records:
         out.write(b"rustc_error_code=" + code)
         if location is not None:
@@ -53,13 +57,21 @@ def failure_diagnostics(data, reason, status=None):
     out.flush()
 
 
+def list_failure_kind(error):
+    return "selector" if str(error) in ("missing or extra listed case", "invalid list count") else "protocol"
+
+
 def discover(cmd, limit=1024*1024):
     # A pipe makes the cap active even for unlinked or anonymous files.  On
     # overflow, close the reader and return without reaping: the outer owned
     # supervisor keeps its session-leader identity and stops all descendants.
-    child=subprocess.Popen([*cmd, '--list'], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           close_fds=True, bufsize=0)
+    try:
+        child=subprocess.Popen([*cmd, '--list'], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               close_fds=True, bufsize=0)
+    except OSError:
+        failure_diagnostics(b"", "spawn")
+        return None
     chunks=[]; total=0
     try:
         while True:
@@ -76,7 +88,7 @@ def discover(cmd, limit=1024*1024):
     raw = b''.join(chunks)
     status = child.wait()
     if status != 0:
-        failure_diagnostics(raw, "nonzero", status)
+        failure_diagnostics(raw, "signal" if status < 0 else "exit", status)
         return None
     return raw
 
@@ -90,7 +102,11 @@ def main():
         cmd=[sys.argv[1],'test','-p',r['package'],*r['target'],'--locked','--offline','-j1',r['case'],'--','--exact']
         raw=discover(cmd)
         if raw is None:return 1
-        verify_list(raw,r['exe'],r['case'])
+        try:
+            verify_list(raw,r['exe'],r['case'])
+        except ValueError as error:
+            failure_diagnostics(raw, list_failure_kind(error), 0)
+            return 1
         out.write(f'IRONLEAF_FOCUSED_LIST {i}\n'.encode());out.write(raw);out.write(f'IRONLEAF_FOCUSED_TEST {i}\n'.encode());out.flush()
         p=subprocess.Popen([*cmd,'--test-threads=1'],stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,close_fds=True)
         rc=p.wait()
