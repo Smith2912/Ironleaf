@@ -438,7 +438,7 @@ struct ConnectionCore<T: CandidateTransport> {
 }
 /// Owned inputs; the exact fence and transport remain together on all refusals.
 struct CoreOnlyBuildState<T: BoundedTransport> {
-    transport: T,
+    transport: Option<T>,
     configuration: ConfigurationExchange,
     policy: SessionPolicy,
     deadline: Instant,
@@ -480,7 +480,7 @@ impl<T: BoundedTransport> VacantFencedCore<T> {
     /// Fill the existing allocation without an allocation or fallible operation.
     pub fn fill(mut self, input: FencedCoreInputs<T>) -> FilledFencedCore<T> {
         let FencedCoreInputs { transport, configuration, policy, deadline, tail, plan, fence } = input;
-        *self.slot = Some(CoreOnlyBuildState { transport, configuration, policy, deadline,
+        *self.slot = Some(CoreOnlyBuildState { transport: Some(transport), configuration, policy, deadline,
             tail, plan, fence, input: Vec::new(), output: Vec::new(), control: None });
         FilledFencedCore { slot: self.slot }
     }
@@ -521,14 +521,22 @@ impl<T: BoundedTransport> FilledFencedCore<T> {
         let Some(mut state) = self.slot.take() else {
             return Err(CoreOnlyBuildFailure { slot: self.slot, error: DiagnosticError::InvalidInitialState });
         };
+        let transport = match state.transport.take() {
+            Some(transport) => transport,
+            None => {
+                *self.slot = Some(state);
+                return Err(CoreOnlyBuildFailure { slot: self.slot, error: DiagnosticError::Closed });
+            }
+        };
         let control = match state.control.take() {
             Some(control) => control,
             None => {
+                state.transport = Some(transport);
                 *self.slot = Some(state);
                 return Err(CoreOnlyBuildFailure { slot: self.slot, error: DiagnosticError::InvalidInitialState });
             }
         };
-        let CoreOnlyBuildState { transport, configuration, policy, deadline, tail: _, plan,
+        let CoreOnlyBuildState { transport: _, configuration, policy, deadline, tail: _, plan,
             fence, input, output, control: _ } = state;
         let bytes = input.len();
         Ok(ConfigurationOnly { core: ConnectionCore {
@@ -551,6 +559,12 @@ impl<T: BoundedTransport> FilledFencedCore<T> {
 }
 impl<T: BoundedTransport> CoreOnlyBuildFailure<T> {
     pub fn error(&self) -> &DiagnosticError { &self.error }
+    /// Locally drop the retained transport once; all host inputs, fence and
+    /// partial buffers remain here. This proves neither closure nor delivery.
+    pub fn stop_local(&mut self, resolver: &HostTerminalResolver) -> bool {
+        if !self.matches_terminal_resolver(resolver) { return false; }
+        self.slot.as_mut().as_mut().and_then(|state| state.transport.take()).is_some()
+    }
     /// Compare only the actual retained host fence and resolver identity.
     pub fn matches_terminal_resolver(&self, resolver: &HostTerminalResolver) -> bool {
         self.slot.as_ref().as_ref().is_some_and(|state| Arc::ptr_eq(&state.fence.identity, &resolver.identity))

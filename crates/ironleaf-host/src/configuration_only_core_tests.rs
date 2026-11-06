@@ -82,9 +82,14 @@ fn invalid_tail_or_missing_plan_retains_actual_inputs() -> Result<(), String> {
         let plan = if plan { Some(GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?) } else { None };
         let state = VacantFencedCore::reserve().fill(FencedCoreInputs { transport: Script, configuration: exchange()?, policy: SessionPolicy::Diagnostic,
             deadline: Instant::now() + Duration::from_secs(10), tail, plan, fence });
-        let failure = match state.prepare() { Err(f) => f, Ok(_) => return Err("invalid input accepted".into()) };
+        let mut failure = match state.prepare() { Err(f) => f, Ok(_) => return Err("invalid input accepted".into()) };
         assert!(Arc::ptr_eq(&failure.slot.as_ref().as_ref().ok_or("lost state")?.fence.identity, &resolver.identity));
         assert!(failure.slot.as_ref().as_ref().ok_or("lost state")?.input.is_empty());
+        let (_, wrong) = host_terminal_pair();
+        assert!(!failure.stop_local(&wrong));
+        assert!(failure.stop_local(&resolver));
+        assert!(!failure.stop_local(&resolver));
+        assert!(failure.matches_terminal_resolver(&resolver));
     }
     Ok(())
 }
