@@ -2,7 +2,7 @@
 use ironleaf_model::ChunkPos;
 use ironleaf_world::{
     density_program::{DensityNode, DensityProgram},
-    normal_density_corners::{sample_normal_corners, CornerError, CornerLimits},
+    normal_density_corners::{CornerError, CornerLimits, sample_normal_corners},
     unadjusted_normal_construction::ConstructionCredits,
     unadjusted_normalization::UnadjustedNormalizationPlan,
     world_random_state::{

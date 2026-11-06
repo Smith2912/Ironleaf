@@ -4,7 +4,7 @@
 use crate::{
     density_program::{BoundDensityProgram, DensityError},
     normal_block_interpolation::{
-        InterpolationError, SuppliedNormal4x8Corners, NORMAL_CORNER_COUNT,
+        InterpolationError, NORMAL_CORNER_COUNT, SuppliedNormal4x8Corners,
     },
 };
 use ironleaf_model::ChunkPos;
