@@ -1338,7 +1338,14 @@ impl SharedAlphaOwner {
     /// Retains the actual v2 store and receipt. Mutation remains frozen until
     /// trusted cadence and policy-bound loading are connected.
     pub fn resume_v2(bundle: ResumeBundleV2) -> Result<Self, Box<SharedResumeV2Failure>> {
-        match Self::prepare_resume(&bundle.record().record, bundle.generation(), MAX_PLAYERS) {
+        Self::resume_v2_with_limit(bundle, MAX_PLAYERS)
+    }
+
+    fn resume_v2_with_limit(
+        bundle: ResumeBundleV2,
+        maximum_players: usize,
+    ) -> Result<Self, Box<SharedResumeV2Failure>> {
+        match Self::prepare_resume(&bundle.record().record, bundle.generation(), maximum_players) {
             Ok(prepared) => Ok(Self::from_prepared(SharedOwnerBundle::V2(bundle), prepared, true)),
             Err(error) => Err(Box::new(SharedResumeV2Failure { bundle, error })),
         }
