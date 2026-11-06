@@ -8,6 +8,11 @@ def main():
     if len(sys.argv)!=2: return 64
     cargo=sys.argv[1]
     data=json.loads(Path(__file__).with_name('batches.json').read_text())
+    # Imported after module initialization to avoid the framing-module cycle.
+    from batch_gate import accept_batch
+    from cargo_adapter import BEGIN as CARGO_BEGIN, END as CARGO_END
+    from log_acceptance import InvalidLog, MAX_BYTES
+    maximum = MAX_BYTES - len(CARGO_BEGIN) - len(CARGO_END) - 2
     out=sys.stdout.buffer
     class Interrupted(Exception):
         def __init__(self, sig): self.sig=sig
@@ -22,9 +27,20 @@ def main():
             if b['filter']: cmd.append(b['filter'])
             cmd += ['--','--test-threads=1']
             if b['exact']: cmd.append('--exact')
-            child=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,close_fds=True)
+            child=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,close_fds=True)
+            block=bytearray()
+            try:
+                while True:
+                    chunk=child.stdout.read1(65536)
+                    if not chunk: break
+                    if len(block)+len(chunk)>maximum: return 65
+                    block.extend(chunk);out.write(chunk);out.flush()
+            finally:
+                child.stdout.close()
             rc=child.wait()
             if rc: return rc if rc>0 else 128-rc
+            try: accept_batch(bytes(block), b)
+            except InvalidLog: return 65
             out.write(f'IRONLEAF_BATCH_END {i} exit=0\n'.encode());out.flush()
         out.write(END);out.flush();return 0
     except Interrupted as e: return 128+e.sig

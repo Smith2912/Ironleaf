@@ -2,7 +2,7 @@
 name: Ironleaf shared source selected qualification
 on:
   push:
-    branches: [codex/actions-shared-7a8-20261106]
+    branches: [codex/actions-shared-7a8-repair-20261106]
 permissions:
   contents: read
 concurrency:
@@ -45,7 +45,7 @@ jobs:
           import hashlib
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'a5f93b826b7a7ab478c7809db6e01d31f520d87a904c8d86875d236e7c5f3fb3'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '98a74f7a2ce35456219555813deba13fe1c9d248795749699e26b1edcb39ec58'
           PYTHON
           python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
 # No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.

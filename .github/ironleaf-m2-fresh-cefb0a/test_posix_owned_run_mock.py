@@ -84,7 +84,7 @@ sys.exit(71)
         fake.chmod(0o700)
         self.mod.run("storage-tests", [sys.executable, "-I", "-S", "-B", str(HERE / "batch_adapter.py"), str(fake)], 20)
         raw = phase_bytes(self.base / "evidence/storage-tests.stdout.log", self.row(), "storage-tests", "stdout")
-        self.assertEqual(accept_batches(raw, manifest['batches']), 79)
+        self.assertEqual(accept_batches(raw, manifest['batches']), 77)
 
     def test_shared_console_cap_fails_and_group_stops(self):
         self.mod.console_bytes = 30 * self.mod.MIB - 1

@@ -1,1 +1,1 @@
-Draft based on 18ca4797 automation with exact 7a8add source pin and tracker selector updates. Independent source and effect review required before any admission.
+Source-only successor of 49b2c832: exact nested owner selectors, per-batch fail-fast validation and native-http allocator cases deferred for separate OpenSSL qualification. Independent source/effect review required before admission.

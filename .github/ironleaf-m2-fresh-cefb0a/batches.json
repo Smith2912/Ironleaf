@@ -436,108 +436,108 @@
       "exact": true,
       "exe": "ironleaf_integration",
       "cases": [
-        "shared_alpha_owner::tests::paired_model_permit_checks_owner_and_loading_but_refuses_missing_policy"
+        "shared_alpha_owner::bundle_integration_tests::paired_model_permit_checks_owner_and_loading_but_refuses_missing_policy"
       ],
       "target": [
         "--lib"
       ],
-      "filter": "shared_alpha_owner::tests::paired_model_permit_checks_owner_and_loading_but_refuses_missing_policy"
+      "filter": "shared_alpha_owner::bundle_integration_tests::paired_model_permit_checks_owner_and_loading_but_refuses_missing_policy"
     },
     {
       "package": "ironleaf-integration",
       "exact": true,
       "exe": "ironleaf_integration",
       "cases": [
-        "shared_alpha_owner::tests::declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic"
+        "shared_alpha_owner::bundle_integration_tests::declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic"
       ],
       "target": [
         "--lib"
       ],
-      "filter": "shared_alpha_owner::tests::declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic"
+      "filter": "shared_alpha_owner::bundle_integration_tests::declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic"
     },
     {
       "package": "ironleaf-integration",
       "exact": true,
       "exe": "ironleaf_integration",
       "cases": [
-        "shared_alpha_owner::tests::pending_association_is_local_rollback_safe_and_stale_checked"
+        "shared_alpha_owner::bundle_integration_tests::pending_association_is_local_rollback_safe_and_stale_checked"
       ],
       "target": [
         "--lib"
       ],
-      "filter": "shared_alpha_owner::tests::pending_association_is_local_rollback_safe_and_stale_checked"
+      "filter": "shared_alpha_owner::bundle_integration_tests::pending_association_is_local_rollback_safe_and_stale_checked"
     },
     {
       "package": "ironleaf-integration",
       "exact": true,
       "exe": "ironleaf_integration",
       "cases": [
-        "shared_alpha_owner::tests::shared_motion_read_reuses_validated_retained_projection_without_advancing"
+        "shared_alpha_owner::bundle_integration_tests::shared_motion_read_reuses_validated_retained_projection_without_advancing"
       ],
       "target": [
         "--lib"
       ],
-      "filter": "shared_alpha_owner::tests::shared_motion_read_reuses_validated_retained_projection_without_advancing"
+      "filter": "shared_alpha_owner::bundle_integration_tests::shared_motion_read_reuses_validated_retained_projection_without_advancing"
     },
     {
       "package": "ironleaf-integration",
       "exact": true,
       "exe": "ironleaf_integration",
       "cases": [
-        "shared_alpha_owner::tests::private_shared_peer_codec_capacity_refuses_before_model_commit"
+        "shared_alpha_owner::bundle_integration_tests::private_shared_peer_codec_capacity_refuses_before_model_commit"
       ],
       "target": [
         "--lib"
       ],
-      "filter": "shared_alpha_owner::tests::private_shared_peer_codec_capacity_refuses_before_model_commit"
+      "filter": "shared_alpha_owner::bundle_integration_tests::private_shared_peer_codec_capacity_refuses_before_model_commit"
     },
     {
       "package": "ironleaf-integration",
       "exact": true,
       "exe": "ironleaf_integration",
       "cases": [
-        "shared_alpha_owner::tests::private_decoded_drag_stages_then_distributes_without_touching_other_player"
+        "shared_alpha_owner::bundle_integration_tests::private_decoded_drag_stages_then_distributes_without_touching_other_player"
       ],
       "target": [
         "--lib"
       ],
-      "filter": "shared_alpha_owner::tests::private_decoded_drag_stages_then_distributes_without_touching_other_player"
+      "filter": "shared_alpha_owner::bundle_integration_tests::private_decoded_drag_stages_then_distributes_without_touching_other_player"
     },
     {
       "package": "ironleaf-integration",
       "exact": true,
       "exe": "ironleaf_integration",
       "cases": [
-        "shared_alpha_owner::tests::private_shared_close_busy_then_returns_cursor_without_touching_other_peer"
+        "shared_alpha_owner::bundle_integration_tests::private_shared_close_busy_then_returns_cursor_without_touching_other_peer"
       ],
       "target": [
         "--lib"
       ],
-      "filter": "shared_alpha_owner::tests::private_shared_close_busy_then_returns_cursor_without_touching_other_peer"
+      "filter": "shared_alpha_owner::bundle_integration_tests::private_shared_close_busy_then_returns_cursor_without_touching_other_peer"
     },
     {
       "package": "ironleaf-integration",
       "exact": true,
       "exe": "ironleaf_integration",
       "cases": [
-        "shared_alpha_owner::tests::synthetic_two_recipient_drop_preserves_custody_when_mining_owner_missing"
+        "shared_alpha_owner::bundle_integration_tests::synthetic_two_recipient_drop_preserves_custody_when_mining_owner_missing"
       ],
       "target": [
         "--lib"
       ],
-      "filter": "shared_alpha_owner::tests::synthetic_two_recipient_drop_preserves_custody_when_mining_owner_missing"
+      "filter": "shared_alpha_owner::bundle_integration_tests::synthetic_two_recipient_drop_preserves_custody_when_mining_owner_missing"
     },
     {
       "package": "ironleaf-integration",
       "exact": true,
       "exe": "ironleaf_integration",
       "cases": [
-        "shared_alpha_owner::tests::synthetic_held_cursor_drop_only_resyncs_initiator"
+        "shared_alpha_owner::bundle_integration_tests::synthetic_held_cursor_drop_only_resyncs_initiator"
       ],
       "target": [
         "--lib"
       ],
-      "filter": "shared_alpha_owner::tests::synthetic_held_cursor_drop_only_resyncs_initiator"
+      "filter": "shared_alpha_owner::bundle_integration_tests::synthetic_held_cursor_drop_only_resyncs_initiator"
     },
     {
       "package": "ironleaf-integration",
@@ -551,22 +551,6 @@
         "--lib"
       ],
       "filter": "shared_peer_profile::tests::"
-    },
-    {
-      "package": "ironleaf-playtest-host",
-      "exact": false,
-      "exe": "ironleaf_playtest_host",
-      "cases": [
-        "session_pipeline::connection_generation_tests::generation_never_wraps_or_reuses_after_exhaustion",
-        "session_pipeline::connection_generation_tests::concurrent_allocations_are_distinct"
-      ],
-      "target": [
-        "--lib"
-      ],
-      "filter": "session_pipeline::connection_generation_tests::",
-      "features": [
-        "native-http"
-      ]
     }
   ],
   "source": "7a8add5d6dc16e2ba7bcb2c328ccfdbc2f32b878"
