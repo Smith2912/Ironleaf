@@ -1094,14 +1094,20 @@ enum ConfigurationHandoff {
 // This owner stays outside the supervised ACK future. The future only borrows
 // it and returns the consumed ACK length, never an owner or transport.
 struct NativeTransferCapsule<'a, A: ironleaf_host::session_authority::SessionAuthority> {
-    transport: BoundedEncryptedTransport<'a>,
+    ack_owner: Box<NativeAckOwner<'a>>,
     configuration: ConfigurationExchange,
     bootstrap: CandidateBootstrap<A>,
     fence: ironleaf_host::diagnostic_connection::HostTerminalFence,
     handoff: ConfigurationHandoff,
-    transfer: AckTransfer,
     deadline: std::time::Instant,
     uuid: [u8; 16],
+}
+// One actual same-session owner for all ACK bytes and offsets. The native
+// receiver/resolver remains in this transport until its one-shot transfer.
+// This is allocated before ACK I/O; allocation failure may abort.
+struct NativeAckOwner<'a> {
+    transport: BoundedEncryptedTransport<'a>,
+    transfer: AckTransfer,
 }
 struct AckTransfer {
     frame: Vec<u8>,
@@ -1172,7 +1178,9 @@ async fn acknowledge_retained_transfer(
 }
 impl<A: ironleaf_host::session_authority::SessionAuthority> NativeTransferCapsule<'_, A> {
     async fn acknowledged(&mut self) -> Result<usize, AdmissionError> {
-        acknowledge_retained_transfer(&mut self.transport, &mut self.transfer, self.uuid).await
+        let ack_owner = &mut *self.ack_owner;
+        acknowledge_retained_transfer(&mut ack_owner.transport, &mut ack_owner.transfer, self.uuid)
+            .await
     }
 }
 
@@ -1298,17 +1306,19 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
         failure_witness: TransportFailureWitness::default(),
     };
     let mut capsule = NativeTransferCapsule {
-        transport,
+        ack_owner: Box::new(NativeAckOwner {
+            transport,
+            transfer: AckTransfer {
+                frame,
+                written: 0,
+                ack: [0; SEGMENT],
+                ack_len: 0,
+            },
+        }),
         configuration,
         bootstrap,
         fence,
         handoff,
-        transfer: AckTransfer {
-            frame,
-            written: 0,
-            ack: [0; SEGMENT],
-            ack_len: 0,
-        },
         deadline,
         uuid,
     };
@@ -1324,15 +1334,15 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
         capsule.acknowledged().await
     };
     let NativeTransferCapsule {
-        transport,
+        ack_owner,
         configuration,
         bootstrap,
         fence,
         handoff,
-        transfer,
         deadline,
         uuid,
     } = capsule;
+    let NativeAckOwner { transport, transfer } = *ack_owner;
     let AckTransfer {
         frame,
         written,
