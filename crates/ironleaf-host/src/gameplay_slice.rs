@@ -411,6 +411,17 @@ struct BuildControlled {
     recovery_open: Option<ironleaf_integration::peer_inventory::RecoveryOpen>,
     player_entity: i32,
 }
+/// Internal construction refusal retains the exact authority. No public
+/// authority extraction or release is provided by this stage.
+pub(crate) struct GameplayBuildFailure<A: SessionAuthority> {
+    authority: A,
+    error: GameplaySliceError,
+}
+impl<A: SessionAuthority> GameplayBuildFailure<A> {
+    pub(crate) fn into_parts(self) -> (GameplaySliceError, A) {
+        (self.error, self.authority)
+    }
+}
 use ironleaf_integration::peer_inventory::HostPeerProtocol as PeerProtocol;
 #[derive(Debug)]
 pub struct GameplaySlice<A: SessionAuthority = OwnedSliceAuthority> {
@@ -544,6 +555,17 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         limits: GameplaySliceLimits,
         player_entity: i32,
     ) -> Result<Self, GameplaySliceError> {
+        Self::new_controlled_motion_lossless(host, bindings, wire, limits, player_entity)
+            .map_err(|failure| failure.error)
+    }
+    pub(crate) fn new_controlled_motion_lossless(
+        host: A,
+        bindings: FiniteSurvivalBindings,
+        wire: MenuWireDeclaration,
+        limits: GameplaySliceLimits,
+        player_entity: i32,
+    ) -> Result<Self, GameplayBuildFailure<A>> {
+        let prepared = (|| -> Result<_, GameplaySliceError> {
         host.check_mutation().map_err(authority_motion)?;
         if player_entity <= 0 {
             return Err(GameplaySliceError::Mapping);
@@ -603,24 +625,18 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         } else {
             None
         };
-        let owner = Self::build_mode(
-            host,
-            mapping,
-            limits,
+        Ok((mapping, progress, snapshot, tick, binding, recovery_open))
+        })();
+        let (mapping, progress, snapshot, tick, binding, recovery_open) = match prepared {
+            Ok(value) => value,
+            Err(error) => return Err(GameplayBuildFailure { authority: host, error }),
+        };
+        Self::build_mode_lossless(
+            host, mapping, limits,
             Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
-            Some(progress),
-            None,
-            BuildControlled {
-                controlled: Some(ControlledProtocol {
-                    binding,
-                    bindings,
-                    wire,
-                }),
-                recovery_open,
-                player_entity,
-            },
-        )?;
-        Ok(owner)
+            Some(progress), None,
+            BuildControlled { controlled: Some(ControlledProtocol { binding, bindings, wire }), recovery_open, player_entity },
+        )
     }
     fn controlled_projection(&self) -> Result<ControlledMenuProjection, GameplaySliceError> {
         let controlled = self
@@ -740,11 +756,20 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         tool: Option<ToolProjection>,
         configuration: BuildControlled,
     ) -> Result<Self, GameplaySliceError> {
-        let BuildControlled {
-            controlled,
-            recovery_open,
-            player_entity,
-        } = configuration;
+        Self::build_mode_lossless(host, mapping, limits, locomotion, mining, tool, configuration)
+            .map_err(|failure| failure.error)
+    }
+    fn build_mode_lossless(
+        host: A,
+        mapping: GameplayMapping,
+        limits: GameplaySliceLimits,
+        locomotion: Locomotion,
+        mining: Option<ironleaf_integration::mining_progress::MiningProgress>,
+        tool: Option<ToolProjection>,
+        configuration: BuildControlled,
+    ) -> Result<Self, GameplayBuildFailure<A>> {
+        let BuildControlled { controlled, recovery_open, player_entity } = configuration;
+        let prepared = (|| -> Result<PeerProtocol, GameplaySliceError> {
         Self::validate_mapping(&host, mapping)?;
         let initialization =
             ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(recovery_open)
@@ -784,6 +809,12 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     limits.gameplay,
                 )
                 .map_err(legacy_peer_error)?
+        };
+        Ok(peer)
+        })();
+        let peer = match prepared {
+            Ok(peer) => peer,
+            Err(error) => return Err(GameplayBuildFailure { authority: host, error }),
         };
         let owner = Self {
             host,

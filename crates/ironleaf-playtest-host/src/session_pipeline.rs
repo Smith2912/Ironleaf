@@ -14,7 +14,7 @@ use ironleaf_java::{
 };
 use ironleaf_wire::frame::{FrameLimits, decode_uncompressed, encode_uncompressed};
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -122,11 +122,233 @@ fn acknowledged_prefix(bytes: &[u8]) -> Result<Option<usize>, AdmissionError> {
 #[path = "native_output_custody.rs"]
 pub(crate) mod native_output_custody;
 
+enum ClosedNativeOutput {
+    Captured(native_output_custody::NativeOutputState),
+    Unavailable { _receiver: native_output_custody::NativeOutputReceiver, generation: Option<u64> },
+    Missing,
+}
+/// Moved once from the exact transport; metadata is historical, not authority.
+#[must_use = "native receiver and resolver must remain in custody"]
+pub struct TakenNativeCustody {
+    receiver: native_output_custody::NativeOutputReceiver,
+    resolver: ironleaf_host::diagnostic_connection::HostTerminalResolver,
+    generation: Option<u64>,
+    identity: Option<[u8; 16]>,
+}
+/// Native admission before the fenced handoff may refuse without a bundle;
+/// after the handoff boundary, the actual unstarted host and native pair stay
+/// together. The authority type may retain a resident borrow.
+#[must_use = "unstarted native custody must remain owned"]
+pub struct UnstartedNativeCustody<A: ironleaf_host::session_authority::SessionAuthority> {
+    host: ironleaf_host::diagnostic_connection::FrozenUnstartedHost<A>,
+    taken: Option<TakenNativeCustody>,
+    preauth_resolver: Option<ironleaf_host::diagnostic_connection::HostTerminalResolver>,
+    reason: Option<AdmissionError>,
+    login_frame: Vec<u8>,
+    login_written: usize,
+    credit_snapshot: Option<(usize, usize)>,
+}
+impl<A: ironleaf_host::session_authority::SessionAuthority> std::fmt::Debug for UnstartedNativeCustody<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnstartedNativeCustody").field("retained_counts", &self.host.retained_counts())
+            .field("pair_retained", &(self.taken.is_some() || self.preauth_resolver.is_some()))
+            .field("pair_matches", &(self.taken.as_ref().is_some_and(|taken| self.host.matches_terminal_resolver(&taken.resolver)) || self.preauth_resolver.as_ref().is_some_and(|resolver| self.host.matches_terminal_resolver(resolver))))
+            .field("reason", &self.reason)
+            .field("login_frame_len", &self.login_frame.len()).field("login_written", &self.login_written)
+            .field("credit_snapshot", &self.credit_snapshot).finish_non_exhaustive()
+    }
+}
+/// The real configuration and controlled construction stage remain owned on refusal.
+#[must_use]
+pub struct ControlledBootstrapCustody<A: ironleaf_host::session_authority::SessionAuthority> {
+    configuration: ConfigurationExchange,
+    plan: crate::assembly::ControlledConnectionPlan,
+    expected_configuration: GuardedConfigurationPlan,
+    stage: ControlledBootstrapStage<A>,
+    credits_cells: usize,
+    credits_comparisons: usize,
+}
+enum ControlledBootstrapStage<A: ironleaf_host::session_authority::SessionAuthority> {
+    BindingRefused(A),
+    Constructor(Box<ironleaf_host::candidate_bootstrap::ControlledBootstrapFailure<A>>),
+}
+impl<A: ironleaf_host::session_authority::SessionAuthority> std::fmt::Debug for ControlledBootstrapCustody<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_struct("ControlledBootstrapCustody");
+        debug.field("configuration_initial", &self.configuration.is_initial_output_boundary())
+            .field("maximum_bytes", &self.plan.limits.maximum_bytes)
+            .field("expected_configuration_lengths", &self.expected_configuration.retained_lengths())
+            .field("credits_cells", &self.credits_cells)
+            .field("credits_comparisons", &self.credits_comparisons);
+        match &self.stage {
+            ControlledBootstrapStage::BindingRefused(authority) => {
+                debug.field("binding_refused_policy", &authority.policy().label());
+            }
+            ControlledBootstrapStage::Constructor(failure) => {
+                debug.field("constructor_refusal", failure);
+            }
+        }
+        debug.finish_non_exhaustive()
+    }
+}
+#[must_use]
+pub struct ControlledPreAuthorityCustody {
+    configuration: ConfigurationExchange,
+    plan: crate::assembly::ControlledConnectionPlan,
+    arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+    error: AdmissionError,
+    credits_cells: usize,
+    credits_comparisons: usize,
+}
+pub(crate) fn retain_controlled_pre_authority(
+    configuration: ConfigurationExchange,
+    plan: crate::assembly::ControlledConnectionPlan,
+    arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+    error: AdmissionError,
+    credits: &ironleaf_integration::section_projection::ProjectionCredits,
+) -> ControlledPreAuthorityCustody {
+    ControlledPreAuthorityCustody { configuration, plan, arm, error,
+        credits_cells: credits.cells, credits_comparisons: credits.comparisons }
+}
+impl std::fmt::Debug for ControlledPreAuthorityCustody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlledPreAuthorityCustody")
+            .field("configuration_initial", &self.configuration.is_initial_output_boundary())
+            .field("arm_retained", &self.arm.is_some())
+            .field("error", &self.error)
+            .field("credits_cells", &self.credits_cells)
+            .field("credits_comparisons", &self.credits_comparisons)
+            .field("maximum_bytes", &self.plan.limits.maximum_bytes)
+            .finish_non_exhaustive()
+    }
+}
+#[must_use]
+pub struct ControlledArmBorrowCustody<'r> {
+    configuration: ConfigurationExchange,
+    plan: crate::assembly::ControlledConnectionPlan,
+    expected_configuration: GuardedConfigurationPlan,
+    failure: crate::survival_session::ResidentArmBorrowFailure<'r>,
+    credits_cells: usize,
+    credits_comparisons: usize,
+}
+impl std::fmt::Debug for ControlledArmBorrowCustody<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlledArmBorrowCustody")
+            .field("configuration_initial", &self.configuration.is_initial_output_boundary())
+            .field("maximum_bytes", &self.plan.limits.maximum_bytes)
+            .field("expected_configuration_lengths", &self.expected_configuration.retained_lengths())
+            .field("failure_error", &self.failure.error())
+            .field("failure_stage", &self.failure.stage())
+            .field("credits_cells", &self.credits_cells)
+            .field("credits_comparisons", &self.credits_comparisons)
+            .finish_non_exhaustive()
+    }
+}
+pub enum ControlledFinishFailure<'r, A: ironleaf_host::session_authority::SessionAuthority> {
+    PreAuthority(ControlledPreAuthorityCustody),
+    ArmBorrow(ControlledArmBorrowCustody<'r>),
+    Unstarted(UnstartedNativeCustody<A>),
+    Bootstrap(ControlledBootstrapCustody<A>),
+}
+impl<A: ironleaf_host::session_authority::SessionAuthority> std::fmt::Debug for ControlledFinishFailure<'_, A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PreAuthority(custody) => f.debug_tuple("PreAuthority").field(custody).finish(),
+            Self::ArmBorrow(custody) => f.debug_tuple("ArmBorrow").field(custody).finish(),
+            Self::Unstarted(custody) => f.debug_tuple("Unstarted").field(custody).finish(),
+            Self::Bootstrap(custody) => f.debug_tuple("Bootstrap").field(custody).finish(),
+        }
+    }
+}
+pub enum NativeFinishFailure<A: ironleaf_host::session_authority::SessionAuthority> {
+    Admission(AdmissionError),
+    Unstarted(UnstartedNativeCustody<A>),
+}
+impl<A: ironleaf_host::session_authority::SessionAuthority> From<AdmissionError> for NativeFinishFailure<A> {
+    fn from(error: AdmissionError) -> Self { Self::Admission(error) }
+}
+fn retain_pre_auth<A: ironleaf_host::session_authority::SessionAuthority>(
+    configuration: ConfigurationExchange, bootstrap: CandidateBootstrap<A>,
+    fence: ironleaf_host::diagnostic_connection::HostTerminalFence,
+    resolver: ironleaf_host::diagnostic_connection::HostTerminalResolver,
+    plan: Option<GuardedConfigurationPlan>,
+    error: AdmissionError,
+) -> NativeFinishFailure<A> {
+    NativeFinishFailure::Unstarted(retain_pre_auth_custody(configuration, bootstrap, fence, resolver, plan, error))
+}
+fn retain_pre_auth_custody<A: ironleaf_host::session_authority::SessionAuthority>(
+    configuration: ConfigurationExchange, bootstrap: CandidateBootstrap<A>,
+    fence: ironleaf_host::diagnostic_connection::HostTerminalFence,
+    resolver: ironleaf_host::diagnostic_connection::HostTerminalResolver,
+    plan: Option<GuardedConfigurationPlan>, error: AdmissionError,
+) -> UnstartedNativeCustody<A> {
+    let tail = ironleaf_host::diagnostic_connection::RetainedLoginTail::new([0; SEGMENT], 0, 0);
+    let host = ironleaf_host::diagnostic_connection::FrozenUnstartedHost::retain_unstarted(configuration, bootstrap, plan, fence, tail);
+    UnstartedNativeCustody {
+        host, taken: None, preauth_resolver: Some(resolver), reason: Some(error),
+        login_frame: Vec::new(), login_written: 0, credit_snapshot: None,
+    }
+}
+impl<A: ironleaf_host::session_authority::SessionAuthority> std::fmt::Debug for NativeFinishFailure<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Admission(error) => f.debug_tuple("Admission").field(error).finish(),
+            Self::Unstarted(value) => f.debug_struct("Unstarted").field("retained_counts", &value.host.retained_counts()).field("pair_retained", &value.taken.is_some()).finish(),
+        }
+    }
+}
+/// Private model/output custody; no settlement, writer, or client receipt.
+#[must_use = "unresolved native custody must remain owned"]
+pub struct ClosedNativeCustody {
+    host: ironleaf_host::diagnostic_connection::FrozenClosedHost,
+    native: ClosedNativeOutput,
+    _resolver: Option<ironleaf_host::diagnostic_connection::HostTerminalResolver>,
+    _identity: Option<[u8; 16]>,
+    result: Box<Option<crate::launch::LaunchError>>,
+    pair_matches: bool,
+}
+impl ClosedNativeCustody {
+    pub(crate) fn new(
+        host: ironleaf_host::diagnostic_connection::FrozenClosedHost,
+        taken: Option<TakenNativeCustody>,
+        result: Box<Option<crate::launch::LaunchError>>,
+    ) -> Self {
+        let (native, resolver, identity, pair_matches) = match taken {
+            Some(TakenNativeCustody { receiver, resolver, generation, identity }) => {
+                let pair_matches = host.matches_terminal_resolver(&resolver);
+                let native = match generation {
+                    Some(value) => match receiver.take(value) {
+                        Ok(state) => ClosedNativeOutput::Captured(state),
+                        Err(receiver) => ClosedNativeOutput::Unavailable { _receiver: receiver, generation },
+                    },
+                    None => ClosedNativeOutput::Unavailable { _receiver: receiver, generation: None },
+                };
+                (native, Some(resolver), identity, pair_matches)
+            }
+            None => (ClosedNativeOutput::Missing, None, None, false),
+        };
+        Self { host, native, _resolver: resolver, _identity: identity, result, pair_matches }
+    }
+}
+impl std::fmt::Debug for ClosedNativeCustody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let native = match &self.native {
+            ClosedNativeOutput::Captured(state) => (true, state.has_unknown_outcome(), state.retained_segment(), state.identity_and_attempt().0),
+            ClosedNativeOutput::Unavailable { generation, .. } => (false, true, (0, 0), *generation),
+            ClosedNativeOutput::Missing => (false, true, (0, 0), None),
+        };
+        f.debug_struct("ClosedNativeCustody").field("host", &self.host)
+            .field("native_capture", &native).field("pair_matches", &self.pair_matches)
+            .field("session_error", &self.result.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 pub struct BoundedEncryptedTransport<'a> {
     session: BoundedSessionOwner<'a>,
     login_seal: Option<AuthenticatedConnectionSeal>,
     pending: native_output_custody::NativeOutputWriter,
-    terminal_receiver: RefCell<Option<native_output_custody::NativeOutputReceiver>>,
+    terminal_receiver: Cell<Option<(native_output_custody::NativeOutputReceiver, ironleaf_host::diagnostic_connection::HostTerminalResolver)>>,
     pending_writes: usize,
     usage_witness: CipherUsageWitness,
     failure_witness: TransportFailureWitness,
@@ -185,19 +407,14 @@ impl TransportFailureWitness {
     }
 }
 impl BoundedEncryptedTransport<'_> {
-    // One receiver may be taken only from this exact live, sealed transport.
-    // It cannot be consumed until the writer has been dropped.
-    pub(crate) fn take_terminal_receiver(
-        &self,
-    ) -> Result<(native_output_custody::NativeOutputReceiver, u64), AdmissionError> {
-        let seal = self.login_seal.as_ref().ok_or(AdmissionError::Refused)?;
-        seal.check(&self.session)?;
-        let receiver = self.terminal_receiver
-            .try_borrow_mut()
-            .map_err(|_| AdmissionError::Refused)?
-            .take()
-            .ok_or(AdmissionError::Refused)?;
-        Ok((receiver, seal.generation))
+    // A one-shot move of custody, not a live session validation or Ready proof.
+    pub(crate) fn take_terminal_custody(&self) -> Option<TakenNativeCustody> {
+        let (receiver, resolver) = self.terminal_receiver.take()?;
+        Some(TakenNativeCustody {
+            receiver, resolver,
+            generation: self.login_seal.as_ref().map(|seal| seal.generation),
+            identity: self.login_seal.as_ref().map(|seal| seal.uuid),
+        })
     }
     pub fn session_nonce(&self) -> Result<[u8; 16], AdmissionError> {
         self.session.session_nonce()
@@ -469,6 +686,40 @@ fn login_limits() -> LoginLimits {
     }
 }
 
+fn budget_admission_error(error: ironleaf_attempt_budget_candidate::BudgetError) -> AdmissionError {
+    match error {
+        ironleaf_attempt_budget_candidate::BudgetError::InvalidDeadline => AdmissionError::Input,
+        ironleaf_attempt_budget_candidate::BudgetError::Cancelled => AdmissionError::Cancelled,
+        ironleaf_attempt_budget_candidate::BudgetError::Deadline => AdmissionError::Expired,
+    }
+}
+
+// The supervised future returns status only. A session produced immediately
+// before the supervisor's final deadline check already belongs to the slot.
+async fn capture_session<'a>(
+    owner: &'a mut ConnectionAdmissionOwner,
+    stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+    deadline: std::time::Instant,
+) -> Result<BoundedSessionOwner<'a>, AdmissionError> {
+    let mut session = None;
+    let capture = async {
+        let acquired = owner.obtain_bounded_session().await?;
+        session = Some(acquired);
+        Ok::<(), AdmissionError>(())
+    };
+    if let Some(stop) = stop {
+        let budget = ironleaf_attempt_budget_candidate::AttemptBudget::new(deadline, stop.clone())
+            .map_err(budget_admission_error)?;
+        match budget.supervise(capture).await {
+            Ok(result) => result?,
+            Err(error) => return Err(budget_admission_error(error)),
+        }
+    } else {
+        capture.await?;
+    }
+    session.ok_or(AdmissionError::Refused)
+}
+
 /// Obtain actual sealed authentication on the owner's retained socket and ciphers,
 /// write Finished once across partial writes, and require its actual uncompressed
 /// ACK before handing the core configuration/bootstrap to the bounded driver.
@@ -481,56 +732,47 @@ pub async fn run_bounded<'a>(
     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
     resumed: Option<&ironleaf_host::session_custody::SessionCustody>,
     maximum_bootstrap_bytes: usize,
+    stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+    auth_deadline: std::time::Instant,
 ) -> Result<
     (
         ironleaf_host::diagnostic_connection::BoundedConnection<BoundedEncryptedTransport<'a>>,
         [u8; 16],
     ),
-    AdmissionError,
+    NativeFinishFailure<ironleaf_host::session_authority::OwnedSliceAuthority>,
 > {
+    let (fence, resolver) = ironleaf_host::diagnostic_connection::host_terminal_pair();
     if !configuration.is_initial_output_boundary()
         || bootstrap.queued_bootstrap() != bootstrap.initial_packet_count()
-        || bootstrap.loaded()
-        || bootstrap.batch_received()
+        || bootstrap.loaded() || bootstrap.batch_received()
     {
-        return Err(AdmissionError::Input);
+        return Err(retain_pre_auth(configuration, bootstrap, fence, resolver, None, AdmissionError::Input));
     }
-    let evidence = owner.obtain_bounded_session().await.inspect_err(|&error| {
-        eprintln!(
-            "Original login diagnostic stage=service-admission category={}",
-            admission_category(error)
-        );
-    })?;
-    evidence.check()?;
-    let uuid = evidence.uuid()?;
-    // Only this retained sealed service UUID is eligible for membership. The
-    // claimed Hello UUID/name and arbitrary policy bytes are not authentication.
+    let evidence = match capture_session(owner, stop, auth_deadline).await {
+        Ok(evidence) => evidence,
+        Err(error) => return Err(retain_pre_auth(configuration, bootstrap, fence, resolver, None, error)),
+    };
+    if let Err(error) = evidence.check() {
+        return Err(retain_pre_auth(configuration, bootstrap, fence, resolver, None, error));
+    }
+    let uuid = match evidence.uuid() {
+        Ok(value) => value,
+        Err(error) => return Err(retain_pre_auth(configuration, bootstrap, fence, resolver, None, error)),
+    };
     if !membership.contains(&uuid) {
-        eprintln!("Original login diagnostic stage=membership category=ineligible-service-uuid");
-        // BoundedSessionOwner::drop cancels and closes its retained socket and
-        // cutover directly; no second borrow or replacement owner is needed.
-        drop(evidence);
-        return Err(AdmissionError::Refused);
+        return Err(retain_pre_auth(configuration, bootstrap, fence, resolver, None, AdmissionError::Refused));
     }
     let bootstrap = if let Some(saved) = resumed {
-        // This equality is reached only with sealed service evidence; neither
-        // Hello, configuration, the allowlist alone, nor disk data supplies it.
         if !saved.matches_identity(&uuid) {
-            return Err(AdmissionError::Refused);
+            return Err(retain_pre_auth(configuration, bootstrap, fence, resolver, None, AdmissionError::Refused));
         }
-        crate::assembly::bootstrap_from_template(saved, &bootstrap)
-            .map_err(|_| AdmissionError::Input)?
-    } else {
-        bootstrap
-    };
-    finish_bounded(
-        evidence,
-        configuration,
-        bootstrap,
-        maximum_bootstrap_bytes,
-        ConfigurationHandoff::Legacy,
-    )
-    .await
+        match crate::assembly::bootstrap_from_template(saved, &bootstrap) {
+            Ok(restored) => restored,
+            Err(_) => return Err(retain_pre_auth(configuration, bootstrap, fence, resolver, None, AdmissionError::Input)),
+        }
+    } else { bootstrap };
+    finish_bounded(evidence, configuration, bootstrap, maximum_bootstrap_bytes,
+        ConfigurationHandoff::Legacy, fence, resolver, stop, auth_deadline).await.map_err(NativeFinishFailure::Unstarted)
 }
 
 /// Select the constructor explicitly at the original LoginFinished ACK.
@@ -538,6 +780,67 @@ pub async fn run_bounded<'a>(
 enum ConfigurationHandoff {
     Legacy,
     Guarded(GuardedConfigurationPlan),
+}
+
+// This owner stays outside the supervised ACK future. The future only borrows
+// it and returns the consumed ACK length, never an owner or transport.
+struct NativeTransferCapsule<'a, A: ironleaf_host::session_authority::SessionAuthority> {
+    transport: BoundedEncryptedTransport<'a>,
+    configuration: ConfigurationExchange,
+    bootstrap: CandidateBootstrap<A>,
+    fence: ironleaf_host::diagnostic_connection::HostTerminalFence,
+    handoff: ConfigurationHandoff,
+    transfer: AckTransfer,
+    deadline: std::time::Instant,
+    uuid: [u8; 16],
+}
+struct AckTransfer {
+    frame: Vec<u8>,
+    written: usize,
+    ack: [u8; SEGMENT],
+    ack_len: usize,
+}
+impl AckTransfer {
+    fn step(&mut self, transport: &mut impl CandidateTransport) -> Result<Option<usize>, AdmissionError> {
+        if self.written < self.frame.len() {
+            let remaining = self.frame.len() - self.written;
+            match transport.write(&self.frame[self.written..]).map_err(|_| AdmissionError::Socket)? {
+                WriteResult::Bytes(n) if n > 0 && n <= remaining => self.written += n,
+                WriteResult::Bytes(_) => return Err(AdmissionError::Socket),
+                WriteResult::Pending => {}
+            }
+        } else {
+            let remaining = self.ack.len() - self.ack_len;
+            if remaining == 0 { return Err(AdmissionError::Input); }
+            match transport.read(&mut self.ack[self.ack_len..]).map_err(|_| AdmissionError::Socket)? {
+                ReadResult::Bytes(n) if n > 0 && n <= remaining => self.ack_len += n,
+                ReadResult::Bytes(_) | ReadResult::Eof => return Err(AdmissionError::Socket),
+                ReadResult::Pending => {}
+            }
+            if let Some(consumed) = acknowledged_prefix(&self.ack[..self.ack_len])? {
+                return Ok(Some(consumed));
+            }
+            if self.ack_len == self.ack.len() { return Err(AdmissionError::Input); }
+        }
+        Ok(None)
+    }
+}
+impl<A: ironleaf_host::session_authority::SessionAuthority> NativeTransferCapsule<'_, A> {
+    async fn acknowledged(&mut self) -> Result<usize, AdmissionError> {
+        for _ in 0..4096 {
+            self.transport.session.check()?;
+            if let Some(consumed) = self.transfer.step(&mut self.transport)? {
+                    self.transport.refresh_usage_witness()?;
+                    let seal = AuthenticatedConnectionSeal::issue(&self.transport.session)?;
+                    if seal.uuid != self.uuid { return Err(AdmissionError::Mismatch); }
+                    self.transport.pending.bind(seal.generation)?;
+                    self.transport.login_seal = Some(seal);
+                    return Ok(consumed);
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Err(AdmissionError::Exhausted)
+    }
 }
 
 fn dispatch_configuration_handoff<C, R>(
@@ -567,125 +870,102 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
     bootstrap: CandidateBootstrap<A>,
     maximum_bootstrap_bytes: usize,
     handoff: ConfigurationHandoff,
+    fence: ironleaf_host::diagnostic_connection::HostTerminalFence,
+    resolver: ironleaf_host::diagnostic_connection::HostTerminalResolver,
+    stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+    auth_deadline: std::time::Instant,
 ) -> Result<
     (
         ironleaf_host::diagnostic_connection::BoundedConnection<BoundedEncryptedTransport<'a>, A>,
         [u8; 16],
     ),
-    AdmissionError,
+    UnstartedNativeCustody<A>,
 > {
-    evidence.check()?;
-    let uuid = evidence.uuid()?;
-    if bootstrap.staged_bytes() > maximum_bootstrap_bytes {
-        return Err(AdmissionError::Input);
-    }
-    let name = evidence.name()?;
-    let properties = evidence.properties()?;
-    let mut borrowed = [Property {
-        name: "",
-        value: "",
-        signature: None,
-    }; 16];
-    if properties.len() > borrowed.len() {
-        return Err(AdmissionError::Input);
-    }
-    for (slot, property) in borrowed.iter_mut().zip(properties) {
-        *slot = Property {
-            name: property.name(),
-            value: property.value(),
-            signature: property.signature(),
+    let prepared = (|| -> Result<_, AdmissionError> {
+        evidence.check()?;
+        let uuid = evidence.uuid()?;
+        if bootstrap.staged_bytes() > maximum_bootstrap_bytes { return Err(AdmissionError::Input); }
+        let name = evidence.name()?;
+        let properties = evidence.properties()?;
+        let mut borrowed = [Property { name: "", value: "", signature: None }; 16];
+        if properties.len() > borrowed.len() { return Err(AdmissionError::Input); }
+        for (slot, property) in borrowed.iter_mut().zip(properties) {
+            *slot = Property { name: property.name(), value: property.value(), signature: property.signature() };
+        }
+        let packet = ClientboundLogin::Finished {
+            profile_id: uuid, name,
+            properties: Properties::from_slice(&borrowed[..properties.len()]).map_err(|_| AdmissionError::Input)?,
+            session_id: evidence.session_nonce()?,
         };
-    }
-    let packet = ClientboundLogin::Finished {
-        profile_id: uuid,
-        name,
-        properties: Properties::from_slice(&borrowed[..properties.len()])
-            .map_err(|_| AdmissionError::Input)?,
-        session_id: evidence.session_nonce()?,
+        let payload = login::encode_clientbound(&packet, login_limits()).map_err(|_| AdmissionError::Input)?;
+        let frame = encode_uncompressed(packet.id(), &payload, framing()).map_err(|_| AdmissionError::Input)?;
+        if evidence.profile()? != bootstrap.policy() { return Err(AdmissionError::Mismatch); }
+        Ok((uuid, frame, evidence.deadline()?, evidence.cipher_usage()?))
+    })();
+    let (uuid, frame, deadline, usage) = match prepared {
+        Ok(value) => value,
+        Err(error) => {
+            let plan = match handoff { ConfigurationHandoff::Legacy => None, ConfigurationHandoff::Guarded(plan) => Some(plan) };
+            return Err(retain_pre_auth_custody(configuration, bootstrap, fence, resolver, plan, error));
+        }
     };
-    let payload =
-        login::encode_clientbound(&packet, login_limits()).map_err(|_| AdmissionError::Input)?;
-    let frame =
-        encode_uncompressed(packet.id(), &payload, framing()).map_err(|_| AdmissionError::Input)?;
-    if evidence.profile()? != bootstrap.policy() {
-        return Err(AdmissionError::Mismatch);
-    }
-    let deadline = evidence.deadline()?;
-    let usage = evidence.cipher_usage()?;
     let (pending, terminal_receiver) = native_output_custody::pair();
-    let mut transport = BoundedEncryptedTransport {
+    let transport = BoundedEncryptedTransport {
         session: evidence,
         login_seal: None,
         pending,
-        terminal_receiver: RefCell::new(Some(terminal_receiver)),
+        terminal_receiver: Cell::new(Some((terminal_receiver, resolver))),
         pending_writes: 0,
         usage_witness: CipherUsageWitness(Rc::new(Cell::new(usage))),
         failure_witness: TransportFailureWitness::default(),
     };
-    let mut written = 0usize;
-    // One native segment holds the exact ACK plus an optional bounded first
-    // Configuration fragment. The tail transfers into host input custody.
-    let mut ack = [0u8; SEGMENT];
-    let mut ack_len = 0usize;
-    for _ in 0..4096 {
-        transport.session.check()?;
-        if written < frame.len() {
-            match transport
-                .write(&frame[written..])
-                .map_err(|_| AdmissionError::Socket)?
-            {
-                WriteResult::Bytes(n) => written += n,
-                WriteResult::Pending => {}
-            }
-        } else {
-            // Login ACK must arrive only after actual Finished output drain.
-            match transport
-                .read(&mut ack[ack_len..])
-                .map_err(|_| AdmissionError::Socket)?
-            {
-                ReadResult::Bytes(n) => ack_len += n,
-                ReadResult::Pending => {}
-                ReadResult::Eof => return Err(AdmissionError::Socket),
-            }
-            if let Some(consumed) = acknowledged_prefix(&ack[..ack_len])? {
-                transport.refresh_usage_witness()?;
-                let seal = AuthenticatedConnectionSeal::issue(&transport.session)?;
-                if seal.uuid != uuid {
-                    return Err(AdmissionError::Mismatch);
-                }
-                transport.pending.bind(seal.generation)?;
-                transport.login_seal = Some(seal);
-                let context = (
-                    transport,
-                    configuration,
-                    bootstrap,
-                    deadline,
-                    &ack[consumed..ack_len],
-                );
-                return dispatch_configuration_handoff(
-                    handoff,
-                    context,
-                    |(transport, configuration, bootstrap, deadline, tail)| {
-                        ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded_with_retained_input(
-                            transport, configuration, bootstrap, deadline, tail,
-                        )
-                    },
-                    |(transport, configuration, bootstrap, deadline, tail), plan| {
-                        ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded_guarded(
-                            transport, configuration, bootstrap, deadline, tail, Some(plan),
-                        )
-                    },
-                )
-                .map(|connection| (connection, uuid))
-                .map_err(|_| AdmissionError::Input);
-            }
-            if ack_len == ack.len() {
-                return Err(AdmissionError::Input);
-            }
+    let mut capsule = NativeTransferCapsule {
+        transport, configuration, bootstrap, fence, handoff,
+        transfer: AckTransfer { frame, written: 0, ack: [0; SEGMENT], ack_len: 0 },
+        deadline, uuid,
+    };
+    let acknowledgment = if let Some(stop) = stop {
+        match ironleaf_attempt_budget_candidate::AttemptBudget::new(auth_deadline, stop.clone()) {
+            Ok(budget) => match budget.supervise(capsule.acknowledged()).await {
+                Ok(result) => result,
+                Err(error) => Err(budget_admission_error(error)),
+            },
+            Err(error) => Err(budget_admission_error(error)),
         }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    Err(AdmissionError::Exhausted)
+    } else {
+        capsule.acknowledged().await
+    };
+    let NativeTransferCapsule { transport, configuration, bootstrap, fence, handoff,
+        transfer, deadline, uuid } = capsule;
+    let AckTransfer { frame, written, ack, ack_len } = transfer;
+    let consumed = match acknowledgment {
+        Ok(consumed) => consumed,
+        Err(error) => {
+            let taken = transport.take_terminal_custody();
+            drop(transport);
+            let plan = match handoff { ConfigurationHandoff::Legacy => None, ConfigurationHandoff::Guarded(plan) => Some(plan) };
+            let tail = ironleaf_host::diagnostic_connection::RetainedLoginTail::new(ack, 0, ack_len);
+            let host = ironleaf_host::diagnostic_connection::FrozenUnstartedHost::retain_unstarted(configuration, bootstrap, plan, fence, tail);
+            return Err(UnstartedNativeCustody { host, taken, preauth_resolver: None, reason: Some(error), login_frame: frame, login_written: written, credit_snapshot: None });
+        }
+    };
+    let tail = ironleaf_host::diagnostic_connection::RetainedLoginTail::new(ack, consumed, ack_len);
+    let context = (transport, configuration, bootstrap, deadline, tail, fence);
+    dispatch_configuration_handoff(
+        handoff, context,
+        |(transport, configuration, bootstrap, deadline, tail, fence)| {
+            ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded_fenced(
+                transport, configuration, bootstrap, deadline, tail, fence)
+        },
+        |(transport, configuration, bootstrap, deadline, tail, fence), plan| {
+            ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded_guarded_fenced(
+                transport, configuration, bootstrap, deadline, tail, Some(plan), fence)
+        },
+    ).map(|connection| (connection, uuid)).map_err(|failure| {
+        let taken = failure.transport().take_terminal_custody();
+        let host = failure.freeze();
+        UnstartedNativeCustody { host, taken, preauth_resolver: None, reason: None, login_frame: frame, login_written: written, credit_snapshot: None }
+    })
 }
 
 /// Actual service admission precedes resident attachment. The factory currently
@@ -698,6 +978,8 @@ pub async fn run_bounded_controlled<'a, 'r>(
     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
     plan: crate::assembly::ControlledConnectionPlan,
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
+    stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+    auth_deadline: std::time::Instant,
 ) -> Result<
     (
         ironleaf_host::diagnostic_connection::BoundedConnection<
@@ -706,7 +988,7 @@ pub async fn run_bounded_controlled<'a, 'r>(
         >,
         [u8; 16],
     ),
-    AdmissionError,
+    ControlledFinishFailure<'r, crate::survival_session::ResidentAuthority<'r>>,
 > {
     run_bounded_controlled_with_release_arm(
         owner,
@@ -716,6 +998,8 @@ pub async fn run_bounded_controlled<'a, 'r>(
         plan,
         credits,
         None,
+        stop,
+        auth_deadline,
     )
     .await
 }
@@ -728,6 +1012,8 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
     plan: crate::assembly::ControlledConnectionPlan,
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
     arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+    stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
+    auth_deadline: std::time::Instant,
 ) -> Result<
     (
         ironleaf_host::diagnostic_connection::BoundedConnection<
@@ -736,26 +1022,55 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
         >,
         [u8; 16],
     ),
-    AdmissionError,
+    ControlledFinishFailure<'r, crate::survival_session::ResidentAuthority<'r>>,
 > {
+    macro_rules! retain_pre_authority {
+        ($error:expr) => {
+            return Err(ControlledFinishFailure::PreAuthority(retain_controlled_pre_authority(
+                configuration, plan, arm, $error, credits,
+            )))
+        };
+    }
     if !configuration.is_initial_output_boundary() {
-        return Err(AdmissionError::Input);
+        retain_pre_authority!(AdmissionError::Input);
     }
-    let evidence = owner.obtain_bounded_session().await?;
-    evidence.check()?;
-    if !membership.contains(&evidence.uuid()?) {
-        return Err(AdmissionError::Refused);
+    let evidence = match capture_session(owner, stop, auth_deadline).await {
+        Ok(value) => value,
+        Err(error) => retain_pre_authority!(error),
+    };
+    if let Err(error) = evidence.check() { retain_pre_authority!(error); }
+    let identity = match evidence.uuid() {
+        Ok(value) => value,
+        Err(error) => retain_pre_authority!(error),
+    };
+    if !membership.contains(&identity) { retain_pre_authority!(AdmissionError::Refused); }
+    let (bindings, wire) = match crate::assembly::qualified_controlled_bindings() {
+        Ok(value) => value,
+        Err(error) => retain_pre_authority!(error),
+    };
+    let expected_configuration = match qualified_controlled_configuration_plan() {
+        Ok(value) => value,
+        Err(error) => retain_pre_authority!(error),
+    };
+    let authority = match resident.borrow_authenticated_with_release_arm_lossless(&evidence, arm) {
+        Ok(authority) => authority,
+        Err(failure) => return Err(ControlledFinishFailure::ArmBorrow(ControlledArmBorrowCustody {
+            configuration, plan, expected_configuration, failure,
+            credits_cells: credits.cells, credits_comparisons: credits.comparisons,
+        })),
+    };
+    if authority.check_binding_profile(&bindings).is_err() {
+        return Err(ControlledFinishFailure::Bootstrap(ControlledBootstrapCustody {
+            configuration,
+            plan,
+            expected_configuration,
+            stage: ControlledBootstrapStage::BindingRefused(authority),
+            credits_cells: credits.cells,
+            credits_comparisons: credits.comparisons,
+        }));
     }
-    let (bindings, wire) = crate::assembly::qualified_controlled_bindings()?;
-    let expected_configuration = qualified_controlled_configuration_plan()?;
-    let authority = resident
-        .borrow_authenticated_with_release_arm(&evidence, arm)
-        .map_err(|_| AdmissionError::Mismatch)?;
-    authority
-        .check_binding_profile(&bindings)
-        .map_err(|_| AdmissionError::Mismatch)?;
     let maximum = plan.limits.maximum_bytes;
-    let bootstrap = CandidateBootstrap::new_controlled_motion(
+    let bootstrap_result = CandidateBootstrap::new_controlled_motion_lossless(
         authority,
         bindings,
         wire,
@@ -764,15 +1079,35 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
         plan.finite,
         credits,
     )
-    .map_err(|_| AdmissionError::Input)?;
+    ;
+    let bootstrap = match bootstrap_result {
+        Ok(bootstrap) => bootstrap,
+        Err(failure) => return Err(ControlledFinishFailure::Bootstrap(ControlledBootstrapCustody {
+            configuration,
+            plan,
+            expected_configuration,
+            stage: ControlledBootstrapStage::Constructor(failure),
+            credits_cells: credits.cells,
+            credits_comparisons: credits.comparisons,
+        })),
+    };
+    let (fence, resolver) = ironleaf_host::diagnostic_connection::host_terminal_pair();
     finish_bounded(
         evidence,
         configuration,
         bootstrap,
         maximum,
         ConfigurationHandoff::Guarded(expected_configuration),
+        fence,
+        resolver,
+        stop,
+        auth_deadline,
     )
     .await
+    .map_err(|mut custody| {
+        custody.credit_snapshot = Some((credits.cells, credits.comparisons));
+        ControlledFinishFailure::Unstarted(custody)
+    })
 }
 
 /// Compose the actual sealed controlled entry with the original shared driver
@@ -806,7 +1141,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
 ///     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
 ///     plan: ControlledConnectionPlan,
 ///     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
-/// ) -> ControlledConnectionOutcome<BoundedEncryptedTransport<'static>, ResidentAuthority<'r>> {
+/// ) -> ControlledConnectionOutcome<'r, BoundedEncryptedTransport<'static>, ResidentAuthority<'r>> {
 ///     run_controlled_session(&mut local, configuration, resident, membership, plan, credits, None).await
 /// }
 /// ```
@@ -819,7 +1154,7 @@ pub async fn run_controlled_session<'a, 'r>(
     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
 ) -> ControlledConnectionOutcome<
-    BoundedEncryptedTransport<'a>,
+    'r, BoundedEncryptedTransport<'a>,
     crate::survival_session::ResidentAuthority<'r>,
 > {
     crate::session_loop::run_declared_controlled(
@@ -849,11 +1184,46 @@ pub struct ControlledSocketInput {
 
 /// Only failures before the controlled connection transfer are outer errors.
 /// The preparation error retains its actual type and any existing owned state.
+#[must_use]
+pub struct ControlledSocketEntryError {
+    cause: ControlledSocketEntryCause,
+    input: ControlledSocketCustody,
+    arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+}
 #[derive(Debug)]
-pub enum ControlledSocketEntryError {
+enum ControlledSocketEntryCause {
     Occupied,
     Reservation(String),
     Preparation(crate::launch::LaunchError),
+}
+enum ControlledSocketCustody {
+    Whole(ControlledSocketInput),
+    // Preparation consumed the real socket/login; they are not reconstructed.
+    AfterPreparation {
+        configuration: ConfigurationExchange,
+        plan: crate::assembly::ControlledConnectionPlan,
+        started: std::time::Instant,
+        auth_deadline: std::time::Instant,
+        whole_deadline: std::time::Instant,
+    },
+}
+impl std::fmt::Debug for ControlledSocketEntryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (input_stage, configuration_initial, maximum_bytes) = match &self.input {
+            ControlledSocketCustody::Whole(input) => ("whole", input.configuration.is_initial_output_boundary(), input.plan.limits.maximum_bytes),
+            ControlledSocketCustody::AfterPreparation { configuration, plan, .. } => ("socket-login-consumed", configuration.is_initial_output_boundary(), plan.limits.maximum_bytes),
+        };
+        let deadlines = match &self.input {
+            ControlledSocketCustody::Whole(input) => (input.started, input.auth_deadline, input.whole_deadline),
+            ControlledSocketCustody::AfterPreparation { started, auth_deadline, whole_deadline, .. } => (*started, *auth_deadline, *whole_deadline),
+        };
+        f.debug_struct("ControlledSocketEntryError").field("cause", &self.cause)
+            .field("input_stage", &input_stage)
+            .field("configuration_initial", &configuration_initial)
+            .field("maximum_bytes", &maximum_bytes)
+            .field("deadlines", &deadlines)
+            .field("arm_retained", &self.arm.is_some()).finish_non_exhaustive()
+    }
 }
 
 /// Prepare the actual socket before authenticated attachment to the separately
@@ -888,7 +1258,7 @@ pub enum ControlledSocketEntryError {
 ///     input: ControlledSocketInput,
 ///     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
 ///     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
-/// ) -> Result<ControlledConnectionOutcome<BoundedEncryptedTransport<'static>,
+/// ) -> Result<ControlledConnectionOutcome<'r, BoundedEncryptedTransport<'static>,
 ///     ResidentAuthority<'r>>, ControlledSocketEntryError> {
 ///     let mut local = None;
 ///     run_controlled_socket(&mut local, resident, input, membership, credits, None).await
@@ -908,7 +1278,7 @@ pub enum ControlledSocketEntryError {
 ///     input: ControlledSocketInput,
 ///     membership: &ironleaf_host::uuid_allowlist::UuidAllowlist,
 ///     credits: &mut ironleaf_integration::section_projection::ProjectionCredits,
-/// ) -> Result<ControlledConnectionOutcome<BoundedEncryptedTransport<'a>,
+/// ) -> Result<ControlledConnectionOutcome<'r, BoundedEncryptedTransport<'a>,
 ///     ResidentAuthority<'static>>, ControlledSocketEntryError> {
 ///     run_controlled_socket(slot, &mut local, input, membership, credits, None).await
 /// }
@@ -961,7 +1331,7 @@ pub async fn run_controlled_socket<'a, 'r>(
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
 ) -> Result<
     ControlledConnectionOutcome<
-        BoundedEncryptedTransport<'a>,
+        'r, BoundedEncryptedTransport<'a>,
         crate::survival_session::ResidentAuthority<'r>,
     >,
     ControlledSocketEntryError,
@@ -1039,7 +1409,7 @@ pub(crate) async fn run_owned_controlled_socket<'a, 'r>(
     arm: crate::controlled_resident_loop::ReleaseArm,
 ) -> Result<
     ControlledConnectionOutcome<
-        BoundedEncryptedTransport<'a>,
+        'r, BoundedEncryptedTransport<'a>,
         crate::survival_session::ResidentAuthority<'r>,
     >,
     ControlledSocketEntryError,
@@ -1063,7 +1433,7 @@ async fn run_controlled_socket_inner<'a, 'r>(
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
 ) -> Result<
     ControlledConnectionOutcome<
-        BoundedEncryptedTransport<'a>,
+        'r, BoundedEncryptedTransport<'a>,
         crate::survival_session::ResidentAuthority<'r>,
     >,
     ControlledSocketEntryError,
@@ -1072,32 +1442,40 @@ async fn run_controlled_socket_inner<'a, 'r>(
         AdmissionDestination::Raw(slot) => slot.is_some(),
         AdmissionDestination::Owned(slot, _) => slot.admission.is_some() || slot.bound.is_some(),
     } {
-        return Err(ControlledSocketEntryError::Occupied);
+        let arm = match destination { AdmissionDestination::Raw(_) => None, AdmissionDestination::Owned(_, arm) => Some(arm) };
+        return Err(ControlledSocketEntryError { cause: ControlledSocketEntryCause::Occupied, input: ControlledSocketCustody::Whole(input), arm });
     }
     let policy = input.login.policy();
-    let reservation = crate::assembly::controlled_session_plan(
-        input.started,
-        input.auth_deadline,
-        input.whole_deadline,
-        policy,
-        &input.configuration,
-        &input.plan,
-    )
-    .map_err(ControlledSocketEntryError::Reservation)?;
-    let admission = crate::session_loop::prepare_declared_admission(
+    let reservation = match crate::assembly::controlled_session_plan(
+        input.started, input.auth_deadline, input.whole_deadline, policy, &input.configuration, &input.plan,
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            let arm = match destination { AdmissionDestination::Raw(_) => None, AdmissionDestination::Owned(_, arm) => Some(arm) };
+            return Err(ControlledSocketEntryError { cause: ControlledSocketEntryCause::Reservation(error), input: ControlledSocketCustody::Whole(input), arm });
+        }
+    };
+    let ControlledSocketInput { stream, login, configuration, started, auth_deadline, whole_deadline, plan } = input;
+    let admission_result = crate::session_loop::prepare_declared_admission(
         crate::session_loop::AdmissionInput {
-            stream: input.stream,
-            login: input.login,
+            stream,
+            login,
             plan: reservation,
             policy,
-            started: input.started,
-            auth_deadline: input.auth_deadline,
-            whole_deadline: input.whole_deadline,
+            started,
+            auth_deadline,
+            whole_deadline,
         },
         stop,
     )
-    .await
-    .map_err(ControlledSocketEntryError::Preparation)?;
+    .await;
+    let admission = match admission_result {
+        Ok(value) => value,
+        Err(error) => {
+            let arm = match destination { AdmissionDestination::Raw(_) => None, AdmissionDestination::Owned(_, arm) => Some(arm) };
+            return Err(ControlledSocketEntryError { cause: ControlledSocketEntryCause::Preparation(error), input: ControlledSocketCustody::AfterPreparation { configuration, plan, started, auth_deadline, whole_deadline }, arm });
+        }
+    };
     // The exclusive slot borrow spans preparation: the checked None cannot
     // change while awaiting. Insert exactly once, and retain Some on all paths.
     let (admission, arm) = match destination {
@@ -1109,7 +1487,7 @@ async fn run_controlled_socket_inner<'a, 'r>(
     };
     Ok(crate::session_loop::run_declared_controlled(
         admission,
-        (input.configuration, input.plan),
+        (configuration, plan),
         resident,
         membership,
         credits,
@@ -1138,6 +1516,29 @@ pub(crate) fn admission_category(error: AdmissionError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_borrowed_partial_ack_future_retains_transfer_owner() -> Result<(), AdmissionError> {
+        use std::{future::Future, task::{Context, Poll, Waker}};
+        struct Script;
+        impl CandidateTransport for Script {
+            fn read(&mut self, _: &mut [u8]) -> Result<ReadResult, TransportFault> { Ok(ReadResult::Pending) }
+            fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> { Ok(WriteResult::Bytes(1)) }
+        }
+        let mut transfer = AckTransfer { frame: vec![7, 8, 9], written: 0, ack: [0; SEGMENT], ack_len: 0 };
+        let mut transport = Script;
+        let mut future = Box::pin(async {
+            transfer.step(&mut transport)?;
+            std::future::pending::<()>().await;
+            Ok::<(), AdmissionError>(())
+        });
+        assert!(matches!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Pending));
+        drop(future);
+        assert_eq!(transfer.frame, [7, 8, 9]);
+        assert_eq!(transfer.written, 1);
+        assert_eq!(transfer.ack_len, 0);
+        Ok(())
+    }
 
     #[test]
     fn controlled_expected_plan_remains_unavailable() {

@@ -33,6 +33,185 @@ use std::{
 fn show(e: impl core::fmt::Debug) -> String {
     format!("{e:?}")
 }
+
+#[test]
+fn framing_limit_failure_retains_popped_bootstrap_packet() -> Result<(), String> {
+    let (mut connection, _) = ready()?;
+    let (fence, _resolver) = host_terminal_pair();
+    connection.inner.terminal_fence = Some(fence);
+    let mut bootstrap = fixture()?;
+    let packet = bootstrap.pop_output().ok_or("fixture has no packet")?;
+    let id = packet.id();
+    let bytes = packet.as_bytes().to_vec();
+    // Fresh synthetic fixture, so stage_output itself performs the pop.
+    connection.inner.bootstrap = fixture()?;
+    assert!(connection.inner.staged_packet.is_none());
+    assert!(matches!(connection.inner.stage_output_limited(0), Err(DiagnosticError::Budget)));
+    let retained = connection.inner.staged_packet.as_ref().ok_or("packet lost")?;
+    assert_eq!(retained.id(), id);
+    assert_eq!(retained.as_bytes(), bytes);
+    assert!(connection.inner.output.is_empty());
+    connection.close();
+    let retained = connection.inner.staged_packet.as_ref().ok_or("packet lost on close")?;
+    assert_eq!(retained.id(), id);
+    assert_eq!(retained.as_bytes(), bytes);
+    let (mut success, _) = ready()?;
+    success.inner.bootstrap = fixture()?;
+    success.inner.stage_output_limited(OUTPUT).map_err(show)?;
+    assert!(success.inner.staged_packet.is_none());
+    let framed = success.inner.output.clone();
+    assert!(!framed.is_empty());
+    success.inner.stage_output_limited(OUTPUT).map_err(show)?;
+    assert_eq!(success.inner.output, framed);
+    Ok(())
+}
+
+#[test]
+fn invalid_outer_write_count_freezes_frame_and_blocks_model_extraction() -> Result<(), String> {
+    let (mut connection, trace) = ready()?;
+    let (fence, _resolver) = host_terminal_pair();
+    connection.inner.terminal_fence = Some(fence);
+    connection.inner.bootstrap = fixture()?;
+    connection.inner.stage_output_limited(OUTPUT).map_err(show)?;
+    let frame = connection.inner.output.clone();
+    connection.inner.transport.as_mut().ok_or("missing scripted transport")?.bad_write = true;
+    assert!(matches!(connection.poll(), Err(DiagnosticError::InvalidCount)));
+    assert!(connection.is_closed());
+    assert_eq!(connection.inner.output, frame);
+    assert_eq!(connection.inner.offset, 0);
+    assert!(matches!(connection.inner.last_write_attempt, Some(WriteAttempt { source: WriteSource::Frame, outcome: WriteOutcome::Unknown, .. })));
+    let writes = trace.borrow().writes.len();
+    assert!(connection.poll().is_err());
+    assert_eq!(trace.borrow().writes.len(), writes);
+    let retained = match connection.into_session_parts() {
+        Err(TerminalSessionFailure::Unsettled(connection)) => connection,
+        _ => return Err("unsettled frame did not retain connection".into()),
+    };
+    assert_eq!(retained.inner.output, frame);
+    let detached = retained.detach_closed();
+    assert_eq!(detached.output, frame);
+    assert_eq!(detached.offset, 0);
+    assert!(matches!(detached.attempt, Some(WriteAttempt { outcome: WriteOutcome::Unknown, .. })));
+    Ok(())
+}
+
+#[test]
+fn queued_not_yet_staged_output_blocks_model_extraction() -> Result<(), String> {
+    let (mut connection, _) = ready()?;
+    let (fence, _resolver) = host_terminal_pair();
+    connection.inner.terminal_fence = Some(fence);
+    connection.inner.bootstrap = fixture()?;
+    assert!(connection.inner.bootstrap.queued_bootstrap() > 0);
+    connection.close();
+    let retained = match connection.into_session_parts() {
+        Err(TerminalSessionFailure::Unsettled(connection)) => connection,
+        _ => return Err("queued output did not retain connection".into()),
+    };
+    assert!(retained.inner.bootstrap.queued_bootstrap() > 0);
+    assert!(retained.inner.staged_packet.is_none());
+    Ok(())
+}
+
+#[test]
+fn fenced_empty_queue_cannot_release_or_extract() -> Result<(), String> {
+    fn require_send<T: Send>() {}
+    require_send::<HostTerminalFence>();
+    require_send::<HostTerminalResolver>();
+    let (mut connection, _) = ready()?;
+    let (fence, resolver) = host_terminal_pair();
+    connection.inner.terminal_fence = Some(fence);
+    assert!(connection.inner.output.is_empty());
+    assert!(connection.inner.staged_packet.is_none());
+    connection.close();
+    let connection = match connection.release_closed() {
+        Err((connection, None)) => connection,
+        _ => return Err("fenced release unexpectedly succeeded".into()),
+    };
+    let connection = match connection.into_session_parts() {
+        Err(TerminalSessionFailure::Unsettled(connection)) => connection,
+        _ => return Err("fenced model extraction unexpectedly succeeded".into()),
+    };
+    let retained = connection.detach_closed();
+    assert!(retained.terminal_fence.is_some());
+    assert!(retained.matches_terminal_resolver(&resolver));
+    let (_other_fence, other_resolver) = host_terminal_pair();
+    assert!(!retained.matches_terminal_resolver(&other_resolver));
+    drop(resolver);
+    assert!(retained.terminal_fence.is_some());
+    Ok(())
+}
+
+#[test]
+fn both_fenced_constructors_install_before_connection_escapes() -> Result<(), String> {
+    for guarded in [false, true] {
+        let trace = Rc::new(RefCell::new(Trace::default()));
+        let transport = Script { trace, input: VecDeque::new(), write_cap: 4096, bad_write: false };
+        let (fence, resolver) = host_terminal_pair();
+        let deadline = Instant::now() + Duration::from_secs(78);
+        let mut connection = if guarded {
+            let plan = GuardedConfigurationPlan::new(vec![1], vec![2]).map_err(show)?;
+            BoundedConnection::new_bounded_guarded_fenced(transport, exchange()?, fixture()?, deadline, RetainedLoginTail::new([0; 4096], 0, 0), Some(plan), fence)
+        } else {
+            BoundedConnection::new_bounded_fenced(transport, exchange()?, fixture()?, deadline, RetainedLoginTail::new([0; 4096], 0, 0), fence)
+        }.map_err(show)?;
+        assert!(connection.inner.terminal_fence.is_some());
+        connection.close();
+        let retained = match connection.close_into_session_parts() {
+            Err(TerminalSessionFailure::Unsettled(connection)) => connection,
+            _ => return Err("fence did not block close-then-extract".into()),
+        };
+        drop(resolver);
+        let detached = retained.detach_closed();
+        assert!(detached.terminal_fence.is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn fenced_constructor_refusal_retains_original_host_inputs() -> Result<(), String> {
+    for missing_plan in [false, true] {
+        let trace = Rc::new(RefCell::new(Trace::default()));
+        let transport = Script { trace: trace.clone(), input: VecDeque::new(), write_cap: 4096, bad_write: false };
+        let mut segment = [0u8; 4096];
+        segment[..3].copy_from_slice(b"ack");
+        let (fence, resolver) = host_terminal_pair();
+        let deadline = if missing_plan { Instant::now() + Duration::from_secs(78) } else { Instant::now() };
+        let result = BoundedConnection::new_bounded_guarded_fenced(
+            transport, exchange()?, fixture()?, deadline, RetainedLoginTail::new(segment, 0, 3),
+            if missing_plan { None } else { Some(GuardedConfigurationPlan::new(vec![1], vec![2]).map_err(show)?) }, fence,
+        );
+        let failure = match result { Err(failure) => failure, Ok(_) => return Err("expected constructor refusal".into()) };
+        assert!(matches!(failure.error(), DiagnosticError::InvalidDeadline | DiagnosticError::ConfigurationPlanUnavailable));
+        assert_eq!(trace.borrow().drops, 0);
+        let retained = failure.freeze();
+        assert_eq!(trace.borrow().drops, 1);
+        assert!(retained.matches_terminal_resolver(&resolver));
+        assert_eq!(retained.tail.slice(), Some(&b"ack"[..]));
+        assert!(retained.bootstrap.queued_bootstrap() > 0);
+        assert!(retained.configuration.is_initial_output_boundary());
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_outer_write_then_failure_retains_confirmed_offset() -> Result<(), String> {
+    let (mut connection, trace) = ready()?;
+    let (fence, _resolver) = host_terminal_pair();
+    connection.inner.terminal_fence = Some(fence);
+    connection.inner.bootstrap = fixture()?;
+    connection.inner.stage_output_limited(OUTPUT).map_err(show)?;
+    let frame = connection.inner.output.clone();
+    trace.borrow_mut().write_override = Some(1);
+    assert!(matches!(connection.poll(), Ok(DiagnosticProgress::Output)));
+    assert_eq!(connection.inner.offset, 1);
+    assert!(matches!(connection.inner.last_write_attempt, Some(WriteAttempt { source: WriteSource::Frame, offset: Some(0), outcome: WriteOutcome::Bytes(1), .. })));
+    connection.inner.transport.as_mut().ok_or("missing scripted transport")?.bad_write = true;
+    assert!(matches!(connection.poll(), Err(DiagnosticError::InvalidCount)));
+    assert_eq!(connection.inner.output, frame);
+    assert_eq!(connection.inner.offset, 1);
+    assert!(matches!(connection.inner.last_write_attempt, Some(WriteAttempt { source: WriteSource::Frame, offset: Some(1), outcome: WriteOutcome::Unknown, .. })));
+    Ok(())
+}
 fn mapping() -> GameplayMapping {
     GameplayMapping {
         default_state: BlockState(2),
@@ -266,7 +445,9 @@ impl BoundedTransport for Script {
         }
         let result = CandidateTransport::write(self, source)?;
         if let WriteResult::Bytes(n) = result {
-            self.trace.borrow_mut().shutdown_suffix.drain(..n);
+            if n <= source.len() {
+                self.trace.borrow_mut().shutdown_suffix.drain(..n);
+            }
         }
         Ok(result)
     }
@@ -759,6 +940,30 @@ fn railway_shutdown_above_old_byte_limit_and_exact_new_boundary() -> Result<(), 
         assert!(c.is_closed());
         assert_eq!(t.borrow().drops, 1);
     }
+    Ok(())
+}
+
+#[test]
+fn partial_shutdown_then_invalid_count_retains_frame_and_unknown() -> Result<(), String> {
+    let body = ironleaf_java::play_disconnect::encode_literal("Test finished").map_err(show)?;
+    let frame = encode_uncompressed(ironleaf_java::play_disconnect::PACKET_ID, &body,
+        FrameLimits { maximum_body_bytes: 511, maximum_length_prefix_bytes: 5 }).map_err(show)?;
+    let (mut connection, trace) = ready()?;
+    let (fence, _resolver) = host_terminal_pair();
+    connection.inner.terminal_fence = Some(fence);
+    for _ in 0..128 {
+        if matches!(connection.poll_quiesce().map_err(show)?, DiagnosticProgress::Quiesced) { break; }
+    }
+    trace.borrow_mut().write_override = Some(1);
+    assert!(!connection.poll_shutdown_frame(&frame).map_err(show)?);
+    assert_eq!(connection.shutdown_offset, 1);
+    connection.inner.transport.as_mut().ok_or("missing scripted transport")?.bad_write = true;
+    assert!(matches!(connection.poll_shutdown_frame(&frame), Err(DiagnosticError::InvalidCount)));
+    assert!(connection.is_closed());
+    assert_eq!(connection.shutdown, frame);
+    assert_eq!(connection.shutdown_offset, 1);
+    assert!(matches!(connection.inner.last_write_attempt, Some(WriteAttempt { source: WriteSource::Shutdown, offset: Some(1), outcome: WriteOutcome::Unknown, .. })));
+    assert!(connection.poll_shutdown_frame(&frame).is_err());
     Ok(())
 }
 

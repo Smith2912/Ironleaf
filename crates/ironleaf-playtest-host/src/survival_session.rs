@@ -872,6 +872,8 @@ mod saved_stamp_tests {
 /// state and immutable source policy stay borrowed from that same resident.
 /// No public constructor, mutable host getter or consuming host extraction.
 pub use connection_authority::ResidentAuthority;
+#[cfg(feature = "native-http")]
+pub(crate) use connection_authority::{ResidentArmBorrowFailure, ResidentArmFailureStage};
 mod connection_authority {
     use ironleaf_host::{
         motion_transaction as MT,
@@ -900,6 +902,60 @@ mod connection_authority {
     };
 
     use ironleaf_host::session_authority::{AuthorityError as AE, SessionAuthority};
+
+    /// Retains the exact arm or projected resident borrow on refusal. Dropping
+    /// this value follows the original abandonment policy; it is not rollback.
+    #[cfg(feature = "native-http")]
+    #[must_use]
+    pub(crate) struct ResidentArmBorrowFailure<'a> {
+        error: AE,
+        _custody: ResidentArmFailureCustody<'a>,
+    }
+    #[cfg(feature = "native-http")]
+    enum ResidentArmFailureCustody<'a> {
+        Unprojected {
+            _arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+            _attached: bool,
+        },
+        Projected {
+            _authority: ResidentAuthority<'a>,
+        },
+    }
+    #[cfg(feature = "native-http")]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum ResidentArmFailureStage {
+        /// Whether this invocation performed the RESERVED-to-ATTACHED transition;
+        /// false does not assert the arm was actually RESERVED.
+        Unprojected {
+            attached: bool,
+        },
+        Projected,
+    }
+    #[cfg(feature = "native-http")]
+    impl core::fmt::Debug for ResidentArmBorrowFailure<'_> {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.debug_struct("ResidentArmBorrowFailure")
+                .field("error", &self.error)
+                .field("stage", &self.stage())
+                .finish_non_exhaustive()
+        }
+    }
+    #[cfg(feature = "native-http")]
+    impl ResidentArmBorrowFailure<'_> {
+        pub(crate) fn error(&self) -> &AE {
+            &self.error
+        }
+        pub(crate) fn stage(&self) -> ResidentArmFailureStage {
+            match &self._custody {
+                ResidentArmFailureCustody::Unprojected { _attached, .. } => {
+                    ResidentArmFailureStage::Unprojected {
+                        attached: *_attached,
+                    }
+                }
+                ResidentArmFailureCustody::Projected { .. } => ResidentArmFailureStage::Projected,
+            }
+        }
+    }
 
     pub struct ResidentAuthority<'a> {
         host: &'a mut SliceHost,
@@ -1556,6 +1612,123 @@ mod connection_authority {
     }
 
     impl super::ResidentSurvivalSession {
+        #[cfg(feature = "native-http")]
+        pub(crate) fn borrow_authenticated_with_release_arm_lossless<'a>(
+            &'a mut self,
+            evidence: &ironleaf_auth_admission_candidate::BoundedSessionOwner<'_>,
+            arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+        ) -> Result<ResidentAuthority<'a>, ResidentArmBorrowFailure<'a>> {
+            let identity = match evidence.check().and_then(|_| evidence.uuid()) {
+                Ok(identity) => identity,
+                Err(_) => {
+                    return Err(ResidentArmBorrowFailure {
+                        error: AE::Identity,
+                        _custody: ResidentArmFailureCustody::Unprojected {
+                            _arm: arm,
+                            _attached: false,
+                        },
+                    });
+                }
+            };
+            let profile = match evidence.profile() {
+                Ok(profile) => profile,
+                Err(_) => {
+                    return Err(ResidentArmBorrowFailure {
+                        error: AE::Policy,
+                        _custody: ResidentArmFailureCustody::Unprojected {
+                            _arm: arm,
+                            _attached: false,
+                        },
+                    });
+                }
+            };
+            self.borrow_arm_after_authentication(identity, profile, arm)
+        }
+
+        #[cfg(feature = "native-http")]
+        fn borrow_arm_after_authentication<'a>(
+            &'a mut self,
+            identity: [u8; 16],
+            profile: ironleaf_session_policy::SessionPolicy,
+            arm: Option<crate::controlled_resident_loop::ReleaseArm>,
+        ) -> Result<ResidentAuthority<'a>, ResidentArmBorrowFailure<'a>> {
+            let parts = &mut self.parts;
+            let error = if parts.frozen {
+                Some(AE::Frozen)
+            } else if identity != parts.policy.input.identity {
+                Some(AE::Identity)
+            } else if parts.owner.as_ref().is_none() {
+                Some(AE::Frozen)
+            } else if parts
+                .owner
+                .as_ref()
+                .is_some_and(|host| host.policy() != profile)
+            {
+                Some(AE::Policy)
+            } else {
+                None
+            };
+            if let Some(error) = error {
+                return Err(ResidentArmBorrowFailure {
+                    error,
+                    _custody: ResidentArmFailureCustody::Unprojected {
+                        _arm: arm,
+                        _attached: false,
+                    },
+                });
+            }
+            let attached = match &arm {
+                Some(candidate) => {
+                    if !parts
+                        .release_state
+                        .as_ref()
+                        .is_some_and(|state| std::sync::Arc::ptr_eq(state, candidate.state()))
+                        || !candidate.attach()
+                    {
+                        return Err(ResidentArmBorrowFailure {
+                            error: AE::Policy,
+                            _custody: ResidentArmFailureCustody::Unprojected {
+                                _arm: arm,
+                                _attached: false,
+                            },
+                        });
+                    }
+                    true
+                }
+                None if super::delivery_blocked(parts) => {
+                    return Err(ResidentArmBorrowFailure {
+                        error: AE::Frozen,
+                        _custody: ResidentArmFailureCustody::Unprojected {
+                            _arm: arm,
+                            _attached: false,
+                        },
+                    });
+                }
+                None => false,
+            };
+            let mut authority = match ResidentAuthority::project(parts, identity) {
+                Ok(authority) => authority,
+                Err(error) => {
+                    return Err(ResidentArmBorrowFailure {
+                        error,
+                        _custody: ResidentArmFailureCustody::Unprojected {
+                            _arm: arm,
+                            _attached: attached,
+                        },
+                    });
+                }
+            };
+            authority.release_arm = arm;
+            if let Err(error) = authority.check_mutation() {
+                return Err(ResidentArmBorrowFailure {
+                    error,
+                    _custody: ResidentArmFailureCustody::Projected {
+                        _authority: authority,
+                    },
+                });
+            }
+            Ok(authority)
+        }
         #[cfg(test)]
         pub(super) fn borrow_checked(
             &mut self,
@@ -1615,6 +1788,11 @@ mod connection_authority {
             authority.check_mutation()?;
             Ok(authority)
         }
+    }
+
+    #[cfg(all(test, feature = "native-http"))]
+    mod resident_arm_custody_tests {
+        include!("resident_arm_custody_tests.rs");
     }
 }
 

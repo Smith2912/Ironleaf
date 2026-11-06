@@ -264,6 +264,28 @@ impl Drop for ReleaseArm {
 #[allow(dead_code, clippy::large_enum_variant)]
 pub(crate) enum ControlledResidentAttempt<'a, 'r> {
     AdmissionRefused(AdmissionError),
+    Unstarted {
+        custody: crate::session_pipeline::UnstartedNativeCustody<ResidentAuthority<'r>>,
+        receiver: ReleaseReceiver,
+    },
+    BootstrapRefused {
+        custody: crate::session_pipeline::ControlledBootstrapCustody<ResidentAuthority<'r>>,
+        receiver: ReleaseReceiver,
+    },
+    PreAuthority {
+        custody: crate::session_pipeline::ControlledPreAuthorityCustody,
+        receiver: ReleaseReceiver,
+    },
+    ArmBorrow {
+        custody: crate::session_pipeline::ControlledArmBorrowCustody<'r>,
+        receiver: ReleaseReceiver,
+    },
+    NativeBlocked {
+        connection: BoundedConnection<BoundedEncryptedTransport<'a>, ResidentAuthority<'r>>,
+        taken: Option<crate::session_pipeline::TakenNativeCustody>,
+        receiver: ReleaseReceiver,
+        session_result: Result<(), LaunchError>,
+    },
     Released {
         session_result: Result<(), LaunchError>,
         checkpoint: Option<Result<DeliveryTicket, SessionError>>,
@@ -272,10 +294,17 @@ pub(crate) enum ControlledResidentAttempt<'a, 'r> {
 }
 
 #[allow(dead_code)]
-#[derive(Debug)]
 pub(crate) enum ControlledResidentEntryError {
-    Resident(SessionError),
-    Socket(ControlledSocketEntryError),
+    Resident { error: SessionError, input: ControlledSocketInput, arm: ReleaseArm, receiver: ReleaseReceiver },
+    Socket { error: ControlledSocketEntryError, receiver: ReleaseReceiver },
+}
+impl std::fmt::Debug for ControlledResidentEntryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Resident { error, .. } => f.debug_struct("Resident").field("error", error).field("input_arm_receiver_retained", &true).finish(),
+            Self::Socket { error, .. } => f.debug_struct("Socket").field("error", error).field("receiver_retained", &true).finish(),
+        }
+    }
 }
 /// Connection and receiver remain together and cannot be separately extracted.
 #[allow(dead_code)]
@@ -320,18 +349,26 @@ pub(crate) async fn run_one<'a, 'r>(
     stop: Option<&Cancellation>,
 ) -> Result<ControlledResidentAttempt<'a, 'r>, ControlledResidentEntryError> {
     let (receiver, arm) = channel(input.whole_deadline);
-    resident
-        .reserve_release_arm(&arm)
-        .map_err(ControlledResidentEntryError::Resident)?;
-    let outcome = crate::session_pipeline::run_owned_controlled_socket(
+    if let Err(error) = resident.reserve_release_arm(&arm) {
+        return Err(ControlledResidentEntryError::Resident { error, input, arm, receiver });
+    }
+    let outcome_result = crate::session_pipeline::run_owned_controlled_socket(
         slot, resident, input, membership, credits, stop, arm,
     )
-    .await
-    .map_err(ControlledResidentEntryError::Socket)?;
+    .await;
+    let outcome = match outcome_result {
+        Ok(outcome) => outcome,
+        Err(error) => return Err(ControlledResidentEntryError::Socket { error, receiver }),
+    };
     Ok(match outcome {
         ControlledConnectionOutcome::AdmissionRefused(error) => {
             ControlledResidentAttempt::AdmissionRefused(error)
         }
+        ControlledConnectionOutcome::Unstarted(custody) => ControlledResidentAttempt::Unstarted { custody, receiver },
+        ControlledConnectionOutcome::BootstrapRefused(custody) => ControlledResidentAttempt::BootstrapRefused { custody, receiver },
+        ControlledConnectionOutcome::PreAuthority(custody) => ControlledResidentAttempt::PreAuthority { custody, receiver },
+        ControlledConnectionOutcome::ArmBorrow(custody) => ControlledResidentAttempt::ArmBorrow { custody, receiver },
+        ControlledConnectionOutcome::NativeBlocked { connection, taken, result } => ControlledResidentAttempt::NativeBlocked { connection, taken, receiver, session_result: result },
         ControlledConnectionOutcome::Released { result } => ControlledResidentAttempt::Released {
             session_result: result,
             checkpoint: receiver.take(),

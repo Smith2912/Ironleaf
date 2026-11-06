@@ -81,8 +81,17 @@ impl OriginalSessionContext {
 /// result by move. An allocation on this failure path cannot preserve that rule.
 #[must_use]
 #[allow(clippy::large_enum_variant)]
-pub enum ControlledConnectionOutcome<T: BoundedTransport, A: SessionAuthority> {
+pub enum ControlledConnectionOutcome<'r, T: BoundedTransport, A: SessionAuthority> {
     AdmissionRefused(AdmissionError),
+    Unstarted(session_pipeline::UnstartedNativeCustody<A>),
+    BootstrapRefused(session_pipeline::ControlledBootstrapCustody<A>),
+    PreAuthority(session_pipeline::ControlledPreAuthorityCustody),
+    ArmBorrow(session_pipeline::ControlledArmBorrowCustody<'r>),
+    NativeBlocked {
+        connection: ironleaf_host::diagnostic_connection::BoundedConnection<T, A>,
+        taken: Option<session_pipeline::TakenNativeCustody>,
+        result: Result<(), LaunchError>,
+    },
     Released {
         result: Result<(), LaunchError>,
     },
@@ -93,10 +102,11 @@ pub enum ControlledConnectionOutcome<T: BoundedTransport, A: SessionAuthority> {
     },
 }
 
-pub(crate) fn release_controlled_connection<T: BoundedTransport, A: SessionAuthority>(
+#[cfg(test)]
+pub(crate) fn release_controlled_connection<'r, T: BoundedTransport, A: SessionAuthority>(
     connection: ironleaf_host::diagnostic_connection::BoundedConnection<T, A>,
     result: Result<(), LaunchError>,
-) -> ControlledConnectionOutcome<T, A> {
+) -> ControlledConnectionOutcome<'r, T, A> {
     match connection.release_closed() {
         Ok(()) => ControlledConnectionOutcome::Released { result },
         Err((connection, error)) => ControlledConnectionOutcome::ReleaseBlocked {
@@ -107,14 +117,15 @@ pub(crate) fn release_controlled_connection<T: BoundedTransport, A: SessionAutho
     }
 }
 
-pub(crate) async fn drive_controlled_connection<T, A, F>(
+#[cfg(test)]
+pub(crate) async fn drive_controlled_connection<'r, T, A, F>(
     connection: ironleaf_host::diagnostic_connection::BoundedConnection<T, A>,
     window: crate::session_window::SessionWindow,
     shutdown_frame: &[u8],
     stop: Option<&Cancellation>,
     cancellation: &Cancellation,
     report_transport_failure: F,
-) -> ControlledConnectionOutcome<T, A>
+) -> ControlledConnectionOutcome<'r, T, A>
 where
     T: BoundedTransport,
     A: SessionAuthority,
@@ -152,7 +163,7 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
     arm: Option<crate::controlled_resident_loop::ReleaseArm>,
 ) -> ControlledConnectionOutcome<
-    session_pipeline::BoundedEncryptedTransport<'a>,
+    'r, session_pipeline::BoundedEncryptedTransport<'a>,
     crate::survival_session::ResidentAuthority<'r>,
 > {
     let (configuration, plan) = configuration_and_plan;
@@ -162,55 +173,59 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     if let Err(error) = window.check_live(std::time::Instant::now()) {
         owner.transport_fault();
         cancellation.cancel();
-        return ControlledConnectionOutcome::AdmissionRefused(match error {
+        let error = match error {
             crate::session_window::WindowError::Expired => AdmissionError::Expired,
             _ => AdmissionError::Input,
-        });
+        };
+        return ControlledConnectionOutcome::PreAuthority(
+            session_pipeline::retain_controlled_pre_authority(configuration, plan, arm, error, credits),
+        );
     }
     let shutdown_frame = match crate::session_loop::fixed_shutdown_frame() {
         Ok(frame) => frame,
         Err(_) => {
             owner.transport_fault();
             cancellation.cancel();
-            return ControlledConnectionOutcome::AdmissionRefused(AdmissionError::Input);
+            return ControlledConnectionOutcome::PreAuthority(
+                session_pipeline::retain_controlled_pre_authority(configuration, plan, arm, AdmissionError::Input, credits),
+            );
         }
     };
     // Only the authentication transfer keeps the existing dropping supervision.
     // Once a connection is returned, every ordinary error retains it through
     // explicit close/release; never supervise the connection-owning tail.
-    let transfer = session_pipeline::run_bounded_controlled_with_release_arm(
-        owner,
-        configuration,
-        resident,
-        membership,
-        plan,
-        credits,
-        arm,
-    );
-    let transferred = if let Some(stop) = stop {
-        match ironleaf_attempt_budget_candidate::AttemptBudget::new(
-            window.auth_deadline(),
-            stop.clone(),
-        ) {
-            Ok(budget) => match budget.supervise(transfer).await {
-                Ok(result) => result,
-                Err(error) => Err(transfer_budget_error(error)),
-            },
-            Err(error) => {
-                drop(transfer);
-                Err(transfer_budget_error(error))
-            }
-        }
-    } else {
-        transfer.await
-    };
+    // The inner session transfer supervises only futures borrowing its outer
+    // owners; do not wrap this owner-bearing future in another supervisor.
+    let transferred = session_pipeline::run_bounded_controlled_with_release_arm(
+        owner, configuration, resident, membership, plan, credits, arm, stop, window.auth_deadline(),
+    ).await;
     let (mut connection, _verified_uuid) = match transferred {
         Ok(value) => value,
-        Err(error) => {
+        Err(session_pipeline::ControlledFinishFailure::Unstarted(custody)) => {
             cancellation.cancel();
-            return ControlledConnectionOutcome::AdmissionRefused(error);
+            return ControlledConnectionOutcome::Unstarted(custody);
+        }
+        Err(session_pipeline::ControlledFinishFailure::PreAuthority(custody)) => {
+            cancellation.cancel();
+            return ControlledConnectionOutcome::PreAuthority(custody);
+        }
+        Err(session_pipeline::ControlledFinishFailure::ArmBorrow(custody)) => {
+            cancellation.cancel();
+            return ControlledConnectionOutcome::ArmBorrow(custody);
+        }
+        Err(session_pipeline::ControlledFinishFailure::Bootstrap(custody)) => {
+            cancellation.cancel();
+            return ControlledConnectionOutcome::BootstrapRefused(custody);
         }
     };
+    let taken = connection.transport().and_then(|transport| transport.take_terminal_custody());
+    if taken.is_none() {
+        connection.close();
+        cancellation.cancel();
+        return ControlledConnectionOutcome::NativeBlocked {
+            connection, taken, result: Err(LaunchError::Runtime("native terminal custody unavailable")),
+        };
+    }
     // work_deadline() is phase-dependent and cannot establish this equality.
     // All fallible metadata operations borrow the complete connection; no ?
     // can discard it after the actual entry has returned it.
@@ -225,11 +240,11 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
             // time. Actual native transport Drop closes its original custody.
             connection.close();
             cancellation.cancel();
-            return crate::session_loop::release_controlled_connection(connection, Err(error));
+            return ControlledConnectionOutcome::NativeBlocked { connection, taken, result: Err(error) };
         }
     };
-    crate::session_loop::drive_controlled_connection(
-        connection, window, &shutdown_frame, stop, cancellation, || {
+    let (connection, result) = drive_connection(
+        connection, window.started(), window.whole_deadline(), stop, || {
             let usage = usage_witness.get();
             let (operation, category) = failure_witness.labels();
             eprintln!(
@@ -238,15 +253,9 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
                 usage.outgoing().updates(), usage.outgoing().bytes(),
             );
         },
-    ).await
-}
-
-fn transfer_budget_error(error: ironleaf_attempt_budget_candidate::BudgetError) -> AdmissionError {
-    match error {
-        ironleaf_attempt_budget_candidate::BudgetError::InvalidDeadline => AdmissionError::Input,
-        ironleaf_attempt_budget_candidate::BudgetError::Cancelled => AdmissionError::Cancelled,
-        ironleaf_attempt_budget_candidate::BudgetError::Deadline => AdmissionError::Expired,
-    }
+    ).await;
+    let (connection, result) = quiesce_connection(connection, window.whole_deadline(), &shutdown_frame, result, stop, cancellation).await;
+    ControlledConnectionOutcome::NativeBlocked { connection, taken, result }
 }
 
 pub(crate) fn fixed_shutdown_frame() -> Result<Vec<u8>, LaunchError> {
@@ -528,6 +537,8 @@ pub(crate) async fn run(
     );
     check_stop(stop)?;
     let shutdown_frame = fixed_shutdown_frame()?;
+    // Preallocate the terminal error owner before authentication or output.
+    let mut result_slot = Box::new(None);
     let mut context = prepare_declared_admission(
         AdmissionInput {
             stream,
@@ -544,40 +555,38 @@ pub(crate) async fn run(
     let DeclaredAdmission { owner, declared } = &mut context;
     let window = declared.window;
     let cancellation = &declared.cancellation;
-    let transfer = session_pipeline::run_bounded(
-        owner,
-        configuration,
-        bootstrap,
-        membership,
-        resumed,
-        maximum_bootstrap_bytes,
-    );
-    let transferred = if let Some(stop) = stop {
-        let budget = ironleaf_attempt_budget_candidate::AttemptBudget::new(
-            window.auth_deadline(),
-            stop.clone(),
-        )
-        .map_err(|_| LaunchError::Runtime("development stop requested"))?;
-        budget
-            .supervise(transfer)
-            .await
-            .map_err(|_| LaunchError::Runtime("development authentication stopped or expired"))?
-    } else {
-        transfer.await
+    // Authentication and ACK are supervised internally over borrowed state;
+    // this owner-bearing future must not be wrapped in another supervisor.
+    let transferred = session_pipeline::run_bounded(
+        owner, configuration, bootstrap, membership, resumed, maximum_bootstrap_bytes,
+        stop, window.auth_deadline(),
+    ).await;
+    let (connection, _verified_uuid) = match transferred {
+        Ok(value) => value,
+        Err(session_pipeline::NativeFinishFailure::Admission(error)) => {
+            eprintln!("Original login diagnostic stage=bounded-session-transfer category={}", session_pipeline::admission_category(error));
+            return Err(LaunchError::Runtime("sealed bounded session transfer rejected"));
+        }
+        Err(session_pipeline::NativeFinishFailure::Unstarted(custody)) => {
+            return Err(LaunchError::UnstartedNative(custody));
+        }
     };
-    let (connection, verified_uuid) = transferred.map_err(|error| {
-        eprintln!(
-            "Original login diagnostic stage=bounded-session-transfer category={}",
-            session_pipeline::admission_category(error)
-        );
-        LaunchError::Runtime("sealed bounded session transfer rejected")
-    })?;
     // Clone readonly witnesses before poll can fail closed and drop the transport.
-    let transport = connection
-        .transport()
-        .ok_or(LaunchError::Runtime("transport missing"))?;
+    let Some(transport) = connection.transport() else {
+        *result_slot = Some(LaunchError::Runtime("transport missing"));
+        let host = connection.detach_closed();
+        return Err(LaunchError::ClosedNative(session_pipeline::ClosedNativeCustody::new(host, None, result_slot)));
+    };
     let usage_witness = transport.usage_witness();
     let failure_witness = transport.failure_witness();
+    // Preallocate error custody before driving; the native pair moves exactly
+    // once from this exact transport and is never authentication evidence.
+    let taken = transport.take_terminal_custody();
+    if taken.is_none() {
+        *result_slot = Some(LaunchError::Runtime("native terminal custody unavailable"));
+        let host = connection.detach_closed();
+        return Err(LaunchError::ClosedNative(session_pipeline::ClosedNativeCustody::new(host, taken, result_slot)));
+    }
     let (connection, result) = drive_connection(
         connection,
         window.started(),
@@ -595,16 +604,18 @@ pub(crate) async fn run(
         },
     )
     .await;
-    let finished = finish_connection(
+    let (connection, result) = quiesce_connection(
         connection,
         window.whole_deadline(),
         &shutdown_frame,
         result,
         stop,
         cancellation,
-        verified_uuid,
     )
     .await;
+    *result_slot = result.err();
+    let host = connection.detach_closed();
+    let finished = Err(LaunchError::ClosedNative(session_pipeline::ClosedNativeCustody::new(host, taken, result_slot)));
     drop(context);
     finished
 }
@@ -760,6 +771,7 @@ where
     (connection, result)
 }
 
+#[cfg(test)]
 async fn finish_connection<T: ironleaf_java::driver::BoundedTransport>(
     connection: ironleaf_host::diagnostic_connection::BoundedConnection<T>,
     whole_deadline: Instant,
@@ -773,7 +785,7 @@ async fn finish_connection<T: ironleaf_java::driver::BoundedTransport>(
         ironleaf_host::session_custody::SessionCustody,
         Result<(), LaunchError>,
     ),
-    LaunchError,
+    ironleaf_host::diagnostic_connection::TerminalSessionFailure<T>,
 > {
     let (connection, result) = quiesce_connection(
         connection,
@@ -873,15 +885,16 @@ where
     (connection, result)
 }
 
+#[cfg(test)]
 fn terminal_custody<T: ironleaf_java::driver::BoundedTransport>(
     connection: ironleaf_host::diagnostic_connection::BoundedConnection<T>,
     identity: [u8; 16],
-) -> Result<ironleaf_host::session_custody::SessionCustody, LaunchError> {
+) -> Result<ironleaf_host::session_custody::SessionCustody, ironleaf_host::diagnostic_connection::TerminalSessionFailure<T>> {
     match connection.close_into_session_parts() {
         Ok(parts) => {
             Ok(ironleaf_host::session_custody::SessionCustody::from_motion_parts(parts, identity))
         }
-        Err(failure) => Err(LaunchError::SessionRetirement(Box::new(failure))),
+        Err(failure) => Err(failure),
     }
 }
 
