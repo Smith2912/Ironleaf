@@ -58,6 +58,11 @@ impl<'a, 'r> ControlledAlphaWorker<'a, 'r> {
     pub(crate) fn admission_error(&self) -> Option<&LaunchError> {
         self.admission.error()
     }
+    /// Release only retained setup-failure resources locally. This does not
+    /// establish peer receipt, socket closure, or permission to retry.
+    pub(crate) fn release_failed_setup_local(&mut self) -> bool {
+        self.admission.release_failed_setup_local()
+    }
     /// Install only the exact completed same-plan admission in the caller's slot.
     pub(crate) fn install_completed(
         &mut self,
