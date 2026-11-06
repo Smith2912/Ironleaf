@@ -13,11 +13,92 @@ use ironleaf_java::{
     login::{self, ClientboundLogin, LoginLimits, Properties, Property, ServerboundLogin},
 };
 use ironleaf_wire::frame::{FrameLimits, decode_uncompressed, encode_uncompressed};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 pub use crate::session_loop::{ControlledConnectionOutcome, DeclaredAdmission};
 
 const SEGMENT: usize = 4096;
+static NEXT_CONNECTION_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+// Process-local and never reused, including after a failed handoff. This is not
+// a persistent epoch, a subscriber identity, or a proof of Play readiness.
+fn allocate_generation(counter: &AtomicU64) -> Result<u64, AdmissionError> {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current.checked_add(1).ok_or(AdmissionError::Exhausted)?;
+        if current == 0 {
+            return Err(AdmissionError::Exhausted);
+        }
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Ok(current),
+            Err(observed) => current = observed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod connection_generation_tests {
+    use super::*;
+
+    #[test]
+    fn generation_never_wraps_or_reuses_after_exhaustion() -> Result<(), AdmissionError> {
+        let counter = AtomicU64::new(u64::MAX - 1);
+        assert_eq!(allocate_generation(&counter)?, u64::MAX - 1);
+        assert!(allocate_generation(&counter).is_err());
+        assert!(allocate_generation(&counter).is_err());
+        assert!(allocate_generation(&AtomicU64::new(0)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_allocations_are_distinct() -> Result<(), AdmissionError> {
+        let counter = AtomicU64::new(1);
+        let mut generations = std::thread::scope(|scope| {
+            let mut threads = Vec::new();
+            for _ in 0..8 {
+                threads.push(scope.spawn(|| allocate_generation(&counter)));
+            }
+            let mut values = Vec::new();
+            for thread in threads {
+                values.push(thread.join().map_err(|_| AdmissionError::Input)??);
+            }
+            Ok::<_, AdmissionError>(values)
+        })?;
+        generations.sort_unstable();
+        assert_eq!(generations, [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(allocate_generation(&counter)?, 9);
+        Ok(())
+    }
+}
+
+// This moves only with the transport that owns the authenticated session.
+// Login acknowledgment establishes neither configuration nor Play readiness.
+struct AuthenticatedConnectionSeal {
+    uuid: [u8; 16],
+    generation: u64,
+    play_entered: bool,
+}
+impl AuthenticatedConnectionSeal {
+    fn issue(session: &BoundedSessionOwner<'_>) -> Result<Self, AdmissionError> {
+        Ok(Self {
+            uuid: session.uuid()?,
+            generation: allocate_generation(&NEXT_CONNECTION_GENERATION)?,
+            play_entered: false,
+        })
+    }
+
+    fn check(&self, session: &BoundedSessionOwner<'_>) -> Result<(), AdmissionError> {
+        if self.generation == 0 || self.uuid != session.uuid()? {
+            return Err(AdmissionError::Mismatch);
+        }
+        Ok(())
+    }
+}
 // Explicit first-slice NoCompression framing; no SetCompression transition.
 fn canonical_ack(bytes: &[u8]) -> bool {
     bytes == [1, 3]
@@ -86,6 +167,7 @@ impl PendingWrite {
 
 pub struct BoundedEncryptedTransport<'a> {
     session: BoundedSessionOwner<'a>,
+    login_seal: Option<AuthenticatedConnectionSeal>,
     pending: PendingWrite,
     pending_writes: usize,
     usage_witness: CipherUsageWitness,
@@ -344,12 +426,32 @@ impl ironleaf_java::driver::BoundedTransport for BoundedEncryptedTransport<'_> {
         Ok(WriteResult::Bytes(actual))
     }
     fn begin_play(&mut self) -> Result<(), TransportFault> {
+        self.login_seal
+            .as_ref()
+            .ok_or(AdmissionError::Refused)
+            .and_then(|seal| seal.check(&self.session))
+            .map_err(|error| self.failure_witness.record(TransportOperation::BeginPlay, error))?;
         self.session.enter_play().map_err(|error| {
             self.failure_witness
                 .record(TransportOperation::BeginPlay, error)
-        })
+        })?;
+        if let Some(seal) = &mut self.login_seal {
+            seal.play_entered = true;
+        }
+        Ok(())
     }
     fn before_action(&mut self) -> Result<(), TransportFault> {
+        self.login_seal
+            .as_ref()
+            .ok_or(AdmissionError::Refused)
+            .and_then(|seal| {
+                seal.check(&self.session)?;
+                if !seal.play_entered {
+                    return Err(AdmissionError::Refused);
+                }
+                Ok(())
+            })
+            .map_err(|error| self.failure_witness.record(TransportOperation::BeforeAction, error))?;
         self.session.action().map_err(|error| {
             self.failure_witness
                 .record(TransportOperation::BeforeAction, error)
@@ -515,6 +617,7 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
     let usage = evidence.cipher_usage()?;
     let mut transport = BoundedEncryptedTransport {
         session: evidence,
+        login_seal: None,
         pending: PendingWrite::new(),
         pending_writes: 0,
         usage_witness: CipherUsageWitness(Rc::new(Cell::new(usage))),
@@ -547,6 +650,11 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
             }
             if let Some(consumed) = acknowledged_prefix(&ack[..ack_len])? {
                 transport.refresh_usage_witness()?;
+                let seal = AuthenticatedConnectionSeal::issue(&transport.session)?;
+                if seal.uuid != uuid {
+                    return Err(AdmissionError::Mismatch);
+                }
+                transport.login_seal = Some(seal);
                 let context = (
                     transport,
                     configuration,
