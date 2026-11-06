@@ -22,8 +22,10 @@ class FocusedGateTests(unittest.TestCase):
    with self.subTest(x=x[:20]),self.assertRaises(InvalidLog):accept_focused(x,ROWS)
  def test_discovery_overflow_closes_pipe_and_defers_child_reap(self):
   child=mock.Mock();child.stdout=io.BytesIO(b'x'*1025)
-  with mock.patch.object(focused_adapter.subprocess,'Popen',return_value=child):
+  sink=mock.Mock();sink.buffer=io.BytesIO()
+  with mock.patch.object(focused_adapter.subprocess,'Popen',return_value=child),mock.patch.object(focused_adapter.sys,'stderr',sink):
    self.assertIsNone(focused_adapter.discover(['fake'],limit=1024))
+  self.assertIn(b'class=overflow',sink.buffer.getvalue())
   self.assertTrue(child.stdout.closed)
   child.wait.assert_not_called()
  def test_discovery_failure_emits_only_bounded_redacted_diagnostics(self):
@@ -42,6 +44,19 @@ class FocusedGateTests(unittest.TestCase):
     self.assertLess(len(output),1024)
    if reason==b'overflow':child.wait.assert_not_called()
    else:child.wait.assert_called_once()
+ def test_uncoded_errors_report_only_fixed_category_and_inventory_location(self):
+  raw=(b"error: cannot find macro `secret-value` in this scope\n"
+       b" --> crates/ironleaf-integration/src/shared_motion.rs:19:23\n"
+       b"error: could not compile secret-value\n"
+       b"error: private-value\n --> /secret/path.rs:3:9\n")
+  sink=mock.Mock();sink.buffer=io.BytesIO()
+  with mock.patch.object(focused_adapter.sys,'stderr',sink):
+   focused_adapter.failure_diagnostics(raw,'exit',101)
+  output=sink.buffer.getvalue()
+  self.assertIn(b'uncoded_category=unresolved_name location=crates/ironleaf-integration/src/shared_motion.rs:19:23',output)
+  self.assertIn(b'uncoded_category=cargo_compile_summary',output)
+  self.assertIn(b'uncoded_category=unknown',output)
+  self.assertNotIn(b'secret-value',output);self.assertNotIn(b'private-value',output);self.assertNotIn(b'/secret/',output)
  def test_list_failure_classification_is_fail_closed(self):
   self.assertEqual(focused_adapter.list_failure_kind(ValueError('missing or extra listed case')),'selector')
   self.assertEqual(focused_adapter.list_failure_kind(ValueError('invalid list count')),'selector')

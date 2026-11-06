@@ -16,6 +16,21 @@ def verify_list(data, exe, case):
     if sum(1 for s in lines if s==b'1 test, 0 benchmarks') != 1: raise ValueError('invalid list count')
 
 
+def uncoded_category(line):
+    # Fixed prefixes classify, never reproduce a message or its arguments.
+    prefixes = ((b"error: could not compile ", b"cargo_compile_summary"),
+                (b"error: aborting due to ", b"rustc_abort_summary"),
+                (b"error: cannot find ", b"unresolved_name"),
+                (b"error: expected ", b"syntax_expected"),
+                (b"error: mismatched closing delimiter", b"syntax_delimiter"),
+                (b"error: unused ", b"unused_denied"),
+                (b"error: linking with ", b"link_failure"),
+                (b"error: couldn't read ", b"source_read_failure"))
+    for prefix, category in prefixes:
+        if line.startswith(prefix): return category
+    return b"unknown"
+
+
 def failure_diagnostics(data, reason, status=None):
     # Cargo stderr is merged with stdout. Expose only E-codes and locations
     # exactly present in the pinned inventory, never arbitrary child text.
@@ -31,7 +46,7 @@ def failure_diagnostics(data, reason, status=None):
             plain += 1
             if pending is not None and len(records) < 32:
                 records.append((pending, None))
-            pending = error.group(1)
+            pending = (b"rustc_error_code", error.group(1)) if error.group(1) else (b"uncoded_category", uncoded_category(line))
             continue
         if pending is not None:
             loc = re.fullmatch(rb'\s*--> (crates/[A-Za-z0-9_./-]+\.rs):([1-9][0-9]{0,6}):([1-9][0-9]{0,6})\s*', line)
@@ -49,8 +64,8 @@ def failure_diagnostics(data, reason, status=None):
     out.write(("IRONLEAF_FOCUSED_DISCOVERY_FAILURE class=" + reason +
                " status=" + status_text + " signal=" + signal_text +
                " truncated=" + truncated + " timeout=unknown error_lines=" + str(plain) + "\n").encode("ascii"))
-    for code, location in records:
-        out.write(b"rustc_error_code=" + code)
+    for (label, value), location in records:
+        out.write(label + b"=" + value)
         if location is not None:
             out.write(b" location=" + b":".join(location))
         out.write(b"\n")
