@@ -83,7 +83,26 @@ class LauncherTests(unittest.TestCase):
                     seq.elts[0].attr == "executable" and
                     all(isinstance(item, ast.Constant) for item in seq.elts[1:4]) and
                     [item.value for item in seq.elts[1:4]] == ["-I", "-S", "-B"])
-        self.assertEqual(sum(isolated(node) for node in lists), 2)
+        children = [node for node in lists if node.elts and
+                    isinstance(node.elts[0], ast.Attribute) and
+                    isinstance(node.elts[0].value, ast.Name) and
+                    node.elts[0].value.id == "sys" and node.elts[0].attr == "executable"]
+        self.assertEqual(len(children), 1)
+        self.assertTrue(all(isolated(node) for node in children))
+        main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+        bounded = [node for node in ast.walk(main) if isinstance(node, ast.Call) and
+                   isinstance(node.func, ast.Name) and node.func.id == "bounded" and
+                   node.args and isinstance(node.args[0], ast.Constant) and
+                   node.args[0].value == "supervision-models"]
+        self.assertEqual(len(bounded), 1)
+        self.assertTrue(isolated(bounded[0].args[1]))
+
+    def test_workflow_launches_pinned_supervisor_with_isolated_python(self):
+        workflow = (Path(__file__).parents[1] / "workflows" /
+                    "ironleaf-m2-fresh-cefb0a-20261105.yml").read_text(encoding="utf8")
+        self.assertEqual(workflow.count("python3 -I -S -B - <<'PYTHON'"), 1)
+        self.assertEqual(workflow.count("runpy.run_path(str(p), run_name='__main__')"), 1)
+        self.assertIn("hashlib.sha256(p.read_bytes()).hexdigest() ==", workflow)
 
 
 if __name__ == "__main__":

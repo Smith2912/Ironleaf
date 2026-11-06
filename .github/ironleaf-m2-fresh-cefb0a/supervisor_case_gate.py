@@ -37,6 +37,8 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    "test_launcher_mock.LauncherTests.test_supervisor_child_interpreter_flags_are_pinned_in_source",
+    "test_launcher_mock.LauncherTests.test_workflow_launches_pinned_supervisor_with_isolated_python",
     "test_storage_settlement_mock.SettlementRegression.test_pinned_source_inventory_census_matches_bookend",
     "test_posix_owned_run_mock.OwnedRunTests.test_zero_exit_actual_group_eof_and_raw_gate",
     "test_posix_owned_run_mock.OwnedRunTests.test_batched_adapter_owned_group_and_raw_gate",
