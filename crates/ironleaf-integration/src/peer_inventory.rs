@@ -404,7 +404,7 @@ impl<'a> PreparedResourcePlacement<'a> {
         let plan = crate::peer_publication::PacketPlan::placement_success(
             self.hit,
             self.success,
-            &PlacementInventory::Content(content),
+            &PlacementInventory::Content(&content),
             self.gameplay_limits,
             self.inventory_limits,
         )
@@ -625,6 +625,14 @@ impl PreparedHostPublication<'_> {
             }
         }
     }
+}
+
+/// Server-derived block projections for the two placement outcomes.
+#[derive(Debug, Clone, Copy)]
+pub struct PlacementBlocks {
+    pub hit: Option<BlockProjection>,
+    pub success: Option<BlockProjection>,
+    pub actual: Option<BlockProjection>,
 }
 
 /// Failures leave the peer untouched; codec families remain distinguishable.
@@ -909,13 +917,13 @@ impl HostPeerProtocol {
 
     /// Prepare both placement outcomes before the checked host mutation. The
     /// peer derives both wire state IDs instead of accepting a state setter.
+    /// `blocks` groups the three projections; content inputs are borrowed only
+    /// during encoding and are not retained by the returned peer guard.
     pub fn prepare_placement(
         &mut self,
-        hit: Option<BlockProjection>,
-        success: Option<BlockProjection>,
-        actual: Option<BlockProjection>,
-        mut success_inventory: PlacementInventory,
-        mut current_inventory: PlacementInventory,
+        blocks: PlacementBlocks,
+        success_inventory: PlacementInventory<'_>,
+        current_inventory: PlacementInventory<'_>,
         gameplay_limits: ironleaf_java::gameplay::GameplayLimits,
         inventory_limits: ironleaf_java::gameplay_inventory::InventoryLimits,
     ) -> Result<PreparedHostPlacement<'_>, HostPublicationError> {
@@ -927,20 +935,51 @@ impl HostPeerProtocol {
             .inventory_state
             .checked_add(1)
             .ok_or(HostPublicationError::CounterOverflow)?;
-        match &mut success_inventory {
-            PlacementInventory::Content(content) => content.state_id = next,
-            PlacementInventory::Slot(slot) => slot.state_id = next,
-        }
-        match &mut current_inventory {
-            PlacementInventory::Content(content) => content.state_id = self.state.inventory_state,
-            PlacementInventory::Slot(slot) => slot.state_id = self.state.inventory_state,
-        }
+        // Bounded local copies carry server-derived state; caller inputs stay unchanged.
+        let mut success_content = match &success_inventory {
+            PlacementInventory::Content(content) => Some((**content).clone()),
+            PlacementInventory::Slot(_) => None,
+        };
+        let mut current_content = match &current_inventory {
+            PlacementInventory::Content(content) => Some((**content).clone()),
+            PlacementInventory::Slot(_) => None,
+        };
+        let success = match (success_inventory, success_content.as_mut()) {
+            (PlacementInventory::Content(_), Some(content)) => {
+                content.state_id = next;
+                PlacementInventory::Content(content)
+            }
+            (PlacementInventory::Slot(mut slot), None) => {
+                slot.state_id = next;
+                PlacementInventory::Slot(slot)
+            }
+            _ => {
+                return Err(HostPublicationError::Plan(
+                    PeerPlanError::InvalidCombination,
+                ));
+            }
+        };
+        let current = match (current_inventory, current_content.as_mut()) {
+            (PlacementInventory::Content(_), Some(content)) => {
+                content.state_id = self.state.inventory_state;
+                PlacementInventory::Content(content)
+            }
+            (PlacementInventory::Slot(mut slot), None) => {
+                slot.state_id = self.state.inventory_state;
+                PlacementInventory::Slot(slot)
+            }
+            _ => {
+                return Err(HostPublicationError::Plan(
+                    PeerPlanError::InvalidCombination,
+                ));
+            }
+        };
         let plans = crate::peer_publication::PacketPlan::placement_alternatives(
-            hit,
+            blocks.hit,
+            blocks.success,
+            blocks.actual,
             success,
-            actual,
-            success_inventory,
-            current_inventory,
+            current,
             gameplay_limits,
             inventory_limits,
         )
@@ -974,8 +1013,8 @@ impl HostPeerProtocol {
             hit,
             success,
             actual,
-            PlacementInventory::Content(current.clone()),
-            PlacementInventory::Content(current),
+            PlacementInventory::Content(&current),
+            PlacementInventory::Content(&current),
             gameplay_limits,
             inventory_limits,
         )

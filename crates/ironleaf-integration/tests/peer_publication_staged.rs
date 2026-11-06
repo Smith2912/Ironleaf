@@ -141,9 +141,11 @@ fn placement_consumes_only_selected_plan_and_advances_state_only_on_success() ->
         })
     };
     peer.prepare_placement(
-        Some(hit),
-        Some(success),
-        Some(actual),
+        ironleaf_integration::peer_inventory::PlacementBlocks {
+            hit: Some(hit),
+            success: Some(success),
+            actual: Some(actual),
+        },
         slot(),
         slot(),
         gameplay_limits(),
@@ -179,9 +181,11 @@ fn placement_consumes_only_selected_plan_and_advances_state_only_on_success() ->
     );
     assert!(peer.pop_output().is_none());
     peer.prepare_placement(
-        Some(hit),
-        Some(success),
-        Some(actual),
+        ironleaf_integration::peer_inventory::PlacementBlocks {
+            hit: Some(hit),
+            success: Some(success),
+            actual: Some(actual),
+        },
         slot(),
         slot(),
         gameplay_limits(),
@@ -214,6 +218,95 @@ fn placement_consumes_only_selected_plan_and_advances_state_only_on_success() ->
             slot: 36,
             stack: None
         })
+    );
+    assert!(peer.pop_output().is_none());
+    Ok(())
+}
+
+#[test]
+fn borrowed_placement_content_is_unchanged_on_drop_failure_and_publication() -> Result<(), String> {
+    use ironleaf_integration::peer_inventory::PlacementBlocks;
+    let mut peer = new_peer()?;
+    drain_initial(&mut peer)?;
+    let original = content();
+    let blocks = PlacementBlocks {
+        hit: None,
+        success: None,
+        actual: None,
+    };
+    {
+        let _prepared = peer
+            .prepare_placement(
+                blocks,
+                PlacementInventory::Content(&original),
+                PlacementInventory::Content(&original),
+                gameplay_limits(),
+                inventory_limits(),
+            )
+            .map_err(show)?;
+    }
+    assert_eq!(original, content());
+    assert_eq!(peer.inventory_state(), 4);
+    assert!(peer.pop_output().is_none());
+    assert!(
+        peer.prepare_placement(
+            blocks,
+            PlacementInventory::Content(&original),
+            PlacementInventory::Content(&original),
+            gameplay_limits(),
+            InventoryLimits {
+                maximum_payload_bytes: 0
+            },
+        )
+        .is_err()
+    );
+    assert_eq!(original, content());
+    assert_eq!(peer.inventory_state(), 4);
+    assert!(peer.pop_output().is_none());
+    peer.prepare_placement(
+        blocks,
+        PlacementInventory::Content(&original),
+        PlacementInventory::Content(&original),
+        gameplay_limits(),
+        inventory_limits(),
+    )
+    .map_err(show)?
+    .publish_refusal();
+    assert_eq!(original, content());
+    assert_eq!(peer.inventory_state(), 4);
+    let refusal = peer.pop_output().ok_or("missing refusal content")?;
+    assert_eq!(
+        gameplay_inventory::decode_inventory_payload(
+            refusal.id,
+            refusal.as_bytes(),
+            inventory_limits()
+        )
+        .map_err(show)?,
+        InventoryPayload::Content(content())
+    );
+    assert!(peer.pop_output().is_none());
+    peer.prepare_placement(
+        blocks,
+        PlacementInventory::Content(&original),
+        PlacementInventory::Content(&original),
+        gameplay_limits(),
+        inventory_limits(),
+    )
+    .map_err(show)?
+    .publish_success();
+    assert_eq!(original, content());
+    assert_eq!(peer.inventory_state(), 5);
+    let output = peer.pop_output().ok_or("missing placement content")?;
+    let mut expected = content();
+    expected.state_id = 5;
+    assert_eq!(
+        gameplay_inventory::decode_inventory_payload(
+            output.id,
+            output.as_bytes(),
+            inventory_limits()
+        )
+        .map_err(show)?,
+        InventoryPayload::Content(expected)
     );
     assert!(peer.pop_output().is_none());
     Ok(())

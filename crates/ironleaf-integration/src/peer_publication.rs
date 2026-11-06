@@ -219,9 +219,11 @@ pub enum GroundDelta {
     Collected { id: i32, collector: i32, amount: u8 },
     Spawned(SpawnProjection),
 }
+/// Placement projections borrow content only until preparation returns; the
+/// resulting packet guard owns its encoded data and does not borrow this input.
 #[derive(Clone)]
-pub enum PlacementInventory {
-    Content(ContainerContent),
+pub enum PlacementInventory<'a> {
+    Content(&'a ContainerContent),
     Slot(ContainerSlot),
 }
 /// Initial content uses the actual menu envelope for controlled owners.
@@ -352,7 +354,7 @@ impl PacketPlan {
         limits: InventoryLimits,
     ) -> Result<(), PlanError> {
         let value = match value {
-            PlacementInventory::Content(content) => InventoryPayload::Content(content.clone()),
+            PlacementInventory::Content(content) => InventoryPayload::Content((**content).clone()),
             PlacementInventory::Slot(slot) => InventoryPayload::Slot(*slot),
         };
         self.push(EncodedPacket::inventory(&value, limits)?)
@@ -498,7 +500,7 @@ impl PacketPlan {
     ) -> Result<Self, PlanError> {
         let mut plan = Self::new();
         plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
-        plan.put_inventory(&PlacementInventory::Content(inventory.clone()), limits)?;
+        plan.put_inventory(&PlacementInventory::Content(inventory), limits)?;
         match ground {
             PickupGround::Remaining { id, stack } => {
                 plan.put_ground(GroundDelta::Remaining { id, stack })?
@@ -533,7 +535,7 @@ impl PacketPlan {
         }
         plan.put_block(block, gl)?;
         if let Some(inventory) = inventory {
-            plan.put_inventory(&PlacementInventory::Content(inventory.clone()), il)?;
+            plan.put_inventory(&PlacementInventory::Content(inventory), il)?;
             if let Some(item) = drop {
                 plan.put_ground(GroundDelta::Spawned(item))?;
             }
@@ -548,7 +550,7 @@ impl PacketPlan {
         il: InventoryLimits,
     ) -> Result<Self, PlanError> {
         let mut plan = Self::new();
-        plan.put_inventory(&PlacementInventory::Content(inventory.clone()), il)?;
+        plan.put_inventory(&PlacementInventory::Content(inventory), il)?;
         if let Some(item) = drop {
             plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
             plan.put_ground(GroundDelta::Spawned(item))?;
@@ -583,7 +585,7 @@ impl PacketPlan {
         let mut plan = Self::new();
         match content {
             InitialContent::Player(content) => {
-                plan.put_inventory(&PlacementInventory::Content(content.clone()), il)?
+                plan.put_inventory(&PlacementInventory::Content(content), il)?
             }
             InitialContent::Controlled(content) => plan.put_controlled_content(content, il)?,
         }
@@ -659,7 +661,7 @@ impl PacketPlan {
         il: InventoryLimits,
     ) -> Result<Self, PlanError> {
         let mut plan = Self::new();
-        plan.put_inventory(&PlacementInventory::Content(content.clone()), il)?;
+        plan.put_inventory(&PlacementInventory::Content(content), il)?;
         Ok(plan)
     }
     /// Sequence refusal may deliberately install an empty plan and clear drag.
@@ -674,7 +676,7 @@ impl PacketPlan {
             plan.put_block(block, gl)?;
         }
         if let Some(content) = inventory {
-            plan.put_inventory(&PlacementInventory::Content(content.clone()), il)?;
+            plan.put_inventory(&PlacementInventory::Content(content), il)?;
         }
         Ok(plan)
     }

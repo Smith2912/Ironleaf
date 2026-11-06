@@ -2347,7 +2347,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .next_inventory_state()
             .map_err(publication_error)?;
         use ironleaf_integration::peer_inventory::PlacementInventory;
-        let current_slot = if self.tool.is_some()
+        let current_content = if self.tool.is_some()
             || (value.hand == 1 && self.host.inventory_layout().offhand_slot().is_some())
         {
             let mut content = ironleaf_integration::peer_inventory::project_legacy_inventory(
@@ -2358,6 +2358,11 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             )
             .map_err(legacy_peer_error)?;
             content.state_id = self.peer.inventory_state();
+            Some(content)
+        } else {
+            None
+        };
+        let current_slot = if let Some(content) = &current_content {
             PlacementInventory::Content(content)
         } else {
             PlacementInventory::Slot(ContainerSlot {
@@ -2442,7 +2447,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     hit_packet,
                     success_packet,
                     actual_packet,
-                    current,
+                    (*current).clone(),
                     self.limits.gameplay,
                     self.limits.inventory,
                 )
@@ -2494,9 +2499,11 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let publication = self
             .peer
             .prepare_placement(
-                hit_packet,
-                success_packet,
-                actual_packet,
+                ironleaf_integration::peer_inventory::PlacementBlocks {
+                    hit: hit_packet,
+                    success: success_packet,
+                    actual: actual_packet,
+                },
                 success_inventory,
                 current_slot,
                 self.limits.gameplay,
