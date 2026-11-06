@@ -1,0 +1,581 @@
+{
+  "tree": "63ef90452ef7068508344b592f62e47d0a16b5c1",
+  "batches": [
+    {
+      "package": "ironleaf-integration",
+      "exact": false,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "controlled_menu_binding::tests::identity_allocator_and_lifecycle_arithmetic_refuse_without_wrap"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "controlled_menu_binding::tests::"
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_menu_binding",
+      "cases": [
+        "foreign_stale_and_closed_expectations_cannot_change_metadata",
+        "discarded_publication_retries_identically_and_consuming_commit_advances_once",
+        "table_lifecycle_fences_previous_player_zero_and_never_reuses_closed_table",
+        "configured_exhaustion_preserves_state_and_terminal_teardown_remains_possible",
+        "actual_state_boundary_refuses_wrap_instead_of_reauthorizing_state_zero",
+        "publication_guards_and_staged_bytes_do_not_change_actual_owner_or_grant_table_context"
+      ],
+      "target": [
+        "--test",
+        "controlled_menu_binding"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_menu_projection",
+      "cases": [
+        "current_player_all_literal_roles_result_cursor_and_legacy_encoder_are_separate",
+        "current_table_all_literal_roles_follow_verified_backing_and_never_project_offhand45",
+        "prepared_player_and_table_use_candidate_result_not_consumed_recipe_and_discard_retry",
+        "profile_and_retained_context_refusals_preserve_actual_custody",
+        "unreachable_active_table_projects_inputs_without_result_or_new_permission"
+      ],
+      "target": [
+        "--test",
+        "controlled_menu_projection"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_menu_content",
+      "cases": [
+        "current_player_staged_body_matches_literal_roles_result_cursor_and_preserves_legacy",
+        "current_table_staged_body_uses_nonzero_identity_and_hotbar45_without_offhand",
+        "prepared_body_is_post_action_and_quota_discard_retry_never_commits_or_mints_output",
+        "current_metadata_profile_and_retained_context_failures_preserve_owner_and_guard",
+        "unreachable_table_staged_body_retains_inputs_with_no_result_or_take_permission"
+      ],
+      "target": [
+        "--test",
+        "controlled_menu_content"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_bound_menu_content",
+      "cases": [
+        "bound_current_player_literal_body_and_legacy_bytes_leave_publication_uncommitted",
+        "bound_current_table_literal_body_keeps_hotbar45_and_separate_cursor",
+        "both_prepared_guards_keep_post_action_result_and_retry_without_any_commit",
+        "kind_mismatches_fail_and_matching_table_transition_only_stages",
+        "foreign_stale_closed_stamps_profile_and_limits_discard_both_guards_unchanged",
+        "retained_context_refuses_bound_current_and_prepared_staging_without_custody_loss",
+        "unreachable_table_has_no_bound_result_or_new_take_permission"
+      ],
+      "target": [
+        "--test",
+        "controlled_bound_menu_content"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "survival_projection",
+      "cases": [
+        "all_items_exact_tool_wear_and_actual_player_cursor_use_one_catalogue",
+        "updates_and_stationary_drop_stack_have_independent_literal_wire_identity",
+        "incomplete_alias_unknown_and_worn_material_bindings_refuse",
+        "all_eight_protected_bindings_and_oversized_real_wire_output_are_explicit"
+      ],
+      "target": [
+        "--test",
+        "survival_projection"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_slice",
+      "cases": [
+        "gathered_log_recipe_uses_original_guard_and_keeps_owner_on_discard_and_stale_request",
+        "failed_shared_capture_keeps_original_request_and_next_valid_operation",
+        "full_storage_quick_take_is_atomic_then_original_guard_succeeds",
+        "complete_handback_keeps_retained_table_cursor_ground_tools_motion_and_fresh_routing",
+        "wrong_mode_adoption_and_handback_return_the_same_usable_legacy_owner",
+        "lossy_legacy_handbacks_still_refuse_complete_controlled_custody"
+      ],
+      "target": [
+        "--test",
+        "controlled_slice"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-host",
+      "exact": false,
+      "exe": "controlled_actions",
+      "cases": [
+        "full_earned_host_loop_offhand_build_and_terminal_reopen_preserve_one_complete_owner",
+        "real_c1_output_refusal_discards_harvest_and_pickup_without_clock_or_proof_credit",
+        "original_start_pending_cancel_and_stale_held_guards_retain_the_same_host",
+        "every_controlled_action_forward_refuses_legacy_mode_without_replacing_custody",
+        "followup_six_faces_both_hands_discard_retry_and_replay_at_negative_chunk_edges",
+        "followup_full_inventory_result_close_failure_and_stale_retry_conserve_earned_inputs",
+        "followup_nonempty_typed_reopen_preserves_custody_without_restoring_menu_permission",
+        "followup_failed_harvest_output_can_cancel_then_restart_without_sequence_or_item_credit"
+      ],
+      "target": [
+        "--test",
+        "controlled_actions"
+      ],
+      "filter": ""
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "filter": "peer_inventory::history_tests::private_inventory_reservation_drops_or_publishes_exact_peer_state",
+      "exact": true,
+      "cases": [
+        "peer_inventory::history_tests::private_inventory_reservation_drops_or_publishes_exact_peer_state"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "filter": "peer_inventory::history_tests::replay_owner_bounds_by_value_layout_and_reserves_fallibly_before_use",
+      "exact": true,
+      "cases": [
+        "peer_inventory::history_tests::replay_owner_bounds_by_value_layout_and_reserves_fallibly_before_use"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "filter": "peer_inventory::publication_tests::dropped_preparation_keeps_peer_and_published_selection_is_owned",
+      "exact": true,
+      "cases": [
+        "peer_inventory::publication_tests::dropped_preparation_keeps_peer_and_published_selection_is_owned"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "filter": "peer_inventory::controlled::fault_tests::model_prepare_faults_keep_real_cursor_inventory_ledger_history_and_output",
+      "exact": true,
+      "cases": [
+        "peer_inventory::controlled::fault_tests::model_prepare_faults_keep_real_cursor_inventory_ledger_history_and_output"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "filter": "peer_inventory::controlled::fault_tests::early_invalid_click_refuses_without_consuming_prepare_fault",
+      "exact": true,
+      "cases": [
+        "peer_inventory::controlled::fault_tests::early_invalid_click_refuses_without_consuming_prepare_fault"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--test",
+        "peer_publication_staged"
+      ],
+      "exe": "peer_publication_staged",
+      "filter": "initial_busy_drop_and_selected_publication_preserve_peer_custody",
+      "exact": true,
+      "cases": [
+        "initial_busy_drop_and_selected_publication_preserve_peer_custody"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--test",
+        "peer_publication_staged"
+      ],
+      "exe": "peer_publication_staged",
+      "filter": "empty_motion_and_codec_limit_refusal_leave_peer_unchanged",
+      "exact": true,
+      "cases": [
+        "empty_motion_and_codec_limit_refusal_leave_peer_unchanged"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--test",
+        "peer_publication_staged"
+      ],
+      "exe": "peer_publication_staged",
+      "filter": "placement_consumes_only_selected_plan_and_advances_state_only_on_success",
+      "exact": true,
+      "cases": [
+        "placement_consumes_only_selected_plan_and_advances_state_only_on_success"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::voluntary_drop_tests::menu_throw_and_outside_cursor_drop_cover_storage_inputs_offhand_and_close",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::voluntary_drop_tests::menu_throw_and_outside_cursor_drop_cover_storage_inputs_offhand_and_close"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::voluntary_drop_tests::drop_prediction_stale_malformed_and_nonowned_requests_cannot_take_items",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::voluntary_drop_tests::drop_prediction_stale_malformed_and_nonowned_requests_cannot_take_items"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::voluntary_drop_tests::drop_output_failure_keeps_all_owners_history_drag_and_mining_unchanged",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::voluntary_drop_tests::drop_output_failure_keeps_all_owners_history_drag_and_mining_unchanged"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::voluntary_drop_tests::empty_drop_replay_and_future_menu_bases_do_not_create_items",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::voluntary_drop_tests::empty_drop_replay_and_future_menu_bases_do_not_create_items"
+      ]
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "filter": "survival_session::controlled_connection_tests::framed_controlled_drag_left_right_inputs_offhand_duplicate_and_replayed_end",
+      "exact": true,
+      "cases": [
+        "survival_session::controlled_connection_tests::framed_controlled_drag_left_right_inputs_offhand_duplicate_and_replayed_end"
+      ]
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "filter": "survival_session::controlled_connection_tests::framed_controlled_drag_partial_output_failure_reconnect_retains_exact_committed_distribution",
+      "exact": true,
+      "cases": [
+        "survival_session::controlled_connection_tests::framed_controlled_drag_partial_output_failure_reconnect_retains_exact_committed_distribution"
+      ]
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "filter": "survival_session::controlled_connection_tests::framed_empty_inventory_earns_both_pickaxes_builds_and_reconnects_same_resident",
+      "exact": true,
+      "cases": [
+        "survival_session::controlled_connection_tests::framed_empty_inventory_earns_both_pickaxes_builds_and_reconnects_same_resident"
+      ]
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "filter": "survival_session::controlled_connection_tests::controlled_hand_swap_encoding_capacity_failure_preserves_mining_and_every_owner",
+      "exact": true,
+      "cases": [
+        "survival_session::controlled_connection_tests::controlled_hand_swap_encoding_capacity_failure_preserves_mining_and_every_owner"
+      ]
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "filter": "survival_session::controlled_connection_tests::framed_worn_tool_hand_swap_partial_failure_reconnect_preserves_wear",
+      "exact": true,
+      "cases": [
+        "survival_session::controlled_connection_tests::framed_worn_tool_hand_swap_partial_failure_reconnect_preserves_wear"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--test",
+        "diagnostic_connection"
+      ],
+      "exe": "diagnostic_connection",
+      "filter": "resource_framed::resource_framed_flat_motion_correction_ack_and_failed_output_keep_custody",
+      "exact": true,
+      "cases": [
+        "resource_framed::resource_framed_flat_motion_correction_ack_and_failed_output_keep_custody"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resources::controlled_packet_bounds_tests::multi_item_candidate_refuses_before_output_and_single_changes_fit",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resources::controlled_packet_bounds_tests::multi_item_candidate_refuses_before_output_and_single_changes_fit"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_delayed_controller_tests::delayed_output_preflight_failure_preserves_all_owners_for_one_exact_retry",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_delayed_controller_tests::delayed_output_preflight_failure_preserves_all_owners_for_one_exact_retry"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_delayed_controller_tests::deferred_completion_counter_failure_preserves_pending_and_time",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_delayed_controller_tests::deferred_completion_counter_failure_preserves_pending_and_time"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_host",
+      "filter": "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::sixty_four_boundary_keeps_remainder_and_failed_output_or_forged_claims_keep_custody",
+      "exact": true,
+      "cases": [
+        "gameplay_slice::resource_controller_tests::resource_client_controller_tests::resource_stack_capacity_tests::sixty_four_boundary_keeps_remainder_and_failed_output_or_forged_claims_keep_custody"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "filter": "peer_publication::packet_capacity_tests::full_packet_plan_refuses_ninth_without_mutating_existing_packets",
+      "exact": true,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "peer_publication::packet_capacity_tests::full_packet_plan_refuses_ninth_without_mutating_existing_packets"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--test",
+        "peer_publication_staged"
+      ],
+      "filter": "borrowed_placement_content_is_unchanged_on_drop_failure_and_publication",
+      "exact": true,
+      "exe": "peer_publication_staged",
+      "cases": [
+        "borrowed_placement_content_is_unchanged_on_drop_failure_and_publication"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "exact": true,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::paired_model_permit_checks_owner_and_loading_but_refuses_missing_policy"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_alpha_owner::bundle_integration_tests::paired_model_permit_checks_owner_and_loading_but_refuses_missing_policy"
+    },
+    {
+      "package": "ironleaf-integration",
+      "exact": true,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_alpha_owner::bundle_integration_tests::declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic"
+    },
+    {
+      "package": "ironleaf-integration",
+      "exact": true,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::pending_association_is_local_rollback_safe_and_stale_checked"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_alpha_owner::bundle_integration_tests::pending_association_is_local_rollback_safe_and_stale_checked"
+    },
+    {
+      "package": "ironleaf-integration",
+      "exact": true,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::shared_motion_read_reuses_validated_retained_projection_without_advancing"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_alpha_owner::bundle_integration_tests::shared_motion_read_reuses_validated_retained_projection_without_advancing"
+    },
+    {
+      "package": "ironleaf-integration",
+      "exact": true,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::private_shared_peer_codec_capacity_refuses_before_model_commit"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_alpha_owner::bundle_integration_tests::private_shared_peer_codec_capacity_refuses_before_model_commit"
+    },
+    {
+      "package": "ironleaf-integration",
+      "exact": true,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::private_decoded_drag_stages_then_distributes_without_touching_other_player"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_alpha_owner::bundle_integration_tests::private_decoded_drag_stages_then_distributes_without_touching_other_player"
+    },
+    {
+      "package": "ironleaf-integration",
+      "exact": true,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::private_shared_close_busy_then_returns_cursor_without_touching_other_peer"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_alpha_owner::bundle_integration_tests::private_shared_close_busy_then_returns_cursor_without_touching_other_peer"
+    },
+    {
+      "package": "ironleaf-integration",
+      "exact": true,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::synthetic_two_recipient_drop_preserves_custody_when_mining_owner_missing"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_alpha_owner::bundle_integration_tests::synthetic_two_recipient_drop_preserves_custody_when_mining_owner_missing"
+    },
+    {
+      "package": "ironleaf-integration",
+      "exact": true,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::synthetic_held_cursor_drop_only_resyncs_initiator"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_alpha_owner::bundle_integration_tests::synthetic_held_cursor_drop_only_resyncs_initiator"
+    },
+    {
+      "package": "ironleaf-integration",
+      "exact": false,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_peer_profile::tests::explicit_synthetic_map_covers_all_items_and_wear",
+        "shared_peer_profile::tests::profile_aliases_and_unrepresentable_stacks_refuse"
+      ],
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_peer_profile::tests::"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "filter": "shared_alpha_owner::bundle_integration_tests::shared_output_head_positions_advance_within_one_queued_publication",
+      "exact": true,
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::shared_output_head_positions_advance_within_one_queued_publication"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "filter": "shared_alpha_owner::bundle_integration_tests::shared_output_reservation_retains_head_and_fences_native_custody",
+      "exact": true,
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::shared_output_reservation_retains_head_and_fences_native_custody"
+      ]
+    }
+  ],
+  "source": "83953ac073433fa01ee44f3d7fe5c92dc49189c7"
+}
