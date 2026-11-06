@@ -1,0 +1,21 @@
+{
+  "source": "02e9397904ceae8203b5c10e49bb7df9b5eab0b6",
+  "tree": "f183dc99a03d7dc6264503021c684c5a6d922a39",
+  "batches": [
+    {
+      "package": "ironleaf-world",
+      "target": [
+        "--test",
+        "normal_density_corners"
+      ],
+      "filter": "",
+      "exact": false,
+      "exe": "normal_density_corners",
+      "cases": [
+        "actual_program_samples_every_reference_layout_corner_including_top",
+        "scalar_noise_field_matches_direct_samples_and_neighbor_edges",
+        "budgets_and_coordinate_overflow_refuse_without_returning_partial_field"
+      ]
+    }
+  ]
+}
