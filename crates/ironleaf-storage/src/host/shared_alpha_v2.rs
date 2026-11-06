@@ -95,6 +95,9 @@ fn check(inputs: &SharedV2Inputs, record: &SharedAlphaRecordV2) -> Result<(), Sh
     Ok(())
 }
 type V2Opened = (fs::File, u64, SharedAlphaRecordV2, Vec<u8>);
+// The returned store and optional loaded record stay together by move.
+type V2Loaded = Option<(SharedAlphaRecordV2, SharedReceipt)>;
+type V2OpenResult = Result<(V2Store, V2Loaded), Box<SharedV2OpenFailure>>;
 fn read_open(
     root: &Path,
     inputs: &SharedV2Inputs,
@@ -121,11 +124,7 @@ fn read_open(
     Ok(Some((file, generation, record, bytes)))
 }
 impl V2Store {
-    fn open(
-        inputs: SharedV2Inputs,
-        epoch: Option<u64>,
-    ) -> Result<(Self, Option<(SharedAlphaRecordV2, SharedReceipt)>), Box<SharedV2OpenFailure>>
-    {
+    fn open(inputs: SharedV2Inputs, epoch: Option<u64>) -> V2OpenResult {
         let pre = (|| -> Result<_, SharedV2Error> {
             supported_host()?;
             inputs.policy.validate()?;
