@@ -193,3 +193,158 @@ impl<'a> SharedAlphaWorker<'a> {
         self.owner.has_retained_v2_loading_custody()
     }
 }
+
+/// One resumed V2 model for all slots. This is not a session or Play grant.
+/// The group must remain owned while any slot has outstanding model custody.
+#[must_use = "dropping a group does not settle model or native custody"]
+pub(crate) struct SharedAlphaGroup {
+    owner: SharedAlphaOwner,
+    issuer: SharedV2LoadingIssuer,
+}
+
+/// A refused slot retains its exact inputs and any already-issued B handle.
+/// The associated owner and issuer remain in the separately held group.
+#[must_use = "slot refusal retains input and model custody"]
+pub(crate) struct SharedGroupSlotFailure {
+    declaration: SharedResidentDeclaration,
+    input: Option<Box<ControlledSocketInput>>,
+    membership: Option<UuidAllowlist>,
+    handle: Option<SharedV2LoadingHandle>,
+    peer_error: Option<SharedOperationError>,
+    pair_error: Option<String>,
+}
+
+impl SharedGroupSlotFailure {
+    pub(crate) fn stage(&self) -> SharedWorkerFailureStage {
+        if self.peer_error.is_some() {
+            SharedWorkerFailureStage::Peer
+        } else if self.pair_error.is_some() {
+            SharedWorkerFailureStage::Pair
+        } else {
+            SharedWorkerFailureStage::Internal
+        }
+    }
+
+    pub(crate) fn retained_custody(&self) -> (bool, bool, bool) {
+        (
+            self.input.is_some(),
+            self.membership.is_some(),
+            self.handle.is_some(),
+        )
+    }
+}
+
+/// One per-connection native state. The separately held admission slot still
+/// outlives any session borrowing it; this does not contain another B owner.
+#[must_use = "dropping a slot does not settle native or model custody"]
+pub(crate) struct SharedGroupSlot<'a> {
+    admission: SharedCallerAdmission,
+    capsule: SharedConfigPreAuth<'a>,
+}
+
+impl SharedAlphaGroup {
+    /// Resume exactly one real bundle. Refusal returns the original B failure
+    /// owner; no inferred cleanup, authentication, or readiness is established.
+    pub(crate) fn resume(
+        bundle: ResumeBundleV2,
+        policy: ControlledMiningPolicy,
+    ) -> Result<Self, SharedV2LoadingStartFailure> {
+        let (owner, issuer) = SharedAlphaOwner::resume_v2_loading(bundle, policy)?;
+        Ok(Self { owner, issuer })
+    }
+
+    /// Reserve a real peer in this owner, then pair its exact handle with one
+    /// native pre-authentication capsule. On refusal the group is retained by
+    /// the caller and the failure retains the declaration, input and any handle.
+    pub(crate) fn prepare_slot<'a>(
+        &mut self,
+        declaration: SharedResidentDeclaration,
+        input: ControlledSocketInput,
+        membership: UuidAllowlist,
+        stop: &Cancellation,
+    ) -> Result<SharedGroupSlot<'a>, Box<SharedGroupSlotFailure>> {
+        let mut failure = Box::new(SharedGroupSlotFailure {
+            declaration,
+            input: Some(Box::new(input)),
+            membership: Some(membership),
+            handle: None,
+            peer_error: None,
+            pair_error: None,
+        });
+        let handle = match self
+            .owner
+            .reserve_v2_loading_peer_borrowed(&self.issuer, &failure.declaration)
+        {
+            Ok(handle) => handle,
+            Err(error) => {
+                failure.peer_error = Some(error);
+                return Err(failure);
+            }
+        };
+        let (input, membership) = match (failure.input.take(), failure.membership.take()) {
+            (Some(input), Some(membership)) => (input, membership),
+            (input, membership) => {
+                failure.input = input;
+                failure.membership = membership;
+                failure.handle = Some(handle);
+                return Err(failure);
+            }
+        };
+        match session_loop::prepare_paired_shared_boxed(input, handle, membership, stop) {
+            PairedSharedPreparation::Ready { admission, capsule } => {
+                Ok(SharedGroupSlot { admission, capsule })
+            }
+            PairedSharedPreparation::Refused {
+                input,
+                handle,
+                membership,
+                error,
+            } => {
+                failure.input = Some(input);
+                failure.membership = Some(membership);
+                failure.handle = Some(handle);
+                failure.pair_error = Some(error);
+                Err(failure)
+            }
+        }
+    }
+
+    pub(crate) fn has_retained_loading_custody(&self) -> bool {
+        self.owner.has_retained_v2_loading_custody()
+    }
+}
+
+impl<'a> SharedGroupSlot<'a> {
+    pub(crate) fn poll_admission(&mut self) -> OwnedAdmissionProgress {
+        self.admission.poll()
+    }
+    pub(crate) fn admission_error(&self) -> Option<&LaunchError> {
+        self.admission.error()
+    }
+    pub(crate) fn release_failed_setup_local(&mut self) -> bool {
+        self.admission.release_failed_setup_local()
+    }
+    pub(crate) fn install_admission(&mut self, slot: &mut SharedAdmissionSlot) -> bool {
+        slot.install(&self.capsule, &mut self.admission)
+    }
+    pub(crate) async fn capture_session(
+        &mut self,
+        slot: &'a mut SharedAdmissionSlot,
+    ) -> Result<(), AdmissionError> {
+        slot.capture(&mut self.capsule).await
+    }
+    pub(crate) fn prepare_ack(&mut self) -> Result<(), AdmissionError> {
+        self.capsule.prepare_ack()
+    }
+    /// C rechecks the real same-session seal and B structural handle against
+    /// the supplied group's actual owner before and after ACK output.
+    pub(crate) async fn drive_ack(&mut self, group: &SharedAlphaGroup) -> SharedTerminalProgress {
+        self.capsule.drive_ack(&group.owner).await
+    }
+    pub(crate) fn poll_configuration(&mut self, group: &SharedAlphaGroup) -> SharedConfigPoll {
+        self.capsule.poll_configuration(&group.owner)
+    }
+    pub(crate) fn terminal_error(&self) -> Option<&SharedTerminalError> {
+        self.capsule.terminal_error()
+    }
+}
