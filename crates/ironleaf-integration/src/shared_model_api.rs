@@ -18,6 +18,33 @@ pub struct SharedResidentPermit {
     association: shared_association::AssociationHandle,
 }
 
+/// Owner-derived, move-only loading capture. It grants no authentication,
+/// Loaded state, packet delivery, or permission to bypass output custody.
+#[must_use]
+pub struct SharedLoadingCapture {
+    world: ChunkSnapshot,
+    motion: Option<ironleaf_sim::player_motion::MotionSnapshot>,
+    position: ironleaf_model::BlockPos,
+    entity_id: i32,
+    owner: u64,
+    player: HostPlayerKey,
+    association_generation: u64,
+    root_generation: u64,
+    world_revision: u64,
+    actor_revision: u64,
+    issuance: u64,
+    exact_motion: ironleaf_storage::playable::MotionEntry,
+    cursor: Option<Stack>,
+    cursor_revision: u64,
+    initial_packets: [crate::peer_inventory::EncodedPacket; 2],
+}
+impl SharedLoadingCapture {
+    pub fn world(&self) -> &ChunkSnapshot { &self.world }
+    pub fn motion(&self) -> Option<ironleaf_sim::player_motion::MotionSnapshot> { self.motion }
+    pub fn position(&self) -> ironleaf_model::BlockPos { self.position }
+    pub fn entity_id(&self) -> i32 { self.entity_id }
+}
+
 /// Opaque routing identity. It is not authentication or a delivery receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SharedOutputSource {
@@ -271,7 +298,7 @@ impl SharedAlphaOwner {
             .ok_or(SharedOutputError::Association(
                 SharedOperationError::UnknownResident,
             ))?;
-        if resident.native_output.is_some() {
+        if resident.native_output.is_some() || resident.loading_reservation.is_some() {
             return Err(SharedOutputError::NativeCustodyOutstanding);
         }
         let peer = resident
@@ -421,7 +448,103 @@ impl SharedAlphaOwner {
             None => Err(SharedOperationError::TrackingUnavailable),
         }
     }
+    /// Reserve a single owner-held loading capture. Dropping the value does not
+    /// clear its reservation; only an explicit checked rollback may do so.
+    pub fn capture_loading(&mut self, permit: &SharedResidentPermit) -> Result<SharedLoadingCapture, SharedOperationError> {
+        self.validate_permit(permit)?;
+        let index = self.players.iter().position(|p| p.identity == permit.association.player()).ok_or(SharedOperationError::UnknownResident)?;
+        let resident = &self.players[index];
+        if resident.native_output.is_some() || resident.loading_reservation.is_some() { return Err(SharedOperationError::Busy); }
+        let peer = resident.peer.as_ref().ok_or(SharedOperationError::UnknownResident)?;
+        if !peer.initial_loading_pending() { return Err(SharedOperationError::Stale); }
+        let actor = self.actors.view(resident.actor).map_err(SharedOperationError::Actor)?;
+        let position = actor.position;
+        let actor_revision = actor.revision;
+        let entity_id = peer.player_entity();
+        let initial_packets = peer.initial_loading_packets().ok_or(SharedOperationError::Stale)?;
+        let exact_motion = resident.motion;
+        let cursor = resident.cursor.cursor();
+        let cursor_revision = resident.cursor.revision();
+        let (world, motion) = self.loading_projection(permit)?;
+        let issuance = self.loading_epoch.checked_add(1).ok_or(SharedOperationError::CounterOverflow)?;
+        let capture = SharedLoadingCapture { world, motion, position, entity_id,
+            owner: self.bindings.owner_identity(), player: permit.association.player(),
+            association_generation: permit.association.generation(), root_generation: self.bundle.generation(),
+            world_revision: self.world.revision(), actor_revision, issuance, exact_motion, cursor, cursor_revision, initial_packets };
+        self.loading_epoch = issuance;
+        self.players[index].loading_reservation = Some(issuance);
+        Ok(capture)
+    }
+    /// Read-only stale check, not a transfer or permission to send. A real
+    /// consuming bridge must perform this check and transfer under one borrow.
+    pub fn validate_loading(&self, permit: &SharedResidentPermit, capture: &SharedLoadingCapture) -> Result<(), SharedOperationError> {
+        self.validate_permit(permit)?;
+        let resident = self.players.iter().find(|p| p.identity == permit.association.player()).ok_or(SharedOperationError::UnknownResident)?;
+        let peer = resident.peer.as_ref().ok_or(SharedOperationError::UnknownResident)?;
+        let actor = self.actors.view(resident.actor).map_err(SharedOperationError::Actor)?;
+        if capture.owner != self.bindings.owner_identity() || capture.player != permit.association.player()
+            || capture.association_generation != permit.association.generation() || capture.root_generation != self.bundle.generation()
+            || resident.loading_reservation != Some(capture.issuance)
+            || capture.world_revision != self.world.revision() || capture.actor_revision != actor.revision
+            || capture.entity_id != peer.player_entity() || resident.motion != capture.exact_motion
+            || resident.cursor.cursor() != capture.cursor || resident.cursor.revision() != capture.cursor_revision
+            || actor.position != capture.position || resident.native_output.is_some()
+            || !peer.initial_loading_packets().is_some_and(|actual| actual.iter().zip(&capture.initial_packets)
+                .all(|(left, right)| left.id() == right.id() && left.as_bytes() == right.as_bytes())) {
+            return Err(SharedOperationError::Stale);
+        }
+        Ok(())
+    }
+    /// Cancel the exact unpublished reservation, including after data became
+    /// stale. A refusal retains the caller's original capture.
+    pub fn rollback_loading(&mut self, permit: &SharedResidentPermit, custody: &mut Option<SharedLoadingCapture>)
+        -> Result<(), SharedOperationError> {
+        self.validate_permit(permit)?;
+        let capture = custody.as_ref().ok_or(SharedOperationError::Stale)?;
+        let index = self.players.iter().position(|p| p.identity == permit.association.player())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        if capture.owner != self.bindings.owner_identity() || capture.player != permit.association.player()
+            || capture.association_generation != permit.association.generation() || capture.root_generation != self.bundle.generation()
+            || self.players[index].loading_reservation != Some(capture.issuance) {
+            return Err(SharedOperationError::Stale);
+        }
+        self.players[index].loading_reservation = None;
+        drop(custody.take());
+        Ok(())
+    }
+
     /// Loading reads do not require a fabricated Ready value.
+    /// Capture this resident's world and retained motion from one validated
+    /// owner snapshot. This is model data, not authentication or a loading
+    /// packet, and does not settle any outstanding native output.
+    pub fn loading_projection(
+        &self,
+        permit: &SharedResidentPermit,
+    ) -> Result<
+        (
+            ChunkSnapshot,
+            Option<ironleaf_sim::player_motion::MotionSnapshot>,
+        ),
+        SharedOperationError,
+    > {
+        self.validate_permit(permit)?;
+        let resident = self
+            .players
+            .iter()
+            .find(|player| player.identity == permit.association.player())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let slot = u32::try_from(resident.actor.slot())
+            .map_err(|_| SharedOperationError::Motion(SharedMotionReadError::UnknownPlayer))?;
+        let snapshot = self.snapshot().map_err(SharedOperationError::Snapshot)?;
+        let motion = crate::motion_checkpoint::retained_motion(
+            &snapshot.playable,
+            checkpoint_limits().playable,
+            slot,
+        )
+        .map_err(|error| SharedOperationError::Motion(SharedMotionReadError::Motion(error)))?;
+        Ok((snapshot.playable.world, motion))
+    }
+
     pub fn loading_world(
         &self,
         permit: &SharedResidentPermit,
@@ -448,6 +571,7 @@ impl SharedAlphaOwner {
         request: &InventoryRequest,
     ) -> Result<SharedOperationResult, SharedOperationError> {
         self.validate_permit(permit)?;
+        if self.players.iter().find(|p| p.identity == permit.association.player()).is_some_and(|p| p.loading_reservation.is_some()) { return Err(SharedOperationError::Busy); }
         self.validate_tracker(permit)?;
         let transition = self
             .apply_shared_peer_click(
@@ -472,6 +596,7 @@ impl SharedAlphaOwner {
         permit: &mut SharedResidentPermit,
     ) -> Result<SharedInventoryIntent, SharedOperationError> {
         self.validate_permit(permit)?;
+        if self.players.iter().find(|p| p.identity == permit.association.player()).is_some_and(|p| p.loading_reservation.is_some()) { return Err(SharedOperationError::Busy); }
         self.validate_tracker(permit)?;
         self.apply_shared_peer_close(
             permit.association.player(),

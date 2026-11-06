@@ -134,6 +134,15 @@ impl SharedPeerProtocol {
     pub(crate) fn test_set_generation(&mut self, generation: u64) {
         self.generation = generation;
     }
+    // True only while the original two-packet initial publication is untouched.
+    pub(crate) fn initial_loading_pending(&self) -> bool {
+        self.output_publication == 0 && self.output_head == 0 && self.state.queued == 2
+    }
+
+    pub(crate) fn initial_loading_packets(&self) -> Option<[EncodedPacket; 2]> {
+        self.initial_loading_pending().then(|| [self.state.outbox[0], self.state.outbox[1]])
+    }
+
     pub(crate) fn output_head(&self) -> Option<&EncodedPacket> {
         (self.state.queued != 0).then(|| &self.state.outbox[0])
     }

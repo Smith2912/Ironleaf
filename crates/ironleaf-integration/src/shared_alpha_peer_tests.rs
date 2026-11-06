@@ -664,6 +664,100 @@ fn pending_association_is_local_rollback_safe_and_stale_checked() -> Result<(), 
 }
 
 #[test]
+fn combined_loading_projection_checks_owner_and_one_coherent_revision() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    let root = temp_root()?;
+    let other_root = temp_root()?;
+    let (mut owner, mut issuer) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let (other, _) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&other_root)?).map_err(|e| format!("{:?}", e.error))?;
+    let declaration = SharedResidentDeclaration::new(owner.players[0].identity, 3, [201,202,203,204,205,206,207],
+        InventoryLimits { maximum_payload_bytes: 512 }, GameplayLimits { maximum_payload_bytes: 64 });
+    let mut permit = owner.reserve_resident(&mut issuer, declaration).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(other.loading_projection(&permit), Err(SharedOperationError::WrongOwner)));
+    let (world, motion) = owner.loading_projection(&permit).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(world, owner.loading_world(&permit).map_err(|e| format!("{e:?}"))?);
+    assert_eq!(motion, owner.loading_motion(&permit).map_err(|e| format!("{e:?}"))?);
+    assert!(motion.is_some());
+    let original_revision = owner.players[0].motion.revision;
+    owner.players[0].motion.revision = original_revision + 1;
+    assert!(matches!(owner.loading_projection(&permit), Err(SharedOperationError::Snapshot(SharedCheckpointError::Shape))));
+    owner.players[0].motion.revision = original_revision;
+    assert!(owner.loading_projection(&permit).is_ok());
+    // Synthetic transfer exercises the persistent fence only, not host framing.
+    let output = owner.prepare_output(&mut permit).map_err(|e| format!("{e:?}"))?.ok_or("empty output")?;
+    let receipt = output.commit();
+    drop(receipt);
+    assert!(owner.loading_projection(&permit).is_ok());
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActiveBinding)));
+    drop(permit); drop(owner); drop(other);
+    remove_fixture(&root)?; remove_fixture(&other_root)
+}
+
+#[test]
+fn loading_capture_revalidates_actual_initial_head_and_owner() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    let root = temp_root()?;
+    let other_root = temp_root()?;
+    let (mut owner, mut issuer) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let (mut other, _) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&other_root)?).map_err(|e| format!("{:?}", e.error))?;
+    let declaration = SharedResidentDeclaration::new(owner.players[0].identity, 3, [201,202,203,204,205,206,207], InventoryLimits { maximum_payload_bytes: 512 }, GameplayLimits { maximum_payload_bytes: 64 });
+    let mut permit = owner.reserve_resident(&mut issuer, declaration).map_err(|e| format!("{e:?}"))?;
+    let capture = owner.capture_loading(&permit).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(capture.entity_id(), 3);
+    assert!(capture.motion().is_some());
+    assert!(matches!(owner.capture_loading(&permit), Err(SharedOperationError::Busy)));
+    assert!(matches!(owner.prepare_output(&mut permit), Err(SharedOutputError::NativeCustodyOutstanding)));
+    let before_actor = owner.actors.view(owner.players[0].actor).map_err(|e| format!("{e:?}"))?.revision;
+    let before_inventory = owner.actors.view(owner.players[0].actor).map_err(|e| format!("{e:?}"))?.inventory.clone();
+    let before_cursor = owner.players[0].cursor.cursor();
+    let before_menu = owner.players[0].cursor.revision();
+    let request = InventoryRequest { state_id: 0, slot: 36, button: 0, mode: 0, changed_slots: 0, changed_mask: 0, predicted_slots: [None; 46], carried: None, opaque_components: false };
+    assert!(matches!(owner.apply_inventory(&mut permit, &request), Err(SharedOperationError::Busy)));
+    assert!(matches!(owner.close_inventory(&mut permit), Err(SharedOperationError::Busy)));
+    assert_eq!(owner.actors.view(owner.players[0].actor).map_err(|e| format!("{e:?}"))?.revision, before_actor);
+    assert_eq!(owner.actors.view(owner.players[0].actor).map_err(|e| format!("{e:?}"))?.inventory, &before_inventory);
+    assert_eq!(owner.players[0].cursor.cursor(), before_cursor);
+    assert_eq!(owner.players[0].cursor.revision(), before_menu);
+    assert!(matches!(other.validate_loading(&permit, &capture), Err(SharedOperationError::WrongOwner)));
+    owner.validate_loading(&permit, &capture).map_err(|e| format!("{e:?}"))?;
+    let saved_motion = owner.players[0].motion;
+    owner.players[0].motion.flags ^= 1;
+    assert!(matches!(owner.validate_loading(&permit, &capture), Err(SharedOperationError::Stale)));
+    owner.players[0].motion = saved_motion;
+    let mut custody = Some(capture);
+    assert!(matches!(other.rollback_loading(&permit, &mut custody), Err(SharedOperationError::WrongOwner)));
+    owner.validate_loading(&permit, custody.as_ref().ok_or("lost capture")?).map_err(|e| format!("{e:?}"))?;
+    let issuance = owner.players[0].loading_reservation;
+    owner.players[0].loading_reservation = None;
+    assert!(matches!(owner.validate_loading(&permit, custody.as_ref().ok_or("lost capture")?), Err(SharedOperationError::Stale)));
+    assert!(matches!(owner.rollback_loading(&permit, &mut custody), Err(SharedOperationError::Stale)));
+    assert!(custody.is_some());
+    owner.players[0].loading_reservation = issuance;
+    owner.rollback_loading(&permit, &mut custody).map_err(|e| format!("{e:?}"))?;
+    assert!(custody.is_none());
+    let saved_epoch = owner.loading_epoch;
+    owner.loading_epoch = u64::MAX;
+    assert!(matches!(owner.capture_loading(&permit), Err(SharedOperationError::CounterOverflow)));
+    assert!(owner.players[0].loading_reservation.is_none());
+    owner.loading_epoch = saved_epoch;
+    let mut next = Some(owner.capture_loading(&permit).map_err(|e| format!("{e:?}"))?);
+    owner.rollback_loading(&permit, &mut next).map_err(|e| format!("{e:?}"))?;
+    let abandoned = owner.capture_loading(&permit).map_err(|e| format!("{e:?}"))?;
+    drop(abandoned);
+    assert!(matches!(owner.capture_loading(&permit), Err(SharedOperationError::Busy)));
+    assert!(matches!(owner.prepare_output(&mut permit), Err(SharedOutputError::NativeCustodyOutstanding)));
+    // Test-only reset: dropping the capture is intentionally not a rollback.
+    owner.players[0].loading_reservation = None;
+    let output = owner.prepare_output(&mut permit).map_err(|e| format!("{e:?}"))?.ok_or("missing initial output")?;
+    drop(output.commit());
+    assert!(matches!(owner.capture_loading(&permit), Err(SharedOperationError::Busy) | Err(SharedOperationError::Stale)));
+    drop(permit); drop(owner); drop(other);
+    remove_fixture(&root)?; remove_fixture(&other_root)
+}
+
+#[test]
 fn shared_output_head_positions_advance_within_one_queued_publication() -> Result<(), String> {
     use ironleaf_java::gameplay_inventory::InventoryLimits;
     use ironleaf_java::gameplay::GameplayLimits;

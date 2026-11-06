@@ -77,6 +77,7 @@ struct PlayerCustody {
     selected: u8,
     association: Option<shared_association::AssociationRecord>,
     native_output: Option<shared_model_api::SharedOutputSource>,
+    loading_reservation: Option<u64>,
 }
 
 #[path = "shared_association.rs"]
@@ -86,7 +87,7 @@ mod shared_model_api;
 pub use crate::shared_peer_profile::SharedProjectionError;
 pub use shared_association::AssociationError;
 pub use shared_model_api::{
-    PreparedSharedOutput, SharedModelIssuer, SharedOperationError, SharedOperationOutcome,
+    PreparedSharedOutput, SharedLoadingCapture, SharedModelIssuer, SharedOperationError, SharedOperationOutcome,
     SharedOperationResult, SharedOutputError, SharedOutputReceipt, SharedOutputSource,
     SharedPeerRefusal, SharedResidentDeclaration, SharedResidentPermit,
 };
@@ -199,6 +200,7 @@ pub struct SharedAlphaOwner {
     unresolved: Option<SharedAlphaRecord>,
     association_generation: u64,
     subscriber_generation: u64,
+    loading_epoch: u64,
 }
 
 /// An inactive model preview. Identity is a resident key, not authenticated
@@ -1434,6 +1436,7 @@ impl SharedAlphaOwner {
                     selected: 0,
                     association: None,
                     native_output: None,
+                    loading_reservation: None,
                 });
             }
             let mut protected = Vec::new();
@@ -1489,6 +1492,7 @@ impl SharedAlphaOwner {
                     unresolved: None,
                     association_generation: 0,
                     subscriber_generation: 0,
+                    loading_epoch: 0,
                 })
             }
             Err(error) => Err(Box::new(SharedResumeFailure { bundle, error })),
@@ -1516,7 +1520,7 @@ impl SharedAlphaOwner {
                 || p.tracking.is_some()
                 || p.mining_policy.is_some()
                 || p.association.is_some()
-                || p.native_output.is_some()
+                || p.native_output.is_some() || p.loading_reservation.is_some()
         }) {
             return Err(SharedCheckpointError::ActivePeer);
         }
@@ -1683,7 +1687,7 @@ impl SharedAlphaOwner {
                 || p.peer.is_some()
                 || p.tracking.is_some()
                 || p.mining_policy.is_some()
-                || p.native_output.is_some()
+                || p.native_output.is_some() || p.loading_reservation.is_some()
         }) {
             return Err(SharedInventoryError::ActiveBinding);
         }
@@ -1745,6 +1749,7 @@ impl SharedAlphaOwner {
                 && player.mining_policy.is_none()
                 && player.association.is_none()
                 && player.native_output.is_none()
+                && player.loading_reservation.is_none()
                 && self.actors.view(player.actor).is_ok()
                 && player.cursor.revision() == 0
                 && player.motion.revision

@@ -123,7 +123,7 @@ impl SharedAlphaOwner {
         if resident.peer.is_some()
             || resident.tracking.is_some()
             || resident.mining_policy.is_some()
-            || resident.native_output.is_some()
+            || resident.native_output.is_some() || resident.loading_reservation.is_some()
         {
             return Err(AssociationError::ResidentUnavailable);
         }
