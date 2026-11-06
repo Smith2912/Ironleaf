@@ -81,11 +81,12 @@ fn append_length(output: &mut Vec<u8>, mut value: usize) {
         }
     }
 }
-pub struct StagedChunk {
-    pub sections: Vec<u8>,
-    pub heights: [u16; 256],
-    pub light: Vec<u8>,
-    pub credits: ProjectionCredits,
+#[cfg(feature = "shared-snapshot-renderer")]
+struct StagedChunk {
+    sections: Vec<u8>,
+    heights: [u16; 256],
+    light: Vec<u8>,
+    credits: ProjectionCredits,
 }
 
 #[cfg(feature = "shared-snapshot-renderer")]
@@ -222,7 +223,8 @@ pub fn render_shared_snapshot_chunk(
         },
     )
 }
-pub fn assemble_chunk_payload(
+#[cfg(feature = "shared-snapshot-renderer")]
+fn assemble_chunk_payload(
     chunk: ChunkPos,
     maximum_output_bytes: usize,
     credits: &mut ProjectionCredits,

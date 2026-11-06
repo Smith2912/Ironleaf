@@ -12,7 +12,9 @@ use ironleaf_integration::{
     },
 };
 use ironleaf_java::{
-    chunk_semantics::{ChunkGeometry, SemanticLimits, encode_uniform_light},
+    chunk_semantics::{
+        ChunkGeometry, SemanticLimits, encode_heightmaps, encode_uniform_light, pack_heightmap,
+    },
     core_profile::CandidateCoreProfile,
     section_wire::{SectionInput, SectionLimits, encode_section_with_fill_id},
 };
@@ -23,7 +25,6 @@ pub use ironleaf_integration::loading_chunk::{
     CandidateChunkLimits, FINITE_CHUNK_COMPARISONS, FiniteCandidateChunkLimits,
     MAXIMUM_CHUNK_BYTES,
 };
-use ironleaf_integration::loading_chunk::{StagedChunk, assemble_chunk_payload};
 const MAXIMUM_SECTION_BYTES: usize = 2058;
 const HEIGHTMAP_BYTES: usize = 895;
 const LIGHT_BYTES: usize = 53_314;
@@ -59,6 +60,24 @@ impl CandidateChunk {
     }
     pub fn sections(&self) -> usize {
         24
+    }
+}
+fn varint_length(mut value: usize) -> usize {
+    let mut bytes = 1;
+    while value >= 128 {
+        value >>= 7;
+        bytes += 1;
+    }
+    bytes
+}
+fn append_length(output: &mut Vec<u8>, mut value: usize) {
+    loop {
+        let byte = (value & 127) as u8;
+        value >>= 7;
+        output.push(byte | if value != 0 { 128 } else { 0 });
+        if value == 0 {
+            return;
+        }
     }
 }
 /// Complete output stages before the sole caller credit debit. The exact fixed
@@ -222,6 +241,13 @@ pub fn render_candidate_chunk_with_fill_id(
     )
 }
 
+struct StagedChunk {
+    sections: Vec<u8>,
+    heights: [u16; 256],
+    light: Vec<u8>,
+    credits: ProjectionCredits,
+}
+
 /// Inactive finite full-solid/nonfluid/no-leaf projection. Bindings are caller
 /// declarations, not native material/lighting facts. Context.fill_state must be
 /// the declared natural-stone state; it is a compatibility context marker, not
@@ -374,6 +400,56 @@ fn assemble_candidate_chunk(
         revision: editor.revision(),
         persisted_generation: editor.persisted_generation(),
     })
+}
+
+fn assemble_chunk_payload(
+    chunk: ChunkPos,
+    maximum_output_bytes: usize,
+    credits: &mut ProjectionCredits,
+    staged: StagedChunk,
+) -> Result<Vec<u8>, CandidateChunkError> {
+    let StagedChunk {
+        sections,
+        heights,
+        light,
+        credits: staged_credits,
+    } = staged;
+    let geometry = ChunkGeometry::new(-64, 384).map_err(CandidateChunkError::Semantic)?;
+    let semantic_limits = SemanticLimits {
+        maximum_bytes: MAXIMUM_CHUNK_BYTES,
+    };
+    // For this air/solid-only original model all three no-fluid/no-leaves maps
+    // share the same first-available solid height, normalized against minY.
+    let maps = [1, 4, 5].map(|kind| pack_heightmap(kind, &heights, geometry));
+    let [a, b, c] = maps;
+    let heightmaps = encode_heightmaps(
+        &[
+            a.map_err(CandidateChunkError::Semantic)?,
+            b.map_err(CandidateChunkError::Semantic)?,
+            c.map_err(CandidateChunkError::Semantic)?,
+        ],
+        geometry,
+        semantic_limits,
+    )
+    .map_err(CandidateChunkError::Semantic)?;
+    let bytes =
+        8 + heightmaps.len() + varint_length(sections.len()) + sections.len() + 1 + light.len();
+    if bytes > maximum_output_bytes {
+        return Err(CandidateChunkError::OutputLimit);
+    }
+    let mut payload = Vec::new();
+    payload
+        .try_reserve_exact(bytes)
+        .map_err(|_| CandidateChunkError::AllocationCapacity)?;
+    payload.extend_from_slice(&chunk.x.to_be_bytes());
+    payload.extend_from_slice(&chunk.z.to_be_bytes());
+    payload.extend_from_slice(&heightmaps);
+    append_length(&mut payload, sections.len());
+    payload.extend_from_slice(&sections);
+    payload.push(0); // no block entities in the restricted original air/stone model
+    payload.extend_from_slice(&light);
+    *credits = staged_credits;
+    Ok(payload)
 }
 
 pub(crate) use ironleaf_integration::loading_chunk::render_loading_neighbors;
