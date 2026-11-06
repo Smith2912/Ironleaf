@@ -20,6 +20,7 @@ ironleaf-wire = { path = "../ironleaf-wire" }
 ironleaf-nbt = { path = "../ironleaf-nbt" }
 
 [dev-dependencies]
+ironleaf-integration = { path = "../ironleaf-integration", features = ["shared-snapshot-renderer"] }
 ring = "=0.17.14"
 
 [lints]

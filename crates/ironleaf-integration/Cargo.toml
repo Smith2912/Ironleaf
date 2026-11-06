@@ -6,6 +6,10 @@ rust-version.workspace = true
 license-file.workspace = true
 publish.workspace = true
 
+[features]
+# Exposes only the unqualified, pure snapshot renderer; no loading authority.
+shared-snapshot-renderer = []
+
 [dependencies]
 ironleaf-session-policy = { path = "../ironleaf-session-policy" }
 
