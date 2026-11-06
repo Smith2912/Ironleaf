@@ -103,7 +103,7 @@ impl EncodedPacket {
 }
 
 /// Server-derived finite projections; these types themselves grant no authority.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct BlockProjection {
     pub packed_position: i64,
     pub state_id: i32,
