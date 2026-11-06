@@ -1,0 +1,51 @@
+# Source-only candidate: do not publish or run without ROOT admission.
+name: Ironleaf 7e12 controlled output bounds qualification
+on:
+  push:
+    branches: [codex/actions-controlled-bounds-7e12-20261105]
+permissions:
+  contents: read
+concurrency:
+  group: ironleaf-projection-move-20261105
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.event.created == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact automation commit
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: automation
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Checkout exact original candidate
+        timeout-minutes: 2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7e12f79bd21e92a61916b0e3ec888561af2de151
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify launcher and run bounded qualification
+        timeout-minutes: 40
+        shell: bash
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -I -S -B - <<'PYTHON'
+          import hashlib
+          from pathlib import Path
+          p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'a126c2a0faadeb21b72c5eedf37fce34bab3380b5a1739e73fa54d448a86752e'
+          PYTHON
+          python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
+# No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.
