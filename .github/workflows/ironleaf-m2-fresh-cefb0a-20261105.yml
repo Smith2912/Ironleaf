@@ -1,0 +1,54 @@
+# Source-only candidate: do not publish or run without ROOT admission.
+name: Ironleaf 7a26 native type check
+on:
+  push:
+    branches: [codex/actions-group-typecheck-7a26-20261106]
+permissions:
+  contents: read
+concurrency:
+  group: ironleaf-m2-fresh-cefb0a-20261105-01
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: ${{ !cancelled() && github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.event.created == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact automation commit
+        timeout-minutes: 2
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          path: automation
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Checkout exact original candidate
+        timeout-minutes: 2
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 7a2667cdb976c5bdd40b29d1db5ad9391dc33248
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify launcher and run bounded qualification
+        timeout-minutes: 40
+        shell: bash
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -I -S -B - <<'PYTHON'
+          import time
+          started = time.monotonic()
+          import hashlib, os, runpy
+          from pathlib import Path
+          p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '08c3b7b48fa5871245d78f698156ab1b0f5d53b809b57a25050e8b4ea1c0ab3c'
+          os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
+          runpy.run_path(str(p), run_name='__main__')
+          PYTHON
+# No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.
