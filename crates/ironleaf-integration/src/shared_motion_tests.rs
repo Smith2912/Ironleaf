@@ -401,6 +401,7 @@ fn v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback() -> Res
     owner.players[1].motion.flags ^= 2;
     assert!(owner.validate_v2_loading_permit(&permit).is_err());
     owner.players[1].motion.flags ^= 2;
+    let stale = permit.duplicate_for_stale_test();
     let mut custody = Some(permit);
     assert!(
         owner
@@ -415,10 +416,56 @@ fn v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback() -> Res
     assert!(custody.is_none());
     assert!(owner.players[1].peer.is_none());
     assert!(owner.bindings.lookup(player).is_none());
+    assert!(matches!(
+        owner.validate_v2_loading_permit(&stale),
+        Err(SharedOperationError::Stale)
+    ));
     assert!(owner.is_frozen());
-    let _issuers = (issuer, other_issuer);
+    let _issuers = (issuer, other_issuer, stale);
     drop(owner);
     drop(other);
     remove_fixture(&first_root)?;
     remove_fixture(&second_root)
+}
+
+#[test]
+fn v2_loading_handle_drop_retains_owner_permit_and_fence() -> Result<(), String> {
+    use ironleaf_java::{gameplay::GameplayLimits, gameplay_inventory::InventoryLimits};
+    let root = temp_root()?;
+    let saved = bridge_v2_fixture();
+    let policy = shared_motion_policy(&saved)?;
+    let (mut owner, issuer) =
+        SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&root, saved)?, policy)
+            .map_err(|_| "conversion")?;
+    let player = owner.players[1].identity;
+    let declaration = || {
+        SharedResidentDeclaration::new(
+            player,
+            3,
+            [201, 202, 203, 204, 205, 206, 207],
+            InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+    };
+    {
+        let _handle = owner
+            .reserve_v2_loading_peer(&issuer, declaration())
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    assert!(owner.has_v2_loading_custody(player));
+    assert!(owner.players[1].v2_loading_permit.is_some());
+    assert!(owner.players[1].peer.is_some());
+    assert!(owner.bindings.lookup(player).is_some());
+    assert!(matches!(
+        owner.reserve_v2_loading_peer(&issuer, declaration()),
+        Err(SharedOperationError::Busy)
+    ));
+    assert!(owner.is_frozen());
+    let _issuer = issuer;
+    drop(owner);
+    remove_fixture(&root)
 }

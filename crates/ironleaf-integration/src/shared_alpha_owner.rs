@@ -121,6 +121,7 @@ struct PlayerCustody {
     association: Option<shared_association::AssociationRecord>,
     native_output: Option<shared_model_api::SharedOutputSource>,
     loading_reservation: Option<u64>,
+    v2_loading_permit: Option<shared_model_api::SharedV2LoadingPermit>,
 }
 
 #[path = "shared_association.rs"]
@@ -1549,6 +1550,7 @@ impl SharedAlphaOwner {
                     association: None,
                     native_output: None,
                     loading_reservation: None,
+                    v2_loading_permit: None,
                 });
             }
             let mut protected = Vec::new();
@@ -1865,6 +1867,7 @@ impl SharedAlphaOwner {
                 && player.association.is_none()
                 && player.native_output.is_none()
                 && player.loading_reservation.is_none()
+                && player.v2_loading_permit.is_none()
                 && self.actors.view(player.actor).is_ok()
                 && player.cursor.revision() == 0
                 && player.motion.revision

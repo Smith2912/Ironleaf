@@ -47,6 +47,26 @@ pub(crate) struct SharedV2LoadingPermit {
     association: Option<shared_association::AssociationHandle>,
 }
 
+/// Non-clone external reference to owner-held V2 custody. Dropping it never
+/// releases the actual permit or settles output.
+#[must_use]
+pub(crate) struct SharedV2LoadingHandle {
+    owner: u64,
+    player: HostPlayerKey,
+    generation: u64,
+}
+
+#[cfg(test)]
+impl SharedV2LoadingHandle {
+    pub(super) fn duplicate_for_stale_test(&self) -> Self {
+        Self {
+            owner: self.owner,
+            player: self.player,
+            generation: self.generation,
+        }
+    }
+}
+
 /// Owner-derived, move-only loading capture. It grants no authentication,
 /// Loaded state, packet delivery, or permission to bypass output custody.
 #[must_use]
@@ -611,7 +631,7 @@ impl SharedAlphaOwner {
         &mut self,
         issuer: &SharedV2LoadingIssuer,
         declaration: SharedResidentDeclaration,
-    ) -> Result<SharedV2LoadingPermit, SharedOperationError> {
+    ) -> Result<SharedV2LoadingHandle, SharedOperationError> {
         if issuer.owner != self.bindings.owner_identity() {
             return Err(SharedOperationError::WrongOwner);
         }
@@ -626,6 +646,9 @@ impl SharedAlphaOwner {
             .iter()
             .position(|p| p.identity == declaration.player)
             .ok_or(SharedOperationError::UnknownResident)?;
+        if self.players[index].v2_loading_permit.is_some() {
+            return Err(SharedOperationError::Busy);
+        }
         let generation = self
             .association_generation
             .checked_add(1)
@@ -653,36 +676,72 @@ impl SharedAlphaOwner {
             .commit()
             .map_err(SharedOperationError::Association)?;
         self.players[index].peer = Some(peer);
-        Ok(SharedV2LoadingPermit {
+        self.players[index].v2_loading_permit = Some(SharedV2LoadingPermit {
             owner: issuer.owner,
             association: Some(association),
+        });
+        Ok(SharedV2LoadingHandle {
+            owner: issuer.owner,
+            player: declaration.player,
+            generation,
         })
     }
 
-    /// Revalidate exact held owner/association/peer before any later loading work.
-    /// This is not a live connection, output, or readiness proof.
-    pub(crate) fn validate_v2_loading_permit(
+    /// Reports retained model custody only; it does not imply a live peer or settlement.
+    pub(crate) fn has_v2_loading_custody(&self, player: HostPlayerKey) -> bool {
+        self.players
+            .iter()
+            .any(|p| p.identity == player && p.v2_loading_permit.is_some())
+    }
+
+    /// Resolve only the exact owner-held permit and association generation.
+    fn v2_loading_permit(
         &self,
-        permit: &SharedV2LoadingPermit,
-    ) -> Result<(), SharedOperationError> {
-        if permit.owner != self.bindings.owner_identity() {
+        handle: &SharedV2LoadingHandle,
+    ) -> Result<&SharedV2LoadingPermit, SharedOperationError> {
+        if handle.owner != self.bindings.owner_identity() {
             return Err(SharedOperationError::WrongOwner);
         }
-        let handle = permit
+        let permit = self
+            .players
+            .iter()
+            .find(|p| p.identity == handle.player)
+            .and_then(|p| p.v2_loading_permit.as_ref())
+            .ok_or(SharedOperationError::Stale)?;
+        let association = permit
             .association
             .as_ref()
             .ok_or(SharedOperationError::Stale)?;
-        self.check_v2_association_state(handle.player())
+        if permit.owner != handle.owner
+            || association.player() != handle.player
+            || association.generation() != handle.generation
+        {
+            return Err(SharedOperationError::Stale);
+        }
+        Ok(permit)
+    }
+
+    /// Revalidate owner-held custody; this is not a connection or Ready proof.
+    pub(crate) fn validate_v2_loading_permit(
+        &self,
+        handle: &SharedV2LoadingHandle,
+    ) -> Result<(), SharedOperationError> {
+        let permit = self.v2_loading_permit(handle)?;
+        let association = permit
+            .association
+            .as_ref()
+            .ok_or(SharedOperationError::Stale)?;
+        self.check_v2_association_state(association.player())
             .map_err(SharedOperationError::Association)?;
-        self.check_association_lineage(handle)
+        self.check_association_lineage(association)
             .map_err(SharedOperationError::Association)?;
         let peer = self
             .players
             .iter()
-            .find(|p| p.identity == handle.player())
+            .find(|p| p.identity == association.player())
             .and_then(|p| p.peer.as_ref())
             .ok_or(SharedOperationError::UnknownResident)?;
-        if peer.generation() != handle.generation()
+        if peer.generation() != association.generation()
             || !peer.matches_profile(&self.profile)
             || !peer.initial_loading_pending()
         {
@@ -691,33 +750,38 @@ impl SharedAlphaOwner {
         Ok(())
     }
 
-    /// Structural comparison only. The caller must obtain and validate any
-    /// actual authenticated identity independently from its own sealed session.
+    /// Structural identity comparison; the sealed session remains C's authority.
     pub(crate) fn v2_loading_matches_player(
         &self,
-        permit: &SharedV2LoadingPermit,
+        handle: &SharedV2LoadingHandle,
         player: HostPlayerKey,
     ) -> Result<bool, SharedOperationError> {
-        self.validate_v2_loading_permit(permit)?;
-        Ok(permit
-            .association
-            .as_ref()
-            .is_some_and(|handle| handle.player() == player))
+        self.validate_v2_loading_permit(handle)?;
+        Ok(handle.player == player)
     }
 
-    /// Only unpublished peer setup can be revoked. Refusal retains the exact
-    /// permit; this does not prove transport closure or output settlement.
+    /// Explicitly revoke only unpublished owner-held custody. On refusal both
+    /// the actual permit and the caller's handle remain in their original owners.
     pub(crate) fn rollback_v2_loading_peer(
         &mut self,
         issuer: &SharedV2LoadingIssuer,
-        custody: &mut Option<SharedV2LoadingPermit>,
+        custody: &mut Option<SharedV2LoadingHandle>,
     ) -> Result<(), SharedOperationError> {
-        let permit = custody.as_mut().ok_or(SharedOperationError::Stale)?;
-        if permit.owner != self.bindings.owner_identity() {
-            return Err(SharedOperationError::WrongOwner);
+        let handle = custody.as_ref().ok_or(SharedOperationError::Stale)?;
+        self.validate_v2_loading_permit(handle)?;
+        let index = self
+            .players
+            .iter()
+            .position(|p| p.identity == handle.player)
+            .ok_or(SharedOperationError::Stale)?;
+        let mut permit = self.players[index]
+            .v2_loading_permit
+            .take()
+            .ok_or(SharedOperationError::Stale)?;
+        if let Err(error) = self.rollback_v2_loading_unpublished(issuer, &mut permit.association) {
+            self.players[index].v2_loading_permit = Some(permit);
+            return Err(SharedOperationError::Association(error));
         }
-        self.rollback_v2_loading_unpublished(issuer, &mut permit.association)
-            .map_err(SharedOperationError::Association)?;
         let _ = custody.take();
         Ok(())
     }
