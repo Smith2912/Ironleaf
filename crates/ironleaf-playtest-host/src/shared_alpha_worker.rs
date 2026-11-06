@@ -131,7 +131,6 @@ impl<'a> SharedAlphaWorker<'a> {
                 failure.owner = Some(owner);
                 failure.issuer = Some(issuer);
                 failure.handle = Some(handle);
-                failure.phase = SharedGroupFailurePhase::Internal;
                 return Err(failure);
             }
         };
@@ -373,6 +372,7 @@ impl SharedAlphaGroup {
                 failure.input = input;
                 failure.membership = membership;
                 failure.handle = Some(handle);
+                failure.phase = SharedGroupFailurePhase::Internal;
                 return Err(failure);
             }
         };
