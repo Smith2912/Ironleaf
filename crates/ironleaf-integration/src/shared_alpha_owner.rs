@@ -72,6 +72,7 @@ struct PlayerCustody {
     motion: MotionEntry,
     peer: Option<SharedPeerProtocol>,
     tracking: Option<crate::action_tracking::ActionTracking>,
+    mining_policy: Option<crate::fractional_survival::ControlledMiningPolicy>,
     #[cfg(test)]
     selected: u8,
     association: Option<shared_association::AssociationRecord>,
@@ -882,6 +883,7 @@ impl SharedAlphaOwner {
                     motion,
                     peer: None,
                     tracking: None,
+                    mining_policy: None,
                     #[cfg(test)]
                     selected: 0,
                     association: None,
@@ -962,7 +964,7 @@ impl SharedAlphaOwner {
         }
         // Until a real closed-release/retirement path proves output custody,
         // revoking an association alone cannot authorize a checkpoint.
-        if self.players.iter().any(|p| p.peer.is_some() || p.tracking.is_some() || p.association.is_some()) {
+        if self.players.iter().any(|p| p.peer.is_some() || p.tracking.is_some() || p.mining_policy.is_some() || p.association.is_some()) {
             return Err(SharedCheckpointError::ActivePeer);
         }
         let generation = self.bundle.generation();
@@ -1125,7 +1127,7 @@ impl SharedAlphaOwner {
         if self
             .players
             .iter()
-            .any(|p| self.bindings.lookup(p.identity).is_some() || p.association.is_some() || p.peer.is_some() || p.tracking.is_some())
+            .any(|p| self.bindings.lookup(p.identity).is_some() || p.association.is_some() || p.peer.is_some() || p.tracking.is_some() || p.mining_policy.is_some())
         {
             return Err(SharedInventoryError::ActiveBinding);
         }
@@ -1184,6 +1186,7 @@ impl SharedAlphaOwner {
             self.bindings.lookup(player.identity).is_none()
                 && player.peer.is_none()
                 && player.tracking.is_none()
+                && player.mining_policy.is_none()
                 && player.association.is_none()
                 && self.actors.view(player.actor).is_ok()
                 && player.cursor.revision() == 0

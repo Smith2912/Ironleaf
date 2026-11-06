@@ -95,6 +95,17 @@ pub struct ControlledMiningPolicy {
     pickup_delay: u64,
 }
 impl ControlledMiningPolicy {
+    /// Construct the same base tracker used by the existing controlled owner.
+    /// The policy is explicit; this does not supply a clock or admit gameplay.
+    pub(crate) fn initial_progress(self) -> Result<crate::mining_progress::MiningProgress, ControlledMiningPolicyError> {
+        let timing = self.cell(ControlledMiningState::NaturalStone, ControlledHeldClass::StonePickaxe).timing()?;
+        let profile = self.profile;
+        let base = crate::mining_resources::MiningResourceProfile::new(
+            profile.states()[2], profile.items().cobblestone, profile.stack_limit(),
+            profile.items().stone_pickaxe, profile.rules().stone_durability(),
+        ).map_err(|_| ControlledMiningPolicyError::Profile)?;
+        Ok(crate::mining_progress::MiningProgress::new(base, timing))
+    }
     pub fn new(
         profile: SurvivalResourceProfile,
         cells: [[ControlledMiningCell; 4]; 5],

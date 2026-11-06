@@ -661,7 +661,7 @@ fn pending_association_is_local_rollback_safe_and_stale_checked() -> Result<(), 
 }
 
 #[test]
-fn paired_model_permit_checks_owner_and_supports_loading_then_inventory() -> Result<(), String> {
+fn paired_model_permit_checks_owner_and_loading_but_refuses_missing_policy() -> Result<(), String> {
     use ironleaf_java::gameplay_inventory::InventoryLimits;
     use ironleaf_java::gameplay::GameplayLimits;
     let root = temp_root()?;
@@ -683,10 +683,89 @@ fn paired_model_permit_checks_owner_and_supports_loading_then_inventory() -> Res
     assert!(matches!(owner.close_inventory(&mut permit), Err(SharedOperationError::TrackingUnavailable)));
     assert_eq!(peer_test_state(&owner)?, before);
     owner.players[0].tracking = Some(crate::action_tracking::ActionTracking::Legacy(crate::action_sequence::ActionSequence::new()));
-    assert!(matches!(owner.apply_inventory(&mut permit, &request), Ok(SharedOperationResult::Applied(_))));
-    assert!(owner.pop_output(&mut permit).map_err(|e| format!("{e:?}"))?.is_some());
+    assert!(matches!(owner.apply_inventory(&mut permit, &request), Err(SharedOperationError::TrackingUnavailable)));
+    assert_eq!(peer_test_state(&owner)?, before);
     drop(permit);
     assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActiveBinding)));
     drop(owner); drop(other);
     remove_fixture(&root)?; remove_fixture(&other_root)
+}
+
+#[test]
+fn declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic() -> Result<(), String> {
+    use ironleaf_java::gameplay_inventory::InventoryLimits;
+    use ironleaf_java::gameplay::GameplayLimits;
+    use ironleaf_sim::crafting::{RecipeRules, SurvivalItems};
+    use crate::fractional_survival::{ControlledBreakability, ControlledMiningCell, ControlledMiningPolicy};
+    use crate::survival_resources::SurvivalResourceProfile;
+    let root = temp_root()?;
+    let (mut owner, mut issuer) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
+    let stored = &owner.profile;
+    let ids = stored.items;
+    let states = stored.states;
+    let items = SurvivalItems { log: ItemId(ids[0]), planks: ItemId(ids[1]), stick: ItemId(ids[2]), table: ItemId(ids[3]),
+        cobblestone: ItemId(ids[4]), wooden_pickaxe: ItemId(ids[5]), stone_pickaxe: ItemId(ids[6]) };
+    let rules = RecipeRules::new(11, 19, 19).map_err(|e| format!("{e:?}"))?;
+    let make_policy = |stack_limit| -> Result<ControlledMiningPolicy, String> {
+        let profile = SurvivalResourceProfile::new(items, states, rules, stack_limit).map_err(|e| format!("{e:?}"))?;
+        let cell = ControlledMiningCell::new(ControlledBreakability::Break, true, 2, 3, 0).map_err(|e| format!("{e:?}"))?;
+        ControlledMiningPolicy::new(profile, [[cell; 4]; 5], 10, 40).map_err(|e| format!("{e:?}"))
+    };
+    let matched = make_policy(64)?;
+    let mismatched = make_policy(32)?;
+    let player = owner.players[0].identity;
+    let declare = |policy, bytes| SharedResidentDeclaration::new(player, 3, [201,202,203,204,205,206,207],
+        InventoryLimits { maximum_payload_bytes: bytes }, GameplayLimits { maximum_payload_bytes: 64 }).with_mining_policy(policy);
+    let before = peer_test_state(&owner)?;
+    assert!(matches!(owner.reserve_resident(&mut issuer, declare(mismatched, 512)), Err(SharedOperationError::MiningPolicyMismatch)));
+    assert_eq!(peer_test_state(&owner)?, before);
+    assert_eq!((owner.association_generation, owner.subscriber_generation), (0, 0));
+    let cell = ControlledMiningCell::new(ControlledBreakability::Break, true, 2, 3, 0).map_err(|e| format!("{e:?}"))?;
+    let wrap = |profile| ControlledMiningPolicy::new(profile, [[cell; 4]; 5], 10, 40).map_err(|e| format!("{e:?}"));
+    let mut other_items = items; other_items.log = ItemId(999);
+    let mut other_states = states; other_states[1] = BlockState(999);
+    let other_rules = RecipeRules::new(12, 19, 19).map_err(|e| format!("{e:?}"))?;
+    let extra_protected = SurvivalResourceProfile::new(items, states, rules, 64).map_err(|e| format!("{e:?}"))?
+        .with_protected_solid(BlockState(999)).map_err(|e| format!("{e:?}"))?;
+    for mismatch in [
+        wrap(SurvivalResourceProfile::new(other_items, states, rules, 64).map_err(|e| format!("{e:?}"))?)?,
+        wrap(SurvivalResourceProfile::new(items, other_states, rules, 64).map_err(|e| format!("{e:?}"))?)?,
+        wrap(SurvivalResourceProfile::new(items, states, other_rules, 64).map_err(|e| format!("{e:?}"))?)?,
+        wrap(extra_protected)?,
+    ] {
+        assert!(matches!(owner.reserve_resident(&mut issuer, declare(mismatch, 512)), Err(SharedOperationError::MiningPolicyMismatch)));
+        assert_eq!(peer_test_state(&owner)?, before);
+        assert_eq!((owner.association_generation, owner.subscriber_generation), (0, 0));
+    }
+    assert!(matches!(owner.reserve_resident(&mut issuer, declare(matched, 1)), Err(SharedOperationError::Publication(_))));
+    assert_eq!(peer_test_state(&owner)?, before);
+    assert_eq!((owner.association_generation, owner.subscriber_generation), (0, 0));
+    let mut permit = owner.reserve_resident(&mut issuer, declare(matched, 512)).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(owner.ground.tick, 9);
+    match owner.players[0].tracking.as_ref() {
+        Some(crate::action_tracking::ActionTracking::Resource(progress)) => {
+            assert_eq!(progress.profile().material(), states[2]);
+            assert_eq!(progress.profile().resource(), ItemId(ids[4]));
+            assert_eq!(progress.profile().tool(), ItemId(ids[6]));
+            assert_eq!(progress.profile().tool_durability(), 19);
+            assert_eq!(progress.timing().hand_ticks(), 2);
+            assert_eq!(progress.timing().tool_ticks(), 2);
+            assert_eq!(progress.pending_ack(), None);
+            assert_eq!(progress.attempt(), None);
+        }
+        _ => return Err("missing controlled tracker".into()),
+    }
+    assert_eq!(owner.players[0].mining_policy, Some(matched));
+    while owner.pop_output(&mut permit).map_err(|e| format!("{e:?}"))?.is_some() {}
+    let request = peer_test_decode_click(0, 37, 0, 0, &[(37,Some((203,2)))], None)?;
+    let tracker = owner.players[0].tracking.take().ok_or("missing tracker")?;
+    owner.players[0].tracking = Some(crate::action_tracking::ActionTracking::Legacy(crate::action_sequence::ActionSequence::new()));
+    assert!(matches!(owner.apply_inventory(&mut permit, &request), Err(SharedOperationError::TrackerMismatch)));
+    owner.players[0].tracking = Some(tracker);
+    assert!(matches!(owner.apply_inventory(&mut permit, &request), Ok(SharedOperationResult::Applied(_))));
+    assert_eq!(owner.players[0].motion.revision, 8);
+    assert_eq!(owner.ground.tick, 9);
+    drop(permit);
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::ActiveBinding)));
+    drop(owner); remove_fixture(&root)
 }

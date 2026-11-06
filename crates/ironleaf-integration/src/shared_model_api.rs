@@ -15,11 +15,17 @@ pub struct SharedResidentPermit { owner: u64, association: shared_association::A
 pub struct SharedResidentDeclaration {
     player: HostPlayerKey, entity_id: i32, wire_items: [i32; 7],
     inventory_limits: InventoryLimits, gameplay_limits: GameplayLimits,
+    mining_policy: Option<crate::fractional_survival::ControlledMiningPolicy>,
 }
 impl SharedResidentDeclaration {
     pub fn new(player: HostPlayerKey, entity_id: i32, wire_items: [i32; 7],
         inventory_limits: InventoryLimits, gameplay_limits: GameplayLimits) -> Self {
-        Self { player, entity_id, wire_items, inventory_limits, gameplay_limits }
+        Self { player, entity_id, wire_items, inventory_limits, gameplay_limits, mining_policy: None }
+    }
+    /// Select an explicit original model policy; this does not qualify native facts.
+    pub fn with_mining_policy(mut self, policy: crate::fractional_survival::ControlledMiningPolicy) -> Self {
+        self.mining_policy = Some(policy);
+        self
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +36,8 @@ pub enum SharedOperationError { WrongOwner, Association(AssociationError), Bindi
     Stale, Mapping, CounterOverflow, Publication(crate::peer_inventory::HostPublicationError),
     Inventory(ActorInventoryError), Actor(crate::actors::ActorError),
     Projection(SharedProjectionError), Snapshot(SharedCheckpointError),
-    Motion(SharedMotionReadError), Model, TrackingUnavailable }
+    Motion(SharedMotionReadError), MiningPolicyMismatch,
+    MiningPolicy(crate::fractional_survival::ControlledMiningPolicyError), Model, TrackingUnavailable, TrackerMismatch }
 #[derive(Debug)]
 pub enum SharedOperationResult { Applied(SharedInventoryIntent), DragCollected(u8), Refused(SharedPeerRefusal) }
 
@@ -67,6 +74,16 @@ fn transaction_error(value: SharedPeerTransactionError) -> SharedOperationError 
         SharedPeerTransactionError::Peer(error) => peer_error(error),
     }
 }
+fn policy_matches(policy: crate::fractional_survival::ControlledMiningPolicy, stored: &SurvivalProfile) -> bool {
+    let profile = policy.profile();
+    let items = profile.items();
+    [items.log.0, items.planks.0, items.stick.0, items.table.0, items.cobblestone.0,
+        items.wooden_pickaxe.0, items.stone_pickaxe.0] == stored.items
+        && profile.states() == stored.states
+        && [profile.rules().wooden_durability(), profile.rules().stone_durability()] == stored.tool_durability
+        && profile.stack_limit() == stored.stack_limit
+        && profile.protected_solids().into_iter().flatten().eq(stored.protected.iter().copied())
+}
 impl SharedAlphaOwner {
     /// Pair model issuer and owner only at one-shot bundle conversion. The
     /// model issuer never proves a network identity or authorizes Play.
@@ -84,6 +101,13 @@ impl SharedAlphaOwner {
         let index = self.players.iter().position(|p| p.identity == declaration.player).ok_or(SharedOperationError::UnknownResident)?;
         let generation = self.association_generation.checked_add(1).ok_or(SharedOperationError::CounterOverflow)?;
         let projection = SharedPeerProfile::new(&self.profile, declaration.wire_items).map_err(SharedOperationError::Projection)?;
+        let tracking = match declaration.mining_policy {
+            Some(policy) => {
+                if !policy_matches(policy, &self.profile) { return Err(SharedOperationError::MiningPolicyMismatch); }
+                Some(crate::action_tracking::ActionTracking::Resource(policy.initial_progress().map_err(SharedOperationError::MiningPolicy)?))
+            }
+            None => None,
+        };
         let resident = &self.players[index];
         let actor = self.actors.view(resident.actor).map_err(SharedOperationError::Actor)?;
         let peer = SharedPeerProtocol::new_declared(projection, generation, declaration.entity_id,
@@ -92,6 +116,8 @@ impl SharedAlphaOwner {
         let association = self.prepare_association(declaration.player, declaration.entity_id)
             .map_err(SharedOperationError::Association)?.commit().map_err(SharedOperationError::Association)?;
         self.players[index].peer = Some(peer);
+        self.players[index].tracking = tracking;
+        self.players[index].mining_policy = declaration.mining_policy;
         Ok(SharedResidentPermit { owner: issuer.owner, association })
     }
     fn validate_permit(&self, permit: &SharedResidentPermit) -> Result<(), SharedOperationError> {
@@ -103,6 +129,18 @@ impl SharedAlphaOwner {
             return Err(SharedOperationError::Stale);
         }
         Ok(())
+    }
+    fn validate_tracker(&self, permit: &SharedResidentPermit) -> Result<(), SharedOperationError> {
+        let resident = self.players.iter().find(|p| p.identity == permit.association.player()).ok_or(SharedOperationError::UnknownResident)?;
+        let policy = resident.mining_policy.ok_or(SharedOperationError::TrackingUnavailable)?;
+        if !policy_matches(policy, &self.profile) { return Err(SharedOperationError::MiningPolicyMismatch); }
+        let expected = policy.initial_progress().map_err(SharedOperationError::MiningPolicy)?;
+        match resident.tracking.as_ref() {
+            Some(crate::action_tracking::ActionTracking::Resource(actual))
+                if actual.profile() == expected.profile() && actual.timing() == expected.timing() => Ok(()),
+            Some(_) => Err(SharedOperationError::TrackerMismatch),
+            None => Err(SharedOperationError::TrackingUnavailable),
+        }
     }
     /// Loading reads do not require a fabricated Ready value.
     pub fn loading_world(&self, permit: &SharedResidentPermit) -> Result<ChunkSnapshot, SharedOperationError> {
@@ -118,9 +156,7 @@ impl SharedAlphaOwner {
     pub fn apply_inventory(&mut self, permit: &mut SharedResidentPermit, request: &InventoryRequest)
         -> Result<SharedOperationResult, SharedOperationError> {
         self.validate_permit(permit)?;
-        if self.players.iter().find(|p| p.identity == permit.association.player()).and_then(|p| p.tracking.as_ref()).is_none() {
-            return Err(SharedOperationError::TrackingUnavailable);
-        }
+        self.validate_tracker(permit)?;
         match self.apply_shared_peer_click(permit.association.player(), permit.association.token(), permit.association.generation(), request)
             .map_err(transaction_error)? {
             SharedPeerTransition::Applied(intent) => Ok(SharedOperationResult::Applied(intent)),
@@ -130,9 +166,7 @@ impl SharedAlphaOwner {
     }
     pub fn close_inventory(&mut self, permit: &mut SharedResidentPermit) -> Result<SharedInventoryIntent, SharedOperationError> {
         self.validate_permit(permit)?;
-        if self.players.iter().find(|p| p.identity == permit.association.player()).and_then(|p| p.tracking.as_ref()).is_none() {
-            return Err(SharedOperationError::TrackingUnavailable);
-        }
+        self.validate_tracker(permit)?;
         self.apply_shared_peer_close(permit.association.player(), permit.association.token(), permit.association.generation())
             .map_err(transaction_error)
     }

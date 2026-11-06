@@ -84,7 +84,7 @@ impl SharedAlphaOwner {
         let index = self.players.iter().position(|p| p.identity == player).ok_or(AssociationError::UnknownResident)?;
         let resident = &self.players[index];
         if resident.association.is_some() || self.bindings.lookup(player).is_some() { return Err(AssociationError::AlreadyAssociated); }
-        if resident.peer.is_some() || resident.tracking.is_some() { return Err(AssociationError::ResidentUnavailable); }
+        if resident.peer.is_some() || resident.tracking.is_some() || resident.mining_policy.is_some() { return Err(AssociationError::ResidentUnavailable); }
         let actor = self.actors.view(resident.actor).map_err(|e| AssociationError::Binding(BindingError::Actor(e)))?;
         if resident.motion.revision != actor.revision { return Err(AssociationError::ResidentUnavailable); }
         // The existing controlled item projection reserves IDs above 16 for
@@ -138,7 +138,7 @@ impl SharedAlphaOwner {
             Some(index) => index,
             None => return Err((handle, AssociationError::Stale)),
         };
-        if self.players[index].peer.is_some() || self.players[index].tracking.is_some() {
+        if self.players[index].peer.is_some() || self.players[index].tracking.is_some() || self.players[index].mining_policy.is_some() {
             return Err((handle, AssociationError::ResidentUnavailable));
         }
         let next_subscriber_generation = match self.subscriber_generation.checked_add(1) {
