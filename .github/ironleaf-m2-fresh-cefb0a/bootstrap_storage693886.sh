@@ -13,3 +13,4 @@ sha256sum "$(readlink -f "$STORAGE_RUSTUP_LAUNCHER")" "$tool/rustfmt" "$tool/car
 "$tool/rustfmt" --version
 "$tool/clippy-driver" --version
 "$tool/cargo" fetch --locked --manifest-path "$SOURCE_DIR/Cargo.toml"
+"$tool/cargo" fetch --locked --manifest-path "$SOURCE_DIR/scratch/native-offline-candidate/Cargo.toml"

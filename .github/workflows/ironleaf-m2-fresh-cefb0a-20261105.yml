@@ -1,8 +1,8 @@
 # Source-only candidate: do not publish or run without ROOT admission.
-name: Ironleaf cefb0a selected component Linux qualification
+name: Ironleaf cefb0a native candidate qualification
 on:
   push:
-    branches: [codex/actions-m2-fresh-cefb0a-20261105-01]
+    branches: [codex/actions-native-cefb0a-20261105]
 permissions:
   contents: read
 concurrency:
@@ -45,7 +45,7 @@ jobs:
           import hashlib
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'c903fbe5a56f869da465d302f5057d2388e1a600f4b88a1f8f1e021765e8cac8'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '9521677bc8e13cee5be0b2c3e796a745963248bc0f48d10e43b7f5486b3ffe71'
           PYTHON
           python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
 # No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.

@@ -17,6 +17,7 @@ import time
 from receipt_logic import canonical, encode_settlement, inventory_digest, unique_pairs
 from supervisor_case_gate import phase_bytes, check_mock_evidence
 from batch_gate import accept_batches
+from log_acceptance import accept
 
 COMMIT = "cefb0a2a023674fd8ba01a18c0de94d7b8a96d9b"
 TREE = "a156193f4f20601c6e50780836c183fbf241bad5"
@@ -407,7 +408,7 @@ def bookend():
 def sanitize_build_environment(environment):
     """Remove inherited compiler and ring controls without recording values."""
     exact = {"RUSTFLAGS", "RUSTDOCFLAGS", "RUSTC", "RUSTDOC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "LD_PRELOAD", "LD_LIBRARY_PATH", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "CPATH", "LIBRARY_PATH", "CC", "CXX", "AR", "RANLIB", "TARGET_CC", "TARGET_CXX", "TARGET_AR", "HOST_CC", "HOST_CXX", "HOST_AR", "CRATE_CC_NO_DEFAULTS", "CC_ENABLE_DEBUG_OUTPUT", "RING_PREGENERATE_ASM"}
-    prefixes = ("CARGO_", "RUSTUP_", "CC_", "CXX_", "AR_", "RANLIB_", "CFLAGS_", "CXXFLAGS_", "RING_")
+    prefixes = ("CARGO_", "RUSTUP_", "CC_", "CXX_", "AR_", "RANLIB_", "CFLAGS_", "CXXFLAGS_", "RING_", "OPENSSL_", "SSL_", "IRONLEAF_")
     for key in list(environment):
         if key in exact or key.startswith(prefixes):
             environment.pop(key, None)
@@ -443,28 +444,35 @@ def main():
         ENV["STORAGE_RUSTUP_LAUNCHER"] = launcher
         run("bootstrap", ["bash", str(Path(__file__).with_name("bootstrap_storage693886.sh"))], 900, BASE)
         ENV["CARGO_NET_OFFLINE"] = "true"
+        run("native-setup", ["bash", str(Path(__file__).with_name("bootstrap_openssl359.sh"))], 900, BASE)
+        prefix = BASE / "openssl"
+        ENV.update(IRONLEAF_OPENSSL_359_PREFIX=str(prefix), OPENSSL_DIR=str(prefix), OPENSSL_NO_VENDOR="1", LD_LIBRARY_PATH=str(prefix / "lib"), OPENSSL_CONF="/dev/null", OPENSSL_MODULES=str(prefix / "lib/ossl-modules"))
+        ENV["RUSTFLAGS"] = "-Dwarnings -C link-arg=-Wl,-rpath," + str(prefix / "lib")
         cargo = str(tool / "cargo"); flags = ["--locked", "--offline", "-j1"]; started = time.monotonic()
-        packages = [item for name in ("ironleaf-java", "ironleaf-host", "ironleaf-playtest-host", "ironleaf-integration", "ironleaf-storage") for item in ("-p", name)]
         checks = [
-            ("storage-check", ["check", *packages, "--all-targets", *flags]),
-            ("storage-tests", []),
-            ("storage-clippy", ["clippy", *packages, "--all-targets", *flags, "--", "-D", "warnings"]),
-            ("storage-format", ["fmt", *packages, "--", "--check"]),
+            ("native-provider", ["test", "--manifest-path", str(SOURCE / "scratch/native-offline-candidate/Cargo.toml"), "--features", "native", "--lib", *flags, "ffi::tests::qualified_native_worker_pairs_and_retained_cfb8_fixture", "--", "--exact", "--test-threads=1"]),
+            ("feature-tests", ["test", "-p", "ironleaf-playtest-host", "--features", "railway-playtest", "--lib", *flags, "railway_playtest::tests::", "--", "--test-threads=1"]),
+            ("native-clippy", ["clippy", "-p", "ironleaf-playtest-host", "--features", "railway-playtest", "--all-targets", *flags, "--", "-D", "warnings"]),
+            ("native-release", ["build", "--release", "--target", "x86_64-unknown-linux-gnu", "-p", "ironleaf-playtest-host", "--features", "railway-playtest", "--bin", "ironleaf-railway-playtest", *flags]),
         ]
         for label, args in checks:
             remaining = 1320-(time.monotonic()-started); require(remaining > 0, "aggregate deadline exhausted")
             command = [cargo, *args]
-            if label == "storage-tests":
-                command = [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("batch_adapter.py")), cargo]
+            if label in ("native-provider", "feature-tests"):
+                command = [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("cargo_adapter.py")), *command]
             run(label, command, min(1200, remaining))
-            if label == "storage-tests":
-                records = [event for event in events if event.get("label") == "storage-tests"]
+            if label in ("native-provider", "feature-tests"):
+                records = [event for event in events if event.get("label") == label]
                 require(len(records) == 1, "ambiguous test phase")
-                record = records[0]
-                manifest = json.loads(Path(__file__).with_name("batches.json").read_bytes(), object_pairs_hook=unique_pairs)
-                require(set(manifest) == {"source", "tree", "batches"}, "invalid manifest fields")
-                require(manifest["source"] == COMMIT and manifest["tree"] == TREE, "manifest source mismatch")
-                accept_batches(phase_bytes(BASE / "evidence" / "storage-tests.stdout.log", record, "storage-tests", "stdout"), manifest["batches"])
+                expected = {"ironleaf_native_offline_candidate": ["ffi::tests::qualified_native_worker_pairs_and_retained_cfb8_fixture"]} if label == "native-provider" else {"ironleaf_playtest_host": ["railway_playtest::tests::terminal_epoch_cannot_start_a_mutation_capable_session", "railway_playtest::tests::login_peek_preserves_entire_same_socket_handshake_hello_and_tail", "railway_playtest::tests::status_round_trip_and_expired_initial_deadline_without_native_or_http"]}
+                accept(phase_bytes(BASE / "evidence" / (label + ".stdout.log"), records[0], label, "stdout"), expected, allow_filtered=True, exact_cases=True)
+        ENV["IRONLEAF_ALLOWED_UUID"] = "01010101-0101-0101-0101-010101010101"
+        ENV.pop("IRONLEAF_SESSION_ROOT", None); ENV.pop("IRONLEAF_SESSION_EPOCH", None); ENV.pop("IRONLEAF_YARD_PROFILE", None)
+        run("config-startup", [str(BASE / "target/x86_64-unknown-linux-gnu/release/ironleaf-railway-playtest"), "--check-config"], 10)
+        records = [event for event in events if event.get("label") == "config-startup"]
+        require(len(records) == 1, "ambiguous startup phase")
+        startup = phase_bytes(BASE / "evidence/config-startup.stdout.log", records[0], "config-startup", "stdout")
+        require(startup == b"Original Railway worker config valid: TCP25565; fixed 60-second Play profile; controlled cobblestone/resource yard; explicit session policy; no storage/runtime/native/network started.\nOriginal controlled yard profile: legacy8\n", "unexpected config startup output")
         status = "PASS"
     except BaseException as error:
         failure = error_details(error); raise
@@ -479,7 +487,7 @@ def main():
             if failure is None: failure = error_details(error)
             else: secondary_failures.append(error_details(error))
         finally:
-            emit_result({"status": status, "failure": failure, "source": COMMIT, "tree": TREE, "secondary_failures": secondary_failures, "source_blobs": before, "source_before_sha256": inventory_digest(before), "source_after_sha256": inventory_digest(after), "source_before_count": len(before), "source_after_count": len(after) if after is not None else None, "source_bookend_passed": verified, "events": events, "console_raw_bytes": console_bytes, "scope": "cefb0a 45 selected cases and five-package check/clippy/fmt; full five-package test suite unrun; cooperative trusted ephemeral runner and no concurrent authorized edits; no adversarial fence, independent binary attestation, client, deployment or parity qualification", "limits": "sampled observations; GitHub job VM teardown is final isolation"}, save=True)
+            emit_result({"status": status, "failure": failure, "source": COMMIT, "tree": TREE, "secondary_failures": secondary_failures, "source_blobs": before, "source_before_sha256": inventory_digest(before), "source_after_sha256": inventory_digest(after), "source_before_count": len(before), "source_after_count": len(after) if after is not None else None, "source_bookend_passed": verified, "events": events, "console_raw_bytes": console_bytes, "scope": "cefb0a selected native provider and Railway feature cases, feature clippy, release binary and config-only startup; no live server, full suite, client, deployment or parity qualification", "limits": "sampled observations; GitHub job VM teardown is final isolation"}, save=True)
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(RuntimeError("job termination")))
