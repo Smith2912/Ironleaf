@@ -1,0 +1,232 @@
+{
+  "source": "ac2626c58e73e82180232e34495f0f8a2d7c59e7",
+  "tree": "b1557e978d99071769ecaf334daf6a746b6e0488",
+  "batches": [
+    {
+      "package": "ironleaf-java",
+      "target": [
+        "--lib"
+      ],
+      "filter": "configuration_digest::tests::synthetic_sha256_vector_and_refusals",
+      "exact": true,
+      "exe": "ironleaf_java",
+      "cases": [
+        "configuration_digest::tests::synthetic_sha256_vector_and_refusals"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "filter": "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::",
+      "exact": false,
+      "exe": "ironleaf_host",
+      "cases": [
+        "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::initial_mismatch_and_absent_preamble_never_write",
+        "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::fragmented_reply_and_partial_writes_refuse_mismatched_data_before_exposure",
+        "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::matching_plan_fragmented_reply_and_partial_writes_reach_finish",
+        "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::reply_bound_commitment_mutations_refuse_before_any_data",
+        "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::failed_output_after_offer_never_reports_data_delivery",
+        "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::malformed_and_truncated_actual_replies_never_expose_data",
+        "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::failure_after_partial_data_retains_only_the_written_prefix"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_fresh_initializer::tests::",
+      "exact": false,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_fresh_initializer::tests::fresh_record_derives_world_custody_and_empty_actors",
+        "shared_fresh_initializer::tests::invalid_identity_and_profile_refuse_before_store_use",
+        "shared_fresh_initializer::tests::store_tests::preflight_returns_fresh_and_exact_input_then_creation_and_resume_no_refill",
+        "shared_fresh_initializer::tests::store_tests::wrong_binding_retains_proposed_record_and_marker_without_fallback"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--test",
+        "shared_fresh_yard"
+      ],
+      "filter": "",
+      "exact": false,
+      "exe": "shared_fresh_yard",
+      "cases": [
+        "bounded_layout_has_protected_floor_and_clear_supported_spawns",
+        "roles_cannot_alias_and_targets_have_adjacent_free_approaches"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_alpha_owner::tests::restored_cursor_preserves_count_and_tool_wear_and_rejects_invalid_stack",
+      "exact": true,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_alpha_owner::tests::restored_cursor_preserves_count_and_tool_wear_and_rejects_invalid_stack"
+      ]
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_alpha_owner::bundle_integration_tests::",
+      "exact": false,
+      "exe": "ironleaf_integration",
+      "cases": [
+        "shared_alpha_owner::bundle_integration_tests::two_actor_resume_projects_exact_world_cursors_wear_motion_and_keeps_bundle",
+        "shared_alpha_owner::bundle_integration_tests::conversion_refusal_returns_original_bound_bundle_and_retains_marker",
+        "shared_alpha_owner::bundle_integration_tests::stale_or_malformed_saved_input_never_creates_owner_or_fresh_state",
+        "shared_alpha_owner::bundle_integration_tests::owner_bound_checkpoint_drop_then_durable_commit_advances_all_epochs",
+        "shared_alpha_owner::bundle_integration_tests::rejected_publication_freezes_and_retains_exact_staged_candidate",
+        "shared_alpha_owner::bundle_integration_tests::model_click_preview_drop_and_commit_preserve_shared_custody"
+      ]
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--lib"
+      ],
+      "filter": "host::checkpoint_io::shared_alpha_source_tests::",
+      "exact": false,
+      "exe": "ironleaf_storage",
+      "cases": [
+        "host::checkpoint_io::shared_alpha_source_tests::same_open_inode_reread_observes_content_change",
+        "host::checkpoint_io::shared_alpha_source_tests::uncertain_rename_never_publishes_and_retains_temp",
+        "host::checkpoint_io::shared_alpha_source_tests::unconfirmed_directory_sync_is_not_durable_receipt"
+      ]
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--lib"
+      ],
+      "filter": "host::shared_alpha::identity_source_tests::",
+      "exact": false,
+      "exe": "ironleaf_storage",
+      "cases": [
+        "host::shared_alpha::identity_source_tests::opened_file_and_replacement_have_distinct_identity"
+      ]
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--lib"
+      ],
+      "filter": "host::shared_alpha::full_store_source_tests::",
+      "exact": false,
+      "exe": "ironleaf_storage",
+      "cases": [
+        "host::shared_alpha::full_store_source_tests::full_fresh_resume_target_replacement_refuses_and_retains_marker",
+        "host::shared_alpha::full_store_source_tests::full_store_faults_freeze_and_marker_survives_drop",
+        "host::shared_alpha::full_store_source_tests::full_store_same_inode_mutation_before_reread_refuses"
+      ]
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--test",
+        "shared_alpha_host"
+      ],
+      "filter": "",
+      "exact": false,
+      "exe": "shared_alpha_host",
+      "cases": [
+        "fresh_rejects_legacy_or_temp_without_creating_marker",
+        "failed_resume_is_never_fresh",
+        "corrupt_resume_after_open_retains_owned_marker_across_drop",
+        "rejected_binding_or_wrong_generation_freezes_and_retains_marker",
+        "valid_fresh_commit_then_explicit_resume_preserves_complete_record",
+        "target_hardlink_refused_before_marker",
+        "wrong_epoch_and_bad_profile_keep_lock_and_do_not_refill",
+        "protected_position_map_mismatch_freezes_before_publication",
+        "incompatible_envelope_retains_marker_after_resume",
+        "independent_resume_bundles_keep_exact_records_and_failure_preserves_snapshot",
+        "low_level_persist_advances_owned_snapshot_and_stale_epoch_retains_proposal"
+      ]
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--test",
+        "shared_alpha_record"
+      ],
+      "filter": "",
+      "exact": false,
+      "exe": "shared_alpha_record",
+      "cases": [
+        "two_actor_cursor_table_and_wear_roundtrip",
+        "custody_tamper_and_cross_type_offsets_refuse",
+        "malformed_truncated_and_wrong_version_refuse",
+        "ground_once_and_owner_associations_are_validated",
+        "late_ground_corruption_and_table_owner_encoding_are_refused",
+        "typed_and_encoded_tamper_refuse_without_cross_type_offsets",
+        "explicit_world_and_profile_binding_is_required_without_mutating_input"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "filter": "gameplay_slice::history_storage_tests::private_inventory_reservation_drops_or_publishes_exact_peer_state",
+      "exact": true,
+      "exe": "ironleaf_host",
+      "cases": [
+        "gameplay_slice::history_storage_tests::private_inventory_reservation_drops_or_publishes_exact_peer_state"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "filter": "diagnostic_connection::railway60_tests::playtest_flow_tests::normal_flow_all_payload_byte_fragmentation_preserves_results",
+      "exact": true,
+      "exe": "ironleaf_host",
+      "cases": [
+        "diagnostic_connection::railway60_tests::playtest_flow_tests::normal_flow_all_payload_byte_fragmentation_preserves_results"
+      ]
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib"
+      ],
+      "filter": "diagnostic_connection::railway60_tests::action_custody_tests::pipelined_pickup_place_interleaved_base_and_replay_survive_every_frame_split",
+      "exact": true,
+      "exe": "ironleaf_host",
+      "cases": [
+        "diagnostic_connection::railway60_tests::action_custody_tests::pipelined_pickup_place_interleaved_base_and_replay_survive_every_frame_split"
+      ]
+    },
+    {
+      "package": "ironleaf-java",
+      "target": [
+        "--lib"
+      ],
+      "filter": "shared_fanout::tests::",
+      "exact": false,
+      "exe": "ironleaf_java",
+      "cases": [
+        "shared_fanout::tests::owned_partial_pending_full_and_two_recipient_reuse",
+        "shared_fanout::tests::unwinding_writer_leaves_frozen_batch",
+        "shared_fanout::tests::owned_failures_freeze_with_original_frame_and_offset",
+        "shared_fanout::tests::completed_recipient_is_retained_when_peer_fails",
+        "shared_fanout::tests::reservation_refuses_incomplete_empty_and_preserves_dropped_input",
+        "shared_fanout::tests::stale_foreign_duplicate_and_exhaustion_refuse",
+        "shared_fanout::tests::zero_write_freezes_and_retains_frame",
+        "shared_fanout::tests::full_invalid_and_unknown_accounting_preserves_custody",
+        "shared_fanout::tests::concurrent_nonce_allocator_never_duplicates"
+      ]
+    }
+  ]
+}
