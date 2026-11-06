@@ -770,6 +770,31 @@ fn v2_initial_session_look_follows_exact_association_and_rollback() -> Result<()
     let second_handle = owner
         .reserve_v2_loading_peer_borrowed(&issuer, &declaration(second, 4))
         .map_err(|e| format!("{e:?}"))?;
+    {
+        let mut guard = owner
+            .prepare_v2_loading_guard(&first_handle)
+            .map_err(|e| format!("{e:?}"))?;
+        let before = *guard.motion();
+        let actor_revision = guard.actor_revision();
+        let world_revision = guard.world_revision();
+        {
+            let prepared = guard
+                .prepare_initial_correction()
+                .map_err(|e| format!("{e:?}"))?;
+            let candidate = prepared.candidate_for_test();
+            assert_eq!(candidate.motion_stamp(), Some(before));
+            assert_eq!(candidate.rotation(), [0.0; 2]);
+            assert_eq!(candidate.actor_revision(), actor_revision);
+            assert_eq!(candidate.world_revision(), world_revision);
+            assert_eq!(candidate.id(), 1);
+        }
+        assert_eq!(*guard.motion(), before);
+        assert_eq!(guard.actor_revision(), actor_revision);
+        assert_eq!(guard.world_revision(), world_revision);
+        let _again = guard
+            .prepare_initial_correction()
+            .map_err(|e| format!("{e:?}"))?;
+    }
     assert_eq!(
         owner
             .prepare_v2_loading_guard(&first_handle)
@@ -784,6 +809,15 @@ fn v2_initial_session_look_follows_exact_association_and_rollback() -> Result<()
             .initial_session_look(),
         [0.0; 2]
     );
+    {
+        let mut second_guard = owner
+            .prepare_v2_loading_guard(&second_handle)
+            .map_err(|e| format!("{e:?}"))?;
+        let prepared = second_guard
+            .prepare_initial_correction()
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(prepared.candidate_for_test().id(), 1);
+    }
     assert!(matches!(
         other.prepare_v2_loading_guard(&first_handle),
         Err(SharedOperationError::WrongOwner)
@@ -812,6 +846,15 @@ fn v2_initial_session_look_follows_exact_association_and_rollback() -> Result<()
             .initial_session_look(),
         [0.0; 2]
     );
+    {
+        let mut replacement_guard = owner
+            .prepare_v2_loading_guard(&next)
+            .map_err(|e| format!("{e:?}"))?;
+        let prepared = replacement_guard
+            .prepare_initial_correction()
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(prepared.candidate_for_test().id(), 1);
+    }
     assert_eq!(owner.retained_v2_record(), Some(&saved));
     // Keep both fixture roots and reconciliation markers; no store retirement
     // or filesystem cleanup is inferred from dropping either owner.

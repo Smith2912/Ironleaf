@@ -78,6 +78,7 @@ pub(crate) struct SharedV2LoadingPermit {
     association: Option<shared_association::AssociationHandle>,
     // Original GameplaySlice new-session policy; never restored or persisted.
     initial_session_look: [f32; 2],
+    initial_teleport: crate::teleport_pending::TeleportPending,
 }
 
 /// Non-clone external reference to owner-held V2 custody. Dropping it never
@@ -265,7 +266,46 @@ impl GuardedV2LoadingFacts<'_> {
     }
 }
 
+/// An uncommitted correction borrowed from the exact guarded association.
+/// Drop leaves the real correction owner unchanged and proves no output.
+#[must_use = "dropping the prepared correction leaves the association unchanged"]
+pub struct PreparedV2InitialCorrection<'a> {
+    _prepared: crate::teleport_pending::PreparedTeleport<'a>,
+}
+#[cfg(test)]
+impl PreparedV2InitialCorrection<'_> {
+    pub(super) fn candidate_for_test(&self) -> crate::teleport_pending::PendingTeleport {
+        self._prepared.pending()
+    }
+}
+
 impl PreparedV2LoadingGuard<'_> {
+    /// Prepare from the actual association, motion stamp and new-session look.
+    /// No identifier, packet, commit or delivery capability is exposed.
+    pub fn prepare_initial_correction(
+        &mut self,
+    ) -> Result<PreparedV2InitialCorrection<'_>, SharedOperationError> {
+        let permit = self
+            .owner
+            .players
+            .iter_mut()
+            .find(|player| player.identity == self.player)
+            .and_then(|player| player.v2_loading_permit.as_mut())
+            .ok_or(SharedOperationError::Stale)?;
+        let prepared = permit
+            .initial_teleport
+            .stage_motion_new(
+                self.motion.stamp,
+                self.initial_session_look,
+                self.motion.actor_revision,
+                self.motion.world_revision,
+            )
+            .map_err(SharedOperationError::Teleport)?;
+        Ok(PreparedV2InitialCorrection {
+            _prepared: prepared,
+        })
+    }
+
     /// Read structural facts only while this guard retains the same owner.
     /// This does not qualify registry identifiers or authorize an encoder.
     pub fn facts(&self) -> Result<GuardedV2LoadingFacts<'_>, SharedOperationError> {
@@ -533,6 +573,7 @@ pub enum SharedOperationError {
     Projection(SharedProjectionError),
     Snapshot(SharedCheckpointError),
     Motion(SharedMotionReadError),
+    Teleport(crate::teleport_pending::TeleportPendingError),
     MiningPolicyMismatch,
     MiningPolicy(crate::fractional_survival::ControlledMiningPolicyError),
     Model,
@@ -875,6 +916,7 @@ impl SharedAlphaOwner {
             owner: issuer.owner,
             association: Some(association),
             initial_session_look: [0.0; 2],
+            initial_teleport: crate::teleport_pending::TeleportPending::new(),
         });
         Ok(SharedV2LoadingHandle {
             owner: issuer.owner,
