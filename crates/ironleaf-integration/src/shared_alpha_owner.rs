@@ -88,11 +88,32 @@ pub use shared_association::AssociationError;
 pub use crate::shared_peer_profile::SharedProjectionError;
 
 #[cfg(test)]
-#[derive(Debug)]
 enum SharedDropError {
     Frozen, Binding(BindingError), UnknownPlayer, StaleMotion, Shape, Allocation,
     Inventory(ActorInventoryError), Ground(ironleaf_sim::ground_items::GroundItemError),
     Stack(InventoryError), Overflow, Snapshot(SharedCheckpointError), Record(SurvivalError), Peer(SharedPeerError), MiningOwnerUnavailable,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for SharedDropError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Frozen => formatter.write_str("Frozen"),
+            Self::Binding(error) => formatter.debug_tuple("Binding").field(error).finish(),
+            Self::UnknownPlayer => formatter.write_str("UnknownPlayer"),
+            Self::StaleMotion => formatter.write_str("StaleMotion"),
+            Self::Shape => formatter.write_str("Shape"),
+            Self::Allocation => formatter.write_str("Allocation"),
+            Self::Inventory(error) => formatter.debug_tuple("Inventory").field(error).finish(),
+            Self::Ground(error) => formatter.debug_tuple("Ground").field(error).finish(),
+            Self::Stack(error) => formatter.debug_tuple("Stack").field(error).finish(),
+            Self::Overflow => formatter.write_str("Overflow"),
+            Self::Snapshot(error) => formatter.debug_tuple("Snapshot").field(error).finish(),
+            Self::Record(error) => formatter.debug_tuple("Record").field(error).finish(),
+            Self::Peer(error) => formatter.debug_tuple("Peer").field(error).finish(),
+            Self::MiningOwnerUnavailable => formatter.write_str("MiningOwnerUnavailable"),
+        }
+    }
 }
 
 #[derive(Debug)]
