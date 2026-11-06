@@ -723,3 +723,97 @@ fn v2_cutover_hold_retains_both_peer_mutation_gates() -> Result<(), String> {
     // their markers in the CI-owned isolated TMPDIR; dropping is not retirement.
     Ok(())
 }
+
+#[test]
+fn v2_initial_session_look_follows_exact_association_and_rollback() -> Result<(), String> {
+    use ironleaf_java::{gameplay::GameplayLimits, gameplay_inventory::InventoryLimits};
+    let first_root = temp_root()?;
+    let other_root = temp_root()?;
+    let mut saved = bridge_v2_fixture();
+    // Preserve the fixture's real material while making both residents eligible
+    // for the ordinary (non-recovery) loading path.
+    let table_stack = saved.record.table[0].take().ok_or("missing table stack")?;
+    assert_eq!(table_stack, stack(102, 2));
+    let inventory = &mut saved.record.playable.actors.entries[0].inventory;
+    if inventory[9].is_some() {
+        return Err("fixture destination occupied".into());
+    }
+    inventory[9] = Some(table_stack);
+    saved.record.table_owner = None;
+    assert!(saved.record.table.iter().all(Option::is_none));
+    let policy = shared_motion_policy(&saved)?;
+    let (mut owner, issuer) =
+        SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&first_root, saved.clone())?, policy)
+            .map_err(|_| "first conversion")?;
+    let (mut other, _) =
+        SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&other_root, saved.clone())?, policy)
+            .map_err(|_| "other conversion")?;
+    let first = owner.players[0].identity;
+    let second = owner.players[1].identity;
+    let declaration = |player, entity| {
+        SharedResidentDeclaration::new(
+            player,
+            entity,
+            [201, 202, 203, 204, 205, 206, 207],
+            InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+    };
+    let first_handle = owner
+        .reserve_v2_loading_peer_borrowed(&issuer, &declaration(first, 3))
+        .map_err(|e| format!("{e:?}"))?;
+    let stale = first_handle.duplicate_for_stale_test();
+    let second_handle = owner
+        .reserve_v2_loading_peer_borrowed(&issuer, &declaration(second, 4))
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        owner
+            .prepare_v2_loading_guard(&first_handle)
+            .map_err(|e| format!("{e:?}"))?
+            .initial_session_look(),
+        [0.0; 2]
+    );
+    assert_eq!(
+        owner
+            .prepare_v2_loading_guard(&second_handle)
+            .map_err(|e| format!("{e:?}"))?
+            .initial_session_look(),
+        [0.0; 2]
+    );
+    assert!(matches!(
+        other.prepare_v2_loading_guard(&first_handle),
+        Err(SharedOperationError::WrongOwner)
+    ));
+    let mut first_custody = Some(first_handle);
+    owner
+        .rollback_v2_loading_peer(&issuer, &mut first_custody)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(first_custody.is_none());
+    assert!(owner.prepare_v2_loading_guard(&stale).is_err());
+    assert_eq!(
+        owner
+            .prepare_v2_loading_guard(&second_handle)
+            .map_err(|e| format!("{e:?}"))?
+            .initial_session_look(),
+        [0.0; 2]
+    );
+    let next = owner
+        .reserve_v2_loading_peer_borrowed(&issuer, &declaration(first, 5))
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(owner.prepare_v2_loading_guard(&stale).is_err());
+    assert_eq!(
+        owner
+            .prepare_v2_loading_guard(&next)
+            .map_err(|e| format!("{e:?}"))?
+            .initial_session_look(),
+        [0.0; 2]
+    );
+    assert_eq!(owner.retained_v2_record(), Some(&saved));
+    // Keep both fixture roots and reconciliation markers; no store retirement
+    // or filesystem cleanup is inferred from dropping either owner.
+    Ok(())
+}

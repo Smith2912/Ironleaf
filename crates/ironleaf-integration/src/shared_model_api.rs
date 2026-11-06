@@ -76,6 +76,8 @@ pub struct SharedResidentPermit {
 pub(crate) struct SharedV2LoadingPermit {
     owner: u64,
     association: Option<shared_association::AssociationHandle>,
+    // Original GameplaySlice new-session policy; never restored or persisted.
+    initial_session_look: [f32; 2],
 }
 
 /// Non-clone external reference to owner-held V2 custody. Dropping it never
@@ -222,6 +224,7 @@ pub struct PreparedV2LoadingGuard<'a> {
     player: HostPlayerKey,
     motion: shared_motion::SharedMotionStamp,
     packets: InitialLoadingPackets,
+    initial_session_look: [f32; 2],
 }
 /// Owner-retained model-only hold. It neither witnesses exposure nor settles output.
 pub(super) struct V2CutoverHold {
@@ -282,6 +285,12 @@ impl PreparedV2LoadingGuard<'_> {
             entity_id: peer.player_entity(),
         })
     }
+    /// Original new-session look, scoped to this exact association. This is not
+    /// a restored player view, client input, authentication or output grant.
+    pub fn initial_session_look(&self) -> [f32; 2] {
+        self.initial_session_look
+    }
+
     /// Valid only while the owner remains exclusively borrowed by this guard.
     pub fn motion(&self) -> &crate::teleport_pending::MotionStamp {
         &self.motion.stamp
@@ -865,6 +874,7 @@ impl SharedAlphaOwner {
         self.players[index].v2_loading_permit = Some(SharedV2LoadingPermit {
             owner: issuer.owner,
             association: Some(association),
+            initial_session_look: [0.0; 2],
         });
         Ok(SharedV2LoadingHandle {
             owner: issuer.owner,
@@ -941,6 +951,7 @@ impl SharedAlphaOwner {
         handle: &SharedV2LoadingHandle,
     ) -> Result<PreparedV2LoadingGuard<'a>, SharedOperationError> {
         self.validate_v2_loading_permit(handle)?;
+        let initial_session_look = self.v2_loading_permit(handle)?.initial_session_look;
         let motion = self
             .read_v2_motion_stamp(handle.player)
             .map_err(|_| SharedOperationError::Stale)?;
@@ -975,6 +986,7 @@ impl SharedAlphaOwner {
             player: handle.player,
             motion,
             packets,
+            initial_session_look,
         })
     }
 
