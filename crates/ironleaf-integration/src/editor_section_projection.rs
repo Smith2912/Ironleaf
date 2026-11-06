@@ -120,3 +120,84 @@ pub fn project_editor_section<'a>(
 }
 
 const _: () = assert!(core::mem::size_of::<EditorSectionProjection<'static>>() <= 128);
+
+/// Project one immutable captured snapshot without constructing a second world.
+/// This grants neither freshness nor output authority; the owner validates the
+/// capture at the actual handoff. Entry scans and binary searches are bounded
+/// by MAXIMUM_STAGED_WORLD_ENTRIES but are not charged to mapping comparisons.
+pub fn project_snapshot_section(
+    snapshot: &ironleaf_world::ChunkSnapshot,
+    map: &StateRegistryMap,
+    base_y: i32,
+    limits: ProjectionLimits,
+    credits: &mut ProjectionCredits,
+) -> Result<Vec<ProjectedStateId>, ProjectionError> {
+    if snapshot.entries.len() > crate::edit_owner::MAXIMUM_STAGED_WORLD_ENTRIES
+        || snapshot.entries.iter().any(|(p, _)| p.x >= 16 || p.z >= 16)
+        || snapshot
+            .entries
+            .windows(2)
+            .any(|pair| pair[0].0 >= pair[1].0)
+    {
+        return Err(ProjectionError::InvalidLimits);
+    }
+    if limits.maximum_cells > SECTION_CELLS
+        || limits.maximum_comparisons > MAXIMUM_PROJECTION_COMPARISONS
+    {
+        return Err(ProjectionError::InvalidLimits);
+    }
+    if limits.maximum_cells < SECTION_CELLS {
+        return Err(ProjectionError::CellLimit);
+    }
+    let comparisons = SECTION_CELLS
+        .checked_mul(map.len())
+        .ok_or(ProjectionError::SizeOverflow)?;
+    if comparisons > limits.maximum_comparisons {
+        return Err(ProjectionError::ComparisonLimit);
+    }
+    snapshot
+        .position
+        .x
+        .checked_mul(16)
+        .and_then(|v| v.checked_add(15))
+        .ok_or(ProjectionError::CoordinateOverflow)?;
+    snapshot
+        .position
+        .z
+        .checked_mul(16)
+        .and_then(|v| v.checked_add(15))
+        .ok_or(ProjectionError::CoordinateOverflow)?;
+    base_y
+        .checked_add(15)
+        .ok_or(ProjectionError::CoordinateOverflow)?;
+    if credits.cells < SECTION_CELLS || credits.comparisons < comparisons {
+        return Err(ProjectionError::WorkLimit);
+    }
+    let mut cells = Vec::new();
+    cells
+        .try_reserve_exact(SECTION_CELLS)
+        .map_err(|_| ProjectionError::AllocationCapacity)?;
+    for dy in 0..16 {
+        for dz in 0..16 {
+            for dx in 0..16 {
+                let position = ironleaf_world::LocalBlockPos {
+                    x: dx as u8,
+                    y: base_y + dy,
+                    z: dz as u8,
+                };
+                let state = snapshot
+                    .entries
+                    .binary_search_by_key(&position, |entry| entry.0)
+                    .map(|index| snapshot.entries[index].1)
+                    .unwrap_or(snapshot.default_state);
+                cells.push(
+                    map.get(state)
+                        .ok_or(ProjectionError::UnmappedState(state))?,
+                );
+            }
+        }
+    }
+    credits.cells -= SECTION_CELLS;
+    credits.comparisons -= comparisons;
+    Ok(cells)
+}

@@ -33,16 +33,25 @@ pub struct SharedLoadingCapture {
     world_revision: u64,
     actor_revision: u64,
     issuance: u64,
+    spent: bool,
     exact_motion: ironleaf_storage::playable::MotionEntry,
     cursor: Option<Stack>,
     cursor_revision: u64,
-    initial_packets: [crate::peer_inventory::EncodedPacket; 2],
+    initial_packets: InitialLoadingPackets,
 }
 impl SharedLoadingCapture {
-    pub fn world(&self) -> &ChunkSnapshot { &self.world }
-    pub fn motion(&self) -> Option<ironleaf_sim::player_motion::MotionSnapshot> { self.motion }
-    pub fn position(&self) -> ironleaf_model::BlockPos { self.position }
-    pub fn entity_id(&self) -> i32 { self.entity_id }
+    pub fn world(&self) -> &ChunkSnapshot {
+        &self.world
+    }
+    pub fn motion(&self) -> Option<ironleaf_sim::player_motion::MotionSnapshot> {
+        self.motion
+    }
+    pub fn position(&self) -> ironleaf_model::BlockPos {
+        self.position
+    }
+    pub fn entity_id(&self) -> i32 {
+        self.entity_id
+    }
 }
 
 /// Opaque routing identity. It is not authentication or a delivery receipt.
@@ -112,6 +121,109 @@ impl PreparedSharedOutput<'_> {
         }
     }
 }
+/// The exact initial queue heads reserved as one bounded publication. Dropping
+/// this guard leaves both queue and caller-owned capture unchanged.
+#[must_use]
+pub struct PreparedSharedInitialBatch<'a> {
+    peer: &'a mut SharedPeerProtocol,
+    fence: &'a mut Option<SharedOutputSource>,
+    reservation: &'a mut Option<u64>,
+    capture: &'a mut SharedLoadingCapture,
+    source: SharedOutputSource,
+    packets: InitialLoadingPackets,
+}
+/// One actual batch transfer. Dropping the receipt never settles its fence.
+#[must_use]
+pub struct SharedInitialBatchReceipt {
+    source: SharedOutputSource,
+    packets: InitialLoadingPackets,
+    frames: [Vec<u8>; 3],
+}
+#[derive(Debug)]
+pub enum SharedInitialFrameError {
+    AlreadyCommitted,
+    Wire(ironleaf_wire::WireError),
+}
+/// Preframed actual heads. Dropping it leaves model and guard unchanged.
+#[must_use]
+pub struct PreparedSharedInitialFrames<'a, 'b> {
+    guard: &'a mut PreparedSharedInitialBatch<'b>,
+    frames: [Vec<u8>; 3],
+}
+impl PreparedSharedInitialFrames<'_, '_> {
+    pub fn commit(self) -> SharedInitialBatchReceipt {
+        self.guard.commit_framed(self.frames)
+    }
+}
+impl SharedInitialBatchReceipt {
+    pub fn source(&self) -> SharedOutputSource {
+        self.source
+    }
+    /// Diagnostic sizes only; no caller-supplied packet feed is exposed.
+    pub fn packet_lengths(&self) -> [usize; 3] {
+        let mut lengths = [0; 3];
+        for (slot, packet) in self.packets.as_slice().iter().enumerate() {
+            lengths[slot] = packet.bytes().len();
+        }
+        lengths
+    }
+    pub fn frame_count(&self) -> usize {
+        self.packets.len()
+    }
+    /// Read-only exact model-issued frame; this is not a caller-fed packet.
+    pub fn frame(&self, index: usize) -> Option<&[u8]> {
+        self.frames
+            .get(..self.packets.len())
+            .and_then(|frames| frames.get(index))
+            .map(Vec::as_slice)
+    }
+}
+impl<'b> PreparedSharedInitialBatch<'b> {
+    /// Read-only view of the two actual owner-reserved heads. This is not a
+    /// caller-provided packet feed or a delivery grant.
+    pub fn packet(&self, index: usize) -> Option<(i32, &[u8])> {
+        self.packets
+            .as_slice()
+            .get(index)
+            .map(|packet| (packet.id(), packet.bytes()))
+    }
+    /// Frame all actual heads with the original uncompressed framing encoder.
+    /// All allocation and framing failure precedes any model mutation.
+    pub fn prepare_frames<'a>(
+        &'a mut self,
+    ) -> Result<PreparedSharedInitialFrames<'a, 'b>, SharedInitialFrameError> {
+        if self.capture.spent {
+            return Err(SharedInitialFrameError::AlreadyCommitted);
+        }
+        let limits = ironleaf_wire::frame::FrameLimits {
+            maximum_body_bytes: 517,
+            maximum_length_prefix_bytes: 5,
+        };
+        let mut frames = [Vec::new(), Vec::new(), Vec::new()];
+        for (packet, frame) in self.packets.as_slice().iter().zip(frames.iter_mut()) {
+            *frame = ironleaf_wire::frame::encode_uncompressed(packet.id(), packet.bytes(), limits)
+                .map_err(SharedInitialFrameError::Wire)?;
+        }
+        Ok(PreparedSharedInitialFrames {
+            guard: self,
+            frames,
+        })
+    }
+    fn commit_framed(&mut self, frames: [Vec<u8>; 3]) -> SharedInitialBatchReceipt {
+        self.capture.spent = true;
+        *self.fence = Some(self.source);
+        for _ in 0..self.packets.len() {
+            self.peer.transfer_head(self.source.publication);
+        }
+        *self.reservation = None;
+        SharedInitialBatchReceipt {
+            source: self.source,
+            packets: self.packets,
+            frames,
+        }
+    }
+}
+
 /// Trusted host-supplied structural declaration, never a reference qualification.
 /// The native compositor must derive identity from its actual session and entity
 /// registry; values from client packets grant no authority.
@@ -122,6 +234,7 @@ pub struct SharedResidentDeclaration {
     inventory_limits: InventoryLimits,
     gameplay_limits: GameplayLimits,
     mining_policy: Option<crate::fractional_survival::ControlledMiningPolicy>,
+    recovery_wire: Option<crate::peer_publication::MenuWireDeclaration>,
 }
 impl SharedResidentDeclaration {
     pub fn new(
@@ -138,7 +251,16 @@ impl SharedResidentDeclaration {
             inventory_limits,
             gameplay_limits,
             mining_policy: None,
+            recovery_wire: None,
         }
+    }
+    /// Explicit structural declaration only; it does not qualify native IDs.
+    pub fn with_recovery_wire(
+        mut self,
+        wire: crate::peer_publication::MenuWireDeclaration,
+    ) -> Self {
+        self.recovery_wire = Some(wire);
+        self
     }
     /// Select an explicit original model policy; this does not qualify native facts.
     pub fn with_mining_policy(
@@ -151,6 +273,8 @@ impl SharedResidentDeclaration {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SharedPeerRefusal {
+    DeferredClose,
+    RecoveryPolicy,
     FutureState,
     UnknownState,
     Replay,
@@ -174,6 +298,7 @@ pub enum SharedOperationError {
     CounterOverflow,
     Publication(crate::peer_inventory::HostPublicationError),
     Inventory(ActorInventoryError),
+    RecoveryInventory(InventoryError),
     Actor(crate::actors::ActorError),
     Projection(SharedProjectionError),
     Snapshot(SharedCheckpointError),
@@ -233,6 +358,45 @@ fn peer_error(value: SharedPeerError) -> SharedOperationError {
     match refusal(value) {
         Err(error) => error,
         Ok(_) => SharedOperationError::Model,
+    }
+}
+fn recovery_error(
+    value: crate::shared_recovery_projection::RecoveryInventoryError,
+) -> SharedOperationError {
+    use crate::shared_recovery_projection::RecoveryInventoryError;
+    match value {
+        RecoveryInventoryError::Inventory(error) => SharedOperationError::RecoveryInventory(error),
+        RecoveryInventoryError::Transaction(error) => {
+            SharedOperationError::Inventory(ActorInventoryError::Transaction(error))
+        }
+        RecoveryInventoryError::Shape | RecoveryInventoryError::Withdrawal => {
+            SharedOperationError::Model
+        }
+    }
+}
+fn recovery_client_refusal(
+    value: &crate::shared_recovery_projection::RecoveryInventoryError,
+) -> bool {
+    use crate::shared_recovery_projection::RecoveryInventoryError;
+    use ironleaf_sim::inventory::InventoryTransactionError;
+    match value {
+        RecoveryInventoryError::Withdrawal => true,
+        RecoveryInventoryError::Transaction(error) => matches!(
+            error,
+            InventoryTransactionError::CursorReturnCapacity
+                | InventoryTransactionError::CursorCountCapacity
+                | InventoryTransactionError::EmptyCursor
+                | InventoryTransactionError::CraftingReturnCapacity
+        ),
+        RecoveryInventoryError::Inventory(error) => matches!(
+            error,
+            InventoryError::EmptySource
+                | InventoryError::InsufficientCount
+                | InventoryError::ItemMismatch
+                | InventoryError::CountCapacity
+                | InventoryError::ToolCountCapacity
+        ),
+        RecoveryInventoryError::Shape => false,
     }
 }
 fn transaction_error(value: SharedPeerTransactionError) -> SharedOperationError {
@@ -307,6 +471,12 @@ impl SharedAlphaOwner {
             .ok_or(SharedOutputError::Association(
                 SharedOperationError::UnknownResident,
             ))?;
+        if peer
+            .recovery_blocked()
+            .map_err(|_| SharedOutputError::Association(SharedOperationError::Mapping))?
+        {
+            return Err(SharedOutputError::Association(SharedOperationError::Busy));
+        }
         let packet = match peer.output_head() {
             Some(packet) => *packet,
             None => return Ok(None),
@@ -329,6 +499,52 @@ impl SharedAlphaOwner {
             packet,
         }))
     }
+    /// Reserve untouched initial heads under the existing capture fence.
+    /// Validation, reservation and transfer share the same owner borrow.
+    pub fn prepare_initial_loading_batch<'a>(
+        &'a mut self,
+        permit: &SharedResidentPermit,
+        capture: &'a mut SharedLoadingCapture,
+    ) -> Result<PreparedSharedInitialBatch<'a>, SharedOperationError> {
+        self.validate_loading(permit, capture)?;
+        let index = self
+            .players
+            .iter()
+            .position(|p| p.identity == permit.association.player())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let owner = self.bindings.owner_identity();
+        let root_generation = self.bundle.generation();
+        let player = permit.association.player();
+        let resident_generation = permit.association.generation();
+        let resident = &mut self.players[index];
+        let peer = resident
+            .peer
+            .as_mut()
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let packets = peer
+            .initial_loading_packets()
+            .ok_or(SharedOperationError::Stale)?;
+        let (publication, head) = peer
+            .output_position()
+            .ok_or(SharedOperationError::CounterOverflow)?;
+        let source = SharedOutputSource {
+            owner,
+            root_generation,
+            player,
+            resident_generation,
+            publication,
+            head,
+        };
+        Ok(PreparedSharedInitialBatch {
+            peer,
+            fence: &mut resident.native_output,
+            reservation: &mut resident.loading_reservation,
+            capture,
+            source,
+            packets,
+        })
+    }
+
     /// Pair model issuer and owner only at one-shot bundle conversion. The
     /// model issuer never proves a network identity or authorizes Play.
     pub fn resume_operational(
@@ -380,16 +596,44 @@ impl SharedAlphaOwner {
             .actors
             .view(resident.actor)
             .map_err(SharedOperationError::Actor)?;
-        let peer = SharedPeerProtocol::new_declared(
-            projection,
-            generation,
-            declaration.entity_id,
-            actor.inventory,
-            resident.cursor.cursor(),
-            declaration.inventory_limits,
-            declaration.gameplay_limits,
-        )
-        .map_err(peer_error)?;
+        let peer = if self.table_owner == Some(declaration.player.0) {
+            let wire = declaration
+                .recovery_wire
+                .ok_or(SharedOperationError::Mapping)?;
+            let mut table = [None; 9];
+            for (slot, stored) in self.table.iter().copied().enumerate() {
+                table[slot] = stored
+                    .map(restore_stack)
+                    .transpose()
+                    .map_err(|_| SharedOperationError::Mapping)?;
+            }
+            SharedPeerProtocol::new_recovery_declared(RecoveryPeerInputs {
+                profile: projection,
+                stored_profile: &self.profile,
+                player: declaration.player.0,
+                table_owner: self.table_owner,
+                generation,
+                entity_id: declaration.entity_id,
+                inventory: actor.inventory,
+                cursor: resident.cursor.cursor(),
+                table: &table,
+                wire,
+                limits: declaration.inventory_limits,
+                gameplay: declaration.gameplay_limits,
+            })
+            .map_err(peer_error)?
+        } else {
+            SharedPeerProtocol::new_declared(
+                projection,
+                generation,
+                declaration.entity_id,
+                actor.inventory,
+                resident.cursor.cursor(),
+                declaration.inventory_limits,
+                declaration.gameplay_limits,
+            )
+            .map_err(peer_error)?
+        };
         let association = self
             .prepare_association(declaration.player, declaration.entity_id)
             .map_err(SharedOperationError::Association)?
@@ -450,62 +694,191 @@ impl SharedAlphaOwner {
     }
     /// Reserve a single owner-held loading capture. Dropping the value does not
     /// clear its reservation; only an explicit checked rollback may do so.
-    pub fn capture_loading(&mut self, permit: &SharedResidentPermit) -> Result<SharedLoadingCapture, SharedOperationError> {
+    pub fn capture_loading(
+        &mut self,
+        permit: &SharedResidentPermit,
+    ) -> Result<SharedLoadingCapture, SharedOperationError> {
         self.validate_permit(permit)?;
-        let index = self.players.iter().position(|p| p.identity == permit.association.player()).ok_or(SharedOperationError::UnknownResident)?;
+        let index = self
+            .players
+            .iter()
+            .position(|p| p.identity == permit.association.player())
+            .ok_or(SharedOperationError::UnknownResident)?;
         let resident = &self.players[index];
-        if resident.native_output.is_some() || resident.loading_reservation.is_some() { return Err(SharedOperationError::Busy); }
-        let peer = resident.peer.as_ref().ok_or(SharedOperationError::UnknownResident)?;
-        if !peer.initial_loading_pending() { return Err(SharedOperationError::Stale); }
-        let actor = self.actors.view(resident.actor).map_err(SharedOperationError::Actor)?;
+        // The current peer constructor emits a player-menu initial batch only.
+        // Retained table recovery needs its own actual ordered publication.
+        if self.table_owner == Some(permit.association.player().0) {
+            return Err(SharedOperationError::Mapping);
+        }
+        if resident.native_output.is_some() || resident.loading_reservation.is_some() {
+            return Err(SharedOperationError::Busy);
+        }
+        let peer = resident
+            .peer
+            .as_ref()
+            .ok_or(SharedOperationError::UnknownResident)?;
+        if !peer.initial_loading_pending() {
+            return Err(SharedOperationError::Stale);
+        }
+        let actor = self
+            .actors
+            .view(resident.actor)
+            .map_err(SharedOperationError::Actor)?;
         let position = actor.position;
         let actor_revision = actor.revision;
         let entity_id = peer.player_entity();
-        let initial_packets = peer.initial_loading_packets().ok_or(SharedOperationError::Stale)?;
+        let initial_packets = peer
+            .initial_loading_packets()
+            .ok_or(SharedOperationError::Stale)?;
         let exact_motion = resident.motion;
         let cursor = resident.cursor.cursor();
         let cursor_revision = resident.cursor.revision();
         let (world, motion) = self.loading_projection(permit)?;
-        let issuance = self.loading_epoch.checked_add(1).ok_or(SharedOperationError::CounterOverflow)?;
-        let capture = SharedLoadingCapture { world, motion, position, entity_id,
-            owner: self.bindings.owner_identity(), player: permit.association.player(),
-            association_generation: permit.association.generation(), root_generation: self.bundle.generation(),
-            world_revision: self.world.revision(), actor_revision, issuance, exact_motion, cursor, cursor_revision, initial_packets };
+        let issuance = self
+            .loading_epoch
+            .checked_add(1)
+            .ok_or(SharedOperationError::CounterOverflow)?;
+        let capture = SharedLoadingCapture {
+            world,
+            motion,
+            position,
+            entity_id,
+            owner: self.bindings.owner_identity(),
+            player: permit.association.player(),
+            association_generation: permit.association.generation(),
+            root_generation: self.bundle.generation(),
+            world_revision: self.world.revision(),
+            actor_revision,
+            issuance,
+            spent: false,
+            exact_motion,
+            cursor,
+            cursor_revision,
+            initial_packets,
+        };
         self.loading_epoch = issuance;
         self.players[index].loading_reservation = Some(issuance);
         Ok(capture)
     }
+    /// Structural comparison only: this does not qualify Minecraft wire IDs.
+    pub fn validate_loading_bindings(
+        &self,
+        permit: &SharedResidentPermit,
+        capture: &SharedLoadingCapture,
+        bindings: &crate::survival_projection::FiniteSurvivalBindings,
+    ) -> Result<(), SharedOperationError> {
+        self.validate_loading(permit, capture)?;
+        let resident = self
+            .players
+            .iter()
+            .find(|p| p.identity == permit.association.player())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let peer = resident
+            .peer
+            .as_ref()
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let profile = bindings.profile();
+        let items = profile.items();
+        if [
+            items.log.0,
+            items.planks.0,
+            items.stick.0,
+            items.table.0,
+            items.cobblestone.0,
+            items.wooden_pickaxe.0,
+            items.stone_pickaxe.0,
+        ] != self.profile.items
+            || profile.states() != self.profile.states
+            || [
+                profile.rules().wooden_durability(),
+                profile.rules().stone_durability(),
+            ] != self.profile.tool_durability
+            || profile.stack_limit() != self.profile.stack_limit
+            || !profile.protected_solids().into_iter().flatten().eq(self
+                .profile
+                .protected
+                .iter()
+                .copied())
+            || bindings.wire_items() != peer.loading_wire_items()
+        {
+            return Err(SharedOperationError::Mapping);
+        }
+        Ok(())
+    }
     /// Read-only stale check, not a transfer or permission to send. A real
     /// consuming bridge must perform this check and transfer under one borrow.
-    pub fn validate_loading(&self, permit: &SharedResidentPermit, capture: &SharedLoadingCapture) -> Result<(), SharedOperationError> {
+    pub fn validate_loading(
+        &self,
+        permit: &SharedResidentPermit,
+        capture: &SharedLoadingCapture,
+    ) -> Result<(), SharedOperationError> {
         self.validate_permit(permit)?;
-        let resident = self.players.iter().find(|p| p.identity == permit.association.player()).ok_or(SharedOperationError::UnknownResident)?;
-        let peer = resident.peer.as_ref().ok_or(SharedOperationError::UnknownResident)?;
-        let actor = self.actors.view(resident.actor).map_err(SharedOperationError::Actor)?;
-        if capture.owner != self.bindings.owner_identity() || capture.player != permit.association.player()
-            || capture.association_generation != permit.association.generation() || capture.root_generation != self.bundle.generation()
+        let resident = self
+            .players
+            .iter()
+            .find(|p| p.identity == permit.association.player())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let peer = resident
+            .peer
+            .as_ref()
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let actor = self
+            .actors
+            .view(resident.actor)
+            .map_err(SharedOperationError::Actor)?;
+        if self.table_owner == Some(permit.association.player().0) {
+            return Err(SharedOperationError::Stale);
+        }
+        if capture.spent
+            || capture.owner != self.bindings.owner_identity()
+            || capture.player != permit.association.player()
+            || capture.association_generation != permit.association.generation()
+            || capture.root_generation != self.bundle.generation()
             || resident.loading_reservation != Some(capture.issuance)
-            || capture.world_revision != self.world.revision() || capture.actor_revision != actor.revision
-            || capture.entity_id != peer.player_entity() || resident.motion != capture.exact_motion
-            || resident.cursor.cursor() != capture.cursor || resident.cursor.revision() != capture.cursor_revision
-            || actor.position != capture.position || resident.native_output.is_some()
-            || !peer.initial_loading_packets().is_some_and(|actual| actual.iter().zip(&capture.initial_packets)
-                .all(|(left, right)| left.id() == right.id() && left.as_bytes() == right.as_bytes())) {
+            || capture.world_revision != self.world.revision()
+            || capture.actor_revision != actor.revision
+            || capture.entity_id != peer.player_entity()
+            || resident.motion != capture.exact_motion
+            || resident.cursor.cursor() != capture.cursor
+            || resident.cursor.revision() != capture.cursor_revision
+            || actor.position != capture.position
+            || resident.native_output.is_some()
+            || !peer.initial_loading_packets().is_some_and(|actual| {
+                actual.len() == capture.initial_packets.len()
+                    && actual
+                        .as_slice()
+                        .iter()
+                        .zip(capture.initial_packets.as_slice())
+                        .all(|(left, right)| {
+                            left.id() == right.id() && left.as_bytes() == right.as_bytes()
+                        })
+            })
+        {
             return Err(SharedOperationError::Stale);
         }
         Ok(())
     }
     /// Cancel the exact unpublished reservation, including after data became
     /// stale. A refusal retains the caller's original capture.
-    pub fn rollback_loading(&mut self, permit: &SharedResidentPermit, custody: &mut Option<SharedLoadingCapture>)
-        -> Result<(), SharedOperationError> {
+    pub fn rollback_loading(
+        &mut self,
+        permit: &SharedResidentPermit,
+        custody: &mut Option<SharedLoadingCapture>,
+    ) -> Result<(), SharedOperationError> {
         self.validate_permit(permit)?;
         let capture = custody.as_ref().ok_or(SharedOperationError::Stale)?;
-        let index = self.players.iter().position(|p| p.identity == permit.association.player())
+        let index = self
+            .players
+            .iter()
+            .position(|p| p.identity == permit.association.player())
             .ok_or(SharedOperationError::UnknownResident)?;
-        if capture.owner != self.bindings.owner_identity() || capture.player != permit.association.player()
-            || capture.association_generation != permit.association.generation() || capture.root_generation != self.bundle.generation()
-            || self.players[index].loading_reservation != Some(capture.issuance) {
+        if capture.spent
+            || capture.owner != self.bindings.owner_identity()
+            || capture.player != permit.association.player()
+            || capture.association_generation != permit.association.generation()
+            || capture.root_generation != self.bundle.generation()
+            || self.players[index].loading_reservation != Some(capture.issuance)
+        {
             return Err(SharedOperationError::Stale);
         }
         self.players[index].loading_reservation = None;
@@ -571,7 +944,23 @@ impl SharedAlphaOwner {
         request: &InventoryRequest,
     ) -> Result<SharedOperationResult, SharedOperationError> {
         self.validate_permit(permit)?;
-        if self.players.iter().find(|p| p.identity == permit.association.player()).is_some_and(|p| p.loading_reservation.is_some()) { return Err(SharedOperationError::Busy); }
+        if self
+            .players
+            .iter()
+            .find(|p| p.identity == permit.association.player())
+            .is_some_and(|p| p.loading_reservation.is_some())
+        {
+            return Err(SharedOperationError::Busy);
+        }
+        let peer = self
+            .players
+            .iter()
+            .find(|p| p.identity == permit.association.player())
+            .and_then(|p| p.peer.as_ref())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        if peer.recovery_blocked().map_err(peer_error)? {
+            return Err(SharedOperationError::Busy);
+        }
         self.validate_tracker(permit)?;
         let transition = self
             .apply_shared_peer_click(
@@ -596,7 +985,23 @@ impl SharedAlphaOwner {
         permit: &mut SharedResidentPermit,
     ) -> Result<SharedInventoryIntent, SharedOperationError> {
         self.validate_permit(permit)?;
-        if self.players.iter().find(|p| p.identity == permit.association.player()).is_some_and(|p| p.loading_reservation.is_some()) { return Err(SharedOperationError::Busy); }
+        if self
+            .players
+            .iter()
+            .find(|p| p.identity == permit.association.player())
+            .is_some_and(|p| p.loading_reservation.is_some())
+        {
+            return Err(SharedOperationError::Busy);
+        }
+        let peer = self
+            .players
+            .iter()
+            .find(|p| p.identity == permit.association.player())
+            .and_then(|p| p.peer.as_ref())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        if peer.recovery_blocked().map_err(peer_error)? {
+            return Err(SharedOperationError::Busy);
+        }
         self.validate_tracker(permit)?;
         self.apply_shared_peer_close(
             permit.association.player(),
@@ -604,6 +1009,415 @@ impl SharedAlphaOwner {
             permit.association.generation(),
         )
         .map_err(transaction_error)
+    }
+    /// Authenticate/Loaded checks remain the host's responsibility. Decoding
+    /// is bound to this peer's actual Recovery container. Initial loading and
+    /// native output remain held pending the full shared transport path.
+    pub fn apply_recovery_payload(
+        &mut self,
+        permit: &mut SharedResidentPermit,
+        payload: &[u8],
+    ) -> Result<SharedOperationResult, SharedOperationError> {
+        self.validate_permit(permit)?;
+        let peer = self
+            .players
+            .iter()
+            .find(|p| p.identity == permit.association.player())
+            .and_then(|p| p.peer.as_ref())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let request = peer.decode_recovery_click(payload).map_err(peer_error)?;
+        if self.frozen || self.unresolved.is_some() {
+            return Err(SharedOperationError::Frozen);
+        }
+        self.validate_tracker(permit)?;
+        let player = permit.association.player();
+        if self.table_owner != Some(player.0) {
+            return Err(SharedOperationError::Mapping);
+        }
+        let handle = self
+            .bindings
+            .resolve(permit.association.token(), &self.actors)
+            .map_err(SharedOperationError::Binding)?;
+        if self.bindings.lookup(player) != Some(permit.association.token()) {
+            return Err(SharedOperationError::Mapping);
+        }
+        let actor = self
+            .actors
+            .view(handle)
+            .map_err(SharedOperationError::Actor)?;
+        let actor_revision = actor.revision;
+        // This bounded clone is only a preview; OOM may abort before mutation.
+        let before_inventory = actor.inventory.clone();
+        let mut before_table = [None; 9];
+        for (index, stack) in self.table.iter().copied().enumerate() {
+            before_table[index] = stack
+                .map(restore_stack)
+                .transpose()
+                .map_err(|_| SharedOperationError::Mapping)?;
+        }
+        let slot = match request.slot {
+            1..=9 => Some(41 + (request.slot - 1) as usize),
+            10..=36 => Some((request.slot - 1) as usize),
+            37..=45 => Some((request.slot - 37) as usize),
+            _ => None,
+        };
+        let action = if request.mode == 5 {
+            Err(SharedPeerRefusal::UnsupportedMode)
+        } else if let Some(slot) = slot {
+            match (request.mode, request.button) {
+                (0, 0) => Ok(InventoryAction::Click {
+                    slot,
+                    button: ClickButton::Left,
+                }),
+                (0, 1) => Ok(InventoryAction::Click {
+                    slot,
+                    button: ClickButton::Right,
+                }),
+                (1, 0 | 1) => Ok(InventoryAction::QuickMove { slot }),
+                (2, button @ 0..=8) => Ok(InventoryAction::SwapHotbar {
+                    slot,
+                    hotbar: button as usize,
+                }),
+                (6, 0) => Ok(InventoryAction::CollectToCursor {
+                    slot,
+                    direction: CollectionDirection::Forward,
+                }),
+                (6, 1) => Ok(InventoryAction::CollectToCursor {
+                    slot,
+                    direction: CollectionDirection::Reverse,
+                }),
+                _ => Err(SharedPeerRefusal::UnsupportedMode),
+            }
+        } else {
+            Err(SharedPeerRefusal::UnsupportedSlot)
+        };
+        let tick = self.ground.tick;
+        let resident = self
+            .players
+            .iter_mut()
+            .find(|p| p.identity == player)
+            .ok_or(SharedOperationError::UnknownResident)?;
+        if resident.actor != handle || resident.motion.revision != actor_revision {
+            return Err(SharedOperationError::Stale);
+        }
+        if resident.loading_reservation.is_some() || resident.native_output.is_some() {
+            return Err(SharedOperationError::Busy);
+        }
+        let before_cursor = resident.cursor.cursor();
+        let preflight = resident
+            .peer
+            .as_ref()
+            .ok_or(SharedOperationError::UnknownResident)?
+            .preflight(permit.association.generation(), &request);
+        if let Err(error) = preflight {
+            if error.permits_resync() {
+                resident
+                    .peer
+                    .as_mut()
+                    .ok_or(SharedOperationError::UnknownResident)?
+                    .prepare_recovery_resync(
+                        permit.association.generation(),
+                        &before_inventory,
+                        before_cursor,
+                        &before_table,
+                    )
+                    .map_err(peer_error)?
+                    .commit();
+                return Ok(SharedOperationResult {
+                    outcome: SharedOperationOutcome::Refused(refusal(error)?),
+                    inventory: None,
+                });
+            }
+            return Err(peer_error(error));
+        }
+        let action = if request.mode == 5 {
+            let step = resident
+                .peer
+                .as_mut()
+                .ok_or(SharedOperationError::UnknownResident)?
+                .recovery_drag_step(crate::peer_inventory::RecoveryDragInput {
+                    request: &request,
+                    inventory: &before_inventory,
+                    cursor: before_cursor,
+                    table: &before_table,
+                    actor_revision,
+                    menu_revision: resident.cursor.revision(),
+                    tick,
+                });
+            match step {
+                Ok(SharedDragStep::Collected(count)) => {
+                    return Ok(SharedOperationResult {
+                        outcome: SharedOperationOutcome::DragCollected(count),
+                        inventory: None,
+                    });
+                }
+                Ok(SharedDragStep::Finish(action)) => action,
+                Err(error) if error.permits_resync() => {
+                    resident
+                        .peer
+                        .as_mut()
+                        .ok_or(SharedOperationError::UnknownResident)?
+                        .prepare_recovery_resync(
+                            permit.association.generation(),
+                            &before_inventory,
+                            before_cursor,
+                            &before_table,
+                        )
+                        .map_err(peer_error)?
+                        .commit();
+                    return Ok(SharedOperationResult {
+                        outcome: SharedOperationOutcome::Refused(refusal(error)?),
+                        inventory: None,
+                    });
+                }
+                Err(error) => return Err(peer_error(error)),
+            }
+        } else {
+            match action {
+                Ok(action) => action,
+                Err(reason) => {
+                    resident
+                        .peer
+                        .as_mut()
+                        .ok_or(SharedOperationError::UnknownResident)?
+                        .prepare_recovery_resync(
+                            permit.association.generation(),
+                            &before_inventory,
+                            before_cursor,
+                            &before_table,
+                        )
+                        .map_err(peer_error)?
+                        .commit();
+                    return Ok(SharedOperationResult {
+                        outcome: SharedOperationOutcome::Refused(reason),
+                        inventory: None,
+                    });
+                }
+            }
+        };
+        let candidate = match crate::shared_recovery_projection::stage_recovery_inventory(
+            &before_inventory,
+            &resident.cursor,
+            &before_table,
+            action,
+        ) {
+            Ok(candidate) => candidate,
+            Err(error) if recovery_client_refusal(&error) => {
+                resident
+                    .peer
+                    .as_mut()
+                    .ok_or(SharedOperationError::UnknownResident)?
+                    .prepare_recovery_resync(
+                        permit.association.generation(),
+                        &before_inventory,
+                        before_cursor,
+                        &before_table,
+                    )
+                    .map_err(peer_error)?
+                    .commit();
+                let reason = if matches!(
+                    error,
+                    crate::shared_recovery_projection::RecoveryInventoryError::Withdrawal
+                ) {
+                    SharedPeerRefusal::RecoveryPolicy
+                } else {
+                    SharedPeerRefusal::UnsupportedMode
+                };
+                return Ok(SharedOperationResult {
+                    outcome: SharedOperationOutcome::Refused(reason),
+                    inventory: None,
+                });
+            }
+            Err(error) => return Err(recovery_error(error)),
+        };
+        let after_table = candidate.table;
+        let stored_table = after_table.map(|value| value.map(stored_stack));
+        let menu_revision = resident.cursor.revision();
+        let model = self
+            .actors
+            .prepare_replacement(
+                handle,
+                actor_revision,
+                &mut resident.cursor,
+                menu_revision,
+                candidate.player,
+                candidate.session,
+                PLAYER_SLOTS,
+            )
+            .map_err(SharedOperationError::Inventory)?;
+        let peer = resident
+            .peer
+            .as_mut()
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let report = model.report();
+        let intent = SharedInventoryIntent {
+            player,
+            slots: std::array::from_fn(|i| model.inventory().slots()[i]),
+            cursor: model.cursor(),
+            actor_revision: report.revision,
+            menu_revision: report.menu_revision,
+        };
+        let error = match peer.prepare_recovery_publication(
+            crate::peer_inventory::RecoveryPublicationInputs {
+                generation: permit.association.generation(),
+                request: &request,
+                action,
+                before_inventory: &before_inventory,
+                before_cursor,
+                before_table: &before_table,
+                after_inventory: model.inventory(),
+                after_cursor: model.cursor(),
+                after_table: &after_table,
+            },
+        ) {
+            Ok(output) => {
+                model.commit();
+                self.table = stored_table;
+                resident.motion.revision = report.revision;
+                output.commit();
+                return Ok(SharedOperationResult {
+                    outcome: SharedOperationOutcome::Applied,
+                    inventory: Some(intent),
+                });
+            }
+            Err(error) => error,
+        };
+        drop(model);
+        if error.permits_resync() {
+            peer.prepare_recovery_resync(
+                permit.association.generation(),
+                &before_inventory,
+                before_cursor,
+                &before_table,
+            )
+            .map_err(peer_error)?
+            .commit();
+            Ok(SharedOperationResult {
+                outcome: SharedOperationOutcome::Refused(refusal(error)?),
+                inventory: None,
+            })
+        } else {
+            Err(peer_error(error))
+        }
+    }
+    pub fn close_recovery_payload(
+        &mut self,
+        permit: &mut SharedResidentPermit,
+        payload: &[u8],
+    ) -> Result<SharedOperationResult, SharedOperationError> {
+        self.validate_permit(permit)?;
+        let peer = self
+            .players
+            .iter()
+            .find(|p| p.identity == permit.association.player())
+            .and_then(|p| p.peer.as_ref())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        peer.check_recovery_close(payload).map_err(peer_error)?;
+        if self.frozen || self.unresolved.is_some() {
+            return Err(SharedOperationError::Frozen);
+        }
+        self.validate_tracker(permit)?;
+        let player = permit.association.player();
+        if self.table_owner != Some(player.0) {
+            return Err(SharedOperationError::Mapping);
+        }
+        let handle = self
+            .bindings
+            .resolve(permit.association.token(), &self.actors)
+            .map_err(SharedOperationError::Binding)?;
+        if self.bindings.lookup(player) != Some(permit.association.token()) {
+            return Err(SharedOperationError::Mapping);
+        }
+        let actor = self
+            .actors
+            .view(handle)
+            .map_err(SharedOperationError::Actor)?;
+        let actor_revision = actor.revision;
+        let before_inventory = actor.inventory.clone();
+        let mut before_table = [None; 9];
+        for (index, stack) in self.table.iter().copied().enumerate() {
+            before_table[index] = stack
+                .map(restore_stack)
+                .transpose()
+                .map_err(|_| SharedOperationError::Mapping)?;
+        }
+        let resident = self
+            .players
+            .iter_mut()
+            .find(|p| p.identity == player)
+            .ok_or(SharedOperationError::UnknownResident)?;
+        if resident.actor != handle || resident.motion.revision != actor_revision {
+            return Err(SharedOperationError::Stale);
+        }
+        if resident.loading_reservation.is_some() || resident.native_output.is_some() {
+            return Err(SharedOperationError::Busy);
+        }
+        // Original recovery close defers and republishes while retained cells remain.
+        if before_table.iter().any(Option::is_some) {
+            let peer = resident
+                .peer
+                .as_mut()
+                .ok_or(SharedOperationError::UnknownResident)?;
+            peer.prepare_recovery_resync(
+                permit.association.generation(),
+                &before_inventory,
+                resident.cursor.cursor(),
+                &before_table,
+            )
+            .map_err(peer_error)?
+            .commit();
+            return Ok(SharedOperationResult {
+                outcome: SharedOperationOutcome::Refused(SharedPeerRefusal::DeferredClose),
+                inventory: None,
+            });
+        }
+        let candidate = crate::shared_recovery_projection::stage_recovery_inventory(
+            &before_inventory,
+            &resident.cursor,
+            &[None; 9],
+            InventoryAction::Close,
+        )
+        .map_err(recovery_error)?;
+        let menu_revision = resident.cursor.revision();
+        let model = self
+            .actors
+            .prepare_replacement(
+                handle,
+                actor_revision,
+                &mut resident.cursor,
+                menu_revision,
+                candidate.player,
+                candidate.session,
+                PLAYER_SLOTS,
+            )
+            .map_err(SharedOperationError::Inventory)?;
+        let peer = resident
+            .peer
+            .as_mut()
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let output = peer
+            .prepare_recovery_close(
+                permit.association.generation(),
+                model.inventory(),
+                model.cursor(),
+            )
+            .map_err(peer_error)?;
+        let report = model.report();
+        let intent = SharedInventoryIntent {
+            player,
+            slots: std::array::from_fn(|i| model.inventory().slots()[i]),
+            cursor: model.cursor(),
+            actor_revision: report.revision,
+            menu_revision: report.menu_revision,
+        };
+        model.commit();
+        self.table_owner = None;
+        resident.motion.revision = report.revision;
+        output.commit();
+        Ok(SharedOperationResult {
+            outcome: SharedOperationOutcome::Applied,
+            inventory: Some(intent),
+        })
     }
     /// Internal model test seam. No native drainer bridge is admitted yet, so
     /// this cannot be used as proof that bytes were written or delivered.

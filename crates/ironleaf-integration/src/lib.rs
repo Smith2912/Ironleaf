@@ -315,4 +315,5 @@ pub mod body_actor_intents;
 pub mod motion_checkpoint;
 pub mod shared_alpha_owner;
 mod shared_peer_profile;
+mod shared_recovery_projection;
 pub mod survival_resources;

@@ -50,6 +50,21 @@ pub(crate) enum SharedDragStep {
     Finish(InventoryAction),
 }
 
+/// Exact, bounded initial publication; unused fixed slots never become output.
+#[derive(Clone, Copy)]
+pub(crate) struct InitialLoadingPackets {
+    packets: [EncodedPacket; 3],
+    len: usize,
+}
+impl InitialLoadingPackets {
+    pub(crate) fn as_slice(&self) -> &[EncodedPacket] {
+        &self.packets[..self.len]
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+}
+
 /// This wrapper is distinct from HostPeerProtocol and has no conversion to it.
 pub(crate) struct SharedPeerProtocol {
     state: PeerState,
@@ -59,6 +74,40 @@ pub(crate) struct SharedPeerProtocol {
     visible: VisibleItems,
     output_publication: u64,
     output_head: u8,
+    initial_count: usize,
+    recovery: Option<SharedRecoveryPeer>,
+}
+struct SharedRecoveryPeer {
+    binding: crate::controlled_menu_binding::ControlledMenuBinding,
+    publication: crate::controlled_menu_binding::ControlledMenuPublication,
+    wire: crate::peer_publication::MenuWireDeclaration,
+    drag: Option<RecoveryDrag>,
+}
+#[derive(Clone, Copy)]
+struct RecoveryDrag {
+    identity: ControlledContainerIdentity,
+    policy: DistributionPolicy,
+    targets: DistributionTargets,
+    actor_revision: u64,
+    menu_revision: u64,
+    wire_state: i32,
+    cursor: Stack,
+    table: [Option<Stack>; 9],
+    started_tick: u64,
+}
+pub(crate) struct RecoveryPeerInputs<'a> {
+    pub profile: SharedPeerProfile,
+    pub stored_profile: &'a ironleaf_storage::shared_alpha_record::SurvivalProfile,
+    pub player: [u8; 16],
+    pub table_owner: Option<[u8; 16]>,
+    pub generation: u64,
+    pub entity_id: i32,
+    pub inventory: &'a Inventory,
+    pub cursor: Option<Stack>,
+    pub table: &'a [Option<Stack>; 9],
+    pub wire: crate::peer_publication::MenuWireDeclaration,
+    pub limits: InventoryLimits,
+    pub gameplay: ironleaf_java::gameplay::GameplayLimits,
 }
 
 pub(crate) struct PreparedSharedPeerOutput<'a> {
@@ -66,6 +115,52 @@ pub(crate) struct PreparedSharedPeerOutput<'a> {
     plan: crate::peer_publication::PacketPlan,
     history: InventoryClickHistory,
     state: i32,
+}
+
+/// A publication prepared against this peer's actual recovery binding.
+/// The model owner must commit its already-staged custody in the same
+/// exclusive transaction, before publishing this reserved output.
+pub(crate) struct PreparedRecoveryPeerOutput<'a> {
+    peer: &'a mut PeerState,
+    publication: crate::controlled_menu_binding::PreparedMenuPublication<'a>,
+    current: &'a mut crate::controlled_menu_binding::ControlledMenuPublication,
+    drag: &'a mut Option<RecoveryDrag>,
+    plan: crate::peer_publication::PacketPlan,
+    history: InventoryClickHistory,
+}
+impl PreparedRecoveryPeerOutput<'_> {
+    pub(crate) fn commit(self) {
+        let published = self.publication.commit();
+        *self.current = published;
+        *self.drag = None;
+        *self.peer.inventory_clicks = self.history;
+        self.peer.inventory_state = published.state_id();
+        self.peer.inventory_drag = None;
+        let packets = self.plan.packets();
+        self.peer.outbox[..packets.len()].copy_from_slice(packets);
+        self.peer.queued = packets.len();
+    }
+}
+
+pub(crate) struct RecoveryPublicationInputs<'a> {
+    pub generation: u64,
+    pub request: &'a InventoryRequest,
+    pub action: InventoryAction,
+    pub before_inventory: &'a Inventory,
+    pub before_cursor: Option<Stack>,
+    pub before_table: &'a [Option<Stack>; 9],
+    pub after_inventory: &'a Inventory,
+    pub after_cursor: Option<Stack>,
+    pub after_table: &'a [Option<Stack>; 9],
+}
+pub(crate) struct RecoveryDragInput<'a> {
+    pub request: &'a InventoryRequest,
+    pub inventory: &'a Inventory,
+    pub cursor: Option<Stack>,
+    pub table: &'a [Option<Stack>; 9],
+    pub actor_revision: u64,
+    pub menu_revision: u64,
+    pub tick: u64,
 }
 #[cfg(test)]
 pub(crate) struct PreparedSharedSelection<'a> {
@@ -127,6 +222,279 @@ impl PreparedSharedPeerOutput<'_> {
 
 impl SharedPeerProtocol {
     #[cfg(test)]
+    pub(crate) fn test_set_inventory_payload_limit(&mut self, limit: usize) {
+        self.limits.maximum_payload_bytes = limit;
+    }
+    /// Recovery drag uses this peer's real binding and model witnesses. Table
+    /// targets are refused because retained cells are withdrawal-only.
+    pub(crate) fn recovery_drag_step(
+        &mut self,
+        input: RecoveryDragInput<'_>,
+    ) -> Result<SharedDragStep, SharedPeerError> {
+        if !self.recovery_blocked()?
+            || input.inventory.slots().len() != MAXIMUM_OWNED_INVENTORY_SLOTS
+        {
+            return Err(SharedPeerError::Mapping);
+        }
+        let (policy, phase) = match input.request.button {
+            0..=2 => (DistributionPolicy::EvenEach, input.request.button),
+            4..=6 => (DistributionPolicy::OneEach, input.request.button - 4),
+            _ => return Err(SharedPeerError::DragPhase),
+        };
+        let cursor = input.cursor.ok_or(SharedPeerError::DragPhase)?;
+        let projected = self
+            .profile
+            .project(Some(cursor))
+            .map_err(|_| SharedPeerError::Mapping)?
+            .map(|stack| PredictedStack {
+                item_id: stack.item_id,
+                count: u32::from(stack.count),
+                damage_hash: stack.damage.map(play_inventory_request::damage_hash),
+            });
+        let unchanged = input.request.changed_mask == 0 && input.request.carried == projected;
+        let recovery = self.recovery.as_mut().ok_or(SharedPeerError::Mapping)?;
+        let identity = recovery.publication.identity();
+        if phase == 0 {
+            if recovery.drag.is_some() || !unchanged {
+                return Err(SharedPeerError::DragPhase);
+            }
+            recovery.drag = Some(RecoveryDrag {
+                identity,
+                policy,
+                targets: DistributionTargets::EMPTY,
+                actor_revision: input.actor_revision,
+                menu_revision: input.menu_revision,
+                wire_state: self.state.inventory_state,
+                cursor,
+                table: *input.table,
+                started_tick: input.tick,
+            });
+            return Ok(SharedDragStep::Collected(0));
+        }
+        let mut drag = recovery.drag.ok_or(SharedPeerError::DragPhase)?;
+        if drag.identity != identity
+            || drag.policy != policy
+            || drag.actor_revision != input.actor_revision
+            || drag.menu_revision != input.menu_revision
+            || drag.wire_state != self.state.inventory_state
+            || drag.cursor != cursor
+            || drag.table != *input.table
+            || input.tick < drag.started_tick
+            || input.tick - drag.started_tick > 200
+        {
+            return Err(SharedPeerError::DragInterrupted);
+        }
+        if phase == 1 {
+            if !unchanged {
+                return Err(SharedPeerError::Prediction);
+            }
+            let slot = match input.request.slot {
+                10..=36 => (input.request.slot - 1) as usize,
+                37..=45 => (input.request.slot - 37) as usize,
+                _ => return Err(SharedPeerError::DragTarget),
+            };
+            let eligible = input.inventory.slots()[slot].is_none_or(|stack| {
+                stack.same_item(cursor)
+                    && stack.count() < stack.effective_max_count(input.inventory.max_count())
+            });
+            if !eligible || (!drag.targets.contains(slot) && drag.targets.len() >= cursor.count()) {
+                return Err(SharedPeerError::DragTarget);
+            }
+            drag.targets
+                .insert(slot)
+                .map_err(|_| SharedPeerError::Mapping)?;
+            recovery.drag = Some(drag);
+            return Ok(SharedDragStep::Collected(drag.targets.len() as u8));
+        }
+        if drag.targets.is_empty() {
+            return Err(SharedPeerError::DragTarget);
+        }
+        Ok(SharedDragStep::Finish(InventoryAction::Distribute {
+            targets: drag.targets,
+            policy,
+        }))
+    }
+    pub(crate) fn prepare_recovery_resync<'a>(
+        &'a mut self,
+        generation: u64,
+        inventory: &Inventory,
+        cursor: Option<Stack>,
+        table: &[Option<Stack>; 9],
+    ) -> Result<PreparedRecoveryPeerOutput<'a>, SharedPeerError> {
+        self.preflight_close(generation)?;
+        if !self.recovery_blocked()? {
+            return Err(SharedPeerError::Mapping);
+        }
+        let recovery = self.recovery.as_mut().ok_or(SharedPeerError::Mapping)?;
+        let publication = recovery
+            .binding
+            .prepare_publication(recovery.publication)
+            .map_err(|_| SharedPeerError::Mapping)?;
+        let next = publication.publication();
+        let content = crate::shared_recovery_projection::recovery_content(
+            &self.profile,
+            next,
+            inventory,
+            cursor,
+            table,
+        )
+        .map_err(|_| SharedPeerError::Mapping)?;
+        let plan = crate::peer_publication::PacketPlan::controlled_resync(&content, self.limits)
+            .map_err(|e| SharedPeerError::Publication(HostPublicationError::Plan(e)))?;
+        Ok(PreparedRecoveryPeerOutput {
+            peer: &mut self.state,
+            publication,
+            current: &mut recovery.publication,
+            drag: &mut recovery.drag,
+            plan,
+            history: InventoryClickHistory::EMPTY,
+        })
+    }
+    pub(crate) fn prepare_recovery_close<'a>(
+        &'a mut self,
+        generation: u64,
+        inventory: &Inventory,
+        cursor: Option<Stack>,
+    ) -> Result<PreparedRecoveryPeerOutput<'a>, SharedPeerError> {
+        self.preflight_close(generation)?;
+        if !self.recovery_blocked()? {
+            return Err(SharedPeerError::Mapping);
+        }
+        let recovery = self.recovery.as_mut().ok_or(SharedPeerError::Mapping)?;
+        let stamp = recovery.publication;
+        let publication = recovery
+            .binding
+            .prepare_close_recovery(stamp)
+            .map_err(|_| SharedPeerError::Mapping)?;
+        let next = publication.publication();
+        let content = ironleaf_java::gameplay_inventory::ContainerContentEnvelope {
+            container_id: next.container_id(),
+            content: snapshot(&self.profile, next.state_id(), inventory, cursor)?,
+        };
+        let plan = crate::peer_publication::PacketPlan::menu_close(
+            recovery.wire,
+            Some(stamp.container_id()),
+            &content,
+            self.limits,
+        )
+        .map_err(|e| SharedPeerError::Publication(HostPublicationError::Plan(e)))?;
+        Ok(PreparedRecoveryPeerOutput {
+            peer: &mut self.state,
+            publication,
+            current: &mut recovery.publication,
+            drag: &mut recovery.drag,
+            plan,
+            history: InventoryClickHistory::EMPTY,
+        })
+    }
+    pub(crate) fn prepare_recovery_publication<'a>(
+        &'a mut self,
+        input: RecoveryPublicationInputs<'_>,
+    ) -> Result<PreparedRecoveryPeerOutput<'a>, SharedPeerError> {
+        self.preflight(input.generation, input.request)?;
+        if self.state.inventory_drag.is_some() || !self.recovery_blocked()? {
+            return Err(SharedPeerError::DragInterrupted);
+        }
+        let recovery = self.recovery.as_mut().ok_or(SharedPeerError::Mapping)?;
+        let stamp = recovery.publication;
+        if recovery.drag.is_some() && !matches!(input.action, InventoryAction::Distribute { .. }) {
+            return Err(SharedPeerError::DragInterrupted);
+        }
+        let before = crate::shared_recovery_projection::recovery_content(
+            &self.profile,
+            stamp,
+            input.before_inventory,
+            input.before_cursor,
+            input.before_table,
+        )
+        .map_err(|_| SharedPeerError::Mapping)?;
+        let after = crate::shared_recovery_projection::recovery_content(
+            &self.profile,
+            stamp,
+            input.after_inventory,
+            input.after_cursor,
+            input.after_table,
+        )
+        .map_err(|_| SharedPeerError::Mapping)?;
+        if input.after_inventory.slots().len() != MAXIMUM_OWNED_INVENTORY_SLOTS {
+            return Err(SharedPeerError::Mapping);
+        }
+        let mut slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
+        slots.copy_from_slice(input.after_inventory.slots());
+        let key = InventoryClickKey {
+            base_state: input.request.state_id,
+            action: InventoryClickAction::Controlled(ControlledAction::Inventory(input.action)),
+            owned_slots: 41,
+            slots,
+            cursor: input.after_cursor,
+            controlled: Some(ControlledClickIdentity {
+                identity: stamp.identity(),
+                table: *input.after_table,
+                result: None,
+            }),
+        };
+        let current = input.request.state_id == self.state.inventory_state;
+        let mut history = if current {
+            InventoryClickHistory::EMPTY
+        } else {
+            *self.state.inventory_clicks
+        };
+        if !current && history.contains(key) {
+            return Err(SharedPeerError::Replay);
+        }
+        let predicted = |stack: Option<ironleaf_java::gameplay_inventory::InventoryStack>| {
+            stack.map(|stack| PredictedStack {
+                item_id: stack.item_id,
+                count: u32::from(stack.count),
+                damage_hash: stack.damage.map(play_inventory_request::damage_hash),
+            })
+        };
+        let mut mask = 0u64;
+        let mut matches = input.request.carried == predicted(after.content.carried);
+        for (index, (old, new)) in before
+            .content
+            .slots
+            .iter()
+            .zip(&after.content.slots)
+            .enumerate()
+        {
+            if old != new {
+                mask |= 1u64 << index;
+                matches &= input.request.predicted_slots[index] == predicted(*new);
+            }
+        }
+        if !matches || input.request.changed_mask != mask {
+            return Err(SharedPeerError::Prediction);
+        }
+        let publication = recovery
+            .binding
+            .prepare_publication(stamp)
+            .map_err(|_| SharedPeerError::Mapping)?;
+        let next = publication.publication();
+        let content = ironleaf_java::gameplay_inventory::ContainerContentEnvelope {
+            container_id: next.container_id(),
+            content: ContainerContent {
+                state_id: next.state_id(),
+                ..after.content
+            },
+        };
+        let plan = crate::peer_publication::PacketPlan::controlled_resync(&content, self.limits)
+            .map_err(|e| SharedPeerError::Publication(HostPublicationError::Plan(e)))?;
+        history.entries[history.length] = Some(InventoryClickEntry {
+            key,
+            published_state: next.state_id(),
+        });
+        history.length += 1;
+        Ok(PreparedRecoveryPeerOutput {
+            peer: &mut self.state,
+            publication,
+            current: &mut recovery.publication,
+            drag: &mut recovery.drag,
+            plan,
+            history,
+        })
+    }
+    #[cfg(test)]
     pub(crate) fn test_set_output_publication(&mut self, publication: u64) {
         self.output_publication = publication;
     }
@@ -134,13 +502,24 @@ impl SharedPeerProtocol {
     pub(crate) fn test_set_generation(&mut self, generation: u64) {
         self.generation = generation;
     }
-    // True only while the original two-packet initial publication is untouched.
+    // True only while the exact two- or three-packet initial publication is untouched.
     pub(crate) fn initial_loading_pending(&self) -> bool {
-        self.output_publication == 0 && self.output_head == 0 && self.state.queued == 2
+        self.output_publication == 0
+            && self.output_head == 0
+            && (2..=3).contains(&self.initial_count)
+            && self.state.queued == self.initial_count
     }
 
-    pub(crate) fn initial_loading_packets(&self) -> Option<[EncodedPacket; 2]> {
-        self.initial_loading_pending().then(|| [self.state.outbox[0], self.state.outbox[1]])
+    pub(crate) fn initial_loading_packets(&self) -> Option<InitialLoadingPackets> {
+        if !self.initial_loading_pending() {
+            return None;
+        }
+        let mut packets = [EncodedPacket::EMPTY; 3];
+        packets[..self.initial_count].copy_from_slice(&self.state.outbox[..self.initial_count]);
+        Some(InitialLoadingPackets {
+            packets,
+            len: self.initial_count,
+        })
     }
 
     pub(crate) fn output_head(&self) -> Option<&EncodedPacket> {
@@ -230,9 +609,121 @@ impl SharedPeerProtocol {
             generation,
             output_publication: 0,
             output_head: 0,
+            initial_count: packets.len(),
+            recovery: None,
             limits,
             visible: VisibleItems::new(entity_id),
         })
+    }
+    pub(crate) fn new_recovery_declared(
+        input: RecoveryPeerInputs<'_>,
+    ) -> Result<Self, SharedPeerError> {
+        if input.generation == 0 {
+            return Err(SharedPeerError::StaleGeneration);
+        }
+        let prepared = crate::shared_recovery_projection::prepare_shared_recovery(
+            crate::shared_recovery_projection::RecoveryInputs {
+                profile: &input.profile,
+                stored_profile: input.stored_profile,
+                player: input.player,
+                table_owner: input.table_owner,
+                inventory: input.inventory,
+                cursor: input.cursor,
+                table: input.table,
+                wire: input.wire,
+                inventory_limits: input.limits,
+                gameplay_limits: input.gameplay,
+            },
+        )
+        .map_err(|_| SharedPeerError::Mapping)?;
+        let history = InventoryClickHistoryOwner::try_new()
+            .map_err(|_| SharedPeerError::Publication(HostPublicationError::AllocationCapacity))?;
+        let mut state = PeerState {
+            inventory_state: prepared.publication.state_id(),
+            inventory_clicks: history,
+            inventory_drag: None,
+            outbox: [crate::peer_publication::EncodedPacket::EMPTY; 8],
+            queued: 0,
+            last_refusal: None,
+            last_refusal_request: None,
+            refusals: 0,
+        };
+        let packets = prepared.plan.packets();
+        state.outbox[..packets.len()].copy_from_slice(packets);
+        state.queued = packets.len();
+        Ok(Self {
+            state,
+            profile: input.profile,
+            generation: input.generation,
+            limits: input.limits,
+            visible: VisibleItems::new(input.entity_id),
+            output_publication: 0,
+            output_head: 0,
+            initial_count: packets.len(),
+            recovery: Some(SharedRecoveryPeer {
+                binding: prepared.binding,
+                publication: prepared.publication,
+                wire: input.wire,
+                drag: None,
+            }),
+        })
+    }
+    /// Decode incoming bytes against this peer's actual live Recovery binding.
+    pub(crate) fn decode_recovery_click(
+        &self,
+        payload: &[u8],
+    ) -> Result<InventoryRequest, SharedPeerError> {
+        if !self.recovery_blocked()? {
+            return Err(SharedPeerError::Mapping);
+        }
+        let recovery = self.recovery.as_ref().ok_or(SharedPeerError::Mapping)?;
+        ironleaf_java::play_inventory_request::decode_for_container(
+            payload,
+            recovery.publication.container_id(),
+        )
+        .map_err(|_| SharedPeerError::Mapping)
+    }
+    /// A close for another connection or previous container is never accepted.
+    pub(crate) fn check_recovery_close(&self, payload: &[u8]) -> Result<(), SharedPeerError> {
+        if !self.recovery_blocked()? {
+            return Err(SharedPeerError::Mapping);
+        }
+        let recovery = self.recovery.as_ref().ok_or(SharedPeerError::Mapping)?;
+        let close = ironleaf_java::menu_lifecycle::decode_close_container(
+            payload,
+            ironleaf_java::menu_lifecycle::MenuLifecycleLimits {
+                maximum_payload_bytes: 512,
+            },
+        )
+        .map_err(|_| SharedPeerError::Mapping)?;
+        if close.container_id != recovery.publication.container_id() {
+            return Err(SharedPeerError::Mapping);
+        }
+        Ok(())
+    }
+    pub(crate) fn recovery_blocked(&self) -> Result<bool, SharedPeerError> {
+        let Some(recovery) = &self.recovery else {
+            return Ok(false);
+        };
+        let actual = recovery
+            .binding
+            .current()
+            .map_err(|_| SharedPeerError::Mapping)?;
+        if actual != recovery.publication || recovery.wire.close_serverbound() < 0 {
+            return Err(SharedPeerError::Mapping);
+        }
+        match actual.kind() {
+            crate::survival_projection::ControlledMenuKind::Recovery
+                if actual.state_id() == self.state.inventory_state =>
+            {
+                Ok(true)
+            }
+            crate::survival_projection::ControlledMenuKind::Player => Ok(false),
+            _ => Err(SharedPeerError::Mapping),
+        }
+    }
+    pub(crate) fn loading_wire_items(&self) -> [i32; 7] {
+        self.profile.wire_items()
     }
     pub(crate) fn generation(&self) -> u64 {
         self.generation

@@ -209,3 +209,63 @@ fn late_output_limit_retains_gameplay_removed_packets_and_credits() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn snapshot_chunk_matches_original_editor_payload_and_credit() -> Result<(), String> {
+    let (host, bindings) = fixture()?;
+    let profile = CandidateCoreProfile::new().map_err(show)?;
+    let context = CandidateChunkContext {
+        minimum_y: -64,
+        height: 384,
+        dimension: profile
+            .id("minecraft:dimension_type", "minecraft:overworld")
+            .map_err(show)?,
+        biome: profile
+            .id("minecraft:worldgen/biome", "minecraft:plains")
+            .map_err(show)?,
+        fill_state: bindings.profile().states()[2],
+    };
+    let (_, finite, mut direct_credit) = limits(MAXIMUM_BOOTSTRAP_BYTES);
+    let mut snapshot_credit = direct_credit;
+    let source = host
+        .editor()
+        .capture_projection_source(ironleaf_integration::edit_owner::MAXIMUM_STAGED_WORLD_ENTRIES)
+        .map_err(show)?;
+    let expected = crate::candidate_chunk::render_candidate_chunk_with_catalogue(
+        host.editor(),
+        context,
+        &bindings,
+        finite,
+        &mut direct_credit,
+    )
+    .map_err(show)?;
+    let actual = crate::candidate_chunk::render_shared_snapshot_chunk(
+        &source,
+        context,
+        &bindings,
+        finite,
+        &mut snapshot_credit,
+    )
+    .map_err(show)?;
+    assert_eq!(actual, expected.payload());
+    assert_eq!(
+        (snapshot_credit.cells, snapshot_credit.comparisons),
+        (direct_credit.cells, direct_credit.comparisons)
+    );
+    let mut invalid = source;
+    invalid.entries.reverse();
+    let (_, _, mut invalid_credit) = limits(MAXIMUM_BOOTSTRAP_BYTES);
+    let before = (invalid_credit.cells, invalid_credit.comparisons);
+    assert!(
+        crate::candidate_chunk::render_shared_snapshot_chunk(
+            &invalid,
+            context,
+            &bindings,
+            finite,
+            &mut invalid_credit
+        )
+        .is_err()
+    );
+    assert_eq!((invalid_credit.cells, invalid_credit.comparisons), before);
+    Ok(())
+}

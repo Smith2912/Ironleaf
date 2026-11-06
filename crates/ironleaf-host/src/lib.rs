@@ -13,6 +13,7 @@ mod resource_checkpoint;
 pub mod runner;
 pub mod session_authority;
 pub mod session_custody;
+pub(crate) mod shared_loading;
 pub mod slice;
 pub mod survival_projection;
 use ironleaf_integration::lifecycle::{LifecycleError, UnloadPolicy, UnloadReport};

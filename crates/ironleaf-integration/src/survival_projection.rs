@@ -196,6 +196,9 @@ impl FiniteSurvivalBindings {
             section,
         })
     }
+    pub(crate) fn wire_items(&self) -> [i32; 7] {
+        self.items
+    }
     pub fn profile(&self) -> SurvivalResourceProfile {
         self.profile
     }

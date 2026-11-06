@@ -59,6 +59,9 @@ impl SharedPeerProfile {
         })
     }
     /// Compare the fields this projection actually binds, not registry identity.
+    pub(crate) fn wire_items(&self) -> [i32; 7] {
+        self.wire_items
+    }
     pub(crate) fn matches_profile(&self, profile: &SurvivalProfile) -> bool {
         self.binding == profile.binding
             && self.model_items == profile.items

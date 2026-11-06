@@ -14,7 +14,10 @@ use crate::{
     },
     bindings::{BindingError, BindingLimits, BindingToken, Bindings, HostPlayerKey},
     edit_owner::{ChunkEditor, EditError},
-    peer_inventory::{SharedDragStep, SharedPeerError, SharedPeerProtocol},
+    peer_inventory::{
+        InitialLoadingPackets, RecoveryPeerInputs, SharedDragStep, SharedPeerError,
+        SharedPeerProtocol,
+    },
     shared_peer_profile::SharedPeerProfile,
 };
 use ironleaf_sim::inventory::{
@@ -127,9 +130,11 @@ mod shared_model_api;
 pub use crate::shared_peer_profile::SharedProjectionError;
 pub use shared_association::AssociationError;
 pub use shared_model_api::{
-    PreparedSharedOutput, SharedLoadingCapture, SharedModelIssuer, SharedOperationError,
-    SharedOperationOutcome, SharedOperationResult, SharedOutputError, SharedOutputReceipt,
-    SharedOutputSource, SharedPeerRefusal, SharedResidentDeclaration, SharedResidentPermit,
+    PreparedSharedInitialBatch, PreparedSharedInitialFrames, PreparedSharedOutput,
+    SharedInitialBatchReceipt, SharedInitialFrameError, SharedLoadingCapture, SharedModelIssuer,
+    SharedOperationError, SharedOperationOutcome, SharedOperationResult, SharedOutputError,
+    SharedOutputReceipt, SharedOutputSource, SharedPeerRefusal, SharedResidentDeclaration,
+    SharedResidentPermit,
 };
 
 #[cfg(test)]
