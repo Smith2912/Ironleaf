@@ -80,21 +80,47 @@ pub struct FencedBuildFailure<T: BoundedTransport, A: SessionAuthority> {
 }
 impl<T: BoundedTransport, A: SessionAuthority> std::fmt::Debug for FencedBuildFailure<T, A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FencedBuildFailure").field("error", &self.error).finish_non_exhaustive()
+        f.debug_struct("FencedBuildFailure")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
     }
 }
 impl<T: BoundedTransport, A: SessionAuthority> FencedBuildFailure<T, A> {
     /// Shared view only: generic transports may have interior-mutating APIs;
     /// native custody relies on the concrete transport's private interface.
-    pub fn transport(&self) -> &T { &self.state.transport }
-    pub fn error(&self) -> &DiagnosticError { &self.error }
+    pub fn transport(&self) -> &T {
+        &self.state.transport
+    }
+    pub fn error(&self) -> &DiagnosticError {
+        &self.error
+    }
     pub fn freeze(self) -> FrozenUnstartedHost<A> {
         let FencedBuildFailure { state, error } = self;
-        let FencedBuildState { transport, configuration, bootstrap, plan, fence, tail,
-            input, output, control, deadline: _, guarded: _ } = *state;
+        let FencedBuildState {
+            transport,
+            configuration,
+            bootstrap,
+            plan,
+            fence,
+            tail,
+            input,
+            output,
+            control,
+            deadline: _,
+            guarded: _,
+        } = *state;
         drop(transport); // Generic Drop is not proof of socket closure.
-        FrozenUnstartedHost { configuration, bootstrap, plan, fence, tail, input,
-            output, control, error: Some(error) }
+        FrozenUnstartedHost {
+            configuration,
+            bootstrap,
+            plan,
+            fence,
+            tail,
+            input,
+            output,
+            control,
+            error: Some(error),
+        }
     }
 }
 #[must_use = "unstarted host custody remains unresolved"]
@@ -909,22 +935,48 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
     }
     /// Installs the opaque native custody fence before the connection escapes.
     pub fn new_bounded_fenced(
-        transport: T, configuration: ConfigurationExchange, bootstrap: CandidateBootstrap<A>,
-        deadline: Instant, tail: RetainedLoginTail, fence: HostTerminalFence,
-    ) -> Result<Self, FencedBuildFailure<T, A>> {
-        Self::new_bounded_fenced_inner(Box::new(FencedBuildState {
-            transport, configuration, bootstrap, deadline, tail, plan: None, fence,
-            guarded: false, input: Vec::new(), output: Vec::new(), control: None,
-        }))
-    }
-    pub fn new_bounded_guarded_fenced(
-        transport: T, configuration: ConfigurationExchange, bootstrap: CandidateBootstrap<A>,
-        deadline: Instant, tail: RetainedLoginTail, plan: Option<GuardedConfigurationPlan>,
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap<A>,
+        deadline: Instant,
+        tail: RetainedLoginTail,
         fence: HostTerminalFence,
     ) -> Result<Self, FencedBuildFailure<T, A>> {
         Self::new_bounded_fenced_inner(Box::new(FencedBuildState {
-            transport, configuration, bootstrap, deadline, tail, plan, fence,
-            guarded: true, input: Vec::new(), output: Vec::new(), control: None,
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            tail,
+            plan: None,
+            fence,
+            guarded: false,
+            input: Vec::new(),
+            output: Vec::new(),
+            control: None,
+        }))
+    }
+    pub fn new_bounded_guarded_fenced(
+        transport: T,
+        configuration: ConfigurationExchange,
+        bootstrap: CandidateBootstrap<A>,
+        deadline: Instant,
+        tail: RetainedLoginTail,
+        plan: Option<GuardedConfigurationPlan>,
+        fence: HostTerminalFence,
+    ) -> Result<Self, FencedBuildFailure<T, A>> {
+        Self::new_bounded_fenced_inner(Box::new(FencedBuildState {
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            tail,
+            plan,
+            fence,
+            guarded: true,
+            input: Vec::new(),
+            output: Vec::new(),
+            control: None,
         }))
     }
     fn new_bounded_fenced_inner(
@@ -947,13 +999,23 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
             }
             if !state.configuration.is_initial_output_boundary()
                 || state.bootstrap.queued_bootstrap() != state.bootstrap.initial_packet_count()
-                || state.bootstrap.loaded() || state.bootstrap.batch_received()
+                || state.bootstrap.loaded()
+                || state.bootstrap.batch_received()
             {
                 return Err(DiagnosticError::InvalidInitialState);
             }
-            state.input.try_reserve_exact(INPUT).map_err(|_| DiagnosticError::AllocationCapacity)?;
-            state.output.try_reserve_exact(OUTPUT).map_err(|_| DiagnosticError::AllocationCapacity)?;
-            state.control = Some(crate::keepalive::KeepAlive::with_policy(policy).map_err(DiagnosticError::Control)?);
+            state
+                .input
+                .try_reserve_exact(INPUT)
+                .map_err(|_| DiagnosticError::AllocationCapacity)?;
+            state
+                .output
+                .try_reserve_exact(OUTPUT)
+                .map_err(|_| DiagnosticError::AllocationCapacity)?;
+            state.control = Some(
+                crate::keepalive::KeepAlive::with_policy(policy)
+                    .map_err(DiagnosticError::Control)?,
+            );
             state.input.extend_from_slice(bytes);
             Ok((now, policy))
         })();
@@ -963,10 +1025,26 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
         };
         let control = match state.control.take() {
             Some(value) => value,
-            None => return Err(FencedBuildFailure { state, error: DiagnosticError::AllocationCapacity }),
+            None => {
+                return Err(FencedBuildFailure {
+                    state,
+                    error: DiagnosticError::AllocationCapacity,
+                });
+            }
         };
-        let FencedBuildState { transport, configuration, bootstrap, deadline, plan,
-            fence, tail: _, guarded: _, input, output, control: _ } = *state;
+        let FencedBuildState {
+            transport,
+            configuration,
+            bootstrap,
+            deadline,
+            plan,
+            fence,
+            tail: _,
+            guarded: _,
+            input,
+            output,
+            control: _,
+        } = *state;
         let configuration_plan_mode = if plan.is_some() {
             ConfigurationPlanMode::GuardedPending
         } else {
