@@ -406,6 +406,11 @@ struct ControlledProtocol {
     bindings: FiniteSurvivalBindings,
     wire: MenuWireDeclaration,
 }
+struct BuildControlled {
+    controlled: Option<ControlledProtocol>,
+    recovery_open: Option<ironleaf_integration::peer_inventory::RecoveryOpen>,
+    player_entity: i32,
+}
 use ironleaf_integration::peer_inventory::HostPeerProtocol as PeerProtocol;
 #[derive(Debug)]
 pub struct GameplaySlice<A: SessionAuthority = OwnedSliceAuthority> {
@@ -605,13 +610,15 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
             Some(progress),
             None,
-            Some(ControlledProtocol {
-                binding,
-                bindings,
-                wire,
-            }),
-            recovery_open,
-            player_entity,
+            BuildControlled {
+                controlled: Some(ControlledProtocol {
+                    binding,
+                    bindings,
+                    wire,
+                }),
+                recovery_open,
+                player_entity,
+            },
         )?;
         Ok(owner)
     }
@@ -711,7 +718,17 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         tool: Option<ToolProjection>,
     ) -> Result<Self, GameplaySliceError> {
         Self::build_mode(
-            host, mapping, limits, locomotion, mining, tool, None, None, 1,
+            host,
+            mapping,
+            limits,
+            locomotion,
+            mining,
+            tool,
+            BuildControlled {
+                controlled: None,
+                recovery_open: None,
+                player_entity: 1,
+            },
         )
     }
     fn build_mode(
@@ -721,10 +738,13 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         locomotion: Locomotion,
         mining: Option<ironleaf_integration::mining_progress::MiningProgress>,
         tool: Option<ToolProjection>,
-        controlled: Option<ControlledProtocol>,
-        recovery_open: Option<ironleaf_integration::peer_inventory::RecoveryOpen>,
-        player_entity: i32,
+        configuration: BuildControlled,
     ) -> Result<Self, GameplaySliceError> {
+        let BuildControlled {
+            controlled,
+            recovery_open,
+            player_entity,
+        } = configuration;
         Self::validate_mapping(&host, mapping)?;
         let initialization =
             ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(recovery_open)
@@ -2681,7 +2701,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             if self.teleport.pending().is_some() {
                 return Err(GameplaySliceError::PendingPosition);
             }
-            let report = if self.controlled.is_some() {
+            if self.controlled.is_some() {
                 let input = if self.close_pending {
                     ironleaf_integration::peer_inventory::ControlledPeerInput::DeferredClose(
                         &request,
@@ -2731,8 +2751,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                         }
                     }
                 }
-            };
-            report
+            }
         } else if id == self.close_packet_id() {
             if let Some(controlled) = &self.controlled {
                 let close = ironleaf_java::menu_lifecycle::decode_close_container(

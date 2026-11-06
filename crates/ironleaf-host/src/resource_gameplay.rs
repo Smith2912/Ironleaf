@@ -780,7 +780,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let result = if matches!(value.action, 0 | 3) && airborne {
             Err(ActionRefusal::UnsupportedMiningConditions)
         } else if value.action == 3 {
-            match {
+            let effect = {
                 let mut f = ResourceFields {
                     host: &mut self.host,
                     controlled: &mut self.controlled,
@@ -800,7 +800,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     target,
                     false,
                 )
-            } {
+            };
+            match effect {
                 Ok(report) => Ok(Some(SliceOutcome::Broken(report))),
                 Err(GameplaySliceError::Motion(FractionalError::Harvest(
                     HarvestError::Mining(MiningRefusal::NotReady),
@@ -1322,7 +1323,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .prepare_resource_action(current, None, self.limits.gameplay, self.limits.inventory)
             .map_err(publication_error)?;
         let result = if value.action == 3 {
-            match {
+            let effect = {
                 let mut f = ResourceFields {
                     host: &mut self.host,
                     controlled: &mut self.controlled,
@@ -1343,7 +1344,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                         target,
                     },
                 )
-            } {
+            };
+            match effect {
                 Ok(action) => Ok(action.map(SliceOutcome::Broken)),
                 Err(GameplaySliceError::Controlled(
                     ironleaf_integration::fractional_survival::ControlledError::Mining(
