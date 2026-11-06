@@ -1541,6 +1541,22 @@ enum ControlledSocketCustody {
         whole_deadline: std::time::Instant,
     },
 }
+impl ControlledSocketEntryError {
+    /// Read the exact reservation refusal without releasing any retained custody.
+    pub fn reservation_error(&self) -> Option<&str> {
+        match &self.cause {
+            ControlledSocketEntryCause::Reservation(error) => Some(error.as_str()),
+            _ => None,
+        }
+    }
+    /// Read the exact preparation failure without extracting the retained owner.
+    pub fn preparation_error(&self) -> Option<&crate::launch::LaunchError> {
+        match &self.cause {
+            ControlledSocketEntryCause::Preparation(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 impl std::fmt::Debug for ControlledSocketEntryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (input_stage, configuration_initial, maximum_bytes) = match &self.input {
