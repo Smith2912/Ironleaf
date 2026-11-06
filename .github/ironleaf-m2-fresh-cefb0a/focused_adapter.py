@@ -16,6 +16,90 @@ def verify_list(data, exe, case):
     if sum(1 for s in lines if s==b'1 test, 0 benchmarks') != 1: raise ValueError('invalid list count')
 
 
+
+# Structured Cargo records are interpreted, never printed. Only fixed error/lint
+# codes and exact pinned source paths with bounded numeric spans may escape.
+KNOWN_LINTS = frozenset({'dead_code', 'unused_imports', 'unused_variables',
+                         'unused_mut', 'unused_must_use', 'unreachable_code',
+                         'warnings', 'clippy::expect_used', 'clippy::unwrap_used',
+                         'clippy::result_large_err', 'clippy::too_many_arguments'})
+CARGO_REASONS = frozenset({'compiler-message', 'compiler-artifact', 'build-script-executed', 'build-finished'})
+
+
+def cargo_json(line):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result: raise ValueError('duplicate key')
+            result[key] = value
+        return result
+    try:
+        value = json.loads(line, object_pairs_hook=unique)
+        return value if isinstance(value, dict) else None
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+
+
+def discovery_text(raw):
+    lines = []
+    for line in raw.splitlines(keepends=True):
+        if line.startswith(b'{'):
+            obj = cargo_json(line)
+            if not obj or obj.get('reason') not in CARGO_REASONS: raise ValueError('invalid Cargo envelope')
+            reason = obj['reason']
+            if reason == 'compiler-message':
+                msg = obj.get('message')
+                if not (isinstance(obj.get('package_id'), str) and isinstance(obj.get('target'), dict) and
+                        isinstance(msg, dict) and isinstance(msg.get('message'), str) and
+                        isinstance(msg.get('spans'), list) and 'code' in msg and
+                        msg.get('level') in ('warning', 'note', 'help', 'failure-note')):
+                    raise ValueError('invalid compiler diagnostic')
+            elif reason == 'build-finished':
+                if obj.get('success') is not True: raise ValueError('failed Cargo build')
+            elif reason == 'compiler-artifact':
+                if not (isinstance(obj.get('package_id'), str) and isinstance(obj.get('target'), dict) and
+                        isinstance(obj.get('filenames'), list) and type(obj.get('fresh')) is bool):
+                    raise ValueError('invalid Cargo artifact')
+            elif not (isinstance(obj.get('package_id'), str) and isinstance(obj.get('out_dir'), str)):
+                raise ValueError('invalid Cargo build script')
+            continue
+        lines.append(line)
+    return b''.join(lines)
+
+
+def structured_diagnostics(data, paths):
+    records = []
+    invalid = False
+    for line in data[:1024*1024].splitlines():
+        if not line.startswith(b'{'): continue
+        obj = cargo_json(line)
+        if not obj or obj.get('reason') not in CARGO_REASONS:
+            invalid = True
+            continue
+        if obj.get('reason') != 'compiler-message': continue
+        msg = obj.get('message')
+        if not isinstance(msg, dict):
+            invalid = True
+            continue
+        if msg.get('level') != 'error': continue
+        code_obj = msg.get('code')
+        code = code_obj.get('code') if isinstance(code_obj, dict) else None
+        if not isinstance(code, str) or not (re.fullmatch(r'E[0-9]{4}', code) or code in KNOWN_LINTS):
+            code = 'unknown'
+        location = None
+        spans = msg.get('spans')
+        if isinstance(spans, list):
+            for span in spans:
+                if not isinstance(span, dict) or span.get('is_primary') is not True: continue
+                path = span.get('file_name'); row = span.get('line_start'); col = span.get('column_start')
+                if (isinstance(path, str) and path.isascii() and path.encode('ascii') in paths and
+                    type(row) is int and type(col) is int and 0 < row < 10000000 and 0 < col < 10000000):
+                    location = (path, row, col)
+                    break
+        if len(records) < 32: records.append((code, location))
+    return records, invalid
+
+
 def uncoded_category(line):
     # Fixed prefixes classify, never reproduce a message or its arguments.
     prefixes = ((b"error: cannot find macro ", b"missing_macro"),
@@ -88,6 +172,14 @@ def failure_diagnostics(data, reason, status=None):
     out.write(("IRONLEAF_FOCUSED_DISCOVERY_FAILURE class=" + reason +
                " status=" + status_text + " signal=" + signal_text +
                " truncated=" + truncated + " timeout=unknown error_lines=" + str(plain) + "\n").encode("ascii"))
+    structured, invalid = structured_diagnostics(data, paths)
+    if invalid or not structured:
+        out.write(b"structured_diagnostic=unknown\n")
+    for code, location in structured:
+        out.write(b"structured_code=" + code.encode('ascii'))
+        if location is not None:
+            out.write((" location=%s:%d:%d" % location).encode('ascii'))
+        out.write(b"\n")
     for (label, value), location in records:
         out.write(label + b"=" + value)
         if location is not None:
@@ -105,7 +197,9 @@ def discover(cmd, limit=1024*1024):
     # overflow, close the reader and return without reaping: the outer owned
     # supervisor keeps its session-leader identity and stops all descendants.
     try:
-        child=subprocess.Popen([*cmd, '--list'], stdin=subprocess.DEVNULL,
+        discovery_cmd = list(cmd)
+        discovery_cmd.insert(2, '--message-format=json')
+        child=subprocess.Popen([*discovery_cmd, '--list'], stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                close_fds=True, bufsize=0)
     except OSError:
@@ -142,6 +236,7 @@ def main():
         raw=discover(cmd)
         if raw is None:return 1
         try:
+            raw = discovery_text(raw)
             verify_list(raw,r['exe'],r['case'])
         except ValueError as error:
             failure_diagnostics(raw, list_failure_kind(error), 0)

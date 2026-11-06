@@ -66,6 +66,20 @@ class FocusedGateTests(unittest.TestCase):
             (b"error: unsupported private-value",b"unknown")]
   for line,expected in examples:
    with self.subTest(line=line):self.assertEqual(focused_adapter.uncoded_category(line),expected)
+ def test_structured_codes_never_emit_unknown_fields_or_prose(self):
+  record={'reason':'compiler-message','package_id':'password is my-private-value','message':{'level':'error','code':{'code':'dead_code'},'message':'secret-value private.example.net /home/a b/private','rendered':'secret-value','spans':[{'file_name':'crates/ironleaf-integration/src/shared_motion.rs','line_start':19,'column_start':23,'is_primary':True,'text':'secret-value'}]}}
+  raw=(json.dumps(record)+'\n').encode()
+  sink=mock.Mock();sink.buffer=io.BytesIO()
+  with mock.patch.object(focused_adapter.sys,'stderr',sink):focused_adapter.failure_diagnostics(raw,'exit',101)
+  out=sink.buffer.getvalue()
+  self.assertIn(b'structured_code=dead_code location=crates/ironleaf-integration/src/shared_motion.rs:19:23',out)
+  for secret in (b'secret-value',b'my-private-value',b'private.example.net',b'/home/a',b'b/private'):self.assertNotIn(secret,out)
+  record['message']['code']['code']='private-value';record['message']['spans'][0]['file_name']='/secret/path.rs'
+  with mock.patch.object(focused_adapter.sys,'stderr',sink):focused_adapter.failure_diagnostics((json.dumps(record)+'\n').encode(),'exit',101)
+  self.assertIn(b'structured_code=unknown',sink.buffer.getvalue());self.assertNotIn(b'/secret/',sink.buffer.getvalue())
+  self.assertEqual(focused_adapter.discovery_text(b'{"reason":"build-finished","success":true}\nlist\n'),b'list\n')
+  for bad in (b'{bad}\n',b'{"reason":"unknown"}\n',b'{"reason":"compiler-artifact"}\n',b'{"reason":"build-finished","success":true,"success":true}\n',b'{"reason":"compiler-message","message":{"level":"error"}}\n'):
+   with self.subTest(bad=bad),self.assertRaises(ValueError):focused_adapter.discovery_text(bad)
  def test_list_failure_classification_is_fail_closed(self):
   self.assertEqual(focused_adapter.list_failure_kind(ValueError('missing or extra listed case')),'selector')
   self.assertEqual(focused_adapter.list_failure_kind(ValueError('invalid list count')),'selector')
