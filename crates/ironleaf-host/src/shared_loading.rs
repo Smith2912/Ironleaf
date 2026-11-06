@@ -14,12 +14,22 @@ use ironleaf_integration::{
 };
 use ironleaf_java::core_profile::{CandidateCoreProfile, CoreProfileError};
 
-#[derive(Debug)]
 pub enum SharedLoadingStageError {
     MissingCapture,
     Model(SharedOperationError),
     Profile(CoreProfileError),
     Chunk(CandidateChunkError),
+}
+
+impl std::fmt::Debug for SharedLoadingStageError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingCapture => formatter.write_str("MissingCapture"),
+            Self::Model(error) => formatter.debug_tuple("Model").field(error).finish(),
+            Self::Profile(error) => formatter.debug_tuple("Profile").field(error).finish(),
+            Self::Chunk(error) => formatter.debug_tuple("Chunk").field(error).finish(),
+        }
+    }
 }
 
 /// The actual move-only capture and bounded center payload share one owner.
