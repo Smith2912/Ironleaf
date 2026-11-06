@@ -74,6 +74,37 @@ impl BoundedTransport for Script {
         Ok(())
     }
 }
+impl ConfigurationTransportObservation for Script {
+    type Custody = bool;
+
+    fn observes_live_custody(&self, custody: &bool) -> bool {
+        *custody
+    }
+}
+
+#[test]
+fn observation_delegates_to_retained_transport_and_refuses_after_local_stop() -> Result<(), String>
+{
+    let (fence, _) = host_terminal_pair();
+    let plan = GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?;
+    let mut core = VacantFencedCore::reserve()
+        .fill(FencedCoreInputs {
+            transport: Script,
+            configuration: exchange()?,
+            policy: SessionPolicy::Diagnostic,
+            deadline: Instant::now() + Duration::from_secs(10),
+            tail: RetainedLoginTail::new([0; 4096], 0, 0),
+            plan: Some(plan),
+            fence,
+        })
+        .prepare()
+        .map_err(|failure| show(failure.error()))?;
+    assert!(core.observes_live_custody(&true));
+    assert!(!core.observes_live_custody(&false));
+    core.stop_local();
+    assert!(!core.observes_live_custody(&true));
+    Ok(())
+}
 #[test]
 fn core_preparation_retains_fence_and_exact_tail_without_io() -> Result<(), String> {
     let (fence, resolver) = host_terminal_pair();

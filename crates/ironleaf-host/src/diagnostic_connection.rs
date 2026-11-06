@@ -771,6 +771,24 @@ pub enum ConfigurationOnlyProgress {
     Poll(DiagnosticProgress),
     Held,
 }
+/// A transport-specific observation, not a host authentication capability.
+/// Implementations can be provided by callers; trust requires a concrete type.
+pub trait ConfigurationTransportObservation {
+    type Custody;
+
+    fn observes_live_custody(&self, custody: &Self::Custody) -> bool;
+}
+
+impl<T: BoundedTransport + ConfigurationTransportObservation> ConfigurationOnly<T> {
+    /// Observe only the transport retained by this core. Missing transport fails closed.
+    pub fn observes_live_custody(&self, custody: &T::Custody) -> bool {
+        self.core
+            .transport
+            .as_ref()
+            .is_some_and(|transport| transport.observes_live_custody(custody))
+    }
+}
+
 impl<T: BoundedTransport> ConfigurationOnly<T> {
     /// Stop exposing the polling interface while retaining the entire actual
     /// core and transport. No I/O, closure or settlement is performed.

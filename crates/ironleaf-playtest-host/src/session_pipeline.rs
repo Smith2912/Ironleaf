@@ -567,6 +567,22 @@ pub struct BoundedEncryptedTransport<'a> {
     usage_witness: CipherUsageWitness,
     failure_witness: TransportFailureWitness,
 }
+
+impl ironleaf_host::diagnostic_connection::ConfigurationTransportObservation
+    for BoundedEncryptedTransport<'_>
+{
+    type Custody = TakenNativeCustody;
+
+    fn observes_live_custody(&self, custody: &Self::Custody) -> bool {
+        let Some(seal) = self.login_seal.as_ref() else {
+            return false;
+        };
+        self.session.check().is_ok()
+            && seal.check(&self.session).is_ok()
+            && custody.generation == Some(seal.generation)
+            && custody.identity == Some(seal.uuid)
+    }
+}
 #[derive(Clone)]
 pub struct CipherUsageWitness(
     Rc<Cell<Option<ironleaf_native_offline_candidate::NativeDuplexUsage>>>,

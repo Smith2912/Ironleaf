@@ -447,11 +447,10 @@ impl<'a> SharedTerminalSlot<'a> {
         let result = if terminal.stop.is_cancelled() {
             Err(SharedTerminalError::Admission(AdmissionError::Cancelled))
         } else if let Some(identity) = terminal.native.identity {
-            if !terminal
-                .core
-                .as_ref()
-                .is_some_and(|core| terminal.native.matches_configuration(core))
-                || !terminal.membership.contains(&identity)
+            if !terminal.core.as_ref().is_some_and(|core| {
+                terminal.native.matches_configuration(core)
+                    && core.observes_live_custody(&terminal.native)
+            }) || !terminal.membership.contains(&identity)
             {
                 Err(SharedTerminalError::Mismatch)
             } else {
