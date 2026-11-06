@@ -8,7 +8,7 @@
 use crate::{
     actors::{
         ActorCheckpointError, ActorHandle, ActorInventoryError, ActorLimits, Actors,
-        PreparedActorExtraction, PreparedActorInventory,
+        PreparedActorInventory,
     },
     bindings::{BindingError, BindingLimits, BindingToken, Bindings, HostPlayerKey},
     edit_owner::{ChunkEditor, EditError},
@@ -16,7 +16,7 @@ use crate::{
     shared_peer_profile::SharedPeerProfile,
 };
 use ironleaf_sim::inventory::{
-    ClickButton, CollectionDirection, InventoryAction, InventoryError, InventoryExtraction, InventoryLayout, InventorySession, InventorySource, ItemId, Stack,
+    ClickButton, CollectionDirection, InventoryAction, InventoryError, InventoryLayout, InventorySession, ItemId, Stack,
     ToolWear,
 };
 use ironleaf_storage::{
@@ -26,7 +26,7 @@ use ironleaf_storage::{
         shared_alpha::{ResumeBundle, SharedError, SharedReceipt},
     },
     playable::{IdentityEntry, MotionEntry, PlayableLimits, PlayableRecord},
-    resources::{StoredGroundItem, StoredGroundState},
+    resources::StoredGroundState,
     shared_alpha_record::{
         SharedAlphaRecord, SurvivalError, SurvivalLedger, SurvivalLimits, SurvivalProfile,
         validate_shared_alpha_record,
@@ -34,6 +34,12 @@ use ironleaf_storage::{
 };
 use ironleaf_world::ChunkSnapshot;
 use ironleaf_world::snapshot::SnapshotLimits;
+#[cfg(test)]
+use crate::actors::PreparedActorExtraction;
+#[cfg(test)]
+use ironleaf_sim::inventory::{InventoryExtraction, InventorySource};
+#[cfg(test)]
+use ironleaf_storage::resources::StoredGroundItem;
 
 const MAX_ACTOR_SLOTS: usize = 256;
 const MAX_PLAYERS: usize = 2;
@@ -66,6 +72,7 @@ struct PlayerCustody {
     motion: MotionEntry,
     peer: Option<SharedPeerProtocol>,
     tracking: Option<crate::action_tracking::ActionTracking>,
+    #[cfg(test)]
     selected: u8,
     association: Option<shared_association::AssociationRecord>,
 }
@@ -77,7 +84,9 @@ mod shared_model_api;
 pub use shared_model_api::{SharedModelIssuer, SharedResidentDeclaration, SharedResidentPermit,
     SharedOperationError, SharedOperationResult, SharedPeerRefusal};
 pub use shared_association::AssociationError;
+pub use crate::shared_peer_profile::SharedProjectionError;
 
+#[cfg(test)]
 #[derive(Debug)]
 enum SharedDropError {
     Frozen, Binding(BindingError), UnknownPlayer, StaleMotion, Shape, Allocation,
@@ -86,7 +95,7 @@ enum SharedDropError {
 }
 
 #[derive(Debug)]
-enum SharedMotionReadError {
+pub enum SharedMotionReadError {
     UnknownPlayer,
     Snapshot(SharedCheckpointError),
     Motion(crate::motion_checkpoint::MotionCheckpointError),
@@ -94,6 +103,7 @@ enum SharedMotionReadError {
 
 /// This owner-bound candidate has no commit operation until both recipients'
 /// visibility and output reservations can be held by the same compositor.
+#[cfg(test)]
 #[must_use = "dropping the candidate leaves live custody unchanged"]
 struct PreparedSharedDrop<'a> {
     extraction: PreparedActorExtraction<'a>,
@@ -105,6 +115,7 @@ struct PreparedSharedDrop<'a> {
     item: ironleaf_sim::ground_items::GroundItem,
     _world: &'a ChunkEditor,
 }
+#[cfg(test)]
 struct SharedDropOwners<'a> {
     actors: &'a mut Actors,
     cursor: &'a mut InventorySession,
@@ -113,6 +124,7 @@ struct SharedDropOwners<'a> {
     ledger: &'a mut SurvivalLedger,
     world: &'a ChunkEditor,
 }
+#[cfg(test)]
 struct SharedDropRequest {
     stack_limit: u32,
     candidate: SharedAlphaRecord,
@@ -122,6 +134,7 @@ struct SharedDropRequest {
     position: ironleaf_model::BlockPos,
     extraction: InventoryExtraction,
 }
+#[cfg(test)]
 impl PreparedSharedDrop<'_> {
     fn commit_private(self) {
         let report = self.extraction.commit();
@@ -409,7 +422,7 @@ impl SharedAlphaOwner {
         let proposed_entity = i32::try_from(self.ground.next_id).ok().and_then(|id| id.checked_add(16));
         let entity_collision = proposed_entity.is_none_or(|id| id <= 16 || self.players.iter()
             .filter_map(|resident| resident.peer.as_ref())
-            .any(|peer| peer.synthetic_player_entity() == id));
+            .any(|peer| peer.player_entity() == id));
         // Avoid the full validation snapshot when early peer or request checks
         // will refuse, or when the request has no extraction.
         let initial_peer = self.players[first].peer.as_ref().ok_or(SharedDropError::Shape)?;
@@ -507,6 +520,7 @@ impl SharedAlphaOwner {
     /// Resolve two different resident positions without aliasing. This is only
     /// an in-owner borrow split; identities and connection generations must be
     /// validated independently before either recipient can be reserved.
+    #[cfg(test)]
     fn split_residents(players: &mut [PlayerCustody], first: usize, second: usize)
         -> Option<(&mut PlayerCustody, &mut PlayerCustody)> {
         if first == second || first >= players.len() || second >= players.len() { return None; }
@@ -521,6 +535,7 @@ impl SharedAlphaOwner {
 
     /// Stage a conserving extraction and stationary ground spawn. This private
     /// source slice grants neither admission nor permission to publish it.
+    #[cfg(test)]
     fn prepare_shared_drop(
         &mut self, player: HostPlayerKey, binding: BindingToken,
         source: InventorySource, expected_stack: Stack, count: u32,
@@ -541,6 +556,7 @@ impl SharedAlphaOwner {
             candidate, player, handle, actor_revision, position, extraction: InventoryExtraction { source, expected_stack, count } })
     }
 
+    #[cfg(test)]
     fn prepare_shared_drop_fields<'a>(owners: SharedDropOwners<'a>, request: SharedDropRequest)
         -> Result<PreparedSharedDrop<'a>, SharedDropError> {
         use ironleaf_sim::ground_items::{GroundChange, GroundItem, GroundItems, GroundItemsSnapshot};
@@ -866,6 +882,7 @@ impl SharedAlphaOwner {
                     motion,
                     peer: None,
                     tracking: None,
+                    #[cfg(test)]
                     selected: 0,
                     association: None,
                 });

@@ -92,7 +92,7 @@ impl SharedAlphaOwner {
         // not a qualified native registry or a general entity allocator.
         if !(1..=16).contains(&entity_id) || self.players.iter().any(|p|
             p.association.as_ref().is_some_and(|a| a.entity_id == entity_id)
-                || p.peer.as_ref().is_some_and(|peer| peer.synthetic_player_entity() == entity_id)) {
+                || p.peer.as_ref().is_some_and(|peer| peer.player_entity() == entity_id)) {
             return Err(AssociationError::EntityIdentity);
         }
         // Original stationary-item projection uses id + 16. Unknown/overflowing
@@ -130,6 +130,7 @@ impl SharedAlphaOwner {
     /// Roll back only an association that has not acquired a peer or tracking
     /// custody. This is not connection closure, output settlement or retirement.
     /// On failure return the same handle so its custody is not silently lost.
+    #[cfg(test)]
     pub(crate) fn rollback_unpublished(&mut self, handle: AssociationHandle)
         -> Result<(), (AssociationHandle, AssociationError)> {
         if let Err(error) = self.check_association(&handle) { return Err((handle, error)); }

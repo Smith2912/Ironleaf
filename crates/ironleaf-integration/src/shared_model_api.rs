@@ -28,7 +28,9 @@ pub enum SharedPeerRefusal { FutureState, UnknownState, Replay, HistoryFull, Com
 #[derive(Debug)]
 pub enum SharedOperationError { WrongOwner, Association(AssociationError), Binding(BindingError), Frozen, UnknownResident, Busy,
     Stale, Mapping, CounterOverflow, Publication(crate::peer_inventory::HostPublicationError),
-    Inventory(ActorInventoryError), Actor(crate::actors::ActorError), Model, Motion, TrackingUnavailable }
+    Inventory(ActorInventoryError), Actor(crate::actors::ActorError),
+    Projection(SharedProjectionError), Snapshot(SharedCheckpointError),
+    Motion(SharedMotionReadError), Model, TrackingUnavailable }
 #[derive(Debug)]
 pub enum SharedOperationResult { Applied(SharedInventoryIntent), DragCollected(u8), Refused(SharedPeerRefusal) }
 
@@ -80,10 +82,10 @@ impl SharedAlphaOwner {
         -> Result<SharedResidentPermit, SharedOperationError> {
         if issuer.owner != self.bindings.owner_identity() { return Err(SharedOperationError::WrongOwner); }
         let index = self.players.iter().position(|p| p.identity == declaration.player).ok_or(SharedOperationError::UnknownResident)?;
-        let generation = self.association_generation.checked_add(1).ok_or(SharedOperationError::Mapping)?;
-        let projection = SharedPeerProfile::new(&self.profile, declaration.wire_items).map_err(|_| SharedOperationError::Mapping)?;
+        let generation = self.association_generation.checked_add(1).ok_or(SharedOperationError::CounterOverflow)?;
+        let projection = SharedPeerProfile::new(&self.profile, declaration.wire_items).map_err(SharedOperationError::Projection)?;
         let resident = &self.players[index];
-        let actor = self.actors.view(resident.actor).map_err(|_| SharedOperationError::Model)?;
+        let actor = self.actors.view(resident.actor).map_err(SharedOperationError::Actor)?;
         let peer = SharedPeerProtocol::new_declared(projection, generation, declaration.entity_id,
             actor.inventory, resident.cursor.cursor(), declaration.inventory_limits, declaration.gameplay_limits)
             .map_err(peer_error)?;
@@ -94,17 +96,23 @@ impl SharedAlphaOwner {
     }
     fn validate_permit(&self, permit: &SharedResidentPermit) -> Result<(), SharedOperationError> {
         if permit.owner != self.bindings.owner_identity() { return Err(SharedOperationError::WrongOwner); }
-        self.check_association(&permit.association).map_err(SharedOperationError::Association)
+        self.check_association(&permit.association).map_err(SharedOperationError::Association)?;
+        let peer = self.players.iter().find(|p| p.identity == permit.association.player())
+            .and_then(|p| p.peer.as_ref()).ok_or(SharedOperationError::UnknownResident)?;
+        if peer.generation() != permit.association.generation() || !peer.matches_profile(&self.profile) {
+            return Err(SharedOperationError::Stale);
+        }
+        Ok(())
     }
     /// Loading reads do not require a fabricated Ready value.
     pub fn loading_world(&self, permit: &SharedResidentPermit) -> Result<ChunkSnapshot, SharedOperationError> {
         self.validate_permit(permit)?;
-        Ok(self.snapshot().map_err(|_| SharedOperationError::Model)?.playable.world)
+        Ok(self.snapshot().map_err(SharedOperationError::Snapshot)?.playable.world)
     }
     pub fn loading_motion(&self, permit: &SharedResidentPermit)
         -> Result<Option<ironleaf_sim::player_motion::MotionSnapshot>, SharedOperationError> {
         self.validate_permit(permit)?;
-        self.retained_player_motion(permit.association.player()).map_err(|_| SharedOperationError::Motion)
+        self.retained_player_motion(permit.association.player()).map_err(SharedOperationError::Motion)
     }
     /// Host must check actual live Loaded state synchronously before dispatch.
     pub fn apply_inventory(&mut self, permit: &mut SharedResidentPermit, request: &InventoryRequest)
@@ -130,6 +138,7 @@ impl SharedAlphaOwner {
     }
     /// Internal model test seam. No native drainer bridge is admitted yet, so
     /// this cannot be used as proof that bytes were written or delivered.
+    #[cfg(test)]
     pub(crate) fn pop_output(&mut self, permit: &mut SharedResidentPermit)
         -> Result<Option<crate::peer_inventory::EncodedPacket>, SharedOperationError> {
         self.validate_permit(permit)?;

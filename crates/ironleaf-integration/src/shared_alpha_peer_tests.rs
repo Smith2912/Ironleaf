@@ -667,7 +667,7 @@ fn paired_model_permit_checks_owner_and_supports_loading_then_inventory() -> Res
     let root = temp_root()?;
     let (mut owner, mut issuer) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&root)?).map_err(|e| format!("{:?}", e.error))?;
     let other_root = temp_root()?;
-    let (mut other, mut other_issuer) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&other_root)?).map_err(|e| format!("{:?}", e.error))?;
+    let (other, mut other_issuer) = SharedAlphaOwner::resume_operational(checkpoint_fixture(&other_root)?).map_err(|e| format!("{:?}", e.error))?;
     let player = owner.players[0].identity;
     let declaration = || SharedResidentDeclaration::new(player, 3, [201,202,203,204,205,206,207],
         InventoryLimits { maximum_payload_bytes: 512 }, GameplayLimits { maximum_payload_bytes: 64 });

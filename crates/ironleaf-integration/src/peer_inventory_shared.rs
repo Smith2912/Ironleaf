@@ -34,10 +34,12 @@ pub(crate) struct PreparedSharedPeerOutput<'a> {
     history: InventoryClickHistory,
     state: i32,
 }
+#[cfg(test)]
 pub(crate) struct PreparedSharedSelection<'a> {
     peer: &'a mut PeerState,
     plan: crate::peer_publication::PacketPlan,
 }
+#[cfg(test)]
 impl PreparedSharedSelection<'_> {
     pub(crate) fn commit(self) {
         let packets = self.plan.packets();
@@ -48,12 +50,14 @@ impl PreparedSharedSelection<'_> {
 }
 
 /// Fixed item visibility and packet reservation for one synthetic recipient.
+#[cfg(test)]
 pub(crate) struct PreparedSharedDropOutput<'a> {
     peer: &'a mut PeerState,
     visibility: PreparedVisibility<'a>,
     plan: crate::peer_publication::PacketPlan,
     inventory: Option<(InventoryClickHistory, i32)>,
 }
+#[cfg(test)]
 impl PreparedSharedDropOutput<'_> {
     pub(crate) fn commit(self) {
         self.visibility.commit();
@@ -103,9 +107,11 @@ impl SharedPeerProtocol {
     }
     pub(crate) fn generation(&self) -> u64 { self.generation }
     pub(crate) fn matches_profile(&self, profile: &ironleaf_storage::shared_alpha_record::SurvivalProfile) -> bool { self.profile.matches_profile(profile) }
+    #[cfg(test)]
     pub(crate) fn output_pending(&self) -> bool { self.state.queued != 0 }
     pub(crate) fn drag_active(&self) -> bool { self.state.inventory_drag.is_some() }
-    pub(crate) fn synthetic_player_entity(&self) -> i32 { self.visible.player_entity() }
+    pub(crate) fn player_entity(&self) -> i32 { self.visible.player_entity() }
+    #[cfg(test)]
     pub(crate) fn prepare_selection(&mut self, generation: u64, selected: u8) -> Result<PreparedSharedSelection<'_>, SharedPeerError> {
         if generation != self.generation { return Err(SharedPeerError::StaleGeneration); }
         if self.state.queued != 0 { return Err(SharedPeerError::Busy); }
@@ -120,6 +126,7 @@ impl SharedPeerProtocol {
         self.state.inventory_state.checked_add(1).ok_or(SharedPeerError::CounterOverflow)?;
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn prepare_drop<'a>(&'a mut self, generation: u64, item: ironleaf_sim::ground_items::GroundItem,
         initiator: Option<(&InventoryRequest, ironleaf_sim::inventory::InventorySource, u32,
             &[Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS], &Inventory, Option<Stack>)>)
@@ -155,6 +162,7 @@ impl SharedPeerProtocol {
         let visibility = self.visible.prepare_insert(item.id).map_err(|_| SharedPeerError::Mapping)?;
         Ok(PreparedSharedDropOutput { peer: &mut self.state, visibility, plan, inventory })
     }
+    #[cfg(test)]
     pub(crate) fn prepare_zero_drop<'a>(&'a mut self, generation: u64, request: &InventoryRequest,
         source: ironleaf_sim::inventory::InventorySource,
         before: &[Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS], inventory: &Inventory, cursor: Option<Stack>)
@@ -218,6 +226,7 @@ impl SharedPeerProtocol {
         if drag.targets.is_empty() { return Err(SharedPeerError::DragTarget); }
         Ok(SharedDragStep::Finish(InventoryAction::Distribute { targets: drag.targets, policy }))
     }
+    #[cfg(test)]
     pub(crate) fn pop(&mut self) -> Option<EncodedPacket> {
         if self.state.queued == 0 { return None; }
         let packet = self.state.outbox[0];

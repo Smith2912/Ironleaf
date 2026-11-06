@@ -6,7 +6,7 @@ use ironleaf_sim::inventory::Stack;
 use ironleaf_storage::shared_alpha_record::SurvivalProfile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SharedProjectionError {
+pub enum SharedProjectionError {
     Profile,
     WireId,
     UnknownItem,
