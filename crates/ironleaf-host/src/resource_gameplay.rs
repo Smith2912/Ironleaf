@@ -18,25 +18,57 @@ enum ResourceOutput<'a> {
     Nested(ironleaf_integration::peer_inventory::PreparedResourceChild<'a>),
 }
 impl ResourceOutput<'_> {
-    fn publish(self) { match self { Self::Direct(p) => p.publish(), Self::Nested(p) => p.publish() } }
+    fn publish(self) {
+        match self {
+            Self::Direct(p) => p.publish(),
+            Self::Nested(p) => p.publish(),
+        }
+    }
 }
 impl ResourceSink<'_, '_> {
     fn next_inventory_state(&self) -> Result<i32, GameplaySliceError> {
-        match self { Self::Direct(p) => p.next_inventory_state(), Self::Nested(p) => p.next_inventory_state() }
-            .map_err(publication_error)
+        match self {
+            Self::Direct(p) => p.next_inventory_state(),
+            Self::Nested(p) => p.next_inventory_state(),
+        }
+        .map_err(publication_error)
     }
-    fn harvest(&mut self, block: ironleaf_integration::peer_inventory::BlockProjection,
-        content: Option<ContainerContent>, drop: Option<ironleaf_integration::peer_inventory::SpawnProjection>,
-        gl: GameplayLimits, il: InventoryLimits) -> Result<ResourceOutput<'_>, GameplaySliceError> {
-        match self { Self::Direct(p) => p.prepare_harvest(block, content, drop, gl, il).map(ResourceOutput::Direct),
-            Self::Nested(p) => p.prepare_harvest(block, content, drop, gl, il).map(ResourceOutput::Nested) }.map_err(publication_error)
+    fn harvest(
+        &mut self,
+        block: ironleaf_integration::peer_inventory::BlockProjection,
+        content: Option<ContainerContent>,
+        drop: Option<ironleaf_integration::peer_inventory::SpawnProjection>,
+        gl: GameplayLimits,
+        il: InventoryLimits,
+    ) -> Result<ResourceOutput<'_>, GameplaySliceError> {
+        match self {
+            Self::Direct(p) => p
+                .prepare_harvest(block, content, drop, gl, il)
+                .map(ResourceOutput::Direct),
+            Self::Nested(p) => p
+                .prepare_harvest(block, content, drop, gl, il)
+                .map(ResourceOutput::Nested),
+        }
+        .map_err(publication_error)
     }
-    fn controlled(&mut self, stamp: ControlledMenuPublication, projection: &ControlledMenuProjection,
+    fn controlled(
+        &mut self,
+        stamp: ControlledMenuPublication,
+        projection: &ControlledMenuProjection,
         block: Option<ironleaf_integration::peer_inventory::BlockProjection>,
         ground: ironleaf_integration::peer_inventory::GroundDelta,
-        gl: GameplayLimits, il: InventoryLimits) -> Result<ResourceOutput<'_>, GameplaySliceError> {
-        match self { Self::Direct(p) => p.prepare_controlled_effect(stamp, projection, block, ground, gl, il).map(ResourceOutput::Direct),
-            Self::Nested(p) => p.prepare_controlled_effect(stamp, projection, block, ground, gl, il).map(ResourceOutput::Nested) }.map_err(publication_error)
+        gl: GameplayLimits,
+        il: InventoryLimits,
+    ) -> Result<ResourceOutput<'_>, GameplaySliceError> {
+        match self {
+            Self::Direct(p) => p
+                .prepare_controlled_effect(stamp, projection, block, ground, gl, il)
+                .map(ResourceOutput::Direct),
+            Self::Nested(p) => p
+                .prepare_controlled_effect(stamp, projection, block, ground, gl, il)
+                .map(ResourceOutput::Nested),
+        }
+        .map_err(publication_error)
     }
 }
 struct ResourceFields<'a, A: SessionAuthority> {
@@ -239,8 +271,11 @@ impl GameplaySlice {
             return Err(GameplaySliceError::Mapping);
         }
         for item in host.ground_items() {
-            ironleaf_integration::peer_inventory::VisibleItems::validate_identity(item.id, player_entity)
-                .map_err(|_| GameplaySliceError::Mapping)?;
+            ironleaf_integration::peer_inventory::VisibleItems::validate_identity(
+                item.id,
+                player_entity,
+            )
+            .map_err(|_| GameplaySliceError::Mapping)?;
             Self::project_stack(mapping, Some(tool), Some(item.stack))?;
         }
         let snapshot = host
@@ -277,22 +312,31 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 if self.visible.is_full() {
                     return Err(GameplaySliceError::Mapping);
                 }
-                let (id, uuid) = self.visible.identity(item.id).map_err(|_| GameplaySliceError::Mapping)?;
+                let (id, uuid) = self
+                    .visible
+                    .identity(item.id)
+                    .map_err(|_| GameplaySliceError::Mapping)?;
                 let stack = Self::project_stack(self.mapping, self.tool, Some(item.stack))?
                     .ok_or(GameplaySliceError::Mapping)?;
-                let publication = self.peer.prepare_item_visibility(
-                    ironleaf_integration::peer_inventory::SpawnProjection {
-                        id,
-                        uuid,
-                        position: [
-                            f64::from(item.position.x) + 0.5,
-                            f64::from(item.position.y) + 0.25,
-                            f64::from(item.position.z) + 0.5,
-                        ],
-                        stack,
-                    },
-                ).map_err(publication_error)?;
-                let visibility = self.visible.prepare_insert(item.id).map_err(|_| GameplaySliceError::Mapping)?;
+                let publication = self
+                    .peer
+                    .prepare_item_visibility(
+                        ironleaf_integration::peer_inventory::SpawnProjection {
+                            id,
+                            uuid,
+                            position: [
+                                f64::from(item.position.x) + 0.5,
+                                f64::from(item.position.y) + 0.25,
+                                f64::from(item.position.z) + 0.5,
+                            ],
+                            stack,
+                        },
+                    )
+                    .map_err(publication_error)?;
+                let visibility = self
+                    .visible
+                    .prepare_insert(item.id)
+                    .map_err(|_| GameplaySliceError::Mapping)?;
                 visibility.commit();
                 publication.publish();
                 return Ok(true);
@@ -311,7 +355,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 .host
                 .pickup_intent(ground_id)
                 .map_err(authority_motion)?;
-            let state = self.peer.inventory_state().checked_add(1)
+            let state = self
+                .peer
+                .inventory_state()
+                .checked_add(1)
                 .ok_or(GameplaySliceError::CounterOverflow)?;
             let cursor = self.host.cursor();
             let prepared = match &mut self.sequence {
@@ -341,30 +388,51 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             };
             let report = candidate.report();
             let mut inventory = ironleaf_integration::peer_inventory::project_legacy_inventory(
-                self.mapping, self.tool, candidate.inventory(), cursor,
-            ).map_err(legacy_peer_error)?;
+                self.mapping,
+                self.tool,
+                candidate.inventory(),
+                cursor,
+            )
+            .map_err(legacy_peer_error)?;
             inventory.state_id = state;
             ironleaf_integration::peer_inventory::preflight_legacy_inventory(
-                &inventory, self.limits.inventory,
-            ).map_err(publication_error)?;
-            let (id, _) = self.visible.identity(ground_id).map_err(|_| GameplaySliceError::Mapping)?;
+                &inventory,
+                self.limits.inventory,
+            )
+            .map_err(publication_error)?;
+            let (id, _) = self
+                .visible
+                .identity(ground_id)
+                .map_err(|_| GameplaySliceError::Mapping)?;
             let ground = if let Some(after) = report.after {
                 let stack = Self::project_stack(self.mapping, self.tool, Some(after.stack))?
                     .ok_or(GameplaySliceError::Mapping)?;
                 ironleaf_integration::peer_inventory::PickupGround::Remaining { id, stack }
             } else {
                 ironleaf_integration::peer_inventory::PickupGround::Collected {
-                    id, collector: self.visible.player_entity(),
-                    amount: u8::try_from(report.removed.count()).map_err(|_| GameplaySliceError::Mapping)?,
+                    id,
+                    collector: self.visible.player_entity(),
+                    amount: u8::try_from(report.removed.count())
+                        .map_err(|_| GameplaySliceError::Mapping)?,
                 }
             };
-            let output = self.peer.prepare_pickup(inventory, ground, self.limits.inventory)
+            let output = self
+                .peer
+                .prepare_pickup(inventory, ground, self.limits.inventory)
                 .map_err(publication_error)?;
             let visibility = if report.after.is_none() && self.visible.contains(ground_id) {
-                Some(self.visible.prepare_remove(ground_id).map_err(|_| GameplaySliceError::Mapping)?)
-            } else { None };
+                Some(
+                    self.visible
+                        .prepare_remove(ground_id)
+                        .map_err(|_| GameplaySliceError::Mapping)?,
+                )
+            } else {
+                None
+            };
             candidate.commit();
-            if let Some(visibility) = visibility { visibility.commit(); }
+            if let Some(visibility) = visibility {
+                visibility.commit();
+            }
             output.publish();
             return Ok(true);
         }
@@ -416,20 +484,34 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     /// Both packet and trusted-tick finishes publish the same completely
     /// encoded transaction. Output admission precedes every world/item effect.
     fn publish_resource_harvest(
-        &mut self, sequence: i32, target: BlockPos, delayed: bool,
-    ) -> Result<ironleaf_integration::fractional_survival::FractionalAction, GameplaySliceError> {
-        let mut f = ResourceFields { host: &mut self.host, controlled: &mut self.controlled,
-            locomotion: &mut self.locomotion, sequence: &mut self.sequence,
+        &mut self,
+        sequence: i32,
+        target: BlockPos,
+        delayed: bool,
+    ) -> Result<ironleaf_integration::fractional_survival::FractionalAction, GameplaySliceError>
+    {
+        let mut f = ResourceFields {
+            host: &mut self.host,
+            controlled: &mut self.controlled,
+            locomotion: &mut self.locomotion,
+            sequence: &mut self.sequence,
             visible: &mut self.visible,
-            mapping: self.mapping, tool: self.tool, limits: self.limits,
-            selected: self.selected };
+            mapping: self.mapping,
+            tool: self.tool,
+            limits: self.limits,
+            selected: self.selected,
+        };
         let mut sink = ResourceSink::Direct(&mut self.peer);
         Self::publish_resource_harvest_with(&mut f, &mut sink, sequence, target, delayed)
     }
     fn publish_resource_harvest_with(
-        f: &mut ResourceFields<'_, A>, sink: &mut ResourceSink<'_, '_>,
-        sequence: i32, target: BlockPos, delayed: bool,
-    ) -> Result<ironleaf_integration::fractional_survival::FractionalAction, GameplaySliceError> {
+        f: &mut ResourceFields<'_, A>,
+        sink: &mut ResourceSink<'_, '_>,
+        sequence: i32,
+        target: BlockPos,
+        delayed: bool,
+    ) -> Result<ironleaf_integration::fractional_survival::FractionalAction, GameplaySliceError>
+    {
         let intent = f
             .host
             .harvest_intent(sequence, target)
@@ -438,11 +520,16 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .map_err(|_| GameplaySliceError::Mapping)?;
         // Preserve the original block codec refusal before preparing the model guard.
         gameplay::encode_clientbound(
-            &ClientboundGameplay::BlockUpdate { packed_position: packed, state_id: f.mapping.default_id },
+            &ClientboundGameplay::BlockUpdate {
+                packed_position: packed,
+                state_id: f.mapping.default_id,
+            },
             f.limits.gameplay,
-        ).map_err(GameplaySliceError::Gameplay)?;
+        )
+        .map_err(GameplaySliceError::Gameplay)?;
         let block = ironleaf_integration::peer_inventory::BlockProjection {
-            packed_position: packed, state_id: f.mapping.default_id,
+            packed_position: packed,
+            state_id: f.mapping.default_id,
         };
         let ar = f
             .host
@@ -471,41 +558,69 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let (content, drop_projection) = if report.tool.is_some() {
             let state = sink.next_inventory_state()?;
             let mut content = ironleaf_integration::peer_inventory::project_legacy_inventory(
-                f.mapping, f.tool, candidate.inventory(), cursor,
-            ).map_err(legacy_peer_error)?;
+                f.mapping,
+                f.tool,
+                candidate.inventory(),
+                cursor,
+            )
+            .map_err(legacy_peer_error)?;
             content.state_id = state;
             ironleaf_integration::peer_inventory::preflight_legacy_inventory(
-                &content, f.limits.inventory,
-            ).map_err(publication_error)?;
+                &content,
+                f.limits.inventory,
+            )
+            .map_err(publication_error)?;
             let drop_projection = if let Some(drop) = report.drop {
                 if f.visible.is_full() || f.visible.contains(drop.id) {
                     return Err(GameplaySliceError::Mapping);
                 }
-                let (id, uuid) = f.visible.identity(drop.id).map_err(|_| GameplaySliceError::Mapping)?;
+                let (id, uuid) = f
+                    .visible
+                    .identity(drop.id)
+                    .map_err(|_| GameplaySliceError::Mapping)?;
                 let stack = Self::project_stack(f.mapping, f.tool, Some(drop.stack))?
                     .ok_or(GameplaySliceError::Mapping)?;
                 published = Some(drop.id);
                 Some(ironleaf_integration::peer_inventory::SpawnProjection {
-                    id, uuid,
-                    position: [f64::from(drop.position.x) + 0.5, f64::from(drop.position.y) + 0.25, f64::from(drop.position.z) + 0.5],
+                    id,
+                    uuid,
+                    position: [
+                        f64::from(drop.position.x) + 0.5,
+                        f64::from(drop.position.y) + 0.25,
+                        f64::from(drop.position.z) + 0.5,
+                    ],
                     stack,
                 })
-            } else { None };
+            } else {
+                None
+            };
             (Some(content), drop_projection)
-        } else { (None, None) };
-        let output = sink.harvest(block, content, drop_projection, f.limits.gameplay, f.limits.inventory)?;
+        } else {
+            (None, None)
+        };
+        let output = sink.harvest(
+            block,
+            content,
+            drop_projection,
+            f.limits.gameplay,
+            f.limits.inventory,
+        )?;
         let remaining_items =
             candidate.inventory().slots()[usize::from(f.selected)].map_or(0, Stack::count);
         let motion = candidate.motion();
-        let visibility = published.map(|id| f.visible.prepare_insert(id))
-            .transpose().map_err(|_| GameplaySliceError::Mapping)?;
+        let visibility = published
+            .map(|id| f.visible.prepare_insert(id))
+            .transpose()
+            .map_err(|_| GameplaySliceError::Mapping)?;
         candidate.commit();
         if let Some(snapshot) = motion {
             if let Locomotion::Motion(ingress) = &mut *f.locomotion {
                 ingress.remember(MotionStamp { snapshot, tick });
             }
         }
-        if let Some(visibility) = visibility { visibility.commit(); }
+        if let Some(visibility) = visibility {
+            visibility.commit();
+        }
         output.publish();
         Ok(
             ironleaf_integration::fractional_survival::FractionalAction {
@@ -588,25 +703,46 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     .map_err(GameplaySliceError::Sequence)?,
             );
         }
-        let current = self.block_id(target).map(|id| ironleaf_integration::peer_inventory::BlockProjection {
-            packed_position: value.packed_position, state_id: id,
-        });
+        let current =
+            self.block_id(target)
+                .map(|id| ironleaf_integration::peer_inventory::BlockProjection {
+                    packed_position: value.packed_position,
+                    state_id: id,
+                });
         if let Some(block) = current {
-            ironleaf_integration::peer_inventory::preflight_block_update(block, self.limits.gameplay)
-                .map_err(publication_error)?;
+            ironleaf_integration::peer_inventory::preflight_block_update(
+                block,
+                self.limits.gameplay,
+            )
+            .map_err(publication_error)?;
         }
         let inventory = if value.action >= 4 {
-            let state = self.peer.next_inventory_state().map_err(publication_error)?;
-            self.count()?;
-            let actor = self.host.actor().map_err(|_| GameplaySliceError::ActorUnavailable)?;
-            let mut content = ironleaf_integration::peer_inventory::project_legacy_inventory(
-                self.mapping, self.tool, actor.inventory, self.host.cursor(),
-            ).map_err(legacy_peer_error)?;
-            content.state_id = state;
-            ironleaf_integration::peer_inventory::preflight_legacy_inventory(&content, self.limits.inventory)
+            let state = self
+                .peer
+                .next_inventory_state()
                 .map_err(publication_error)?;
+            self.count()?;
+            let actor = self
+                .host
+                .actor()
+                .map_err(|_| GameplaySliceError::ActorUnavailable)?;
+            let mut content = ironleaf_integration::peer_inventory::project_legacy_inventory(
+                self.mapping,
+                self.tool,
+                actor.inventory,
+                self.host.cursor(),
+            )
+            .map_err(legacy_peer_error)?;
+            content.state_id = state;
+            ironleaf_integration::peer_inventory::preflight_legacy_inventory(
+                &content,
+                self.limits.inventory,
+            )
+            .map_err(publication_error)?;
             Some(content)
-        } else { None };
+        } else {
+            None
+        };
         let position = self.host.position();
         let mining_trace = if matches!(value.action, 0..=3) {
             Some(MiningActionTrace {
@@ -643,19 +779,38 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let airborne = self.tool.is_some()
             && matches!(&self.sequence, ActionTracking::Resource(progress) if !progress.timing().supports_airborne())
             && self.host.motion_snapshot().is_some_and(|s| !s.grounded);
-        let mut action = self.peer.prepare_resource_action(current, inventory, self.limits.gameplay, self.limits.inventory)
+        let mut action = self
+            .peer
+            .prepare_resource_action(
+                current,
+                inventory,
+                self.limits.gameplay,
+                self.limits.inventory,
+            )
             .map_err(publication_error)?;
         let result = if matches!(value.action, 0 | 3) && airborne {
             Err(ActionRefusal::UnsupportedMiningConditions)
         } else if value.action == 3 {
             match {
-                let mut f = ResourceFields { host: &mut self.host, controlled: &mut self.controlled,
-                    locomotion: &mut self.locomotion, sequence: &mut self.sequence,
+                let mut f = ResourceFields {
+                    host: &mut self.host,
+                    controlled: &mut self.controlled,
+                    locomotion: &mut self.locomotion,
+                    sequence: &mut self.sequence,
                     visible: &mut self.visible,
-                    mapping: self.mapping, tool: self.tool, limits: self.limits,
-                    selected: self.selected };
+                    mapping: self.mapping,
+                    tool: self.tool,
+                    limits: self.limits,
+                    selected: self.selected,
+                };
                 let mut sink = ResourceSink::Nested(&mut action);
-                Self::publish_resource_harvest_with(&mut f, &mut sink, value.sequence, target, false)
+                Self::publish_resource_harvest_with(
+                    &mut f,
+                    &mut sink,
+                    value.sequence,
+                    target,
+                    false,
+                )
             } {
                 Ok(report) => Ok(Some(SliceOutcome::Broken(report))),
                 Err(GameplaySliceError::Motion(FractionalError::Harvest(
@@ -760,7 +915,11 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             self.last_mining_action = Some(trace);
             self.mining_actions = self.mining_actions.saturating_add(1);
         }
-        if result.is_err() { action.finish_refused(); } else { action.finish_accepted(); }
+        if result.is_err() {
+            action.finish_refused();
+        } else {
+            action.finish_accepted();
+        }
         Ok(GameplayReport::Action {
             sequence: value.sequence,
             result,
@@ -826,17 +985,35 @@ enum ControlledEffect {
 impl<A: SessionAuthority> GameplaySlice<A> {
     /// Original model guard, one menu publication and the existing outbox. All
     /// world/inventory/entity bytes precede either consuming owner commit.
-    fn controlled_effect(&mut self, effect: ControlledEffect) -> Result<Option<ironleaf_integration::fractional_survival::FractionalAction>, GameplaySliceError> {
-        let mut f = ResourceFields { host: &mut self.host, controlled: &mut self.controlled,
-            locomotion: &mut self.locomotion, sequence: &mut self.sequence,
+    fn controlled_effect(
+        &mut self,
+        effect: ControlledEffect,
+    ) -> Result<
+        Option<ironleaf_integration::fractional_survival::FractionalAction>,
+        GameplaySliceError,
+    > {
+        let mut f = ResourceFields {
+            host: &mut self.host,
+            controlled: &mut self.controlled,
+            locomotion: &mut self.locomotion,
+            sequence: &mut self.sequence,
             visible: &mut self.visible,
-            mapping: self.mapping, tool: self.tool, limits: self.limits,
-            selected: self.selected };
+            mapping: self.mapping,
+            tool: self.tool,
+            limits: self.limits,
+            selected: self.selected,
+        };
         let mut sink = ResourceSink::Direct(&mut self.peer);
         Self::controlled_effect_with(&mut f, &mut sink, effect)
     }
-    fn controlled_effect_with(f: &mut ResourceFields<'_, A>, sink: &mut ResourceSink<'_, '_>, effect: ControlledEffect)
-        -> Result<Option<ironleaf_integration::fractional_survival::FractionalAction>, GameplaySliceError> {
+    fn controlled_effect_with(
+        f: &mut ResourceFields<'_, A>,
+        sink: &mut ResourceSink<'_, '_>,
+        effect: ControlledEffect,
+    ) -> Result<
+        Option<ironleaf_integration::fractional_survival::FractionalAction>,
+        GameplaySliceError,
+    > {
         let request = f.host.controlled_request().map_err(authority_motion)?;
         let view = f
             .host
@@ -878,9 +1055,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             } => f
                 .host
                 .prepare_controlled_placement(progress, request, sequence, support, face, offhand),
-            ControlledEffect::Pickup(id) => {
-                f.host.prepare_controlled_pickup(progress, request, id)
-            }
+            ControlledEffect::Pickup(id) => f.host.prepare_controlled_pickup(progress, request, id),
         }
         .map_err(authority_motion)?;
         require_single_ground_change(&before, candidate.ground())?;
@@ -901,49 +1076,85 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 return Err(GameplaySliceError::Mapping);
             };
             Some(ironleaf_integration::peer_inventory::BlockProjection {
-                packed_position: packed_position::pack(event.position.x, event.position.y, event.position.z)
-                    .map_err(|_| GameplaySliceError::Mapping)?,
-                state_id: controlled.bindings.block_id(current)
+                packed_position: packed_position::pack(
+                    event.position.x,
+                    event.position.y,
+                    event.position.z,
+                )
+                .map_err(|_| GameplaySliceError::Mapping)?,
+                state_id: controlled
+                    .bindings
+                    .block_id(current)
                     .map_err(|_| GameplaySliceError::Mapping)?,
             })
-        } else { None };
+        } else {
+            None
+        };
         // The 7e12 single-ground-change guard permits at most one staged visibility change.
         let mut visibility_change: Option<(bool, u64)> = None;
         let mut ground = ironleaf_integration::peer_inventory::GroundDelta::None;
         for old in before.iter().flatten() {
             let after = candidate.ground().iter().find(|item| item.id == old.id);
-            if after == Some(old) || !f.visible.contains(old.id) { continue; }
-            let (id, _) = f.visible.identity(old.id).map_err(|_| GameplaySliceError::Mapping)?;
+            if after == Some(old) || !f.visible.contains(old.id) {
+                continue;
+            }
+            let (id, _) = f
+                .visible
+                .identity(old.id)
+                .map_err(|_| GameplaySliceError::Mapping)?;
             ground = if let Some(after) = after {
                 ironleaf_integration::peer_inventory::GroundDelta::Remaining {
-                    id, stack: controlled.bindings.stack(after.stack)
+                    id,
+                    stack: controlled
+                        .bindings
+                        .stack(after.stack)
                         .map_err(|_| GameplaySliceError::Mapping)?,
                 }
             } else {
                 visibility_change = Some((false, old.id));
                 ironleaf_integration::peer_inventory::GroundDelta::Collected {
-                    id, collector: f.visible.player_entity(),
-                    amount: u8::try_from(old.stack.count()).map_err(|_| GameplaySliceError::Mapping)?,
+                    id,
+                    collector: f.visible.player_entity(),
+                    amount: u8::try_from(old.stack.count())
+                        .map_err(|_| GameplaySliceError::Mapping)?,
                 }
             };
         }
         for item in candidate.ground() {
-            if before.iter().flatten().any(|old| old.id == item.id) { continue; }
+            if before.iter().flatten().any(|old| old.id == item.id) {
+                continue;
+            }
             if f.visible.is_full() || f.visible.contains(item.id) {
                 return Err(GameplaySliceError::Mapping);
             }
-            let (id, uuid) = f.visible.identity(item.id).map_err(|_| GameplaySliceError::Mapping)?;
+            let (id, uuid) = f
+                .visible
+                .identity(item.id)
+                .map_err(|_| GameplaySliceError::Mapping)?;
             ground = ironleaf_integration::peer_inventory::GroundDelta::Spawned(
                 ironleaf_integration::peer_inventory::SpawnProjection {
-                    id, uuid,
-                    position: [f64::from(item.position.x) + 0.5, f64::from(item.position.y) + 0.25, f64::from(item.position.z) + 0.5],
-                    stack: controlled.bindings.stack(item.stack).map_err(|_| GameplaySliceError::Mapping)?,
+                    id,
+                    uuid,
+                    position: [
+                        f64::from(item.position.x) + 0.5,
+                        f64::from(item.position.y) + 0.25,
+                        f64::from(item.position.z) + 0.5,
+                    ],
+                    stack: controlled
+                        .bindings
+                        .stack(item.stack)
+                        .map_err(|_| GameplaySliceError::Mapping)?,
                 },
             );
             visibility_change = Some((true, item.id));
         }
         let output = sink.controlled(
-            next, &projection, block, ground, f.limits.gameplay, f.limits.inventory,
+            next,
+            &projection,
+            block,
+            ground,
+            f.limits.gameplay,
+            f.limits.inventory,
         )?;
         let motion = candidate.motion();
         if motion.is_some_and(|motion| {
@@ -955,8 +1166,16 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             candidate.inventory().slots()[usize::from(f.selected)].map_or(0, Stack::count);
         let actor_revision = candidate.actor_report().revision;
         let visibility = match visibility_change {
-            Some((true, id)) => Some(f.visible.prepare_insert(id).map_err(|_| GameplaySliceError::Mapping)?),
-            Some((false, id)) => Some(f.visible.prepare_remove(id).map_err(|_| GameplaySliceError::Mapping)?),
+            Some((true, id)) => Some(
+                f.visible
+                    .prepare_insert(id)
+                    .map_err(|_| GameplaySliceError::Mapping)?,
+            ),
+            Some((false, id)) => Some(
+                f.visible
+                    .prepare_remove(id)
+                    .map_err(|_| GameplaySliceError::Mapping)?,
+            ),
             None => None,
         };
         candidate.commit();
@@ -964,7 +1183,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         if let (Some(snapshot), Locomotion::Motion(ingress)) = (motion, &mut *f.locomotion) {
             ingress.remember(MotionStamp { snapshot, tick });
         }
-        if let Some(visibility) = visibility { visibility.commit(); }
+        if let Some(visibility) = visibility {
+            visibility.commit();
+        }
         output.publish();
         Ok(event.map(
             |world| ironleaf_integration::fractional_survival::FractionalAction {
@@ -994,7 +1215,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             if self.visible.is_full() {
                 return Err(GameplaySliceError::Mapping);
             }
-            let (id, uuid) = self.visible.identity(item.id).map_err(|_| GameplaySliceError::Mapping)?;
+            let (id, uuid) = self
+                .visible
+                .identity(item.id)
+                .map_err(|_| GameplaySliceError::Mapping)?;
             let stack = self
                 .controlled
                 .as_ref()
@@ -1002,8 +1226,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 .bindings
                 .stack(item.stack)
                 .map_err(|_| GameplaySliceError::Mapping)?;
-            let publication = self.peer.prepare_item_visibility(
-                ironleaf_integration::peer_inventory::SpawnProjection {
+            let publication = self
+                .peer
+                .prepare_item_visibility(ironleaf_integration::peer_inventory::SpawnProjection {
                     id,
                     uuid,
                     position: [
@@ -1012,11 +1237,14 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                         f64::from(item.position.z) + 0.5,
                     ],
                     stack,
-                },
-            ).map_err(publication_error)?;
+                })
+                .map_err(publication_error)?;
             let ground_id = item.id;
             drop(view);
-            let visibility = self.visible.prepare_insert(ground_id).map_err(|_| GameplaySliceError::Mapping)?;
+            let visibility = self
+                .visible
+                .prepare_insert(ground_id)
+                .map_err(|_| GameplaySliceError::Mapping)?;
             visibility.commit();
             publication.publish();
             return Ok(true);
@@ -1087,26 +1315,45 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             y: p.y,
             z: p.z,
         };
-        let current = self.block_id(target).map(|id| ironleaf_integration::peer_inventory::BlockProjection {
-            packed_position: value.packed_position, state_id: id,
-        });
+        let current =
+            self.block_id(target)
+                .map(|id| ironleaf_integration::peer_inventory::BlockProjection {
+                    packed_position: value.packed_position,
+                    state_id: id,
+                });
         if let Some(block) = current {
-            ironleaf_integration::peer_inventory::preflight_block_update(block, self.limits.gameplay)
-                .map_err(publication_error)?;
+            ironleaf_integration::peer_inventory::preflight_block_update(
+                block,
+                self.limits.gameplay,
+            )
+            .map_err(publication_error)?;
         }
-        let mut action = self.peer.prepare_resource_action(current, None, self.limits.gameplay, self.limits.inventory)
+        let mut action = self
+            .peer
+            .prepare_resource_action(current, None, self.limits.gameplay, self.limits.inventory)
             .map_err(publication_error)?;
         let result = if value.action == 3 {
             match {
-                let mut f = ResourceFields { host: &mut self.host, controlled: &mut self.controlled,
-                    locomotion: &mut self.locomotion, sequence: &mut self.sequence,
+                let mut f = ResourceFields {
+                    host: &mut self.host,
+                    controlled: &mut self.controlled,
+                    locomotion: &mut self.locomotion,
+                    sequence: &mut self.sequence,
                     visible: &mut self.visible,
-                    mapping: self.mapping, tool: self.tool, limits: self.limits,
-                    selected: self.selected };
+                    mapping: self.mapping,
+                    tool: self.tool,
+                    limits: self.limits,
+                    selected: self.selected,
+                };
                 let mut sink = ResourceSink::Nested(&mut action);
-                Self::controlled_effect_with(&mut f, &mut sink, ControlledEffect::Harvest {
-                    sequence: Some(value.sequence), target,
-                })
+                Self::controlled_effect_with(
+                    &mut f,
+                    &mut sink,
+                    ControlledEffect::Harvest {
+                        sequence: Some(value.sequence),
+                        target,
+                    },
+                )
             } {
                 Ok(action) => Ok(action.map(SliceOutcome::Broken)),
                 Err(GameplaySliceError::Controlled(
@@ -1211,7 +1458,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             });
         }
         self.apply_controlled_peer(
-            ironleaf_integration::peer_inventory::ControlledPeerInput::HandSwap { selected: self.selected },
+            ironleaf_integration::peer_inventory::ControlledPeerInput::HandSwap {
+                selected: self.selected,
+            },
         )?;
         Ok(GameplayReport::Action {
             sequence: 0,
@@ -1269,9 +1518,13 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 // Preserve count and current-menu projection checks and the
                 // original inventory-before-hit codec failure order.
                 self.count()?;
-                let stamp = self.controlled.as_ref()
+                let stamp = self
+                    .controlled
+                    .as_ref()
                     .ok_or(GameplaySliceError::Unsupported)?
-                    .binding.current().map_err(|_| GameplaySliceError::Mapping)?;
+                    .binding
+                    .current()
+                    .map_err(|_| GameplaySliceError::Mapping)?;
                 if stamp.state_id() != self.peer.inventory_state() {
                     return Err(GameplaySliceError::Mapping);
                 }
@@ -1284,17 +1537,26 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                             slots: *projection.slots(),
                             carried: projection.cursor(),
                         },
-                    }, self.limits.inventory,
-                ).map_err(GameplaySliceError::Inventory)?;
-                let hit = self
-                    .block_id(support)
-                    .map(|id| ironleaf_integration::peer_inventory::BlockProjection {
+                    },
+                    self.limits.inventory,
+                )
+                .map_err(GameplaySliceError::Inventory)?;
+                let hit = self.block_id(support).map(|id| {
+                    ironleaf_integration::peer_inventory::BlockProjection {
                         packed_position: value.packed_position,
                         state_id: id,
-                    });
-                let output = self.peer.prepare_controlled_current(
-                    stamp, &projection, hit, self.limits.gameplay, self.limits.inventory,
-                ).map_err(publication_error)?;
+                    }
+                });
+                let output = self
+                    .peer
+                    .prepare_controlled_current(
+                        stamp,
+                        &projection,
+                        hit,
+                        self.limits.gameplay,
+                        self.limits.inventory,
+                    )
+                    .map_err(publication_error)?;
                 self.sequence
                     .stage_receipt(value.sequence)
                     .map_err(GameplaySliceError::Sequence)?
@@ -1338,9 +1600,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .prepare_open_table(stamp)
             .map_err(|_| GameplaySliceError::Mapping)?;
         let next = publication.publication();
-        let output = self.peer.prepare_menu_open(
-            controlled.wire.0, next, &projection, self.limits.inventory,
-        ).map_err(publication_error)?;
+        let output = self
+            .peer
+            .prepare_menu_open(controlled.wire.0, next, &projection, self.limits.inventory)
+            .map_err(publication_error)?;
         let receipt = self
             .sequence
             .stage_receipt(sequence)

@@ -4,7 +4,11 @@ use super::*;
 fn placement_owner(capacity: u32, offhand_count: u32) -> Result<GameplaySlice, String> {
     placement_owner_seeded(capacity, offhand_count, 0)
 }
-fn placement_owner_seeded(capacity: u32, offhand_count: u32, seed: i32) -> Result<GameplaySlice, String> {
+fn placement_owner_seeded(
+    capacity: u32,
+    offhand_count: u32,
+    seed: i32,
+) -> Result<GameplaySlice, String> {
     let mut entries = Vec::new();
     for x in 0..16 {
         for z in 0..16 {
@@ -83,7 +87,8 @@ fn placement_owner_seeded(capacity: u32, offhand_count: u32, seed: i32) -> Resul
     let host =
         SliceHost::restore_resource_mode(parts, CONTEXT, configuration, Some((physics()?, 0)))
             .map_err(show)?;
-    let mut owner = GameplaySlice::new_resource_motion(host, mapping(), tool(), limits(), 1).map_err(show)?;
+    let mut owner =
+        GameplaySlice::new_resource_motion(host, mapping(), tool(), limits(), 1).map_err(show)?;
     let initial = drain(&mut owner);
     if seed != 0 {
         // Unpublished fixture setup: seed the one peer before any input,
@@ -96,7 +101,9 @@ fn placement_owner_seeded(capacity: u32, offhand_count: u32, seed: i32) -> Resul
         let mut content = full_inventory(&initial)?;
         content.state_id = seed;
         let peer = ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(None)
-            .map_err(show)?.initial_player(content, limits().inventory, limits().gameplay).map_err(show)?;
+            .map_err(show)?
+            .initial_player(content, limits().inventory, limits().gameplay)
+            .map_err(show)?;
         owner.peer = peer;
         drain(&mut owner);
     }
@@ -355,7 +362,10 @@ fn failed_offhand_output_preserves_pending_mining_history_drag_and_all_revisions
     assert!(send(&mut owner, ordinary(1, 3)?).is_err());
     assert_eq!(state(&owner)?, before);
     assert_eq!(progress(&owner)?.pending_finish(), pending);
-    assert_eq!(format!("{:?}", owner.peer.replay_history_observation()), history);
+    assert_eq!(
+        format!("{:?}", owner.peer.replay_history_observation()),
+        history
+    );
     assert_eq!(format!("{:?}", owner.peer.drag_observation()), drag);
     owner.limits = limits();
     // Current state127 fits exactly. Candidate state128 has a longer VarInt,
@@ -365,18 +375,28 @@ fn failed_offhand_output_preserves_pending_mining_history_drag_and_all_revisions
     assert_eq!(owner.inventory_state(), 127);
     let actor = owner.host().actor().map_err(show)?;
     let mut content = ironleaf_integration::peer_inventory::project_legacy_inventory(
-        owner.mapping(), owner.tool_projection(), actor.inventory, owner.host().cursor(),
-    ).map_err(show)?;
+        owner.mapping(),
+        owner.tool_projection(),
+        actor.inventory,
+        owner.host().cursor(),
+    )
+    .map_err(show)?;
     content.state_id = owner.inventory_state();
     let current_size = gameplay_inventory::encode_inventory_payload(
-        &InventoryPayload::Content(content), limits().inventory,
-    ).map_err(show)?.len();
+        &InventoryPayload::Content(content),
+        limits().inventory,
+    )
+    .map_err(show)?
+    .len();
     owner.limits.inventory.maximum_payload_bytes = current_size;
     let before = state(&owner)?;
     assert!(send(&mut owner, ordinary(1, 3)?).is_err());
     assert_eq!(state(&owner)?, before);
     assert_eq!(progress(&owner)?.pending_finish(), pending);
-    assert_eq!(format!("{:?}", owner.peer.replay_history_observation()), history);
+    assert_eq!(
+        format!("{:?}", owner.peer.replay_history_observation()),
+        history
+    );
     assert_eq!(format!("{:?}", owner.peer.drag_observation()), drag);
     owner.limits = limits();
     success(send(&mut owner, ordinary(1, 3)?).map_err(show)?)?;
@@ -404,10 +424,16 @@ fn max_wire_state_refuses_offhand_placement_without_losing_pending_custody() -> 
     let before = state(&owner)?;
     let history = format!("{:?}", owner.peer.replay_history_observation());
     let drag = format!("{:?}", owner.peer.drag_observation());
-    assert!(matches!(send(&mut owner, ordinary(1, 3)?), Err(GameplaySliceError::CounterOverflow)));
+    assert!(matches!(
+        send(&mut owner, ordinary(1, 3)?),
+        Err(GameplaySliceError::CounterOverflow)
+    ));
     assert_eq!(state(&owner)?, before);
     assert_eq!(progress(&owner)?.pending_finish(), pending);
-    assert_eq!(format!("{:?}", owner.peer.replay_history_observation()), history);
+    assert_eq!(
+        format!("{:?}", owner.peer.replay_history_observation()),
+        history
+    );
     assert_eq!(format!("{:?}", owner.peer.drag_observation()), drag);
     Ok(())
 }

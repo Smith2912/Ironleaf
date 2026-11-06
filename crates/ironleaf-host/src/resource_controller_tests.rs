@@ -309,7 +309,9 @@ fn state(owner: &GameplaySlice) -> Result<State, String> {
         ack: owner.pending_ack(),
         attempt: progress.attempt(),
         pending: owner.pending_teleport(),
-        outputs: owner.peer.queued_output_observation()
+        outputs: owner
+            .peer
+            .queued_output_observation()
             .iter()
             .map(|p| (p.id, p.as_bytes().to_vec()))
             .collect(),

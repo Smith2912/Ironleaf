@@ -1,16 +1,18 @@
 //! Lower private denial tests; ported original earned mining/pickup fixture.
 //! Source draft only: not host authority, native-client or persistence evidence.
 use super::*;
-use crate::{controlled_menu_binding::MenuBindingLimits, section_projection::StateMapping};
-use ironleaf_java::gameplay::GameplayLimits;
 use crate::{
     actors::ActorState,
     edit_owner::ChunkEditor,
     flat_initialization::FlatContext,
-    fractional_survival::{ControlledAction, ControlledMiningRules, ControlledSurvivalConfig, FractionalSurvival},
+    fractional_survival::{
+        ControlledAction, ControlledMiningRules, ControlledSurvivalConfig, FractionalSurvival,
+    },
     mining_progress::{MiningProgress, MiningTiming},
     survival_resources::{MaterialUnits, SurvivalResourceProfile},
 };
+use crate::{controlled_menu_binding::MenuBindingLimits, section_projection::StateMapping};
+use ironleaf_java::gameplay::GameplayLimits;
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_sim::{
     crafting::{RecipeRules, SurvivalItems},
@@ -161,55 +163,191 @@ fn earned_logs() -> Result<(FractionalSurvival, MiningProgress, i32), String> {
     Ok((owner, progress, sequence))
 }
 
-fn fixture() -> Result<(FractionalSurvival, HostPeerProtocol, ControlledMenuBinding, FiniteSurvivalBindings, MenuWireDeclaration), String> {
+fn fixture() -> Result<
+    (
+        FractionalSurvival,
+        HostPeerProtocol,
+        ControlledMenuBinding,
+        FiniteSurvivalBindings,
+        MenuWireDeclaration,
+    ),
+    String,
+> {
     let (mut owner, _, _) = earned_logs()?;
     // Real item is mined and picked up before being moved onto the cursor.
     click(&mut owner, 0, ClickButton::Left)?;
     let config = config()?;
-    let maps = core::array::from_fn::<_, 7, _>(|i| StateMapping { state: BlockState([0, 10, 11, 12, 13, 14, 99][i]), external_id: [0, 701, 702, 703, 704, 705, 706][i] });
-    let bindings = FiniteSurvivalBindings::new(config.profile(), [501, 502, 503, 504, 505, 506, 507], &maps).map_err(show)?;
+    let maps = core::array::from_fn::<_, 7, _>(|i| StateMapping {
+        state: BlockState([0, 10, 11, 12, 13, 14, 99][i]),
+        external_id: [0, 701, 702, 703, 704, 705, 706][i],
+    });
+    let bindings =
+        FiniteSurvivalBindings::new(config.profile(), [501, 502, 503, 504, 505, 506, 507], &maps)
+            .map_err(show)?;
     let binding = ControlledMenuBinding::new(MenuBindingLimits::default()).map_err(show)?;
     let stamp = binding.current().map_err(show)?;
     let view = owner.borrow_controlled_snapshot().map_err(show)?;
     let projection = bindings.project_current(&view).map_err(show)?;
     drop(view);
-    let mut peer = HostPeerInitialization::reserve(None).map_err(show)?.initial_controlled(stamp, &projection, InventoryLimits { maximum_payload_bytes: 512 }, GameplayLimits { maximum_payload_bytes: 64 }).map_err(show)?;
+    let mut peer = HostPeerInitialization::reserve(None)
+        .map_err(show)?
+        .initial_controlled(
+            stamp,
+            &projection,
+            InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
     while peer.pop_output().is_some() {}
     let wire = MenuWireDeclaration::new(2, 3, 4, 1).map_err(show)?;
     Ok((owner, peer, binding, bindings, wire))
 }
-fn request(state_id: i32, slot: i16, carried: Option<PredictedStack>, changed_mask: u64, changed: Option<PredictedStack>) -> InventoryRequest {
+fn request(
+    state_id: i32,
+    slot: i16,
+    carried: Option<PredictedStack>,
+    changed_mask: u64,
+    changed: Option<PredictedStack>,
+) -> InventoryRequest {
     let mut predicted_slots = [None; 46];
-    if changed_mask != 0 { predicted_slots[36] = changed; }
-    InventoryRequest { state_id, slot, button: 0, mode: 0, changed_slots: u8::from(changed_mask != 0), changed_mask, predicted_slots, carried, opaque_components: false }
+    if changed_mask != 0 {
+        predicted_slots[36] = changed;
+    }
+    InventoryRequest {
+        state_id,
+        slot,
+        button: 0,
+        mode: 0,
+        changed_slots: u8::from(changed_mask != 0),
+        changed_mask,
+        predicted_slots,
+        carried,
+        opaque_components: false,
+    }
 }
-fn invoke(owner: &mut FractionalSurvival, peer: &mut HostPeerProtocol, binding: &mut ControlledMenuBinding, bindings: &FiniteSurvivalBindings, wire: MenuWireDeclaration, input: ControlledPeerInput<'_>) -> Result<ControlledPeerTransition, ControlledPeerError> {
-    owner.apply_controlled_peer_inventory(peer, input, ControlledPeerContext { binding, bindings, wire, limits: InventoryLimits { maximum_payload_bytes: 512 }, tick: 2 })
+fn invoke(
+    owner: &mut FractionalSurvival,
+    peer: &mut HostPeerProtocol,
+    binding: &mut ControlledMenuBinding,
+    bindings: &FiniteSurvivalBindings,
+    wire: MenuWireDeclaration,
+    input: ControlledPeerInput<'_>,
+) -> Result<ControlledPeerTransition, ControlledPeerError> {
+    owner.apply_controlled_peer_inventory(
+        peer,
+        input,
+        ControlledPeerContext {
+            binding,
+            bindings,
+            wire,
+            limits: InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+            tick: 2,
+        },
+    )
 }
-fn state(owner: &FractionalSurvival, peer: &HostPeerProtocol, binding: &ControlledMenuBinding) -> Result<String, String> {
+fn state(
+    owner: &FractionalSurvival,
+    peer: &HostPeerProtocol,
+    binding: &ControlledMenuBinding,
+) -> Result<String, String> {
     let view = owner.borrow_controlled_snapshot().map_err(show)?;
-    Ok(format!("{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}", view.actor().inventory.slots(), view.menu().cursor(), view.table().cells(), owner.controlled_ground().map_err(show)?, owner.controlled_resources().map_err(show)?, binding.current().map_err(show)?, peer.state.inventory_clicks.stored, (peer.state.inventory_state, peer.state.queued)))
+    Ok(format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        view.actor().inventory.slots(),
+        view.menu().cursor(),
+        view.table().cells(),
+        owner.controlled_ground().map_err(show)?,
+        owner.controlled_resources().map_err(show)?,
+        binding.current().map_err(show)?,
+        peer.state.inventory_clicks.stored,
+        (peer.state.inventory_state, peer.state.queued)
+    ))
 }
 #[test]
-fn model_prepare_faults_keep_real_cursor_inventory_ledger_history_and_output() -> Result<(), String> {
-    for fault in [PrepareFault::Stale, PrepareFault::Overflow, PrepareFault::Allocation, PrepareFault::Revision] {
+fn model_prepare_faults_keep_real_cursor_inventory_ledger_history_and_output() -> Result<(), String>
+{
+    for fault in [
+        PrepareFault::Stale,
+        PrepareFault::Overflow,
+        PrepareFault::Allocation,
+        PrepareFault::Revision,
+    ] {
         let (mut owner, mut peer, mut binding, bindings, wire) = fixture()?;
-        let item = Some(PredictedStack { item_id: 501, count: 2, damage_hash: None });
+        let item = Some(PredictedStack {
+            item_id: 501,
+            count: 2,
+            damage_hash: None,
+        });
         let put = request(peer.inventory_state(), 36, None, 1u64 << 36, item);
-        assert!(matches!(invoke(&mut owner, &mut peer, &mut binding, &bindings, wire, ControlledPeerInput::Click(&put)).map_err(show)?, ControlledPeerTransition::Applied { .. }));
+        assert!(matches!(
+            invoke(
+                &mut owner,
+                &mut peer,
+                &mut binding,
+                &bindings,
+                wire,
+                ControlledPeerInput::Click(&put)
+            )
+            .map_err(show)?,
+            ControlledPeerTransition::Applied { .. }
+        ));
         while peer.pop_output().is_some() {}
         let pick = request(peer.inventory_state(), 36, item, 1u64 << 36, None);
-        assert!(matches!(invoke(&mut owner, &mut peer, &mut binding, &bindings, wire, ControlledPeerInput::Click(&pick)).map_err(show)?, ControlledPeerTransition::Applied { .. }));
+        assert!(matches!(
+            invoke(
+                &mut owner,
+                &mut peer,
+                &mut binding,
+                &bindings,
+                wire,
+                ControlledPeerInput::Click(&pick)
+            )
+            .map_err(show)?,
+            ControlledPeerTransition::Applied { .. }
+        ));
         while peer.pop_output().is_some() {}
-        assert!(owner.borrow_controlled_snapshot().map_err(show)?.menu().cursor().is_some());
+        assert!(
+            owner
+                .borrow_controlled_snapshot()
+                .map_err(show)?
+                .menu()
+                .cursor()
+                .is_some()
+        );
         assert!(peer.state.inventory_clicks.length > 0);
         let before = state(&owner, &peer, &binding)?;
         PREPARE_FAULT.with(|slot| slot.set(Some(fault)));
         let try_put = request(peer.inventory_state(), 36, None, 1u64 << 36, item);
-        assert!(matches!(invoke(&mut owner, &mut peer, &mut binding, &bindings, wire, ControlledPeerInput::Click(&try_put)), Err(ControlledPeerError::Inventory(_))));
+        assert!(matches!(
+            invoke(
+                &mut owner,
+                &mut peer,
+                &mut binding,
+                &bindings,
+                wire,
+                ControlledPeerInput::Click(&try_put)
+            ),
+            Err(ControlledPeerError::Inventory(_))
+        ));
         assert_eq!(state(&owner, &peer, &binding)?, before);
         PREPARE_FAULT.with(|slot| slot.set(Some(fault)));
-        assert!(matches!(invoke(&mut owner, &mut peer, &mut binding, &bindings, wire, ControlledPeerInput::HandSwap { selected: 0 }), Err(ControlledPeerError::Inventory(_))));
+        assert!(matches!(
+            invoke(
+                &mut owner,
+                &mut peer,
+                &mut binding,
+                &bindings,
+                wire,
+                ControlledPeerInput::HandSwap { selected: 0 }
+            ),
+            Err(ControlledPeerError::Inventory(_))
+        ));
         assert_eq!(state(&owner, &peer, &binding)?, before);
     }
     Ok(())
@@ -219,12 +357,40 @@ fn early_invalid_click_refuses_without_consuming_prepare_fault() -> Result<(), S
     let (mut owner, mut peer, mut binding, bindings, wire) = fixture()?;
     PREPARE_FAULT.with(|slot| slot.set(Some(PrepareFault::Stale)));
     let bad = request(peer.inventory_state(), 999, None, 0, None);
-    assert!(matches!(invoke(&mut owner, &mut peer, &mut binding, &bindings, wire, ControlledPeerInput::Click(&bad)).map_err(show)?, ControlledPeerTransition::Refused { reason: InventoryRefusal::UnsupportedMode, .. }));
+    assert!(matches!(
+        invoke(
+            &mut owner,
+            &mut peer,
+            &mut binding,
+            &bindings,
+            wire,
+            ControlledPeerInput::Click(&bad)
+        )
+        .map_err(show)?,
+        ControlledPeerTransition::Refused {
+            reason: InventoryRefusal::UnsupportedMode,
+            ..
+        }
+    ));
     while peer.pop_output().is_some() {}
     let before = state(&owner, &peer, &binding)?;
-    let item = Some(PredictedStack { item_id: 501, count: 2, damage_hash: None });
+    let item = Some(PredictedStack {
+        item_id: 501,
+        count: 2,
+        damage_hash: None,
+    });
     let good = request(peer.inventory_state(), 36, None, 1u64 << 36, item);
-    assert!(matches!(invoke(&mut owner, &mut peer, &mut binding, &bindings, wire, ControlledPeerInput::Click(&good)), Err(ControlledPeerError::Inventory(ControlledError::Stale))));
+    assert!(matches!(
+        invoke(
+            &mut owner,
+            &mut peer,
+            &mut binding,
+            &bindings,
+            wire,
+            ControlledPeerInput::Click(&good)
+        ),
+        Err(ControlledPeerError::Inventory(ControlledError::Stale))
+    ));
     assert_eq!(state(&owner, &peer, &binding)?, before);
     Ok(())
 }

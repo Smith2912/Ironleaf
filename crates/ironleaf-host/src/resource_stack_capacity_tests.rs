@@ -317,7 +317,10 @@ fn sixty_four_boundary_keeps_remainder_and_failed_output_or_forged_claims_keep_c
     assert_eq!(owner.inventory_state(), wire);
     assert_eq!(owner.accepted_inputs(), inputs);
     assert_eq!(owner.peer.replay_history_len(), history_len);
-    assert_eq!(format!("{:?}", owner.peer.replay_history_observation()), history);
+    assert_eq!(
+        format!("{:?}", owner.peer.replay_history_observation()),
+        history
+    );
     assert_eq!(owner.peer.queued_outputs(), 0);
     owner.limits = limits();
     assert!(matches!(

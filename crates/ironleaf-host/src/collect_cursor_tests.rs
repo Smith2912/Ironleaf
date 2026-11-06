@@ -258,7 +258,10 @@ fn collect_output_failure_retains_candidate_and_history_then_retry_commits_once(
         Err(GameplaySliceError::Inventory(_))
     ));
     assert_eq!(state(&owner)?, before);
-    assert_eq!(format!("{:?}", owner.peer.replay_history_observation()), history);
+    assert_eq!(
+        format!("{:?}", owner.peer.replay_history_observation()),
+        history
+    );
     owner.limits = limits();
     assert!(matches!(
         owner.trusted_payload(0x12, &bytes).map_err(show)?,

@@ -25,7 +25,8 @@ fn delayed_owner_seeded(tool_present: bool, seed: i32) -> Result<GameplaySlice, 
         SliceHost::restore_resource_mode(parts, CONTEXT, delayed_config()?, Some((physics()?, 0)))
             .map_err(show)?;
     if tool_present {
-        let mut owner = GameplaySlice::new_resource_motion(host, mapping(), tool(), limits(), 1).map_err(show)?;
+        let mut owner = GameplaySlice::new_resource_motion(host, mapping(), tool(), limits(), 1)
+            .map_err(show)?;
         let initial = drain(&mut owner);
         if seed != 0 {
             assert_eq!(owner.host().cursor(), None);
@@ -35,8 +36,11 @@ fn delayed_owner_seeded(tool_present: bool, seed: i32) -> Result<GameplaySlice, 
             assert_eq!(owner.queued_outputs(), 0);
             let mut content = full_inventory(&initial)?;
             content.state_id = seed;
-            owner.peer = ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(None)
-                .map_err(show)?.initial_player(content, limits().inventory, limits().gameplay).map_err(show)?;
+            owner.peer =
+                ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(None)
+                    .map_err(show)?
+                    .initial_player(content, limits().inventory, limits().gameplay)
+                    .map_err(show)?;
             drain(&mut owner);
         }
         Ok(owner)
@@ -139,8 +143,7 @@ fn delayed_output_preflight_failure_preserves_all_owners_for_one_exact_retry() -
     Ok(())
 }
 #[test]
-fn deferred_completion_counter_failure_preserves_pending_and_time()
--> Result<(), String> {
+fn deferred_completion_counter_failure_preserves_pending_and_time() -> Result<(), String> {
     let mut owner = delayed_owner_seeded(true, i32::MAX)?;
     early(&mut owner)?;
     advance(&mut owner, 4)?;

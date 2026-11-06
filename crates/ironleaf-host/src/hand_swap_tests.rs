@@ -286,7 +286,10 @@ fn failed_swap_preserves_real_click_history_and_drag_until_successful_publicatio
         Err(GameplaySliceError::Inventory(_))
     ));
     assert_eq!(state(&owner)?, before);
-    assert_eq!(format!("{:?}", owner.peer.replay_history_observation()), history);
+    assert_eq!(
+        format!("{:?}", owner.peer.replay_history_observation()),
+        history
+    );
     assert_eq!(format!("{:?}", owner.peer.drag_observation()), drag);
     owner.limits = limits();
     swap(&mut owner)?;

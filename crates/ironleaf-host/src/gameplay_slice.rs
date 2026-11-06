@@ -1,8 +1,7 @@
 //! Original trusted-host payload/model bridge. This is not network admission.
 //! Fixed payload handoff is not framing, socket delivery or authenticated send authority.
 use crate::controlled_menu_binding::{
-    ControlledMenuBinding, ControlledMenuPublication,
-    MenuBindingLimits,
+    ControlledMenuBinding, ControlledMenuPublication, MenuBindingLimits,
 };
 use crate::session_authority::{AuthorityError, OwnedSliceAuthority, SessionAuthority};
 use crate::slice::{NetworkRefusal, OperatorIntent, SliceHost, SliceOutcome};
@@ -13,29 +12,25 @@ use crate::{
     motion_ingress::MotionIngress,
     motion_transaction::{CurrentCorrection, MotionTransactionError},
 };
-use ironleaf_integration::fractional_survival::{
-    ControlledAction, ControlledMenuContext,
-};
+use ironleaf_integration::fractional_survival::{ControlledAction, ControlledMenuContext};
 use ironleaf_integration::{
     action_sequence::{ActionDecision, ActionSequence, SequenceError},
     fractional_survival::{FractionalError, FractionalFailure},
     teleport_pending::{MotionStamp, PendingTeleport, TeleportPending, TeleportPendingError},
 };
+#[cfg(test)]
+use ironleaf_java::gameplay_inventory::InventoryPayload;
 use ironleaf_java::{
     gameplay::{self, ClientboundGameplay, GameplayLimits, ServerboundGameplay},
-    gameplay_inventory::{
-        self, ContainerContent, ContainerSlot, InventoryLimits, InventoryStack,
-    },
+    gameplay_inventory::{self, ContainerContent, ContainerSlot, InventoryLimits, InventoryStack},
     packed_position, play_inventory_request,
     teleport::{self, TeleportAccept, TeleportCorrection, TeleportLimits, TeleportState},
 };
 use ironleaf_model::{BlockPos, BlockState};
 use ironleaf_sim::ground_locomotion::{GroundControls, GroundMotionError, GroundMotionState};
-use ironleaf_sim::inventory::{InventoryAction, InventoryLayout, ItemId, Stack};
 #[cfg(test)]
 use ironleaf_sim::inventory::Inventory;
-#[cfg(test)]
-use ironleaf_java::gameplay_inventory::InventoryPayload;
+use ironleaf_sim::inventory::{InventoryAction, InventoryLayout, ItemId, Stack};
 #[path = "resource_gameplay.rs"]
 mod resources;
 use resources::ActionTracking;
@@ -91,7 +86,9 @@ fn authority_inventory(error: AuthorityError) -> GameplaySliceError {
 
 // Legacy peer errors keep the original click-path error families; authority
 // errors are still mapped separately by `authority_inventory`.
-fn legacy_peer_error(error: ironleaf_integration::peer_inventory::LegacyPeerError) -> GameplaySliceError {
+fn legacy_peer_error(
+    error: ironleaf_integration::peer_inventory::LegacyPeerError,
+) -> GameplaySliceError {
     use ironleaf_integration::peer_inventory::LegacyPeerError as L;
     match error {
         L::Mapping => GameplaySliceError::Mapping,
@@ -102,7 +99,9 @@ fn legacy_peer_error(error: ironleaf_integration::peer_inventory::LegacyPeerErro
     }
 }
 
-fn publication_error(error: ironleaf_integration::peer_inventory::HostPublicationError) -> GameplaySliceError {
+fn publication_error(
+    error: ironleaf_integration::peer_inventory::HostPublicationError,
+) -> GameplaySliceError {
     use ironleaf_integration::peer_inventory::{HostPublicationError as H, PeerPlanError as P};
     match error {
         H::OutputPending => GameplaySliceError::OutputPending,
@@ -112,11 +111,20 @@ fn publication_error(error: ironleaf_integration::peer_inventory::HostPublicatio
         H::Plan(P::Gameplay(error)) => GameplaySliceError::Gameplay(error),
         H::Plan(P::Entity(error)) => GameplaySliceError::Entity(error),
         H::Plan(P::Teleport(error)) => GameplaySliceError::Teleport(error),
-        H::Plan(P::PayloadLimit | P::PacketLimit | P::InvalidCombination | P::Menu(_) | P::InvalidMenuDeclaration | P::RecoveryMismatch) => GameplaySliceError::Mapping,
+        H::Plan(
+            P::PayloadLimit
+            | P::PacketLimit
+            | P::InvalidCombination
+            | P::Menu(_)
+            | P::InvalidMenuDeclaration
+            | P::RecoveryMismatch,
+        ) => GameplaySliceError::Mapping,
     }
 }
 
-fn controlled_peer_error(error: ironleaf_integration::peer_inventory::ControlledPeerError) -> GameplaySliceError {
+fn controlled_peer_error(
+    error: ironleaf_integration::peer_inventory::ControlledPeerError,
+) -> GameplaySliceError {
     use ironleaf_integration::peer_inventory::ControlledPeerError as C;
     match error {
         C::Mapping => GameplaySliceError::Mapping,
@@ -158,7 +166,9 @@ pub const MAXIMUM_PIPELINED_INVENTORY_CLICKS: usize = 16;
 pub const MAXIMUM_INVENTORY_DRAG_TICKS: u64 = 200;
 pub const MAXIMUM_OWNED_INVENTORY_SLOTS: usize = 41;
 
-pub use ironleaf_integration::peer_inventory::{InventoryRefusal, InventoryRefusalRequest, InventoryStateRelation};
+pub use ironleaf_integration::peer_inventory::{
+    InventoryRefusal, InventoryRefusalRequest, InventoryStateRelation,
+};
 
 pub use ironleaf_integration::peer_inventory::{GameplayMapping, ToolProjection};
 #[derive(Debug, Clone, Copy)]
@@ -363,7 +373,6 @@ impl PreflightPacket {
         packet.length = encoded.as_bytes().len();
         Ok(packet)
     }
-
 }
 pub use ironleaf_integration::peer_inventory::EncodedPacket as OutputPacket;
 
@@ -371,11 +380,20 @@ pub use ironleaf_integration::peer_inventory::EncodedPacket as OutputPacket;
 #[derive(Debug, Clone, Copy)]
 pub struct MenuWireDeclaration(ironleaf_integration::peer_inventory::MenuWireDeclaration);
 impl MenuWireDeclaration {
-    pub fn new(open_clientbound: i32, close_clientbound: i32, close_serverbound: i32, table_menu_type: i32)
-        -> Result<Self, GameplaySliceError>
-    {
-        ironleaf_integration::peer_inventory::MenuWireDeclaration::new(open_clientbound, close_clientbound, close_serverbound, table_menu_type)
-            .map(Self).map_err(|_| GameplaySliceError::Mapping)
+    pub fn new(
+        open_clientbound: i32,
+        close_clientbound: i32,
+        close_serverbound: i32,
+        table_menu_type: i32,
+    ) -> Result<Self, GameplaySliceError> {
+        ironleaf_integration::peer_inventory::MenuWireDeclaration::new(
+            open_clientbound,
+            close_clientbound,
+            close_serverbound,
+            table_menu_type,
+        )
+        .map(Self)
+        .map_err(|_| GameplaySliceError::Mapping)
     }
 }
 #[derive(Debug)]
@@ -566,13 +584,16 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 .prepare_open_recovery(initial)
                 .map_err(|_| GameplaySliceError::Mapping)?;
             let finite_wire = wire.0;
-            let open = finite_wire.prepare_recovery_open(publication.publication())
+            let open = finite_wire
+                .prepare_recovery_open(publication.publication())
                 .map_err(|_| GameplaySliceError::Mapping)?;
             // This new connection is not visible yet; construction failure drops
             // metadata without changing the resident model or retained custody.
             publication.commit();
             Some(open)
-        } else { None };
+        } else {
+            None
+        };
         let owner = Self::build_mode(
             host,
             mapping,
@@ -614,19 +635,38 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         &mut self,
         input: ironleaf_integration::peer_inventory::ControlledPeerInput<'_>,
     ) -> Result<GameplayReport, GameplaySliceError> {
-        use ironleaf_integration::peer_inventory::{ControlledPeerContext, ControlledPeerTransition};
-        let controlled = self.controlled.as_mut().ok_or(GameplaySliceError::Unsupported)?;
-        let context = ControlledPeerContext {
-            binding: &mut controlled.binding, bindings: &controlled.bindings, wire: controlled.wire.0,
-            limits: self.limits.inventory, tick: self.locomotion.tick(),
+        use ironleaf_integration::peer_inventory::{
+            ControlledPeerContext, ControlledPeerTransition,
         };
-        let result = self.host.apply_controlled_peer_inventory(&mut self.peer, input, context)
-            .map_err(authority_inventory)?.map_err(controlled_peer_error)?;
-        if result.cancels_mining() { self.sequence.cancel_mining(); }
+        let controlled = self
+            .controlled
+            .as_mut()
+            .ok_or(GameplaySliceError::Unsupported)?;
+        let context = ControlledPeerContext {
+            binding: &mut controlled.binding,
+            bindings: &controlled.bindings,
+            wire: controlled.wire.0,
+            limits: self.limits.inventory,
+            tick: self.locomotion.tick(),
+        };
+        let result = self
+            .host
+            .apply_controlled_peer_inventory(&mut self.peer, input, context)
+            .map_err(authority_inventory)?
+            .map_err(controlled_peer_error)?;
+        if result.cancels_mining() {
+            self.sequence.cancel_mining();
+        }
         Ok(match result {
-            ControlledPeerTransition::Applied { state_id } => GameplayReport::InventoryApplied { state_id },
-            ControlledPeerTransition::Refused { state_id, reason } => GameplayReport::InventoryRefused { state_id, reason },
-            ControlledPeerTransition::DragCollected { targets } => GameplayReport::InventoryDragCollected { targets },
+            ControlledPeerTransition::Applied { state_id } => {
+                GameplayReport::InventoryApplied { state_id }
+            }
+            ControlledPeerTransition::Refused { state_id, reason } => {
+                GameplayReport::InventoryRefused { state_id, reason }
+            }
+            ControlledPeerTransition::DragCollected { targets } => {
+                GameplayReport::InventoryDragCollected { targets }
+            }
         })
     }
     pub(crate) fn close_packet_id(&self) -> i32 {
@@ -666,7 +706,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         mining: Option<ironleaf_integration::mining_progress::MiningProgress>,
         tool: Option<ToolProjection>,
     ) -> Result<Self, GameplaySliceError> {
-        Self::build_mode(host, mapping, limits, locomotion, mining, tool, None, None, 1)
+        Self::build_mode(
+            host, mapping, limits, locomotion, mining, tool, None, None, 1,
+        )
     }
     fn build_mode(
         host: A,
@@ -680,25 +722,43 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         player_entity: i32,
     ) -> Result<Self, GameplaySliceError> {
         Self::validate_mapping(&host, mapping)?;
-        let initialization = ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(recovery_open)
-            .map_err(publication_error)?;
+        let initialization =
+            ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(recovery_open)
+                .map_err(publication_error)?;
         Self::validate_initial_count(&host, mapping, tool, controlled.as_ref())?;
         // Prepare the complete initial output before creating the controller;
         // no empty/publicly reusable queue or replacement owner is exposed.
         let peer = if let Some(controlled) = &controlled {
-            let stamp = controlled.binding.current().map_err(|_| GameplaySliceError::Mapping)?;
-            let view = host.borrow_controlled_snapshot().map_err(authority_motion)?;
+            let stamp = controlled
+                .binding
+                .current()
+                .map_err(|_| GameplaySliceError::Mapping)?;
+            let view = host
+                .borrow_controlled_snapshot()
+                .map_err(authority_motion)?;
             let projection = if stamp.kind() == ControlledMenuKind::Recovery {
                 controlled.bindings.project_recovery_current(&view)
             } else {
                 controlled.bindings.project_current(&view)
-            }.map_err(|_| GameplaySliceError::Mapping)?;
+            }
+            .map_err(|_| GameplaySliceError::Mapping)?;
             drop(view);
-            initialization.initial_controlled(stamp, &projection, limits.inventory, limits.gameplay)
+            initialization
+                .initial_controlled(stamp, &projection, limits.inventory, limits.gameplay)
                 .map_err(publication_error)?
         } else {
-            let actor = host.actor().map_err(|_| GameplaySliceError::ActorUnavailable)?;
-            initialization.initial_legacy(mapping, tool, actor.inventory, host.cursor(), limits.inventory, limits.gameplay)
+            let actor = host
+                .actor()
+                .map_err(|_| GameplaySliceError::ActorUnavailable)?;
+            initialization
+                .initial_legacy(
+                    mapping,
+                    tool,
+                    actor.inventory,
+                    host.cursor(),
+                    limits.inventory,
+                    limits.gameplay,
+                )
                 .map_err(legacy_peer_error)?
         };
         let owner = Self {
@@ -735,13 +795,20 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         if let Some(controlled) = controlled {
             let actor = host.actor().map_err(authority_motion)?;
             if let Some(stack) = actor.inventory.slots()[0] {
-                controlled.bindings.stack(stack).map_err(|_| GameplaySliceError::Mapping)?;
+                controlled
+                    .bindings
+                    .stack(stack)
+                    .map_err(|_| GameplaySliceError::Mapping)?;
             }
             return Ok(());
         }
-        let actor = host.actor().map_err(|_| GameplaySliceError::ActorUnavailable)?;
+        let actor = host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?;
         let layout = Self::layout_for_slots(actor.inventory.slots().len())?;
-        if host.inventory_layout() != layout { return Err(GameplaySliceError::Mapping); }
+        if host.inventory_layout() != layout {
+            return Err(GameplaySliceError::Mapping);
+        }
         if let Some(stack) = actor.inventory.slots()[0] {
             Self::project_stack(mapping, tool, Some(stack))?;
         }
@@ -1010,14 +1077,33 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             return Err(GameplaySliceError::Unsupported);
         };
         let wire = ironleaf_integration::peer_inventory::LegacyWireContext {
-            mapping: self.mapping, tool: self.tool, limits: self.limits.inventory, tick: self.locomotion.tick(),
+            mapping: self.mapping,
+            tool: self.tool,
+            limits: self.limits.inventory,
+            tick: self.locomotion.tick(),
         };
-        match self.host.apply_legacy_peer_inventory(&mut self.peer, &mut self.visible, input, wire)
-            .map_err(authority_inventory)?.map_err(legacy_peer_error)? {
-            ironleaf_integration::peer_inventory::LegacyInventoryTransition::Applied { state_id } => Ok(GameplayReport::InventoryApplied { state_id }),
-            ironleaf_integration::peer_inventory::LegacyInventoryTransition::DropApplied { state_id } => { self.sequence.cancel_mining(); Ok(GameplayReport::InventoryApplied { state_id }) },
-            ironleaf_integration::peer_inventory::LegacyInventoryTransition::Refused { state_id, reason } => Ok(GameplayReport::InventoryRefused { state_id, reason }),
-            ironleaf_integration::peer_inventory::LegacyInventoryTransition::DragCollected { targets } => Ok(GameplayReport::InventoryDragCollected { targets }),
+        match self
+            .host
+            .apply_legacy_peer_inventory(&mut self.peer, &mut self.visible, input, wire)
+            .map_err(authority_inventory)?
+            .map_err(legacy_peer_error)?
+        {
+            ironleaf_integration::peer_inventory::LegacyInventoryTransition::Applied {
+                state_id,
+            } => Ok(GameplayReport::InventoryApplied { state_id }),
+            ironleaf_integration::peer_inventory::LegacyInventoryTransition::DropApplied {
+                state_id,
+            } => {
+                self.sequence.cancel_mining();
+                Ok(GameplayReport::InventoryApplied { state_id })
+            }
+            ironleaf_integration::peer_inventory::LegacyInventoryTransition::Refused {
+                state_id,
+                reason,
+            } => Ok(GameplayReport::InventoryRefused { state_id, reason }),
+            ironleaf_integration::peer_inventory::LegacyInventoryTransition::DragCollected {
+                targets,
+            } => Ok(GameplayReport::InventoryDragCollected { targets }),
         }
     }
     /// Explicit listener tick only: a maximum receipt sequence, never success.
@@ -1031,7 +1117,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .host
             .prepare_current_correction(&mut self.teleport, self.rotation, intent)
             .map_err(authority_motion)?;
-        let publication = self.peer.prepare_correction(candidate.pending()).map_err(publication_error)?;
+        let publication = self
+            .peer
+            .prepare_correction(candidate.pending())
+            .map_err(publication_error)?;
         let (_encoded_canary, pending) = candidate.commit();
         if let Locomotion::Motion(ingress) = &mut self.locomotion {
             ingress.clear_horizontal();
@@ -1243,11 +1332,20 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 self.transact_inventory(InventoryAction::Close)?;
             } else {
                 let wire = ironleaf_integration::peer_inventory::LegacyWireContext {
-                    mapping: self.mapping, tool: self.tool, limits: self.limits.inventory, tick: self.locomotion.tick(),
+                    mapping: self.mapping,
+                    tool: self.tool,
+                    limits: self.limits.inventory,
+                    tick: self.locomotion.tick(),
                 };
-                self.host.apply_legacy_peer_inventory(
-                    &mut self.peer, &mut self.visible, ironleaf_integration::peer_inventory::LegacyInventoryInput::Close, wire,
-                ).map_err(authority_inventory)?.map_err(legacy_peer_error)?;
+                self.host
+                    .apply_legacy_peer_inventory(
+                        &mut self.peer,
+                        &mut self.visible,
+                        ironleaf_integration::peer_inventory::LegacyInventoryInput::Close,
+                        wire,
+                    )
+                    .map_err(authority_inventory)?
+                    .map_err(legacy_peer_error)?;
             }
             self.close_pending = false;
             if let Locomotion::Motion(ingress) = &mut self.locomotion {
@@ -1364,9 +1462,14 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         } else {
             None
         };
-        let publication = self.peer.prepare_motion_tick(
-            receipt, correction.as_ref().map(|candidate| candidate.pending()), self.limits.gameplay,
-        ).map_err(publication_error)?;
+        let publication = self
+            .peer
+            .prepare_motion_tick(
+                receipt,
+                correction.as_ref().map(|candidate| candidate.pending()),
+                self.limits.gameplay,
+            )
+            .map_err(publication_error)?;
         // Everything fallible is complete; model and peer are exclusively borrowed.
         movement.commit();
         if receipt.is_some() {
@@ -1389,7 +1492,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             }
         }
         let emitted = publication.is_some();
-        if let Some(publication) = publication { publication.publish(); }
+        if let Some(publication) = publication {
+            publication.publish();
+        }
         Ok(emitted)
     }
     pub fn tick(&mut self) -> Result<bool, GameplaySliceError> {
@@ -1450,11 +1555,20 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 self.transact_inventory(InventoryAction::Close)?;
             } else {
                 let wire = ironleaf_integration::peer_inventory::LegacyWireContext {
-                    mapping: self.mapping, tool: self.tool, limits: self.limits.inventory, tick: self.locomotion.tick(),
+                    mapping: self.mapping,
+                    tool: self.tool,
+                    limits: self.limits.inventory,
+                    tick: self.locomotion.tick(),
                 };
-                self.host.apply_legacy_peer_inventory(
-                    &mut self.peer, &mut self.visible, ironleaf_integration::peer_inventory::LegacyInventoryInput::Close, wire,
-                ).map_err(authority_inventory)?.map_err(legacy_peer_error)?;
+                self.host
+                    .apply_legacy_peer_inventory(
+                        &mut self.peer,
+                        &mut self.visible,
+                        ironleaf_integration::peer_inventory::LegacyInventoryInput::Close,
+                        wire,
+                    )
+                    .map_err(authority_inventory)?
+                    .map_err(legacy_peer_error)?;
             }
             self.close_pending = false;
             self.locomotion
@@ -1470,7 +1584,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 .map_err(GameplaySliceError::GroundMotion)?;
             return Ok(false);
         };
-        let publication = self.peer.prepare_acknowledgement(sequence, self.limits.gameplay)
+        let publication = self
+            .peer
+            .prepare_acknowledgement(sequence, self.limits.gameplay)
             .map_err(publication_error)?;
         self.locomotion
             .ground_mut()?
@@ -1535,7 +1651,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             )
             .map_err(GameplaySliceError::Pending)?;
         let pending = candidate.pending();
-        let publication = self.peer.prepare_correction(pending).map_err(publication_error)?;
+        let publication = self
+            .peer
+            .prepare_correction(pending)
+            .map_err(publication_error)?;
         candidate.commit();
         publication.publish();
         Ok(pending.id())
@@ -1593,7 +1712,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             )
             .map_err(GameplaySliceError::Pending)?;
         let pending = candidate.pending();
-        let publication = self.peer.prepare_correction(pending).map_err(publication_error)?;
+        let publication = self
+            .peer
+            .prepare_correction(pending)
+            .map_err(publication_error)?;
         let result = match value.position {
             Some(position) => {
                 let tick = self.locomotion.tick();
@@ -1687,7 +1809,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let position = self.host.position();
         let rotation = self.rotation;
         // The separate legacy route always carries zero velocity.
-        let publication = self.peer.prepare_legacy_replacement(replacement_id, position, rotation)
+        let publication = self
+            .peer
+            .prepare_legacy_replacement(replacement_id, position, rotation)
             .map_err(publication_error)?;
         let candidate = self
             .teleport
@@ -1800,30 +1924,57 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             Err(error) => Err(error),
         };
         let current_id = self.block_id(target);
-        let current = current_id.map(|state_id| ironleaf_integration::peer_inventory::BlockProjection {
-            packed_position: value.packed_position, state_id,
-        });
+        let current =
+            current_id.map(
+                |state_id| ironleaf_integration::peer_inventory::BlockProjection {
+                    packed_position: value.packed_position,
+                    state_id,
+                },
+            );
         let success = ironleaf_integration::peer_inventory::BlockProjection {
-            packed_position: value.packed_position, state_id: self.mapping.default_id,
+            packed_position: value.packed_position,
+            state_id: self.mapping.default_id,
         };
         if let Some(block) = current {
-            ironleaf_integration::peer_inventory::preflight_block_update(block, self.limits.gameplay).map_err(publication_error)?;
+            ironleaf_integration::peer_inventory::preflight_block_update(
+                block,
+                self.limits.gameplay,
+            )
+            .map_err(publication_error)?;
         }
-        ironleaf_integration::peer_inventory::preflight_block_update(success, self.limits.gameplay).map_err(publication_error)?;
+        ironleaf_integration::peer_inventory::preflight_block_update(success, self.limits.gameplay)
+            .map_err(publication_error)?;
         if let Err(error) = decision {
             let inventory = if value.action >= 4 {
-                let state = self.peer.next_inventory_state().map_err(publication_error)?;
+                let state = self
+                    .peer
+                    .next_inventory_state()
+                    .map_err(publication_error)?;
                 self.count()?;
-                let actor = self.host.actor().map_err(|_| GameplaySliceError::ActorUnavailable)?;
+                let actor = self
+                    .host
+                    .actor()
+                    .map_err(|_| GameplaySliceError::ActorUnavailable)?;
                 let mut content = ironleaf_integration::peer_inventory::project_legacy_inventory(
-                    self.mapping, self.tool, actor.inventory, self.host.cursor(),
-                ).map_err(legacy_peer_error)?;
+                    self.mapping,
+                    self.tool,
+                    actor.inventory,
+                    self.host.cursor(),
+                )
+                .map_err(legacy_peer_error)?;
                 content.state_id = state;
                 Some(content)
             } else {
                 None
             };
-            let publication = self.peer.prepare_action_refusal(current, inventory, self.limits.gameplay, self.limits.inventory)
+            let publication = self
+                .peer
+                .prepare_action_refusal(
+                    current,
+                    inventory,
+                    self.limits.gameplay,
+                    self.limits.inventory,
+                )
                 .map_err(publication_error)?;
             self.sequence
                 .stage_receipt(value.sequence)
@@ -1852,7 +2003,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         if value.action != 2
             && (current_id.is_none() || (value.action == 0 && (!in_reach || !in_action_boundary)))
         {
-            let publication = self.peer.prepare_legacy_block_action(current, success, self.limits.gameplay)
+            let publication = self
+                .peer
+                .prepare_legacy_block_action(current, success, self.limits.gameplay)
                 .map_err(publication_error)?;
             self.sequence
                 .stage_receipt(value.sequence)
@@ -1866,7 +2019,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         }
         let removes_support =
             self.footprint_overlaps(target) && f64::from(target.y) + 1.0 == self.host.position()[1];
-        let publication = self.peer.prepare_legacy_block_action(current, success, self.limits.gameplay)
+        let publication = self
+            .peer
+            .prepare_legacy_block_action(current, success, self.limits.gameplay)
             .map_err(publication_error)?;
         let candidate = self
             .sequence
@@ -1930,17 +2085,46 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         {
             // Retained26.3 control facts:4 drops all,5 drops one. Menu THROW
             // buttons have a separate mapping and cannot select this policy.
-            use ironleaf_integration::peer_inventory::{HeldDropKind, LegacyInventoryInput, LegacyInventoryTransition, LegacyWireContext};
-            let wire = LegacyWireContext { mapping: self.mapping, tool: self.tool, limits: self.limits.inventory, tick: self.locomotion.tick() };
-            let result = self.host.apply_legacy_peer_inventory(
-                &mut self.peer, &mut self.visible,
-                LegacyInventoryInput::HeldDrop { selected: self.selected, kind: if value.action == 4 { HeldDropKind::Stack } else { HeldDropKind::One } }, wire,
-            ).map_err(authority_inventory)?.map_err(legacy_peer_error)?;
+            use ironleaf_integration::peer_inventory::{
+                HeldDropKind, LegacyInventoryInput, LegacyInventoryTransition, LegacyWireContext,
+            };
+            let wire = LegacyWireContext {
+                mapping: self.mapping,
+                tool: self.tool,
+                limits: self.limits.inventory,
+                tick: self.locomotion.tick(),
+            };
+            let result = self
+                .host
+                .apply_legacy_peer_inventory(
+                    &mut self.peer,
+                    &mut self.visible,
+                    LegacyInventoryInput::HeldDrop {
+                        selected: self.selected,
+                        kind: if value.action == 4 {
+                            HeldDropKind::Stack
+                        } else {
+                            HeldDropKind::One
+                        },
+                    },
+                    wire,
+                )
+                .map_err(authority_inventory)?
+                .map_err(legacy_peer_error)?;
             let report = match result {
-                LegacyInventoryTransition::Applied { state_id } => GameplayReport::InventoryApplied { state_id },
-                LegacyInventoryTransition::DropApplied { state_id } => { self.sequence.cancel_mining(); GameplayReport::InventoryApplied { state_id } },
-                LegacyInventoryTransition::Refused { state_id, reason } => GameplayReport::InventoryRefused { state_id, reason },
-                LegacyInventoryTransition::DragCollected { targets } => GameplayReport::InventoryDragCollected { targets },
+                LegacyInventoryTransition::Applied { state_id } => {
+                    GameplayReport::InventoryApplied { state_id }
+                }
+                LegacyInventoryTransition::DropApplied { state_id } => {
+                    self.sequence.cancel_mining();
+                    GameplayReport::InventoryApplied { state_id }
+                }
+                LegacyInventoryTransition::Refused { state_id, reason } => {
+                    GameplayReport::InventoryRefused { state_id, reason }
+                }
+                LegacyInventoryTransition::DragCollected { targets } => {
+                    GameplayReport::InventoryDragCollected { targets }
+                }
             };
             return Ok(GameplayReport::Action {
                 sequence: 0,
@@ -1962,14 +2146,22 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             // This original inventory owner prepares the conserved swap and
             // encodes its complete snapshot before committing any custody.
             let wire = ironleaf_integration::peer_inventory::LegacyWireContext {
-                mapping: self.mapping, tool: self.tool, limits: self.limits.inventory,
+                mapping: self.mapping,
+                tool: self.tool,
+                limits: self.limits.inventory,
                 tick: self.locomotion.tick(),
             };
-            self.host.apply_legacy_peer_inventory(
-                &mut self.peer, &mut self.visible,
-                ironleaf_integration::peer_inventory::LegacyInventoryInput::HandSwap { selected: self.selected },
-                wire,
-            ).map_err(authority_inventory)?.map_err(legacy_peer_error)?;
+            self.host
+                .apply_legacy_peer_inventory(
+                    &mut self.peer,
+                    &mut self.visible,
+                    ironleaf_integration::peer_inventory::LegacyInventoryInput::HandSwap {
+                        selected: self.selected,
+                    },
+                    wire,
+                )
+                .map_err(authority_inventory)?
+                .map_err(legacy_peer_error)?;
             self.sequence.cancel_mining();
             return Ok(GameplayReport::Action {
                 sequence: 0,
@@ -2005,28 +2197,53 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             // A stale/mismatched control receives only current block correction.
             // Its failure changes neither custody nor any receipt/actor/world.
             if let Some(id) = self.block_id(target) {
-                self.peer.prepare_block_update(value.packed_position, id, self.limits.gameplay)
-                    .map_err(publication_error)?.publish();
+                self.peer
+                    .prepare_block_update(value.packed_position, id, self.limits.gameplay)
+                    .map_err(publication_error)?
+                    .publish();
             }
             return Ok(GameplayReport::Action {
                 sequence: 0,
                 result: Err(ActionRefusal::Sequence(refusal)),
             });
         }
-        let state = self.peer.next_inventory_state().map_err(publication_error)?;
-        self.count()?;
-        let actor = self.host.actor().map_err(|_| GameplaySliceError::ActorUnavailable)?;
-        let mut inventory = ironleaf_integration::peer_inventory::project_legacy_inventory(
-            self.mapping, self.tool, actor.inventory, self.host.cursor(),
-        ).map_err(legacy_peer_error)?;
-        inventory.state_id = state;
-        ironleaf_integration::peer_inventory::preflight_legacy_inventory(&inventory, self.limits.inventory)
+        let state = self
+            .peer
+            .next_inventory_state()
             .map_err(publication_error)?;
-        let current = self.block_id(target).map(|state_id| ironleaf_integration::peer_inventory::BlockProjection {
-            packed_position: value.packed_position, state_id,
+        self.count()?;
+        let actor = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?;
+        let mut inventory = ironleaf_integration::peer_inventory::project_legacy_inventory(
+            self.mapping,
+            self.tool,
+            actor.inventory,
+            self.host.cursor(),
+        )
+        .map_err(legacy_peer_error)?;
+        inventory.state_id = state;
+        ironleaf_integration::peer_inventory::preflight_legacy_inventory(
+            &inventory,
+            self.limits.inventory,
+        )
+        .map_err(publication_error)?;
+        let current = self.block_id(target).map(|state_id| {
+            ironleaf_integration::peer_inventory::BlockProjection {
+                packed_position: value.packed_position,
+                state_id,
+            }
         });
-        self.peer.prepare_action_refusal(current, Some(inventory), self.limits.gameplay, self.limits.inventory)
-            .map_err(publication_error)?.publish();
+        self.peer
+            .prepare_action_refusal(
+                current,
+                Some(inventory),
+                self.limits.gameplay,
+                self.limits.inventory,
+            )
+            .map_err(publication_error)?
+            .publish();
         Ok(GameplayReport::Action {
             sequence: 0,
             result: Err(ActionRefusal::Sequence(SequenceError::UnsupportedAction)),
@@ -2069,11 +2286,35 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let packed = adjacent.and_then(|p| packed_position::pack(p.x, p.y, p.z).ok());
         let hit_id = self.block_id(hit);
         let adjacent_id = adjacent.and_then(|p| self.block_id(p));
-        let hit_packet = hit_id.map(|state_id| ironleaf_integration::peer_inventory::BlockProjection { packed_position: value.packed_position, state_id });
-        let actual_packet = packed.zip(adjacent_id).map(|(packed_position, state_id)| ironleaf_integration::peer_inventory::BlockProjection { packed_position, state_id });
-        let success_packet = packed.map(|packed_position| ironleaf_integration::peer_inventory::BlockProjection { packed_position, state_id: self.mapping.fill_id });
-        for block in [hit_packet, actual_packet, success_packet].into_iter().flatten() {
-            ironleaf_integration::peer_inventory::preflight_block_update(block, self.limits.gameplay).map_err(publication_error)?;
+        let hit_packet =
+            hit_id.map(
+                |state_id| ironleaf_integration::peer_inventory::BlockProjection {
+                    packed_position: value.packed_position,
+                    state_id,
+                },
+            );
+        let actual_packet = packed.zip(adjacent_id).map(|(packed_position, state_id)| {
+            ironleaf_integration::peer_inventory::BlockProjection {
+                packed_position,
+                state_id,
+            }
+        });
+        let success_packet =
+            packed.map(
+                |packed_position| ironleaf_integration::peer_inventory::BlockProjection {
+                    packed_position,
+                    state_id: self.mapping.fill_id,
+                },
+            );
+        for block in [hit_packet, actual_packet, success_packet]
+            .into_iter()
+            .flatten()
+        {
+            ironleaf_integration::peer_inventory::preflight_block_update(
+                block,
+                self.limits.gameplay,
+            )
+            .map_err(publication_error)?;
         }
         let selected_count = self.count()?;
         let resource_mode = self.host.resource_config().is_some();
@@ -2097,23 +2338,39 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let count = source_stack
             .filter(|stack| stack.item() == self.mapping.item && stack.wear().is_none())
             .map_or(0, Stack::count);
-        let next_state = self.peer.next_inventory_state().map_err(publication_error)?;
+        let next_state = self
+            .peer
+            .next_inventory_state()
+            .map_err(publication_error)?;
         use ironleaf_integration::peer_inventory::PlacementInventory;
         let current_slot = if self.tool.is_some()
             || (value.hand == 1 && self.host.inventory_layout().offhand_slot().is_some())
         {
             let mut content = ironleaf_integration::peer_inventory::project_legacy_inventory(
-                self.mapping, self.tool, actor.inventory, self.host.cursor(),
-            ).map_err(legacy_peer_error)?;
+                self.mapping,
+                self.tool,
+                actor.inventory,
+                self.host.cursor(),
+            )
+            .map_err(legacy_peer_error)?;
             content.state_id = self.peer.inventory_state();
             PlacementInventory::Content(content)
         } else {
             PlacementInventory::Slot(ContainerSlot {
-                state_id: self.peer.inventory_state(), slot: 36 + i16::from(self.selected),
-                stack: (selected_count != 0).then_some(InventoryStack { count: selected_count, item_id: self.mapping.item_id, damage: None }),
+                state_id: self.peer.inventory_state(),
+                slot: 36 + i16::from(self.selected),
+                stack: (selected_count != 0).then_some(InventoryStack {
+                    count: selected_count,
+                    item_id: self.mapping.item_id,
+                    damage: None,
+                }),
             })
         };
-        ironleaf_integration::peer_inventory::preflight_placement_inventory(&current_slot, self.limits.inventory).map_err(publication_error)?;
+        ironleaf_integration::peer_inventory::preflight_placement_inventory(
+            &current_slot,
+            self.limits.inventory,
+        )
+        .map_err(publication_error)?;
         // Complete tool/resource success uses the actual prepared inventory.
         // Generic and hand-only success retain their existing slot projection.
         let success_inventory = if complete_resource {
@@ -2121,10 +2378,19 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         } else {
             let count = selected_count.saturating_sub(1);
             let inventory = PlacementInventory::Slot(ContainerSlot {
-                state_id: next_state, slot: 36 + i16::from(self.selected),
-                stack: (count != 0).then_some(InventoryStack { count, item_id: self.mapping.item_id, damage: None }),
+                state_id: next_state,
+                slot: 36 + i16::from(self.selected),
+                stack: (count != 0).then_some(InventoryStack {
+                    count,
+                    item_id: self.mapping.item_id,
+                    damage: None,
+                }),
             });
-            ironleaf_integration::peer_inventory::preflight_placement_inventory(&inventory, self.limits.inventory).map_err(publication_error)?;
+            ironleaf_integration::peer_inventory::preflight_placement_inventory(
+                &inventory,
+                self.limits.inventory,
+            )
+            .map_err(publication_error)?;
             inventory
         };
         let refusal = if source_slot.is_none() {
@@ -2166,42 +2432,73 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             let PlacementInventory::Content(current) = current_slot else {
                 return Err(GameplaySliceError::Mapping);
             };
-            let publication = self.peer.prepare_resource_placement(
-                hit_packet, success_packet, actual_packet, current,
-                self.limits.gameplay, self.limits.inventory,
-            ).map_err(publication_error)?;
+            let publication = self
+                .peer
+                .prepare_resource_placement(
+                    hit_packet,
+                    success_packet,
+                    actual_packet,
+                    current,
+                    self.limits.gameplay,
+                    self.limits.inventory,
+                )
+                .map_err(publication_error)?;
             if let Some(error) = refusal {
                 candidate.commit();
-                self.sequence.invalidate_world(self.host.editor().revision());
+                self.sequence
+                    .invalidate_world(self.host.editor().revision());
                 publication.publish_refusal();
-                return Ok(GameplayReport::Action { sequence: value.sequence, result: Err(error) });
+                return Ok(GameplayReport::Action {
+                    sequence: value.sequence,
+                    result: Err(error),
+                });
             }
             match self.host.prepare_resource_placement(
-                actor_revision, world_revision, placement_target, self.mapping.default_state,
+                actor_revision,
+                world_revision,
+                placement_target,
+                self.mapping.default_state,
                 source_slot.ok_or(GameplaySliceError::Mapping)?,
             ) {
                 Ok(prepared) => {
-                    let publication = publication.refine_success(mapping, tool, prepared.inventory(), cursor)
+                    let publication = publication
+                        .refine_success(mapping, tool, prepared.inventory(), cursor)
                         .map_err(legacy_peer_error)?;
                     let outcome = prepared.commit();
                     candidate.commit();
-                    self.sequence.invalidate_world(self.host.editor().revision());
+                    self.sequence
+                        .invalidate_world(self.host.editor().revision());
                     publication.publish_success();
-                    return Ok(GameplayReport::Action { sequence: value.sequence, result: Ok(Some(SliceOutcome::Placed(outcome))) });
+                    return Ok(GameplayReport::Action {
+                        sequence: value.sequence,
+                        result: Ok(Some(SliceOutcome::Placed(outcome))),
+                    });
                 }
                 Err(error) => {
                     let failure = ActionRefusal::Model(authority_legacy_failure(error, position));
                     candidate.commit();
-                    self.sequence.invalidate_world(self.host.editor().revision());
+                    self.sequence
+                        .invalidate_world(self.host.editor().revision());
                     publication.publish_refusal();
-                    return Ok(GameplayReport::Action { sequence: value.sequence, result: Err(failure) });
+                    return Ok(GameplayReport::Action {
+                        sequence: value.sequence,
+                        result: Err(failure),
+                    });
                 }
             }
         }
-        let publication = self.peer.prepare_placement(
-            hit_packet, success_packet, actual_packet, success_inventory, current_slot,
-            self.limits.gameplay, self.limits.inventory,
-        ).map_err(publication_error)?;
+        let publication = self
+            .peer
+            .prepare_placement(
+                hit_packet,
+                success_packet,
+                actual_packet,
+                success_inventory,
+                current_slot,
+                self.limits.gameplay,
+                self.limits.inventory,
+            )
+            .map_err(publication_error)?;
         let result = match refusal {
             Some(error) => Err(error),
             None if resource_mode => match self.host.prepare_resource_placement(
@@ -2239,7 +2536,11 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         candidate.commit();
         self.sequence
             .invalidate_world(self.host.editor().revision());
-        if changed { publication.publish_success(); } else { publication.publish_refusal(); }
+        if changed {
+            publication.publish_success();
+        } else {
+            publication.publish_refusal();
+        }
         Ok(GameplayReport::Action {
             sequence: value.sequence,
             result,
@@ -2248,13 +2549,27 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     fn use_item(&mut self, value: gameplay::UseItem) -> Result<GameplayReport, GameplaySliceError> {
         if self.controlled.is_some() {
             self.count()?;
-            let stamp = self.controlled.as_ref().ok_or(GameplaySliceError::Unsupported)?
-                .binding.current().map_err(|_| GameplaySliceError::Mapping)?;
-            if stamp.state_id() != self.peer.inventory_state() { return Err(GameplaySliceError::Mapping); }
+            let stamp = self
+                .controlled
+                .as_ref()
+                .ok_or(GameplaySliceError::Unsupported)?
+                .binding
+                .current()
+                .map_err(|_| GameplaySliceError::Mapping)?;
+            if stamp.state_id() != self.peer.inventory_state() {
+                return Err(GameplaySliceError::Mapping);
+            }
             let projection = self.controlled_projection()?;
-            let publication = self.peer.prepare_controlled_current(
-                stamp, &projection, None, self.limits.gameplay, self.limits.inventory,
-            ).map_err(publication_error)?;
+            let publication = self
+                .peer
+                .prepare_controlled_current(
+                    stamp,
+                    &projection,
+                    None,
+                    self.limits.gameplay,
+                    self.limits.inventory,
+                )
+                .map_err(publication_error)?;
             self.sequence
                 .stage_receipt(value.sequence)
                 .map_err(GameplaySliceError::Sequence)?
@@ -2267,13 +2582,24 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         }
         // No usable item behavior exists in this milestone. Preencode complete
         // correction before receipt state: finite rotation is not movement.
-        self.peer.next_inventory_state().map_err(publication_error)?;
+        self.peer
+            .next_inventory_state()
+            .map_err(publication_error)?;
         self.count()?;
-        let actor = self.host.actor().map_err(|_| GameplaySliceError::ActorUnavailable)?;
+        let actor = self
+            .host
+            .actor()
+            .map_err(|_| GameplaySliceError::ActorUnavailable)?;
         let content = ironleaf_integration::peer_inventory::project_legacy_inventory(
-            self.mapping, self.tool, actor.inventory, self.host.cursor(),
-        ).map_err(legacy_peer_error)?;
-        let publication = self.peer.prepare_unsupported_item_use(content, self.limits.inventory)
+            self.mapping,
+            self.tool,
+            actor.inventory,
+            self.host.cursor(),
+        )
+        .map_err(legacy_peer_error)?;
+        let publication = self
+            .peer
+            .prepare_unsupported_item_use(content, self.limits.inventory)
             .map_err(publication_error)?;
         self.sequence
             .stage_receipt(value.sequence)
@@ -2346,29 +2672,52 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             }
             let report = if self.controlled.is_some() {
                 let input = if self.close_pending {
-                    ironleaf_integration::peer_inventory::ControlledPeerInput::DeferredClose(&request)
+                    ironleaf_integration::peer_inventory::ControlledPeerInput::DeferredClose(
+                        &request,
+                    )
                 } else {
                     ironleaf_integration::peer_inventory::ControlledPeerInput::Click(&request)
                 };
                 self.apply_controlled_peer(input)?
             } else {
                 {
-                    use ironleaf_integration::peer_inventory::{LegacyInventoryInput, LegacyInventoryTransition, LegacyWireContext};
+                    use ironleaf_integration::peer_inventory::{
+                        LegacyInventoryInput, LegacyInventoryTransition, LegacyWireContext,
+                    };
                     let wire = LegacyWireContext {
-                        mapping: self.mapping, tool: self.tool,
-                        limits: self.limits.inventory, tick: self.locomotion.tick(),
+                        mapping: self.mapping,
+                        tool: self.tool,
+                        limits: self.limits.inventory,
+                        tick: self.locomotion.tick(),
                     };
                     let deferred = self.close_pending;
-                    let input = if deferred { LegacyInventoryInput::DeferredClose(&request) }
-                        else { LegacyInventoryInput::Click(&request) };
-                    let result = self.host.apply_legacy_peer_inventory(&mut self.peer, &mut self.visible, input, wire)
-                        .map_err(authority_inventory)?.map_err(legacy_peer_error)?;
-                    if deferred { self.close_pending = false; }
+                    let input = if deferred {
+                        LegacyInventoryInput::DeferredClose(&request)
+                    } else {
+                        LegacyInventoryInput::Click(&request)
+                    };
+                    let result = self
+                        .host
+                        .apply_legacy_peer_inventory(&mut self.peer, &mut self.visible, input, wire)
+                        .map_err(authority_inventory)?
+                        .map_err(legacy_peer_error)?;
+                    if deferred {
+                        self.close_pending = false;
+                    }
                     match result {
-                        LegacyInventoryTransition::Applied { state_id } => GameplayReport::InventoryApplied { state_id },
-                        LegacyInventoryTransition::DropApplied { state_id } => { self.sequence.cancel_mining(); GameplayReport::InventoryApplied { state_id } },
-                        LegacyInventoryTransition::Refused { state_id, reason } => GameplayReport::InventoryRefused { state_id, reason },
-                        LegacyInventoryTransition::DragCollected { targets } => GameplayReport::InventoryDragCollected { targets },
+                        LegacyInventoryTransition::Applied { state_id } => {
+                            GameplayReport::InventoryApplied { state_id }
+                        }
+                        LegacyInventoryTransition::DropApplied { state_id } => {
+                            self.sequence.cancel_mining();
+                            GameplayReport::InventoryApplied { state_id }
+                        }
+                        LegacyInventoryTransition::Refused { state_id, reason } => {
+                            GameplayReport::InventoryRefused { state_id, reason }
+                        }
+                        LegacyInventoryTransition::DragCollected { targets } => {
+                            GameplayReport::InventoryDragCollected { targets }
+                        }
                     }
                 }
             };
@@ -2400,14 +2749,39 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 self.close_pending = true;
                 GameplayReport::InventoryCloseDeferred
             } else if self.controlled.is_none() {
-                use ironleaf_integration::peer_inventory::{LegacyInventoryInput, LegacyInventoryTransition, LegacyWireContext};
-                let wire = LegacyWireContext { mapping: self.mapping, tool: self.tool, limits: self.limits.inventory, tick: self.locomotion.tick() };
-                match self.host.apply_legacy_peer_inventory(&mut self.peer, &mut self.visible, LegacyInventoryInput::Close, wire)
-                    .map_err(authority_inventory)?.map_err(legacy_peer_error)? {
-                    LegacyInventoryTransition::Applied { state_id } => GameplayReport::InventoryApplied { state_id },
-                    LegacyInventoryTransition::DropApplied { state_id } => { self.sequence.cancel_mining(); GameplayReport::InventoryApplied { state_id } },
-                    LegacyInventoryTransition::Refused { state_id, reason } => GameplayReport::InventoryRefused { state_id, reason },
-                    LegacyInventoryTransition::DragCollected { targets } => GameplayReport::InventoryDragCollected { targets },
+                use ironleaf_integration::peer_inventory::{
+                    LegacyInventoryInput, LegacyInventoryTransition, LegacyWireContext,
+                };
+                let wire = LegacyWireContext {
+                    mapping: self.mapping,
+                    tool: self.tool,
+                    limits: self.limits.inventory,
+                    tick: self.locomotion.tick(),
+                };
+                match self
+                    .host
+                    .apply_legacy_peer_inventory(
+                        &mut self.peer,
+                        &mut self.visible,
+                        LegacyInventoryInput::Close,
+                        wire,
+                    )
+                    .map_err(authority_inventory)?
+                    .map_err(legacy_peer_error)?
+                {
+                    LegacyInventoryTransition::Applied { state_id } => {
+                        GameplayReport::InventoryApplied { state_id }
+                    }
+                    LegacyInventoryTransition::DropApplied { state_id } => {
+                        self.sequence.cancel_mining();
+                        GameplayReport::InventoryApplied { state_id }
+                    }
+                    LegacyInventoryTransition::Refused { state_id, reason } => {
+                        GameplayReport::InventoryRefused { state_id, reason }
+                    }
+                    LegacyInventoryTransition::DragCollected { targets } => {
+                        GameplayReport::InventoryDragCollected { targets }
+                    }
                 }
             } else {
                 self.transact_inventory(InventoryAction::Close)?
@@ -2439,7 +2813,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 ServerboundGameplay::Move(value) => self.movement(value)?,
                 ServerboundGameplay::SelectedSlot(slot) => {
                     let selected = slot as u8;
-                    let publication = self.peer.prepare_selected(selected, self.limits.inventory)
+                    let publication = self
+                        .peer
+                        .prepare_selected(selected, self.limits.inventory)
                         .map_err(publication_error)?;
                     self.sequence.select(selected)?;
                     self.selected = selected;

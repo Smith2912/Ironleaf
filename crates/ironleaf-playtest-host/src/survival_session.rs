@@ -1000,9 +1000,20 @@ mod connection_authority {
             peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
             input: ironleaf_integration::peer_inventory::ControlledPeerInput<'_>,
             context: ironleaf_integration::peer_inventory::ControlledPeerContext<'_>,
-        ) -> Result<Result<ironleaf_integration::peer_inventory::ControlledPeerTransition, ironleaf_integration::peer_inventory::ControlledPeerError>, AE> {
+        ) -> Result<
+            Result<
+                ironleaf_integration::peer_inventory::ControlledPeerTransition,
+                ironleaf_integration::peer_inventory::ControlledPeerError,
+            >,
+            AE,
+        > {
             self.check_mutation()?;
-            Ok(SliceHost::apply_controlled_peer_inventory(self.host_mut(), peer, input, context))
+            Ok(SliceHost::apply_controlled_peer_inventory(
+                self.host_mut(),
+                peer,
+                input,
+                context,
+            ))
         }
         fn apply_legacy_peer_inventory(
             &mut self,
@@ -1010,7 +1021,13 @@ mod connection_authority {
             _visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
             _input: ironleaf_integration::peer_inventory::LegacyInventoryInput<'_>,
             _wire: ironleaf_integration::peer_inventory::LegacyWireContext,
-        ) -> Result<Result<ironleaf_integration::peer_inventory::LegacyInventoryTransition, ironleaf_integration::peer_inventory::LegacyPeerError>, AE> {
+        ) -> Result<
+            Result<
+                ironleaf_integration::peer_inventory::LegacyInventoryTransition,
+                ironleaf_integration::peer_inventory::LegacyPeerError,
+            >,
+            AE,
+        > {
             self.check_mutation()?;
             Err(AE::Mode)
         }

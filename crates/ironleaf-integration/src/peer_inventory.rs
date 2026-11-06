@@ -6,13 +6,20 @@ mod drop;
 #[cfg(test)]
 #[path = "peer_inventory_history_tests.rs"]
 mod history_tests;
-pub use controlled::{ControlledPeerContext, ControlledPeerError, ControlledPeerInput, ControlledPeerTransition};
-pub use drop::{DropPostEffect, DropTransition, PreparedVisibility, VisibilityError, VisibleItems};
-use ironleaf_model::BlockState;
-use ironleaf_sim::inventory::{DistributionPolicy, DistributionTargets, InventoryAction, InventorySource, ItemId, Stack};
 use crate::controlled_menu_binding::ControlledContainerIdentity;
 use crate::fractional_survival::{ControlledAction, ControlledRequest};
-pub use crate::peer_publication::{BlockProjection, EncodedPacket, GroundDelta, MenuWireDeclaration, PickupGround, PlacementInventory, PlanError as PeerPlanError, RecoveryOpen, SpawnProjection};
+pub use crate::peer_publication::{
+    BlockProjection, EncodedPacket, GroundDelta, MenuWireDeclaration, PickupGround,
+    PlacementInventory, PlanError as PeerPlanError, RecoveryOpen, SpawnProjection,
+};
+pub use controlled::{
+    ControlledPeerContext, ControlledPeerError, ControlledPeerInput, ControlledPeerTransition,
+};
+pub use drop::{DropPostEffect, DropTransition, PreparedVisibility, VisibilityError, VisibleItems};
+use ironleaf_model::BlockState;
+use ironleaf_sim::inventory::{
+    DistributionPolicy, DistributionTargets, InventoryAction, InventorySource, ItemId, Stack,
+};
 
 const MAXIMUM_PIPELINED_INVENTORY_CLICKS: usize = 16;
 const MAXIMUM_OWNED_INVENTORY_SLOTS: usize = 41;
@@ -217,7 +224,6 @@ struct InventoryDrag {
 // Intent grows by one small token, never by the complete replay history.
 const _: () = assert!(core::mem::size_of::<InventoryDrag>() <= 256);
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PeerStateError {
     AllocationCapacity,
@@ -259,9 +265,14 @@ impl HostPeerInitialization {
 
     fn complete(self, state: i32, plan: crate::peer_publication::PacketPlan) -> HostPeerProtocol {
         let mut peer = PeerState {
-            inventory_state: state, inventory_clicks: self.history, inventory_drag: None,
-            outbox: [crate::peer_publication::EncodedPacket::EMPTY; 8], queued: 0,
-            last_refusal: None, last_refusal_request: None, refusals: 0,
+            inventory_state: state,
+            inventory_clicks: self.history,
+            inventory_drag: None,
+            outbox: [crate::peer_publication::EncodedPacket::EMPTY; 8],
+            queued: 0,
+            last_refusal: None,
+            last_refusal_request: None,
+            refusals: 0,
         };
         let packets = plan.packets();
         peer.outbox[..packets.len()].copy_from_slice(packets);
@@ -270,18 +281,26 @@ impl HostPeerInitialization {
     }
 
     pub fn initial_legacy(
-        self, mapping: GameplayMapping, tool: Option<ToolProjection>,
-        inventory: &ironleaf_sim::inventory::Inventory, cursor: Option<Stack>,
+        self,
+        mapping: GameplayMapping,
+        tool: Option<ToolProjection>,
+        inventory: &ironleaf_sim::inventory::Inventory,
+        cursor: Option<Stack>,
         inventory_limits: ironleaf_java::gameplay_inventory::InventoryLimits,
         gameplay_limits: ironleaf_java::gameplay::GameplayLimits,
     ) -> Result<HostPeerProtocol, LegacyPeerError> {
         if self.recovery.is_some() {
-            return Err(LegacyPeerError::Publication(HostPublicationError::Plan(PeerPlanError::RecoveryMismatch)));
+            return Err(LegacyPeerError::Publication(HostPublicationError::Plan(
+                PeerPlanError::RecoveryMismatch,
+            )));
         }
         let content = legacy_snapshot(mapping, tool, 0, inventory, cursor)?;
         let plan = crate::peer_publication::PacketPlan::initial(
-            &crate::peer_publication::InitialContent::Player(content), inventory_limits, gameplay_limits,
-        ).map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+            &crate::peer_publication::InitialContent::Player(content),
+            inventory_limits,
+            gameplay_limits,
+        )
+        .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
         Ok(self.complete(0, plan))
     }
 
@@ -296,13 +315,17 @@ impl HostPeerInitialization {
         }
         let state = content.state_id;
         let plan = crate::peer_publication::PacketPlan::initial(
-            &crate::peer_publication::InitialContent::Player(content), inventory_limits, gameplay_limits,
-        ).map_err(HostPublicationError::Plan)?;
+            &crate::peer_publication::InitialContent::Player(content),
+            inventory_limits,
+            gameplay_limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
         Ok(self.complete(state, plan))
     }
 
     pub fn initial_controlled(
-        mut self, stamp: crate::controlled_menu_binding::ControlledMenuPublication,
+        mut self,
+        stamp: crate::controlled_menu_binding::ControlledMenuPublication,
         projection: &crate::survival_projection::ControlledMenuProjection,
         inventory_limits: ironleaf_java::gameplay_inventory::InventoryLimits,
         gameplay_limits: ironleaf_java::gameplay::GameplayLimits,
@@ -313,17 +336,29 @@ impl HostPeerInitialization {
             return Err(HostPublicationError::Plan(PeerPlanError::RecoveryMismatch));
         }
         let content = ironleaf_java::gameplay_inventory::ContainerContentEnvelope {
-            container_id: stamp.container_id(), content: ironleaf_java::gameplay_inventory::ContainerContent {
-                state_id: stamp.state_id(), slots: *projection.slots(), carried: projection.cursor(),
+            container_id: stamp.container_id(),
+            content: ironleaf_java::gameplay_inventory::ContainerContent {
+                state_id: stamp.state_id(),
+                slots: *projection.slots(),
+                carried: projection.cursor(),
             },
         };
         let plan = if let Some(open) = self.recovery.take() {
-            crate::peer_publication::PacketPlan::initial_with_recovery(open, stamp, &content, inventory_limits, gameplay_limits)
+            crate::peer_publication::PacketPlan::initial_with_recovery(
+                open,
+                stamp,
+                &content,
+                inventory_limits,
+                gameplay_limits,
+            )
         } else {
             crate::peer_publication::PacketPlan::initial(
-                &crate::peer_publication::InitialContent::Controlled(content), inventory_limits, gameplay_limits,
+                &crate::peer_publication::InitialContent::Controlled(content),
+                inventory_limits,
+                gameplay_limits,
             )
-        }.map_err(HostPublicationError::Plan)?;
+        }
+        .map_err(HostPublicationError::Plan)?;
         Ok(self.complete(stamp.state_id(), plan))
     }
 }
@@ -359,18 +394,35 @@ pub struct PreparedResourcePlacement<'a> {
 }
 impl<'a> PreparedResourcePlacement<'a> {
     pub fn refine_success(
-        mut self, mapping: GameplayMapping, tool: Option<ToolProjection>,
-        inventory: &ironleaf_sim::inventory::Inventory, cursor: Option<Stack>,
+        mut self,
+        mapping: GameplayMapping,
+        tool: Option<ToolProjection>,
+        inventory: &ironleaf_sim::inventory::Inventory,
+        cursor: Option<Stack>,
     ) -> Result<PreparedHostPlacement<'a>, LegacyPeerError> {
         let content = legacy_snapshot(mapping, tool, self.success_state, inventory, cursor)?;
         let plan = crate::peer_publication::PacketPlan::placement_success(
-            self.hit, self.success, &PlacementInventory::Content(content), self.gameplay_limits, self.inventory_limits,
-        ).map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+            self.hit,
+            self.success,
+            &PlacementInventory::Content(content),
+            self.gameplay_limits,
+            self.inventory_limits,
+        )
+        .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
         self.plans.replace_success(plan);
-        Ok(PreparedHostPlacement { peer: self.peer, plans: self.plans, success_state: self.success_state })
+        Ok(PreparedHostPlacement {
+            peer: self.peer,
+            plans: self.plans,
+            success_state: self.success_state,
+        })
     }
     pub fn publish_refusal(self) {
-        PreparedHostPublication { peer: self.peer, plan: self.plans.refusal(), inventory_transition: None }.publish();
+        PreparedHostPublication {
+            peer: self.peer,
+            plan: self.plans.refusal(),
+            inventory_transition: None,
+        }
+        .publish();
     }
 }
 
@@ -383,11 +435,21 @@ pub struct PreparedLegacyBlockAction<'a> {
 }
 impl PreparedLegacyBlockAction<'_> {
     pub fn publish_success(self) {
-        PreparedHostPublication { peer: self.peer, plan: self.success, inventory_transition: None }.publish();
+        PreparedHostPublication {
+            peer: self.peer,
+            plan: self.success,
+            inventory_transition: None,
+        }
+        .publish();
     }
     pub fn publish_refusal(self) {
         if let Some(plan) = self.refused {
-            PreparedHostPublication { peer: self.peer, plan, inventory_transition: None }.publish();
+            PreparedHostPublication {
+                peer: self.peer,
+                plan,
+                inventory_transition: None,
+            }
+            .publish();
         }
     }
 }
@@ -419,7 +481,9 @@ impl PreparedResourceChild<'_> {
         self.peer.inventory_drag = None;
         if let Some((state, reset_history)) = self.inventory_transition {
             self.peer.inventory_state = state;
-            if reset_history { *self.peer.inventory_clicks = InventoryClickHistory::EMPTY; }
+            if reset_history {
+                *self.peer.inventory_clicks = InventoryClickHistory::EMPTY;
+            }
         }
         // A controlled content bundle can be a real publication even when the
         // model reports no block event; record the install, not the report.
@@ -429,7 +493,10 @@ impl PreparedResourceChild<'_> {
 
 impl<'peer> PreparedResourceAction<'peer> {
     pub fn next_inventory_state(&self) -> Result<i32, HostPublicationError> {
-        self.peer.inventory_state.checked_add(1).ok_or(HostPublicationError::CounterOverflow)
+        self.peer
+            .inventory_state
+            .checked_add(1)
+            .ok_or(HostPublicationError::CounterOverflow)
     }
     pub fn prepare_harvest<'op>(
         &'op mut self,
@@ -439,15 +506,34 @@ impl<'peer> PreparedResourceAction<'peer> {
         gameplay_limits: ironleaf_java::gameplay::GameplayLimits,
         inventory_limits: ironleaf_java::gameplay_inventory::InventoryLimits,
     ) -> Result<PreparedResourceChild<'op>, HostPublicationError> {
-        if self.published { return Err(HostPublicationError::OutputPending); }
+        if self.published {
+            return Err(HostPublicationError::OutputPending);
+        }
         let next = if let Some(content) = inventory.as_mut() {
-            let next = self.peer.inventory_state.checked_add(1).ok_or(HostPublicationError::CounterOverflow)?;
+            let next = self
+                .peer
+                .inventory_state
+                .checked_add(1)
+                .ok_or(HostPublicationError::CounterOverflow)?;
             content.state_id = next;
             Some(next)
-        } else { None };
-        let plan = crate::peer_publication::PacketPlan::harvest(block, inventory.as_ref(), drop, gameplay_limits, inventory_limits)
-            .map_err(HostPublicationError::Plan)?;
-        Ok(PreparedResourceChild { peer: &mut *self.peer, published: &mut self.published, plan, inventory_transition: next.map(|state| (state, false)) })
+        } else {
+            None
+        };
+        let plan = crate::peer_publication::PacketPlan::harvest(
+            block,
+            inventory.as_ref(),
+            drop,
+            gameplay_limits,
+            inventory_limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
+        Ok(PreparedResourceChild {
+            peer: &mut *self.peer,
+            published: &mut self.published,
+            plan,
+            inventory_transition: next.map(|state| (state, false)),
+        })
     }
 
     pub fn prepare_controlled_effect<'op>(
@@ -459,36 +545,71 @@ impl<'peer> PreparedResourceAction<'peer> {
         gameplay_limits: ironleaf_java::gameplay::GameplayLimits,
         inventory_limits: ironleaf_java::gameplay_inventory::InventoryLimits,
     ) -> Result<PreparedResourceChild<'op>, HostPublicationError> {
-        if self.published { return Err(HostPublicationError::OutputPending); }
+        if self.published {
+            return Err(HostPublicationError::OutputPending);
+        }
         let content = ironleaf_java::gameplay_inventory::ContainerContentEnvelope {
             container_id: stamp.container_id(),
             content: ironleaf_java::gameplay_inventory::ContainerContent {
-                state_id: stamp.state_id(), slots: *projection.slots(), carried: projection.cursor(),
+                state_id: stamp.state_id(),
+                slots: *projection.slots(),
+                carried: projection.cursor(),
             },
         };
-        let plan = crate::peer_publication::PacketPlan::controlled_effect(&content, block, ground, gameplay_limits, inventory_limits)
-            .map_err(HostPublicationError::Plan)?;
-        Ok(PreparedResourceChild { peer: &mut *self.peer, published: &mut self.published, plan, inventory_transition: Some((stamp.state_id(), true)) })
+        let plan = crate::peer_publication::PacketPlan::controlled_effect(
+            &content,
+            block,
+            ground,
+            gameplay_limits,
+            inventory_limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
+        Ok(PreparedResourceChild {
+            peer: &mut *self.peer,
+            published: &mut self.published,
+            plan,
+            inventory_transition: Some((stamp.state_id(), true)),
+        })
     }
 
     fn finish(self, refused: bool) {
-        if self.published { return; }
+        if self.published {
+            return;
+        }
         let plan = if refused { self.refused } else { self.accepted };
-        if plan.packets().is_empty() { return; }
+        if plan.packets().is_empty() {
+            return;
+        }
         PreparedHostPublication {
-            peer: self.peer, plan,
+            peer: self.peer,
+            plan,
             inventory_transition: self.fallback_state.map(|state| (state, false)),
-        }.publish();
+        }
+        .publish();
     }
-    pub fn finish_accepted(self) { self.finish(false); }
-    pub fn finish_refused(self) { self.finish(true); }
+    pub fn finish_accepted(self) {
+        self.finish(false);
+    }
+    pub fn finish_refused(self) {
+        self.finish(true);
+    }
 }
 impl PreparedHostPlacement<'_> {
     pub fn publish_success(self) {
-        PreparedHostPublication { peer: self.peer, plan: self.plans.success(), inventory_transition: Some((self.success_state, false)) }.publish();
+        PreparedHostPublication {
+            peer: self.peer,
+            plan: self.plans.success(),
+            inventory_transition: Some((self.success_state, false)),
+        }
+        .publish();
     }
     pub fn publish_refusal(self) {
-        PreparedHostPublication { peer: self.peer, plan: self.plans.refusal(), inventory_transition: None }.publish();
+        PreparedHostPublication {
+            peer: self.peer,
+            plan: self.plans.refusal(),
+            inventory_transition: None,
+        }
+        .publish();
     }
 }
 impl PreparedHostPublication<'_> {
@@ -522,13 +643,31 @@ impl HostPeerProtocol {
         success: BlockProjection,
         limits: ironleaf_java::gameplay::GameplayLimits,
     ) -> Result<PreparedLegacyBlockAction<'_>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
         // Original source encodes the current correction before the success.
-        let refused = current.map(|block| crate::peer_publication::PacketPlan::block_update(block.packed_position, block.state_id, limits))
-            .transpose().map_err(HostPublicationError::Plan)?;
-        let success = crate::peer_publication::PacketPlan::block_update(success.packed_position, success.state_id, limits)
+        let refused = current
+            .map(|block| {
+                crate::peer_publication::PacketPlan::block_update(
+                    block.packed_position,
+                    block.state_id,
+                    limits,
+                )
+            })
+            .transpose()
             .map_err(HostPublicationError::Plan)?;
-        Ok(PreparedLegacyBlockAction { peer: &mut self.state, success, refused })
+        let success = crate::peer_publication::PacketPlan::block_update(
+            success.packed_position,
+            success.state_id,
+            limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
+        Ok(PreparedLegacyBlockAction {
+            peer: &mut self.state,
+            success,
+            refused,
+        })
     }
     /// Prevalidate both resource-action fallback outcomes while retaining the
     /// sole peer borrow for a possible nested harvest publication.
@@ -539,23 +678,49 @@ impl HostPeerProtocol {
         gameplay_limits: ironleaf_java::gameplay::GameplayLimits,
         inventory_limits: ironleaf_java::gameplay_inventory::InventoryLimits,
     ) -> Result<PreparedResourceAction<'_>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
         if let Some(block) = block {
-            crate::peer_publication::PacketPlan::block_update(block.packed_position, block.state_id, gameplay_limits)
-                .map_err(HostPublicationError::Plan)?;
+            crate::peer_publication::PacketPlan::block_update(
+                block.packed_position,
+                block.state_id,
+                gameplay_limits,
+            )
+            .map_err(HostPublicationError::Plan)?;
         }
         let fallback_state = if let Some(content) = inventory.as_mut() {
-            let next = self.state.inventory_state.checked_add(1).ok_or(HostPublicationError::CounterOverflow)?;
+            let next = self
+                .state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(HostPublicationError::CounterOverflow)?;
             content.state_id = next;
             Some(next)
-        } else { None };
+        } else {
+            None
+        };
         let accepted = crate::peer_publication::PacketPlan::action_refusal(
-            None, inventory.as_ref(), gameplay_limits, inventory_limits,
-        ).map_err(HostPublicationError::Plan)?;
+            None,
+            inventory.as_ref(),
+            gameplay_limits,
+            inventory_limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
         let refused = crate::peer_publication::PacketPlan::action_refusal(
-            block, inventory.as_ref(), gameplay_limits, inventory_limits,
-        ).map_err(HostPublicationError::Plan)?;
-        Ok(PreparedResourceAction { peer: &mut self.state, accepted, refused, fallback_state, published: false })
+            block,
+            inventory.as_ref(),
+            gameplay_limits,
+            inventory_limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
+        Ok(PreparedResourceAction {
+            peer: &mut self.state,
+            accepted,
+            refused,
+            fallback_state,
+            published: false,
+        })
     }
 
     /// The host has decoded a close while correction is pending; the close
@@ -573,7 +738,10 @@ impl HostPeerProtocol {
     }
 
     pub fn next_inventory_state(&self) -> Result<i32, HostPublicationError> {
-        self.state.inventory_state.checked_add(1).ok_or(HostPublicationError::CounterOverflow)
+        self.state
+            .inventory_state
+            .checked_add(1)
+            .ok_or(HostPublicationError::CounterOverflow)
     }
 
     pub fn has_active_drag(&self) -> bool {
@@ -630,10 +798,14 @@ impl HostPeerProtocol {
         selected: u8,
         limits: ironleaf_java::gameplay_inventory::InventoryLimits,
     ) -> Result<PreparedHostPublication<'_>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
         let plan = crate::peer_publication::PacketPlan::selected(selected, limits)
             .map_err(HostPublicationError::Plan)?;
-        self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)
+        self.state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)
     }
 
     /// Prepare the exact already-staged pending teleport correction.
@@ -641,11 +813,19 @@ impl HostPeerProtocol {
         &mut self,
         pending: crate::teleport_pending::PendingTeleport,
     ) -> Result<PreparedHostPublication<'_>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
         let plan = crate::peer_publication::PacketPlan::correction(
-            pending.id(), pending.position(), pending.rotation(), pending.velocity(),
-        ).map_err(HostPublicationError::Plan)?;
-        self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)
+            pending.id(),
+            pending.position(),
+            pending.rotation(),
+            pending.velocity(),
+        )
+        .map_err(HostPublicationError::Plan)?;
+        self.state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)
     }
 
     /// Legacy replacement corrections carry the server's position and zero velocity.
@@ -655,10 +835,15 @@ impl HostPeerProtocol {
         position: [f64; 3],
         rotation: [f32; 2],
     ) -> Result<PreparedHostPublication<'_>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
-        let plan = crate::peer_publication::PacketPlan::correction(id, position, rotation, [0.0; 3])
-            .map_err(HostPublicationError::Plan)?;
-        self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
+        let plan =
+            crate::peer_publication::PacketPlan::correction(id, position, rotation, [0.0; 3])
+                .map_err(HostPublicationError::Plan)?;
+        self.state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)
     }
 
     pub fn prepare_acknowledgement(
@@ -666,10 +851,14 @@ impl HostPeerProtocol {
         sequence: i32,
         limits: ironleaf_java::gameplay::GameplayLimits,
     ) -> Result<PreparedHostPublication<'_>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
         let plan = crate::peer_publication::PacketPlan::acknowledgement(sequence, limits)
             .map_err(HostPublicationError::Plan)?;
-        self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)
+        self.state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)
     }
 
     /// A motion tick without output does not install an empty plan and thus
@@ -680,7 +869,9 @@ impl HostPeerProtocol {
         correction: Option<crate::teleport_pending::PendingTeleport>,
         limits: ironleaf_java::gameplay::GameplayLimits,
     ) -> Result<Option<PreparedHostPublication<'_>>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
         if acknowledgement.is_none() && correction.is_none() {
             return Ok(None);
         }
@@ -690,9 +881,13 @@ impl HostPeerProtocol {
             rotation: pending.rotation(),
             velocity: pending.velocity(),
         });
-        let plan = crate::peer_publication::PacketPlan::motion_tick(acknowledgement, correction, limits)
-            .map_err(HostPublicationError::Plan)?;
-        self.state.reserve(plan).map(Some).map_err(|_| HostPublicationError::OutputPending)
+        let plan =
+            crate::peer_publication::PacketPlan::motion_tick(acknowledgement, correction, limits)
+                .map_err(HostPublicationError::Plan)?;
+        self.state
+            .reserve(plan)
+            .map(Some)
+            .map_err(|_| HostPublicationError::OutputPending)
     }
 
     pub fn prepare_block_update(
@@ -701,10 +896,15 @@ impl HostPeerProtocol {
         state_id: i32,
         limits: ironleaf_java::gameplay::GameplayLimits,
     ) -> Result<PreparedHostPublication<'_>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
-        let plan = crate::peer_publication::PacketPlan::block_update(packed_position, state_id, limits)
-            .map_err(HostPublicationError::Plan)?;
-        self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
+        let plan =
+            crate::peer_publication::PacketPlan::block_update(packed_position, state_id, limits)
+                .map_err(HostPublicationError::Plan)?;
+        self.state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)
     }
 
     /// Prepare both placement outcomes before the checked host mutation. The
@@ -722,7 +922,10 @@ impl HostPeerProtocol {
         if self.state.queued != 0 {
             return Err(HostPublicationError::OutputPending);
         }
-        let next = self.state.inventory_state.checked_add(1)
+        let next = self
+            .state
+            .inventory_state
+            .checked_add(1)
             .ok_or(HostPublicationError::CounterOverflow)?;
         match &mut success_inventory {
             PlacementInventory::Content(content) => content.state_id = next,
@@ -733,28 +936,59 @@ impl HostPeerProtocol {
             PlacementInventory::Slot(slot) => slot.state_id = self.state.inventory_state,
         }
         let plans = crate::peer_publication::PacketPlan::placement_alternatives(
-            hit, success, actual, success_inventory, current_inventory,
-            gameplay_limits, inventory_limits,
-        ).map_err(HostPublicationError::Plan)?;
-        Ok(PreparedHostPlacement { peer: &mut self.state, plans, success_state: next })
+            hit,
+            success,
+            actual,
+            success_inventory,
+            current_inventory,
+            gameplay_limits,
+            inventory_limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
+        Ok(PreparedHostPlacement {
+            peer: &mut self.state,
+            plans,
+            success_state: next,
+        })
     }
 
     pub fn prepare_resource_placement(
         &mut self,
-        hit: Option<BlockProjection>, success: Option<BlockProjection>, actual: Option<BlockProjection>,
+        hit: Option<BlockProjection>,
+        success: Option<BlockProjection>,
+        actual: Option<BlockProjection>,
         mut current: ironleaf_java::gameplay_inventory::ContainerContent,
         gameplay_limits: ironleaf_java::gameplay::GameplayLimits,
         inventory_limits: ironleaf_java::gameplay_inventory::InventoryLimits,
     ) -> Result<PreparedResourcePlacement<'_>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
-        let next = self.state.inventory_state.checked_add(1).ok_or(HostPublicationError::CounterOverflow)?;
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
+        let next = self
+            .state
+            .inventory_state
+            .checked_add(1)
+            .ok_or(HostPublicationError::CounterOverflow)?;
         current.state_id = self.state.inventory_state;
         let plans = crate::peer_publication::PacketPlan::placement_alternatives(
-            hit, success, actual, PlacementInventory::Content(current.clone()), PlacementInventory::Content(current),
-            gameplay_limits, inventory_limits,
-        ).map_err(HostPublicationError::Plan)?;
-        Ok(PreparedResourcePlacement { peer: &mut self.state, plans, success_state: next,
-            hit, success, gameplay_limits, inventory_limits })
+            hit,
+            success,
+            actual,
+            PlacementInventory::Content(current.clone()),
+            PlacementInventory::Content(current),
+            gameplay_limits,
+            inventory_limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
+        Ok(PreparedResourcePlacement {
+            peer: &mut self.state,
+            plans,
+            success_state: next,
+            hit,
+            success,
+            gameplay_limits,
+            inventory_limits,
+        })
     }
 
     /// Resynchronization advances the peer-owned state and expires history only
@@ -767,12 +1001,18 @@ impl HostPeerProtocol {
         if self.state.queued != 0 {
             return Err(HostPublicationError::OutputPending);
         }
-        let next = self.state.inventory_state.checked_add(1)
+        let next = self
+            .state
+            .inventory_state
+            .checked_add(1)
             .ok_or(HostPublicationError::CounterOverflow)?;
         content.state_id = next;
         let plan = crate::peer_publication::PacketPlan::inventory_resync(&content, limits)
             .map_err(HostPublicationError::Plan)?;
-        let mut prepared = self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)?;
+        let mut prepared = self
+            .state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)?;
         prepared.inventory_transition = Some((next, true));
         Ok(prepared)
     }
@@ -784,12 +1024,21 @@ impl HostPeerProtocol {
         mut content: ironleaf_java::gameplay_inventory::ContainerContent,
         limits: ironleaf_java::gameplay_inventory::InventoryLimits,
     ) -> Result<PreparedHostPublication<'_>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
-        let next = self.state.inventory_state.checked_add(1).ok_or(HostPublicationError::CounterOverflow)?;
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
+        let next = self
+            .state
+            .inventory_state
+            .checked_add(1)
+            .ok_or(HostPublicationError::CounterOverflow)?;
         content.state_id = next;
         let plan = crate::peer_publication::PacketPlan::inventory_resync(&content, limits)
             .map_err(HostPublicationError::Plan)?;
-        let mut prepared = self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)?;
+        let mut prepared = self
+            .state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)?;
         prepared.inventory_transition = Some((next, false));
         Ok(prepared)
     }
@@ -805,12 +1054,18 @@ impl HostPeerProtocol {
         if self.state.queued != 0 {
             return Err(HostPublicationError::OutputPending);
         }
-        let next = self.state.inventory_state.checked_add(1)
+        let next = self
+            .state
+            .inventory_state
+            .checked_add(1)
             .ok_or(HostPublicationError::CounterOverflow)?;
         content.state_id = next;
         let plan = crate::peer_publication::PacketPlan::pickup(&content, ground, limits)
             .map_err(HostPublicationError::Plan)?;
-        let mut prepared = self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)?;
+        let mut prepared = self
+            .state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)?;
         prepared.inventory_transition = Some((next, false));
         Ok(prepared)
     }
@@ -819,10 +1074,19 @@ impl HostPeerProtocol {
         &mut self,
         item: SpawnProjection,
     ) -> Result<PreparedHostPublication<'_>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
-        let plan = crate::peer_publication::PacketPlan::spawn_item(item.id, item.uuid, item.position, item.stack)
-            .map_err(HostPublicationError::Plan)?;
-        self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
+        let plan = crate::peer_publication::PacketPlan::spawn_item(
+            item.id,
+            item.uuid,
+            item.position,
+            item.stack,
+        )
+        .map_err(HostPublicationError::Plan)?;
+        self.state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)
     }
 
     pub fn prepare_harvest(
@@ -837,7 +1101,10 @@ impl HostPeerProtocol {
             return Err(HostPublicationError::OutputPending);
         }
         let next = if let Some(inventory) = content.as_mut() {
-            let next = self.state.inventory_state.checked_add(1)
+            let next = self
+                .state
+                .inventory_state
+                .checked_add(1)
                 .ok_or(HostPublicationError::CounterOverflow)?;
             inventory.state_id = next;
             Some(next)
@@ -845,9 +1112,17 @@ impl HostPeerProtocol {
             None
         };
         let plan = crate::peer_publication::PacketPlan::harvest(
-            block, content.as_ref(), drop, gameplay_limits, inventory_limits,
-        ).map_err(HostPublicationError::Plan)?;
-        let mut prepared = self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)?;
+            block,
+            content.as_ref(),
+            drop,
+            gameplay_limits,
+            inventory_limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
+        let mut prepared = self
+            .state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)?;
         prepared.inventory_transition = next.map(|state| (state, false));
         Ok(prepared)
     }
@@ -875,9 +1150,17 @@ impl HostPeerProtocol {
             },
         };
         let plan = crate::peer_publication::PacketPlan::controlled_effect(
-            &content, block, ground, gameplay_limits, inventory_limits,
-        ).map_err(HostPublicationError::Plan)?;
-        let mut prepared = self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)?;
+            &content,
+            block,
+            ground,
+            gameplay_limits,
+            inventory_limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
+        let mut prepared = self
+            .state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)?;
         prepared.inventory_transition = Some((stamp.state_id(), true));
         Ok(prepared)
     }
@@ -894,12 +1177,18 @@ impl HostPeerProtocol {
         let content = ironleaf_java::gameplay_inventory::ContainerContentEnvelope {
             container_id: stamp.container_id(),
             content: ironleaf_java::gameplay_inventory::ContainerContent {
-                state_id: stamp.state_id(), slots: *projection.slots(), carried: projection.cursor(),
+                state_id: stamp.state_id(),
+                slots: *projection.slots(),
+                carried: projection.cursor(),
             },
         };
-        let plan = crate::peer_publication::PacketPlan::controlled_resync(&content, inventory_limits)
-            .map_err(HostPublicationError::Plan)?;
-        let mut prepared = self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)?;
+        let plan =
+            crate::peer_publication::PacketPlan::controlled_resync(&content, inventory_limits)
+                .map_err(HostPublicationError::Plan)?;
+        let mut prepared = self
+            .state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)?;
         prepared.inventory_transition = Some((stamp.state_id(), true));
         Ok(prepared)
     }
@@ -914,20 +1203,32 @@ impl HostPeerProtocol {
         gameplay_limits: ironleaf_java::gameplay::GameplayLimits,
         inventory_limits: ironleaf_java::gameplay_inventory::InventoryLimits,
     ) -> Result<PreparedHostPublication<'_>, HostPublicationError> {
-        if self.state.queued != 0 { return Err(HostPublicationError::OutputPending); }
+        if self.state.queued != 0 {
+            return Err(HostPublicationError::OutputPending);
+        }
         if stamp.state_id() != self.state.inventory_state {
-            return Err(HostPublicationError::Plan(PeerPlanError::InvalidCombination));
+            return Err(HostPublicationError::Plan(
+                PeerPlanError::InvalidCombination,
+            ));
         }
         let content = ironleaf_java::gameplay_inventory::ContainerContentEnvelope {
             container_id: stamp.container_id(),
             content: ironleaf_java::gameplay_inventory::ContainerContent {
-                state_id: stamp.state_id(), slots: *projection.slots(), carried: projection.cursor(),
+                state_id: stamp.state_id(),
+                slots: *projection.slots(),
+                carried: projection.cursor(),
             },
         };
         let plan = crate::peer_publication::PacketPlan::controlled_placement_refusal(
-            hit, &content, gameplay_limits, inventory_limits,
-        ).map_err(HostPublicationError::Plan)?;
-        self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)
+            hit,
+            &content,
+            gameplay_limits,
+            inventory_limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
+        self.state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)
     }
 
     pub fn prepare_menu_open(
@@ -943,12 +1244,17 @@ impl HostPeerProtocol {
         let content = ironleaf_java::gameplay_inventory::ContainerContentEnvelope {
             container_id: stamp.container_id(),
             content: ironleaf_java::gameplay_inventory::ContainerContent {
-                state_id: stamp.state_id(), slots: *projection.slots(), carried: projection.cursor(),
+                state_id: stamp.state_id(),
+                slots: *projection.slots(),
+                carried: projection.cursor(),
             },
         };
         let plan = crate::peer_publication::PacketPlan::menu_open(wire, &content, limits)
             .map_err(HostPublicationError::Plan)?;
-        let mut prepared = self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)?;
+        let mut prepared = self
+            .state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)?;
         prepared.inventory_transition = Some((stamp.state_id(), true));
         Ok(prepared)
     }
@@ -967,14 +1273,19 @@ impl HostPeerProtocol {
         let content = ironleaf_java::gameplay_inventory::ContainerContentEnvelope {
             container_id: next.container_id(),
             content: ironleaf_java::gameplay_inventory::ContainerContent {
-                state_id: next.state_id(), slots: *projection.slots(), carried: projection.cursor(),
+                state_id: next.state_id(),
+                slots: *projection.slots(),
+                carried: projection.cursor(),
             },
         };
         let closed = (old.kind() != crate::survival_projection::ControlledMenuKind::Player)
             .then_some(old.container_id());
         let plan = crate::peer_publication::PacketPlan::menu_close(wire, closed, &content, limits)
             .map_err(HostPublicationError::Plan)?;
-        let mut prepared = self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)?;
+        let mut prepared = self
+            .state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)?;
         prepared.inventory_transition = Some((next.state_id(), true));
         Ok(prepared)
     }
@@ -992,28 +1303,45 @@ impl HostPeerProtocol {
             return Err(HostPublicationError::OutputPending);
         }
         let next = if let Some(content) = inventory.as_mut() {
-            let next = self.state.inventory_state.checked_add(1)
+            let next = self
+                .state
+                .inventory_state
+                .checked_add(1)
                 .ok_or(HostPublicationError::CounterOverflow)?;
             content.state_id = next;
             Some(next)
-        } else { None };
+        } else {
+            None
+        };
         let plan = crate::peer_publication::PacketPlan::action_refusal(
-            block, inventory.as_ref(), gameplay_limits, inventory_limits,
-        ).map_err(HostPublicationError::Plan)?;
-        let mut prepared = self.state.reserve(plan).map_err(|_| HostPublicationError::OutputPending)?;
+            block,
+            inventory.as_ref(),
+            gameplay_limits,
+            inventory_limits,
+        )
+        .map_err(HostPublicationError::Plan)?;
+        let mut prepared = self
+            .state
+            .reserve(plan)
+            .map_err(|_| HostPublicationError::OutputPending)?;
         prepared.inventory_transition = next.map(|state| (state, false));
         Ok(prepared)
     }
 }
 impl PeerState {
-    fn reserve(&mut self, plan: crate::peer_publication::PacketPlan)
-        -> Result<PreparedHostPublication<'_>, PeerStateError>
-    {
+    fn reserve(
+        &mut self,
+        plan: crate::peer_publication::PacketPlan,
+    ) -> Result<PreparedHostPublication<'_>, PeerStateError> {
         if self.queued != 0 {
             return Err(PeerStateError::OutputPending);
         }
         // PacketPlan constructors enforce their own eight-packet and payload caps.
-        Ok(PreparedHostPublication { peer: self, plan, inventory_transition: None })
+        Ok(PreparedHostPublication {
+            peer: self,
+            plan,
+            inventory_transition: None,
+        })
     }
 }
 
@@ -1025,13 +1353,32 @@ fn legacy_project_stack(
     use ironleaf_java::gameplay_inventory::{InventoryStack, MAXIMUM_STACK_COUNT};
     match stack {
         None => Ok(None),
-        Some(s) if s.item() == mapping.item && s.count() <= u32::from(MAXIMUM_STACK_COUNT) && s.wear().is_none() => {
-            Ok(Some(InventoryStack { count: s.count() as u8, item_id: mapping.item_id, damage: None }))
+        Some(s)
+            if s.item() == mapping.item
+                && s.count() <= u32::from(MAXIMUM_STACK_COUNT)
+                && s.wear().is_none() =>
+        {
+            Ok(Some(InventoryStack {
+                count: s.count() as u8,
+                item_id: mapping.item_id,
+                damage: None,
+            }))
         }
-        Some(s) if tool.is_some_and(|tool| s.item() == tool.item && s.count() == 1 && s.wear().is_some_and(|wear| wear.maximum() == tool.durability)) => {
+        Some(s)
+            if tool.is_some_and(|tool| {
+                s.item() == tool.item
+                    && s.count() == 1
+                    && s.wear()
+                        .is_some_and(|wear| wear.maximum() == tool.durability)
+            }) =>
+        {
             let tool = tool.ok_or(LegacyPeerError::Mapping)?;
             let wear = s.wear().ok_or(LegacyPeerError::Mapping)?;
-            Ok(Some(InventoryStack { count: 1, item_id: tool.item_id, damage: (wear.damage() != 0).then_some(wear.damage()) }))
+            Ok(Some(InventoryStack {
+                count: 1,
+                item_id: tool.item_id,
+                damage: (wear.damage() != 0).then_some(wear.damage()),
+            }))
         }
         _ => Err(LegacyPeerError::Mapping),
     }
@@ -1046,13 +1393,20 @@ fn legacy_snapshot(
 ) -> Result<ironleaf_java::gameplay_inventory::ContainerContent, LegacyPeerError> {
     use ironleaf_java::gameplay_inventory::{ContainerContent, MENU_SLOTS};
     use ironleaf_sim::inventory::InventoryLayout;
-    if !matches!(inventory.slots().len(), 36 | 41) { return Err(LegacyPeerError::Mapping); }
+    if !matches!(inventory.slots().len(), 36 | 41) {
+        return Err(LegacyPeerError::Mapping);
+    }
     let mut slots = [None; MENU_SLOTS];
     for (index, stack) in inventory.slots().iter().copied().enumerate() {
-        let menu = InventoryLayout::player_custody_menu_index(index).map_err(|_| LegacyPeerError::Mapping)? as usize;
+        let menu = InventoryLayout::player_custody_menu_index(index)
+            .map_err(|_| LegacyPeerError::Mapping)? as usize;
         slots[menu] = legacy_project_stack(mapping, tool, stack)?;
     }
-    Ok(ContainerContent { state_id, slots, carried: legacy_project_stack(mapping, tool, cursor)? })
+    Ok(ContainerContent {
+        state_id,
+        slots,
+        carried: legacy_project_stack(mapping, tool, cursor)?,
+    })
 }
 
 /// Project server-owned inventory and cursor without allocating or publishing.
@@ -1115,7 +1469,10 @@ pub enum LegacyInventoryInput<'a> {
     HeldDrop { selected: u8, kind: HeldDropKind },
 }
 #[derive(Debug, Clone, Copy)]
-pub enum HeldDropKind { One, Stack }
+pub enum HeldDropKind {
+    One,
+    Stack,
+}
 
 fn legacy_prediction_matches(
     mapping: GameplayMapping,
@@ -1125,20 +1482,35 @@ fn legacy_prediction_matches(
     after: &[Option<Stack>; MAXIMUM_OWNED_INVENTORY_SLOTS],
     cursor: Option<Stack>,
 ) -> bool {
-    use ironleaf_java::play_inventory_request::{damage_hash, PredictedStack};
+    use ironleaf_java::play_inventory_request::{PredictedStack, damage_hash};
     use ironleaf_sim::inventory::InventoryLayout;
-    if request.opaque_components { return false; }
-    let project = |stack| legacy_project_stack(mapping, tool, stack).ok().flatten().map(|s| PredictedStack {
-        item_id: s.item_id, count: u32::from(s.count), damage_hash: s.damage.map(damage_hash),
-    });
-    if request.carried != project(cursor) { return false; }
+    if request.opaque_components {
+        return false;
+    }
+    let project = |stack| {
+        legacy_project_stack(mapping, tool, stack)
+            .ok()
+            .flatten()
+            .map(|s| PredictedStack {
+                item_id: s.item_id,
+                count: u32::from(s.count),
+                damage_hash: s.damage.map(damage_hash),
+            })
+    };
+    if request.carried != project(cursor) {
+        return false;
+    }
     let mut changed_mask = 0u64;
     for (index, (old, new)) in before.iter().zip(after).enumerate() {
         if old != new {
-            let Ok(menu) = InventoryLayout::player_custody_menu_index(index) else { return false; };
+            let Ok(menu) = InventoryLayout::player_custody_menu_index(index) else {
+                return false;
+            };
             let menu = menu as usize;
             changed_mask |= 1u64 << menu;
-            if request.predicted_slots[menu] != project(*new) { return false; }
+            if request.predicted_slots[menu] != project(*new) {
+                return false;
+            }
         }
     }
     request.changed_mask == changed_mask
@@ -1146,10 +1518,19 @@ fn legacy_prediction_matches(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyInventoryTransition {
-    Applied { state_id: i32 },
-    DropApplied { state_id: i32 },
-    Refused { state_id: i32, reason: InventoryRefusal },
-    DragCollected { targets: u8 },
+    Applied {
+        state_id: i32,
+    },
+    DropApplied {
+        state_id: i32,
+    },
+    Refused {
+        state_id: i32,
+        reason: InventoryRefusal,
+    },
+    DragCollected {
+        targets: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1168,11 +1549,22 @@ impl HostPeerProtocol {
         reason: InventoryRefusal,
     ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
         let actor = owner.actor().map_err(LegacyPeerError::Actor)?;
-        let content = legacy_snapshot(wire.mapping, wire.tool, self.state.inventory_state, actor.inventory, owner.cursor())?;
-        self.prepare_inventory_resync(content, wire.limits).map_err(LegacyPeerError::Publication)?.publish();
+        let content = legacy_snapshot(
+            wire.mapping,
+            wire.tool,
+            self.state.inventory_state,
+            actor.inventory,
+            owner.cursor(),
+        )?;
+        self.prepare_inventory_resync(content, wire.limits)
+            .map_err(LegacyPeerError::Publication)?
+            .publish();
         self.state.last_refusal = Some(reason);
         self.state.refusals = self.state.refusals.saturating_add(1);
-        Ok(LegacyInventoryTransition::Refused { state_id: self.state.inventory_state, reason })
+        Ok(LegacyInventoryTransition::Refused {
+            state_id: self.state.inventory_state,
+            reason,
+        })
     }
 }
 
@@ -1185,44 +1577,97 @@ impl HostPeerProtocol {
         request: &ironleaf_java::play_inventory_request::InventoryRequest,
         wire: LegacyWireContext,
     ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
-        use ironleaf_sim::inventory::{ClickButton, CollectionDirection, InventoryAction, InventoryLayout};
+        use ironleaf_sim::inventory::{
+            ClickButton, CollectionDirection, InventoryAction, InventoryLayout,
+        };
         if self.state.queued != 0 {
-            return Err(LegacyPeerError::Publication(HostPublicationError::OutputPending));
+            return Err(LegacyPeerError::Publication(
+                HostPublicationError::OutputPending,
+            ));
         }
         let layout = owner.inventory_layout();
         let slot = if layout == InventoryLayout::player_custody() {
             InventoryLayout::player_custody_slot(request.slot)
         } else {
             InventoryLayout::player_menu_slot(request.slot)
-        }.ok().filter(|slot| layout.role(*slot).is_some());
+        }
+        .ok()
+        .filter(|slot| layout.role(*slot).is_some());
         let action = match (request.mode, request.button, slot) {
-            (0, 0, Some(slot)) => Some(InventoryAction::Click { slot, button: ClickButton::Left }),
-            (0, 1, Some(slot)) => Some(InventoryAction::Click { slot, button: ClickButton::Right }),
+            (0, 0, Some(slot)) => Some(InventoryAction::Click {
+                slot,
+                button: ClickButton::Left,
+            }),
+            (0, 1, Some(slot)) => Some(InventoryAction::Click {
+                slot,
+                button: ClickButton::Right,
+            }),
             (1, 0..=1, Some(slot)) => Some(InventoryAction::QuickMove { slot }),
-            (2, button @ 0..=8, Some(slot)) => Some(InventoryAction::SwapHotbar { slot, hotbar: button as usize }),
-            (2, 40, Some(slot)) if layout.offhand_slot().is_some() => Some(InventoryAction::SwapOffhand { slot }),
-            (6, button @ 0..=1, Some(slot)) => Some(InventoryAction::CollectToCursor { slot, direction: if button == 0 { CollectionDirection::Forward } else { CollectionDirection::Reverse } }),
+            (2, button @ 0..=8, Some(slot)) => Some(InventoryAction::SwapHotbar {
+                slot,
+                hotbar: button as usize,
+            }),
+            (2, 40, Some(slot)) if layout.offhand_slot().is_some() => {
+                Some(InventoryAction::SwapOffhand { slot })
+            }
+            (6, button @ 0..=1, Some(slot)) => Some(InventoryAction::CollectToCursor {
+                slot,
+                direction: if button == 0 {
+                    CollectionDirection::Forward
+                } else {
+                    CollectionDirection::Reverse
+                },
+            }),
             _ => None,
         };
         let Some(action) = action else {
-            return self.legacy_refuse(owner, wire, if slot.is_none() { InventoryRefusal::UnsupportedSlot } else { InventoryRefusal::UnsupportedMode });
+            return self.legacy_refuse(
+                owner,
+                wire,
+                if slot.is_none() {
+                    InventoryRefusal::UnsupportedSlot
+                } else {
+                    InventoryRefusal::UnsupportedMode
+                },
+            );
         };
-        if request.opaque_components || (wire.tool.is_none() && request.predicted_slots.iter().copied().chain([request.carried]).flatten().any(|s| s.damage_hash.is_some())) {
+        if request.opaque_components
+            || (wire.tool.is_none()
+                && request
+                    .predicted_slots
+                    .iter()
+                    .copied()
+                    .chain([request.carried])
+                    .flatten()
+                    .any(|s| s.damage_hash.is_some()))
+        {
             return self.legacy_refuse(owner, wire, InventoryRefusal::UnsupportedComponents);
         }
         let current = request.state_id == self.state.inventory_state;
-        let reason = if current { None } else if request.state_id > self.state.inventory_state {
+        let reason = if current {
+            None
+        } else if request.state_id > self.state.inventory_state {
             Some(InventoryRefusal::FutureState)
-        } else if !self.state.inventory_clicks.continues(self.state.inventory_state) || !self.state.inventory_clicks.knows_base(request.state_id) {
+        } else if !self
+            .state
+            .inventory_clicks
+            .continues(self.state.inventory_state)
+            || !self.state.inventory_clicks.knows_base(request.state_id)
+        {
             Some(InventoryRefusal::UnknownOrExpiredState)
         } else if self.state.inventory_clicks.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
             Some(InventoryRefusal::HistoryExhausted)
-        } else { None };
-        if let Some(reason) = reason { return self.legacy_refuse(owner, wire, reason); }
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return self.legacy_refuse(owner, wire, reason);
+        }
         if request.mode == 6 && self.state.inventory_drag.is_some() {
             return self.legacy_refuse(owner, wire, InventoryRefusal::DragInterrupted);
         }
-        let require_prediction = matches!(request.mode, 1 | 6) || matches!(action, InventoryAction::SwapOffhand { .. });
+        let require_prediction =
+            matches!(request.mode, 1 | 6) || matches!(action, InventoryAction::SwapOffhand { .. });
         self.legacy_transact_action(owner, action, request, current, require_prediction, wire)
     }
 }
@@ -1244,15 +1689,32 @@ impl HostPeerProtocol {
         wire: LegacyWireContext,
     ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
         if self.state.queued != 0 {
-            return Err(LegacyPeerError::Publication(HostPublicationError::OutputPending));
+            return Err(LegacyPeerError::Publication(
+                HostPublicationError::OutputPending,
+            ));
         }
-        let next = self.state.inventory_state.checked_add(1)
-            .ok_or(LegacyPeerError::Publication(HostPublicationError::CounterOverflow))?;
-        let candidate = owner.prepare_inventory(action).map_err(LegacyPeerError::Model)?;
-        let content = legacy_snapshot(wire.mapping, wire.tool, next, candidate.inventory(), candidate.cursor())?;
+        let next =
+            self.state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(LegacyPeerError::Publication(
+                    HostPublicationError::CounterOverflow,
+                ))?;
+        let candidate = owner
+            .prepare_inventory(action)
+            .map_err(LegacyPeerError::Model)?;
+        let content = legacy_snapshot(
+            wire.mapping,
+            wire.tool,
+            next,
+            candidate.inventory(),
+            candidate.cursor(),
+        )?;
         let plan = crate::peer_publication::PacketPlan::inventory_resync(&content, wire.limits)
             .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
-        let mut reserved = self.state.reserve(plan)
+        let mut reserved = self
+            .state
+            .reserve(plan)
             .map_err(|_| LegacyPeerError::Publication(HostPublicationError::OutputPending))?;
         candidate.commit();
         reserved.inventory_transition = Some((next, reset_history));
@@ -1262,32 +1724,96 @@ impl HostPeerProtocol {
 }
 
 impl HostPeerProtocol {
-    fn legacy_transact_action(&mut self, owner: &mut crate::fractional_survival::FractionalSurvival, action: InventoryAction, request: &ironleaf_java::play_inventory_request::InventoryRequest, current: bool, require_prediction: bool, wire: LegacyWireContext) -> Result<LegacyInventoryTransition, LegacyPeerError> {
+    fn legacy_transact_action(
+        &mut self,
+        owner: &mut crate::fractional_survival::FractionalSurvival,
+        action: InventoryAction,
+        request: &ironleaf_java::play_inventory_request::InventoryRequest,
+        current: bool,
+        require_prediction: bool,
+        wire: LegacyWireContext,
+    ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
         use ironleaf_sim::inventory::InventoryLayout;
         let layout = owner.inventory_layout();
-        let next = self.state.inventory_state.checked_add(1).ok_or(LegacyPeerError::Publication(HostPublicationError::CounterOverflow))?;
+        let next =
+            self.state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(LegacyPeerError::Publication(
+                    HostPublicationError::CounterOverflow,
+                ))?;
         let actor = owner.actor().map_err(LegacyPeerError::Actor)?;
         let count = actor.inventory.slots().len();
-        let actual_layout = match count { 36 => InventoryLayout::player_storage(), 41 => InventoryLayout::player_custody(), _ => return Err(LegacyPeerError::Mapping) };
-        if actual_layout != layout { return Err(LegacyPeerError::Mapping); }
+        let actual_layout = match count {
+            36 => InventoryLayout::player_storage(),
+            41 => InventoryLayout::player_custody(),
+            _ => return Err(LegacyPeerError::Mapping),
+        };
+        if actual_layout != layout {
+            return Err(LegacyPeerError::Mapping);
+        }
         let mut before = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
         before[..count].copy_from_slice(actor.inventory.slots());
-        let mut history = if current { InventoryClickHistory::EMPTY } else { *self.state.inventory_clicks };
-        let candidate = owner.prepare_inventory(action).map_err(LegacyPeerError::Model)?;
-        if candidate.inventory().slots().len() != count { return Err(LegacyPeerError::Mapping); }
+        let mut history = if current {
+            InventoryClickHistory::EMPTY
+        } else {
+            *self.state.inventory_clicks
+        };
+        let candidate = owner
+            .prepare_inventory(action)
+            .map_err(LegacyPeerError::Model)?;
+        if candidate.inventory().slots().len() != count {
+            return Err(LegacyPeerError::Mapping);
+        }
         let mut after = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
         after[..count].copy_from_slice(candidate.inventory().slots());
-        let key = InventoryClickKey { base_state: request.state_id, action: InventoryClickAction::Transaction(action), owned_slots: count as u8, slots: after, cursor: candidate.cursor(), controlled: None };
+        let key = InventoryClickKey {
+            base_state: request.state_id,
+            action: InventoryClickAction::Transaction(action),
+            owned_slots: count as u8,
+            slots: after,
+            cursor: candidate.cursor(),
+            controlled: None,
+        };
         let needs_prediction = !current || require_prediction || wire.tool.is_some();
-        let refusal = if !current && history.contains(key) { Some(InventoryRefusal::Replay) }
-            else if needs_prediction && !legacy_prediction_matches(wire.mapping, wire.tool, request, &before, &after, candidate.cursor()) { Some(InventoryRefusal::PredictionMismatch) }
-            else { None };
-        if let Some(reason) = refusal { drop(candidate); return self.legacy_refuse(owner, wire, reason); }
-        let content = legacy_snapshot(wire.mapping, wire.tool, next, candidate.inventory(), candidate.cursor())?;
-        let plan = crate::peer_publication::PacketPlan::inventory_resync(&content, wire.limits).map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
-        history.entries[history.length] = Some(InventoryClickEntry { key, published_state: next });
+        let refusal = if !current && history.contains(key) {
+            Some(InventoryRefusal::Replay)
+        } else if needs_prediction
+            && !legacy_prediction_matches(
+                wire.mapping,
+                wire.tool,
+                request,
+                &before,
+                &after,
+                candidate.cursor(),
+            )
+        {
+            Some(InventoryRefusal::PredictionMismatch)
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            drop(candidate);
+            return self.legacy_refuse(owner, wire, reason);
+        }
+        let content = legacy_snapshot(
+            wire.mapping,
+            wire.tool,
+            next,
+            candidate.inventory(),
+            candidate.cursor(),
+        )?;
+        let plan = crate::peer_publication::PacketPlan::inventory_resync(&content, wire.limits)
+            .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+        history.entries[history.length] = Some(InventoryClickEntry {
+            key,
+            published_state: next,
+        });
         history.length += 1;
-        let mut reserved = self.state.reserve(plan).map_err(|_| LegacyPeerError::Publication(HostPublicationError::OutputPending))?;
+        let mut reserved = self
+            .state
+            .reserve(plan)
+            .map_err(|_| LegacyPeerError::Publication(HostPublicationError::OutputPending))?;
         candidate.commit();
         *reserved.peer.inventory_clicks = history;
         reserved.inventory_transition = Some((next, false));
@@ -1303,48 +1829,134 @@ impl HostPeerProtocol {
         request: &ironleaf_java::play_inventory_request::InventoryRequest,
         wire: LegacyWireContext,
     ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
-        use ironleaf_java::play_inventory_request::{damage_hash, PredictedStack};
+        use ironleaf_java::play_inventory_request::{PredictedStack, damage_hash};
         use ironleaf_sim::inventory::InventoryLayout;
-        if self.state.queued != 0 { return Err(LegacyPeerError::Publication(HostPublicationError::OutputPending)); }
+        if self.state.queued != 0 {
+            return Err(LegacyPeerError::Publication(
+                HostPublicationError::OutputPending,
+            ));
+        }
         let (policy, phase) = match request.button {
             0..=2 => (DistributionPolicy::EvenEach, request.button),
             4..=6 => (DistributionPolicy::OneEach, request.button - 4),
             _ => return self.legacy_refuse(owner, wire, InventoryRefusal::UnsupportedMode),
         };
-        if request.opaque_components || (wire.tool.is_none() && request.predicted_slots.iter().copied().chain([request.carried]).flatten().any(|s| s.damage_hash.is_some())) {
+        if request.opaque_components
+            || (wire.tool.is_none()
+                && request
+                    .predicted_slots
+                    .iter()
+                    .copied()
+                    .chain([request.carried])
+                    .flatten()
+                    .any(|s| s.damage_hash.is_some()))
+        {
             return self.legacy_refuse(owner, wire, InventoryRefusal::UnsupportedComponents);
         }
         let current = request.state_id == self.state.inventory_state;
-        let reason = if current { None } else if request.state_id > self.state.inventory_state { Some(InventoryRefusal::FutureState) }
-            else if !self.state.inventory_clicks.continues(self.state.inventory_state) || !self.state.inventory_clicks.knows_base(request.state_id) { Some(InventoryRefusal::UnknownOrExpiredState) }
-            else if self.state.inventory_clicks.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS { Some(InventoryRefusal::HistoryExhausted) } else { None };
-        if let Some(reason) = reason { return self.legacy_refuse(owner, wire, reason); }
-        let Some(cursor) = owner.cursor() else { return self.legacy_refuse(owner, wire, InventoryRefusal::DragPhase); };
-        let predicted = legacy_project_stack(wire.mapping, wire.tool, Some(cursor)).ok().flatten().map(|s| PredictedStack { item_id: s.item_id, count: u32::from(s.count), damage_hash: s.damage.map(damage_hash) });
+        let reason = if current {
+            None
+        } else if request.state_id > self.state.inventory_state {
+            Some(InventoryRefusal::FutureState)
+        } else if !self
+            .state
+            .inventory_clicks
+            .continues(self.state.inventory_state)
+            || !self.state.inventory_clicks.knows_base(request.state_id)
+        {
+            Some(InventoryRefusal::UnknownOrExpiredState)
+        } else if self.state.inventory_clicks.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
+            Some(InventoryRefusal::HistoryExhausted)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return self.legacy_refuse(owner, wire, reason);
+        }
+        let Some(cursor) = owner.cursor() else {
+            return self.legacy_refuse(owner, wire, InventoryRefusal::DragPhase);
+        };
+        let predicted = legacy_project_stack(wire.mapping, wire.tool, Some(cursor))
+            .ok()
+            .flatten()
+            .map(|s| PredictedStack {
+                item_id: s.item_id,
+                count: u32::from(s.count),
+                damage_hash: s.damage.map(damage_hash),
+            });
         let unchanged = request.changed_mask == 0 && request.carried == predicted;
         if phase == 0 {
-            if self.state.inventory_drag.is_some() || !unchanged { return self.legacy_refuse(owner, wire, InventoryRefusal::DragPhase); }
-            self.state.inventory_drag = Some(InventoryDrag { policy, targets: DistributionTargets::EMPTY, inventory_revision: owner.inventory_session_revision(), wire_state: self.state.inventory_state, cursor, started_tick: wire.tick, controlled: None });
+            if self.state.inventory_drag.is_some() || !unchanged {
+                return self.legacy_refuse(owner, wire, InventoryRefusal::DragPhase);
+            }
+            self.state.inventory_drag = Some(InventoryDrag {
+                policy,
+                targets: DistributionTargets::EMPTY,
+                inventory_revision: owner.inventory_session_revision(),
+                wire_state: self.state.inventory_state,
+                cursor,
+                started_tick: wire.tick,
+                controlled: None,
+            });
             return Ok(LegacyInventoryTransition::DragCollected { targets: 0 });
         }
-        let Some(mut drag) = self.state.inventory_drag else { return self.legacy_refuse(owner, wire, InventoryRefusal::DragPhase); };
-        if drag.policy != policy || drag.inventory_revision != owner.inventory_session_revision() || drag.wire_state != self.state.inventory_state || drag.cursor != cursor || wire.tick.saturating_sub(drag.started_tick) > 200 || drag.controlled.is_some() {
+        let Some(mut drag) = self.state.inventory_drag else {
+            return self.legacy_refuse(owner, wire, InventoryRefusal::DragPhase);
+        };
+        if drag.policy != policy
+            || drag.inventory_revision != owner.inventory_session_revision()
+            || drag.wire_state != self.state.inventory_state
+            || drag.cursor != cursor
+            || wire.tick.saturating_sub(drag.started_tick) > 200
+            || drag.controlled.is_some()
+        {
             return self.legacy_refuse(owner, wire, InventoryRefusal::DragInterrupted);
         }
         if phase == 1 {
-            if !unchanged { return self.legacy_refuse(owner, wire, InventoryRefusal::PredictionMismatch); }
+            if !unchanged {
+                return self.legacy_refuse(owner, wire, InventoryRefusal::PredictionMismatch);
+            }
             let layout = owner.inventory_layout();
-            let slot = if layout == InventoryLayout::player_custody() { InventoryLayout::player_custody_slot(request.slot) } else { InventoryLayout::player_menu_slot(request.slot) }.ok().filter(|slot| layout.role(*slot).is_some());
-            let Some(slot) = slot else { return self.legacy_refuse(owner, wire, InventoryRefusal::DragTarget); };
+            let slot = if layout == InventoryLayout::player_custody() {
+                InventoryLayout::player_custody_slot(request.slot)
+            } else {
+                InventoryLayout::player_menu_slot(request.slot)
+            }
+            .ok()
+            .filter(|slot| layout.role(*slot).is_some());
+            let Some(slot) = slot else {
+                return self.legacy_refuse(owner, wire, InventoryRefusal::DragTarget);
+            };
             let inventory = owner.actor().map_err(LegacyPeerError::Actor)?.inventory;
-            let eligible = inventory.slots()[slot].is_none_or(|stack| stack.same_item(cursor) && stack.count() < stack.effective_max_count(inventory.max_count()));
-            if !eligible || (!drag.targets.contains(slot) && drag.targets.len() >= cursor.count()) { return self.legacy_refuse(owner, wire, InventoryRefusal::DragTarget); }
-            drag.targets.insert(slot).map_err(|_| LegacyPeerError::Mapping)?;
+            let eligible = inventory.slots()[slot].is_none_or(|stack| {
+                stack.same_item(cursor)
+                    && stack.count() < stack.effective_max_count(inventory.max_count())
+            });
+            if !eligible || (!drag.targets.contains(slot) && drag.targets.len() >= cursor.count()) {
+                return self.legacy_refuse(owner, wire, InventoryRefusal::DragTarget);
+            }
+            drag.targets
+                .insert(slot)
+                .map_err(|_| LegacyPeerError::Mapping)?;
             self.state.inventory_drag = Some(drag);
-            return Ok(LegacyInventoryTransition::DragCollected { targets: drag.targets.len() as u8 });
+            return Ok(LegacyInventoryTransition::DragCollected {
+                targets: drag.targets.len() as u8,
+            });
         }
-        if drag.targets.is_empty() { return self.legacy_refuse(owner, wire, InventoryRefusal::DragTarget); }
-        self.legacy_transact_action(owner, InventoryAction::Distribute { targets: drag.targets, policy }, request, current, true, wire)
+        if drag.targets.is_empty() {
+            return self.legacy_refuse(owner, wire, InventoryRefusal::DragTarget);
+        }
+        self.legacy_transact_action(
+            owner,
+            InventoryAction::Distribute {
+                targets: drag.targets,
+                policy,
+            },
+            request,
+            current,
+            true,
+            wire,
+        )
     }
 }
 
@@ -1358,15 +1970,19 @@ impl crate::fractional_survival::FractionalSurvival {
         wire: LegacyWireContext,
     ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
         let metadata = match &input {
-            LegacyInventoryInput::Click(request) | LegacyInventoryInput::DeferredClose(request) => Some(InventoryRefusalRequest {
-                mode: request.mode, button: request.button, slot: request.slot,
-                changed_slots: request.changed_slots,
-                state_relation: match request.state_id.cmp(&peer.state.inventory_state) {
-                    core::cmp::Ordering::Less => InventoryStateRelation::Older,
-                    core::cmp::Ordering::Equal => InventoryStateRelation::Current,
-                    core::cmp::Ordering::Greater => InventoryStateRelation::Future,
-                },
-            }),
+            LegacyInventoryInput::Click(request) | LegacyInventoryInput::DeferredClose(request) => {
+                Some(InventoryRefusalRequest {
+                    mode: request.mode,
+                    button: request.button,
+                    slot: request.slot,
+                    changed_slots: request.changed_slots,
+                    state_relation: match request.state_id.cmp(&peer.state.inventory_state) {
+                        core::cmp::Ordering::Less => InventoryStateRelation::Older,
+                        core::cmp::Ordering::Equal => InventoryStateRelation::Current,
+                        core::cmp::Ordering::Greater => InventoryStateRelation::Future,
+                    },
+                })
+            }
             _ => None,
         };
         let result = match input {
@@ -1381,12 +1997,18 @@ impl crate::fractional_survival::FractionalSurvival {
             }
             LegacyInventoryInput::Click(request) => {
                 if (request.mode == 4 && matches!(request.button, 0 | 1))
-                    || (matches!(request.mode, 0 | 1) && request.slot == -999 && matches!(request.button, 0 | 1))
+                    || (matches!(request.mode, 0 | 1)
+                        && request.slot == -999
+                        && matches!(request.button, 0 | 1))
                 {
-                    peer.legacy_drop_request(self, visible, request, wire).map(|drop| match (drop.transition, drop.post_effect) {
-                        (LegacyInventoryTransition::Applied { state_id }, DropPostEffect::CancelMining) => LegacyInventoryTransition::DropApplied { state_id },
-                        (transition, _) => transition,
-                    })
+                    peer.legacy_drop_request(self, visible, request, wire)
+                        .map(|drop| match (drop.transition, drop.post_effect) {
+                            (
+                                LegacyInventoryTransition::Applied { state_id },
+                                DropPostEffect::CancelMining,
+                            ) => LegacyInventoryTransition::DropApplied { state_id },
+                            (transition, _) => transition,
+                        })
                 } else if request.mode == 5 {
                     peer.apply_legacy_drag(self, request, wire)
                 } else {
@@ -1396,19 +2018,40 @@ impl crate::fractional_survival::FractionalSurvival {
             LegacyInventoryInput::Close => peer.apply_legacy_close(self, wire),
             LegacyInventoryInput::HandSwap { selected } => {
                 let layout = self.inventory_layout();
-                if layout.offhand_slot().is_none() { return Err(LegacyPeerError::Unsupported); }
-                let slot = layout.hotbar_slot(usize::from(selected))
-                    .map_err(|e| LegacyPeerError::Model(crate::fractional_survival::FractionalError::InventoryTransaction(e)))?;
+                if layout.offhand_slot().is_none() {
+                    return Err(LegacyPeerError::Unsupported);
+                }
+                let slot = layout.hotbar_slot(usize::from(selected)).map_err(|e| {
+                    LegacyPeerError::Model(
+                        crate::fractional_survival::FractionalError::InventoryTransaction(e),
+                    )
+                })?;
                 peer.apply_legacy_nonclick(self, InventoryAction::SwapOffhand { slot }, true, wire)
             }
             LegacyInventoryInput::HeldDrop { selected, kind } => {
-                let slot = self.inventory_layout().hotbar_slot(usize::from(selected))
-                    .map_err(|e| LegacyPeerError::Model(crate::fractional_survival::FractionalError::InventoryTransaction(e)))?;
-                peer.legacy_transact_drop(self, visible, InventorySource::Slot(slot), matches!(kind, HeldDropKind::Stack), None, wire)
-                    .map(|drop| match (drop.transition, drop.post_effect) {
-                        (LegacyInventoryTransition::Applied { state_id }, DropPostEffect::CancelMining) => LegacyInventoryTransition::DropApplied { state_id },
-                        (transition, _) => transition,
-                    })
+                let slot = self
+                    .inventory_layout()
+                    .hotbar_slot(usize::from(selected))
+                    .map_err(|e| {
+                        LegacyPeerError::Model(
+                            crate::fractional_survival::FractionalError::InventoryTransaction(e),
+                        )
+                    })?;
+                peer.legacy_transact_drop(
+                    self,
+                    visible,
+                    InventorySource::Slot(slot),
+                    matches!(kind, HeldDropKind::Stack),
+                    None,
+                    wire,
+                )
+                .map(|drop| match (drop.transition, drop.post_effect) {
+                    (
+                        LegacyInventoryTransition::Applied { state_id },
+                        DropPostEffect::CancelMining,
+                    ) => LegacyInventoryTransition::DropApplied { state_id },
+                    (transition, _) => transition,
+                })
             }
         };
         if matches!(&result, Ok(LegacyInventoryTransition::Refused { .. })) {
@@ -1426,19 +2069,38 @@ mod publication_tests {
 
     #[test]
     fn dropped_preparation_keeps_peer_and_published_selection_is_owned() {
-        let inventory_limits = InventoryLimits { maximum_payload_bytes: 512 };
-        let gameplay_limits = GameplayLimits { maximum_payload_bytes: 64 };
-        let content = ContainerContent { state_id: 3, slots: [None; MENU_SLOTS], carried: None };
-        let mut peer = HostPeerInitialization::reserve(None).expect("history").initial_player(content, inventory_limits, gameplay_limits).expect("fixture");
+        let inventory_limits = InventoryLimits {
+            maximum_payload_bytes: 512,
+        };
+        let gameplay_limits = GameplayLimits {
+            maximum_payload_bytes: 64,
+        };
+        let content = ContainerContent {
+            state_id: 3,
+            slots: [None; MENU_SLOTS],
+            carried: None,
+        };
+        let mut peer = HostPeerInitialization::reserve(None)
+            .expect("history")
+            .initial_player(content, inventory_limits, gameplay_limits)
+            .expect("fixture");
         assert_eq!(peer.queued_outputs(), 2);
-        assert!(matches!(peer.prepare_selected(2, inventory_limits), Err(HostPublicationError::OutputPending)));
+        assert!(matches!(
+            peer.prepare_selected(2, inventory_limits),
+            Err(HostPublicationError::OutputPending)
+        ));
         while peer.pop_output().is_some() {}
         drop(peer.prepare_selected(2, inventory_limits).expect("prepare"));
         assert_eq!(peer.queued_outputs(), 0);
         assert_eq!(peer.inventory_state(), 3);
-        peer.prepare_selected(2, inventory_limits).expect("prepare").publish();
+        peer.prepare_selected(2, inventory_limits)
+            .expect("prepare")
+            .publish();
         let packet = peer.pop_output().expect("selected");
-        assert_eq!(packet.id, ironleaf_java::gameplay_inventory::InventoryPayload::Selected(2).id());
+        assert_eq!(
+            packet.id,
+            ironleaf_java::gameplay_inventory::InventoryPayload::Selected(2).id()
+        );
         assert_eq!(peer.queued_outputs(), 0);
     }
 }

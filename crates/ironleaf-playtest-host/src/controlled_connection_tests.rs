@@ -1918,7 +1918,13 @@ mod fault_authority {
             peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
             input: ironleaf_integration::peer_inventory::ControlledPeerInput<'_>,
             context: ironleaf_integration::peer_inventory::ControlledPeerContext<'_>,
-        ) -> Result<Result<ironleaf_integration::peer_inventory::ControlledPeerTransition, ironleaf_integration::peer_inventory::ControlledPeerError>, AE> {
+        ) -> Result<
+            Result<
+                ironleaf_integration::peer_inventory::ControlledPeerTransition,
+                ironleaf_integration::peer_inventory::ControlledPeerError,
+            >,
+            AE,
+        > {
             SessionAuthority::apply_controlled_peer_inventory(&mut self.inner, peer, input, context)
         }
         fn apply_legacy_peer_inventory(
@@ -1927,8 +1933,20 @@ mod fault_authority {
             visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
             input: ironleaf_integration::peer_inventory::LegacyInventoryInput<'_>,
             wire: ironleaf_integration::peer_inventory::LegacyWireContext,
-        ) -> Result<Result<ironleaf_integration::peer_inventory::LegacyInventoryTransition, ironleaf_integration::peer_inventory::LegacyPeerError>, AE> {
-            SessionAuthority::apply_legacy_peer_inventory(&mut self.inner, peer, visible, input, wire)
+        ) -> Result<
+            Result<
+                ironleaf_integration::peer_inventory::LegacyInventoryTransition,
+                ironleaf_integration::peer_inventory::LegacyPeerError,
+            >,
+            AE,
+        > {
+            SessionAuthority::apply_legacy_peer_inventory(
+                &mut self.inner,
+                peer,
+                visible,
+                input,
+                wire,
+            )
         }
         fn end_controlled_connection(&mut self) -> Result<(), AE> {
             #[cfg(feature = "native-http")]
@@ -2462,8 +2480,7 @@ fn controlled_empty_click_then_outer_busy_gate_preserves_custody() -> Result<(),
     Ok(())
 }
 #[test]
-fn placement_and_harvest_preparation_faults_after_request_publish_nothing()
--> Result<(), String> {
+fn placement_and_harvest_preparation_faults_after_request_publish_nothing() -> Result<(), String> {
     use fault_authority::{Fault, Point};
     use std::cell::Cell;
     for point in [Point::Placement, Point::Harvest] {
@@ -2517,7 +2534,11 @@ fn placement_and_harvest_preparation_faults_after_request_publish_nothing()
             let attempt = controller.mining_attempt();
             armed.set(true);
             let result = match point {
-                Point::Inventory => return Err("inventory preparation faults are tested in the integration owner".into()),
+                Point::Inventory => {
+                    return Err(
+                        "inventory preparation faults are tested in the integration owner".into(),
+                    );
+                }
                 Point::Placement => {
                     let value = ServerboundGameplay::UseItemOn(UseItemOn {
                         hand: 0,
@@ -4948,7 +4969,10 @@ fn resident_source_and_frozen_refusals_preserve_custody() -> Result<(), String> 
     assert!(source_refused);
     assert!(resident.parts.owner.is_some());
     assert_eq!(resident.last_confirmed_generation(), generation);
-    assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?), before);
+    assert_eq!(
+        SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?),
+        before
+    );
 
     resident.parts.frozen = true;
     let frozen_refused = matches!(
@@ -4959,7 +4983,10 @@ fn resident_source_and_frozen_refusals_preserve_custody() -> Result<(), String> 
     assert!(frozen_refused);
     assert!(resident.parts.owner.is_some());
     assert_eq!(resident.last_confirmed_generation(), generation);
-    assert_eq!(SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?), before);
+    assert_eq!(
+        SavedSourceStamp::observe(&resident.shared_snapshot().map_err(show)?),
+        before
+    );
     Ok(())
 }
 #[test]

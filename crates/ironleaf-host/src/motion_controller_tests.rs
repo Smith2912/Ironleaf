@@ -434,11 +434,27 @@ fn moving_jumping_inventory_dig_cancel_finish_placement_and_terminal_counts_work
     movement(&mut owner, [8.1, 1.5, 8.0])?;
     owner.tick().map_err(show)?;
     let state = owner.inventory_state();
-    assert!(matches!(owner.trusted_payload(0x12, &inventory_bytes(state, 36, 1, 0, &[(36, Some(4))], Some(4))).map_err(show)?, GameplayReport::InventoryApplied { .. }));
+    assert!(matches!(
+        owner
+            .trusted_payload(
+                0x12,
+                &inventory_bytes(state, 36, 1, 0, &[(36, Some(4))], Some(4))
+            )
+            .map_err(show)?,
+        GameplayReport::InventoryApplied { .. }
+    ));
     drain(&mut owner);
     assert_eq!(owner.host().cursor().map(Stack::count), Some(4));
     let state = owner.inventory_state();
-    assert!(matches!(owner.trusted_payload(0x12, &inventory_bytes(state, 9, 0, 0, &[(9, Some(4))], None)).map_err(show)?, GameplayReport::InventoryApplied { .. }));
+    assert!(matches!(
+        owner
+            .trusted_payload(
+                0x12,
+                &inventory_bytes(state, 9, 0, 0, &[(9, Some(4))], None)
+            )
+            .map_err(show)?,
+        GameplayReport::InventoryApplied { .. }
+    ));
     drain(&mut owner);
     assert_eq!(total(&owner)?, 8);
     let target = packed_position::pack(10, 1, 8).map_err(show)?;
