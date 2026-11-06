@@ -87,7 +87,7 @@ class LauncherTests(unittest.TestCase):
                     isinstance(node.elts[0], ast.Attribute) and
                     isinstance(node.elts[0].value, ast.Name) and
                     node.elts[0].value.id == "sys" and node.elts[0].attr == "executable"]
-        self.assertEqual(len(children), 1)
+        self.assertEqual(len(children), 2)
         self.assertTrue(all(isolated(node) for node in children))
         main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
         bounded = [node for node in ast.walk(main) if isinstance(node, ast.Call) and
@@ -96,6 +96,12 @@ class LauncherTests(unittest.TestCase):
                    node.args[0].value == "supervision-models"]
         self.assertEqual(len(bounded), 1)
         self.assertTrue(isolated(bounded[0].args[1]))
+        recovery = [node for node in ast.walk(main) if isinstance(node, ast.Call) and
+                    isinstance(node.func, ast.Name) and node.func.id == "bounded" and
+                    node.args and isinstance(node.args[0], ast.Constant) and
+                    node.args[0].value == "recovery-test"]
+        self.assertEqual(len(recovery), 1)
+        self.assertTrue(isolated(recovery[0].args[1]))
 
     def test_workflow_launches_pinned_supervisor_with_isolated_python(self):
         workflow = (Path(__file__).parents[1] / "workflows" /

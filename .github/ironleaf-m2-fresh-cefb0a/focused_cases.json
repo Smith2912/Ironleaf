@@ -1,0 +1,14 @@
+{
+  "source": "6cb07d2ed805f14d6fe10466e7a3f14a28b82d31",
+  "tree": "42461afa061432e6a847fb124a279dbd8deb05dc",
+  "cases": [
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "shared_alpha_worker::recovery_phase_tests::only_refused_or_checked_rollback_phases_permit_recovery"
+    }
+  ]
+}

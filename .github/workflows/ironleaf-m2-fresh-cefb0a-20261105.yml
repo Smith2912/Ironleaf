@@ -2,7 +2,7 @@
 name: Ironleaf 6cb0 native type check
 on:
   push:
-    branches: [codex/actions-group-typecheck-6cb0-20261106]
+    branches: [codex/actions-group-recovery-onecase-6cb0-20261106]
 permissions:
   contents: read
 concurrency:
@@ -47,7 +47,7 @@ jobs:
           import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'ca762e94a92f057e9296fc230e394e9afabe5900933738ef04bacedc1fe21c8e'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '706ac1af3b857580c1da6941a98a2ebba35fbcb64b8fb3c145cc2c1e38dfb075'
           os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
           runpy.run_path(str(p), run_name='__main__')
           PYTHON

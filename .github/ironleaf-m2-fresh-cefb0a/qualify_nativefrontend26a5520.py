@@ -18,6 +18,7 @@ from receipt_logic import canonical, encode_settlement, inventory_digest, unique
 from supervisor_case_gate import phase_bytes, check_mock_evidence
 from batch_gate import accept_batches
 from log_acceptance import accept
+from focused_gate import accept_focused
 
 COMMIT = "6cb07d2ed805f14d6fe10466e7a3f14a28b82d31"
 TREE = "42461afa061432e6a847fb124a279dbd8deb05dc"
@@ -470,6 +471,12 @@ def main():
         ENV["RUSTFLAGS"] = "-C link-arg=-Wl,-rpath," + str(prefix / "lib")
         cargo = str(tool / "cargo")
         bounded("native-typecheck", [cargo, "check", "--manifest-path", str(SOURCE / "Cargo.toml"), "-p", "ironleaf-playtest-host", "--lib", "--features", "native-http", "--locked", "--offline", "-j1"], 1200, BASE)
+        bounded("recovery-test", [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("focused_adapter.py")), cargo], 1200, BASE)
+        records = [event for event in events if event.get("label") == "recovery-test"]
+        require(len(records) == 1, "ambiguous recovery test phase")
+        manifest = json.loads(Path(__file__).with_name("focused_cases.json").read_bytes(), object_pairs_hook=unique_pairs)
+        require(set(manifest) == {"source", "tree", "cases"} and manifest["source"] == COMMIT and manifest["tree"] == TREE, "focused source mismatch")
+        accept_focused(phase_bytes(BASE / "evidence" / "recovery-test.stdout.log", records[0], "recovery-test", "stdout"), manifest["cases"])
         status = "PASS"
     except BaseException as error:
         failure = error_details(error); raise
@@ -484,7 +491,7 @@ def main():
             if failure is None: failure = error_details(error)
             else: secondary_failures.append(error_details(error))
         finally:
-            emit_result({"status": status, "failure": failure, "source": COMMIT, "tree": TREE, "secondary_failures": secondary_failures, "source_blobs": before, "source_before_sha256": inventory_digest(before), "source_after_sha256": inventory_digest(after), "source_before_count": len(before), "source_after_count": len(after) if after is not None else None, "source_bookend_passed": verified, "events": events, "console_raw_bytes": console_bytes, "scope": "6cb0 native-http lib type/borrow check only; no upstream OpenSSL tests, product tests, runtime, client, deployment or parity qualification", "limits": "sampled observations; GitHub job VM teardown is final isolation"}, save=True)
+            emit_result({"status": status, "failure": failure, "source": COMMIT, "tree": TREE, "secondary_failures": secondary_failures, "source_blobs": before, "source_before_sha256": inventory_digest(before), "source_after_sha256": inventory_digest(after), "source_before_count": len(before), "source_after_count": len(after) if after is not None else None, "source_bookend_passed": verified, "events": events, "console_raw_bytes": console_bytes, "scope": "6cb0 native-http lib check and one synthetic enum-phase test; no pair-recovery/socket test, upstream OpenSSL tests, runtime, client, deployment or parity qualification", "limits": "sampled observations; GitHub job VM teardown is final isolation"}, save=True)
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(RuntimeError("job termination")))

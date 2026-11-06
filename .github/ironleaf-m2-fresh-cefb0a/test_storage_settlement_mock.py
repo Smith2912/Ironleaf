@@ -38,7 +38,7 @@ class OsProxy:
 class SettlementRegression(unittest.TestCase):
     def test_split_native_phase_order_is_required(self):
         self.assertEqual(EXPECTED_PHASES, (
-            "supervision-models", "bootstrap", "native-build", "native-install", "native-typecheck"))
+            "supervision-models", "bootstrap", "native-build", "native-install", "native-typecheck", "recovery-test"))
 
     def test_pinned_source_inventory_census_matches_bookend(self):
         manifest = json.loads((HERE / "source_inventory.json").read_text())
