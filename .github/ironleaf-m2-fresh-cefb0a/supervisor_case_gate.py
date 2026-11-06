@@ -37,6 +37,8 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    "test_isolated_focused_mock.IsolatedFocusedTests.test_real_isolated_interpreter_runs_adapter_with_mock_cargo",
+    "test_posix_owned_run_mock.OwnedRunTests.test_focused_list_overflow_stops_owned_group",
     "test_posix_owned_run_mock.OwnedRunTests.test_zero_exit_actual_group_eof_and_raw_gate",
     "test_posix_owned_run_mock.OwnedRunTests.test_batched_adapter_owned_group_and_raw_gate",
     "test_posix_owned_run_mock.OwnedRunTests.test_shared_console_cap_fails_and_group_stops",

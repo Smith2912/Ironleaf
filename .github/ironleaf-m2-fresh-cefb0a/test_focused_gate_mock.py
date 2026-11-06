@@ -1,4 +1,6 @@
-import json,unittest
+import io,json,unittest
+from unittest import mock
+import focused_adapter
 from pathlib import Path
 from focused_adapter import BEGIN,END,verify_list
 from focused_gate import accept_focused
@@ -18,6 +20,17 @@ class FocusedGateTests(unittest.TestCase):
   bad=[raw[:-1],raw.replace(name+b': test',b'missing: test',1),raw.replace(name+b': test',name+b': test\n'+name+b': test',1),raw.replace(exe+b'-abc123',b'wrong-abc123',1),raw.replace(b'... ok',b'... ignored',1),raw.replace(b'1 test, 0 benchmarks',b'0 tests, 0 benchmarks',1)]
   for x in bad:
    with self.subTest(x=x[:20]),self.assertRaises(InvalidLog):accept_focused(x,ROWS)
+ def test_discovery_overflow_closes_pipe_and_defers_child_reap(self):
+  child=mock.Mock();child.stdout=io.BytesIO(b'x'*1025)
+  with mock.patch.object(focused_adapter.subprocess,'Popen',return_value=child):
+   self.assertIsNone(focused_adapter.discover(['fake'],limit=1024))
+  self.assertTrue(child.stdout.closed)
+  child.wait.assert_not_called()
+ def test_discovery_exact_limit_and_eof_is_accepted(self):
+  child=mock.Mock();child.stdout=io.BytesIO(b'x'*1024);child.wait.return_value=0
+  with mock.patch.object(focused_adapter.subprocess,'Popen',return_value=child):
+   self.assertEqual(focused_adapter.discover(['fake'],limit=1024),b'x'*1024)
+  child.wait.assert_called_once()
  def test_reject_duplicate_selection(self):
   rows=[dict(r) for r in ROWS];rows[1]=rows[0]
   with self.assertRaises(InvalidLog):accept_focused(sample(),rows)

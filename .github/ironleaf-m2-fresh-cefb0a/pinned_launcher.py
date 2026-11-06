@@ -13,8 +13,8 @@ import re
 import runpy
 import stat
 
-MANIFEST_SHA256 = "c0170a4fa8e3fac0fe4b8836c3f826bd39b28807cee91621ffec4e5867043a77"
-FILES = frozenset({'test_posix_owned_run_mock.py', 'ORIGIN_REVIEW.md', 'focused_cases.json', 'test_launcher_mock.py', 'bootstrap_storage693886.sh', 'batch_gate.py', 'test_focused_gate_mock.py', 'required_tests.json', 'receipt_logic.py', 'test_headroom_mock.py', 'test_integrated_run_mock.py', 'test_log_draft_mock.py', 'test_supervision_mock.py', 'test_batch_gate_mock.py', 'README.md', 'test_batch_adapter_mock.py', 'log_acceptance.py', 'test_build_env_mock.py', 'cargo_adapter.py', 'focused_adapter.py', 'qualify_nativefrontend26a5520.py', 'batches.json', 'supervisor_case_gate.py', 'test_storage_settlement_mock.py', 'focused_gate.py', 'test_smoke_gate_mock.py', 'batch_adapter.py', 'source_inventory.json'})
+MANIFEST_SHA256 = "e2dbc7d969e95266c88ce2ca5ae1514d6a5970ea64c3f42ae13a0c7475ec1a48"
+FILES = frozenset({'test_storage_settlement_mock.py', 'supervisor_case_gate.py', 'bootstrap_storage693886.sh', 'source_inventory.json', 'cargo_adapter.py', 'required_tests.json', 'receipt_logic.py', 'test_batch_adapter_mock.py', 'test_posix_owned_run_mock.py', 'test_smoke_gate_mock.py', 'qualify_nativefrontend26a5520.py', 'test_isolated_focused_mock.py', 'test_launcher_mock.py', 'batches.json', 'test_focused_gate_mock.py', 'focused_gate.py', 'batch_adapter.py', 'log_acceptance.py', 'test_batch_gate_mock.py', 'test_supervision_mock.py', 'focused_adapter.py', 'batch_gate.py', 'test_log_draft_mock.py', 'test_integrated_run_mock.py', 'test_headroom_mock.py', 'focused_cases.json', 'test_build_env_mock.py', 'ORIGIN_REVIEW.md', 'README.md'})
 
 
 def read_regular(path, limit):

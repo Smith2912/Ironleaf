@@ -86,6 +86,17 @@ sys.exit(71)
         raw = phase_bytes(self.base / "evidence/storage-tests.stdout.log", self.row(), "storage-tests", "stdout")
         self.assertEqual(accept_batches(raw, manifest['batches']), 45)
 
+    def test_focused_list_overflow_stops_owned_group(self):
+        fake = self.base / "overflow-cargo"
+        fake.write_text("#!" + sys.executable + "\n" + "import os,signal,time\nsignal.signal(signal.SIGPIPE,signal.SIG_IGN)\ntry:\n while True: os.write(1,b'x'*65536)\nexcept BrokenPipeError:\n time.sleep(60)\n", encoding="utf8")
+        fake.chmod(0o700)
+        with self.assertRaises(RuntimeError):
+            self.mod.run("storage-tests", [sys.executable, "-I", "-S", "-B", str(HERE / "focused_adapter.py"), str(fake)], 20)
+        row = self.row()
+        self.assertTrue(row.get("stop_confirmed"))
+        self.assertEqual(row["reader_eof"], {"stdout": True, "stderr": True})
+        self.assertLess((self.base / "evidence/storage-tests.stdout.log").stat().st_size, 4096)
+
     def test_shared_console_cap_fails_and_group_stops(self):
         self.mod.console_bytes = 30 * self.mod.MIB - 1
         with self.assertRaises(RuntimeError):
