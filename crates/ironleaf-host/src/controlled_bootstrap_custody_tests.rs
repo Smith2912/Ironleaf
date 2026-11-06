@@ -2,7 +2,7 @@
 use super::*;
 use crate::candidate_chunk::{CHUNK_CELLS, FINITE_CHUNK_COMPARISONS, FiniteCandidateChunkLimits};
 use crate::survival_projection::FiniteSurvivalBindings;
-use ironleaf_integration::{actors::ActorState, edit_owner::ChunkEditor, flat_initialization::FlatContext, fractional_survival::{ControlledSurvivalConfig, FractionalSurvival}, section_projection::StateMapping, survival_resources::SurvivalResourceProfile};
+use ironleaf_integration::{actors::ActorState, edit_owner::ChunkEditor, flat_initialization::FlatContext, fractional_survival::{ControlledMiningRules, ControlledSurvivalConfig, FractionalSurvival}, mining_progress::MiningTiming, section_projection::StateMapping, survival_resources::SurvivalResourceProfile};
 use ironleaf_java::{gameplay::GameplayLimits, gameplay_inventory::InventoryLimits};
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_sim::{crafting::{RecipeRules, SurvivalItems}, inventory::{Inventory, ItemId}, player_motion::MotionProfile};
@@ -16,7 +16,11 @@ fn fixture() -> Result<(SliceHost, FiniteSurvivalBindings), String> {
     for x in 0..16 { for z in 0..16 { entries.push((LocalBlockPos { x, y: 0, z }, BlockState(99))); } }
     entries.sort_by_key(|entry| entry.0);
     let editor = ChunkEditor::new(ChunkSnapshot { position: ChunkPos { x: 0, z: 0 }, default_state: BlockState(0), entries }, 4096).map_err(show)?;
-    let mut owner = FractionalSurvival::new_controlled(editor, ActorState { position: BlockPos { x: 8, y: 1, z: 8 }, inventory: Inventory::new(41, 41, 64).map_err(show)? }, FlatContext { dimension_id: 0, biome_id: 0, minimum_y: 0, maximum_y: 15 }, ControlledSurvivalConfig::new(profile)).map_err(show)?;
+    let timing = MiningTiming::new(1, 1).map_err(show)?;
+    let config = ControlledSurvivalConfig::new(profile).with_mining(ControlledMiningRules {
+        log: timing, wooden_stone: timing, stone_stone: timing, pickup_delay: 0,
+    });
+    let mut owner = FractionalSurvival::new_controlled(editor, ActorState { position: BlockPos { x: 8, y: 1, z: 8 }, inventory: Inventory::new(41, 41, 64).map_err(show)? }, FlatContext { dimension_id: 0, biome_id: 0, minimum_y: 0, maximum_y: 15 }, config).map_err(show)?;
     owner.enable_motion(MotionProfile::new(0.42, 0.08, 0.98, 1.2).map_err(show)?).map_err(show)?;
     let host = SliceHost::from_controlled_owner(owner).map_err(|_| "controlled adoption".to_string())?;
     let states: Vec<_> = [0, 10, 11, 12, 13, 14, 99].into_iter().map(|state| StateMapping { state: BlockState(state), external_id: state as i32 }).collect();
@@ -47,7 +51,7 @@ fn early_limit_refusal_retains_original_authority_and_credits() -> Result<(), St
 #[test]
 fn late_output_limit_retains_gameplay_removed_packets_and_credits() -> Result<(), String> {
     let failure = attempt(1)?;
-    assert!(matches!(failure.error, Some(BootstrapError::OutputLimit)));
+    assert!(matches!(failure.error, Some(BootstrapError::OutputLimit)), "actual refusal: {:?}", failure.error);
     assert!(failure.authority.is_none());
     assert!(failure.gameplay.is_some());
     let first = failure.removed[0].as_ref().ok_or("first packet")?;
