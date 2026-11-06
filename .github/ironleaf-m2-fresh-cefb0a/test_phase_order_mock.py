@@ -29,6 +29,50 @@ class PhaseOrderTests(unittest.TestCase):
   self.assertEqual(len(compare.ops),2)
   self.assertTrue(all(isinstance(op,ast.Eq) for op in compare.ops))
   self.assertEqual(ast.literal_eval(compare.comparators[-1]),len(paths))
+ def test_all_affected_files_match_pinned_inventory(self):
+  root=Path(__file__).parent
+  manifest=json.loads((root/"source_inventory.json").read_text())
+  entries=manifest["entries"]
+  by_path={entry["path"]:entry["sha256"] for entry in entries}
+  self.assertEqual(len(by_path),len(entries))
+  expected=set(('crates/ironleaf-host/Cargo.toml', 'crates/ironleaf-host/src/candidate_chunk.rs', 'crates/ironleaf-host/src/configuration_only_core_tests.rs', 'crates/ironleaf-host/src/controlled_bootstrap_custody_tests.rs', 'crates/ironleaf-host/src/diagnostic_connection.rs', 'crates/ironleaf-host/tests/candidate_bootstrap.rs', 'crates/ironleaf-integration/Cargo.toml', 'crates/ironleaf-integration/src/lib.rs', 'crates/ironleaf-integration/src/loading_chunk.rs', 'crates/ironleaf-integration/src/shared_alpha_owner.rs', 'crates/ironleaf-integration/src/shared_association.rs', 'crates/ironleaf-integration/src/shared_model_api.rs', 'crates/ironleaf-integration/src/shared_motion.rs', 'crates/ironleaf-integration/src/shared_motion_tests.rs'))
+  tree=ast.parse((root/"qualify_nativefrontend26a5520.py").read_text())
+  assignments=[n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="FILES" for t in n.targets)]
+  self.assertEqual(len(assignments),1)
+  literal=assignments[0].value
+  self.assertIsInstance(literal,ast.Dict)
+  keys=[ast.literal_eval(k) for k in literal.keys]
+  self.assertEqual(len(keys),len(set(keys)))
+  def matches(files):
+   return set(files)==expected and all(path in by_path and by_path[path] == sha for path,sha in files.items())
+  self.assertTrue(matches(supervisor.FILES))
+  stale=dict(supervisor.FILES)
+  for name in ("shared_alpha_owner.rs", "shared_model_api.rs", "shared_motion_tests.rs"):
+   path="crates/ironleaf-integration/src/"+name
+   stale[path]="0" * 64
+  self.assertFalse(matches(stale))
+  # Execute the actual pre-phase FILES loop with in-memory source bytes.
+  main=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="main")
+  loop=next(n for n in ast.walk(main) if isinstance(n,ast.For) and isinstance(n.iter,ast.Call) and isinstance(n.iter.func,ast.Attribute) and isinstance(n.iter.func.value,ast.Name) and n.iter.func.value.id=="FILES")
+  class Source:
+   def __truediv__(self,path):
+    class Entry:
+     def read_bytes(self): return path.encode()
+    return Entry()
+  class Digest:
+   def sha256(self,data):
+    class Value:
+     def hexdigest(self): return by_path[data.decode()]
+    return Value()
+  code=compile(ast.fix_missing_locations(ast.Module(body=[loop],type_ignores=[])),"<actual-affected-loop>","exec")
+  def perform(files):
+   exec(code,{"FILES":files,"SOURCE":Source(),"hashlib":Digest(),"require":supervisor.require})
+  perform(supervisor.FILES)
+  with self.assertRaisesRegex(RuntimeError,"affected SHA mismatch"): perform(stale)
+  missing=dict(supervisor.FILES); missing.pop(next(iter(missing)))
+  self.assertFalse(matches(missing))
+  extra=dict(supervisor.FILES); extra["nonexistent/path"]="0" * 64
+  self.assertFalse(matches(extra))
  def test_actual_bookend_accepts_pinned_count_and_refuses_stale_count(self):
   data=b"synthetic source blob"
   oid=hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()

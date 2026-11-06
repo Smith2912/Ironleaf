@@ -2,7 +2,7 @@
 name: Ironleaf integrated 8bb2 renderer source qualification
 on:
   push:
-    branches: [codex/actions-v2-correction-8bb2-20261106]
+    branches: [codex/actions-v2-correction-8bb2-pins-20261106]
 permissions:
   contents: read
 concurrency:
@@ -45,7 +45,7 @@ jobs:
           import hashlib
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '2f99c453b72a7c49bb789fb2f509ff7f915c34cc67ea9ffabc89e2c6f327c7f8'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '3f73835878bfd744eabfb80a23525efcca5e025aa03cb4f1991bffa6b76ffbb4'
           PYTHON
           python3 -I -S -B automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py
 # No caches, artifact upload, secrets, reference transfer, dispatch, retry or paid fallback.
