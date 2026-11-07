@@ -145,6 +145,75 @@ fn two_residents_checkpoint_and_resume_preserves_distinct_records() -> Result<()
 
 #[cfg(unix)]
 #[test]
+fn crossed_resident_ticks_refuse_and_preserve_persisted_record() -> Result<(), String> {
+    use ironleaf_storage::{
+        host::shared_alpha::{SharedError, shared_alpha_v2::SharedV2Error},
+        playable::IdentityEntry,
+        shared_alpha_v2::{AlphaV2Error, ResidentTickV2},
+    };
+
+    let root = root()?;
+    let mut config = inputs(root.clone());
+    config.shared.binding.identities.push([2; 16]);
+    let mut initial = data::fixture();
+    let mut actor = initial.record.playable.actors.entries[0].clone();
+    actor.slot = 1;
+    actor.position.x = 1;
+    initial.record.playable.actors.entries.push(actor);
+    initial.record.playable.identities.push(IdentityEntry {
+        key: [2; 16],
+        slot: 1,
+        revision: 0,
+    });
+    let mut motion = initial.record.playable.motions[0];
+    motion.slot = 1;
+    motion.position_bits[0] = 1.5f64.to_bits();
+    initial.record.playable.motions.push(motion);
+    initial.resident_ticks.push(ResidentTickV2 {
+        identity: [2; 16],
+        actor_slot: 1,
+        tick: 8,
+    });
+    let mut bundle = open_fresh_v2(config)
+        .map_err(|e| format!("{e:?}"))?
+        .initialize(initial.clone())
+        .map_err(|e| format!("{e:?}"))?;
+    let target = root.join("shared-alpha.ilxf");
+    let marker = root.join(".ironleaf-writer.lock");
+    let before = std::fs::read(&target).map_err(|e| format!("{e:?}"))?;
+    let mut crossed = initial.clone();
+    crossed.resident_ticks[0].actor_slot = 1;
+    crossed.resident_ticks[1].actor_slot = 0;
+    let failure = bundle
+        .persist(crossed.clone(), 1)
+        .err()
+        .ok_or("crossed resident slots accepted")?;
+    assert!(matches!(
+        failure.error,
+        SharedV2Error::Codec(AlphaV2Error::Identity)
+    ));
+    assert_eq!(failure.proposed, crossed);
+    assert_eq!(bundle.record(), &initial);
+    assert_eq!(bundle.generation(), 1);
+    assert!(matches!(
+        bundle.observe_current(),
+        Err(SharedV2Error::Shared(SharedError::Frozen))
+    ));
+    assert_eq!(
+        std::fs::read(&target).map_err(|e| format!("{e:?}"))?,
+        before
+    );
+    assert!(marker.is_file());
+    drop(bundle);
+    // Test-only reconciliation inside the newly allocated synthetic root.
+    std::fs::remove_file(marker).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_file(target).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_dir(root).map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn v1_record_refuses_v2_before_marker_creation() -> Result<(), String> {
     let root = root()?;
     let legacy =
