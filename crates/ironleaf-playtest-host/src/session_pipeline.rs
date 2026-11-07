@@ -3120,3 +3120,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "native_terminal_pair_tests.rs"]
+mod native_terminal_pair_tests;
