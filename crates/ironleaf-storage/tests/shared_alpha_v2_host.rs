@@ -255,6 +255,57 @@ fn changed_v2_world_policy_refuses_and_preserves_checkpoint() -> Result<(), Stri
 
 #[cfg(unix)]
 #[test]
+fn same_generation_changed_record_refuses_without_overwrite() -> Result<(), String> {
+    use ironleaf_storage::{
+        host::shared_alpha::{SharedError, shared_alpha_v2::SharedV2Error},
+        shared_alpha_v2::encode_v2,
+    };
+    let root = root()?;
+    let original = data::fixture();
+    let mut bundle = open_fresh_v2(inputs(root.clone()))
+        .map_err(|e| format!("{e:?}"))?
+        .initialize(original.clone())
+        .map_err(|e| format!("{e:?}"))?;
+    let target = root.join("shared-alpha.ilxf");
+    let marker = root.join(".ironleaf-writer.lock");
+    let original_bytes = std::fs::read(&target).map_err(|e| format!("{e:?}"))?;
+    let mut changed = original.clone();
+    changed.record.ground.tick += 1;
+    let mut replacement = original_bytes[..13].to_vec();
+    replacement
+        .extend_from_slice(&encode_v2(&changed, data::limits()).map_err(|e| format!("{e:?}"))?);
+    std::fs::write(&target, &replacement).map_err(|e| format!("{e:?}"))?;
+
+    let failure = bundle
+        .persist(original.clone(), 1)
+        .err()
+        .ok_or("changed checkpoint accepted")?;
+    assert!(matches!(
+        failure.error,
+        SharedV2Error::Shared(SharedError::TargetChanged)
+    ));
+    assert_eq!(failure.proposed, original);
+    assert_eq!(bundle.record(), &original);
+    assert_eq!(bundle.generation(), 1);
+    assert!(matches!(
+        bundle.observe_current(),
+        Err(SharedV2Error::Shared(SharedError::Frozen))
+    ));
+    assert_eq!(
+        std::fs::read(&target).map_err(|e| format!("{e:?}"))?,
+        replacement
+    );
+    assert!(marker.is_file());
+    drop(bundle);
+    // Synthetic root only; do not model production reconciliation.
+    std::fs::remove_file(marker).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_file(target).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_dir(root).map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn v1_record_refuses_v2_before_marker_creation() -> Result<(), String> {
     let root = root()?;
     let legacy =

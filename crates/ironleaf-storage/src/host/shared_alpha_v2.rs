@@ -249,6 +249,7 @@ impl V2Store {
         &mut self,
         record: &SharedAlphaRecordV2,
         expected: Option<u64>,
+        retained: Option<&SharedAlphaRecordV2>,
     ) -> Result<SharedReceipt, SharedV2Error> {
         if self.frozen {
             return Err(SharedError::Frozen.into());
@@ -264,6 +265,11 @@ impl V2Store {
             let actual = current.as_ref().map(|(_, generation, _, _)| *generation);
             if actual != expected {
                 return Err(SharedError::GenerationMismatch.into());
+            }
+            // A matching generation alone cannot prove the checkpoint is the
+            // record this owner retained. Refuse a valid same-generation rewrite.
+            if current.as_ref().map(|(_, _, record, _)| record) != retained {
+                return Err(SharedError::TargetChanged.into());
             }
             let identity = current
                 .as_ref()
@@ -379,7 +385,7 @@ impl FreshSharedV2 {
         mut self,
         proposed: SharedAlphaRecordV2,
     ) -> Result<ResumeBundleV2, Box<SharedV2FreshFailure>> {
-        match self.owner.commit(&proposed, None) {
+        match self.owner.commit(&proposed, None, None) {
             Ok(receipt) => Ok(ResumeBundleV2 {
                 owner: self.owner,
                 record: proposed,
@@ -442,7 +448,10 @@ impl ResumeBundleV2 {
         proposed: SharedAlphaRecordV2,
         expected: u64,
     ) -> Result<SharedReceipt, Box<SharedV2WriteFailure>> {
-        match self.owner.commit(&proposed, Some(expected)) {
+        match self
+            .owner
+            .commit(&proposed, Some(expected), Some(&self.record))
+        {
             Ok(receipt) => {
                 self.record = proposed;
                 self.receipt = SharedReceipt {
