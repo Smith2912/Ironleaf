@@ -87,6 +87,64 @@ fn isolated_fresh_commit_resume_requires_exact_policy_and_epoch() -> Result<(), 
 
 #[cfg(unix)]
 #[test]
+fn two_residents_checkpoint_and_resume_preserves_distinct_records() -> Result<(), String> {
+    use ironleaf_storage::{playable::IdentityEntry, shared_alpha_v2::ResidentTickV2};
+
+    let root = root()?;
+    let mut config = inputs(root.clone());
+    config.shared.binding.identities.push([2; 16]);
+    let mut initial = data::fixture();
+    let mut second_actor = initial.record.playable.actors.entries[0].clone();
+    second_actor.slot = 1;
+    second_actor.position.x = 1;
+    initial.record.playable.actors.entries.push(second_actor);
+    initial.record.playable.identities.push(IdentityEntry {
+        key: [2; 16],
+        slot: 1,
+        revision: 0,
+    });
+    let mut second_motion = initial.record.playable.motions[0];
+    second_motion.slot = 1;
+    second_motion.position_bits[0] = 1.5f64.to_bits();
+    initial.record.playable.motions.push(second_motion);
+    initial.resident_ticks.push(ResidentTickV2 {
+        identity: [2; 16],
+        actor_slot: 1,
+        tick: 8,
+    });
+    let mut bundle = open_fresh_v2(config)
+        .map_err(|e| format!("{e:?}"))?
+        .initialize(initial.clone())
+        .map_err(|e| format!("{e:?}"))?;
+    let mut proposed = initial;
+    proposed.record.ground.tick = 10;
+    proposed.resident_ticks[0].tick = 10;
+    proposed.resident_ticks[1].tick = 9;
+    proposed.record.playable.motions[1].jump_delay = 3;
+    let receipt = bundle
+        .persist(proposed.clone(), 1)
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(receipt.generation(), 2);
+    assert_eq!(bundle.record(), &proposed);
+    drop(bundle);
+
+    // Test-only reconciliation in a newly allocated synthetic root.
+    let marker = root.join(".ironleaf-writer.lock");
+    std::fs::remove_file(&marker).map_err(|e| format!("{e:?}"))?;
+    let mut resume_config = inputs(root.clone());
+    resume_config.shared.binding.identities.push([2; 16]);
+    let resumed = open_resume_v2(resume_config, 2).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(resumed.record(), &proposed);
+    assert_eq!(resumed.generation(), 2);
+    drop(resumed);
+    std::fs::remove_file(marker).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_file(root.join("shared-alpha.ilxf")).map_err(|e| format!("{e:?}"))?;
+    std::fs::remove_dir(root).map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn v1_record_refuses_v2_before_marker_creation() -> Result<(), String> {
     let root = root()?;
     let legacy =
