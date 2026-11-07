@@ -31,6 +31,63 @@ fn shared_motion_policy(
 }
 
 #[test]
+fn v2_pair_preflight_is_owner_bound_and_refuses_stale_or_incomplete_state() -> Result<(), String> {
+    let root = temp_root()?;
+    let other_root = temp_root()?;
+    let saved = bridge_v2_fixture();
+    let policy = shared_motion_policy(&saved)?;
+    let mut owner = SharedAlphaOwner::resume_v2(bridge_v2_bundle(&root, saved.clone())?)
+        .map_err(|_| "resume failed")?;
+    let mut other = SharedAlphaOwner::resume_v2(bridge_v2_bundle(&other_root, saved.clone())?)
+        .map_err(|_| "other resume failed")?;
+    owner.restore_v2_motion(policy).map_err(|e| format!("{e:?}"))?;
+    other.restore_v2_motion(policy).map_err(|e| format!("{e:?}"))?;
+    let observation = owner.preflight_v2_pair().map_err(|e| format!("{e:?}"))?;
+    owner.revalidate_v2_pair(&observation).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(other.revalidate_v2_pair(&observation), Err(shared_motion::SharedMotionRestoreError::Stale)));
+    for index in 0..2 {
+        owner.players[index].motion.flags ^= 2;
+        assert!(owner.revalidate_v2_pair(&observation).is_err());
+        owner.players[index].motion.flags ^= 2;
+    }
+    owner.ground.revision += 1;
+    assert!(owner.revalidate_v2_pair(&observation).is_err());
+    owner.ground.revision -= 1;
+    let state = owner.v2_motion.as_mut().ok_or("missing state")?;
+    state.world_revision += 1;
+    assert!(owner.revalidate_v2_pair(&observation).is_err());
+    let state = owner.v2_motion.as_mut().ok_or("missing state")?;
+    state.world_revision -= 1;
+    state.generation += 1;
+    assert!(owner.revalidate_v2_pair(&observation).is_err());
+    let state = owner.v2_motion.as_mut().ok_or("missing state")?;
+    state.generation -= 1;
+    let resident = state.residents[1].take();
+    assert!(matches!(owner.preflight_v2_pair(), Err(shared_motion::SharedMotionRestoreError::Shape)));
+    owner.v2_motion.as_mut().ok_or("missing state")?.residents[1] = resident;
+    let state = owner.v2_motion.as_mut().ok_or("missing state")?;
+    let original = state.residents[1].as_ref().ok_or("missing resident")?.player;
+    let first_player = state.residents[0].as_ref().ok_or("missing resident")?.player;
+    state.residents[1].as_mut().ok_or("missing resident")?.player = first_player;
+    assert!(matches!(owner.preflight_v2_pair(), Err(shared_motion::SharedMotionRestoreError::Shape)));
+    owner.v2_motion.as_mut().ok_or("missing state")?.residents[1].as_mut().ok_or("missing resident")?.player = original;
+    let state = owner.v2_motion.as_mut().ok_or("missing state")?;
+    let original_actor = state.residents[1].as_ref().ok_or("missing resident")?.actor;
+    let first_actor = state.residents[0].as_ref().ok_or("missing resident")?.actor;
+    state.residents[1].as_mut().ok_or("missing resident")?.actor = first_actor;
+    assert!(matches!(owner.preflight_v2_pair(), Err(shared_motion::SharedMotionRestoreError::Shape)));
+    owner.v2_motion.as_mut().ok_or("missing state")?.residents[1].as_mut().ok_or("missing resident")?.actor = original_actor;
+    owner.revalidate_v2_pair(&observation).map_err(|e| format!("{e:?}"))?;
+    assert!(owner.is_frozen());
+    assert!(matches!(owner.prepare_checkpoint(), Err(SharedCheckpointError::Frozen)));
+    assert_eq!(owner.retained_v2_record(), Some(&saved));
+    drop(owner);
+    drop(other);
+    remove_fixture(&root)?;
+    remove_fixture(&other_root)
+}
+
+#[test]
 fn v2_motion_restores_both_exact_snapshots_without_unfreezing() -> Result<(), String> {
     let root = temp_root()?;
     let saved = bridge_v2_fixture();
@@ -649,6 +706,9 @@ fn v2_cutover_hold_retains_both_peer_mutation_gates() -> Result<(), String> {
     owner
         .install_v2_cutover_hold(&first_handle)
         .map_err(|e| format!("{e:?}"))?;
+    assert!(owner.has_v2_cutover_hold());
+    let pair = owner.preflight_v2_pair().map_err(|e| format!("{e:?}"))?;
+    owner.revalidate_v2_pair(&pair).map_err(|e| format!("{e:?}"))?;
     assert!(owner.has_v2_cutover_hold());
     assert!(matches!(
         owner.prepare_v2_association(&issuer, first, 5),

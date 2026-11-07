@@ -68,7 +68,84 @@ pub(super) struct SharedMotionStamp {
     pub(super) world_revision: u64,
 }
 
+/// A private comparison value, not an authority to advance or publish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "preflight awaits reviewed cadence integration")]
+struct ResidentPreflight {
+    player: HostPlayerKey,
+    actor: ActorHandle,
+    motion: crate::teleport_pending::MotionStamp,
+    actor_revision: u64,
+}
+
+/// Motion, world and ground observations from one held owner. Associations,
+/// output custody, inventory and readiness require separate validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "preflight awaits reviewed cadence integration")]
+pub(super) struct SharedV2Preflight {
+    owner: u64,
+    generation: u64,
+    world_revision: u64,
+    ground_revision: u64,
+    ground_tick: u64,
+    residents: [ResidentPreflight; 2],
+}
+
 impl SharedAlphaOwner {
+    /// Observe an exact pair; the held owner remains unchanged and frozen.
+    #[allow(dead_code, reason = "preflight awaits reviewed cadence integration")]
+    pub(super) fn preflight_v2_pair(&self) -> Result<SharedV2Preflight, SharedMotionRestoreError> {
+        let state = self
+            .v2_motion
+            .as_ref()
+            .ok_or(SharedMotionRestoreError::MissingV2)?;
+        let SharedOwnerBundle::V2(bundle) = &self.bundle else {
+            return Err(SharedMotionRestoreError::MissingV2);
+        };
+        if self.players.len() != 2 || bundle.record().resident_ticks.len() != 2 {
+            return Err(SharedMotionRestoreError::Shape);
+        }
+        let [Some(first), Some(second)] = &state.residents else {
+            return Err(SharedMotionRestoreError::Shape);
+        };
+        if first.player == second.player || first.actor.slot() == second.actor.slot() {
+            return Err(SharedMotionRestoreError::Shape);
+        }
+        let ticks = &bundle.record().resident_ticks;
+        if ticks[0].identity == ticks[1].identity || ticks[0].actor_slot == ticks[1].actor_slot {
+            return Err(SharedMotionRestoreError::Shape);
+        }
+        let observe =
+            |resident: &ResidentMotion| -> Result<ResidentPreflight, SharedMotionRestoreError> {
+                let stamp = self.read_v2_motion_stamp(resident.player)?;
+                Ok(ResidentPreflight {
+                    player: resident.player,
+                    actor: resident.actor,
+                    motion: stamp.stamp,
+                    actor_revision: stamp.actor_revision,
+                })
+            };
+        Ok(SharedV2Preflight {
+            owner: self.bindings.owner_identity(),
+            generation: state.generation,
+            world_revision: state.world_revision,
+            ground_revision: self.ground.revision,
+            ground_tick: state.ground_tick,
+            residents: [observe(first)?, observe(second)?],
+        })
+    }
+
+    /// Compare a prior observation with a fresh read of the same actual owner.
+    #[allow(dead_code, reason = "preflight awaits reviewed cadence integration")]
+    pub(super) fn revalidate_v2_pair(
+        &self,
+        prior: &SharedV2Preflight,
+    ) -> Result<(), SharedMotionRestoreError> {
+        if self.preflight_v2_pair()? != *prior {
+            return Err(SharedMotionRestoreError::Stale);
+        }
+        Ok(())
+    }
     /// Revalidate the owner-held motion before observing it. A future correction
     /// must additionally hold and revalidate the actual peer association; this
     /// read alone does not transfer a pending teleport or output reservation.
