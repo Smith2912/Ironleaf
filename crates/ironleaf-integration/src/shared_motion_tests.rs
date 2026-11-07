@@ -710,6 +710,35 @@ fn v2_cutover_hold_retains_both_peer_mutation_gates() -> Result<(), String> {
     let pair = owner.preflight_v2_pair().map_err(|e| format!("{e:?}"))?;
     owner.revalidate_v2_pair(&pair).map_err(|e| format!("{e:?}"))?;
     assert!(owner.has_v2_cutover_hold());
+    // Neither a failed frame preparation nor dropping a successfully prepared
+    // combined value settles the model-local hold.
+    {
+        let mut guard = owner
+            .prepare_v2_loading_guard(&first_handle)
+            .map_err(|e| format!("{e:?}"))?;
+        let packet_count = guard.packet_count();
+        let packet_lengths = guard.packet_lengths();
+        let motion = *guard.motion();
+        assert!(matches!(
+            guard.prepare_combined_with_limits_for_test(ironleaf_wire::frame::FrameLimits {
+                maximum_body_bytes: 0,
+                maximum_length_prefix_bytes: 5,
+            }),
+            Err(PreparedV2CombinedError::Frame(ironleaf_wire::WireError::LimitExceeded))
+        ));
+        {
+            let prepared = guard
+                .prepare_initial_combined()
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(prepared.frames_for_test().len(), packet_count);
+            assert_eq!(prepared.candidate_for_test().motion_stamp(), Some(motion));
+        }
+        assert_eq!(guard.packet_count(), packet_count);
+        assert_eq!(guard.packet_lengths(), packet_lengths);
+        assert_eq!(*guard.motion(), motion);
+    }
+    assert!(owner.has_v2_cutover_hold());
+    assert!(owner.has_retained_v2_loading_custody());
     assert!(matches!(
         owner.prepare_v2_association(&issuer, first, 5),
         Err(AssociationError::ResidentUnavailable)
