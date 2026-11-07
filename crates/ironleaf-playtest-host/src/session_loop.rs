@@ -1740,21 +1740,15 @@ mod admission_preparation_tests {
     fn dropping_borrowing_wait_retains_actual_hello_owner() -> Result<(), String> {
         use std::{
             future::Future,
-            sync::Arc,
-            task::{Context, Poll, Wake, Waker},
+            task::{Context, Poll, Waker},
         };
-        struct Noop;
-        impl Wake for Noop {
-            fn wake(self: Arc<Self>) {}
-        }
         let (mut owner, _peer) = owned_admission_fixture()?;
         let mut run = Box::pin(async {
             let progress = owner.poll_step(None);
             std::future::pending::<()>().await;
             progress
         });
-        let waker = Waker::from(Arc::new(Noop));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         assert!(matches!(run.as_mut().poll(&mut context), Poll::Pending));
         drop(run);
         assert_eq!(owner.retained_stage(), RetainedAdmissionStage::Hello);
