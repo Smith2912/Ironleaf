@@ -33,10 +33,10 @@ pub mod development;
 mod session_diagnostics;
 #[cfg(feature = "native-http")]
 mod session_loop;
-#[cfg(feature = "native-http")]
-mod shared_alpha_worker;
 #[cfg(any(feature = "native-http", test))]
 mod session_window;
+#[cfg(feature = "native-http")]
+mod shared_alpha_worker;
 
 pub mod railway_config;
 #[cfg(feature = "railway-playtest")]

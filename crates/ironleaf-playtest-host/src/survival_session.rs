@@ -452,8 +452,12 @@ impl ResidentSurvivalSession {
         &self,
         arm: &crate::controlled_resident_loop::ReleaseArm,
     ) -> bool {
-        arm.is_reserved() && self.parts.release_state.as_ref()
-            .is_some_and(|state| std::sync::Arc::ptr_eq(state, arm.state()))
+        arm.is_reserved()
+            && self
+                .parts
+                .release_state
+                .as_ref()
+                .is_some_and(|state| std::sync::Arc::ptr_eq(state, arm.state()))
     }
 
     /// Compare against the exact identity bound to this resident's policy.

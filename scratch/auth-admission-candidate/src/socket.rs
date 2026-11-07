@@ -322,7 +322,9 @@ mod native {
             if stream.set_nonblocking(true).is_err() {
                 return Err((SocketError::Transport, stream));
             }
-            Ok(Self { inner: Association::new(TcpIo(stream)) })
+            Ok(Self {
+                inner: Association::new(TcpIo(stream)),
+            })
         }
         pub(crate) fn close(&mut self) {
             self.inner.close();

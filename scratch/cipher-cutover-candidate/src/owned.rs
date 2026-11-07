@@ -143,16 +143,26 @@ impl<B: Backend> Owner<B> {
                 return Err(CutoverError::Malformed);
             }
             let token = backend.token();
-            let payload = login::encode_clientbound(&ClientboundLogin::Hello {
-                server_id: "", public_key: backend.key(), challenge: &token,
-                should_authenticate: true,
-            }, hello_limits()).map_err(|_| CutoverError::Malformed)?;
+            let payload = login::encode_clientbound(
+                &ClientboundLogin::Hello {
+                    server_id: "",
+                    public_key: backend.key(),
+                    challenge: &token,
+                    should_authenticate: true,
+                },
+                hello_limits(),
+            )
+            .map_err(|_| CutoverError::Malformed)?;
             let bytes = frame::encode_uncompressed(1, &payload, framing(REQUEST - 3))
                 .map_err(|_| CutoverError::Malformed)?;
-            if bytes.len() > REQUEST { return Err(CutoverError::Malformed); }
+            if bytes.len() > REQUEST {
+                return Err(CutoverError::Malformed);
+            }
             let mut request = [0; REQUEST];
             request[..bytes.len()].copy_from_slice(&bytes);
-            if Instant::now() >= deadline { return Err(CutoverError::Expired); }
+            if Instant::now() >= deadline {
+                return Err(CutoverError::Expired);
+            }
             Ok((request, bytes.len()))
         })();
         let (request, request_len) = match request_result {
@@ -160,9 +170,19 @@ impl<B: Backend> Owner<B> {
             Err(error) => return Err((error, backend)),
         };
         Ok(Self {
-            deadline, policy: None, backend: Some(backend), pair: None,
-            input: [0; INPUT], input_len: 0, plain: [0; INPUT], plain_len: 0,
-            request, request_len, request_written: 0, closed: false, disconnect: false,
+            deadline,
+            policy: None,
+            backend: Some(backend),
+            pair: None,
+            input: [0; INPUT],
+            input_len: 0,
+            plain: [0; INPUT],
+            plain_len: 0,
+            request,
+            request_len,
+            request_written: 0,
+            closed: false,
+            disconnect: false,
         })
     }
     fn new_with_plan(backend: B, plan: SessionPlan) -> Result<Self, CutoverError> {
@@ -562,7 +582,14 @@ impl NativeCutover {
     pub fn new_with_plan_retaining(
         login: ironleaf_native_offline_candidate::NativeLogin,
         plan: SessionPlan,
-    ) -> Result<Self, (CutoverError, ironleaf_native_offline_candidate::NativeLogin, SessionPlan)> {
+    ) -> Result<
+        Self,
+        (
+            CutoverError,
+            ironleaf_native_offline_candidate::NativeLogin,
+            SessionPlan,
+        ),
+    > {
         if login.policy() != plan.profile() {
             return Err((CutoverError::Policy, login, plan));
         }
@@ -946,9 +973,16 @@ mod tests {
         }
     }
     #[test]
-    fn retaining_constructor_returns_the_same_backend_on_deadline_refusal() -> Result<(), &'static str> {
+    fn retaining_constructor_returns_the_same_backend_on_deadline_refusal()
+    -> Result<(), &'static str> {
         let calls = Rc::new(Cell::new(0));
-        let backend = Mock { offline: false, responses: calls.clone(), transforms: Rc::new(Cell::new(0)), reject: false, fail_at: None };
+        let backend = Mock {
+            offline: false,
+            responses: calls.clone(),
+            transforms: Rc::new(Cell::new(0)),
+            reject: false,
+            fail_at: None,
+        };
         match Owner::new_retaining(backend, Instant::now()) {
             Err((CutoverError::InvalidDeadline, retained)) => {
                 assert!(Rc::ptr_eq(&calls, &retained.responses));
