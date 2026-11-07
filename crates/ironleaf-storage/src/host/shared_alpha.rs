@@ -151,7 +151,7 @@ impl Drop for FailedFresh {
 impl FreshShared {
     pub fn initialize(self, initial: SharedAlphaRecord) -> Result<ResumeBundle, Box<FailedFresh>> {
         let mut store = self.store;
-        match store.commit_shared(&initial, None) {
+        match store.commit_shared(&initial, None, None) {
             Ok(receipt) => Ok(ResumeBundle {
                 store,
                 loaded: LoadedShared {
@@ -221,9 +221,11 @@ impl PreparedSharedCheckpoint<'_> {
     pub fn commit(self) -> Result<SharedReceipt, SharedError> {
         let bundle = self.bundle;
         let expected = Some(bundle.loaded.receipt.generation());
-        let receipt = bundle
-            .store
-            .commit_shared(&bundle.loaded.record, expected)?;
+        let receipt = bundle.store.commit_shared(
+            &bundle.loaded.record,
+            expected,
+            Some(&bundle.loaded.record),
+        )?;
         // Advance only after the exact owning store confirms durable publication.
         bundle.loaded.receipt = SharedReceipt {
             world_id: receipt.world_id,
@@ -250,10 +252,11 @@ impl ResumeBundle {
         proposed: SharedAlphaRecord,
         expected_generation: u64,
     ) -> Result<SharedReceipt, Box<SharedPersistFailure>> {
-        match self
-            .store
-            .commit_shared(&proposed, Some(expected_generation))
-        {
+        match self.store.commit_shared(
+            &proposed,
+            Some(expected_generation),
+            Some(&self.loaded.record),
+        ) {
             Ok(receipt) => {
                 self.loaded.record = proposed;
                 self.loaded.receipt = SharedReceipt {
@@ -609,13 +612,15 @@ impl SharedStore {
         &mut self,
         record: &SharedAlphaRecord,
         expected: Option<u64>,
+        retained: Option<&SharedAlphaRecord>,
     ) -> Result<SharedReceipt, SharedError> {
-        self.commit_inner(record, expected, Fault::None)
+        self.commit_inner(record, expected, retained, Fault::None)
     }
     fn commit_inner(
         &mut self,
         record: &SharedAlphaRecord,
         expected: Option<u64>,
+        retained: Option<&SharedAlphaRecord>,
         fault: Fault,
     ) -> Result<SharedReceipt, SharedError> {
         if self.frozen {
@@ -639,6 +644,10 @@ impl SharedStore {
             let actual = current.as_ref().map(|(_, g, _, _)| *g);
             if expected != actual {
                 return Err(SharedError::GenerationMismatch);
+            }
+            // A matching generation alone does not identify the retained record.
+            if current.as_ref().map(|(_, _, record, _)| record) != retained {
+                return Err(SharedError::TargetChanged);
             }
             let identity = current
                 .as_ref()
@@ -1019,7 +1028,7 @@ mod full_store_source_tests {
             .map(|(store, _)| store)
             .map_err(|e| format!("{e:?}"))?;
         store
-            .commit_shared(&fixture(), None)
+            .commit_shared(&fixture(), None, None)
             .map_err(|e| format!("{e:?}"))?;
         drop(store);
         fs::remove_file(dir.join(".ironleaf-writer.lock")).map_err(|e| e.to_string())?;
@@ -1062,7 +1071,7 @@ mod full_store_source_tests {
                 .map(|(store, _)| store)
                 .map_err(|e| format!("{e:?}"))?;
             let error = store
-                .commit_inner(&fixture(), None, fault)
+                .commit_inner(&fixture(), None, None, fault)
                 .err()
                 .ok_or("fault must refuse")?;
             match index {
@@ -1074,7 +1083,7 @@ mod full_store_source_tests {
             assert_eq!(dir.join("shared-alpha.ilxf.tmp").is_file(), index != 2);
             assert_eq!(dir.join("shared-alpha.ilxf").is_file(), index == 2);
             assert!(matches!(
-                store.commit_shared(&fixture(), None),
+                store.commit_shared(&fixture(), None, None),
                 Err(SharedError::Frozen)
             ));
             drop(store);
@@ -1101,7 +1110,7 @@ mod full_store_source_tests {
             .map(|(store, _)| store)
             .map_err(|e| format!("{e:?}"))?;
         store
-            .commit_shared(&fixture(), None)
+            .commit_shared(&fixture(), None, None)
             .map_err(|e| format!("{e:?}"))?;
         BEFORE_REREAD_HOOK.with(|slot| {
             *slot.borrow_mut() = Some(Box::new(|root| {
@@ -1114,7 +1123,7 @@ mod full_store_source_tests {
             }))
         });
         assert!(matches!(
-            store.commit_shared(&fixture(), Some(1)),
+            store.commit_shared(&fixture(), Some(1), Some(&fixture())),
             Err(SharedError::TargetChanged)
         ));
         drop(store);

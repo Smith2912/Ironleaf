@@ -453,3 +453,55 @@ fn low_level_persist_advances_owned_snapshot_and_stale_epoch_retains_proposal() 
     fs::remove_dir(dir).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn same_generation_changed_record_refuses_both_checkpoint_paths() -> Result<(), String> {
+    use ironleaf_storage::host::shared_alpha::SharedError;
+    for use_prepared in [false, true] {
+        let dir = fresh_dir()?;
+        let original = fixture();
+        let mut bundle = SharedStore::open_fresh(inputs(dir.clone()))
+            .map_err(|e| format!("{e:?}"))?
+            .initialize(original.clone())
+            .map_err(|e| format!("{e:?}"))?;
+        let target = dir.join("shared-alpha.ilxf");
+        let marker = dir.join(".ironleaf-writer.lock");
+        let bytes = fs::read(&target).map_err(|e| e.to_string())?;
+        let mut changed = original.clone();
+        changed.ground.tick += 1;
+        let mut replacement = bytes[..13].to_vec();
+        replacement.extend_from_slice(
+            &encode_shared_alpha_record(&changed, limits()).map_err(|e| format!("{e:?}"))?,
+        );
+        fs::write(&target, &replacement).map_err(|e| e.to_string())?;
+        if use_prepared {
+            let result = bundle
+                .prepare_checkpoint()
+                .map_err(|e| format!("{e:?}"))?
+                .commit();
+            assert!(matches!(result, Err(SharedError::TargetChanged)));
+        } else {
+            let failure = bundle
+                .persist(original.clone(), 1)
+                .err()
+                .ok_or("changed checkpoint accepted")?;
+            assert!(matches!(failure.error, SharedError::TargetChanged));
+            assert_eq!(failure.proposed, original);
+        }
+        assert_eq!(bundle.record(), &original);
+        assert_eq!(bundle.generation(), 1);
+        assert!(matches!(
+            bundle.prepare_checkpoint(),
+            Err(SharedError::Frozen)
+        ));
+        assert_eq!(fs::read(&target).map_err(|e| e.to_string())?, replacement);
+        assert!(marker.is_file());
+        drop(bundle);
+        // Reconcile only the synthetic directory owned by this test.
+        fs::remove_file(marker).map_err(|e| e.to_string())?;
+        fs::remove_file(target).map_err(|e| e.to_string())?;
+        fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
