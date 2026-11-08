@@ -1,6 +1,6 @@
 # P1b/P2b qualification preparation only
 
-Source e08bc0404395f01b5acca9e2b198573cf3c153cf tree 660618b72a70fcb8f66ced706375946d8c20fb92.
+Source 314f3bf31751effc748639fde8fb35e53086f468 tree 137f3e8c43efa63599173fdd3a3a15b7b55f015e.
 One fresh-branch job, 45 minutes; 2340-second work deadline plus 60-second settlement. No automatic retry, cache, artifact/Packages upload, paid fallback, source copy, reference/runtime/server/save/client operation. Four existing holds remain; no cache deletion.
 25 exact affected tests in focused_cases.json: 17 Unix default library cases (6 new live-ground + 11 affected old motion/hold/drop/resume regressions), then 8 shared-snapshot-renderer library cases (5 leaf order/budget + 3 actual-guard). Every selector must discover exactly one named test before exact single-thread execution. The unchanged firstwave16 is not rerun. Synthetic actual-owner fixtures prove model behavior only. Ordinary guarded plan has 24 frames; optional25 branch is structural only and actual V2 menu/recovery refuses.
 Integration default and renderer library checks; integration strict Clippy/all-targets with renderer feature and format check; pinned OpenSSL3.5.9 build/install, then downstream playtest-host native-http library check. Native RUSTFLAGS supply rpath without -Dwarnings: no strict native lint claim. All Cargo commands bind SOURCE/Cargo.toml; check/test/clippy locked/offline/j1. Rust1.99.0 and retained tool hashes. No upstream OpenSSL suite.

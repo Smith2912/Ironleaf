@@ -54,6 +54,8 @@ class SettlementRegression(unittest.TestCase):
         inventory = {entry["path"]:entry["sha256"] for entry in manifest["entries"]}
         # The consumed 9032 candidate pin must never qualify this repaired source.
         self.assertNotEqual(tables[0]["crates/ironleaf-integration/src/shared_association.rs"], '99e31276d2f88e1c4482df91b308eb13c0c124ecd21d40ccccf6b8551dcfdc1d')
+        # The consumed e08 test pin must not qualify the lexical-scope lint repair.
+        self.assertNotEqual(tables[0]["crates/ironleaf-integration/src/shared_live_ground_tests.rs"], 'ff331434caec04320307b06fa44892786fbaf174b637cfd7b010dbb541d292ea')
         for path, digest in tables[0].items():
             self.assertEqual(digest, inventory[path], path)
         bookend = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "bookend")

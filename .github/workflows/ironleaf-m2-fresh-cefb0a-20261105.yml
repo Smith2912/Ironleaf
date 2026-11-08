@@ -2,7 +2,7 @@
 name: Ironleaf live ground loading qualification
 on:
   push:
-    branches: [codex/actions-liveground-e08b-20261108]
+    branches: [codex/actions-liveground-314f-20261108]
 permissions:
   contents: read
 concurrency:
@@ -28,7 +28,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: e08bc0404395f01b5acca9e2b198573cf3c153cf
+          ref: 314f3bf31751effc748639fde8fb35e53086f468
           path: source
           fetch-depth: 1
           persist-credentials: false
@@ -47,7 +47,7 @@ jobs:
           import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '3c6bdd316af54583a67c392ed30db4e9c4a6b962a6905fc96faefc6c5bc9c07b'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '0a095157dd9052c51cfd05adcf429a7b154e37a2729b5b90190da1f3c23ce77c'
           os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
           runpy.run_path(str(p), run_name='__main__')
           PYTHON
