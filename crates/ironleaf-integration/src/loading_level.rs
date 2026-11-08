@@ -1,0 +1,112 @@
+//! Original finite candidate level setup, without transport or authority.
+use ironleaf_java::{
+    core_profile::{CandidateCoreProfile, CoreProfileError},
+    level_setup::{
+        Border, ClockList, LevelError, LevelLimits, LevelPayload, LevelSetup, WorldClock,
+        encode_level,
+    },
+};
+
+#[derive(Debug)]
+pub enum CandidateLevelError {
+    Context,
+    Profile(CoreProfileError),
+    Level(LevelError),
+}
+
+pub struct CandidateLevel {
+    pub difficulty: LevelPayload,
+    pub border: LevelPayload,
+    pub clocks: LevelPayload,
+    pub default_spawn: LevelPayload,
+    pub tick_rate: LevelPayload,
+    pub tick_steps: LevelPayload,
+}
+
+pub fn encode_candidate_level(
+    profile: &CandidateCoreProfile,
+    center_x: i32,
+    center_z: i32,
+    packed_spawn: i64,
+    limits: LevelLimits,
+) -> Result<CandidateLevel, CandidateLevelError> {
+    let registry = profile
+        .registries()
+        .iter()
+        .find(|registry| registry.registry == "minecraft:world_clock")
+        .ok_or(CandidateLevelError::Context)?;
+    if registry.entries.len() > 4 {
+        return Err(CandidateLevelError::Context);
+    }
+    let mut clocks = [WorldClock {
+        id: 0,
+        total_ticks: 0,
+        partial_ticks: 0.0,
+        rate: 0.0,
+    }; 4];
+    for (clock, entry) in clocks.iter_mut().zip(registry.entries) {
+        clock.id = profile
+            .id("minecraft:world_clock", entry)
+            .map_err(CandidateLevelError::Profile)?
+            .wire_id();
+    }
+    let difficulty = encode_level(
+        &LevelSetup::Difficulty {
+            difficulty: 2,
+            locked: false,
+        },
+        limits,
+    )
+    .map_err(CandidateLevelError::Level)?;
+    let border = encode_level(
+        &LevelSetup::Border(Border {
+            center_x: f64::from(center_x) * 16.0 + 8.0,
+            center_z: f64::from(center_z) * 16.0 + 8.0,
+            current_size: 16.0,
+            target_size: 16.0,
+            remaining_ticks: 0,
+            absolute_maximum: 33_554_432,
+            warning_blocks: 0,
+            warning_ticks: 0,
+        }),
+        limits,
+    )
+    .map_err(CandidateLevelError::Level)?;
+    let clocks = encode_level(
+        &LevelSetup::Clocks {
+            game_time: 0,
+            clocks: ClockList::new(&clocks[..registry.entries.len()])
+                .map_err(CandidateLevelError::Level)?,
+        },
+        limits,
+    )
+    .map_err(CandidateLevelError::Level)?;
+    let default_spawn = encode_level(
+        &LevelSetup::DefaultSpawn {
+            dimension: "minecraft:overworld",
+            packed_position: packed_spawn,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        limits,
+    )
+    .map_err(CandidateLevelError::Level)?;
+    let tick_rate = encode_level(
+        &LevelSetup::TickRate {
+            rate: 20.0,
+            frozen: false,
+        },
+        limits,
+    )
+    .map_err(CandidateLevelError::Level)?;
+    let tick_steps =
+        encode_level(&LevelSetup::TickSteps(0), limits).map_err(CandidateLevelError::Level)?;
+    Ok(CandidateLevel {
+        difficulty,
+        border,
+        clocks,
+        default_spawn,
+        tick_rate,
+        tick_steps,
+    })
+}

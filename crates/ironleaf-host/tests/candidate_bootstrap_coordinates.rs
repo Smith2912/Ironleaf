@@ -119,6 +119,26 @@ fn assert_coherent(
     assert_eq!(owner.gameplay().host().position(), position);
     assert_eq!((position[0].floor() as i32).div_euclid(16), chunk.x);
     assert_eq!((position[2].floor() as i32).div_euclid(16), chunk.z);
+    let actor = owner.gameplay().host().actor().map_err(show)?.position;
+    let packed = packed_position::pack(actor.x, actor.y, actor.z).map_err(show)?;
+    let level = ironleaf_integration::loading_level::encode_candidate_level(
+        &CandidateCoreProfile::new().map_err(show)?,
+        chunk.x,
+        chunk.z,
+        packed,
+        LevelLimits {
+            maximum_payload_bytes: 256,
+        },
+    )
+    .map_err(show)?;
+    let state = ironleaf_integration::loading_state::encode_candidate_state(
+        chunk.x,
+        chunk.z,
+        BootstrapStateLimits {
+            maximum_payload_bytes: 16,
+        },
+    )
+    .map_err(show)?;
     let mut total = 0;
     let mut columns = std::collections::BTreeSet::new();
     for id in [
@@ -127,6 +147,20 @@ fn assert_coherent(
     ] {
         let packet = owner.pop_output().ok_or("missing bootstrap role")?;
         assert_eq!(packet.id(), id);
+        let expected = match id {
+            0x0a => Some(level.difficulty.as_bytes()),
+            0x2c => Some(level.border.as_bytes()),
+            0x73 => Some(level.clocks.as_bytes()),
+            0x63 => Some(level.default_spawn.as_bytes()),
+            0x82 => Some(level.tick_rate.as_bytes()),
+            0x83 => Some(level.tick_steps.as_bytes()),
+            0x41 => Some(state.abilities.as_bytes()),
+            0x60 => Some(state.cache.as_bytes()),
+            _ => None,
+        };
+        if let Some(expected) = expected {
+            assert_eq!(packet.as_bytes(), expected);
+        }
         total += packet.as_bytes().len();
         match id {
             0x0a | 0x2c | 0x73 | 0x63 | 0x82 | 0x83 => {
@@ -204,6 +238,7 @@ fn assert_coherent(
                 )
                 .map_err(show)?;
                 assert_eq!(join.dimensions(), &["minecraft:overworld"]);
+                assert_eq!(join.fields().maximum_players, 1);
                 assert_eq!(join.fields().chunk_radius, 1);
                 assert_eq!(join.fields().simulation_distance, 1);
                 assert_eq!(join.fields().spawn.dimension_type, 0);
@@ -261,6 +296,60 @@ fn assert_coherent(
     // nor a health6a packet before the separately gated first loaded tick.
     assert!(owner.pop_output().is_none());
     assert!(!owner.ready_for_actions());
+    Ok(())
+}
+
+#[test]
+fn extracted_builders_refuse_small_payload_budgets() -> Result<(), String> {
+    use ironleaf_integration::loading_level::{CandidateLevelError, encode_candidate_level};
+    use ironleaf_integration::loading_state::encode_candidate_state;
+    use ironleaf_java::{bootstrap_state::BootstrapStateError, level_setup::LevelError};
+    let profile = CandidateCoreProfile::new().map_err(show)?;
+    assert!(matches!(
+        encode_candidate_level(
+            &profile,
+            0,
+            0,
+            0,
+            LevelLimits {
+                maximum_payload_bytes: 1
+            }
+        ),
+        Err(CandidateLevelError::Level(LevelError::PayloadLimit))
+    ));
+    assert!(matches!(
+        encode_candidate_state(
+            0,
+            0,
+            BootstrapStateLimits {
+                maximum_payload_bytes: 1
+            }
+        ),
+        Err(BootstrapStateError::PayloadLimit)
+    ));
+    let state = encode_candidate_state(
+        -1,
+        128,
+        BootstrapStateLimits {
+            maximum_payload_bytes: 16,
+        },
+    )
+    .map_err(show)?;
+    assert_eq!(
+        decode_state(
+            0x6a,
+            state.health.as_bytes(),
+            BootstrapStateLimits {
+                maximum_payload_bytes: 16
+            }
+        )
+        .map_err(show)?,
+        BootstrapState::Health {
+            health: 20.0,
+            food: 20,
+            saturation: 5.0
+        }
+    );
     Ok(())
 }
 #[test]

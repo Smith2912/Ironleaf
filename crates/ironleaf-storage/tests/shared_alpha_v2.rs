@@ -142,3 +142,53 @@ fn v2_roundtrip_and_explicit_identity_tick_policy_refusals() -> Result<(), Strin
     assert!(validate_v2(&bad, limits()).is_err());
     Ok(())
 }
+
+#[test]
+fn v2_two_resident_order_and_outer_encoding_budget_refuse_without_rewriting() -> Result<(), String>
+{
+    use ironleaf_storage::shared_alpha_v2::AlphaV2Error;
+
+    let mut value = fixture();
+    let mut second = value.record.playable.actors.entries[0].clone();
+    second.slot = 1;
+    value.record.playable.actors.entries.push(second);
+    value.record.playable.identities.push(IdentityEntry {
+        key: [2; 16],
+        slot: 1,
+        revision: 0,
+    });
+    let mut motion = value.record.playable.motions[0];
+    motion.slot = 1;
+    value.record.playable.motions.push(motion);
+    value.resident_ticks.push(ResidentTickV2 {
+        identity: [2; 16],
+        actor_slot: 1,
+        tick: 8,
+    });
+    let encoded = encode_v2(&value, limits()).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        decode_v2(&encoded, limits()).map_err(|e| format!("{e:?}"))?,
+        value
+    );
+    let mut reordered = value.clone();
+    reordered.resident_ticks.swap(0, 1);
+    let retained = reordered.clone();
+    assert!(matches!(
+        encode_v2(&reordered, limits()),
+        Err(AlphaV2Error::Identity)
+    ));
+    assert_eq!(reordered, retained);
+    let mut limited = limits();
+    limited.maximum_bytes = encoded.len() - 1;
+    limited.playable.maximum_bytes = limited.maximum_bytes;
+    // The complete inner v1 record fits; only the full V2 envelope exceeds
+    // this budget. No partial inner record may substitute for the proposal.
+    validate_v2(&value, limited).map_err(|e| format!("{e:?}"))?;
+    let retained = value.clone();
+    assert!(matches!(
+        encode_v2(&value, limited),
+        Err(AlphaV2Error::Limit)
+    ));
+    assert_eq!(value, retained);
+    Ok(())
+}

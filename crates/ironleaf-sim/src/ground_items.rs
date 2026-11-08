@@ -77,6 +77,61 @@ pub struct PreparedGroundTick<'a> {
     tick: &'a mut u64,
     next: u64,
 }
+
+/// The scheduler explicitly chooses which owned tick governs pickup delay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroundTakeTiming {
+    BeforeTick,
+    AfterTick,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroundTickBatchError {
+    TooManyTakes,
+    Ground(GroundItemError),
+}
+impl From<GroundItemError> for GroundTickBatchError {
+    fn from(error: GroundItemError) -> Self {
+        Self::Ground(error)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GroundTakeRequest {
+    pub id: u64,
+    /// For a repeated ID this must match the preceding staged remainder.
+    pub expected_stack: Stack,
+    pub amount: u32,
+}
+
+/// A bounded candidate; dropping it leaves tick and all item custody unchanged.
+#[must_use = "commit only with the paired authoritative scheduler work"]
+#[derive(Debug)]
+pub struct PreparedGroundTickWithTakes<'a> {
+    owner: &'a mut GroundItems,
+    candidate: Vec<GroundItem>,
+    tick: u64,
+    revision: u64,
+    total_count: u64,
+    changes: [Option<GroundChange>; 2],
+}
+impl PreparedGroundTickWithTakes<'_> {
+    pub fn changes(&self) -> &[Option<GroundChange>; 2] {
+        &self.changes
+    }
+    pub fn preview(&self) -> &[GroundItem] {
+        &self.candidate
+    }
+    /// All validation and allocation precede publication. No geometry, player
+    /// authority, network output or crash-atomicity is established here.
+    pub fn commit(self) -> [Option<GroundChange>; 2] {
+        self.owner.entries = self.candidate;
+        self.owner.tick = self.tick;
+        self.owner.revision = self.revision;
+        self.owner.total_count = self.total_count;
+        self.changes
+    }
+}
 impl PreparedGroundTick<'_> {
     pub fn tick(&self) -> u64 {
         self.next
@@ -194,6 +249,133 @@ impl GroundItems {
         Ok(PreparedGroundTick {
             tick: &mut self.tick,
             next,
+        })
+    }
+
+    /// Stage exactly one interval and at most two takes in caller-supplied order.
+    /// The caller owns stable participant order; no sorting or actor authority is
+    /// supplied here. Repeated IDs observe the preceding staged remainder.
+    /// BeforeTick checks delay at the current tick; AfterTick at next_tick.
+    ///
+    /// Error precedence is batch length, tick overflow/exact-next, stale revision,
+    /// whole-batch revision overflow, candidate allocation, then each request in
+    /// slice order: ID, existence, exact stack, nonzero amount, sufficient count,
+    /// delay, stack construction and total-count subtraction. In particular this
+    /// is not the error precedence of sequential prepare_take calls.
+    ///
+    /// Zero takes still validate tick/revision and allocate the bounded candidate;
+    /// commit advances only tick, even at revision u64::MAX. Every successful
+    /// take advances revision once. Failure or dropping preparation changes no
+    /// owner state. All fallible work finishes before the allocation-free commit.
+    pub fn prepare_tick_with_takes(
+        &mut self,
+        next_tick: u64,
+        expected_revision: u64,
+        takes: &[GroundTakeRequest],
+        timing: GroundTakeTiming,
+    ) -> Result<PreparedGroundTickWithTakes<'_>, GroundTickBatchError> {
+        if takes.len() > 2 {
+            return Err(GroundTickBatchError::TooManyTakes);
+        }
+        let expected_tick = self
+            .tick
+            .checked_add(1)
+            .ok_or(GroundItemError::TickOverflow)?;
+        if next_tick != expected_tick {
+            return Err(GroundItemError::UnexpectedTick {
+                expected: expected_tick,
+                supplied: next_tick,
+            }
+            .into());
+        }
+        if expected_revision != self.revision {
+            return Err(GroundItemError::StaleRevision {
+                expected: expected_revision,
+                actual: self.revision,
+            }
+            .into());
+        }
+        let revision = self
+            .revision
+            .checked_add(takes.len() as u64)
+            .ok_or(GroundItemError::RevisionOverflow)?;
+        let now = match timing {
+            GroundTakeTiming::BeforeTick => self.tick,
+            GroundTakeTiming::AfterTick => next_tick,
+        };
+        let mut candidate = copy_entries(&self.entries, 0)?;
+        let mut total_count = self.total_count;
+        let mut changes = [None; 2];
+        for (slot, request) in takes.iter().enumerate() {
+            if request.id == 0 {
+                return Err(GroundItemError::InvalidId.into());
+            }
+            let index = candidate
+                .binary_search_by_key(&request.id, |entry| entry.id)
+                .map_err(|_| GroundItemError::MissingItem)?;
+            let before = candidate[index];
+            if before.stack != request.expected_stack {
+                return Err(GroundItemError::StackChanged.into());
+            }
+            if request.amount == 0 {
+                return Err(GroundItemError::ZeroAmount.into());
+            }
+            if request.amount > before.stack.count() {
+                return Err(GroundItemError::InsufficientCount {
+                    requested: request.amount,
+                    available: before.stack.count(),
+                }
+                .into());
+            }
+            if now < before.available_at {
+                return Err(GroundItemError::PickupDelayed {
+                    now,
+                    available_at: before.available_at,
+                }
+                .into());
+            }
+            let removed = before
+                .stack
+                .with_count(request.amount)
+                .map_err(GroundItemError::Inventory)?;
+            let remaining = before
+                .stack
+                .count()
+                .checked_sub(request.amount)
+                .ok_or(GroundItemError::CountUnderflow)?;
+            let after = if remaining == 0 {
+                None
+            } else {
+                Some(GroundItem {
+                    stack: before
+                        .stack
+                        .with_count(remaining)
+                        .map_err(GroundItemError::Inventory)?,
+                    ..before
+                })
+            };
+            total_count = total_count
+                .checked_sub(u64::from(request.amount))
+                .ok_or(GroundItemError::CountUnderflow)?;
+            match after {
+                Some(entry) => candidate[index] = entry,
+                None => {
+                    candidate.remove(index);
+                }
+            }
+            changes[slot] = Some(GroundChange::Taken {
+                before,
+                removed,
+                after,
+            });
+        }
+        Ok(PreparedGroundTickWithTakes {
+            owner: self,
+            candidate,
+            tick: next_tick,
+            revision,
+            total_count,
+            changes,
         })
     }
 

@@ -499,20 +499,22 @@ fn bootstrap_aggregate_failure_and_invalid_controls_leave_external_credits_or_fl
         let original = credits;
         let mut l = limits();
         l.maximum_bytes = cap;
-        assert!(
-            CandidateBootstrap::new(
-                host()?,
-                mapping(),
-                BootstrapSpec {
-                    player_id: 1,
-                    seed: 0,
-                    sea_level: 63
-                },
-                l,
-                &mut credits
-            )
-            .is_err()
+        let result = CandidateBootstrap::new(
+            host()?,
+            mapping(),
+            BootstrapSpec {
+                player_id: 1,
+                seed: 0,
+                sea_level: 63,
+            },
+            l,
+            &mut credits,
         );
+        if cap > MAXIMUM_BOOTSTRAP_BYTES {
+            assert!(matches!(result, Err(BootstrapError::InvalidLimits)));
+        } else {
+            assert!(matches!(result, Err(BootstrapError::OutputLimit)));
+        }
         assert_eq!(credits, original);
     }
     let mut l = limits();

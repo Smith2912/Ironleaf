@@ -3,7 +3,7 @@ use ironleaf_model::BlockPos;
 use ironleaf_sim::{
     ground_items::{
         GroundChange, GroundItem, GroundItemError, GroundItems, GroundItemsSnapshot,
-        MAXIMUM_DROPPED_ITEMS,
+        GroundTakeRequest, GroundTakeTiming, GroundTickBatchError, MAXIMUM_DROPPED_ITEMS,
     },
     inventory::{ItemId, Stack, ToolWear},
 };
@@ -517,6 +517,463 @@ fn future_availability_and_empty_restore_preserve_sequence_without_refill() -> T
     assert_eq!(
         (restored.next_id(), restored.revision(), restored.tick()),
         (31, 12, 4)
+    );
+    Ok(())
+}
+
+// Original batch model fixtures; no native scheduler or client is exercised.
+fn fixture() -> Result<GroundItems, String> {
+    GroundItems::from_snapshot(
+        &GroundItemsSnapshot {
+            revision: 7,
+            tick: 4,
+            next_id: 3,
+            entries: vec![
+                GroundItem {
+                    id: 1,
+                    position: BlockPos { x: 0, y: 0, z: 0 },
+                    stack: Stack::new(ItemId(1), 5).map_err(show)?,
+                    available_at: 5,
+                },
+                GroundItem {
+                    id: 2,
+                    position: BlockPos { x: 1, y: 0, z: 0 },
+                    stack: Stack::new(ItemId(2), 4).map_err(show)?,
+                    available_at: 4,
+                },
+            ],
+        },
+        2,
+        20,
+    )
+    .map_err(show)
+}
+fn take(item: GroundItem, amount: u32) -> GroundTakeRequest {
+    GroundTakeRequest {
+        id: item.id,
+        expected_stack: item.stack,
+        amount,
+    }
+}
+
+#[test]
+fn both_orders_use_their_exact_availability_tick_and_drop_changes_nothing() -> Result<(), String> {
+    let mut owner = fixture()?;
+    let original = owner.try_snapshot().map_err(show)?;
+    let request = take(original.entries[0], 2);
+    assert!(matches!(
+        owner.prepare_tick_with_takes(5, 7, &[request], GroundTakeTiming::BeforeTick),
+        Err(GroundTickBatchError::Ground(
+            GroundItemError::PickupDelayed {
+                now: 4,
+                available_at: 5
+            }
+        ))
+    ));
+    {
+        let prepared = owner
+            .prepare_tick_with_takes(5, 7, &[request], GroundTakeTiming::AfterTick)
+            .map_err(show)?;
+        assert_eq!(prepared.preview()[0].stack.count(), 3);
+        assert!(matches!(
+            prepared.changes()[0],
+            Some(GroundChange::Taken { .. })
+        ));
+    }
+    assert_eq!(owner.try_snapshot().map_err(show)?, original);
+    let changes = owner
+        .prepare_tick_with_takes(5, 7, &[request], GroundTakeTiming::AfterTick)
+        .map_err(show)?
+        .commit();
+    assert!(matches!(changes[0], Some(GroundChange::Taken { .. })));
+    assert_eq!(
+        (
+            owner.tick(),
+            owner.revision(),
+            owner.total_count(),
+            owner.next_id()
+        ),
+        (5, 8, 7, 3)
+    );
+    Ok(())
+}
+
+#[test]
+fn same_item_contention_stages_in_order_and_refuses_stale_without_publication() -> Result<(), String>
+{
+    let mut owner = fixture()?;
+    let original = owner.try_snapshot().map_err(show)?;
+    let first = take(original.entries[1], 2);
+    assert!(matches!(
+        owner.prepare_tick_with_takes(5, 7, &[first, first], GroundTakeTiming::BeforeTick),
+        Err(GroundTickBatchError::Ground(GroundItemError::StackChanged))
+    ));
+    assert_eq!(owner.try_snapshot().map_err(show)?, original);
+    let remainder = GroundTakeRequest {
+        id: 2,
+        expected_stack: first.expected_stack.with_count(2).map_err(show)?,
+        amount: 2,
+    };
+    let changes = owner
+        .prepare_tick_with_takes(5, 7, &[first, remainder], GroundTakeTiming::BeforeTick)
+        .map_err(show)?
+        .commit();
+    assert!(matches!(
+        changes[0],
+        Some(GroundChange::Taken { after: Some(_), .. })
+    ));
+    assert!(matches!(
+        changes[1],
+        Some(GroundChange::Taken { after: None, .. })
+    ));
+    assert_eq!(
+        (owner.tick(), owner.revision(), owner.total_count()),
+        (5, 9, 5)
+    );
+    assert_eq!(owner.items().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn invalid_batch_and_overflow_never_mutate_owner() -> Result<(), String> {
+    let mut owner = fixture()?;
+    let initial = owner.try_snapshot().map_err(show)?;
+    let request = take(initial.entries[1], 1);
+    assert!(matches!(
+        owner.prepare_tick_with_takes(5, 7, &[request; 3], GroundTakeTiming::BeforeTick),
+        Err(GroundTickBatchError::TooManyTakes)
+    ));
+    assert!(matches!(
+        owner.prepare_tick_with_takes(5, 8, &[request], GroundTakeTiming::BeforeTick),
+        Err(GroundTickBatchError::Ground(
+            GroundItemError::StaleRevision { .. }
+        ))
+    ));
+    assert!(matches!(
+        owner.prepare_tick_with_takes(6, 7, &[request], GroundTakeTiming::BeforeTick),
+        Err(GroundTickBatchError::Ground(
+            GroundItemError::UnexpectedTick { .. }
+        ))
+    ));
+    let zero = GroundTakeRequest {
+        amount: 0,
+        ..request
+    };
+    assert!(matches!(
+        owner.prepare_tick_with_takes(5, 7, &[zero], GroundTakeTiming::BeforeTick),
+        Err(GroundTickBatchError::Ground(GroundItemError::ZeroAmount))
+    ));
+    let missing = GroundTakeRequest { id: 99, ..request };
+    assert!(matches!(
+        owner.prepare_tick_with_takes(5, 7, &[missing], GroundTakeTiming::BeforeTick),
+        Err(GroundTickBatchError::Ground(GroundItemError::MissingItem))
+    ));
+    assert_eq!(owner.try_snapshot().map_err(show)?, initial);
+    let high_revision = GroundItemsSnapshot {
+        revision: u64::MAX - 1,
+        ..owner.try_snapshot().map_err(show)?
+    };
+    owner = GroundItems::from_snapshot(&high_revision, 2, 20).map_err(show)?;
+    let before = owner.try_snapshot().map_err(show)?;
+    assert!(matches!(
+        owner.prepare_tick_with_takes(
+            5,
+            u64::MAX - 1,
+            &[request, request],
+            GroundTakeTiming::AfterTick
+        ),
+        Err(GroundTickBatchError::Ground(
+            GroundItemError::RevisionOverflow
+        ))
+    ));
+    assert_eq!(owner.try_snapshot().map_err(show)?, before);
+    let high_tick = GroundItemsSnapshot {
+        tick: u64::MAX,
+        ..owner.try_snapshot().map_err(show)?
+    };
+    owner = GroundItems::from_snapshot(&high_tick, 2, 20).map_err(show)?;
+    assert!(matches!(
+        owner.prepare_tick_with_takes(0, u64::MAX - 1, &[], GroundTakeTiming::AfterTick),
+        Err(GroundTickBatchError::Ground(GroundItemError::TickOverflow))
+    ));
+    Ok(())
+}
+
+#[test]
+fn distinct_takes_and_tick_only_follow_checked_custody() -> Result<(), String> {
+    let mut owner = fixture()?;
+    let before = owner.try_snapshot().map_err(show)?;
+    let first = take(before.entries[0], 5);
+    let mut second = take(before.entries[1], 5);
+    assert!(matches!(
+        owner.prepare_tick_with_takes(5, 7, &[first, second], GroundTakeTiming::AfterTick),
+        Err(GroundTickBatchError::Ground(
+            GroundItemError::InsufficientCount {
+                requested: 5,
+                available: 4
+            }
+        ))
+    ));
+    assert_eq!(owner.try_snapshot().map_err(show)?, before);
+    second.amount = 4;
+    let result = owner
+        .prepare_tick_with_takes(5, 7, &[first, second], GroundTakeTiming::AfterTick)
+        .map_err(show)?
+        .commit();
+    assert!(result.iter().all(Option::is_some));
+    assert!(owner.items().is_empty());
+    assert_eq!(
+        (
+            owner.tick(),
+            owner.revision(),
+            owner.total_count(),
+            owner.next_id()
+        ),
+        (5, 9, 0, 3)
+    );
+    let changes = owner
+        .prepare_tick_with_takes(6, 9, &[], GroundTakeTiming::BeforeTick)
+        .map_err(show)?
+        .commit();
+    assert_eq!(changes, [None, None]);
+    assert_eq!((owner.tick(), owner.revision()), (6, 9));
+    Ok(())
+}
+
+#[test]
+fn batch_preflight_errors_precede_request_errors_and_preserve_owner() -> TestResult {
+    let source = GroundItemsSnapshot {
+        revision: u64::MAX - 1,
+        tick: 4,
+        next_id: 2,
+        entries: vec![entry(1, stack(2)?)],
+    };
+    let mut owner = GroundItems::from_snapshot(&source, 1, 2).map_err(show)?;
+    let invalid = GroundTakeRequest {
+        id: 0,
+        expected_stack: stack(2)?,
+        amount: 0,
+    };
+    for (tick, revision, count, error) in [
+        (99, 0, 3, GroundTickBatchError::TooManyTakes),
+        (
+            99,
+            0,
+            2,
+            GroundTickBatchError::Ground(GroundItemError::UnexpectedTick {
+                expected: 5,
+                supplied: 99,
+            }),
+        ),
+        (
+            5,
+            0,
+            2,
+            GroundTickBatchError::Ground(GroundItemError::StaleRevision {
+                expected: 0,
+                actual: u64::MAX - 1,
+            }),
+        ),
+        (
+            5,
+            u64::MAX - 1,
+            2,
+            GroundTickBatchError::Ground(GroundItemError::RevisionOverflow),
+        ),
+        (
+            5,
+            u64::MAX - 1,
+            1,
+            GroundTickBatchError::Ground(GroundItemError::InvalidId),
+        ),
+    ] {
+        assert_eq!(
+            owner
+                .prepare_tick_with_takes(
+                    tick,
+                    revision,
+                    &[invalid; 3][..count],
+                    GroundTakeTiming::AfterTick,
+                )
+                .err(),
+            Some(error)
+        );
+        assert_eq!(owner.try_snapshot().map_err(show)?, source);
+        assert_eq!(owner.total_count(), 2);
+    }
+    let ceiling = GroundItemsSnapshot {
+        tick: u64::MAX,
+        ..source
+    };
+    let mut owner = GroundItems::from_snapshot(&ceiling, 1, 2).map_err(show)?;
+    assert_eq!(
+        owner
+            .prepare_tick_with_takes(0, 0, &[invalid], GroundTakeTiming::AfterTick)
+            .err(),
+        Some(GroundTickBatchError::Ground(GroundItemError::TickOverflow))
+    );
+    assert_eq!(owner.try_snapshot().map_err(show)?, ceiling);
+    Ok(())
+}
+
+#[test]
+fn batch_request_errors_use_staged_order_before_delay() -> TestResult {
+    let mut owner = fixture()?;
+    let original = owner.try_snapshot().map_err(show)?;
+    let request = take(original.entries[0], 1);
+    for (request, error) in [
+        (
+            GroundTakeRequest {
+                id: 0,
+                amount: 0,
+                ..request
+            },
+            GroundItemError::InvalidId,
+        ),
+        (
+            GroundTakeRequest {
+                id: 99,
+                amount: 0,
+                ..request
+            },
+            GroundItemError::MissingItem,
+        ),
+        (
+            GroundTakeRequest {
+                expected_stack: stack(1)?,
+                amount: 0,
+                ..request
+            },
+            GroundItemError::StackChanged,
+        ),
+        (
+            GroundTakeRequest {
+                amount: 0,
+                ..request
+            },
+            GroundItemError::ZeroAmount,
+        ),
+        (
+            GroundTakeRequest {
+                amount: 6,
+                ..request
+            },
+            GroundItemError::InsufficientCount {
+                requested: 6,
+                available: 5,
+            },
+        ),
+        (
+            request,
+            GroundItemError::PickupDelayed {
+                now: 4,
+                available_at: 5,
+            },
+        ),
+    ] {
+        assert_eq!(
+            owner
+                .prepare_tick_with_takes(5, 7, &[request], GroundTakeTiming::BeforeTick)
+                .err(),
+            Some(GroundTickBatchError::Ground(error))
+        );
+        assert_eq!(owner.try_snapshot().map_err(show)?, original);
+    }
+    let full = take(original.entries[1], 4);
+    assert_eq!(
+        owner
+            .prepare_tick_with_takes(5, 7, &[full, full], GroundTakeTiming::AfterTick)
+            .err(),
+        Some(GroundTickBatchError::Ground(GroundItemError::MissingItem))
+    );
+    assert_eq!(owner.try_snapshot().map_err(show)?, original);
+    Ok(())
+}
+
+#[test]
+fn batch_preserves_reverse_id_request_order_and_exact_removed_stacks() -> TestResult {
+    let mut owner = fixture()?;
+    let original = owner.try_snapshot().map_err(show)?;
+    let first = original.entries[1];
+    let second = original.entries[0];
+    let prepared = owner
+        .prepare_tick_with_takes(
+            5,
+            7,
+            &[take(first, 4), take(second, 5)],
+            GroundTakeTiming::AfterTick,
+        )
+        .map_err(show)?;
+    assert!(prepared.preview().is_empty());
+    let expected = [
+        Some(GroundChange::Taken {
+            before: first,
+            removed: first.stack,
+            after: None,
+        }),
+        Some(GroundChange::Taken {
+            before: second,
+            removed: second.stack,
+            after: None,
+        }),
+    ];
+    assert_eq!(prepared.changes(), &expected);
+    assert_eq!(prepared.commit(), expected);
+    assert_eq!(
+        (
+            owner.tick(),
+            owner.revision(),
+            owner.next_id(),
+            owner.total_count()
+        ),
+        (5, 9, 3, 0)
+    );
+    Ok(())
+}
+
+#[test]
+fn zero_take_at_revision_ceiling_is_tick_only_and_drop_is_unchanged() -> TestResult {
+    let source = GroundItemsSnapshot {
+        revision: u64::MAX,
+        tick: 8,
+        next_id: 9,
+        entries: vec![entry(7, tool(6)?)],
+    };
+    let mut owner = GroundItems::from_snapshot(&source, 1, 1).map_err(show)?;
+    for timing in [GroundTakeTiming::BeforeTick, GroundTakeTiming::AfterTick] {
+        let prepared = owner
+            .prepare_tick_with_takes(9, u64::MAX, &[], timing)
+            .map_err(show)?;
+        assert_eq!(prepared.preview(), source.entries.as_slice());
+        assert_eq!(prepared.changes(), &[None, None]);
+        drop(prepared);
+        assert_eq!(owner.try_snapshot().map_err(show)?, source);
+    }
+    assert_eq!(
+        owner
+            .prepare_tick_with_takes(9, u64::MAX, &[], GroundTakeTiming::AfterTick)
+            .map_err(show)?
+            .commit(),
+        [None, None]
+    );
+    assert_eq!(owner.total_count(), 1);
+    assert_eq!(
+        owner.try_snapshot().map_err(show)?,
+        GroundItemsSnapshot { tick: 9, ..source }
+    );
+    let mut closed = GroundItems::new(0, 0).map_err(show)?;
+    closed
+        .prepare_tick_with_takes(1, 0, &[], GroundTakeTiming::BeforeTick)
+        .map_err(show)?
+        .commit();
+    assert_eq!(
+        (
+            closed.tick(),
+            closed.revision(),
+            closed.next_id(),
+            closed.total_count()
+        ),
+        (1, 0, 1, 0)
     );
     Ok(())
 }

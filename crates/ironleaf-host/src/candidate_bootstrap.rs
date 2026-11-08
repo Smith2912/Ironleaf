@@ -15,12 +15,10 @@ use crate::{
 use ironleaf_integration::peer_inventory::EncodedPacket as OutputPacket;
 use ironleaf_integration::section_projection::ProjectionCredits;
 use ironleaf_java::{
-    bootstrap_state::{BootstrapState, BootstrapStateError, BootstrapStateLimits, encode_state},
+    bootstrap_state::{BootstrapStateError, BootstrapStateLimits},
     core_profile::{CandidateCoreProfile, CoreProfileError},
     join::JoinError,
-    level_setup::{
-        Border, ClockList, LevelError, LevelLimits, LevelSetup, WorldClock, encode_level,
-    },
+    level_setup::{LevelError, LevelLimits},
     packed_position,
 };
 
@@ -360,80 +358,33 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
         let packed_spawn = packed_position::pack(spawn.x, spawn.y, spawn.z)
             .map_err(|_| BootstrapError::Context)?;
         let center = host.editor().position();
-        let clock_registry = profile
-            .registries()
-            .iter()
-            .find(|registry| registry.registry == "minecraft:world_clock")
-            .ok_or(BootstrapError::Context)?;
-        if clock_registry.entries.len() > 4 {
-            return Err(BootstrapError::Context);
-        }
-        let mut clocks = [WorldClock {
-            id: 0,
-            total_ticks: 0,
-            partial_ticks: 0.0,
-            rate: 0.0,
-        }; 4];
-        for (clock, entry) in clocks.iter_mut().zip(clock_registry.entries) {
-            clock.id = profile
-                .id("minecraft:world_clock", entry)
-                .map_err(BootstrapError::Profile)?
-                .wire_id();
-        }
-        let level_limits = LevelLimits {
-            maximum_payload_bytes: 256,
-        };
-        let difficulty = encode_level(
-            &LevelSetup::Difficulty {
-                difficulty: 2,
-                locked: false,
+        let ironleaf_integration::loading_level::CandidateLevel {
+            difficulty,
+            border,
+            clocks,
+            default_spawn,
+            tick_rate,
+            tick_steps,
+        } = ironleaf_integration::loading_level::encode_candidate_level(
+            &profile,
+            center.x,
+            center.z,
+            packed_spawn,
+            LevelLimits {
+                maximum_payload_bytes: 256,
             },
-            level_limits,
         )
-        .map_err(BootstrapError::Level)?;
-        let border = encode_level(
-            &LevelSetup::Border(Border {
-                center_x: f64::from(center.x) * 16.0 + 8.0,
-                center_z: f64::from(center.z) * 16.0 + 8.0,
-                current_size: 16.0,
-                target_size: 16.0,
-                remaining_ticks: 0,
-                absolute_maximum: 33_554_432,
-                warning_blocks: 0,
-                warning_ticks: 0,
-            }),
-            level_limits,
-        )
-        .map_err(BootstrapError::Level)?;
-        let clocks = encode_level(
-            &LevelSetup::Clocks {
-                game_time: 0,
-                clocks: ClockList::new(&clocks[..clock_registry.entries.len()])
-                    .map_err(BootstrapError::Level)?,
-            },
-            level_limits,
-        )
-        .map_err(BootstrapError::Level)?;
-        let default_spawn = encode_level(
-            &LevelSetup::DefaultSpawn {
-                dimension: "minecraft:overworld",
-                packed_position: packed_spawn,
-                yaw: 0.0,
-                pitch: 0.0,
-            },
-            level_limits,
-        )
-        .map_err(BootstrapError::Level)?;
-        let tick_rate = encode_level(
-            &LevelSetup::TickRate {
-                rate: 20.0,
-                frozen: false,
-            },
-            level_limits,
-        )
-        .map_err(BootstrapError::Level)?;
-        let tick_steps =
-            encode_level(&LevelSetup::TickSteps(0), level_limits).map_err(BootstrapError::Level)?;
+        .map_err(|error| match error {
+            ironleaf_integration::loading_level::CandidateLevelError::Context => {
+                BootstrapError::Context
+            }
+            ironleaf_integration::loading_level::CandidateLevelError::Profile(error) => {
+                BootstrapError::Profile(error)
+            }
+            ironleaf_integration::loading_level::CandidateLevelError::Level(error) => {
+                BootstrapError::Level(error)
+            }
+        })?;
         let mut staged_credits = *credits;
         let chunk = if let Some((bindings, _, finite)) = controlled.as_ref() {
             crate::candidate_chunk::render_candidate_chunk_with_catalogue(
@@ -506,37 +457,16 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
         if position.id != 0x49 {
             return Err(BootstrapError::Mapping);
         }
-        let state_limits = BootstrapStateLimits {
-            maximum_payload_bytes: 16,
-        };
-        // Explicit original survival initialization. Speeds match the relayed
-        // scalar defaults; they do not change the ground-only movement model.
-        let abilities = encode_state(
-            &BootstrapState::Abilities {
-                flags: 0,
-                fly_speed: 0.05,
-                walk_speed: 0.1,
+        let ironleaf_integration::loading_state::CandidateState {
+            abilities,
+            cache,
+            health,
+        } = ironleaf_integration::loading_state::encode_candidate_state(
+            center.x,
+            center.z,
+            BootstrapStateLimits {
+                maximum_payload_bytes: 16,
             },
-            state_limits,
-        )
-        .map_err(BootstrapError::State)?;
-        let cache = encode_state(
-            &BootstrapState::CacheCenter {
-                x: center.x,
-                z: center.z,
-            },
-            state_limits,
-        )
-        .map_err(BootstrapError::State)?;
-        // The slice has no damage/hunger mechanics. This one-time original
-        // initialized display baseline is not ongoing survival simulation.
-        let health = encode_state(
-            &BootstrapState::Health {
-                health: 20.0,
-                food: 20,
-                saturation: 5.0,
-            },
-            state_limits,
         )
         .map_err(BootstrapError::State)?;
         let loading = [13, 0, 0, 0, 0];
@@ -703,80 +633,33 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             let packed_spawn = packed_position::pack(spawn.x, spawn.y, spawn.z)
                 .map_err(|_| BootstrapError::Context)?;
             let center = host_ref.editor().position();
-            let clock_registry = profile
-                .registries()
-                .iter()
-                .find(|registry| registry.registry == "minecraft:world_clock")
-                .ok_or(BootstrapError::Context)?;
-            if clock_registry.entries.len() > 4 {
-                return Err(BootstrapError::Context);
-            }
-            let mut clocks = [WorldClock {
-                id: 0,
-                total_ticks: 0,
-                partial_ticks: 0.0,
-                rate: 0.0,
-            }; 4];
-            for (clock, entry) in clocks.iter_mut().zip(clock_registry.entries) {
-                clock.id = profile
-                    .id("minecraft:world_clock", entry)
-                    .map_err(BootstrapError::Profile)?
-                    .wire_id();
-            }
-            let level_limits = LevelLimits {
-                maximum_payload_bytes: 256,
-            };
-            let difficulty = encode_level(
-                &LevelSetup::Difficulty {
-                    difficulty: 2,
-                    locked: false,
+            let ironleaf_integration::loading_level::CandidateLevel {
+                difficulty,
+                border,
+                clocks,
+                default_spawn,
+                tick_rate,
+                tick_steps,
+            } = ironleaf_integration::loading_level::encode_candidate_level(
+                &profile,
+                center.x,
+                center.z,
+                packed_spawn,
+                LevelLimits {
+                    maximum_payload_bytes: 256,
                 },
-                level_limits,
             )
-            .map_err(BootstrapError::Level)?;
-            let border = encode_level(
-                &LevelSetup::Border(Border {
-                    center_x: f64::from(center.x) * 16.0 + 8.0,
-                    center_z: f64::from(center.z) * 16.0 + 8.0,
-                    current_size: 16.0,
-                    target_size: 16.0,
-                    remaining_ticks: 0,
-                    absolute_maximum: 33_554_432,
-                    warning_blocks: 0,
-                    warning_ticks: 0,
-                }),
-                level_limits,
-            )
-            .map_err(BootstrapError::Level)?;
-            let clocks = encode_level(
-                &LevelSetup::Clocks {
-                    game_time: 0,
-                    clocks: ClockList::new(&clocks[..clock_registry.entries.len()])
-                        .map_err(BootstrapError::Level)?,
-                },
-                level_limits,
-            )
-            .map_err(BootstrapError::Level)?;
-            let default_spawn = encode_level(
-                &LevelSetup::DefaultSpawn {
-                    dimension: "minecraft:overworld",
-                    packed_position: packed_spawn,
-                    yaw: 0.0,
-                    pitch: 0.0,
-                },
-                level_limits,
-            )
-            .map_err(BootstrapError::Level)?;
-            let tick_rate = encode_level(
-                &LevelSetup::TickRate {
-                    rate: 20.0,
-                    frozen: false,
-                },
-                level_limits,
-            )
-            .map_err(BootstrapError::Level)?;
-            let tick_steps = encode_level(&LevelSetup::TickSteps(0), level_limits)
-                .map_err(BootstrapError::Level)?;
+            .map_err(|error| match error {
+                ironleaf_integration::loading_level::CandidateLevelError::Context => {
+                    BootstrapError::Context
+                }
+                ironleaf_integration::loading_level::CandidateLevelError::Profile(error) => {
+                    BootstrapError::Profile(error)
+                }
+                ironleaf_integration::loading_level::CandidateLevelError::Level(error) => {
+                    BootstrapError::Level(error)
+                }
+            })?;
             let mut staged_credits = *credits;
             let chunk = crate::candidate_chunk::render_candidate_chunk_with_catalogue(
                 host_ref.editor(),
@@ -839,37 +722,16 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             if position.id != 0x49 {
                 return Err(BootstrapError::Mapping);
             }
-            let state_limits = BootstrapStateLimits {
-                maximum_payload_bytes: 16,
-            };
-            // Explicit original survival initialization. Speeds match the relayed
-            // scalar defaults; they do not change the ground-only movement model.
-            let abilities = encode_state(
-                &BootstrapState::Abilities {
-                    flags: 0,
-                    fly_speed: 0.05,
-                    walk_speed: 0.1,
+            let ironleaf_integration::loading_state::CandidateState {
+                abilities,
+                cache,
+                health,
+            } = ironleaf_integration::loading_state::encode_candidate_state(
+                center.x,
+                center.z,
+                BootstrapStateLimits {
+                    maximum_payload_bytes: 16,
                 },
-                state_limits,
-            )
-            .map_err(BootstrapError::State)?;
-            let cache = encode_state(
-                &BootstrapState::CacheCenter {
-                    x: center.x,
-                    z: center.z,
-                },
-                state_limits,
-            )
-            .map_err(BootstrapError::State)?;
-            // The slice has no damage/hunger mechanics. This one-time original
-            // initialized display baseline is not ongoing survival simulation.
-            let health = encode_state(
-                &BootstrapState::Health {
-                    health: 20.0,
-                    food: 20,
-                    saturation: 5.0,
-                },
-                state_limits,
             )
             .map_err(BootstrapError::State)?;
             let loading = [13, 0, 0, 0, 0];

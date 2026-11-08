@@ -33,7 +33,10 @@ pub struct SharedV2OpenFailure {
     pub error: SharedV2Error,
 }
 #[derive(Debug)]
+#[must_use = "retain the full proposed V2 record for reconciliation"]
 pub struct SharedV2WriteFailure {
+    /// Exact owning proposal, including policy and resident ticks. A failed
+    /// publication may have changed disk; do not reconstruct or retry from v1.
     pub proposed: SharedAlphaRecordV2,
     pub error: SharedV2Error,
 }
@@ -250,6 +253,14 @@ impl V2Store {
         record: &SharedAlphaRecordV2,
         expected: Option<u64>,
     ) -> Result<SharedReceipt, SharedV2Error> {
+        self.commit_inner(record, expected, Fault::None)
+    }
+    fn commit_inner(
+        &mut self,
+        record: &SharedAlphaRecordV2,
+        expected: Option<u64>,
+        fault: Fault,
+    ) -> Result<SharedReceipt, SharedV2Error> {
         if self.frozen {
             return Err(SharedError::Frozen.into());
         }
@@ -303,7 +314,7 @@ impl V2Store {
                 Namespace::SharedAlpha,
                 generation,
                 &body,
-                Fault::None,
+                fault,
             )
             .map_err(SharedError::from)?;
             if report.durability != Durability::FileAndDirectorySynced {
@@ -437,12 +448,24 @@ impl ResumeBundleV2 {
     }
     /// Low-level bound storage only. A live owner must derive proposals under
     /// its own authority; this does not authenticate or authorize actions.
+    /// On any returned failure the exact owning V2 proposal is returned and
+    /// this bundle stays frozen at its prior in-memory record/generation.
+    /// Disk may contain an incomplete or newly published record; neither a
+    /// retry, fresh fallback nor baseline acknowledgement follows from failure.
     pub fn persist(
         &mut self,
         proposed: SharedAlphaRecordV2,
         expected: u64,
     ) -> Result<SharedReceipt, Box<SharedV2WriteFailure>> {
-        match self.owner.commit(&proposed, Some(expected)) {
+        self.persist_inner(proposed, expected, Fault::None)
+    }
+    fn persist_inner(
+        &mut self,
+        proposed: SharedAlphaRecordV2,
+        expected: u64,
+        fault: Fault,
+    ) -> Result<SharedReceipt, Box<SharedV2WriteFailure>> {
+        match self.owner.commit_inner(&proposed, Some(expected), fault) {
             Ok(receipt) => {
                 self.record = proposed;
                 self.receipt = SharedReceipt {
@@ -453,5 +476,412 @@ impl ResumeBundleV2 {
             }
             Err(error) => Err(Box::new(SharedV2WriteFailure { proposed, error })),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod failure_custody_tests {
+    use super::*;
+    use crate::{
+        actors::{ActorRecord, StoredActor, StoredStack, StoredToolWear},
+        playable::{IdentityEntry, MotionEntry, PlayableRecord},
+        resources::{StoredGroundItem, StoredGroundState},
+        shared_alpha_record::{MaterialUnits, SurvivalLedger, SurvivalProfile, ToolBudget},
+        shared_alpha_v2::{AlphaBiomeV2, AlphaDimensionV2, OriginalGenerationV2, ResidentTickV2},
+    };
+    use ironleaf_model::{BlockPos, BlockState, ChunkPos};
+    use ironleaf_world::ChunkSnapshot;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    fn fixture() -> SharedAlphaRecordV2 {
+        let stack = |item, count| StoredStack {
+            item,
+            count,
+            wear: None,
+        };
+        let mut inventory = vec![None; 42];
+        inventory[0] = Some(StoredStack {
+            item: 106,
+            count: 1,
+            wear: Some(StoredToolWear {
+                damage: 3,
+                maximum: 11,
+            }),
+        });
+        inventory[41] = Some(stack(103, 2));
+        let mut table = [None; 9];
+        table[0] = Some(stack(103, 2));
+        SharedAlphaRecordV2 {
+            policy: AlphaWorldPolicyV2 {
+                world_id: [5; 16],
+                policy_id: [6; 16],
+                protocol_version: 777,
+                dimension: AlphaDimensionV2::Overworld,
+                biome: AlphaBiomeV2::Plains,
+                dimension_id: 0,
+                biome_id: 0,
+                minimum_y: -64,
+                height: 384,
+                sea_level: 63,
+                join_seed: 73,
+                generation_kind: OriginalGenerationV2::FixedYardV1,
+                generation_seed: Some(42),
+                generation_settings: [8; 32],
+                motion_profile_bits: [0.42f64, 0.08, 0.98, 1.2].map(f64::to_bits),
+                scheduler_version: 1,
+            },
+            resident_ticks: vec![ResidentTickV2 {
+                identity: [1; 16],
+                actor_slot: 0,
+                tick: 9,
+            }],
+            record: SharedAlphaRecord {
+                playable: PlayableRecord {
+                    world_id: [5; 16],
+                    world: ChunkSnapshot {
+                        position: ChunkPos { x: 0, z: 0 },
+                        default_state: BlockState(0),
+                        entries: vec![],
+                    },
+                    actors: ActorRecord {
+                        entries: vec![StoredActor {
+                            slot: 0,
+                            revision: 0,
+                            position: BlockPos { x: 0, y: 1, z: 0 },
+                            maximum_stack_count: 64,
+                            inventory,
+                        }],
+                    },
+                    identities: vec![IdentityEntry {
+                        key: [1; 16],
+                        slot: 0,
+                        revision: 0,
+                    }],
+                    motions: vec![MotionEntry {
+                        slot: 0,
+                        revision: 0,
+                        position_bits: [0.5f64, 1.0, 0.5].map(f64::to_bits),
+                        vertical_velocity_bits: 0f64.to_bits(),
+                        flags: 1,
+                        jump_delay: 0,
+                    }],
+                    resources: None,
+                },
+                profile: SurvivalProfile {
+                    binding: [1; 16],
+                    items: [101, 102, 103, 104, 105, 106, 107],
+                    states: [0, 11, 12, 13, 14, 15].map(BlockState),
+                    tool_durability: [11, 19],
+                    stack_limit: 64,
+                    protected: vec![],
+                },
+                ledger: SurvivalLedger {
+                    revision: 4,
+                    source: MaterialUnits { wood: 12, stone: 3 },
+                    destroyed: MaterialUnits::default(),
+                    tools: [
+                        ToolBudget {
+                            issued: 1,
+                            broken: 0,
+                            issued_wear: 11,
+                            spent_wear: 3,
+                        },
+                        ToolBudget::default(),
+                    ],
+                },
+                table,
+                table_owner: Some([1; 16]),
+                ground: StoredGroundState {
+                    revision: 2,
+                    tick: 9,
+                    next_id: 2,
+                    entries: vec![StoredGroundItem {
+                        id: 1,
+                        position: BlockPos { x: 0, y: 1, z: 0 },
+                        stack: stack(105, 3),
+                        available_at: 10,
+                    }],
+                },
+            },
+        }
+    }
+
+    fn proposal(initial: &SharedAlphaRecordV2) -> Result<SharedAlphaRecordV2, String> {
+        let mut proposed = initial.clone();
+        proposed.resident_ticks[0].tick += 1;
+        proposed.record.ground.tick += 1;
+        proposed.record.ground.revision += 1;
+        proposed.record.ground.entries[0].available_at += 1;
+        let actor = &mut proposed.record.playable.actors.entries[0];
+        actor.inventory[41]
+            .as_mut()
+            .ok_or("missing cursor fixture")?
+            .count -= 1;
+        actor.inventory[0]
+            .as_mut()
+            .and_then(|stack| stack.wear.as_mut())
+            .ok_or("missing worn tool fixture")?
+            .damage += 1;
+        proposed.record.table[0]
+            .as_mut()
+            .ok_or("missing table fixture")?
+            .count += 1;
+        proposed.record.ledger.tools[0].spent_wear += 1;
+        proposed.record.ledger.revision += 1;
+        Ok(proposed)
+    }
+
+    fn fresh() -> Result<(PathBuf, SharedV2Inputs), String> {
+        let root = std::env::temp_dir().join(format!(
+            "ironleaf-v2-failure-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).map_err(|e| e.to_string())?;
+        let value = fixture();
+        let inputs = SharedV2Inputs {
+            shared: SharedOpenInputs {
+                root: root.clone(),
+                protected_roots: vec![],
+                binding: SharedBinding {
+                    world_id: value.record.playable.world_id,
+                    identities: vec![[1; 16]],
+                    chunk: value.record.playable.world.position,
+                    profile: value.record.profile.clone(),
+                    source: value.record.ledger.source,
+                    protected_positions: vec![],
+                },
+                host_limits: crate::RecordLimits {
+                    maximum_bytes: 65536,
+                    maximum_entries: 1024,
+                },
+                record_limits: limits(),
+            },
+            policy: value.policy,
+        };
+        Ok((root, inputs))
+    }
+
+    fn limits() -> crate::shared_alpha_record::SurvivalLimits {
+        use crate::{actors::ActorRecordLimits, playable::PlayableLimits};
+        use ironleaf_world::snapshot::SnapshotLimits;
+        crate::shared_alpha_record::SurvivalLimits {
+            maximum_bytes: 65536,
+            maximum_ground_items: 16,
+            maximum_tool_durability: 100,
+            playable: PlayableLimits {
+                maximum_bytes: 64000,
+                maximum_identities: 2,
+                world: SnapshotLimits {
+                    maximum_bytes: 16000,
+                    maximum_entries: 1024,
+                },
+                actors: ActorRecordLimits {
+                    maximum_bytes: 4096,
+                    maximum_actors: 2,
+                    maximum_slots_per_actor: 42,
+                    maximum_total_slots: 84,
+                },
+            },
+        }
+    }
+
+    fn cleanup(root: &Path) -> Result<(), String> {
+        // Exact synthetic files only, after every retained owner is dropped.
+        for name in [
+            ".ironleaf-writer.lock",
+            "shared-alpha.ilxf",
+            "shared-alpha.ilxf.tmp",
+        ] {
+            let path = root.join(name);
+            if path.exists() {
+                fs::remove_file(path).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::remove_dir(root).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn partial_unknown_and_unconfirmed_persist_return_complete_v2_proposal() -> Result<(), String> {
+        for (index, fault) in [
+            Fault::PartialTemp,
+            Fault::RenameUncertain,
+            Fault::Unconfirmed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (root, inputs) = fresh()?;
+            let initial = fixture();
+            let proposed = proposal(&initial)?;
+            validate_v2(&proposed, limits()).map_err(|e| format!("{e:?}"))?;
+            let mut bundle = open_fresh_v2(inputs)
+                .map_err(|e| format!("{e:?}"))?
+                .initialize(initial.clone())
+                .map_err(|e| format!("{e:?}"))?;
+            let original = fs::read(root.join(TARGET)).map_err(|e| e.to_string())?;
+            let failure = bundle
+                .persist_inner(proposed.clone(), 1, fault)
+                .err()
+                .ok_or("injected persistence fault accepted")?;
+            match index {
+                0 => assert!(matches!(
+                    &failure.error,
+                    SharedV2Error::Shared(SharedError::Host(_))
+                )),
+                1 => assert!(matches!(
+                    &failure.error,
+                    SharedV2Error::Shared(SharedError::PublicationUncertain)
+                )),
+                2 => assert!(matches!(
+                    &failure.error,
+                    SharedV2Error::Shared(SharedError::DirectoryUnconfirmed)
+                )),
+                _ => return Err("unexpected fault index".into()),
+            }
+            assert_eq!(failure.proposed, proposed);
+            assert_eq!(bundle.record(), &initial);
+            assert_eq!(bundle.generation(), 1);
+            assert_eq!(bundle.owner.generation, Some(1));
+            assert!(bundle.owner.frozen);
+            assert!(root.join(".ironleaf-writer.lock").is_file());
+            let target = fs::read(root.join(TARGET)).map_err(|e| e.to_string())?;
+            let temporary = root.join("shared-alpha.ilxf.tmp");
+            if index == 2 {
+                // Rename happened, but no verified durable receipt was returned.
+                let (generation, body) = checkpoint_io::envelope(&target, Namespace::SharedAlpha)
+                    .map_err(|e| format!("{e:?}"))?;
+                assert_eq!(generation, 2);
+                assert_eq!(
+                    decode_v2(body, limits()).map_err(|e| format!("{e:?}"))?,
+                    proposed
+                );
+                assert!(!temporary.exists());
+            } else {
+                // RenameUncertain is the existing simulation: no actual rename.
+                assert_eq!(target, original);
+                let pending = fs::read(&temporary).map_err(|e| e.to_string())?;
+                if index == 0 {
+                    assert_eq!(pending, b"ILXF\x01");
+                } else {
+                    let (generation, body) =
+                        checkpoint_io::envelope(&pending, Namespace::SharedAlpha)
+                            .map_err(|e| format!("{e:?}"))?;
+                    assert_eq!(generation, 2);
+                    assert_eq!(
+                        decode_v2(body, limits()).map_err(|e| format!("{e:?}"))?,
+                        proposed
+                    );
+                }
+            }
+            let pending = fs::read(&temporary).ok();
+            let retry = bundle
+                .persist(proposed.clone(), 1)
+                .err()
+                .ok_or("frozen owner retried publication")?;
+            assert!(matches!(
+                &retry.error,
+                SharedV2Error::Shared(SharedError::Frozen)
+            ));
+            assert_eq!(retry.proposed, proposed);
+            assert_eq!(
+                fs::read(root.join(TARGET)).map_err(|e| e.to_string())?,
+                target
+            );
+            assert_eq!(fs::read(&temporary).ok(), pending);
+            drop(bundle);
+            assert!(root.join(".ironleaf-writer.lock").is_file());
+            cleanup(&root)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refused_proposals_retain_full_fields_and_freeze_without_publication() -> Result<(), String> {
+        use crate::resources::ResourceRecordError;
+        use crate::shared_alpha_record::SurvivalError;
+
+        for case in 0..6 {
+            let (root, inputs) = fresh()?;
+            let initial = fixture();
+            let mut proposed = proposal(&initial)?;
+            let mut bundle = open_fresh_v2(inputs)
+                .map_err(|e| format!("{e:?}"))?
+                .initialize(initial.clone())
+                .map_err(|e| format!("{e:?}"))?;
+            let expected = if case == 5 { 2 } else { 1 };
+            match case {
+                0 => proposed.policy.join_seed += 1,
+                1 => proposed.resident_ticks[0].tick = proposed.record.ground.tick + 1,
+                2 => proposed.resident_ticks[0].identity = [2; 16],
+                3 => {
+                    bundle
+                        .owner
+                        .inputs
+                        .shared
+                        .record_limits
+                        .maximum_ground_items = 0
+                }
+                4 => proposed.record.ledger.destroyed.wood += 1,
+                _ => {}
+            }
+            let original = fs::read(root.join(TARGET)).map_err(|e| e.to_string())?;
+            let failure = bundle
+                .persist(proposed.clone(), expected)
+                .err()
+                .ok_or("invalid proposal accepted")?;
+            match case {
+                0 => assert!(matches!(&failure.error, SharedV2Error::PolicyMismatch)),
+                1 => assert!(matches!(
+                    &failure.error,
+                    SharedV2Error::Codec(AlphaV2Error::Tick)
+                )),
+                2 => assert!(matches!(
+                    &failure.error,
+                    SharedV2Error::Codec(AlphaV2Error::Identity)
+                )),
+                3 => assert!(matches!(
+                    &failure.error,
+                    SharedV2Error::Codec(AlphaV2Error::Record(SurvivalError::Resource(
+                        ResourceRecordError::GroundLimit
+                    )))
+                )),
+                4 => assert!(matches!(
+                    &failure.error,
+                    SharedV2Error::Codec(AlphaV2Error::Record(SurvivalError::Resource(
+                        ResourceRecordError::MaterialBudget
+                    )))
+                )),
+                5 => assert!(matches!(
+                    &failure.error,
+                    SharedV2Error::Shared(SharedError::GenerationMismatch)
+                )),
+                _ => return Err("unexpected refusal case".into()),
+            }
+            assert_eq!(failure.proposed, proposed);
+            assert_eq!(bundle.record(), &initial);
+            assert_eq!(bundle.generation(), 1);
+            assert!(bundle.owner.frozen);
+            assert_eq!(
+                fs::read(root.join(TARGET)).map_err(|e| e.to_string())?,
+                original
+            );
+            assert!(!root.join("shared-alpha.ilxf.tmp").exists());
+            let retry = bundle
+                .persist(initial.clone(), 1)
+                .err()
+                .ok_or("refused proposal did not freeze owner")?;
+            assert!(matches!(
+                &retry.error,
+                SharedV2Error::Shared(SharedError::Frozen)
+            ));
+            assert_eq!(retry.proposed, initial);
+            drop(bundle);
+            assert!(root.join(".ironleaf-writer.lock").is_file());
+            cleanup(&root)?;
+        }
+        Ok(())
     }
 }
