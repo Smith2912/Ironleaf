@@ -44,12 +44,16 @@ class SettlementRegression(unittest.TestCase):
         manifest = json.loads((HERE / "source_inventory.json").read_text())
         paths = [entry["path"] for entry in manifest["entries"]]
         self.assertEqual(len(paths), 1494)
+        self.assertEqual(manifest["source"], EXPECTED_SOURCE)
+        self.assertEqual(manifest["tree"], EXPECTED_TREE)
         self.assertEqual(len(paths), len(set(paths)))
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text())
         tables = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "FILES" for t in n.targets)]
         self.assertEqual(len(tables), 1)
         self.assertEqual(len(tables[0]), 28)
         inventory = {entry["path"]:entry["sha256"] for entry in manifest["entries"]}
+        # The consumed 9032 candidate pin must never qualify this repaired source.
+        self.assertNotEqual(tables[0]["crates/ironleaf-integration/src/shared_association.rs"], '99e31276d2f88e1c4482df91b308eb13c0c124ecd21d40ccccf6b8551dcfdc1d')
         for path, digest in tables[0].items():
             self.assertEqual(digest, inventory[path], path)
         bookend = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "bookend")
