@@ -39,6 +39,7 @@ struct Association<T: Transport> {
     io: Option<T>,
     scratch: [u8; SEGMENT],
     cipher_ready: bool,
+    retain_cipher_terminal: bool,
 }
 fn pending(error: &io::Error) -> bool {
     matches!(
@@ -52,6 +53,7 @@ impl<T: Transport> Association<T> {
             io: Some(io),
             scratch: [0; SEGMENT],
             cipher_ready: false,
+            retain_cipher_terminal: false,
         }
     }
     fn is_open(&self) -> bool {
@@ -125,7 +127,7 @@ impl<T: Transport> Association<T> {
                 Err(_) => Err(SocketError::Transport),
             }
         })();
-        if result.is_err() {
+        if result.is_err() && !self.retain_cipher_terminal {
             self.close();
         }
         result
@@ -151,7 +153,9 @@ impl<T: Transport> Association<T> {
             }
         })();
         if result.is_err() {
-            self.close();
+            if !self.retain_cipher_terminal {
+                self.close();
+            }
             bytes.fill(0);
         }
         result
@@ -292,28 +296,47 @@ mod native {
             NativeCutover::transport_fault(self);
         }
     }
-    struct TcpIo(TcpStream);
+    struct TcpIo {
+        stream: TcpStream,
+        shutdown_attempted: bool,
+    }
     impl Transport for TcpIo {
         fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-            self.0.read(b)
+            self.stream.read(b)
         }
         fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-            self.0.write(b)
+            self.stream.write(b)
         }
         fn close(&mut self) {
-            let _ = self.0.shutdown(Shutdown::Both);
+            if !self.shutdown_attempted {
+                self.shutdown_attempted = true;
+                let _ = self.stream.shutdown(Shutdown::Both);
+            }
         }
     }
     pub(crate) struct SocketCustody {
         inner: Association<TcpIo>,
+        close_failure: Option<crate::actual::NativeCloseError>,
+    }
+    /// Constructed only by the actual TcpStream syscall below. The generic
+    /// Transport::close path and mocked transports cannot mint this witness.
+    pub(crate) struct SocketShutdown {
+        _private: (),
     }
     impl SocketCustody {
+        pub(crate) fn enable_checked_terminal_policy(&mut self) {
+            self.inner.retain_cipher_terminal = true;
+        }
         pub(crate) fn new(stream: TcpStream) -> Result<Self, SocketError> {
             stream
                 .set_nonblocking(true)
                 .map_err(|_| SocketError::Transport)?;
             Ok(Self {
-                inner: Association::new(TcpIo(stream)),
+                inner: Association::new(TcpIo {
+                    stream,
+                    shutdown_attempted: false,
+                }),
+                close_failure: None,
             })
         }
         /// A separate transition for caller-owned handoff: an ordinary
@@ -322,13 +345,54 @@ mod native {
             if stream.set_nonblocking(true).is_err() {
                 return Err((SocketError::Transport, stream));
             }
-            Ok(Self { inner: Association::new(TcpIo(stream)) })
+            Ok(Self {
+                inner: Association::new(TcpIo {
+                    stream,
+                    shutdown_attempted: false,
+                }),
+                close_failure: None,
+            })
+        }
+        pub(crate) fn retain_close_failure(&mut self, error: crate::actual::NativeCloseError) {
+            if self.close_failure.is_none() {
+                self.close_failure = Some(error);
+            }
+        }
+        pub(crate) fn close_failure(&self) -> Option<&crate::actual::NativeCloseError> {
+            self.close_failure.as_ref()
+        }
+        pub(crate) fn shutdown_checked(&mut self) -> io::Result<SocketShutdown> {
+            if self.close_failure.is_some() {
+                return Err(io::Error::other("terminal socket closure failure retained"));
+            }
+            let io = self
+                .inner
+                .io
+                .as_mut()
+                .ok_or_else(|| io::Error::other("socket custody already released"))?;
+            if io.shutdown_attempted {
+                return Err(io::Error::other("socket shutdown already attempted"));
+            }
+            // Latch before the real syscall; an unknown result cannot be retried
+            // into a later successful closure witness. Retain the actual stream.
+            io.shutdown_attempted = true;
+            io.stream.shutdown(Shutdown::Both)?;
+            self.inner.scratch.fill(0);
+            Ok(SocketShutdown { _private: () })
         }
         pub(crate) fn close(&mut self) {
+            if self.close_failure.is_some() {
+                return;
+            }
             self.inner.close();
         }
         pub(crate) fn is_open(&self) -> bool {
-            self.inner.is_open()
+            self.close_failure.is_none()
+                && self
+                    .inner
+                    .io
+                    .as_ref()
+                    .is_some_and(|io| !io.shutdown_attempted)
         }
         pub(crate) fn read_prelude(
             &mut self,
@@ -353,8 +417,13 @@ mod native {
         }
         pub(crate) fn is_loopback(&self) -> bool {
             self.inner.io.as_ref().is_some_and(|io| {
-                io.0.peer_addr().is_ok_and(|addr| addr.ip().is_loopback())
-                    && io.0.local_addr().is_ok_and(|addr| addr.ip().is_loopback())
+                io.stream
+                    .peer_addr()
+                    .is_ok_and(|addr| addr.ip().is_loopback())
+                    && io
+                        .stream
+                        .local_addr()
+                        .is_ok_and(|addr| addr.ip().is_loopback())
             })
         }
         pub(crate) fn poll(
@@ -368,7 +437,111 @@ mod native {
     }
 }
 #[cfg(feature = "native-http")]
-pub(crate) use native::SocketCustody;
+pub(crate) use native::{SocketCustody, SocketShutdown};
+#[cfg(test)]
+mod checked_terminal_tests {
+    use super::*;
+    use ironleaf_attempt_budget_candidate::Cancellation;
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+
+    // This tests resource retention only. A generic/mock transport cannot
+    // construct SocketShutdown, NativeCloseReceipt or authentication evidence.
+    struct CounterIo {
+        closes: Rc<Cell<usize>>,
+        writes: Rc<Cell<usize>>,
+    }
+    impl Transport for CounterIo {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            self.writes.set(self.writes.get() + 1);
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+        fn close(&mut self) {
+            self.closes.set(self.closes.get() + 1);
+        }
+    }
+    fn budget() -> Result<AttemptBudget, String> {
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(2))
+            .ok_or("deadline")?;
+        AttemptBudget::new(deadline, Cancellation::new()).map_err(|e| format!("{e:?}"))
+    }
+    #[test]
+    fn cipher_eof_and_write_fault_retain_transport_only_under_opt_in() -> Result<(), String> {
+        for retain in [false, true] {
+            for write in [false, true] {
+                let closes = Rc::new(Cell::new(0));
+                let writes = Rc::new(Cell::new(0));
+                let mut association = Association::new(CounterIo {
+                    closes: closes.clone(),
+                    writes: writes.clone(),
+                });
+                association.retain_cipher_terminal = retain;
+                let budget = budget()?;
+                let mut output = [9; 8];
+                if write {
+                    assert_eq!(
+                        association.write_cipher(&[1], &budget),
+                        Err(SocketError::Transport)
+                    );
+                    assert_eq!(writes.get(), 1);
+                } else {
+                    assert_eq!(
+                        association.read_cipher(&mut output, &budget),
+                        Err(SocketError::Eof)
+                    );
+                    assert_eq!(output, [0; 8]);
+                    assert_eq!(writes.get(), 0);
+                }
+                assert_eq!(association.io.is_some(), retain);
+                assert_eq!(closes.get(), usize::from(!retain));
+                // Ordinary destructor cleanup remains best effort, never a
+                // checked syscall witness, and still happens exactly once.
+                drop(association);
+                assert_eq!(closes.get(), 1);
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn opt_in_does_not_change_budget_gate_or_legacy_prelude_cleanup() -> Result<(), String> {
+        let closes = Rc::new(Cell::new(0));
+        let writes = Rc::new(Cell::new(0));
+        let mut association = Association::new(CounterIo {
+            closes: closes.clone(),
+            writes: writes.clone(),
+        });
+        association.retain_cipher_terminal = true;
+        let cancellation = Cancellation::new();
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(2))
+            .ok_or("deadline")?;
+        let budget =
+            AttemptBudget::new(deadline, cancellation.clone()).map_err(|e| format!("{e:?}"))?;
+        cancellation.cancel();
+        assert_eq!(
+            association.write_cipher(&[1], &budget),
+            Err(SocketError::Budget)
+        );
+        assert_eq!(writes.get(), 0);
+        assert!(association.io.is_some());
+        assert_eq!(closes.get(), 0);
+        let mut prelude = crate::intro::Prelude::new();
+        assert_eq!(
+            association.read_prelude(&mut prelude, &budget),
+            Err(SocketError::Budget)
+        );
+        assert!(association.io.is_none());
+        assert_eq!(closes.get(), 1);
+        Ok(())
+    }
+}
 #[cfg(test)]
 #[path = "socket_tests.rs"]
 mod tests;

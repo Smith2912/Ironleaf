@@ -2501,10 +2501,25 @@ fn custom_channel(identifier: &str) -> bool {
         && path.bytes().all(|byte| common(byte) || byte == b'/')
 }
 
+#[cfg(any(test, feature = "shared-play"))]
+#[path = "shared_loading_transfer.rs"]
+mod shared_loading_transfer;
+#[cfg(any(test, feature = "shared-play"))]
+pub use shared_loading_transfer::{
+    ClosedSharedTransfer, CompletedSharedLoading, FrozenCompletedSharedLoading,
+    FrozenSharedLoading, ReceiptHandoffError, SharedCloseError, SharedCloseFailure, SharedLoading,
+    SharedLoadingLimits, SharedLoadingStartFailure, SharedOutputQueueError,
+    SharedTransportShutdown,
+};
+
 #[cfg(test)]
 #[path = "railway60_tests.rs"]
 mod railway60_tests;
 
 #[cfg(test)]
 #[path = "configuration_only_core_tests.rs"]
-mod configuration_only_core_tests;
+pub(crate) mod configuration_only_core_tests;
+
+#[cfg(all(test, unix))]
+#[path = "shared_actual_transfer_tests.rs"]
+mod shared_actual_transfer_tests;

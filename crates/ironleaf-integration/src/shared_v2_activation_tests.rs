@@ -1,0 +1,172 @@
+// Actual model producer against isolated stored V2. Frames and ACKs are
+// model-simulated; no native authentication, socket completion or client proof.
+pub(super) fn model_play_fixture(
+    ready: usize,
+) -> Result<
+    (
+        PathBuf,
+        SharedAlphaOwner,
+        [Option<SharedResidentPermit>; 2],
+        crate::survival_projection::FiniteSurvivalBindings,
+    ),
+    String,
+> {
+    if !(1..=2).contains(&ready) {
+        return Err("fixture ready count".into());
+    }
+    let root = temp_root()?;
+    let mut saved = guarded_initial_plan_tests::fixture_for_plan()?;
+    let value = saved.record.playable.actors.entries[0].inventory[9]
+        .take()
+        .ok_or("table stack")?;
+    if saved.record.playable.actors.entries[0].inventory[1].is_some() {
+        return Err("occupied fixture slot".into());
+    }
+    saved.record.playable.actors.entries[0].inventory[1] = Some(value);
+    let bindings =
+        guarded_initial_plan_tests::bindings(&saved, [201, 202, 203, 204, 205, 206, 207])?;
+    let (mut owner, issuer) = SharedAlphaOwner::resume_v2_loading(
+        bridge_v2_bundle(&root, saved.clone())?,
+        shared_motion_policy(&saved)?,
+    )
+    .map_err(|_| "resume")?;
+    let mut handles = [None, None];
+    for (index, target) in handles.iter_mut().enumerate() {
+        *target = Some(
+            owner
+                .reserve_v2_loading_peer(
+                    &issuer,
+                    guarded_initial_plan_tests::declaration(
+                        owner.players[index].identity,
+                        i32::try_from(index + 1).map_err(|e| format!("{e:?}"))?,
+                    ),
+                )
+                .map_err(|e| format!("{e:?}"))?,
+        );
+    }
+    let mut permits = [None, None];
+    for (index, handle) in handles.iter_mut().enumerate().take(ready) {
+        let source = handle.as_ref().ok_or("missing handle")?;
+        let mut receipt = Some({
+            let mut guard = owner
+                .prepare_v2_loading_guard(source)
+                .map_err(|e| format!("{e:?}"))?;
+            guard
+                .prepare_initial_plan(
+                    &bindings,
+                    guarded_initial_plan_tests::limits(),
+                    guarded_initial_plan_tests::credits(&bindings),
+                )
+                .map_err(|e| format!("{e:?}"))?
+                .commit_model()
+        });
+        // Physical host completion is covered separately, never inferred here.
+        owner
+            .observe_v2_loading_output(source, &mut receipt)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(receipt.is_none());
+        assert!(
+            owner
+                .observe_v2_loading_output(source, &mut receipt)
+                .is_err()
+        );
+        let pending = owner.players[index]
+            .v2_loading_permit
+            .as_ref()
+            .ok_or("loading")?
+            .correction()
+            .pending()
+            .ok_or("pending correction")?;
+        let rotation = pending.rotation();
+        let ack = ironleaf_java::teleport::TeleportAccept {
+            id: pending.id(),
+            position: pending.position(),
+            yaw: rotation[0],
+            pitch: rotation[1],
+        };
+        assert!(owner.activate_v2_play(handle).is_err());
+        let source = handle.as_ref().ok_or("retained handle")?;
+        owner
+            .accept_v2_loading_correction(source, ack)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(owner.accept_v2_loading_correction(source, ack).is_err());
+        owner
+            .record_v2_loading_batch(source, 1.0)
+            .map_err(|e| format!("{e:?}"))?;
+        owner
+            .record_v2_loaded(source)
+            .map_err(|e| format!("{e:?}"))?;
+        permits[index] = Some(
+            owner
+                .activate_v2_play(handle)
+                .map_err(|e| format!("{e:?}"))?,
+        );
+        assert!(handle.is_none());
+    }
+    Ok((root, owner, permits, bindings))
+}
+
+#[test]
+fn actual_model_loading_receipt_ack_batch_loaded_gate_play() -> Result<(), String> {
+    let (root, owner, permits, _) = model_play_fixture(2)?;
+    for permit in permits.iter().flatten() {
+        owner.v2_play_motion(permit).map_err(|e| format!("{e:?}"))?;
+    }
+    assert_eq!(owner.mode, OwnerMode::V2Operational);
+    drop((owner, permits));
+    remove_fixture(&root)
+}
+
+#[test]
+fn actual_model_retirement_checkpoint_reopens_complete_v2_state() -> Result<(), String> {
+    // Model/storage evidence only: concrete native close is a separate C gate.
+    let (root, mut owner, mut permits, _) = model_play_fixture(2)?;
+    let first = permits[0].as_ref().ok_or("first permit")?;
+    let second = permits[1].as_ref().ok_or("second permit")?;
+    let mut committed = Some(
+        owner
+            .prepare_v2_group_motion(&[first, second], [SharedGroupMotionInput::default(); 2])
+            .map_err(|e| format!("{e:?}"))?
+            .prepare_outputs([None; 2])
+            .map_err(|e| format!("{e:?}"))?
+            .commit(),
+    );
+    owner
+        .finish_v2_group_motion(&mut committed)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(committed.is_none());
+    let expected = owner
+        .prepare_v2_checkpoint_capture()
+        .map_err(|e| format!("{e:?}"))?
+        .proposed()
+        .clone();
+    assert!(
+        owner
+            .prepare_v2_checkpoint_capture()
+            .map_err(|e| format!("{e:?}"))?
+            .commit()
+            .is_err()
+    );
+    owner
+        .retire_v2_drained_model(&mut permits)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(permits.iter().all(Option::is_none));
+    owner
+        .prepare_v2_checkpoint_capture()
+        .map_err(|e| format!("{e:?}"))?
+        .commit()
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(owner.generation(), 2);
+    assert_eq!(owner.retained_v2_record(), Some(&expected));
+    drop(owner);
+    // Exact isolated fixture writer marker only, as in the existing tests.
+    fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| format!("{e:?}"))?;
+    let inputs = SharedV2Inputs {
+        shared: input(root.clone()),
+        policy: expected.policy.clone(),
+    };
+    let reopened = open_resume_v2(inputs, 2).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(reopened.record(), &expected);
+    drop(reopened);
+    remove_fixture(&root)
+}

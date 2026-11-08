@@ -52,6 +52,40 @@ pub(crate) struct SessionLease<N: NonceMetadata> {
     shared: Rc<Shared<N>>,
     index: usize,
     generation: u64,
+    retired: bool,
+    retirement_failed: bool,
+}
+pub(crate) struct SessionIdentity<N> {
+    shared: Rc<Shared<N>>,
+    index: usize,
+    generation: u64,
+}
+impl<N> Clone for SessionIdentity<N> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            index: self.index,
+            generation: self.generation,
+        }
+    }
+}
+impl<N> SessionIdentity<N> {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.shared, &other.shared)
+            && self.index == other.index
+            && self.generation == other.generation
+    }
+    pub(crate) fn quarantine(&self) {
+        self.shared.poisoned.set(true);
+    }
+}
+pub(crate) struct SessionRetirement<N> {
+    identity: SessionIdentity<N>,
+}
+impl<N> SessionRetirement<N> {
+    pub(crate) fn matches(&self, identity: &SessionIdentity<N>) -> bool {
+        self.identity.matches(identity)
+    }
 }
 impl<N: NonceMetadata> ListenerSession<N> {
     pub(crate) fn new() -> Self {
@@ -95,18 +129,66 @@ impl<N: NonceMetadata> ListenerSession<N> {
             shared: self.shared.clone(),
             index,
             generation,
+            retired: false,
+            retirement_failed: false,
         })
     }
 }
 impl<N: NonceMetadata> SessionLease<N> {
+    pub(crate) fn quarantine_retirement(&mut self) {
+        self.retirement_failed = true;
+        self.shared.poisoned.set(true);
+    }
     fn current(&self, state: &State<N>) -> Result<(), ListenerError> {
-        if self.index >= CAPACITY
+        if self.retired
+            || self.retirement_failed
+            || self.index >= CAPACITY
             || state.slots[self.index] != Some(self.generation)
             || state.active == 0
         {
             return Err(ListenerError::Stale);
         }
         Ok(())
+    }
+    pub(crate) fn identity(&self) -> Result<SessionIdentity<N>, ListenerError> {
+        self.check()?;
+        Ok(SessionIdentity {
+            shared: self.shared.clone(),
+            index: self.index,
+            generation: self.generation,
+        })
+    }
+    /// Explicit one-shot exact-slot retirement. A busy/poisoned/obsolete lease
+    /// returns no receipt and cannot later free capacity through Drop.
+    pub(crate) fn retire_checked(&mut self) -> Result<SessionRetirement<N>, ListenerError> {
+        if self.shared.poisoned.get() {
+            self.retirement_failed = true;
+            return Err(ListenerError::Poisoned);
+        }
+        let mut state = match self.shared.state.try_borrow_mut() {
+            Ok(state) => state,
+            Err(_) => {
+                self.retirement_failed = true;
+                self.shared.poisoned.set(true);
+                return Err(ListenerError::Busy);
+            }
+        };
+        if let Err(error) = self.current(&state) {
+            self.retirement_failed = true;
+            return Err(error);
+        }
+        let identity = SessionIdentity {
+            shared: self.shared.clone(),
+            index: self.index,
+            generation: self.generation,
+        };
+        state.slots[self.index] = None;
+        state.active -= 1;
+        if state.active == 0 {
+            state.cached = None;
+        }
+        self.retired = true;
+        Ok(SessionRetirement { identity })
     }
     pub(crate) fn check(&self) -> Result<(), ListenerError> {
         if self.shared.poisoned.get() {
@@ -168,6 +250,9 @@ impl<N: NonceMetadata> SessionLease<N> {
 }
 impl<N: NonceMetadata> Drop for SessionLease<N> {
     fn drop(&mut self) {
+        if self.retired || self.retirement_failed {
+            return;
+        }
         let Ok(mut state) = self.shared.state.try_borrow_mut() else {
             // Never panic/recover through an uncertain drop. Permanently retain
             // capacity and refuse future work if exclusive cleanup is unavailable.
@@ -319,6 +404,8 @@ mod tests {
             shared: owner.shared.clone(),
             index,
             generation,
+            retired: false,
+            retirement_failed: false,
         };
         let before = snapshot(&owner);
         let calls = Cell::new(0);
@@ -392,6 +479,114 @@ mod tests {
         assert!(snapshot(&owner).3.is_none());
         assert_eq!(snapshot(&owner).0, 2);
         assert_eq!(a.cached_nonce(), Err(ListenerError::Poisoned));
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_retirement_is_exact_one_shot_and_drop_cannot_retire_reused_slot()
+    -> Result<(), ListenerError> {
+        let owner = owner();
+        let mut lease = owner.acquire()?;
+        let identity = lease.identity()?;
+        lease.nonce(|| Ok(MockNonce([3; 16])))?;
+        let retired = lease.retire_checked()?;
+        assert!(retired.matches(&identity));
+        assert_eq!(snapshot(&owner).0, 0);
+        assert!(snapshot(&owner).3.is_none());
+        assert_eq!(lease.check(), Err(ListenerError::Stale));
+        assert_eq!(lease.retire_checked().err(), Some(ListenerError::Stale));
+        let replacement = owner.acquire()?;
+        let replacement_identity = replacement.identity()?;
+        assert!(!retired.matches(&replacement_identity));
+        assert!(!identity.matches(&replacement_identity));
+        let before = snapshot(&owner);
+        drop(lease);
+        assert_eq!(snapshot(&owner), before);
+        replacement.check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn checked_retirement_borrow_failure_keeps_capacity_and_poison_is_sticky()
+    -> Result<(), ListenerError> {
+        let owner = owner();
+        let mut first = owner.acquire()?;
+        let second = owner.acquire()?;
+        let before = snapshot(&owner);
+        {
+            let state = owner.shared.state.borrow_mut();
+            assert_eq!(first.retire_checked().err(), Some(ListenerError::Busy));
+            assert_eq!(state.active, before.0);
+            assert_eq!(state.slots, before.2);
+        }
+        assert!(owner.shared.poisoned.get());
+        assert_eq!(first.retire_checked().err(), Some(ListenerError::Poisoned));
+        drop(first);
+        assert_eq!(snapshot(&owner), before);
+        assert_eq!(second.check(), Err(ListenerError::Poisoned));
+        assert_eq!(owner.acquire().err(), Some(ListenerError::Poisoned));
+        Ok(())
+    }
+
+    #[test]
+    fn checked_stale_retirement_never_changes_current_slot_or_nonce() -> Result<(), ListenerError> {
+        let owner = owner();
+        let old = owner.acquire()?;
+        let index = old.index;
+        let generation = old.generation;
+        drop(old);
+        let current = owner.acquire()?;
+        current.nonce(|| Ok(MockNonce([4; 16])))?;
+        let mut stale = SessionLease {
+            shared: owner.shared.clone(),
+            index,
+            generation,
+            retired: false,
+            retirement_failed: false,
+        };
+        let before = snapshot(&owner);
+        assert_eq!(stale.retire_checked().err(), Some(ListenerError::Stale));
+        drop(stale);
+        assert_eq!(snapshot(&owner), before);
+        current.check()?;
+        assert_eq!(current.cached_nonce()?, [4; 16]);
+        Ok(())
+    }
+
+    #[test]
+    fn retirement_identity_distinguishes_listener_domains_with_same_counters()
+    -> Result<(), ListenerError> {
+        let first = owner();
+        let second = owner();
+        let mut a = first.acquire()?;
+        let b = second.acquire()?;
+        let first_identity = a.identity()?;
+        let second_identity = b.identity()?;
+        assert_eq!(a.generation, b.generation);
+        assert_eq!(a.index, b.index);
+        assert!(!first_identity.matches(&second_identity));
+        let receipt = a.retire_checked()?;
+        assert!(receipt.matches(&first_identity));
+        assert!(!receipt.matches(&second_identity));
+        b.check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_close_failure_quarantine_survives_outer_lease_drop() -> Result<(), ListenerError> {
+        let owner = owner();
+        let mut lease = owner.acquire()?;
+        lease.nonce(|| Ok(MockNonce([7; 16])))?;
+        let identity = lease.identity()?;
+        let before = snapshot(&owner);
+        // Actual close invokes these same two quarantine operations on every
+        // failure, including refusals before the shutdown syscall is attempted.
+        identity.quarantine();
+        lease.quarantine_retirement();
+        drop(lease);
+        drop(identity);
+        assert_eq!(snapshot(&owner), before);
+        assert_eq!(owner.acquire().err(), Some(ListenerError::Poisoned));
         Ok(())
     }
 }

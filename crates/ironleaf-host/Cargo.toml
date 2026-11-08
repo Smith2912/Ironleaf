@@ -6,6 +6,9 @@ rust-version.workspace = true
 license-file.workspace = true
 publish.workspace = true
 
+[features]
+shared-play = ["ironleaf-integration/shared-snapshot-renderer"]
+
 [dependencies]
 ironleaf-session-policy = { path = "../ironleaf-session-policy" }
 

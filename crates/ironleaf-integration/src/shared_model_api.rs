@@ -69,6 +69,22 @@ pub struct SharedResidentPermit {
     owner: u64,
     association: shared_association::AssociationHandle,
 }
+impl SharedResidentPermit {
+    pub(super) fn player(&self) -> HostPlayerKey {
+        self.association.player()
+    }
+    pub(super) fn generation(&self) -> u64 {
+        self.association.generation()
+    }
+}
+
+/// Owner-local retirement record. The concrete C compositor retains physical
+/// closure evidence separately; this record alone is not authentication.
+pub(super) struct V2Retirement {
+    pub(super) epoch: SharedCommittedEpoch,
+    pub(super) transfers:
+        [Option<crate::shared_loading_transfer::LoadingTransferIdentity>; MAX_PLAYERS],
+}
 
 /// Held-V2 structural loading custody, not a session or Ready capability.
 /// Drop does not revoke the association or settle any output.
@@ -79,6 +95,27 @@ pub(crate) struct SharedV2LoadingPermit {
     // Original GameplaySlice new-session policy; never restored or persisted.
     initial_session_look: [f32; 2],
     initial_teleport: crate::teleport_pending::TeleportPending,
+    operational: Option<crate::shared_loading_transfer::LoadingTransferIdentity>,
+    transfer: Option<V2LoadingTransfer>,
+}
+
+struct V2LoadingTransfer {
+    identity: crate::shared_loading_transfer::LoadingTransferIdentity,
+    output_observed: bool,
+    acknowledged: bool,
+    batch_received: bool,
+    loaded: bool,
+}
+impl SharedV2LoadingPermit {
+    pub(super) fn is_operational(&self) -> bool {
+        self.operational.is_some()
+    }
+    pub(super) fn correction(&self) -> &crate::teleport_pending::TeleportPending {
+        &self.initial_teleport
+    }
+    pub(super) fn correction_mut(&mut self) -> &mut crate::teleport_pending::TeleportPending {
+        &mut self.initial_teleport
+    }
 }
 
 /// Non-clone external reference to owner-held V2 custody. Dropping it never
@@ -216,9 +253,9 @@ pub struct PreparedSharedInitialBatch<'a> {
     packets: InitialLoadingPackets,
 }
 /// Holds the actual owner exclusively while observing its restored V2 motion
-/// and exact pending initial heads. There is intentionally no cutover/commit:
-/// the native terminal custody capability is not yet connected. Drop changes no
-/// model state and does not release an association or settle output.
+/// and exact pending initial heads. Physical output and native authentication
+/// remain with the concrete C compositor. Drop changes no model state and does
+/// not release an association or settle output.
 #[must_use = "dropping this guard leaves the owner and queue unchanged"]
 pub struct PreparedV2LoadingGuard<'a> {
     owner: &'a mut SharedAlphaOwner,
@@ -276,16 +313,48 @@ pub struct PreparedV2InitialCorrection<'a> {
     _prepared: crate::teleport_pending::PreparedTeleport<'a>,
 }
 
-/// Complete staged plan retaining the actual correction's exclusive guard
-/// borrow. There is no detach, commit, transport or acknowledgement operation.
+/// Complete staged plan retaining the actual correction's exclusive guard.
+/// Its one-shot model commit grants no authentication, physical output or ACK.
 #[cfg(feature = "shared-snapshot-renderer")]
 #[must_use = "drop preserves actual heads, correction and owner state"]
 pub struct GuardedInitialPlan<'a> {
     _correction: PreparedV2InitialCorrection<'a>,
     plan: crate::shared_initial_plan::InitialPlan,
+    identity: crate::shared_loading_transfer::LoadingTransferIdentity,
+    peer: &'a mut SharedPeerProtocol,
+    transfer: &'a mut Option<V2LoadingTransfer>,
+    counter: &'a mut u64,
+    head_count: usize,
 }
 #[cfg(feature = "shared-snapshot-renderer")]
 impl GuardedInitialPlan<'_> {
+    pub fn identity(&self) -> crate::shared_loading_transfer::LoadingTransferIdentity {
+        self.identity
+    }
+    pub fn frames(&self) -> &[Vec<u8>] {
+        self.plan.frames()
+    }
+    /// Model publication only. The concrete core reserves its same-session
+    /// owners first and consumes these already allocated frames without copying.
+    /// This receipt alone is neither physical completion nor authentication.
+    pub fn commit_model(self) -> crate::shared_loading_transfer::LoadingModelReceipt {
+        self._correction._prepared.commit();
+        for _ in 0..self.head_count {
+            self.peer.transfer_head(self.identity.segment());
+        }
+        *self.counter = self.identity.segment();
+        *self.transfer = Some(V2LoadingTransfer {
+            identity: self.identity,
+            output_observed: false,
+            acknowledged: false,
+            batch_received: false,
+            loaded: false,
+        });
+        crate::shared_loading_transfer::LoadingModelReceipt::committed(
+            self.identity,
+            self.plan.into_frames(),
+        )
+    }
     pub fn frame_count(&self) -> usize {
         self.plan.frames().len()
     }
@@ -352,16 +421,38 @@ impl PreparedV2LoadingGuard<'_> {
             return Err(E::Owner(SharedOperationError::Mapping));
         }
         let entity_id = peer.player_entity();
+        let segment = self
+            .owner
+            .loading_epoch
+            .checked_add(1)
+            .ok_or(E::Owner(SharedOperationError::CounterOverflow))?;
+        let identity_owner = self.owner.bindings.owner_identity();
         let SharedOwnerBundle::V2(bundle) = &self.owner.bundle else {
             return Err(E::Owner(SharedOperationError::Stale));
         };
-        let permit = self
+        let resident = self
             .owner
             .players
             .iter_mut()
             .find(|p| p.identity == self.player)
-            .and_then(|p| p.v2_loading_permit.as_mut())
             .ok_or(E::Owner(SharedOperationError::Stale))?;
+        let permit = resident
+            .v2_loading_permit
+            .as_mut()
+            .ok_or(E::Owner(SharedOperationError::Stale))?;
+        if permit.transfer.is_some() {
+            return Err(E::Owner(SharedOperationError::Busy));
+        }
+        let association = permit
+            .association
+            .as_ref()
+            .ok_or(E::Owner(SharedOperationError::Stale))?;
+        let identity = crate::shared_loading_transfer::LoadingTransferIdentity::new(
+            identity_owner,
+            association.generation(),
+            self.committed.epoch(),
+            segment,
+        );
         let prepared = permit
             .initial_teleport
             .stage_motion_new(
@@ -389,6 +480,14 @@ impl PreparedV2LoadingGuard<'_> {
                 _prepared: prepared,
             },
             plan,
+            identity,
+            peer: resident
+                .peer
+                .as_mut()
+                .ok_or(E::Owner(SharedOperationError::Stale))?,
+            transfer: &mut permit.transfer,
+            counter: &mut self.owner.loading_epoch,
+            head_count: self.packets.len(),
         })
     }
 }
@@ -937,6 +1036,7 @@ impl SharedAlphaOwner {
         if peer
             .recovery_blocked()
             .map_err(|_| SharedOutputError::Association(SharedOperationError::Mapping))?
+            && self.mode != OwnerMode::V2Operational
         {
             return Err(SharedOutputError::Association(SharedOperationError::Busy));
         }
@@ -962,6 +1062,60 @@ impl SharedAlphaOwner {
             packet,
         }))
     }
+    /// Consume one exact model output fence. Concrete C calls this only from
+    /// the actual host's completed-offset handoff on the same sealed session.
+    /// This model method itself establishes neither socket delivery nor auth.
+    pub fn complete_v2_output(
+        &mut self,
+        permit: &SharedResidentPermit,
+        receipt: &SharedOutputReceipt,
+    ) -> Result<(), SharedOperationError> {
+        let result = (|| {
+            self.validate_permit(permit)?;
+            if self.mode != OwnerMode::V2Operational {
+                return Err(SharedOperationError::Stale);
+            }
+            let index = self
+                .players
+                .iter()
+                .position(|p| p.identity == permit.player())
+                .ok_or(SharedOperationError::UnknownResident)?;
+            let source = receipt.source;
+            if source.owner != self.bindings.owner_identity()
+                || source.root_generation != self.bundle.generation()
+                || source.player != permit.player()
+                || source.resident_generation != permit.generation()
+                || self.players[index].native_output != Some(source)
+            {
+                return Err(SharedOperationError::Stale);
+            }
+            self.players[index].native_output = None;
+            Ok(())
+        })();
+        result
+    }
+
+    pub fn accept_v2_loading_receipt(
+        &mut self,
+        handle: &SharedV2LoadingHandle,
+        receipt: &crate::shared_loading_transfer::LoadingModelReceipt,
+    ) -> Result<(), SharedOperationError> {
+        let result = (|| {
+            let index = self.v2_published_index(handle)?;
+            let transfer = self.players[index]
+                .v2_loading_permit
+                .as_mut()
+                .and_then(|permit| permit.transfer.as_mut())
+                .ok_or(SharedOperationError::Stale)?;
+            if transfer.output_observed || transfer.identity != receipt.identity() {
+                return Err(SharedOperationError::Stale);
+            }
+            transfer.output_observed = true;
+            Ok(())
+        })();
+        result
+    }
+
     /// Reserve untouched initial heads under the existing capture fence.
     /// Validation, reservation and transfer share the same owner borrow.
     pub fn prepare_initial_loading_batch<'a>(
@@ -1063,12 +1217,6 @@ impl SharedAlphaOwner {
         if issuer.owner != self.bindings.owner_identity() {
             return Err(SharedOperationError::WrongOwner);
         }
-        if declaration.mining_policy.is_some()
-            || declaration.recovery_wire.is_some()
-            || self.table_owner == Some(declaration.player.0)
-        {
-            return Err(SharedOperationError::Mapping);
-        }
         let index = self
             .players
             .iter()
@@ -1083,32 +1231,43 @@ impl SharedAlphaOwner {
             .ok_or(SharedOperationError::CounterOverflow)?;
         let projection = SharedPeerProfile::new(&self.profile, declaration.wire_items)
             .map_err(SharedOperationError::Projection)?;
-        let resident = &self.players[index];
-        let actor = self
-            .actors
-            .view(resident.actor)
-            .map_err(SharedOperationError::Actor)?;
-        let peer = SharedPeerProtocol::new_declared(
-            projection,
+        let tracking = match declaration.mining_policy {
+            Some(policy) => {
+                if !policy_matches(policy, &self.profile) {
+                    return Err(SharedOperationError::MiningPolicyMismatch);
+                }
+                Some(crate::action_tracking::ActionTracking::Resource(
+                    policy
+                        .initial_progress()
+                        .map_err(SharedOperationError::MiningPolicy)?,
+                ))
+            }
+            None => None,
+        };
+        let peer = self.prepare_v2_recovery_peer(shared_v2_recovery::V2RecoveryPeerRequest {
+            player: declaration.player,
             generation,
-            declaration.entity_id,
-            actor.inventory,
-            resident.cursor.cursor(),
-            declaration.inventory_limits,
-            declaration.gameplay_limits,
-        )
-        .map_err(peer_error)?;
+            entity_id: declaration.entity_id,
+            projection,
+            wire: declaration.recovery_wire,
+            limits: declaration.inventory_limits,
+            gameplay: declaration.gameplay_limits,
+        })?;
         let association = self
             .prepare_v2_association(issuer, declaration.player, declaration.entity_id)
             .map_err(SharedOperationError::Association)?
             .commit()
             .map_err(SharedOperationError::Association)?;
         self.players[index].peer = Some(peer);
+        self.players[index].tracking = tracking;
+        self.players[index].mining_policy = declaration.mining_policy;
         self.players[index].v2_loading_permit = Some(SharedV2LoadingPermit {
             owner: issuer.owner,
             association: Some(association),
             initial_session_look: [0.0; 2],
             initial_teleport: crate::teleport_pending::TeleportPending::new(),
+            operational: None,
+            transfer: None,
         });
         Ok(SharedV2LoadingHandle {
             owner: issuer.owner,
@@ -1175,6 +1334,397 @@ impl SharedAlphaOwner {
         {
             return Err(SharedOperationError::Stale);
         }
+        Ok(())
+    }
+
+    // This validates published model custody. Concrete C must additionally
+    // retain its actual completed core and same authenticated native session.
+    fn v2_published_index(
+        &self,
+        handle: &SharedV2LoadingHandle,
+    ) -> Result<usize, SharedOperationError> {
+        let permit = self.v2_loading_permit(handle)?;
+        if permit.operational.is_some() || permit.transfer.is_none() {
+            return Err(SharedOperationError::Stale);
+        }
+        let association = permit
+            .association
+            .as_ref()
+            .ok_or(SharedOperationError::Stale)?;
+        self.check_association_lineage(association)
+            .map_err(SharedOperationError::Association)?;
+        if !matches!(
+            self.mode,
+            OwnerMode::V2AdvancementHeld | OwnerMode::V2Operational
+        ) {
+            return Err(SharedOperationError::Stale);
+        }
+        self.players
+            .iter()
+            .position(|p| p.identity == handle.player)
+            .ok_or(SharedOperationError::UnknownResident)
+    }
+
+    /// Consume exactly the published model transfer once. This receipt is not
+    /// authentication or client delivery; only concrete C may associate it with
+    /// its actual completed host segment, same seal and native generation.
+    pub fn observe_v2_loading_output(
+        &mut self,
+        handle: &SharedV2LoadingHandle,
+        receipt: &mut Option<crate::shared_loading_transfer::LoadingModelReceipt>,
+    ) -> Result<(), SharedOperationError> {
+        let index = self.v2_published_index(handle)?;
+        let transfer = self.players[index]
+            .v2_loading_permit
+            .as_mut()
+            .and_then(|permit| permit.transfer.as_mut())
+            .ok_or(SharedOperationError::Stale)?;
+        let actual = receipt.as_ref().ok_or(SharedOperationError::Stale)?;
+        if transfer.output_observed || transfer.identity != actual.identity() {
+            return Err(SharedOperationError::Stale);
+        }
+        transfer.output_observed = true;
+        let _ = receipt.take();
+        Ok(())
+    }
+
+    /// Same association and original pending correction; ACK position is
+    /// compared to the actual owned stamp and never adopted from the client.
+    pub fn accept_v2_loading_correction(
+        &mut self,
+        handle: &SharedV2LoadingHandle,
+        value: ironleaf_java::teleport::TeleportAccept,
+    ) -> Result<(), SharedOperationError> {
+        let index = self.v2_published_index(handle)?;
+        let motion = self
+            .read_v2_motion_stamp(handle.player)
+            .map_err(|_| SharedOperationError::Stale)?;
+        let permit = self.players[index]
+            .v2_loading_permit
+            .as_mut()
+            .ok_or(SharedOperationError::Stale)?;
+        let transfer = permit
+            .transfer
+            .as_mut()
+            .ok_or(SharedOperationError::Stale)?;
+        if !transfer.output_observed || transfer.acknowledged {
+            return Err(SharedOperationError::Stale);
+        }
+        shared_v2_play::stage_shared_initial_ack(
+            &mut permit.initial_teleport,
+            value,
+            motion.actor_revision,
+            motion.world_revision,
+            motion.stamp,
+        )
+        .map_err(SharedOperationError::Teleport)?
+        .commit();
+        transfer.acknowledged = true;
+        Ok(())
+    }
+
+    pub fn record_v2_loading_batch(
+        &mut self,
+        handle: &SharedV2LoadingHandle,
+        rate: f32,
+    ) -> Result<(), SharedOperationError> {
+        let index = self.v2_published_index(handle)?;
+        let transfer = self.players[index]
+            .v2_loading_permit
+            .as_mut()
+            .and_then(|permit| permit.transfer.as_mut())
+            .ok_or(SharedOperationError::Stale)?;
+        if !rate.is_finite() || rate <= 0.0 || !transfer.output_observed || transfer.batch_received
+        {
+            return Err(SharedOperationError::Stale);
+        }
+        transfer.batch_received = true;
+        Ok(())
+    }
+
+    pub fn record_v2_loaded(
+        &mut self,
+        handle: &SharedV2LoadingHandle,
+    ) -> Result<(), SharedOperationError> {
+        let index = self.v2_published_index(handle)?;
+        let transfer = self.players[index]
+            .v2_loading_permit
+            .as_mut()
+            .and_then(|permit| permit.transfer.as_mut())
+            .ok_or(SharedOperationError::Stale)?;
+        if !transfer.output_observed || !transfer.batch_received || transfer.loaded {
+            return Err(SharedOperationError::Stale);
+        }
+        transfer.loaded = true;
+        Ok(())
+    }
+
+    /// Model-local Play permit, never native authentication. C must retain its
+    /// actual completed core/seal and check them before every action. Refusal
+    /// retains the loading handle and all original pending owners.
+    pub fn activate_v2_play(
+        &mut self,
+        handle: &mut Option<SharedV2LoadingHandle>,
+    ) -> Result<SharedResidentPermit, SharedOperationError> {
+        let source = handle.as_ref().ok_or(SharedOperationError::Stale)?;
+        let index = self.v2_published_index(source)?;
+        let loading = self.players[index]
+            .v2_loading_permit
+            .as_ref()
+            .ok_or(SharedOperationError::Stale)?;
+        let transfer = loading
+            .transfer
+            .as_ref()
+            .ok_or(SharedOperationError::Stale)?;
+        if !transfer.output_observed
+            || !transfer.acknowledged
+            || !transfer.batch_received
+            || !transfer.loaded
+            || loading.initial_teleport.pending().is_some()
+        {
+            return Err(SharedOperationError::Busy);
+        }
+        let identity = transfer.identity;
+        let policy = self
+            .v2_motion
+            .as_ref()
+            .ok_or(SharedOperationError::Stale)?
+            .policy;
+        if !policy_matches(policy, &self.profile) {
+            return Err(SharedOperationError::MiningPolicyMismatch);
+        }
+        let tracking = crate::action_tracking::ActionTracking::Resource(
+            policy
+                .initial_progress()
+                .map_err(SharedOperationError::MiningPolicy)?,
+        );
+        // All validation and fallible preparation precede ownership transfer.
+        let loading = self.players[index]
+            .v2_loading_permit
+            .as_mut()
+            .ok_or(SharedOperationError::Stale)?;
+        let association = loading
+            .association
+            .take()
+            .ok_or(SharedOperationError::Stale)?;
+        loading.operational = Some(identity);
+        self.players[index].tracking = Some(tracking);
+        self.players[index].mining_policy = Some(policy);
+        self.mode = OwnerMode::V2Operational;
+        let _ = handle.take();
+        Ok(SharedResidentPermit {
+            owner: self.bindings.owner_identity(),
+            association,
+        })
+    }
+
+    /// Retire drained model associations only. This is not physical closure:
+    /// concrete C must retain matching successful native shutdown receipts,
+    /// closed actual host cores and captured native output before calling.
+    /// Pending/unknown output and unactivated loading custody remain owned.
+    pub fn retire_v2_drained_model(
+        &mut self,
+        permits: &mut [Option<SharedResidentPermit>; 2],
+    ) -> Result<(), SharedOperationError> {
+        if self.mode != OwnerMode::V2Operational
+            || self.v2_retirement.is_some()
+            || self.v2_cutover_hold.is_some()
+            || self.unresolved.is_some()
+        {
+            return Err(SharedOperationError::Busy);
+        }
+        let epoch = self
+            .committed_epoch()
+            .map_err(SharedOperationError::Snapshot)?;
+        self.validate_committed_epoch(&epoch)
+            .map_err(SharedOperationError::Snapshot)?;
+        let next_subscriber = self
+            .subscriber_generation
+            .checked_add(1)
+            .ok_or(SharedOperationError::CounterOverflow)?;
+        let mut tokens = [None; 2];
+        let mut transfers = [None; 2];
+        for permit in permits.iter().flatten() {
+            self.validate_permit(permit)?;
+            let index = self
+                .players
+                .iter()
+                .position(|p| p.identity == permit.player())
+                .ok_or(SharedOperationError::UnknownResident)?;
+            if tokens[index].is_some() {
+                return Err(SharedOperationError::Mapping);
+            }
+            let resident = &self.players[index];
+            let loading = resident
+                .v2_loading_permit
+                .as_ref()
+                .ok_or(SharedOperationError::Stale)?;
+            let transfer = loading.operational.ok_or(SharedOperationError::Stale)?;
+            if resident.native_output.is_some()
+                || resident.loading_reservation.is_some()
+                || resident
+                    .peer
+                    .as_ref()
+                    .is_none_or(|peer| peer.output_head().is_some())
+                || self.bindings.lookup(permit.player()) != Some(permit.association.token())
+            {
+                return Err(SharedOperationError::Busy);
+            }
+            tokens[index] = Some(permit.association.token());
+            transfers[index] = Some(transfer);
+        }
+        for (index, resident) in self.players.iter().enumerate() {
+            if resident.association.is_some() != tokens[index].is_some()
+                || resident.v2_loading_permit.is_some() != transfers[index].is_some()
+            {
+                return Err(SharedOperationError::Busy);
+            }
+        }
+        // Exclusive owner borrow prevents lineage changes after validation.
+        for token in tokens.into_iter().flatten() {
+            if let Err(error) = self.bindings.revoke(token) {
+                self.mode = OwnerMode::Faulted;
+                return Err(SharedOperationError::Association(
+                    AssociationError::Binding(error),
+                ));
+            }
+        }
+        for (index, resident) in self.players.iter_mut().enumerate() {
+            if transfers[index].is_some() {
+                resident.association = None;
+                resident.peer = None;
+                resident.tracking = None;
+                resident.mining_policy = None;
+                resident.v2_loading_permit = None;
+            }
+        }
+        for permit in permits.iter_mut() {
+            let _ = permit.take();
+        }
+        self.subscriber_generation = next_subscriber;
+        self.v2_retirement = Some(V2Retirement { epoch, transfers });
+        self.mode = OwnerMode::V2Retired;
+        Ok(())
+    }
+
+    /// Model queue/fence observation only. C also checks its actual same-core
+    /// physical offsets before exposing a pending correction ACK to this owner.
+    pub fn v2_correction_output_drained(
+        &self,
+        permit: &SharedResidentPermit,
+    ) -> Result<bool, SharedOperationError> {
+        self.validate_permit(permit)?;
+        let resident = self
+            .players
+            .iter()
+            .find(|p| p.identity == permit.player())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        Ok(resident.native_output.is_none()
+            && resident
+                .peer
+                .as_ref()
+                .is_some_and(|peer| peer.output_head().is_none()))
+    }
+
+    pub fn v2_play_transfer(
+        &self,
+        permit: &SharedResidentPermit,
+    ) -> Result<crate::shared_loading_transfer::LoadingTransferIdentity, SharedOperationError> {
+        self.validate_permit(permit)?;
+        self.players
+            .iter()
+            .find(|player| player.identity == permit.player())
+            .and_then(|player| player.v2_loading_permit.as_ref())
+            .and_then(|loading| loading.operational)
+            .ok_or(SharedOperationError::Stale)
+    }
+
+    pub fn v2_play_ordinal(
+        &self,
+        permit: &SharedResidentPermit,
+    ) -> Result<usize, SharedOperationError> {
+        self.validate_permit(permit)?;
+        self.players
+            .iter()
+            .position(|player| player.identity == permit.player())
+            .ok_or(SharedOperationError::UnknownResident)
+    }
+    pub fn v2_group_tick(&self) -> Result<u64, SharedOperationError> {
+        if self.mode != OwnerMode::V2Operational {
+            return Err(SharedOperationError::Stale);
+        }
+        let epoch = self
+            .committed_epoch()
+            .map_err(SharedOperationError::Snapshot)?;
+        self.validate_committed_epoch(&epoch)
+            .map_err(SharedOperationError::Snapshot)?;
+        Ok(self.ground.tick())
+    }
+
+    pub fn v2_loading_motion(
+        &self,
+        handle: &SharedV2LoadingHandle,
+    ) -> Result<crate::teleport_pending::MotionStamp, SharedOperationError> {
+        self.v2_published_index(handle)?;
+        self.read_v2_motion_stamp(handle.player)
+            .map(|stamp| stamp.stamp)
+            .map_err(|_| SharedOperationError::Stale)
+    }
+
+    pub fn v2_loading_entity(
+        &self,
+        handle: &SharedV2LoadingHandle,
+    ) -> Result<i32, SharedOperationError> {
+        let index = self.v2_published_index(handle)?;
+        self.players[index]
+            .peer
+            .as_ref()
+            .map(|peer| peer.player_entity())
+            .ok_or(SharedOperationError::UnknownResident)
+    }
+
+    /// Read actual owned motion through the live model permit; never grants a
+    /// clock credit or adopts client movement.
+    pub fn v2_play_motion(
+        &self,
+        permit: &SharedResidentPermit,
+    ) -> Result<crate::teleport_pending::MotionStamp, SharedOperationError> {
+        self.validate_permit(permit)?;
+        if !matches!(self.mode, OwnerMode::V2Operational) {
+            return Err(SharedOperationError::Stale);
+        }
+        self.read_v2_motion_stamp(permit.player())
+            .map(|value| value.stamp)
+            .map_err(|_| SharedOperationError::Stale)
+    }
+
+    pub fn accept_v2_play_correction(
+        &mut self,
+        permit: &SharedResidentPermit,
+        value: ironleaf_java::teleport::TeleportAccept,
+    ) -> Result<(), SharedOperationError> {
+        self.validate_permit(permit)?;
+        let motion = self
+            .read_v2_motion_stamp(permit.player())
+            .map_err(|_| SharedOperationError::Stale)?;
+        let loading = self
+            .players
+            .iter_mut()
+            .find(|resident| resident.identity == permit.player())
+            .and_then(|resident| resident.v2_loading_permit.as_mut())
+            .ok_or(SharedOperationError::Stale)?;
+        if !loading.is_operational() {
+            return Err(SharedOperationError::Stale);
+        }
+        shared_v2_play::stage_shared_initial_ack(
+            loading.correction_mut(),
+            value,
+            motion.actor_revision,
+            motion.world_revision,
+            motion.stamp,
+        )
+        .map_err(SharedOperationError::Teleport)?
+        .commit();
         Ok(())
     }
 
@@ -1271,7 +1821,11 @@ impl SharedAlphaOwner {
         handle: &SharedV2LoadingHandle,
         player: HostPlayerKey,
     ) -> Result<SharedV2IdentityComparison, SharedOperationError> {
-        self.validate_v2_loading_permit(handle)?;
+        if self.v2_loading_permit(handle)?.transfer.is_some() {
+            self.v2_published_index(handle)?;
+        } else {
+            self.validate_v2_loading_permit(handle)?;
+        }
         Ok(if handle.player == player {
             SharedV2IdentityComparison::Match
         } else {
@@ -1413,7 +1967,10 @@ impl SharedAlphaOwner {
             association,
         })
     }
-    fn validate_permit(&self, permit: &SharedResidentPermit) -> Result<(), SharedOperationError> {
+    pub(super) fn validate_permit(
+        &self,
+        permit: &SharedResidentPermit,
+    ) -> Result<(), SharedOperationError> {
         if permit.owner != self.bindings.owner_identity() {
             return Err(SharedOperationError::WrongOwner);
         }

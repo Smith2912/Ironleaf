@@ -43,7 +43,7 @@ fn exchange_limits() -> ExchangeLimits {
     }
 }
 
-fn exchange() -> Result<ConfigurationExchange, String> {
+pub(crate) fn exchange() -> Result<ConfigurationExchange, String> {
     let packet = configuration_nested::decode_clientbound(
         7,
         &[1, b'r', 1, 1, b'a', 1, 10, 0],

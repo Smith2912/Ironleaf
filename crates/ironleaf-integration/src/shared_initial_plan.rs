@@ -219,6 +219,9 @@ pub(crate) struct InitialPlan {
     framed_bytes: usize,
 }
 impl InitialPlan {
+    pub(crate) fn into_frames(self) -> Vec<Vec<u8>> {
+        self.frames
+    }
     pub(crate) fn frames(&self) -> &[Vec<u8>] {
         &self.frames
     }

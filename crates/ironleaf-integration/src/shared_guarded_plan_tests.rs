@@ -24,7 +24,7 @@ mod guarded_initial_plan_tests {
         format!("{error:?}")
     }
 
-    fn fixture_for_plan() -> Result<SharedAlphaRecordV2, String> {
+    pub(super) fn fixture_for_plan() -> Result<SharedAlphaRecordV2, String> {
         let mut saved = bridge_v2_fixture();
         let core = CandidateCoreProfile::new().map_err(show)?;
         saved.policy.dimension_id = core
@@ -48,7 +48,7 @@ mod guarded_initial_plan_tests {
         Ok(saved)
     }
 
-    fn bindings(
+    pub(super) fn bindings(
         saved: &SharedAlphaRecordV2,
         wires: [i32; 7],
     ) -> Result<FiniteSurvivalBindings, String> {
@@ -70,7 +70,7 @@ mod guarded_initial_plan_tests {
         FiniteSurvivalBindings::new(profile, wires, &maps).map_err(show)
     }
 
-    fn declaration(player: HostPlayerKey, entity: i32) -> SharedResidentDeclaration {
+    pub(super) fn declaration(player: HostPlayerKey, entity: i32) -> SharedResidentDeclaration {
         SharedResidentDeclaration::new(
             player,
             entity,
@@ -84,7 +84,7 @@ mod guarded_initial_plan_tests {
         )
     }
 
-    fn limits() -> InitialPlanLimits {
+    pub(super) fn limits() -> InitialPlanLimits {
         InitialPlanLimits {
             maximum_frames: 24,
             maximum_framed_bytes: 2_000_000,
@@ -103,7 +103,7 @@ mod guarded_initial_plan_tests {
         }
     }
 
-    fn credits(bindings: &FiniteSurvivalBindings) -> ProjectionCredits {
+    pub(super) fn credits(bindings: &FiniteSurvivalBindings) -> ProjectionCredits {
         ProjectionCredits {
             cells: NEIGHBOR_CELLS + CHUNK_CELLS + 7,
             comparisons: NEIGHBOR_COMPARISONS + CHUNK_CELLS * bindings.map().len() + 13,

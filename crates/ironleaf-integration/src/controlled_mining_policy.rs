@@ -169,7 +169,7 @@ impl ControlledMiningPolicy {
     ) -> ControlledMiningCell {
         self.cells[state as usize][held as usize]
     }
-    pub(super) fn resolve(
+    pub(crate) fn resolve(
         self,
         state: BlockState,
         held: Option<Stack>,

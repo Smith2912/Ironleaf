@@ -543,7 +543,7 @@ impl PreparedSurvivalMiningMotion<'_> {
     }
 }
 
-fn fractional_target_in_reach(position: [f64; 3], target: BlockPos) -> bool {
+pub(crate) fn fractional_target_in_reach(position: [f64; 3], target: BlockPos) -> bool {
     [target.x, target.y, target.z]
         .into_iter()
         .zip(position)

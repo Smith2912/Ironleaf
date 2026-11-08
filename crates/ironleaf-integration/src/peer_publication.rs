@@ -254,6 +254,21 @@ pub(crate) struct PacketPlan {
     length: usize,
 }
 impl PacketPlan {
+    pub(crate) fn with_correction(
+        mut self,
+        correction: Option<CorrectionProjection>,
+    ) -> Result<Self, PlanError> {
+        if let Some(correction) = correction {
+            self.push(EncodedPacket::correction(
+                correction.id,
+                correction.position,
+                correction.rotation,
+                correction.velocity,
+            )?)?;
+        }
+        Ok(self)
+    }
+
     fn new() -> Self {
         Self {
             packets: [EncodedPacket::EMPTY; MAX_PACKETS],
@@ -539,6 +554,23 @@ impl PacketPlan {
             if let Some(item) = drop {
                 plan.put_ground(GroundDelta::Spawned(item))?;
             }
+            plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
+        }
+        Ok(plan)
+    }
+    /// Observer publication has no access to the initiating player's inventory.
+    pub(crate) fn observed_harvest(
+        block: BlockProjection,
+        drop: Option<SpawnProjection>,
+        limits: GameplayLimits,
+    ) -> Result<Self, PlanError> {
+        let mut plan = Self::new();
+        if drop.is_some() {
+            plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
+        }
+        plan.put_block(block, limits)?;
+        if let Some(item) = drop {
+            plan.put_ground(GroundDelta::Spawned(item))?;
             plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
         }
         Ok(plan)

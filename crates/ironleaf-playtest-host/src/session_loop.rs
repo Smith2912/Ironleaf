@@ -1341,6 +1341,17 @@ impl SharedAdmissionSlot {
 }
 
 impl<'a> SharedConfigPreAuth<'a> {
+    pub(crate) fn shared_terminal(
+        &mut self,
+    ) -> &mut session_pipeline::shared_config_terminal::SharedTerminalSlot<'a> {
+        &mut self.terminal
+    }
+    pub(crate) fn shared_terminal_ref(
+        &self,
+    ) -> &session_pipeline::shared_config_terminal::SharedTerminalSlot<'a> {
+        &self.terminal
+    }
+
     /// Drive only the phase owned by this capsule; outer cancellation never
     /// moves the B handle, native pair or partial ACK state.
     pub(crate) async fn drive_ack(

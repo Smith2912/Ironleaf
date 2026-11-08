@@ -192,6 +192,7 @@ pub struct TakenNativeCustody {
     resolver: ironleaf_host::diagnostic_connection::HostTerminalResolver,
     generation: Option<u64>,
     identity: Option<[u8; 16]>,
+    close_identity: Option<ironleaf_auth_admission_candidate::NativeSessionIdentity>,
 }
 impl TakenNativeCustody {
     pub(crate) fn matches_configuration<T: ironleaf_java::driver::BoundedTransport>(
@@ -490,6 +491,7 @@ impl ClosedNativeCustody {
                 resolver,
                 generation,
                 identity,
+                close_identity: _,
             }) => {
                 let pair_matches = host.matches_terminal_resolver(&resolver);
                 let native = match generation {
@@ -671,6 +673,7 @@ impl BoundedEncryptedTransport<'_> {
             resolver,
             generation: self.login_seal.as_ref().map(|seal| seal.generation),
             identity: self.login_seal.as_ref().map(|seal| seal.uuid),
+            close_identity: None,
         })
     }
     /// Move terminal custody only after rechecking the actual seal against the
@@ -679,7 +682,12 @@ impl BoundedEncryptedTransport<'_> {
     fn take_sealed_terminal_custody(&self) -> Result<TakenNativeCustody, AdmissionError> {
         let seal = self.login_seal.as_ref().ok_or(AdmissionError::Refused)?;
         seal.check(&self.session)?;
-        self.take_terminal_custody().ok_or(AdmissionError::Refused)
+        let close_identity = self.session.session_identity()?;
+        let mut custody = self
+            .take_terminal_custody()
+            .ok_or(AdmissionError::Refused)?;
+        custody.close_identity = Some(close_identity);
+        Ok(custody)
     }
     pub fn session_nonce(&self) -> Result<[u8; 16], AdmissionError> {
         self.session.session_nonce()
@@ -3118,5 +3126,15 @@ mod tests {
         assert_eq!(acknowledged_prefix(&[1, 3, 2, 0, 0])?, Some(2));
         assert!(acknowledged_prefix(&[2, 3, 0]).is_err());
         Ok(())
+    }
+}
+
+impl ironleaf_host::diagnostic_connection::SharedTransportShutdown
+    for BoundedEncryptedTransport<'_>
+{
+    type Receipt = ironleaf_auth_admission_candidate::NativeCloseReceipt;
+    type Error = ironleaf_auth_admission_candidate::NativeCloseError;
+    fn shutdown_checked(&mut self) -> Result<Self::Receipt, Self::Error> {
+        self.session.close_checked()
     }
 }

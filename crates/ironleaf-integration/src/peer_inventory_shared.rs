@@ -71,6 +71,7 @@ pub(crate) struct SharedPeerProtocol {
     profile: SharedPeerProfile,
     generation: u64,
     limits: InventoryLimits,
+    gameplay_limits: ironleaf_java::gameplay::GameplayLimits,
     visible: VisibleItems,
     output_publication: u64,
     output_head: u8,
@@ -115,6 +116,28 @@ pub(crate) struct PreparedSharedPeerOutput<'a> {
     plan: crate::peer_publication::PacketPlan,
     history: InventoryClickHistory,
     state: i32,
+}
+
+pub(crate) struct PreparedSharedHarvestOutput<'a> {
+    peer: &'a mut PeerState,
+    visibility: Option<PreparedVisibility<'a>>,
+    plan: crate::peer_publication::PacketPlan,
+    inventory_state: Option<i32>,
+}
+impl PreparedSharedHarvestOutput<'_> {
+    pub(crate) fn commit(self) {
+        if let Some(visibility) = self.visibility {
+            visibility.commit();
+        }
+        if let Some(state) = self.inventory_state {
+            self.peer.inventory_state = state;
+            *self.peer.inventory_clicks = InventoryClickHistory::EMPTY;
+        }
+        self.peer.inventory_drag = None;
+        let packets = self.plan.packets();
+        self.peer.outbox[..packets.len()].copy_from_slice(packets);
+        self.peer.queued = packets.len();
+    }
 }
 
 /// A publication prepared against this peer's actual recovery binding.
@@ -612,6 +635,7 @@ impl SharedPeerProtocol {
             initial_count: packets.len(),
             recovery: None,
             limits,
+            gameplay_limits: gameplay,
             visible: VisibleItems::new(entity_id),
         })
     }
@@ -656,6 +680,7 @@ impl SharedPeerProtocol {
             profile: input.profile,
             generation: input.generation,
             limits: input.limits,
+            gameplay_limits: input.gameplay,
             visible: VisibleItems::new(input.entity_id),
             output_publication: 0,
             output_head: 0,
@@ -740,6 +765,143 @@ impl SharedPeerProtocol {
     }
     pub(crate) fn drag_active(&self) -> bool {
         self.state.inventory_drag.is_some()
+    }
+    pub(crate) fn publication_limits(
+        &self,
+    ) -> (InventoryLimits, ironleaf_java::gameplay::GameplayLimits) {
+        (self.limits, self.gameplay_limits)
+    }
+    /// Typed actual-peer inventory projection plus already validated block data.
+    /// The next inventory state/history and all bytes are staged before commit.
+    pub(crate) fn prepare_shared_placement<'a>(
+        &'a mut self,
+        generation: u64,
+        inventory: &Inventory,
+        cursor: Option<Stack>,
+        hit: Option<crate::peer_publication::BlockProjection>,
+        placed: crate::peer_publication::BlockProjection,
+        correction: Option<crate::peer_publication::CorrectionProjection>,
+    ) -> Result<PreparedSharedPeerOutput<'a>, SharedPeerError> {
+        if generation != self.generation {
+            return Err(SharedPeerError::StaleGeneration);
+        }
+        if self.state.queued != 0 {
+            return Err(SharedPeerError::Busy);
+        }
+        let next = self
+            .state
+            .inventory_state
+            .checked_add(1)
+            .ok_or(SharedPeerError::CounterOverflow)?;
+        let content = snapshot(&self.profile, next, inventory, cursor)?;
+        let plan = crate::peer_publication::PacketPlan::placement_success(
+            hit,
+            Some(placed),
+            &crate::peer_publication::PlacementInventory::Content(&content),
+            self.gameplay_limits,
+            self.limits,
+        )
+        .and_then(|plan| plan.with_correction(correction))
+        .map_err(|error| SharedPeerError::Publication(HostPublicationError::Plan(error)))?;
+        Ok(PreparedSharedPeerOutput {
+            peer: &mut self.state,
+            plan,
+            history: InventoryClickHistory::EMPTY,
+            state: next,
+        })
+    }
+    pub(crate) fn prepare_shared_harvest<'a>(
+        &'a mut self,
+        generation: u64,
+        block: crate::peer_publication::BlockProjection,
+        inventory: Option<(&Inventory, Option<Stack>)>,
+        drop: Option<ironleaf_sim::ground_items::GroundItem>,
+        correction: Option<crate::peer_publication::CorrectionProjection>,
+    ) -> Result<PreparedSharedHarvestOutput<'a>, SharedPeerError> {
+        if generation != self.generation {
+            return Err(SharedPeerError::StaleGeneration);
+        }
+        if self.state.queued != 0 {
+            return Err(SharedPeerError::Busy);
+        }
+        let spawn = drop
+            .map(|item| {
+                let (id, uuid) = self
+                    .visible
+                    .identity(item.id)
+                    .map_err(|_| SharedPeerError::Mapping)?;
+                let stack = self
+                    .profile
+                    .project(Some(item.stack))
+                    .map_err(|_| SharedPeerError::Mapping)?
+                    .ok_or(SharedPeerError::Mapping)?;
+                Ok::<_, SharedPeerError>(crate::peer_publication::SpawnProjection {
+                    id,
+                    uuid,
+                    position: [
+                        f64::from(item.position.x) + 0.5,
+                        f64::from(item.position.y) + 0.25,
+                        f64::from(item.position.z) + 0.5,
+                    ],
+                    stack,
+                })
+            })
+            .transpose()?;
+        let (plan, inventory_state) = if let Some((inventory, cursor)) = inventory {
+            let next = self
+                .state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(SharedPeerError::CounterOverflow)?;
+            let content = snapshot(&self.profile, next, inventory, cursor)?;
+            (
+                crate::peer_publication::PacketPlan::harvest(
+                    block,
+                    Some(&content),
+                    spawn,
+                    self.gameplay_limits,
+                    self.limits,
+                ),
+                Some(next),
+            )
+        } else {
+            (
+                crate::peer_publication::PacketPlan::observed_harvest(
+                    block,
+                    spawn,
+                    self.gameplay_limits,
+                ),
+                None,
+            )
+        };
+        let plan = plan
+            .and_then(|plan| plan.with_correction(correction))
+            .map_err(|error| SharedPeerError::Publication(HostPublicationError::Plan(error)))?;
+        let visibility = drop
+            .map(|item| {
+                self.visible
+                    .prepare_insert(item.id)
+                    .map_err(|_| SharedPeerError::Mapping)
+            })
+            .transpose()?;
+        Ok(PreparedSharedHarvestOutput {
+            peer: &mut self.state,
+            visibility,
+            plan,
+            inventory_state,
+        })
+    }
+    /// Only an already validated actual shared-owner transaction may supply
+    /// this internal bounded plan. No frames/receipt/readiness cross this seam.
+    pub(crate) fn prepare_shared_publication(
+        &mut self,
+        generation: u64,
+        plan: crate::peer_publication::PacketPlan,
+    ) -> Result<PreparedHostPublication<'_>, SharedPeerError> {
+        if generation != self.generation {
+            return Err(SharedPeerError::StaleGeneration);
+        }
+        self.state.reserve(plan).map_err(|_| SharedPeerError::Busy)
     }
     pub(crate) fn player_entity(&self) -> i32 {
         self.visible.player_entity()

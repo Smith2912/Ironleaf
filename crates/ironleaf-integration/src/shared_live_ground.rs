@@ -211,7 +211,11 @@ impl SharedAlphaOwner {
     /// Revalidate latest actual components, not equality with a historical DTO.
     /// The owner retains any sticky output hold; this token cannot release it.
     pub fn committed_epoch(&self) -> Result<SharedCommittedEpoch, SharedCheckpointError> {
-        if self.mode != OwnerMode::V2AdvancementHeld || self.unresolved.is_some() {
+        if !matches!(
+            self.mode,
+            OwnerMode::V2AdvancementHeld | OwnerMode::V2Operational | OwnerMode::V2Retired
+        ) || self.unresolved.is_some()
+        {
             return Err(SharedCheckpointError::Frozen);
         }
         let committed = self
@@ -239,6 +243,182 @@ impl SharedAlphaOwner {
             return Err(SharedCheckpointError::Stale);
         }
         Ok(())
+    }
+
+    pub(super) fn begin_v2_play_transaction(
+        &self,
+        permit: &SharedResidentPermit,
+    ) -> Result<SharedV2ActionFence, SharedOperationError> {
+        if self.mode != OwnerMode::V2Operational {
+            return Err(SharedOperationError::Frozen);
+        }
+        self.validate_permit(permit)?;
+        let resident = self
+            .players
+            .iter()
+            .find(|p| p.identity == permit.player())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let pending = resident
+            .v2_loading_permit
+            .as_ref()
+            .ok_or(SharedOperationError::Stale)?;
+        if pending.correction().pending().is_some() {
+            return Err(SharedOperationError::Busy);
+        }
+        let before = self
+            .committed_epoch()
+            .map_err(SharedOperationError::Snapshot)?;
+        let next_epoch = before
+            .epoch
+            .checked_add(1)
+            .ok_or(SharedOperationError::CounterOverflow)?;
+        Ok(SharedV2ActionFence { before, next_epoch })
+    }
+
+    pub(super) fn validate_v2_world_subscribers(
+        &self,
+        initiator: &SharedResidentPermit,
+        observers: &[&SharedResidentPermit],
+    ) -> Result<[Option<(HostPlayerKey, u64)>; MAX_PLAYERS], SharedOperationError> {
+        if self.mode != OwnerMode::V2Operational || observers.len() >= MAX_PLAYERS {
+            return Err(SharedOperationError::Mapping);
+        }
+        // An initial correction holds the current world revision. A world edit
+        // cannot invalidate an associated resident's not-yet-operational ACK.
+        if self.players.iter().any(|player| {
+            player
+                .v2_loading_permit
+                .as_ref()
+                .is_some_and(|loading| !loading.is_operational())
+        }) {
+            return Err(SharedOperationError::Busy);
+        }
+        let mut canonical = [None; MAX_PLAYERS];
+        for permit in std::iter::once(initiator).chain(observers.iter().copied()) {
+            self.validate_permit(permit)?;
+            let index = self
+                .players
+                .iter()
+                .position(|p| p.identity == permit.player())
+                .ok_or(SharedOperationError::UnknownResident)?;
+            if canonical[index].is_some()
+                || !self.players[index]
+                    .v2_loading_permit
+                    .as_ref()
+                    .is_some_and(|loading| loading.is_operational())
+            {
+                return Err(SharedOperationError::Mapping);
+            }
+            canonical[index] = Some((permit.player(), permit.generation()));
+        }
+        for (index, player) in self.players.iter().enumerate() {
+            let operational = player
+                .v2_loading_permit
+                .as_ref()
+                .is_some_and(|loading| loading.is_operational());
+            if operational != canonical[index].is_some() {
+                return Err(SharedOperationError::Mapping);
+            }
+        }
+        Ok(canonical)
+    }
+
+    /// Called only by the private actual prepared transaction compositor.
+    /// Unexpected post-commit incoherence retains the entire faulted owner.
+    pub(super) fn finish_v2_play_transaction(
+        &mut self,
+        fence: SharedV2ActionFence,
+    ) -> Result<(), SharedOperationError> {
+        let next = (|| {
+            if self.mode != OwnerMode::V2Operational || self.committed != Some(fence.before) {
+                return Err(SharedCheckpointError::Stale);
+            }
+            let state = self
+                .v2_motion
+                .as_mut()
+                .ok_or(SharedCheckpointError::Stale)?;
+            state.world_revision = self.world.revision();
+            state.ground_tick = self.ground.tick();
+            let stamp = self.live_component_stamp()?;
+            let ticks = self.live_motion_ticks(
+                self.v2_motion
+                    .as_ref()
+                    .ok_or(SharedCheckpointError::Stale)?,
+            )?;
+            Ok(SharedCommittedEpoch {
+                owner: self.bindings.owner_identity(),
+                epoch: fence.next_epoch,
+                stamp,
+                resident_ticks: ticks,
+                dirty: true,
+            })
+        })();
+        match next {
+            Ok(next) => {
+                self.committed = Some(next);
+                Ok(())
+            }
+            Err(error) => {
+                self.mode = OwnerMode::Faulted;
+                Err(SharedOperationError::Snapshot(error))
+            }
+        }
+    }
+
+    pub(super) fn validate_v2_retired(&self) -> Result<(), SharedCheckpointError> {
+        if self.mode != OwnerMode::V2Retired || self.unresolved.is_some() {
+            return Err(SharedCheckpointError::Frozen);
+        }
+        let retired = self
+            .v2_retirement
+            .as_ref()
+            .ok_or(SharedCheckpointError::Frozen)?;
+        self.validate_committed_epoch(&retired.epoch)?;
+        if self.players.iter().any(|p| {
+            self.bindings.lookup(p.identity).is_some()
+                || p.peer.is_some()
+                || p.tracking.is_some()
+                || p.mining_policy.is_some()
+                || p.association.is_some()
+                || p.native_output.is_some()
+                || p.loading_reservation.is_some()
+                || p.v2_loading_permit.is_some()
+        }) || self.v2_cutover_hold.is_some()
+        {
+            return Err(SharedCheckpointError::ActivePeer);
+        }
+        if retired.transfers.iter().flatten().any(|transfer| {
+            transfer.owner() != self.bindings.owner_identity()
+                || transfer.epoch() > retired.epoch.epoch()
+                || transfer.segment() > self.loading_epoch
+        }) {
+            return Err(SharedCheckpointError::Stale);
+        }
+        Ok(())
+    }
+
+    pub(super) fn retain_failed_v2(
+        &mut self,
+        proposed: ironleaf_storage::shared_alpha_v2::SharedAlphaRecordV2,
+    ) {
+        self.unresolved = Some(SharedUnresolvedProposal::V2(proposed));
+        self.mode = OwnerMode::Faulted;
+    }
+
+    /// The exact storage publisher already verified the new durable generation.
+    /// No allocation or fallible operation occurs in this acknowledgement.
+    pub(super) fn commit_v2_checkpoint_generation(&mut self, generation: u64) {
+        self.world.acknowledge_coherent_checkpoint(generation, true);
+        self.actors
+            .acknowledge_coherent_checkpoint(generation, true);
+        if let Some(state) = self.v2_motion.as_mut() {
+            state.generation = generation;
+        }
+        if let Some(committed) = self.committed.as_mut() {
+            committed.stamp.generation = generation;
+            committed.dirty = false;
+        }
+        self.v2_retirement = None;
     }
 }
 

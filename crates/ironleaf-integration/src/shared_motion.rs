@@ -50,6 +50,7 @@ pub(super) struct ResidentMotion {
 /// Exact owners restored from one retained v2 record. Frozen until a later
 /// reviewed cadence/output/persistence transaction is connected.
 pub(super) struct SharedV2Motion {
+    pub(super) policy: ControlledMiningPolicy,
     pub(super) generation: u64,
     pub(super) world_revision: u64,
     pub(super) ground_tick: u64,
@@ -83,8 +84,10 @@ impl SharedAlphaOwner {
         let SharedOwnerBundle::V2(bundle) = &self.bundle else {
             return Err(SharedMotionRestoreError::MissingV2);
         };
-        if self.mode != OwnerMode::V2AdvancementHeld
-            || self.unresolved.is_some()
+        if !matches!(
+            self.mode,
+            OwnerMode::V2AdvancementHeld | OwnerMode::V2Operational | OwnerMode::V2Retired
+        ) || self.unresolved.is_some()
             || bundle.generation() != state.generation
             || self.world.persisted_generation() != Some(state.generation)
             || self.actors.persisted_generation() != Some(state.generation)
@@ -248,6 +251,7 @@ impl SharedAlphaOwner {
             });
         }
         let restored = SharedV2Motion {
+            policy,
             generation: bundle.generation(),
             world_revision: self.world.revision(),
             ground_tick: self.ground.tick(),

@@ -200,6 +200,11 @@ impl<'a> SharedAlphaWorker<'a> {
 pub(crate) struct SharedAlphaGroup {
     owner: SharedAlphaOwner,
     issuer: SharedV2LoadingIssuer,
+    clock: Option<ironleaf_host::shared_play_ingress::SharedGroupClock>,
+    pending_motion: Option<ironleaf_integration::shared_alpha_owner::CommittedSharedGroupMotion>,
+    retiring_permits: [Option<ironleaf_integration::shared_alpha_owner::SharedResidentPermit>; 2],
+    closed_transfers:
+        [Option<ironleaf_integration::shared_loading_transfer::LoadingTransferIdentity>; 2],
 }
 
 /// These phases are set only by actual setup or checked B rollback; none is
@@ -336,7 +341,14 @@ impl SharedAlphaGroup {
         policy: ControlledMiningPolicy,
     ) -> Result<Self, SharedV2LoadingStartFailure> {
         let (owner, issuer) = SharedAlphaOwner::resume_v2_loading(bundle, policy)?;
-        Ok(Self { owner, issuer })
+        Ok(Self {
+            owner,
+            issuer,
+            clock: None,
+            pending_motion: None,
+            retiring_permits: [None, None],
+            closed_transfers: [None, None],
+        })
     }
 
     /// Reserve a real peer in this owner, then pair its exact handle with one
@@ -465,5 +477,269 @@ mod recovery_phase_tests {
         assert!(!SharedGroupFailurePhase::PairUnpublished("synthetic".into()).recoverable());
         assert!(SharedGroupFailurePhase::PeerRefused(SharedOperationError::Stale).recoverable());
         assert!(SharedGroupFailurePhase::PairRolledBack("synthetic".into()).recoverable());
+    }
+}
+
+impl SharedAlphaGroup {
+    /// One real monotonic group clock. An owed interval is observed as consumed
+    /// only after the actual group model and every required output guard commit.
+    pub(crate) fn poll_shared_motion(
+        &mut self,
+        slots: &mut [&mut SharedGroupSlot<'_>],
+    ) -> Result<bool, SharedTerminalError> {
+        use ironleaf_host::{
+            shared_play_ingress::{SharedGroupClock, SharedMotionIngress},
+            tick_scheduler::TickDecision,
+        };
+        use ironleaf_integration::shared_alpha_owner::{
+            SharedGroupMotionInput, SharedResidentPermit,
+        };
+        if slots.len() > 2 || self.pending_motion.is_some() {
+            return Err(SharedTerminalError::Mismatch);
+        }
+        let mut residents: [Option<(&mut SharedResidentPermit, &mut SharedMotionIngress)>; 2] =
+            [None, None];
+        let mut deadline = None;
+        for slot in slots.iter_mut() {
+            if let Some((permit, ingress, end)) =
+                slot.capsule.shared_terminal().shared_operational_parts()?
+            {
+                let ordinal = self
+                    .owner
+                    .v2_play_ordinal(permit)
+                    .map_err(SharedTerminalError::Association)?;
+                if residents[ordinal].is_some() {
+                    return Err(SharedTerminalError::Mismatch);
+                }
+                residents[ordinal] = Some((permit, ingress));
+                deadline = Some(deadline.map_or(end, |old: std::time::Instant| old.min(end)));
+            }
+        }
+        let Some(deadline) = deadline else {
+            return Ok(false);
+        };
+        if self.clock.is_none() {
+            let lifetime = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .ok_or(SharedTerminalError::Admission(AdmissionError::Expired))?;
+            self.clock =
+                Some(SharedGroupClock::new(lifetime).map_err(|_| SharedTerminalError::Mismatch)?);
+        }
+        let tick = self
+            .owner
+            .v2_group_tick()
+            .map_err(SharedTerminalError::Association)?;
+        match self
+            .clock
+            .as_mut()
+            .ok_or(SharedTerminalError::Mismatch)?
+            .poll(tick)
+            .map_err(|_| SharedTerminalError::Mismatch)?
+        {
+            TickDecision::Wait { .. } => return Ok(false),
+            TickDecision::Expired => {
+                return Err(SharedTerminalError::Admission(AdmissionError::Expired));
+            }
+            TickDecision::Ready(_) => {}
+        }
+        let mut inputs = [SharedGroupMotionInput::default(); 2];
+        for (index, part) in residents.iter().enumerate() {
+            if let Some((_, ingress)) = part {
+                inputs[index] = ingress.pending_input();
+            }
+        }
+        let prepared = match (&residents[0], &residents[1]) {
+            (Some((first, _)), Some((second, _))) => self
+                .owner
+                .prepare_v2_group_motion(&[&**first, &**second], inputs),
+            (Some((first, _)), None) => self.owner.prepare_v2_group_motion(&[&**first], inputs),
+            (None, Some((second, _))) => self.owner.prepare_v2_group_motion(&[&**second], inputs),
+            (None, None) => return Ok(false),
+        }
+        .map_err(SharedTerminalError::Play)?;
+        let mut corrections = [None; 2];
+        for (index, part) in residents.iter().enumerate() {
+            if let (Some((_, ingress)), Some(report)) = (part, prepared.reports()[index]) {
+                corrections[index] = ingress.correction_look(report);
+            }
+        }
+        self.pending_motion = Some(
+            prepared
+                .prepare_outputs(corrections)
+                .map_err(SharedTerminalError::Play)?
+                .commit(),
+        );
+        self.owner
+            .finish_v2_group_motion(&mut self.pending_motion)
+            .map_err(SharedTerminalError::Play)?;
+        for (index, part) in residents.iter_mut().enumerate() {
+            if let Some((permit, ingress)) = part {
+                ingress
+                    .remember_committed(
+                        self.owner
+                            .v2_play_motion(permit)
+                            .map_err(SharedTerminalError::Association)?,
+                        corrections[index].is_some(),
+                    )
+                    .map_err(SharedTerminalError::Ingress)?;
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl SharedGroupSlot<'_> {
+    pub(crate) fn start_shared_loading(
+        &mut self,
+        group: &mut SharedAlphaGroup,
+        bindings: &ironleaf_integration::survival_projection::FiniteSurvivalBindings,
+        limits: ironleaf_integration::shared_initial_plan::InitialPlanLimits,
+        credits: ironleaf_integration::section_projection::ProjectionCredits,
+    ) -> Result<(), SharedTerminalError> {
+        self.capsule.shared_terminal().start_shared_loading(
+            &mut group.owner,
+            bindings,
+            limits,
+            credits,
+        )
+    }
+    pub(crate) fn poll_shared_loading(
+        &mut self,
+        group: &mut SharedAlphaGroup,
+    ) -> Result<ironleaf_host::diagnostic_connection::DiagnosticProgress, SharedTerminalError> {
+        self.capsule
+            .shared_terminal()
+            .poll_shared_loading(&mut group.owner)
+    }
+}
+impl SharedAlphaGroup {
+    /// Borrow the real other slot's permit only after its own concrete seal and
+    /// native pair are rechecked. B then validates the complete subscriber set.
+    pub(crate) fn poll_shared_play(
+        &mut self,
+        slots: &mut [&mut SharedGroupSlot<'_>],
+        bindings: &ironleaf_integration::survival_projection::FiniteSurvivalBindings,
+    ) -> Result<(), SharedTerminalError> {
+        if slots.len() > 2 || self.pending_motion.is_some() {
+            return Err(SharedTerminalError::Mismatch);
+        }
+        for ordinal in 0..slots.len() {
+            let (before, current_and_after) = slots.split_at_mut(ordinal);
+            let (current, after) = current_and_after
+                .split_first_mut()
+                .ok_or(SharedTerminalError::Mismatch)?;
+            let mut observer = None;
+            for other in before.iter().chain(after.iter()) {
+                if let Some(permit) = other
+                    .capsule
+                    .shared_terminal_ref()
+                    .shared_operational_permit()?
+                {
+                    if observer.is_some() {
+                        return Err(SharedTerminalError::Mismatch);
+                    }
+                    observer = Some(permit);
+                }
+            }
+            let one;
+            let observers = match observer {
+                Some(permit) => {
+                    one = [permit];
+                    &one[..]
+                }
+                None => &[],
+            };
+            current
+                .capsule
+                .shared_terminal()
+                .poll_shared_output(&mut self.owner)?;
+            current.capsule.shared_terminal().poll_shared_input(
+                &mut self.owner,
+                observers,
+                bindings,
+            )?;
+            current.capsule.shared_terminal().service_shared_pending(
+                &mut self.owner,
+                observers,
+                bindings,
+            )?;
+        }
+        self.poll_shared_motion(slots)?;
+        Ok(())
+    }
+}
+
+impl SharedGroupSlot<'_> {
+    pub(crate) fn close_shared(&mut self) -> Result<(), SharedTerminalError> {
+        self.capsule.shared_terminal().close_shared()
+    }
+}
+impl SharedAlphaGroup {
+    /// Real closed cores, concrete syscall/lease receipts, and captured native
+    /// output stay in caller-owned slots throughout model retirement/storage.
+    /// Any refusal retains collected permits in this same group, not a retry
+    /// bundle or a reconstructed checkpoint.
+    pub(crate) fn retire_closed_group(
+        &mut self,
+        slots: &mut [&mut SharedGroupSlot<'_>],
+    ) -> Result<(), SharedTerminalError> {
+        if slots.len() > 2 || self.pending_motion.is_some() {
+            return Err(SharedTerminalError::Mismatch);
+        }
+        for slot in slots.iter_mut() {
+            let terminal = slot.capsule.shared_terminal();
+            let identity = terminal.closed_shared_identity()?;
+            if let Some(ordinal) = terminal.closed_shared_ordinal(&self.owner)? {
+                if self.retiring_permits[ordinal].is_some() {
+                    return Err(SharedTerminalError::Mismatch);
+                }
+                self.retiring_permits[ordinal] = terminal.take_closed_shared_permit(&self.owner)?;
+                self.closed_transfers[ordinal] = Some(identity);
+            }
+        }
+        self.owner
+            .retire_v2_drained_model(&mut self.retiring_permits)
+            .map_err(SharedTerminalError::Association)
+    }
+    pub(crate) fn checkpoint_closed_group(
+        &mut self,
+        slots: &[&SharedGroupSlot<'_>],
+    ) -> Result<ironleaf_storage::host::shared_alpha::SharedReceipt, SharedTerminalError> {
+        if slots.len() > 2
+            || self.retiring_permits.iter().any(Option::is_some)
+            || self.pending_motion.is_some()
+        {
+            return Err(SharedTerminalError::Mismatch);
+        }
+        let mut seen = [false; 2];
+        for slot in slots {
+            let identity = slot
+                .capsule
+                .shared_terminal_ref()
+                .closed_shared_identity()?;
+            let ordinal = self
+                .closed_transfers
+                .iter()
+                .position(|actual| *actual == Some(identity))
+                .ok_or(SharedTerminalError::Mismatch)?;
+            if seen[ordinal] {
+                return Err(SharedTerminalError::Mismatch);
+            }
+            seen[ordinal] = true;
+        }
+        if self
+            .closed_transfers
+            .iter()
+            .enumerate()
+            .any(|(index, value)| value.is_some() != seen[index])
+            || !seen.iter().any(|value| *value)
+        {
+            return Err(SharedTerminalError::Mismatch);
+        }
+        self.owner
+            .prepare_v2_checkpoint_capture()
+            .map_err(SharedTerminalError::Checkpoint)?
+            .commit()
+            .map_err(SharedTerminalError::Checkpoint)
     }
 }

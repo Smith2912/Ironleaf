@@ -136,6 +136,12 @@ impl SharedAlphaOwner {
         &self,
         player: HostPlayerKey,
     ) -> Result<(), AssociationError> {
+        if !matches!(
+            self.mode,
+            OwnerMode::V2AdvancementHeld | OwnerMode::V2Operational
+        ) {
+            return Err(AssociationError::Frozen);
+        }
         if self.players.iter().any(|resident| {
             resident.native_output.is_some() || resident.loading_reservation.is_some()
         }) {

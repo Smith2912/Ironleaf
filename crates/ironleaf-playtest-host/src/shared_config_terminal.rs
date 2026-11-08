@@ -19,6 +19,7 @@ enum SharedTerminalPhase<'a> {
     Prepared(SharedConfigTerminal<'a>),
     Frozen(SharedFrozenConfig<'a>),
     HostRefused(SharedHostRefusal<'a>),
+    Play(shared_play_terminal::SharedPlayTerminal<'a>),
 }
 struct SharedAckPending<'a> {
     transport: BoundedEncryptedTransport<'a>,
@@ -52,12 +53,13 @@ struct SharedConfigTerminal<'a> {
     core: Option<
         ironleaf_host::diagnostic_connection::ConfigurationOnly<BoundedEncryptedTransport<'a>>,
     >,
-    native: TakenNativeCustody,
-    handle: SharedV2LoadingHandle,
+    native: Option<TakenNativeCustody>,
+    handle: Option<SharedV2LoadingHandle>,
     transfer: Box<AckTransfer>,
     plan: crate::assembly::ControlledConnectionPlan,
     membership: ironleaf_host::uuid_allowlist::UuidAllowlist,
     stop: ironleaf_attempt_budget_candidate::Cancellation,
+    whole_deadline: std::time::Instant,
     poll_error: Option<SharedTerminalError>,
 }
 /// The exact prepared remainder and non-pollable actual core stay together.
@@ -73,6 +75,10 @@ pub(crate) enum SharedTerminalError {
     Mismatch,
     HostRefused,
     Core(ironleaf_host::diagnostic_connection::DiagnosticError),
+    Ingress(ironleaf_host::shared_play_ingress::SharedIngressError),
+    Play(ironleaf_integration::shared_alpha_owner::SharedPlayError),
+    NativeClose(ironleaf_auth_admission_candidate::NativeCloseError),
+    Checkpoint(ironleaf_integration::shared_alpha_owner::SharedV2CheckpointError),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SharedTerminalProgress {
@@ -124,6 +130,8 @@ impl<'a> SharedTerminalSlot<'a> {
             usage,
             failure,
         } = reservations;
+        let mut session = session;
+        session.enable_checked_terminal_policy();
         let transport = BoundedEncryptedTransport {
             session,
             login_seal: None,
@@ -158,6 +166,7 @@ impl<'a> SharedTerminalSlot<'a> {
             Some(SharedTerminalPhase::Ack(pending)) => pending.error.as_ref(),
             Some(SharedTerminalPhase::Prepared(terminal)) => terminal.poll_error.as_ref(),
             Some(SharedTerminalPhase::Frozen(terminal)) => terminal.retained.poll_error.as_ref(),
+            Some(SharedTerminalPhase::Play(terminal)) => terminal.error(),
             _ => None,
         }
     }
@@ -379,12 +388,13 @@ impl<'a> SharedTerminalSlot<'a> {
             Ok(core) => (
                 SharedTerminalPhase::Prepared(SharedConfigTerminal {
                     core: Some(core),
-                    native,
-                    handle: pending.handle,
+                    native: Some(native),
+                    handle: Some(pending.handle),
                     transfer: pending.transfer,
                     plan: pending.plan,
                     membership: pending.membership,
                     stop: pending.stop,
+                    whole_deadline: pending.whole_deadline,
                     poll_error: None,
                 }),
                 SharedTerminalProgress::Prepared,
@@ -446,18 +456,25 @@ impl<'a> SharedTerminalSlot<'a> {
         }
         let result = if terminal.stop.is_cancelled() {
             Err(SharedTerminalError::Admission(AdmissionError::Cancelled))
-        } else if let Some(identity) = terminal.native.identity {
+        } else if let Some(identity) = terminal.native.as_ref().and_then(|native| native.identity) {
             if !terminal.core.as_ref().is_some_and(|core| {
-                terminal.native.matches_configuration(core)
-                    && core.observes_live_custody(&terminal.native)
+                terminal.native.as_ref().is_some_and(|native| {
+                    native.matches_configuration(core) && core.observes_live_custody(native)
+                })
             }) || !terminal.membership.contains(&identity)
             {
                 Err(SharedTerminalError::Mismatch)
             } else {
-                match owner.v2_loading_matches_player(&terminal.handle, HostPlayerKey(identity)) {
-                    Ok(SharedV2IdentityComparison::Match) => Ok(()),
-                    Ok(SharedV2IdentityComparison::Mismatch) => Err(SharedTerminalError::Mismatch),
-                    Err(error) => Err(SharedTerminalError::Association(error)),
+                match terminal
+                    .handle
+                    .as_ref()
+                    .map(|handle| owner.v2_loading_matches_player(handle, HostPlayerKey(identity)))
+                {
+                    Some(Ok(SharedV2IdentityComparison::Match)) => Ok(()),
+                    Some(Ok(SharedV2IdentityComparison::Mismatch)) | None => {
+                        Err(SharedTerminalError::Mismatch)
+                    }
+                    Some(Err(error)) => Err(SharedTerminalError::Association(error)),
                 }
             }
         } else {
@@ -496,3 +513,6 @@ impl<'a> SharedTerminalSlot<'a> {
         }
     }
 }
+
+#[path = "shared_play_terminal.rs"]
+mod shared_play_terminal;

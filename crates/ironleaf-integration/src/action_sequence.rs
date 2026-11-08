@@ -77,6 +77,10 @@ pub(crate) struct PreparedMotionAttempt<'a> {
     next: Option<BreakAttempt>,
 }
 impl PreparedMotionAttempt<'_> {
+    pub(crate) fn commit_shared_ack(self) {
+        self.owner.attempt = self.next;
+        self.owner.pending_ack = None;
+    }
     pub(crate) fn commit(self) {
         self.owner.attempt = self.next;
     }
@@ -134,6 +138,23 @@ impl ActionSequence {
             .preserves_mining_target(expected.target, allow_airborne)
             .then_some(BreakAttempt {
                 actor_revision: movement.preview().actor_revision,
+                ..expected
+            });
+        Ok(PreparedMotionAttempt { owner: self, next })
+    }
+    pub(crate) fn stage_shared_motion_continuity<'a>(
+        &'a mut self,
+        expected: BreakAttempt,
+        movement: &crate::shared_alpha_owner::SharedMotionWitness<'_>,
+        allow_airborne: bool,
+    ) -> Result<PreparedMotionAttempt<'a>, SequenceError> {
+        if self.attempt != Some(expected) || !movement.matches_mining_source(expected) {
+            return Err(SequenceError::RevisionMismatch);
+        }
+        let next = movement
+            .preserves_mining_target(expected.target, allow_airborne)
+            .then_some(BreakAttempt {
+                actor_revision: movement.actor_revision(),
                 ..expected
             });
         Ok(PreparedMotionAttempt { owner: self, next })

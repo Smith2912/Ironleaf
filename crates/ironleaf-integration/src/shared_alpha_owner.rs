@@ -133,6 +133,12 @@ mod shared_live_ground;
 mod shared_model_api;
 #[path = "shared_motion.rs"]
 mod shared_motion;
+#[path = "shared_v2_checkpoint.rs"]
+mod shared_v2_checkpoint;
+#[path = "shared_v2_play.rs"]
+mod shared_v2_play;
+#[path = "shared_v2_recovery.rs"]
+mod shared_v2_recovery;
 pub use crate::shared_peer_profile::SharedProjectionError;
 pub use shared_association::AssociationError;
 pub use shared_live_ground::SharedCommittedEpoch;
@@ -147,6 +153,12 @@ pub use shared_model_api::{
     SharedOutputSource, SharedPeerRefusal, SharedResidentDeclaration, SharedResidentPermit,
     SharedV2IdentityComparison, SharedV2LoadingHandle, SharedV2LoadingIssuer,
     SharedV2LoadingStartFailure, SharedV2MotionRestoreFailure,
+};
+pub use shared_v2_checkpoint::{PreparedSharedV2Checkpoint, SharedV2CheckpointError};
+pub(crate) use shared_v2_play::SharedMotionWitness;
+pub use shared_v2_play::{
+    CommittedSharedGroupMotion, SharedDigOutcome, SharedGroupMotionInput, SharedPlayError,
+    SharedPlayInput, SharedPlayInventoryOutcome,
 };
 
 #[cfg(test)]
@@ -242,7 +254,21 @@ impl PreparedSharedDrop<'_> {
 enum OwnerMode {
     Operational,
     V2AdvancementHeld,
+    V2Operational,
+    V2Retired,
     Faulted,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SharedUnresolvedProposal {
+    V1(SharedAlphaRecord),
+    V2(ironleaf_storage::shared_alpha_v2::SharedAlphaRecordV2),
+}
+
+/// Model transaction fence only. Concrete C session custody supplies authentication.
+pub(super) struct SharedV2ActionFence {
+    before: SharedCommittedEpoch,
+    next_epoch: u64,
 }
 
 /// Exclusive resumed model custody. Peer reservation is not network admission.
@@ -261,7 +287,8 @@ pub struct SharedAlphaOwner {
     ground: ironleaf_sim::ground_items::GroundItems,
     committed: Option<SharedCommittedEpoch>,
     mode: OwnerMode,
-    unresolved: Option<SharedAlphaRecord>,
+    unresolved: Option<SharedUnresolvedProposal>,
+    v2_retirement: Option<shared_model_api::V2Retirement>,
     association_generation: u64,
     subscriber_generation: u64,
     loading_epoch: u64,
@@ -439,7 +466,7 @@ impl PreparedSharedOwnerCheckpoint<'_> {
             }
             Err(failure) => {
                 self.owner.mode = OwnerMode::Faulted;
-                self.owner.unresolved = Some(failure.proposed);
+                self.owner.unresolved = Some(SharedUnresolvedProposal::V1(failure.proposed));
                 Err(SharedCheckpointError::Persist(failure.error))
             }
         }
@@ -1571,6 +1598,7 @@ impl SharedAlphaOwner {
             committed: None,
             mode,
             unresolved: None,
+            v2_retirement: None,
             association_generation: 0,
             subscriber_generation: 0,
             loading_epoch: 0,
@@ -1807,7 +1835,7 @@ impl SharedAlphaOwner {
     }
 
     pub fn is_frozen(&self) -> bool {
-        self.mode != OwnerMode::Operational
+        !matches!(self.mode, OwnerMode::Operational | OwnerMode::V2Operational)
     }
 
     pub fn generation(&self) -> u64 {
@@ -2287,7 +2315,10 @@ mod bundle_integration_tests {
         ));
         assert!(owner.is_frozen());
         assert_eq!(owner.mode, OwnerMode::Faulted);
-        assert_eq!(owner.unresolved.as_ref(), Some(&fixture()));
+        assert_eq!(
+            owner.unresolved.as_ref(),
+            Some(&SharedUnresolvedProposal::V1(fixture()))
+        );
         assert_eq!(owner.bundle.record(), &fixture());
         assert!(matches!(
             owner.prepare_checkpoint(),
@@ -2410,6 +2441,10 @@ mod bundle_integration_tests {
     include!("shared_alpha_peer_tests.rs");
     include!("shared_motion_tests.rs");
     include!("shared_live_ground_tests.rs");
+    include!("shared_v2_recovery_tests.rs");
+    include!("shared_v2_checkpoint_tests.rs");
+    #[cfg(feature = "shared-snapshot-renderer")]
+    include!("shared_v2_activation_tests.rs");
     #[cfg(feature = "shared-snapshot-renderer")]
     include!("shared_guarded_plan_tests.rs");
 }

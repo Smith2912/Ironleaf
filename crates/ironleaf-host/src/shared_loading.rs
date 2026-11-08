@@ -120,4 +120,4 @@ pub fn prepare_shared_loading_stage(
 
 #[cfg(all(test, unix))]
 #[path = "shared_loading_tests.rs"]
-mod tests;
+pub(crate) mod tests;

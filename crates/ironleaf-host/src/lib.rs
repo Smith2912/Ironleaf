@@ -13,6 +13,7 @@ mod resource_checkpoint;
 pub mod runner;
 pub mod session_authority;
 pub mod session_custody;
+pub mod shared_play_ingress;
 // The shared loading draft has no production consumer; a real compositor is required.
 #[cfg(test)]
 pub(crate) mod shared_loading;

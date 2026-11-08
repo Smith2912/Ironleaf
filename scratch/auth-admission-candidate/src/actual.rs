@@ -3,8 +3,8 @@ use crate::socket::SocketError;
 use crate::{
     AdmissionCandidate, AdmissionError,
     intro::{HelloStep, Prelude, PreludeReady},
-    listener_session::{ListenerSession, SessionLease},
-    socket::{SocketCustody, SocketStep},
+    listener_session::{ListenerSession, SessionIdentity, SessionLease, SessionRetirement},
+    socket::{SocketCustody, SocketShutdown, SocketStep},
     state,
 };
 use ironleaf_attempt_budget_candidate::SessionBudget;
@@ -15,7 +15,7 @@ use ironleaf_cipher_cutover_candidate::{NativeCutover, SessionPlan};
 use ironleaf_native_offline_candidate::{NativeLogin, NativeSessionNonce};
 use ironleaf_session_service_candidate::SessionProfile;
 use ironleaf_session_service_candidate::{AdmissionBlocked, ReleasedProfile, ServiceOwner};
-use std::{net::TcpStream, time::Instant};
+use std::{net::TcpStream, sync::Arc, time::Instant};
 
 fn state_error(error: state::StateError) -> AdmissionError {
     match error {
@@ -147,7 +147,9 @@ pub struct RetainedPendingSetupFailure {
     released: bool,
 }
 impl RetainedPendingSetupFailure {
-    pub fn error(&self) -> AdmissionError { self.error }
+    pub fn error(&self) -> AdmissionError {
+        self.error
+    }
     /// Explicitly drop locally owned setup resources, as the original failed
     /// constructor did. This does not establish peer receipt or OS closure.
     pub fn release_local(&mut self) {
@@ -159,49 +161,96 @@ impl RetainedPendingSetupFailure {
         self.budget = None;
         self.released = true;
     }
-    pub fn is_released_locally(&self) -> bool { self.released }
+    pub fn is_released_locally(&self) -> bool {
+        self.released
+    }
 }
 impl PendingSocketLogin {
     /// Construct using the actual stream/login/plan; on every ordinary setup
     /// refusal return the same inputs and any already-acquired resources.
     pub fn new_with_plan_retaining(
-        stream: TcpStream, login: NativeLogin, plan: SessionPlan,
-        cancellation: Cancellation, listener: &ListenerSessionOwner,
+        stream: TcpStream,
+        login: NativeLogin,
+        plan: SessionPlan,
+        cancellation: Cancellation,
+        listener: &ListenerSessionOwner,
     ) -> Result<Self, RetainedPendingSetupFailure> {
         let deadline = plan.auth_deadline();
         let mut held = RetainedPendingSetupFailure {
-            error: AdmissionError::Refused, stream: Some(stream), socket: None,
-            login: Some(login), plan: Some(plan), session: None, budget: None, cancellation,
+            error: AdmissionError::Refused,
+            stream: Some(stream),
+            socket: None,
+            login: Some(login),
+            plan: Some(plan),
+            session: None,
+            budget: None,
+            cancellation,
             released: false,
         };
         let budget = match AttemptBudget::new(deadline, held.cancellation.clone()) {
             Ok(budget) => budget,
-            Err(error) => { held.error = budget_error(error); return Err(held); }
+            Err(error) => {
+                held.error = budget_error(error);
+                return Err(held);
+            }
         };
-        if let Err(error) = budget.check() { held.error = budget_error(error); held.budget = Some(budget); return Err(held); }
+        if let Err(error) = budget.check() {
+            held.error = budget_error(error);
+            held.budget = Some(budget);
+            return Err(held);
+        }
         held.budget = Some(budget);
         held.session = match listener.session.acquire() {
             Ok(session) => Some(session),
-            Err(_) => { held.error = AdmissionError::Exhausted; return Err(held); }
+            Err(_) => {
+                held.error = AdmissionError::Exhausted;
+                return Err(held);
+            }
         };
-        let Some(stream) = held.stream.take() else { return Err(held); };
+        let Some(stream) = held.stream.take() else {
+            return Err(held);
+        };
         held.socket = match SocketCustody::new_retaining(stream) {
             Ok(socket) => Some(socket),
-            Err((_, stream)) => { held.stream = Some(stream); held.error = AdmissionError::Socket; return Err(held); }
+            Err((_, stream)) => {
+                held.stream = Some(stream);
+                held.error = AdmissionError::Socket;
+                return Err(held);
+            }
         };
         if let Some(budget) = held.budget.as_ref() {
-            if let Err(error) = budget.check() { held.error = budget_error(error); return Err(held); }
-        } else { return Err(held); }
-        let parts = (held.socket.take(), held.login.take(), held.session.take(), held.budget.take(), held.plan.take());
+            if let Err(error) = budget.check() {
+                held.error = budget_error(error);
+                return Err(held);
+            }
+        } else {
+            return Err(held);
+        }
+        let parts = (
+            held.socket.take(),
+            held.login.take(),
+            held.session.take(),
+            held.budget.take(),
+            held.plan.take(),
+        );
         match parts {
             (Some(socket), Some(login), Some(session), Some(budget), Some(plan)) => Ok(Self {
-                socket: Some(socket), login: Some(login), session: Some(session),
-                prelude: Prelude::new(), budget, cancellation: held.cancellation,
-                transferred: false, plan: Some(plan),
+                socket: Some(socket),
+                login: Some(login),
+                session: Some(session),
+                prelude: Prelude::new(),
+                budget,
+                cancellation: held.cancellation,
+                transferred: false,
+                plan: Some(plan),
             }),
             (socket, login, session, budget, plan) => {
-                held.socket = socket; held.login = login; held.session = session;
-                held.budget = budget; held.plan = plan; Err(held)
+                held.socket = socket;
+                held.login = login;
+                held.session = session;
+                held.budget = budget;
+                held.plan = plan;
+                Err(held)
             }
         }
     }
@@ -354,7 +403,11 @@ impl PendingSocketLogin {
 /// login or session resources are not claimed as retained; any surviving
 /// cutover is closed before it remains here. Drop is not settlement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetainedAuthStatus { Active, TerminalClosed, Transferred }
+pub enum RetainedAuthStatus {
+    Active,
+    TerminalClosed,
+    Transferred,
+}
 #[must_use = "the authentication transition retains its current terminal state"]
 pub struct RetainedAuthTransition {
     pending: PendingSocketLogin,
@@ -367,7 +420,15 @@ pub struct RetainedAuthTransition {
 }
 impl RetainedAuthTransition {
     pub fn new(pending: PendingSocketLogin) -> Self {
-        Self { pending, parsed: None, name: None, login: None, cutover: None, failure: None, complete: false }
+        Self {
+            pending,
+            parsed: None,
+            name: None,
+            login: None,
+            cutover: None,
+            failure: None,
+            complete: false,
+        }
     }
     fn terminal_close(&mut self, error: AdmissionError) {
         self.pending.close();
@@ -377,50 +438,91 @@ impl RetainedAuthTransition {
         self.parsed = None;
         self.name = None;
         self.login = None;
-        if let Some(cutover) = self.cutover.as_mut() { cutover.transport_fault(); }
+        if let Some(cutover) = self.cutover.as_mut() {
+            cutover.transport_fault();
+        }
         self.failure = Some(error);
     }
     /// Poll the actual pending socket; an error cancels and closes the same
     /// pending owner. Dropped socket/login/session are not retained here.
     pub fn poll_hello(&mut self) -> Result<HelloStep, AdmissionError> {
-        if self.complete { return Err(AdmissionError::Refused); }
-        if let Some(error) = self.failure { return Err(error); }
+        if self.complete {
+            return Err(AdmissionError::Refused);
+        }
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
         match self.pending.poll_hello() {
             Ok(step) => Ok(step),
-            Err(error) => { self.terminal_close(error); Err(error) }
+            Err(error) => {
+                self.terminal_close(error);
+                Err(error)
+            }
         }
     }
     /// Advance exactly once from the actual parsed Hello. No caller-provided
     /// name, identity, tail, plan, key, or replacement transport is accepted.
     pub fn into_auth_once(&mut self) -> Result<ConnectionAdmissionOwner, AdmissionError> {
-        if self.complete { return Err(AdmissionError::Refused); }
-        if let Some(error) = self.failure { return Err(error); }
+        if self.complete {
+            return Err(AdmissionError::Refused);
+        }
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
         let result = self.advance();
-        if let Err(error) = result { self.terminal_close(error); }
+        if let Err(error) = result {
+            self.terminal_close(error);
+        }
         result
     }
     fn advance(&mut self) -> Result<ConnectionAdmissionOwner, AdmissionError> {
         self.pending.budget.check().map_err(budget_error)?;
-        if !self.pending.socket.as_ref().is_some_and(|socket| socket.is_open()) {
+        if !self
+            .pending
+            .socket
+            .as_ref()
+            .is_some_and(|socket| socket.is_open())
+        {
             return Err(AdmissionError::Socket);
         }
-        self.parsed = Some(self.pending.prelude.take_ready().map_err(|_| AdmissionError::Input)?);
-        self.name = Some(Name::new(self.parsed.as_ref().ok_or(AdmissionError::Input)?.name())?);
+        self.parsed = Some(
+            self.pending
+                .prelude
+                .take_ready()
+                .map_err(|_| AdmissionError::Input)?,
+        );
+        self.name = Some(Name::new(
+            self.parsed.as_ref().ok_or(AdmissionError::Input)?.name(),
+        )?);
         self.login = self.pending.login.take();
         let login = self.login.as_ref().ok_or(AdmissionError::Refused)?;
-        self.pending.session.as_ref().ok_or(AdmissionError::Refused)?
-            .nonce(|| login.generate_session_nonce().map_err(|_| crate::listener_session::ListenerError::Source))
+        self.pending
+            .session
+            .as_ref()
+            .ok_or(AdmissionError::Refused)?
+            .nonce(|| {
+                login
+                    .generate_session_nonce()
+                    .map_err(|_| crate::listener_session::ListenerError::Source)
+            })
             .map_err(|_| AdmissionError::Cutover)?;
         self.pending.budget.check().map_err(budget_error)?;
         let login = self.login.take().ok_or(AdmissionError::Refused)?;
         let cutover = match self.pending.plan.take() {
             Some(plan) => match NativeCutover::new_with_plan_retaining(login, plan) {
                 Ok(cutover) => cutover,
-                Err((_, login, plan)) => { self.login = Some(login); self.pending.plan = Some(plan); return Err(AdmissionError::Cutover); }
+                Err((_, login, plan)) => {
+                    self.login = Some(login);
+                    self.pending.plan = Some(plan);
+                    return Err(AdmissionError::Cutover);
+                }
             },
             None => match NativeCutover::new_retaining(login, self.pending.budget.deadline()) {
                 Ok(cutover) => cutover,
-                Err((_, login)) => { self.login = Some(login); return Err(AdmissionError::Cutover); }
+                Err((_, login)) => {
+                    self.login = Some(login);
+                    return Err(AdmissionError::Cutover);
+                }
             },
         };
         self.cutover = Some(cutover);
@@ -428,34 +530,61 @@ impl RetainedAuthTransition {
             return Err(budget_error(error));
         }
         let tail = self.parsed.as_ref().ok_or(AdmissionError::Input)?.tail();
-        if self.cutover.as_mut().ok_or(AdmissionError::Refused)?.receive(tail).is_err() {
+        if self
+            .cutover
+            .as_mut()
+            .ok_or(AdmissionError::Refused)?
+            .receive(tail)
+            .is_err()
+        {
             return Err(AdmissionError::Cutover);
         }
         if let Err(error) = self.pending.budget.check() {
             return Err(budget_error(error));
         }
-        let parts = (self.pending.socket.take(), self.pending.session.take(), self.name.take(), self.cutover.take());
+        let parts = (
+            self.pending.socket.take(),
+            self.pending.session.take(),
+            self.name.take(),
+            self.cutover.take(),
+        );
         let (socket, session, name, cutover) = match parts {
-            (Some(socket), Some(session), Some(name), Some(cutover)) => (socket, session, name, cutover),
+            (Some(socket), Some(session), Some(name), Some(cutover)) => {
+                (socket, session, name, cutover)
+            }
             (socket, session, name, cutover) => {
-                self.pending.socket = socket; self.pending.session = session;
-                self.name = name; self.cutover = cutover;
+                self.pending.socket = socket;
+                self.pending.session = session;
+                self.name = name;
+                self.cutover = cutover;
                 return Err(AdmissionError::Refused);
             }
         };
-        let owner = ConnectionAdmissionOwner::from_prelude(socket, name, cutover, session,
-            self.pending.budget.clone(), self.pending.cancellation.clone());
+        let owner = ConnectionAdmissionOwner::from_prelude(
+            socket,
+            name,
+            cutover,
+            session,
+            self.pending.budget.clone(),
+            self.pending.cancellation.clone(),
+        );
         self.pending.transferred = true;
         // The cutover has consumed the coalesced tail; erase the duplicate now.
         self.parsed = None;
         self.complete = true;
         Ok(owner)
     }
-    pub fn error(&self) -> Option<AdmissionError> { self.failure }
+    pub fn error(&self) -> Option<AdmissionError> {
+        self.failure
+    }
     pub fn status(&self) -> RetainedAuthStatus {
-        if self.complete { RetainedAuthStatus::Transferred }
-        else if self.failure.is_some() { RetainedAuthStatus::TerminalClosed }
-        else { RetainedAuthStatus::Active }
+        if self.complete {
+            RetainedAuthStatus::Transferred
+        } else if self.failure.is_some() {
+            RetainedAuthStatus::TerminalClosed
+        } else {
+            RetainedAuthStatus::Active
+        }
     }
 }
 
@@ -606,11 +735,22 @@ impl ConnectionAdmissionOwner {
     }
     pub fn transport_fault(&mut self) {
         self.cancellation.cancel();
+        // A checked-close failure belongs to this actual outer socket owner,
+        // not merely to the temporary bounded wrapper. Preserve its fields
+        // until this outer value is reconciled or naturally destroyed.
+        if self.socket.close_failure().is_some() {
+            return;
+        }
         if let Some(cutover) = self.cutover.as_mut() {
             cutover.transport_fault();
         }
         self.socket.close();
         self.session = None;
+    }
+    /// Full terminal evidence remains available after the bounded wrapper is
+    /// dropped. Destruction itself never establishes reconciliation or closure.
+    pub fn close_failure(&self) -> Option<&NativeCloseError> {
+        self.socket.close_failure()
     }
     /// Original strict one composition per generation, burned at admitted begin
     /// on FIRST POLL before awaiting. Pre-refusal before begin burns nothing.
@@ -1194,7 +1334,7 @@ impl<'a> Evidence<'a> {
             guard.cancellation.take(),
         ) {
             (Some(session), Some(socket), Some(cancellation)) => {
-                let bounded = BoundedSessionOwner {
+                let mut bounded = BoundedSessionOwner {
                     session,
                     socket,
                     cancellation,
@@ -1203,8 +1343,15 @@ impl<'a> Evidence<'a> {
                     profile,
                     budget,
                     service_attempt,
+                    close_state: NativeCloseState::Active,
+                    close_identity: None,
+                    checked_terminal_policy: false,
+                    automatic_close_receipt: None,
                 };
                 bounded.check()?;
+                // Snapshot only after actual authentication and all bounded
+                // lineage checks. Cleanup may later outlive its action deadline.
+                bounded.close_identity = Some(bounded.session_identity()?);
                 Ok(bounded)
             }
             (session, socket, cancellation) => {
@@ -1254,6 +1401,90 @@ pub struct BoundedSessionOwner<'a> {
     profile: SessionProfile<'a>,
     budget: SessionBudget,
     service_attempt: u64,
+    close_state: NativeCloseState,
+    close_identity: Option<NativeSessionIdentity>,
+    checked_terminal_policy: bool,
+    automatic_close_receipt: Option<NativeCloseReceipt>,
+}
+
+/// Exact listener-domain/lease and authenticated lineage sampled while live.
+/// This observation alone proves neither shutdown nor retirement.
+#[derive(Clone)]
+pub struct NativeSessionIdentity {
+    lease: SessionIdentity<NativeSessionNonce>,
+    generation: u64,
+    attempt: u64,
+}
+impl NativeSessionIdentity {
+    fn matches(&self, other: &Self) -> bool {
+        self.lease.matches(&other.lease)
+            && self.generation == other.generation
+            && self.attempt == other.attempt
+    }
+}
+impl core::fmt::Debug for NativeSessionIdentity {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("NativeSessionIdentity { content: [redacted] }")
+    }
+}
+
+/// One non-cloneable successful actual shutdown and exact lease retirement.
+/// Does not prove pending output was drained, remote delivery, task completion
+/// or supervisor retirement. The concrete compositor retains those obligations.
+#[must_use = "consume the exact native closure receipt in its owning compositor"]
+pub struct NativeCloseReceipt {
+    identity: NativeSessionIdentity,
+    _shutdown: SocketShutdown,
+    retirement: SessionRetirement<NativeSessionNonce>,
+}
+impl NativeCloseReceipt {
+    pub fn matches(&self, identity: &NativeSessionIdentity) -> bool {
+        self.identity.matches(identity) && self.retirement.matches(&identity.lease)
+    }
+}
+impl core::fmt::Debug for NativeCloseReceipt {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("NativeCloseReceipt { content: [redacted] }")
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeLeaseRetirementError {
+    Capacity,
+    Exhausted,
+    Stale,
+    Busy,
+    Poisoned,
+    Source,
+    NotReady,
+}
+impl From<crate::listener_session::ListenerError> for NativeLeaseRetirementError {
+    fn from(error: crate::listener_session::ListenerError) -> Self {
+        use crate::listener_session::ListenerError as E;
+        match error {
+            E::Capacity => Self::Capacity,
+            E::Exhausted => Self::Exhausted,
+            E::Stale => Self::Stale,
+            E::Busy => Self::Busy,
+            E::Poisoned => Self::Poisoned,
+            E::Source => Self::Source,
+            E::NotReady => Self::NotReady,
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub enum NativeCloseError {
+    AlreadyAttempted,
+    Identity(AdmissionError),
+    MissingLease,
+    Lease(NativeLeaseRetirementError),
+    /// Retains the complete original syscall error, not only its category.
+    Shutdown(Arc<std::io::Error>),
+}
+enum NativeCloseState {
+    Active,
+    Attempting,
+    Failed(NativeCloseError),
+    Succeeded,
 }
 impl core::fmt::Debug for BoundedSessionOwner<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -1262,21 +1493,48 @@ impl core::fmt::Debug for BoundedSessionOwner<'_> {
 }
 impl Drop for BoundedSessionOwner<'_> {
     fn drop(&mut self) {
-        self.close();
+        // Drop is never the checked producer and cannot mint a cached receipt.
+        self.close_legacy();
     }
 }
 impl BoundedSessionOwner<'_> {
     fn close(&mut self) {
+        if !self.checked_terminal_policy {
+            self.close_legacy();
+            return;
+        }
+        if matches!(self.close_state, NativeCloseState::Active) {
+            // The producer retains a complete failure in both the actual outer
+            // owner and its terminal latch before returning this error copy.
+            self.automatic_close_receipt = self.close_checked().ok();
+        }
+    }
+    fn close_legacy(&mut self) {
+        // Explicit failure keeps the same borrowed socket and lease in their
+        // owners. Best-effort close/Drop can never upgrade it into a receipt.
+        if !matches!(self.close_state, NativeCloseState::Active) {
+            return;
+        }
         self.cancellation.cancel();
         self.socket.close();
         self.cutover.transport_fault();
         self.session.take();
+    }
+    /// Opt in only to checked terminal resource handling on this actual owner.
+    /// This infallible policy setter grants no authentication, action or output
+    /// authority. The concrete shared compositor enables it before ACK I/O.
+    pub fn enable_checked_terminal_policy(&mut self) {
+        self.checked_terminal_policy = true;
+        self.socket.enable_checked_terminal_policy();
     }
     pub fn profile(&self) -> Result<ironleaf_session_policy::SessionPolicy, AdmissionError> {
         self.check()?;
         Ok(self.cutover.profile())
     }
     pub fn check(&self) -> Result<(), AdmissionError> {
+        if !matches!(self.close_state, NativeCloseState::Active) {
+            return Err(AdmissionError::Refused);
+        }
         self.budget.check().map_err(budget_error)?;
         self.session
             .as_ref()
@@ -1310,6 +1568,120 @@ impl BoundedSessionOwner<'_> {
             .map_err(|_| AdmissionError::Cutover)?
             .ok_or(AdmissionError::Refused)?;
         self.budget.check().map_err(budget_error)
+    }
+    pub fn session_identity(&self) -> Result<NativeSessionIdentity, AdmissionError> {
+        self.check()?;
+        let lease = self
+            .session
+            .as_ref()
+            .ok_or(AdmissionError::Refused)?
+            .identity()
+            .map_err(|_| AdmissionError::Refused)?;
+        Ok(NativeSessionIdentity {
+            lease,
+            generation: self.lifecycle.generation().map_err(state_error)?,
+            attempt: self.service_attempt,
+        })
+    }
+    pub fn close_failure(&self) -> Option<&NativeCloseError> {
+        match &self.close_state {
+            NativeCloseState::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+    /// Explicit checked shutdown on this actual socket and exact live lease.
+    /// An unsuccessful attempt is terminal; subsequent calls return no receipt
+    /// and perform no syscall or retirement retry. All owning fields remain.
+    /// Under the shared-only opt-in policy, terminal I/O may already have made
+    /// this exact successful transition. This call then moves its retained
+    /// receipt once; it does not repeat the transition or manufacture a receipt.
+    pub fn close_checked(&mut self) -> Result<NativeCloseReceipt, NativeCloseError> {
+        match &self.close_state {
+            NativeCloseState::Active => {}
+            NativeCloseState::Failed(error) => return Err(error.clone()),
+            NativeCloseState::Succeeded => {
+                // This is the same actual receipt produced by terminal I/O,
+                // moved once. No syscall, retry or new proof is performed here.
+                return self
+                    .automatic_close_receipt
+                    .take()
+                    .ok_or(NativeCloseError::AlreadyAttempted);
+            }
+            _ => return Err(NativeCloseError::AlreadyAttempted),
+        }
+        let identity = (|| {
+            // Preserve the exact lease refusal rather than flattening a busy,
+            // poisoned or obsolete slot into the public admission category.
+            let lease = self
+                .session
+                .as_ref()
+                .ok_or(NativeCloseError::MissingLease)?
+                .identity()
+                .map_err(|error| NativeCloseError::Lease(error.into()))?;
+            let authenticated = self
+                .close_identity
+                .as_ref()
+                .ok_or(NativeCloseError::Identity(AdmissionError::Refused))?;
+            // These are cleanup checks over immutable, exclusively retained
+            // authenticated lineage. Deadline/cancellation checks still gate
+            // every action; they cannot prevent cleanup of this same custody.
+            if !authenticated.lease.matches(&lease)
+                || authenticated.attempt != self.service_attempt
+                || self.profile.whole_deadline() != self.budget.deadline()
+                || self.lifecycle.deadline() != self.budget.deadline()
+                || self.cutover.whole_deadline() != self.budget.deadline()
+                || self.profile.auth_deadline() != self.lifecycle.auth_deadline()
+            {
+                return Err(NativeCloseError::Identity(AdmissionError::Mismatch));
+            }
+            Ok(authenticated.clone())
+        })();
+        // Burn the attempt even when prevalidation refuses: no later changed
+        // state can upgrade an earlier unknown closure into success.
+        self.close_state = NativeCloseState::Attempting;
+        let outcome: Result<NativeCloseReceipt, NativeCloseError> = (|| {
+            let identity = identity?;
+            // Prevalidate the exact live lease before any socket effect.
+            self.session
+                .as_ref()
+                .ok_or(NativeCloseError::MissingLease)?
+                .check()
+                .map_err(|error| NativeCloseError::Lease(error.into()))?;
+            self.cancellation.cancel();
+            let shutdown = self
+                .socket
+                .shutdown_checked()
+                .map_err(|error| NativeCloseError::Shutdown(Arc::new(error)))?;
+            let retirement = self
+                .session
+                .as_mut()
+                .ok_or(NativeCloseError::MissingLease)?
+                .retire_checked()
+                .map_err(|error| NativeCloseError::Lease(error.into()))?;
+            self.cutover.transport_fault();
+            Ok(NativeCloseReceipt {
+                identity,
+                _shutdown: shutdown,
+                retirement,
+            })
+        })();
+        match outcome {
+            Ok(receipt) => {
+                self.close_state = NativeCloseState::Succeeded;
+                Ok(receipt)
+            }
+            Err(error) => {
+                if let Some(identity) = &self.close_identity {
+                    identity.lease.quarantine();
+                }
+                if let Some(lease) = self.session.as_mut() {
+                    lease.quarantine_retirement();
+                }
+                self.socket.retain_close_failure(error.clone());
+                self.close_state = NativeCloseState::Failed(error.clone());
+                Err(error)
+            }
+        }
     }
     pub fn session_nonce(&self) -> Result<[u8; 16], AdmissionError> {
         self.check()?;

@@ -22,7 +22,7 @@ use ironleaf_storage::{
     shared_alpha_record::*,
 };
 use ironleaf_world::{ChunkSnapshot, LocalBlockPos, snapshot::SnapshotLimits};
-fn limits() -> SurvivalLimits {
+pub(crate) fn limits() -> SurvivalLimits {
     SurvivalLimits {
         maximum_bytes: 65536,
         maximum_ground_items: 16,
@@ -57,7 +57,7 @@ fn tool(item: u32, damage: u32, maximum: u32) -> StoredStack {
         wear: Some(StoredToolWear { damage, maximum }),
     }
 }
-fn fixture() -> SharedAlphaRecord {
+pub(crate) fn fixture() -> SharedAlphaRecord {
     let mut a = vec![None; 42];
     a[41] = Some(stack(103, 2));
     a[0] = Some(tool(106, 1, 11));
@@ -153,7 +153,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 static NEXT: AtomicU64 = AtomicU64::new(1);
-fn temp_root() -> Result<PathBuf, String> {
+pub(crate) fn temp_root() -> Result<PathBuf, String> {
     let root = std::env::temp_dir().join(format!(
         "ironleaf-b-owner-{}-{}",
         std::process::id(),
@@ -162,7 +162,7 @@ fn temp_root() -> Result<PathBuf, String> {
     fs::create_dir(&root).map_err(|e| format!("{e:?}"))?;
     Ok(root)
 }
-fn input(root: PathBuf) -> SharedOpenInputs {
+pub(crate) fn input(root: PathBuf) -> SharedOpenInputs {
     let saved = fixture();
     SharedOpenInputs {
         root,
@@ -195,7 +195,7 @@ fn checkpoint_fixture(root: &Path) -> Result<ResumeBundle, String> {
     fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| format!("{e:?}"))?;
     SharedStore::open_resume(input(root.to_path_buf()), 1).map_err(|e| format!("{e:?}"))
 }
-fn remove_fixture(root: &Path) -> Result<(), String> {
+pub(crate) fn remove_fixture(root: &Path) -> Result<(), String> {
     fs::remove_file(root.join(".ironleaf-writer.lock")).map_err(|e| format!("{e:?}"))?;
     fs::remove_file(root.join("shared-alpha.ilxf")).map_err(|e| format!("{e:?}"))?;
     fs::remove_dir(root).map_err(|e| format!("{e:?}"))
