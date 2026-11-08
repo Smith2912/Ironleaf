@@ -1,10 +1,12 @@
 """Verify exact ordered list and test evidence from the closed supervised phase."""
-from focused_adapter import BEGIN, END, verify_list
+from focused_adapter import BEGIN, END, verify_list, validate_selection
 from cargo_adapter import BEGIN as CBEGIN, END as CEND
 from log_acceptance import InvalidLog, accept, MAX_BYTES
 
 def accept_focused(raw, rows):
-    if not isinstance(raw,bytes) or len(raw)>MAX_BYTES or len(rows)!=25 or len({(r['exe'],r['case']) for r in rows})!=25:raise InvalidLog('invalid selection')
+    if not isinstance(raw,bytes) or len(raw)>MAX_BYTES or len(rows)!=59 or len({(r['exe'],r['case']) for r in rows})!=59:raise InvalidLog('invalid selection')
+    try: validate_selection(rows)
+    except (ValueError, KeyError, TypeError) as error: raise InvalidLog('invalid binding') from error
     if not raw.startswith(BEGIN) or not raw.endswith(END):raise InvalidLog('invalid sequence')
     body=raw[len(BEGIN):-len(END)]
     for i,r in enumerate(rows):

@@ -144,7 +144,7 @@ def failure_diagnostics(data, reason, status=None):
     # exactly present in the pinned inventory, never arbitrary child text.
     inventory = json.loads(Path(__file__).with_name('source_inventory.json').read_text())
     paths = {e['path'].encode('ascii') for e in inventory['entries']
-             if re.fullmatch(r'crates/[A-Za-z0-9_./-]+\.rs', e['path'])}
+             if re.fullmatch(r'(?:crates|scratch)/[A-Za-z0-9_./-]+\.rs', e['path'])}
     records = []
     pending = None
     plain = 0
@@ -157,7 +157,7 @@ def failure_diagnostics(data, reason, status=None):
             pending = (b"rustc_error_code", error.group(1)) if error.group(1) else (b"uncoded_category", uncoded_category(line))
             continue
         if pending is not None:
-            loc = re.fullmatch(rb'\s*--> (crates/[A-Za-z0-9_./-]+\.rs):([1-9][0-9]{0,6}):([1-9][0-9]{0,6})\s*', line)
+            loc = re.fullmatch(rb'\s*--> ((?:crates|scratch)/[A-Za-z0-9_./-]+\.rs):([1-9][0-9]{0,6}):([1-9][0-9]{0,6})\s*', line)
             if loc and loc.group(1) in paths:
                 if len(records) < 32:
                     records.append((pending, loc.groups()))
@@ -225,14 +225,33 @@ def discover(cmd, limit=1024*1024):
         return None
     return raw
 
+def validate_selection(rows):
+    if len(rows) != 59 or len({(r['exe'], r['case']) for r in rows}) != 59:
+        raise ValueError('invalid selection')
+    counts = [0, 0, 0, 0]
+    for r in rows:
+        if r['exe'] != r['package'].replace('-', '_'):
+            raise ValueError('executable binding')
+        if r['package'] == 'ironleaf-integration' and r['manifest'] == 'Cargo.toml':
+            if r['target'] == ['--lib']: counts[0] += 1
+            elif r['target'] == ['--lib', '--features', 'shared-snapshot-renderer']: counts[1] += 1
+            else: raise ValueError('integration feature binding')
+        elif r['package'] == 'ironleaf-host' and r['manifest'] == 'Cargo.toml' and r['target'] == ['--lib', '--features', 'shared-play']:
+            counts[2] += 1
+        elif r['package'] == 'ironleaf-auth-admission-candidate' and r['manifest'] == 'scratch/auth-admission-candidate/Cargo.toml' and r['target'] == ['--lib']:
+            counts[3] += 1
+        else: raise ValueError('package manifest feature binding')
+    if counts != [24, 14, 14, 7]: raise ValueError('selection matrix')
+
+
 def main():
     if len(sys.argv)!=2:return 64
     data=json.loads(Path(__file__).with_name('focused_cases.json').read_text())
     rows=data['cases']; out=sys.stdout.buffer
-    if len(rows)!=25 or len({(r['exe'],r['case']) for r in rows})!=25:raise ValueError('invalid selection')
+    validate_selection(rows)
     out.write(BEGIN);out.flush()
     for i,r in enumerate(rows):
-        cmd=[sys.argv[1],'test','--manifest-path',str(Path(os.environ['SOURCE_DIR'])/'Cargo.toml'),'-p',r['package'],*r['target'],'--locked','--offline','-j1',r['case'],'--','--exact']
+        cmd=[sys.argv[1],'test','--manifest-path',str(Path(os.environ['SOURCE_DIR'])/r['manifest']),'-p',r['package'],*r['target'],'--locked','--offline','-j1',r['case'],'--','--exact']
         raw=discover(cmd)
         if raw is None:return 1
         try:

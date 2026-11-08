@@ -14,3 +14,6 @@ sha256sum "$(readlink -f "$STORAGE_RUSTUP_LAUNCHER")" "$tool/rustfmt" "$tool/car
 "$tool/clippy-driver" --version
 "$tool/cargo" fetch --locked --manifest-path "$SOURCE_DIR/Cargo.toml"
 "$tool/cargo" fetch --locked --manifest-path "$SOURCE_DIR/scratch/native-offline-candidate/Cargo.toml"
+
+# Separate workspace: bind its committed lockfile before offline pure tests.
+"$tool/cargo" fetch --locked --manifest-path "$SOURCE_DIR/scratch/auth-admission-candidate/Cargo.toml"

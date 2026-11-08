@@ -37,25 +37,28 @@ class OsProxy:
 
 class SettlementRegression(unittest.TestCase):
     def test_split_native_phase_order_is_required(self):
-        self.assertEqual(EXPECTED_PHASES, (
-            'supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'affected-tests', 'affected-clippy', 'affected-format', 'native-build', 'native-install', 'native-typecheck'))
+        self.assertEqual(EXPECTED_PHASES, ('supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'native-build', 'native-install', 'native-typecheck'))
 
     def test_pinned_source_inventory_census_matches_bookend(self):
         manifest = json.loads((HERE / "source_inventory.json").read_text())
         paths = [entry["path"] for entry in manifest["entries"]]
-        self.assertEqual(len(paths), 1494)
+        self.assertEqual(len(paths), 1509)
         self.assertEqual(manifest["source"], EXPECTED_SOURCE)
         self.assertEqual(manifest["tree"], EXPECTED_TREE)
         self.assertEqual(len(paths), len(set(paths)))
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text())
         tables = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "FILES" for t in n.targets)]
         self.assertEqual(len(tables), 1)
-        self.assertEqual(len(tables[0]), 28)
+        self.assertEqual(len(tables[0]), 62)
         inventory = {entry["path"]:entry["sha256"] for entry in manifest["entries"]}
         # The consumed 9032 candidate pin must never qualify this repaired source.
         self.assertNotEqual(tables[0]["crates/ironleaf-integration/src/shared_association.rs"], '99e31276d2f88e1c4482df91b308eb13c0c124ecd21d40ccccf6b8551dcfdc1d')
         # The consumed e08 test pin must not qualify the lexical-scope lint repair.
         self.assertNotEqual(tables[0]["crates/ironleaf-integration/src/shared_live_ground_tests.rs"], 'ff331434caec04320307b06fa44892786fbaf174b637cfd7b010dbb541d292ea')
+        for path in ("scratch/auth-admission-candidate/Cargo.toml", "scratch/auth-admission-candidate/Cargo.lock"):
+            self.assertIn(path, tables[0])
+        bootstrap = (HERE / "bootstrap_storage693886.sh").read_text()
+        self.assertIn('"$tool/cargo" fetch --locked --manifest-path "$SOURCE_DIR/scratch/auth-admission-candidate/Cargo.toml"', bootstrap)
         for path, digest in tables[0].items():
             self.assertEqual(digest, inventory[path], path)
         bookend = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "bookend")
@@ -107,17 +110,25 @@ class SettlementRegression(unittest.TestCase):
                 namespace["main"]()
             self.assertEqual([row[0] for row in commands], list(EXPECTED_PHASES))
             by_label = {row[0]:row for row in commands}
-            for label in ("integration-default-check", "integration-renderer-check", "affected-clippy", "native-typecheck"):
+            for label in ("integration-default-check", "integration-renderer-check", "host-default-check", "host-shared-check", "affected-clippy", "native-typecheck"):
                 argv = by_label[label][1]
                 self.assertEqual(argv[argv.index("--manifest-path")+1], str(source / "Cargo.toml"))
                 self.assertTrue(all(flag in argv for flag in ("--locked", "--offline", "-j1")))
-            for label in ("affected-clippy", "affected-format"):
+            for label, expected in (("affected-clippy", ["ironleaf-integration", "ironleaf-host"]), ("affected-format", ["ironleaf-integration", "ironleaf-host", "ironleaf-playtest-host"])):
                 argv = by_label[label][1]
-                self.assertEqual([argv[i+1] for i,v in enumerate(argv) if v == "-p"], ["ironleaf-integration"])
-            self.assertNotIn("--features", by_label["integration-default-check"][1])
-            for label in ("integration-renderer-check", "affected-clippy"):
+                self.assertEqual([argv[i+1] for i,v in enumerate(argv) if v == "-p"], expected)
+            for label in ("integration-default-check", "host-default-check", "auth-clippy"):
+                self.assertNotIn("--features", by_label[label][1])
+            for label, expected in (("integration-renderer-check", "shared-snapshot-renderer"), ("host-shared-check", "shared-play"), ("affected-clippy", "ironleaf-integration/shared-snapshot-renderer,ironleaf-host/shared-play")):
                 argv = by_label[label][1]
-                self.assertEqual(argv[argv.index("--features")+1], "shared-snapshot-renderer" if label == "integration-renderer-check" else "ironleaf-integration/shared-snapshot-renderer")
+                self.assertEqual(argv[argv.index("--features")+1], expected)
+            for label in ("auth-clippy", "auth-format"):
+                argv = by_label[label][1]
+                self.assertEqual(argv[argv.index("--manifest-path")+1], str(source / "scratch/auth-admission-candidate/Cargo.toml"))
+                self.assertEqual(by_label[label][3], "-Dwarnings")
+            self.assertTrue(all(flag in by_label["auth-clippy"][1] for flag in ("--locked", "--offline", "-j1")))
+            self.assertEqual(by_label["auth-clippy"][1][-3:], ["--", "-D", "warnings"])
+            self.assertEqual(by_label["auth-format"][1][-2:], ["--", "--check"])
             self.assertEqual(by_label["affected-clippy"][1][-3:], ["--", "-D", "warnings"])
             self.assertEqual(by_label["affected-clippy"][3], "-Dwarnings")
             self.assertNotIn("-Dwarnings", by_label["native-typecheck"][3])
@@ -197,7 +208,7 @@ class SettlementRegression(unittest.TestCase):
     def test_success_requires_every_phase_and_matching_source_bookends(self):
         record = {"status": "PASS", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
                   "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
-                  "source_before_count": 1494, "source_after_count": 1494, "source_bookend_passed": True,
+                  "source_before_count": 1509, "source_after_count": 1509, "source_bookend_passed": True,
                   "events": [self.phase(label) for label in EXPECTED_PHASES]}
         lines = encode_settlement(record, "d" * 64, True)
         self.assertEqual(parse_settlement(lines)["status"], "PASS")

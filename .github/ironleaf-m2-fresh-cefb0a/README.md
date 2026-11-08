@@ -1,8 +1,27 @@
-# P1b/P2b qualification preparation only
+# Receipt, ACK, Play and recovery control preparation
 
-Source 314f3bf31751effc748639fde8fb35e53086f468 tree 137f3e8c43efa63599173fdd3a3a15b7b55f015e.
-One fresh-branch job, 45 minutes; 2340-second work deadline plus 60-second settlement. No automatic retry, cache, artifact/Packages upload, paid fallback, source copy, reference/runtime/server/save/client operation. Four existing holds remain; no cache deletion.
-25 exact affected tests in focused_cases.json: 17 Unix default library cases (6 new live-ground + 11 affected old motion/hold/drop/resume regressions), then 8 shared-snapshot-renderer library cases (5 leaf order/budget + 3 actual-guard). Every selector must discover exactly one named test before exact single-thread execution. The unchanged firstwave16 is not rerun. Synthetic actual-owner fixtures prove model behavior only. Ordinary guarded plan has 24 frames; optional25 branch is structural only and actual V2 menu/recovery refuses.
-Integration default and renderer library checks; integration strict Clippy/all-targets with renderer feature and format check; pinned OpenSSL3.5.9 build/install, then downstream playtest-host native-http library check. Native RUSTFLAGS supply rpath without -Dwarnings: no strict native lint claim. All Cargo commands bind SOURCE/Cargo.toml; check/test/clippy locked/offline/j1. Rust1.99.0 and retained tool hashes. No upstream OpenSSL suite.
-Limits: 8GiB total owned ephemeral storage, 32MiB evidence, 512MiB free disk floor, 512MiB admission memory and 128MiB stop floor. Scoped owned TMPDIR. Supervisor requires all ten phase closures, both EOFs, process stop, saved receipt and 1494 exact source bookends. All28 embedded source pins are checked against full inventory.
-Reserve maximum $0.27 plus minute rounding against included compute; billing can lag and this is not spending authority. Fresh private-repo, absent-target-branch, included allowance and sole-run checks required near ROOT admission. No settings changes; no dispatch until exact ROOT final pins/job admission.
+Exact source 01ff03521297d487c1bf751db348e340324d6a8d; tree 612525f52220ac41eb5924d140975a1383854e36. This is preparation only: ROOT owns Git staging, branch, publication and any job admission. No automatic retry or inherited admission.
+
+Source inventory: 1509 exact Git blobs. All 45 reviewed changed blobs match the retained FINAL_COMMIT_SOURCE_MANIFEST.json; all 62 embedded FILES pins match source inventory, including standalone auth Cargo.toml and Cargo.lock. The 59 exact selected rows retain the prior 25 package/feature/executable/test bindings, plus 13 integration, 14 host (13 new plus affected legacy stage regression), and 7 pure auth cases. Matrix: integration24 default +14 renderer, host14 shared-play, auth7 standalone default. Each must discover exactly one named test before exact single-thread execution; ignored/failed/zero/extra/disordered cases refuse. The final successful write crossing deadline case remains selected. Tests model original owners and scripted transports; no real socket/client/reference execution or authentication/retirement acceptance is inferred.
+
+Fourteen mandatory phases, sequential and all under the whole-step deadline:
+1. supervision-models: Linux Python mock suite, zero skips, required smoke/binding tests.
+2. bootstrap: pinned Rust1.99.0 with rustfmt/clippy; locked dependency fetch for root, native-offline and standalone auth manifests.
+3. integration-default-check: root manifest, integration --lib, strict warnings.
+4. integration-renderer-check: same plus shared-snapshot-renderer.
+5. host-default-check: root manifest, host --lib.
+6. host-shared-check: same plus shared-play.
+7. affected-tests: all59 exact rows, separate manifest/feature matrix; maximum1200s, limited further by remaining work time.
+8. affected-clippy: root integration+host --all-targets with ironleaf-integration/shared-snapshot-renderer,ironleaf-host/shared-play, -- -D warnings.
+9. affected-format: root integration+host+playtest-host, -- --check.
+10. auth-clippy: standalone scratch/auth-admission-candidate/Cargo.toml, default --all-targets, -- -D warnings.
+11. auth-format: same standalone manifest, -- --check.
+12. native-build: retained pinned OpenSSL3.5.9 build, make-j1.
+13. native-install: retained OpenSSL install_sw; no upstream OpenSSL suite.
+14. native-typecheck: root playtest-host --lib --features native-http.
+
+All check/test/clippy commands bind their exact SOURCE manifest, --locked --offline -j1; cargo/target/temp homes stay in owned ephemeral storage. The auth manifest has its own workspace/lockfile; it is not selected via root -p. Its default pure tests/lint need no native-http feature. Native RUSTFLAGS provide rpath without strict warnings: no strict native lint or native runtime claim. Formatter manifest commands use -- --check.
+
+One future fresh-branch job only after ROOT review/resource admission: 45m outer,40m step,2340s work plus60s settlement. Phase maxima are clipped by remaining work; completion/fit has not been measured for this source. Required phases may not be skipped or selectors reduced to fit. Owned ephemeral cap8GiB; evidence32MiB;512MiB free-disk floor;512MiB admission-memory/128MiB stop floor; exact1509 source bookends plus both EOFs, readers/output closure and confirmed stop required. No cache/artifact/Packages upload, paid fallback, retention/settings changes, local build/cache/new worktree, source copy, reference/runtime/server/save/client/factory action. Four existing holds remain; no cache deletion.
+
+Before any ROOT job admission: fresh included compute margin for at most$0.27 plus minute rounding, private repo/sole run/automation branch absence/exact source availability, provider storage facts and local log floor/headroom. Displayed allowance may lag; no paid usage permission. Source branch is workflow-free. Publication and final Git-byte pin review are ROOT operations. No full release/full workspace/final alpha, generation parity or real-client acceptance claim.

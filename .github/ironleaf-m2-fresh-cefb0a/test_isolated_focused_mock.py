@@ -11,10 +11,14 @@ adapter = sys.argv[1]
 sys.argv = [adapter, "fake-cargo"]
 class Child:
  def __init__(self, cmd, **kw):
-  assert cmd[cmd.index("--manifest-path")+1] == str(Path(os.environ["SOURCE_DIR"])/"Cargo.toml")
-  feature_case = "shared_initial_plan::tests::" in cmd[cmd.index("--")-1] or "::guarded_initial_plan_tests::" in cmd[cmd.index("--")-1]
-  assert ("--features" in cmd) == feature_case
-  if feature_case: assert cmd[cmd.index("--features")+1] == "shared-snapshot-renderer"
+  package=cmd[cmd.index("-p")+1]
+  case=cmd[cmd.index("--")-1]
+  manifest = "scratch/auth-admission-candidate/Cargo.toml" if package == "ironleaf-auth-admission-candidate" else "Cargo.toml"
+  assert cmd[cmd.index("--manifest-path")+1] == str(Path(os.environ["SOURCE_DIR"])/manifest)
+  renderer = ("shared_initial_plan::tests::" in case or "::guarded_initial_plan_tests::" in case or "::tests::actual_model::" in case or case.endswith("::actual_model_loading_receipt_ack_batch_loaded_gate_play") or case.endswith("::actual_model_retirement_checkpoint_reopens_complete_v2_state") or case.endswith("::actual_recovery_guard_has_three_exact_heads_and_twenty_five_frames"))
+  feature = "shared-play" if package == "ironleaf-host" else "shared-snapshot-renderer" if renderer else None
+  assert ("--features" in cmd) == (feature is not None)
+  if feature: assert cmd[cmd.index("--features")+1] == feature
   assert "--locked" in cmd and "--offline" in cmd and "-j1" in cmd
   assert "--exact" in cmd
   package=cmd[cmd.index("-p")+1]
@@ -40,7 +44,7 @@ runpy.run_path(adapter, run_name="__main__")
   self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
   self.assertTrue(result.stdout.startswith(b"IRONLEAF_FOCUSED_BEGIN_V1\n"))
   self.assertTrue(result.stdout.endswith(b"IRONLEAF_FOCUSED_END_V1\n"))
-  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_LIST "), 25)
-  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_DONE "), 25)
+  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_LIST "), 59)
+  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_DONE "), 59)
 
 if __name__ == "__main__": unittest.main()
