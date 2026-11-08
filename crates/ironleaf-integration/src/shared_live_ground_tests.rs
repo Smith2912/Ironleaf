@@ -159,11 +159,11 @@ fn committed_epoch_tick_drop_and_commit_preserve_two_residents_and_dirty_baselin
             .map_err(|e| format!("{e:?}"))?
             .stamp,
     ];
-    drop(
-        owner
+    {
+        let _prepared = owner
             .prepare_held_ground_tick_for_test(10)
-            .map_err(|e| format!("{e:?}"))?,
-    );
+            .map_err(|e| format!("{e:?}"))?;
+    }
     assert!(owner.committed_epoch().map_err(|e| format!("{e:?}"))? == original);
     assert_eq!(owner.snapshot().map_err(|e| format!("{e:?}"))?, before);
     owner
