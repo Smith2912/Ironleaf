@@ -1,8 +1,8 @@
 # Source-only candidate: do not publish or run without ROOT admission.
-name: Ironleaf 435b native type check
+name: Ironleaf firstwave affected qualification
 on:
   push:
-    branches: [codex/actions-group-typecheck-435b-20261106]
+    branches: [codex/actions-firstwave-7a17-20261108]
 permissions:
   contents: read
 concurrency:
@@ -28,7 +28,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 435b751a99085e30d3781a5da1f2459140c8a8c0
+          ref: 7a1718ea1aa14443bbba493ddcd4e146cdb91ebf
           path: source
           fetch-depth: 1
           persist-credentials: false
@@ -47,7 +47,7 @@ jobs:
           import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '1413261b275b78fe11b400691dd24ca5218de1f2366c5f570e2ae211b94cd40e'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'b776bb460bcfc6294fe07ea874dbda384e7c33ee9051c612b4af4ccaf929dbf8'
           os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
           runpy.run_path(str(p), run_name='__main__')
           PYTHON

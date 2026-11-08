@@ -37,6 +37,8 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    "test_focused_gate_mock.FocusedGateTests.test_every_case_must_pass_once",
+    "test_isolated_focused_mock.IsolatedFocusedTests.test_real_isolated_interpreter_runs_adapter_with_mock_cargo",
     "test_storage_settlement_mock.SettlementRegression.test_actual_typecheck_uses_verified_source_manifest_with_owned_cwd",
     "test_launcher_mock.LauncherTests.test_supervisor_child_interpreter_flags_are_pinned_in_source",
     "test_launcher_mock.LauncherTests.test_workflow_launches_pinned_supervisor_with_isolated_python",

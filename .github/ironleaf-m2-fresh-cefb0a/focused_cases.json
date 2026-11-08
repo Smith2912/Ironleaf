@@ -1,0 +1,148 @@
+{
+  "source": "7a1718ea1aa14443bbba493ddcd4e146cdb91ebf",
+  "tree": "37a2bee7d3ba979cfcd20b400235cc9286035852",
+  "cases": [
+    {
+      "package": "ironleaf-sim",
+      "target": [
+        "--test",
+        "ground_items"
+      ],
+      "exe": "ground_items",
+      "case": "both_orders_use_their_exact_availability_tick_and_drop_changes_nothing"
+    },
+    {
+      "package": "ironleaf-sim",
+      "target": [
+        "--test",
+        "ground_items"
+      ],
+      "exe": "ground_items",
+      "case": "same_item_contention_stages_in_order_and_refuses_stale_without_publication"
+    },
+    {
+      "package": "ironleaf-sim",
+      "target": [
+        "--test",
+        "ground_items"
+      ],
+      "exe": "ground_items",
+      "case": "invalid_batch_and_overflow_never_mutate_owner"
+    },
+    {
+      "package": "ironleaf-sim",
+      "target": [
+        "--test",
+        "ground_items"
+      ],
+      "exe": "ground_items",
+      "case": "distinct_takes_and_tick_only_follow_checked_custody"
+    },
+    {
+      "package": "ironleaf-sim",
+      "target": [
+        "--test",
+        "ground_items"
+      ],
+      "exe": "ground_items",
+      "case": "batch_preflight_errors_precede_request_errors_and_preserve_owner"
+    },
+    {
+      "package": "ironleaf-sim",
+      "target": [
+        "--test",
+        "ground_items"
+      ],
+      "exe": "ground_items",
+      "case": "batch_request_errors_use_staged_order_before_delay"
+    },
+    {
+      "package": "ironleaf-sim",
+      "target": [
+        "--test",
+        "ground_items"
+      ],
+      "exe": "ground_items",
+      "case": "batch_preserves_reverse_id_request_order_and_exact_removed_stacks"
+    },
+    {
+      "package": "ironleaf-sim",
+      "target": [
+        "--test",
+        "ground_items"
+      ],
+      "exe": "ground_items",
+      "case": "zero_take_at_revision_ceiling_is_tick_only_and_drop_is_unchanged"
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_storage",
+      "case": "host::shared_alpha::shared_alpha_v2::failure_custody_tests::partial_unknown_and_unconfirmed_persist_return_complete_v2_proposal"
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_storage",
+      "case": "host::shared_alpha::shared_alpha_v2::failure_custody_tests::refused_proposals_retain_full_fields_and_freeze_without_publication"
+    },
+    {
+      "package": "ironleaf-storage",
+      "target": [
+        "--test",
+        "shared_alpha_v2"
+      ],
+      "exe": "shared_alpha_v2",
+      "case": "v2_two_resident_order_and_outer_encoding_budget_refuse_without_rewriting"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--test",
+        "candidate_bootstrap_coordinates"
+      ],
+      "exe": "candidate_bootstrap_coordinates",
+      "case": "extracted_builders_refuse_small_payload_budgets"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--test",
+        "candidate_bootstrap_coordinates"
+      ],
+      "exe": "candidate_bootstrap_coordinates",
+      "case": "non_origin_and_signed_extent_centers_match_owned_chunk_and_join"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--test",
+        "candidate_bootstrap_coordinates"
+      ],
+      "exe": "candidate_bootstrap_coordinates",
+      "case": "unrepresentable_default_spawn_refuses_before_projection_credit_charge"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--test",
+        "candidate_bootstrap_coordinates"
+      ],
+      "exe": "candidate_bootstrap_coordinates",
+      "case": "negative_fractional_moved_spawn_uses_floor_and_preserves_boundary"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--test",
+        "candidate_bootstrap"
+      ],
+      "exe": "candidate_bootstrap",
+      "case": "coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_model"
+    }
+  ]
+}

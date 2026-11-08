@@ -13,8 +13,8 @@ import re
 import runpy
 import stat
 
-MANIFEST_SHA256 = "3cd705ed44d8f2bf71bb96f4f5eea3325ba9e02d2a47d94f5ffb676c4821dccf"
-FILES = frozenset({'qualify_nativefrontend26a5520.py', 'batch_gate.py', 'ORIGIN_REVIEW.md', 'supervisor_case_gate.py', 'receipt_logic.py', 'source_inventory.json', 'batch_adapter.py', 'test_launcher_mock.py', 'test_storage_settlement_mock.py', 'test_native_cases_mock.py', 'cargo_adapter.py', 'README.md', 'test_headroom_mock.py', 'test_smoke_gate_mock.py', 'test_batch_gate_mock.py', 'batches.json', 'test_build_env_mock.py', 'bootstrap_openssl359.sh', 'log_acceptance.py', 'test_posix_owned_run_mock.py', 'test_supervision_mock.py', 'test_log_draft_mock.py', 'required_tests.json', 'test_batch_adapter_mock.py', 'bootstrap_storage693886.sh', 'test_integrated_run_mock.py'})
+MANIFEST_SHA256 = 'aaed3134458293fe688052163f50debc14f832a77c591c6a81cc96c6bafaaeb4'
+FILES = frozenset({'test_native_cases_mock.py', 'batch_adapter.py', 'README.md', 'test_batch_gate_mock.py', 'bootstrap_storage693886.sh', 'test_integrated_run_mock.py', 'source_inventory.json', 'test_smoke_gate_mock.py', 'test_launcher_mock.py', 'ORIGIN_REVIEW.md', 'test_batch_adapter_mock.py', 'test_isolated_focused_mock.py', 'test_posix_owned_run_mock.py', 'test_storage_settlement_mock.py', 'qualify_nativefrontend26a5520.py', 'test_supervision_mock.py', 'receipt_logic.py', 'batches.json', 'test_headroom_mock.py', 'test_build_env_mock.py', 'log_acceptance.py', 'test_focused_gate_mock.py', 'bootstrap_openssl359.sh', 'focused_adapter.py', 'supervisor_case_gate.py', 'cargo_adapter.py', 'batch_gate.py', 'test_log_draft_mock.py', 'required_tests.json', 'focused_gate.py', 'focused_cases.json'})
 
 
 def read_regular(path, limit):

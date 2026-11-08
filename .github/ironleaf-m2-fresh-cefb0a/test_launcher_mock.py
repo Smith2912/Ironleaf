@@ -87,7 +87,7 @@ class LauncherTests(unittest.TestCase):
                     isinstance(node.elts[0], ast.Attribute) and
                     isinstance(node.elts[0].value, ast.Name) and
                     node.elts[0].value.id == "sys" and node.elts[0].attr == "executable"]
-        self.assertEqual(len(children), 1)
+        self.assertEqual(len(children), 2)
         self.assertTrue(all(isolated(node) for node in children))
         main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
         bounded = [node for node in ast.walk(main) if isinstance(node, ast.Call) and

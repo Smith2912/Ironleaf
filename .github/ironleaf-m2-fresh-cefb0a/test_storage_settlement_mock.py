@@ -38,14 +38,20 @@ class OsProxy:
 class SettlementRegression(unittest.TestCase):
     def test_split_native_phase_order_is_required(self):
         self.assertEqual(EXPECTED_PHASES, (
-            "supervision-models", "bootstrap", "native-build", "native-install", "native-typecheck"))
+            'supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'affected-tests', 'affected-clippy', 'affected-format', 'native-build', 'native-install', 'native-typecheck'))
 
     def test_pinned_source_inventory_census_matches_bookend(self):
         manifest = json.loads((HERE / "source_inventory.json").read_text())
         paths = [entry["path"] for entry in manifest["entries"]]
-        self.assertEqual(len(paths), 1486)
+        self.assertEqual(len(paths), 1489)
         self.assertEqual(len(paths), len(set(paths)))
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text())
+        tables = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "FILES" for t in n.targets)]
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(len(tables[0]), 18)
+        inventory = {entry["path"]:entry["sha256"] for entry in manifest["entries"]}
+        for path, digest in tables[0].items():
+            self.assertEqual(digest, inventory[path], path)
         bookend = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "bookend")
         checks = [n for n in ast.walk(bookend) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "require" and len(n.args) > 1 and isinstance(n.args[1], ast.Constant) and n.args[1].value == "source inventory count/duplicates"]
         self.assertEqual(len(checks), 1)
@@ -73,7 +79,7 @@ class SettlementRegression(unittest.TestCase):
                          "signal": SimpleNamespace(SIGCHLD=1, SIG_IGN=2, getsignal=lambda _: 0,
                                                    pidfd_send_signal=lambda *args: None),
                          "ctypes": SimpleNamespace(CDLL=lambda _: SimpleNamespace(prctl=lambda *args: 0)),
-                         "Path": Path, "hashlib": hashlib, "json": json, "time": time,
+                         "Path": Path, "stat": __import__("stat"), "hashlib": hashlib, "json": json, "time": time,
                          "shutil": SimpleNamespace(which=lambda _: "synthetic-rustup"),
                          "canonical": __import__("receipt_logic").canonical,
                          "encode_settlement": encode_settlement, "inventory_digest": inventory_digest,
@@ -81,9 +87,10 @@ class SettlementRegression(unittest.TestCase):
                          "FILES": {}, "TESTS": (), "ENV": env, "events": events,
                          "console_bytes": 0, "phase": "initialization", "result_emitted": False,
                          "qualification_passed": False, "bookend": lambda: {"file": "c" * 40},
-                         "sample": lambda: None, "check_mock_evidence": lambda *_: None}
-            seen = []
+                         "sample": lambda: None, "check_mock_evidence": lambda *_: None, "phase_bytes": lambda *_: b"synthetic", "accept_focused": lambda *_: None}
+            seen = []; commands = []
             def run(label, argv, seconds, cwd=None, absolute_deadline=None):
+                commands.append((label, argv, cwd, env.get("RUSTFLAGS")))
                 if label == "native-typecheck":
                     seen.append((argv, cwd))
                     raise RuntimeError("stopped after observing typecheck")
@@ -92,6 +99,16 @@ class SettlementRegression(unittest.TestCase):
             exec(compile(ast.Module(body=selected, type_ignores=[]), "selected-actual-helper", "exec"), namespace)
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "observing typecheck"):
                 namespace["main"]()
+            self.assertEqual([row[0] for row in commands], list(EXPECTED_PHASES))
+            by_label = {row[0]:row for row in commands}
+            for label in ("integration-default-check", "integration-renderer-check", "affected-clippy", "native-typecheck"):
+                argv = by_label[label][1]
+                self.assertEqual(argv[argv.index("--manifest-path")+1], str(source / "Cargo.toml"))
+                self.assertTrue(all(flag in argv for flag in ("--locked", "--offline", "-j1")))
+            self.assertEqual(by_label["affected-clippy"][1][-3:], ["--", "-D", "warnings"])
+            self.assertEqual(by_label["affected-clippy"][3], "-Dwarnings")
+            self.assertNotIn("-Dwarnings", by_label["native-typecheck"][3])
+            self.assertEqual(by_label["affected-format"][1][-2:], ["--", "--check"])
             self.assertEqual(len(seen), 1)
             argv, cwd = seen[0]
             self.assertEqual(argv[1:], ["check", "--manifest-path", str(source / "Cargo.toml"),
@@ -122,13 +139,13 @@ class SettlementRegression(unittest.TestCase):
                          "FILES": {}, "TESTS": (), "ENV": env, "events": events,
                          "console_bytes": 0, "phase": "initialization", "result_emitted": False,
                          "qualification_passed": False, "bookend": lambda: {"file": "c" * 40},
-                         "sample": lambda: None, "check_mock_evidence": lambda *_: None}
+                         "sample": lambda: None, "check_mock_evidence": lambda *_: None, "phase_bytes": lambda *_: b"synthetic", "accept_focused": lambda *_: None}
 
             def run(label, argv, seconds, cwd=None, absolute_deadline=None):
                 if label in ("supervision-models", "bootstrap"):
                     events.append(self.phase(label))
                     return ""
-                self.assertEqual(label, "native-build")
+                self.assertEqual(label, "integration-default-check")
                 child = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", "raise SystemExit(23)"],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
                 events.append(dict(self.phase(label, child.returncode), primary_failure={"type": "RuntimeError"}))
@@ -144,7 +161,7 @@ class SettlementRegression(unittest.TestCase):
             parsed = parse_settlement(lines)
             self.assertEqual(parsed["status"], "FAIL")
             self.assertEqual([row["label"] for row in parsed["phases"]],
-                             ["supervision-models", "bootstrap", "native-build"])
+                             ["supervision-models", "bootstrap", "integration-default-check"])
             self.assertEqual(parsed["phases"][-1]["exit"], 23)
             self.assertIs(parsed["phases"][-1]["stop_confirmed"], True)
             self.assertIs(parsed["final"]["source_bookend_passed"], True)
@@ -167,7 +184,7 @@ class SettlementRegression(unittest.TestCase):
     def test_success_requires_every_phase_and_matching_source_bookends(self):
         record = {"status": "PASS", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
                   "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
-                  "source_before_count": 1486, "source_after_count": 1486, "source_bookend_passed": True,
+                  "source_before_count": 1489, "source_after_count": 1489, "source_bookend_passed": True,
                   "events": [self.phase(label) for label in EXPECTED_PHASES]}
         lines = encode_settlement(record, "d" * 64, True)
         self.assertEqual(parse_settlement(lines)["status"], "PASS")
@@ -228,7 +245,7 @@ class SettlementRegression(unittest.TestCase):
                         f"import sys; print('out'); print('err', file=sys.stderr); raise SystemExit({exit_code})"]
                 error_type = OSError if exit_code == 0 else RuntimeError
                 with patcher, self.assertRaises(error_type):
-                    namespace["run"]("native-build", argv, 10)
+                    namespace["run"]("integration-default-check", argv, 10)
                 row = events[0]
                 self.assertEqual(row["exit"], exit_code)
                 self.assertTrue(row["stop_confirmed"])
