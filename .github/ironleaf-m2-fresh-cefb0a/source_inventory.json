@@ -1,6 +1,6 @@
 {
-  "source": "7a1718ea1aa14443bbba493ddcd4e146cdb91ebf",
-  "tree": "37a2bee7d3ba979cfcd20b400235cc9286035852",
+  "source": "9032845b59fae61eea971ba948ee495a7161eabb",
+  "tree": "7d54428c6148f2d1a00f5d1a25601063c0bcb993",
   "entries": [
     {
       "path": ".dockerignore",
@@ -464,7 +464,7 @@
     },
     {
       "path": "crates/ironleaf-integration/src/lib.rs",
-      "sha256": "76cc773add155357508f01a85c74db4a6984029febb3755d497eec55d0ec0e66"
+      "sha256": "d4764835c070464254860a3df9d2805718087de9eaf4ae9480c21c21bdca90c4"
     },
     {
       "path": "crates/ironleaf-integration/src/lifecycle.rs",
@@ -612,11 +612,11 @@
     },
     {
       "path": "crates/ironleaf-integration/src/shared_alpha_owner.rs",
-      "sha256": "678bec82c4af6ad847fbaa1f140fe4f5745203e13409ccc252366cc4c0af1d5f"
+      "sha256": "b961d07b6da359b4adec23ef7a5557ab3bf9d6e324baffe1f00a5fba4c9ecd48"
     },
     {
       "path": "crates/ironleaf-integration/src/shared_alpha_peer_tests.rs",
-      "sha256": "da4c6bd5be230de095b07bca6581ef2c9c88f071935548d4b1eff31d015d338d"
+      "sha256": "5b694b71ceb59027d58699cc38c2fe9502ba09e4dabfaf36e8009d714b6bf76c"
     },
     {
       "path": "crates/ironleaf-integration/src/shared_alpha_v2_bridge_tests.rs",
@@ -624,7 +624,7 @@
     },
     {
       "path": "crates/ironleaf-integration/src/shared_association.rs",
-      "sha256": "b892533fc874af998af21bbf4ed09b7aa7620f6cd3c9c3048ef38d06ff217a91"
+      "sha256": "99e31276d2f88e1c4482df91b308eb13c0c124ecd21d40ccccf6b8551dcfdc1d"
     },
     {
       "path": "crates/ironleaf-integration/src/shared_fresh_initializer.rs",
@@ -643,12 +643,32 @@
       "sha256": "114910ad3ee5b807c6682c8b295b3bd7b280782e1728e8aad860521360d13335"
     },
     {
+      "path": "crates/ironleaf-integration/src/shared_guarded_plan_tests.rs",
+      "sha256": "a8ffd9e35b72c2c45695dc45958a775b12917d54192dceade6b1f621db670a9d"
+    },
+    {
+      "path": "crates/ironleaf-integration/src/shared_initial_plan.rs",
+      "sha256": "fade9193aa021c6a89d72605291a84f1f9206c4b98ee62fa4fd3698fff265204"
+    },
+    {
+      "path": "crates/ironleaf-integration/src/shared_initial_plan_tests.rs",
+      "sha256": "1f7e286e29c2580d4e5611b27124bfd6f30fe99195f923de056b182af43c789c"
+    },
+    {
+      "path": "crates/ironleaf-integration/src/shared_live_ground.rs",
+      "sha256": "77e8ace30488b8ff4a04dcc5341253b5636d9cffa38a346f71fcd18ea75a8e0d"
+    },
+    {
+      "path": "crates/ironleaf-integration/src/shared_live_ground_tests.rs",
+      "sha256": "ff331434caec04320307b06fa44892786fbaf174b637cfd7b010dbb541d292ea"
+    },
+    {
       "path": "crates/ironleaf-integration/src/shared_model_api.rs",
-      "sha256": "e156c63541624eeff129e28290e385077c9b04a0538e711dfcf1b10bc827f5ff"
+      "sha256": "c05b12cc11d010578a9775973dac5b18aef7a61d690c7e35f3531ff7da6ec9a3"
     },
     {
       "path": "crates/ironleaf-integration/src/shared_motion.rs",
-      "sha256": "1bd290c20f6d27feaff30337769aedbf9a958c7218e9a5ce41ced32bd2f0db15"
+      "sha256": "999bc7e27bef92863f3ed95765b42b042590f1e69a88515a96e9ad5e573ba890"
     },
     {
       "path": "crates/ironleaf-integration/src/shared_motion_tests.rs",

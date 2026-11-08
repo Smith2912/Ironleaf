@@ -12,7 +12,9 @@ sys.argv = [adapter, "fake-cargo"]
 class Child:
  def __init__(self, cmd, **kw):
   assert cmd[cmd.index("--manifest-path")+1] == str(Path(os.environ["SOURCE_DIR"])/"Cargo.toml")
-  assert "--features" not in cmd
+  feature_case = "shared_initial_plan::tests::" in cmd[cmd.index("--")-1] or "::guarded_initial_plan_tests::" in cmd[cmd.index("--")-1]
+  assert ("--features" in cmd) == feature_case
+  if feature_case: assert cmd[cmd.index("--features")+1] == "shared-snapshot-renderer"
   assert "--locked" in cmd and "--offline" in cmd and "-j1" in cmd
   assert "--exact" in cmd
   package=cmd[cmd.index("-p")+1]
@@ -38,7 +40,7 @@ runpy.run_path(adapter, run_name="__main__")
   self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
   self.assertTrue(result.stdout.startswith(b"IRONLEAF_FOCUSED_BEGIN_V1\n"))
   self.assertTrue(result.stdout.endswith(b"IRONLEAF_FOCUSED_END_V1\n"))
-  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_LIST "), 16)
-  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_DONE "), 16)
+  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_LIST "), 25)
+  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_DONE "), 25)
 
 if __name__ == "__main__": unittest.main()

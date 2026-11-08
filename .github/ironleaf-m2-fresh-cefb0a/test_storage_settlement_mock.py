@@ -43,12 +43,12 @@ class SettlementRegression(unittest.TestCase):
     def test_pinned_source_inventory_census_matches_bookend(self):
         manifest = json.loads((HERE / "source_inventory.json").read_text())
         paths = [entry["path"] for entry in manifest["entries"]]
-        self.assertEqual(len(paths), 1489)
+        self.assertEqual(len(paths), 1494)
         self.assertEqual(len(paths), len(set(paths)))
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text())
         tables = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "FILES" for t in n.targets)]
         self.assertEqual(len(tables), 1)
-        self.assertEqual(len(tables[0]), 18)
+        self.assertEqual(len(tables[0]), 28)
         inventory = {entry["path"]:entry["sha256"] for entry in manifest["entries"]}
         for path, digest in tables[0].items():
             self.assertEqual(digest, inventory[path], path)
@@ -105,6 +105,13 @@ class SettlementRegression(unittest.TestCase):
                 argv = by_label[label][1]
                 self.assertEqual(argv[argv.index("--manifest-path")+1], str(source / "Cargo.toml"))
                 self.assertTrue(all(flag in argv for flag in ("--locked", "--offline", "-j1")))
+            for label in ("affected-clippy", "affected-format"):
+                argv = by_label[label][1]
+                self.assertEqual([argv[i+1] for i,v in enumerate(argv) if v == "-p"], ["ironleaf-integration"])
+            self.assertNotIn("--features", by_label["integration-default-check"][1])
+            for label in ("integration-renderer-check", "affected-clippy"):
+                argv = by_label[label][1]
+                self.assertEqual(argv[argv.index("--features")+1], "shared-snapshot-renderer" if label == "integration-renderer-check" else "ironleaf-integration/shared-snapshot-renderer")
             self.assertEqual(by_label["affected-clippy"][1][-3:], ["--", "-D", "warnings"])
             self.assertEqual(by_label["affected-clippy"][3], "-Dwarnings")
             self.assertNotIn("-Dwarnings", by_label["native-typecheck"][3])
@@ -184,7 +191,7 @@ class SettlementRegression(unittest.TestCase):
     def test_success_requires_every_phase_and_matching_source_bookends(self):
         record = {"status": "PASS", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
                   "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
-                  "source_before_count": 1489, "source_after_count": 1489, "source_bookend_passed": True,
+                  "source_before_count": 1494, "source_after_count": 1494, "source_bookend_passed": True,
                   "events": [self.phase(label) for label in EXPECTED_PHASES]}
         lines = encode_settlement(record, "d" * 64, True)
         self.assertEqual(parse_settlement(lines)["status"], "PASS")

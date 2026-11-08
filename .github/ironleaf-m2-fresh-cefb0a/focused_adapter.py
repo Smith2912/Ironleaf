@@ -229,7 +229,7 @@ def main():
     if len(sys.argv)!=2:return 64
     data=json.loads(Path(__file__).with_name('focused_cases.json').read_text())
     rows=data['cases']; out=sys.stdout.buffer
-    if len(rows)!=16 or len({(r['exe'],r['case']) for r in rows})!=16:raise ValueError('invalid selection')
+    if len(rows)!=25 or len({(r['exe'],r['case']) for r in rows})!=25:raise ValueError('invalid selection')
     out.write(BEGIN);out.flush()
     for i,r in enumerate(rows):
         cmd=[sys.argv[1],'test','--manifest-path',str(Path(os.environ['SOURCE_DIR'])/'Cargo.toml'),'-p',r['package'],*r['target'],'--locked','--offline','-j1',r['case'],'--','--exact']

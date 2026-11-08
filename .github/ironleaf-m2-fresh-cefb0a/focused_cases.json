@@ -1,148 +1,222 @@
 {
-  "source": "7a1718ea1aa14443bbba493ddcd4e146cdb91ebf",
-  "tree": "37a2bee7d3ba979cfcd20b400235cc9286035852",
+  "source": "9032845b59fae61eea971ba948ee495a7161eabb",
+  "tree": "7d54428c6148f2d1a00f5d1a25601063c0bcb993",
   "cases": [
     {
-      "package": "ironleaf-sim",
-      "target": [
-        "--test",
-        "ground_items"
-      ],
-      "exe": "ground_items",
-      "case": "both_orders_use_their_exact_availability_tick_and_drop_changes_nothing"
-    },
-    {
-      "package": "ironleaf-sim",
-      "target": [
-        "--test",
-        "ground_items"
-      ],
-      "exe": "ground_items",
-      "case": "same_item_contention_stages_in_order_and_refuses_stale_without_publication"
-    },
-    {
-      "package": "ironleaf-sim",
-      "target": [
-        "--test",
-        "ground_items"
-      ],
-      "exe": "ground_items",
-      "case": "invalid_batch_and_overflow_never_mutate_owner"
-    },
-    {
-      "package": "ironleaf-sim",
-      "target": [
-        "--test",
-        "ground_items"
-      ],
-      "exe": "ground_items",
-      "case": "distinct_takes_and_tick_only_follow_checked_custody"
-    },
-    {
-      "package": "ironleaf-sim",
-      "target": [
-        "--test",
-        "ground_items"
-      ],
-      "exe": "ground_items",
-      "case": "batch_preflight_errors_precede_request_errors_and_preserve_owner"
-    },
-    {
-      "package": "ironleaf-sim",
-      "target": [
-        "--test",
-        "ground_items"
-      ],
-      "exe": "ground_items",
-      "case": "batch_request_errors_use_staged_order_before_delay"
-    },
-    {
-      "package": "ironleaf-sim",
-      "target": [
-        "--test",
-        "ground_items"
-      ],
-      "exe": "ground_items",
-      "case": "batch_preserves_reverse_id_request_order_and_exact_removed_stacks"
-    },
-    {
-      "package": "ironleaf-sim",
-      "target": [
-        "--test",
-        "ground_items"
-      ],
-      "exe": "ground_items",
-      "case": "zero_take_at_revision_ceiling_is_tick_only_and_drop_is_unchanged"
-    },
-    {
-      "package": "ironleaf-storage",
+      "package": "ironleaf-integration",
       "target": [
         "--lib"
       ],
-      "exe": "ironleaf_storage",
-      "case": "host::shared_alpha::shared_alpha_v2::failure_custody_tests::partial_unknown_and_unconfirmed_persist_return_complete_v2_proposal"
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::live_ground_conversion_preserves_order_wear_delay_and_refuses_bad_sequence"
     },
     {
-      "package": "ironleaf-storage",
+      "package": "ironleaf-integration",
       "target": [
         "--lib"
       ],
-      "exe": "ironleaf_storage",
-      "case": "host::shared_alpha::shared_alpha_v2::failure_custody_tests::refused_proposals_retain_full_fields_and_freeze_without_publication"
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::actual_v2_resume_owns_live_ground_and_preserves_immutable_baseline"
     },
     {
-      "package": "ironleaf-storage",
+      "package": "ironleaf-integration",
       "target": [
-        "--test",
-        "shared_alpha_v2"
+        "--lib"
       ],
-      "exe": "shared_alpha_v2",
-      "case": "v2_two_resident_order_and_outer_encoding_budget_refuse_without_rewriting"
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::ground_conversion_failure_precedes_owner_publication_without_changing_record"
     },
     {
-      "package": "ironleaf-host",
+      "package": "ironleaf-integration",
       "target": [
-        "--test",
-        "candidate_bootstrap_coordinates"
+        "--lib"
       ],
-      "exe": "candidate_bootstrap_coordinates",
-      "case": "extracted_builders_refuse_small_payload_budgets"
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::committed_epoch_tick_drop_and_commit_preserve_two_residents_and_dirty_baseline"
     },
     {
-      "package": "ironleaf-host",
+      "package": "ironleaf-integration",
       "target": [
-        "--test",
-        "candidate_bootstrap_coordinates"
+        "--lib"
       ],
-      "exe": "candidate_bootstrap_coordinates",
-      "case": "non_origin_and_signed_extent_centers_match_owned_chunk_and_join"
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::committed_epoch_rejects_other_owner_and_unrecorded_component_mutation"
     },
     {
-      "package": "ironleaf-host",
+      "package": "ironleaf-integration",
       "target": [
-        "--test",
-        "candidate_bootstrap_coordinates"
+        "--lib"
       ],
-      "exe": "candidate_bootstrap_coordinates",
-      "case": "unrepresentable_default_spawn_refuses_before_projection_credit_charge"
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::epoch_overflow_and_capture_failure_leave_actual_ground_and_baseline_unchanged"
     },
     {
-      "package": "ironleaf-host",
+      "package": "ironleaf-integration",
       "target": [
-        "--test",
-        "candidate_bootstrap_coordinates"
+        "--lib"
       ],
-      "exe": "candidate_bootstrap_coordinates",
-      "case": "negative_fractional_moved_spawn_uses_floor_and_preserves_boundary"
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_motion_restores_both_exact_snapshots_without_unfreezing"
     },
     {
-      "package": "ironleaf-host",
+      "package": "ironleaf-integration",
       "target": [
-        "--test",
-        "candidate_bootstrap"
+        "--lib"
       ],
-      "exe": "candidate_bootstrap",
-      "case": "coherent_initial_packets_and_loading_controls_bind_the_same_authoritative_model"
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_motion_rejects_unmatched_grounding_without_partial_install"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_resume_retains_exact_record_and_refuses_mutation_and_checkpoint"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_reconstruction_preflight_refusal_keeps_original_bundle"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_reopened_store_remains_bound_to_the_resumed_owner"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_loading_handle_drop_retains_owner_permit_and_fence"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_cutover_hold_retains_both_peer_mutation_gates"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::v2_initial_session_look_follows_exact_association_and_rollback"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::private_shared_drop_preview_preserves_live_custody_when_discarded"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::private_shared_drop_preserves_worn_tool_and_refuses_bad_extraction"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-snapshot-renderer"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_initial_plan::tests::shared_join_advertises_configured_capacity_without_changing_legacy"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-snapshot-renderer"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_initial_plan::tests::complete_order_keeps_actual_heads_distinct_and_all_nine_columns"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-snapshot-renderer"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_initial_plan::tests::budget_refusal_is_atomic_at_exact_boundaries_and_overflow"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-snapshot-renderer"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_initial_plan::tests::neighbor_yard_contains_eight_distinct_expected_columns"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-snapshot-renderer"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_initial_plan::tests::ordering_evidence_distinguishes_located_and_unresolved_edges"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-snapshot-renderer"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::guarded_initial_plan_tests::actual_two_peer_plans_have_ordered_heads_correction_and_nine_columns"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-snapshot-renderer"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::guarded_initial_plan_tests::actual_guard_budget_credit_mapping_refusals_preserve_heads_and_correction"
+    },
+    {
+      "package": "ironleaf-integration",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-snapshot-renderer"
+      ],
+      "exe": "ironleaf_integration",
+      "case": "shared_alpha_owner::bundle_integration_tests::guarded_initial_plan_tests::dirty_epoch_guard_accepts_current_stamp_and_refuses_wrong_owner_stale_and_recovery"
     }
   ]
 }

@@ -4,7 +4,7 @@ from cargo_adapter import BEGIN as CBEGIN, END as CEND
 from log_acceptance import InvalidLog, accept, MAX_BYTES
 
 def accept_focused(raw, rows):
-    if not isinstance(raw,bytes) or len(raw)>MAX_BYTES or len(rows)!=16 or len({(r['exe'],r['case']) for r in rows})!=16:raise InvalidLog('invalid selection')
+    if not isinstance(raw,bytes) or len(raw)>MAX_BYTES or len(rows)!=25 or len({(r['exe'],r['case']) for r in rows})!=25:raise InvalidLog('invalid selection')
     if not raw.startswith(BEGIN) or not raw.endswith(END):raise InvalidLog('invalid sequence')
     body=raw[len(BEGIN):-len(END)]
     for i,r in enumerate(rows):
