@@ -20,6 +20,7 @@ impl LoadingTransferIdentity {
     pub(crate) fn segment(self) -> u64 {
         self.segment
     }
+    #[cfg(any(test, feature = "shared-snapshot-renderer"))]
     pub(crate) fn new(owner: u64, association: u64, epoch: u64, segment: u64) -> Self {
         Self {
             owner,
@@ -40,6 +41,7 @@ pub struct LoadingModelReceipt {
 impl LoadingModelReceipt {
     /// Only the model owner can create this after committing the matching
     /// guarded heads and correction into an already reserved host segment.
+    #[cfg(any(test, feature = "shared-snapshot-renderer"))]
     pub(crate) fn committed(identity: LoadingTransferIdentity, frames: Vec<Vec<u8>>) -> Self {
         Self { identity, frames }
     }

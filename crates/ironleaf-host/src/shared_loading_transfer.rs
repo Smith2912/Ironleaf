@@ -10,87 +10,9 @@ pub(crate) enum TransferError {
     FrameLimit,
     ByteLimit,
     EmptyFrame,
-    Allocation,
     InvalidCount,
     UnknownOutput,
     Incomplete,
-}
-
-/// This value belongs to the existing concrete core's private compositor.
-/// Allocation and copying happen before model publication. It is not public
-/// raw frame intake and cannot grant authentication or publish model heads.
-#[must_use = "dropping a reservation does not publish model output"]
-pub(crate) struct ReservedSegment {
-    identity: LoadingTransferIdentity,
-    cursor: SegmentCursor,
-}
-impl ReservedSegment {
-    pub(crate) fn prepare(
-        identity: LoadingTransferIdentity,
-        frames: &[Vec<u8>],
-        maximum_frames: usize,
-        maximum_bytes: usize,
-    ) -> Result<Self, TransferError> {
-        if frames.is_empty() || frames.len() > maximum_frames || frames.len() > MAX_FRAMES {
-            return Err(TransferError::FrameLimit);
-        }
-        if maximum_bytes > MAX_BYTES {
-            return Err(TransferError::ByteLimit);
-        }
-        let mut total = 0_usize;
-        for frame in frames {
-            if frame.is_empty() {
-                return Err(TransferError::EmptyFrame);
-            }
-            total = total
-                .checked_add(frame.len())
-                .ok_or(TransferError::ByteLimit)?;
-            if total > maximum_bytes {
-                return Err(TransferError::ByteLimit);
-            }
-        }
-        let mut owned = Vec::new();
-        owned
-            .try_reserve_exact(frames.len())
-            .map_err(|_| TransferError::Allocation)?;
-        for frame in frames {
-            let mut copy = Vec::new();
-            copy.try_reserve_exact(frame.len())
-                .map_err(|_| TransferError::Allocation)?;
-            copy.extend_from_slice(frame);
-            owned.push(copy);
-        }
-        Ok(Self {
-            identity,
-            cursor: SegmentCursor {
-                frames: owned,
-                frame: 0,
-                offset: 0,
-                offered: 0,
-                total,
-                fault: false,
-            },
-        })
-    }
-    /// Check before B's infallible publication, while both owners are held.
-    pub(crate) fn matches(&self, identity: LoadingTransferIdentity) -> bool {
-        self.identity == identity
-    }
-    /// A mismatch returns both owners unchanged. ROOT must precheck before B
-    /// commits, so a mismatch cannot arise in the intended publication step.
-    pub(crate) fn attach(
-        self,
-        model: LoadingModelReceipt,
-    ) -> Result<PublishedSegment, (Self, LoadingModelReceipt)> {
-        if !self.matches(model.identity()) {
-            return Err((self, model));
-        }
-        Ok(PublishedSegment {
-            identity: self.identity,
-            cursor: self.cursor,
-            model,
-        })
-    }
 }
 
 struct SegmentCursor {
@@ -262,7 +184,6 @@ impl<'a, T: BoundedTransport> SharedLoadingStartFailure<'a, T> {
             TransferError::FrameLimit => "frame-limit",
             TransferError::ByteLimit => "byte-limit",
             TransferError::EmptyFrame => "empty-frame",
-            TransferError::Allocation => "allocation",
             TransferError::InvalidCount => "invalid-count",
             TransferError::UnknownOutput => "unknown-output",
             TransferError::Incomplete => "core-not-ready",
