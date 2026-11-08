@@ -203,7 +203,7 @@ impl SharedAlphaOwner {
         }
         // Original stationary-item projection uses id + 16. Unknown/overflowing
         // retained identities fail closed; this is not a complete entity registry.
-        for item in &self.ground.entries {
+        for item in self.ground.items() {
             let projected = i32::try_from(item.id)
                 .ok()
                 .and_then(|id| id.checked_add(16))

@@ -26,7 +26,7 @@ use ironleaf_sim::inventory::{
 };
 #[cfg(test)]
 use ironleaf_sim::inventory::{InventoryExtraction, InventorySource};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use ironleaf_storage::resources::StoredGroundItem;
 use ironleaf_storage::{
     actors::{ActorRecord, ActorRecordLimits, StoredActor, StoredStack},
@@ -57,6 +57,7 @@ pub enum SharedResumeError {
     Actor(ActorCheckpointError),
     World(EditError),
     Binding(BindingError),
+    Ground(ironleaf_sim::ground_items::GroundItemError),
 }
 
 /// Failure returns the identical store-bound resume bundle; it must not be
@@ -105,7 +106,7 @@ type PreparedResume = (
     SurvivalLedger,
     [Option<StoredStack>; 9],
     Option<[u8; 16]>,
-    StoredGroundState,
+    ironleaf_sim::ground_items::GroundItems,
 );
 
 struct PlayerCustody {
@@ -126,12 +127,17 @@ struct PlayerCustody {
 
 #[path = "shared_association.rs"]
 mod shared_association;
+#[path = "shared_live_ground.rs"]
+mod shared_live_ground;
 #[path = "shared_model_api.rs"]
 mod shared_model_api;
 #[path = "shared_motion.rs"]
 mod shared_motion;
 pub use crate::shared_peer_profile::SharedProjectionError;
 pub use shared_association::AssociationError;
+pub use shared_live_ground::SharedCommittedEpoch;
+#[cfg(feature = "shared-snapshot-renderer")]
+pub use shared_model_api::GuardedInitialPlan;
 pub use shared_model_api::{
     GuardedV2LoadingFacts, PreparedSharedInitialBatch, PreparedSharedInitialFrames,
     PreparedSharedOutput, PreparedV2Combined, PreparedV2CombinedError, PreparedV2InitialCorrection,
@@ -153,7 +159,6 @@ enum SharedDropError {
     Allocation,
     Inventory(ActorInventoryError),
     Ground(ironleaf_sim::ground_items::GroundItemError),
-    Stack(InventoryError),
     Overflow,
     Snapshot(SharedCheckpointError),
     Record(SurvivalError),
@@ -173,7 +178,6 @@ impl std::fmt::Debug for SharedDropError {
             Self::Allocation => formatter.write_str("Allocation"),
             Self::Inventory(error) => formatter.debug_tuple("Inventory").field(error).finish(),
             Self::Ground(error) => formatter.debug_tuple("Ground").field(error).finish(),
-            Self::Stack(error) => formatter.debug_tuple("Stack").field(error).finish(),
             Self::Overflow => formatter.write_str("Overflow"),
             Self::Snapshot(error) => formatter.debug_tuple("Snapshot").field(error).finish(),
             Self::Record(error) => formatter.debug_tuple("Record").field(error).finish(),
@@ -196,7 +200,7 @@ pub enum SharedMotionReadError {
 #[must_use = "dropping the candidate leaves live custody unchanged"]
 struct PreparedSharedDrop<'a> {
     extraction: PreparedActorExtraction<'a>,
-    ground: &'a mut StoredGroundState,
+    ground: ironleaf_sim::ground_items::PreparedGroundChange<'a>,
     next_ground: StoredGroundState,
     ledger: &'a mut SurvivalLedger,
     next_ledger: SurvivalLedger,
@@ -209,13 +213,12 @@ struct SharedDropOwners<'a> {
     actors: &'a mut Actors,
     cursor: &'a mut InventorySession,
     motion: &'a mut MotionEntry,
-    ground: &'a mut StoredGroundState,
+    ground: &'a mut ironleaf_sim::ground_items::GroundItems,
     ledger: &'a mut SurvivalLedger,
     world: &'a ChunkEditor,
 }
 #[cfg(test)]
 struct SharedDropRequest {
-    stack_limit: u32,
     candidate: SharedAlphaRecord,
     player: HostPlayerKey,
     handle: ActorHandle,
@@ -227,7 +230,9 @@ struct SharedDropRequest {
 impl PreparedSharedDrop<'_> {
     fn commit_private(self) {
         let report = self.extraction.commit();
-        *self.ground = self.next_ground;
+        self.ground.commit();
+        // The bounded validated DTO was a preview only, never live custody.
+        let _validated_preview = self.next_ground;
         *self.ledger = self.next_ledger;
         self.motion.revision = report.inventory.revision;
     }
@@ -253,7 +258,8 @@ pub struct SharedAlphaOwner {
     ledger: SurvivalLedger,
     table: [Option<StoredStack>; 9],
     table_owner: Option<[u8; 16]>,
-    ground: StoredGroundState,
+    ground: ironleaf_sim::ground_items::GroundItems,
+    committed: Option<SharedCommittedEpoch>,
     mode: OwnerMode,
     unresolved: Option<SharedAlphaRecord>,
     association_generation: u64,
@@ -372,10 +378,12 @@ pub enum SharedCheckpointError {
     Actor(ActorCheckpointError),
     Record(SurvivalError),
     Persist(SharedError),
+    Ground(ironleaf_sim::ground_items::GroundItemError),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PlayerStamp {
+    identity: HostPlayerKey,
     actor: ActorHandle,
     revision: u64,
     menu_revision: u64,
@@ -389,6 +397,7 @@ struct OwnerStamp {
     actors_revision: u64,
     players: [Option<PlayerStamp>; MAX_PLAYERS],
     ledger_revision: u64,
+    ledger: SurvivalLedger,
     ground_revision: u64,
     ground_tick: u64,
     ground_next_id: u64,
@@ -631,7 +640,7 @@ impl SharedAlphaOwner {
         } else {
             None
         };
-        let proposed_entity = i32::try_from(self.ground.next_id)
+        let proposed_entity = i32::try_from(self.ground.next_id())
             .ok()
             .and_then(|id| id.checked_add(16));
         let entity_collision = proposed_entity.is_none_or(|id| {
@@ -756,7 +765,6 @@ impl SharedAlphaOwner {
                 world: &self.world,
             },
             SharedDropRequest {
-                stack_limit: self.profile.stack_limit,
                 candidate: candidate.ok_or(SharedDropError::Shape)?,
                 player,
                 handle,
@@ -893,7 +901,6 @@ impl SharedAlphaOwner {
                 world: &self.world,
             },
             SharedDropRequest {
-                stack_limit: self.profile.stack_limit,
                 candidate,
                 player,
                 handle,
@@ -913,9 +920,7 @@ impl SharedAlphaOwner {
         owners: SharedDropOwners<'a>,
         request: SharedDropRequest,
     ) -> Result<PreparedSharedDrop<'a>, SharedDropError> {
-        use ironleaf_sim::ground_items::{
-            GroundChange, GroundItem, GroundItems, GroundItemsSnapshot,
-        };
+        use ironleaf_sim::ground_items::GroundChange;
         let SharedDropOwners {
             actors,
             cursor,
@@ -925,7 +930,6 @@ impl SharedAlphaOwner {
             world,
         } = owners;
         let SharedDropRequest {
-            stack_limit,
             mut candidate,
             player,
             handle,
@@ -946,61 +950,26 @@ impl SharedAlphaOwner {
             )
             .map_err(SharedDropError::Inventory)?;
 
-        let mut entries = Vec::new();
-        entries
-            .try_reserve_exact(ground.entries.len())
-            .map_err(|_| SharedDropError::Allocation)?;
-        for value in &ground.entries {
-            entries.push(GroundItem {
-                id: value.id,
-                position: value.position,
-                stack: restore_stack(value.stack).map_err(SharedDropError::Stack)?,
-                available_at: value.available_at,
-            });
-        }
-        let snapshot = GroundItemsSnapshot {
-            revision: ground.revision,
-            tick: ground.tick,
-            next_id: ground.next_id,
-            entries,
-        };
-        let maximum_count = u64::try_from(checkpoint_limits().maximum_ground_items)
-            .map_err(|_| SharedDropError::Overflow)?
-            .checked_mul(u64::from(stack_limit))
-            .ok_or(SharedDropError::Overflow)?;
-        let mut temporary = GroundItems::from_snapshot(
-            &snapshot,
-            checkpoint_limits().maximum_ground_items,
-            maximum_count,
-        )
-        .map_err(SharedDropError::Ground)?;
-        let change = temporary
-            .prepare_spawn(snapshot.revision, position, extraction.removed(), 40)
-            .map_err(SharedDropError::Ground)?
-            .commit();
-        let item = match change {
+        let revision = ground.revision();
+        let next_id = ground.next_id();
+        let tick = ground.tick();
+        let ground = ground
+            .prepare_spawn(revision, position, extraction.removed(), 40)
+            .map_err(SharedDropError::Ground)?;
+        // prepare_spawn has already checked these successors in its original
+        // error order; retain checked arithmetic for the stored preview too.
+        let next_revision = revision.checked_add(1).ok_or(SharedDropError::Overflow)?;
+        let next_id = next_id.checked_add(1).ok_or(SharedDropError::Overflow)?;
+        let item = match ground.change() {
             GroundChange::Spawned(item) => item,
             _ => return Err(SharedDropError::Shape),
         };
-        let spawned = temporary.try_snapshot().map_err(SharedDropError::Ground)?;
-        let mut stored = Vec::new();
-        stored
-            .try_reserve_exact(spawned.entries.len())
-            .map_err(|_| SharedDropError::Allocation)?;
-        for value in spawned.entries {
-            stored.push(StoredGroundItem {
-                id: value.id,
-                position: value.position,
-                stack: stored_stack(value.stack),
-                available_at: value.available_at,
-            });
-        }
-        let next_ground = StoredGroundState {
-            revision: spawned.revision,
-            tick: spawned.tick,
-            next_id: spawned.next_id,
-            entries: stored,
-        };
+        let next_ground =
+            shared_live_ground::capture_entries(ground.preview(), next_revision, tick, next_id)
+                .map_err(|error| match error {
+                    SharedCheckpointError::Allocation => SharedDropError::Allocation,
+                    _ => SharedDropError::Snapshot(error),
+                })?;
         let mut next_ledger = *ledger;
         next_ledger.revision = next_ledger
             .revision
@@ -1220,7 +1189,7 @@ impl SharedAlphaOwner {
                 actor.inventory,
                 target.cursor.cursor(),
                 target.cursor.revision(),
-                self.ground.tick,
+                self.ground.tick(),
             ) {
                 Ok(step) => step,
                 Err(error) if error.permits_resync() => {
@@ -1570,17 +1539,7 @@ impl SharedAlphaOwner {
                 stack_limit: saved.profile.stack_limit,
                 protected,
             };
-            let mut entries = Vec::new();
-            entries
-                .try_reserve_exact(saved.ground.entries.len())
-                .map_err(|_| SharedResumeError::Allocation)?;
-            entries.extend_from_slice(&saved.ground.entries);
-            let ground = StoredGroundState {
-                revision: saved.ground.revision,
-                tick: saved.ground.tick,
-                next_id: saved.ground.next_id,
-                entries,
-            };
+            let ground = shared_live_ground::restore_ground(&saved.ground, profile.stack_limit)?;
             Ok((
                 world,
                 actors,
@@ -1609,6 +1568,7 @@ impl SharedAlphaOwner {
             table,
             table_owner,
             ground,
+            committed: None,
             mode,
             unresolved: None,
             association_generation: 0,
@@ -1660,6 +1620,7 @@ impl SharedAlphaOwner {
                 .view(player.actor)
                 .map_err(|_| SharedCheckpointError::Shape)?;
             players[index] = Some(PlayerStamp {
+                identity: player.identity,
                 actor: player.actor,
                 revision: view.revision,
                 menu_revision: player.cursor.revision(),
@@ -1673,9 +1634,10 @@ impl SharedAlphaOwner {
             actors_revision: self.actors.change_revision(),
             players,
             ledger_revision: self.ledger.revision,
-            ground_revision: self.ground.revision,
-            ground_tick: self.ground.tick,
-            ground_next_id: self.ground.next_id,
+            ledger: self.ledger,
+            ground_revision: self.ground.revision(),
+            ground_tick: self.ground.tick(),
+            ground_next_id: self.ground.next_id(),
             table: self.table,
             table_owner: self.table_owner,
         })
@@ -1743,11 +1705,7 @@ impl SharedAlphaOwner {
             stack_limit: self.profile.stack_limit,
             protected,
         };
-        let mut ground_entries = Vec::new();
-        ground_entries
-            .try_reserve_exact(self.ground.entries.len())
-            .map_err(|_| SharedCheckpointError::Allocation)?;
-        ground_entries.extend_from_slice(&self.ground.entries);
+        let ground = shared_live_ground::capture_ground(&self.ground)?;
         let candidate = SharedAlphaRecord {
             playable: PlayableRecord {
                 world_id: self.bundle.record().playable.world_id,
@@ -1761,12 +1719,7 @@ impl SharedAlphaOwner {
             ledger: self.ledger,
             table: self.table,
             table_owner: self.table_owner,
-            ground: StoredGroundState {
-                revision: self.ground.revision,
-                tick: self.ground.tick,
-                next_id: self.ground.next_id,
-                entries: ground_entries,
-            },
+            ground,
         };
         validate_shared_alpha_record(&candidate, limits).map_err(SharedCheckpointError::Record)?;
         Ok(candidate)
@@ -2456,4 +2409,7 @@ mod bundle_integration_tests {
     include!("shared_alpha_v2_bridge_tests.rs");
     include!("shared_alpha_peer_tests.rs");
     include!("shared_motion_tests.rs");
+    include!("shared_live_ground_tests.rs");
+    #[cfg(feature = "shared-snapshot-renderer")]
+    include!("shared_guarded_plan_tests.rs");
 }

@@ -222,6 +222,8 @@ pub struct PreparedSharedInitialBatch<'a> {
 #[must_use = "dropping this guard leaves the owner and queue unchanged"]
 pub struct PreparedV2LoadingGuard<'a> {
     owner: &'a mut SharedAlphaOwner,
+    committed: SharedCommittedEpoch,
+    snapshot: SharedAlphaRecord,
     player: HostPlayerKey,
     motion: shared_motion::SharedMotionStamp,
     packets: InitialLoadingPackets,
@@ -229,6 +231,7 @@ pub struct PreparedV2LoadingGuard<'a> {
 }
 /// Owner-retained model-only hold. It neither witnesses exposure nor settles output.
 pub(super) struct V2CutoverHold {
+    committed: SharedCommittedEpoch,
     owner: u64,
     player: HostPlayerKey,
     association_generation: u64,
@@ -272,6 +275,123 @@ impl GuardedV2LoadingFacts<'_> {
 pub struct PreparedV2InitialCorrection<'a> {
     _prepared: crate::teleport_pending::PreparedTeleport<'a>,
 }
+
+/// Complete staged plan retaining the actual correction's exclusive guard
+/// borrow. There is no detach, commit, transport or acknowledgement operation.
+#[cfg(feature = "shared-snapshot-renderer")]
+#[must_use = "drop preserves actual heads, correction and owner state"]
+pub struct GuardedInitialPlan<'a> {
+    _correction: PreparedV2InitialCorrection<'a>,
+    plan: crate::shared_initial_plan::InitialPlan,
+}
+#[cfg(feature = "shared-snapshot-renderer")]
+impl GuardedInitialPlan<'_> {
+    pub fn frame_count(&self) -> usize {
+        self.plan.frames().len()
+    }
+    pub fn framed_bytes(&self) -> usize {
+        self.plan.framed_bytes()
+    }
+    pub fn remaining_credits(&self) -> crate::section_projection::ProjectionCredits {
+        self.plan.remaining_credits()
+    }
+    #[cfg(test)]
+    pub(super) fn frames_for_test(&self) -> &[Vec<u8>] {
+        self.plan.frames()
+    }
+}
+
+#[cfg(feature = "shared-snapshot-renderer")]
+impl PreparedV2LoadingGuard<'_> {
+    /// Structural source preparation only. Registry qualification and all
+    /// physical output/cutover gates remain independently held.
+    pub fn prepare_initial_plan(
+        &mut self,
+        bindings: &crate::survival_projection::FiniteSurvivalBindings,
+        limits: crate::shared_initial_plan::InitialPlanLimits,
+        credits: crate::section_projection::ProjectionCredits,
+    ) -> Result<GuardedInitialPlan<'_>, crate::shared_initial_plan::InitialPlanError> {
+        use crate::shared_initial_plan::{
+            InitialPlanError as E, InitialPlanInputs, build_initial_plan,
+        };
+        self.owner
+            .validate_committed_epoch(&self.committed)
+            .map_err(|error| E::Owner(SharedOperationError::Snapshot(error)))?;
+        let peer = self
+            .owner
+            .players
+            .iter()
+            .find(|p| p.identity == self.player)
+            .and_then(|p| p.peer.as_ref())
+            .ok_or(E::Owner(SharedOperationError::Stale))?;
+        let profile = bindings.profile();
+        let items = profile.items();
+        if [
+            items.log.0,
+            items.planks.0,
+            items.stick.0,
+            items.table.0,
+            items.cobblestone.0,
+            items.wooden_pickaxe.0,
+            items.stone_pickaxe.0,
+        ] != self.owner.profile.items
+            || profile.states() != self.owner.profile.states
+            || [
+                profile.rules().wooden_durability(),
+                profile.rules().stone_durability(),
+            ] != self.owner.profile.tool_durability
+            || profile.stack_limit() != self.owner.profile.stack_limit
+            || !profile.protected_solids().into_iter().flatten().eq(self
+                .owner
+                .profile
+                .protected
+                .iter()
+                .copied())
+            || bindings.wire_items() != peer.loading_wire_items()
+        {
+            return Err(E::Owner(SharedOperationError::Mapping));
+        }
+        let entity_id = peer.player_entity();
+        let SharedOwnerBundle::V2(bundle) = &self.owner.bundle else {
+            return Err(E::Owner(SharedOperationError::Stale));
+        };
+        let permit = self
+            .owner
+            .players
+            .iter_mut()
+            .find(|p| p.identity == self.player)
+            .and_then(|p| p.v2_loading_permit.as_mut())
+            .ok_or(E::Owner(SharedOperationError::Stale))?;
+        let prepared = permit
+            .initial_teleport
+            .stage_motion_new(
+                self.motion.stamp,
+                self.initial_session_look,
+                self.motion.actor_revision,
+                self.motion.world_revision,
+            )
+            .map_err(|error| E::Owner(SharedOperationError::Teleport(error)))?;
+        let plan = build_initial_plan(
+            InitialPlanInputs {
+                maximum_players: i32::try_from(MAX_PLAYERS).map_err(|_| E::Context)?,
+                world: &self.snapshot.playable.world,
+                policy: &bundle.record().policy,
+                entity_id,
+                heads: self.packets.as_slice(),
+                correction: prepared.pending(),
+                bindings,
+            },
+            limits,
+            credits,
+        )?;
+        Ok(GuardedInitialPlan {
+            _correction: PreparedV2InitialCorrection {
+                _prepared: prepared,
+            },
+            plan,
+        })
+    }
+}
 #[cfg(test)]
 impl PreparedV2InitialCorrection<'_> {
     pub(super) fn candidate_for_test(&self) -> crate::teleport_pending::PendingTeleport {
@@ -285,6 +405,9 @@ impl PreparedV2LoadingGuard<'_> {
     pub fn prepare_initial_correction(
         &mut self,
     ) -> Result<PreparedV2InitialCorrection<'_>, SharedOperationError> {
+        self.owner
+            .validate_committed_epoch(&self.committed)
+            .map_err(SharedOperationError::Snapshot)?;
         let permit = self
             .owner
             .players
@@ -309,6 +432,9 @@ impl PreparedV2LoadingGuard<'_> {
     /// Read structural facts only while this guard retains the same owner.
     /// This does not qualify registry identifiers or authorize an encoder.
     pub fn facts(&self) -> Result<GuardedV2LoadingFacts<'_>, SharedOperationError> {
+        self.owner
+            .validate_committed_epoch(&self.committed)
+            .map_err(SharedOperationError::Snapshot)?;
         let SharedOwnerBundle::V2(bundle) = &self.owner.bundle else {
             return Err(SharedOperationError::Stale);
         };
@@ -320,7 +446,7 @@ impl PreparedV2LoadingGuard<'_> {
             .and_then(|p| p.peer.as_ref())
             .ok_or(SharedOperationError::Stale)?;
         Ok(GuardedV2LoadingFacts {
-            world: &bundle.record().record.playable.world,
+            world: &self.snapshot.playable.world,
             policy: &bundle.record().policy,
             entity_id: peer.player_entity(),
         })
@@ -1063,6 +1189,12 @@ impl SharedAlphaOwner {
         let motion = self
             .read_v2_motion_stamp(handle.player)
             .map_err(|_| SharedOperationError::Stale)?;
+        let committed = self
+            .committed_epoch()
+            .map_err(SharedOperationError::Snapshot)?;
+        let snapshot = self.snapshot().map_err(SharedOperationError::Snapshot)?;
+        self.validate_committed_epoch(&committed)
+            .map_err(SharedOperationError::Snapshot)?;
         let packets = self
             .players
             .iter()
@@ -1071,6 +1203,8 @@ impl SharedAlphaOwner {
             .and_then(SharedPeerProtocol::initial_loading_packets)
             .ok_or(SharedOperationError::Stale)?;
         if let Some(hold) = &self.v2_cutover_hold {
+            self.validate_committed_epoch(&hold.committed)
+                .map_err(SharedOperationError::Snapshot)?;
             if hold.owner != handle.owner
                 || hold.player != handle.player
                 || hold.association_generation != handle.generation
@@ -1091,6 +1225,8 @@ impl SharedAlphaOwner {
         }
         Ok(PreparedV2LoadingGuard {
             owner: self,
+            committed,
+            snapshot,
             player: handle.player,
             motion,
             packets,
@@ -1110,6 +1246,7 @@ impl SharedAlphaOwner {
         }
         let guard = self.prepare_v2_loading_guard(handle)?;
         let held = V2CutoverHold {
+            committed: guard.committed,
             owner: handle.owner,
             player: handle.player,
             association_generation: handle.generation,
@@ -1720,7 +1857,7 @@ impl SharedAlphaOwner {
         } else {
             Err(SharedPeerRefusal::UnsupportedSlot)
         };
-        let tick = self.ground.tick;
+        let tick = self.ground.tick();
         let resident = self
             .players
             .iter_mut()

@@ -2590,7 +2590,7 @@ fn declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic() -> R
     let mut permit = owner
         .reserve_resident(&mut issuer, declare(matched, 512))
         .map_err(|e| format!("{e:?}"))?;
-    assert_eq!(owner.ground.tick, 9);
+    assert_eq!(owner.ground.tick(), 9);
     match owner.players[1].tracking.as_ref() {
         Some(crate::action_tracking::ActionTracking::Resource(progress)) => {
             assert_eq!(progress.profile().material(), states[2]);
@@ -2646,7 +2646,7 @@ fn declared_controlled_tracker_is_profile_bound_and_reservation_is_atomic() -> R
     assert_eq!(carried.wear().map(|wear| wear.damage()), Some(2));
     assert!(applied.into_inventory().is_some());
     assert_eq!(owner.players[1].motion.revision, 8);
-    assert_eq!(owner.ground.tick, 9);
+    assert_eq!(owner.ground.tick(), 9);
     assert!(
         owner
             .pop_output(&mut permit)

@@ -89,8 +89,8 @@ impl SharedAlphaOwner {
             || self.world.persisted_generation() != Some(state.generation)
             || self.actors.persisted_generation() != Some(state.generation)
             || self.world.revision() != state.world_revision
-            || self.ground.tick != state.ground_tick
-            || self.ground != bundle.record().record.ground
+            || self.ground.tick() != state.ground_tick
+            || self.committed_epoch().is_err()
         {
             return Err(SharedMotionRestoreError::Stale);
         }
@@ -111,22 +111,8 @@ impl SharedAlphaOwner {
             .map_err(SharedMotionRestoreError::Actor)?;
         let slot =
             u32::try_from(retained.actor.slot()).map_err(|_| SharedMotionRestoreError::Shape)?;
-        let saved = bundle.record();
-        let tick = saved
-            .resident_ticks
-            .iter()
-            .find(|entry| entry.identity == player.0 && entry.actor_slot == slot)
-            .ok_or(SharedMotionRestoreError::Shape)?;
         if live.actor != retained.actor
             || actor.revision != live.motion.revision
-            || retained.motion.tick() != tick.tick
-            || saved
-                .record
-                .playable
-                .motions
-                .iter()
-                .find(|entry| entry.slot == slot)
-                != Some(&live.motion)
             || crate::motion_checkpoint::capture_motion(slot, actor.revision, &retained.motion)
                 != live.motion
             || motion_cell(
@@ -219,7 +205,7 @@ impl SharedAlphaOwner {
                 .iter()
                 .find(|tick| tick.identity == player.identity.0 && tick.actor_slot == slot)
                 .ok_or(SharedMotionRestoreError::Shape)?;
-            if tick.tick > self.ground.tick {
+            if tick.tick > self.ground.tick() {
                 return Err(SharedMotionRestoreError::Shape);
             }
             let actor = self
@@ -261,14 +247,19 @@ impl SharedAlphaOwner {
                 motion,
             });
         }
-        self.v2_motion = Some(SharedV2Motion {
+        let restored = SharedV2Motion {
             generation: bundle.generation(),
             world_revision: self.world.revision(),
-            ground_tick: self.ground.tick,
+            ground_tick: self.ground.tick(),
             context,
             geometry,
             residents,
-        });
+        };
+        let committed = self
+            .seed_committed_epoch(&restored)
+            .map_err(SharedMotionRestoreError::Snapshot)?;
+        self.v2_motion = Some(restored);
+        self.committed = Some(committed);
         Ok(())
     }
 }

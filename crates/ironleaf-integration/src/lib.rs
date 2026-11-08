@@ -57,6 +57,8 @@ pub mod session_queue;
 pub mod shared_fresh_initializer;
 pub mod shared_fresh_initializer_v2;
 pub mod shared_fresh_yard;
+#[cfg(feature = "shared-snapshot-renderer")]
+pub mod shared_initial_plan;
 pub mod survival_projection;
 pub mod survival_slice;
 pub mod teleport_pending;
