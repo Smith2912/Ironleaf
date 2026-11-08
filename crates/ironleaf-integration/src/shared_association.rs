@@ -146,8 +146,17 @@ impl SharedAlphaOwner {
         let SharedOwnerBundle::V2(bundle) = &self.bundle else {
             return Err(AssociationError::Frozen);
         };
+        let committed = self
+            .committed_epoch()
+            .map_err(|_| AssociationError::Stale)?;
         let snapshot = self.snapshot().map_err(|_| AssociationError::Stale)?;
-        if snapshot != bundle.record().record {
+        self.validate_committed_epoch(&committed)
+            .map_err(|_| AssociationError::Stale)?;
+        // A clean owner must still reproduce its exact retained baseline.
+        // A dirty owner is accepted only through its actual committed tuple
+        // and the complete ledger-validated snapshot above, never by dropping
+        // baseline equality without a replacement provenance check.
+        if !committed.is_dirty() && snapshot != bundle.record().record {
             return Err(AssociationError::Stale);
         }
         bundle
