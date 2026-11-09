@@ -1,6 +1,6 @@
 {
-  "source": "5d818010713a12f88db7a06a5e4943e6b2e04d46",
-  "tree": "bd2c19996faf78d0134ac2bea7e85ae08cf147bb",
+  "source": "2a03f89a3e2f15abd44f388712038456a8c1d12c",
+  "tree": "39a0cc739470dd43dd449a99623abf0fbb477d53",
   "entries": [
     {
       "path": ".dockerignore",
@@ -196,7 +196,7 @@
     },
     {
       "path": "crates/ironleaf-host/src/shared_loading_transfer.rs",
-      "sha256": "26891059bb83b46b8e0dd6ad1acf78ae6cdaf8f939e9b94d87792bbc144be223"
+      "sha256": "406d57028338798201cdd897ee84f54aa888e83fc0942a1d49cdf2f976d9fa5d"
     },
     {
       "path": "crates/ironleaf-host/src/shared_loading_transfer_tests.rs",
@@ -1604,7 +1604,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/config.rs",
-      "sha256": "d955b7d123997e0cb024240e8041b1f860d225ad0b040a6b88b8a64edf12dbd6"
+      "sha256": "8568cb1196859aa56c0a4fc3d2c6e53303d4b8da5e5ac57bd11c2c8281d1d8d3"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/controlled_alpha_worker.rs",
@@ -1656,7 +1656,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/launch.rs",
-      "sha256": "03f77693608af65b355c5964962881ea9853ec931abb35e18732b7e8327b7ca7"
+      "sha256": "03f8e4de0c3c2305b9ef4c48d323e181174a262483fb231fb4f33454dedddd16"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/lib.rs",
@@ -1664,7 +1664,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/main.rs",
-      "sha256": "35d53bcb334efa58ea225a5841ed6a3e3339fda4fefb548d0a813daee665e131"
+      "sha256": "53dd5f95e1613c945bde8dfb58e168780559ef2a7a2ed5ee54d98fb0f55bd12f"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/native_output_custody.rs",
@@ -1740,7 +1740,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_loop.rs",
-      "sha256": "422b57f1c63995a3e3f759d8cae2a3379a68f58ce5277cfd2542f0ca12a9ded0"
+      "sha256": "96465b16218655755bc5af634c8bec46ce1440c9402821d7f5bbdf1ebbd631b5"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_loop_borrowed_tests.rs",
@@ -1764,7 +1764,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/shared_frontend.rs",
-      "sha256": "351e7cf8147275e782e747c2908b5c7b46f774b65edb796ebfcaab9ef5114446"
+      "sha256": "3f924eb7c805db9cad5424380420b22925fc130dfe09661b92d7e6939476785c"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/shared_play_terminal.rs",

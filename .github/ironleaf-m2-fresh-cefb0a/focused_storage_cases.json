@@ -1,7 +1,7 @@
 {
   "profile": "native-storage-v1",
-  "source": "5d818010713a12f88db7a06a5e4943e6b2e04d46",
-  "tree": "bd2c19996faf78d0134ac2bea7e85ae08cf147bb",
+  "source": "2a03f89a3e2f15abd44f388712038456a8c1d12c",
+  "tree": "39a0cc739470dd43dd449a99623abf0fbb477d53",
   "cases": [
     {
       "package": "ironleaf-playtest-host",
@@ -386,6 +386,39 @@
       ],
       "exe": "ironleaf_playtest_host",
       "case": "session_loop::admission_preparation_tests::development_stop_in_configuration_closes_without_io_and_preserves_prior_refusal",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "launch::shared_selection_tests::alpha30_requires_explicit_shared_resume_and_preserves_fixed_caps",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "shared_frontend::tests::original_deadlines_preserve_selected_window_and_reject_overflow",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_loop::admission_preparation_tests::original_pre_auth_plan_binding_preserves_both_policy_windows_without_admission",
       "manifest": "Cargo.toml"
     }
   ]
