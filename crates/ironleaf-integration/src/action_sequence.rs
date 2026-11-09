@@ -198,6 +198,30 @@ impl ActionSequence {
             },
         })
     }
+    /// Only the actual shared prepared pickup may advance a retained attempt.
+    /// This preserves sequence/ACK state and cannot refresh from caller revisions.
+    pub(crate) fn stage_shared_pickup_rebase<'a>(
+        &'a mut self,
+        expected: BreakAttempt,
+        pickup: &crate::shared_alpha_owner::SharedV2PickupCapability<'_, '_>,
+    ) -> Result<PreparedPickupAttempt<'a>, SequenceError> {
+        let report = pickup.report();
+        if self.attempt != Some(expected)
+            || !pickup.valid_decrement()
+            || expected.world_revision != pickup.world_revision()
+            || expected.actor_revision.checked_add(1) != Some(report.revision)
+            || report.accepted == 0
+        {
+            return Err(SequenceError::RevisionMismatch);
+        }
+        Ok(PreparedPickupAttempt {
+            owner: self,
+            next: BreakAttempt {
+                actor_revision: report.revision,
+                ..expected
+            },
+        })
+    }
     /// Trusted completion of an already-received finish. This cannot advance a
     /// client sequence or mint another receipt; the original attempt must match.
     pub(crate) fn stage_completion(

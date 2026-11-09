@@ -533,6 +533,27 @@ impl PacketPlan {
         plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
         Ok(plan)
     }
+    /// Same owned ground debit for a subscriber, without collector inventory.
+    pub(crate) fn observed_pickup(ground: PickupGround) -> Result<Self, PlanError> {
+        let mut plan = Self::new();
+        plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
+        match ground {
+            PickupGround::Remaining { id, stack } => {
+                plan.put_ground(GroundDelta::Remaining { id, stack })?
+            }
+            PickupGround::Collected {
+                id,
+                collector,
+                amount,
+            } => plan.put_ground(GroundDelta::Collected {
+                id,
+                collector,
+                amount,
+            })?,
+        }
+        plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
+        Ok(plan)
+    }
     /// Inventory is present precisely when the original tool-update branch is used.
     pub(crate) fn harvest(
         block: BlockProjection,

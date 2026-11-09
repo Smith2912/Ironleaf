@@ -548,7 +548,7 @@ fn actual_24_and_recovery_25_frame_producers_reach_same_core_model_activation() 
                 assert!(owner.activate_v2_play(&mut handle).is_err());
             }
         }
-        let permit = owner.activate_v2_play(&mut handle).map_err(show)?;
+        let mut permit = owner.activate_v2_play(&mut handle).map_err(show)?;
         assert!(handle.is_none());
         let motion = owner.v2_play_motion(&permit).map_err(show)?;
         assert_eq!(
@@ -566,6 +566,105 @@ fn actual_24_and_recovery_25_frame_producers_reach_same_core_model_activation() 
         assert_eq!(snapshot(&mut owner)?, before);
         // Use the same correlated control owner and retained packet API that C
         // invokes in both pre-activation and operational keepalive branches.
+        // One actual model group step produces credit; this does not qualify
+        // elapsed time or execute the concrete native group scheduler.
+        let source_tick = owner.v2_group_tick().map_err(show)?;
+        // Scripted scheduler times, actual model guards and same I/O core. This
+        // qualifies owed-step accounting, not real elapsed/native authority.
+        let mut driver =
+            crate::tick_scheduler::SessionTickDriver::new(0, 1_000_000_000, 50_000_000)
+                .map_err(show)?;
+        assert!(matches!(
+            driver.poll(0, true, source_tick).map_err(show)?,
+            crate::tick_scheduler::TickDecision::Wait { .. }
+        ));
+        let due = driver.poll(50_000_000, true, source_tick).map_err(show)?;
+        assert!(matches!(due, crate::tick_scheduler::TickDecision::Ready(_)));
+        if !recovery {
+            owner.resync_v2_item_inventory(&permit).map_err(show)?;
+            let queued = snapshot(&mut owner)?;
+            assert!(matches!(
+                owner
+                    .prepare_v2_group_motion(
+                        &[&permit],
+                        [ironleaf_integration::shared_alpha_owner::SharedGroupMotionInput::default(
+                        ); 2]
+                    )
+                    .map_err(show)?
+                    .prepare_outputs([None; 2]),
+                Err(
+                    ironleaf_integration::shared_alpha_owner::SharedPlayError::Owner(
+                        ironleaf_integration::shared_alpha_owner::SharedOperationError::Busy
+                    )
+                )
+            ));
+            assert_eq!(snapshot(&mut owner)?, queued);
+            assert_eq!(owner.v2_group_tick().map_err(show)?, source_tick);
+            assert_eq!(
+                driver.poll(50_000_000, true, source_tick).map_err(show)?,
+                due
+            );
+            assert_eq!(driver.counters().committed, 0);
+            let mut drained = false;
+            for _ in 0..512 {
+                if let Some((offset, length, fault)) = done.shared_output_position() {
+                    assert!(!fault);
+                    if offset == length {
+                        done.handoff_shared_output(|receipt| {
+                            owner.complete_v2_output(&permit, receipt)
+                        })
+                        .map_err(show)?;
+                    } else {
+                        done.poll_shared_output().map_err(show)?;
+                    }
+                } else if let Some(prepared) = owner.prepare_output(&mut permit).map_err(show)? {
+                    done.queue_shared_output(prepared)
+                        .map_err(|(error, _guard)| show(error))?;
+                } else {
+                    drained = true;
+                    break;
+                }
+            }
+            assert!(drained);
+            assert_eq!(
+                driver.poll(50_000_000, true, source_tick).map_err(show)?,
+                due
+            );
+        }
+        let mut motion_commit = Some(
+            owner
+                .prepare_v2_group_motion(
+                    &[&permit],
+                    [ironleaf_integration::shared_alpha_owner::SharedGroupMotionInput::default();
+                        2],
+                )
+                .map_err(show)?
+                .prepare_outputs([None; 2])
+                .map_err(show)?
+                .commit(),
+        );
+        let mut item_credit = Some(
+            owner
+                .finish_v2_group_motion_with_item_credit(&mut motion_commit)
+                .map_err(show)?,
+        );
+        assert!(motion_commit.is_none());
+        assert_eq!(owner.v2_group_tick().map_err(show)?, source_tick + 1);
+        assert!(matches!(
+            driver
+                .poll(50_000_000, true, source_tick + 1)
+                .map_err(show)?,
+            crate::tick_scheduler::TickDecision::Wait { .. }
+        ));
+        assert_eq!(driver.counters().committed, 1);
+        assert_eq!(driver.counters().pending, 0);
+        let after_earned = snapshot(&mut owner)?;
+        owner
+            .check_v2_item_credit(
+                item_credit.as_ref().ok_or("actual earned credit")?,
+                &[&permit],
+            )
+            .map_err(show)?;
         assert!(matches!(
             done.consume_keepalive(),
             Err(DiagnosticError::EarlyControl)
@@ -596,6 +695,26 @@ fn actual_24_and_recovery_25_frame_producers_reach_same_core_model_activation() 
         );
         done.consume_keepalive().map_err(show)?;
         assert!(done.packet().map_err(show)?.is_none());
+        assert!(item_credit.is_some());
+        assert_eq!(owner.v2_group_tick().map_err(show)?, source_tick + 1);
+        assert_eq!(snapshot(&mut owner)?, after_earned);
+        owner
+            .check_v2_item_credit(
+                item_credit
+                    .as_ref()
+                    .ok_or("same pending credit after heartbeat")?,
+                &[&permit],
+            )
+            .map_err(show)?;
+        let mut item_commit = Some(
+            owner
+                .prepare_v2_item_step(&mut item_credit, &[&permit])
+                .map_err(show)?
+                .commit(),
+        );
+        owner.finish_v2_item_step(&mut item_commit).map_err(show)?;
+        assert!(item_credit.is_none() && item_commit.is_none());
+        let after_item = snapshot(&mut owner)?;
         trace.borrow_mut().incoming.push_back(reply);
         done.poll_input().map_err(show)?;
         let retained = done
@@ -613,7 +732,7 @@ fn actual_24_and_recovery_25_frame_producers_reach_same_core_model_activation() 
                 .map(|(id, payload)| (id, payload.to_vec())),
             retained
         );
-        assert_eq!(snapshot(&mut owner)?, before);
+        assert_eq!(snapshot(&mut owner)?, after_item);
         drop((done, owner, permit));
         stored::remove_fixture(&root)?;
     }

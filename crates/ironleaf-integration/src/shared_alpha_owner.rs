@@ -127,6 +127,8 @@ struct PlayerCustody {
 
 #[path = "shared_association.rs"]
 mod shared_association;
+#[path = "shared_item_credit.rs"]
+mod shared_item_credit;
 #[path = "shared_live_ground.rs"]
 mod shared_live_ground;
 #[path = "shared_model_api.rs"]
@@ -135,12 +137,15 @@ mod shared_model_api;
 mod shared_motion;
 #[path = "shared_v2_checkpoint.rs"]
 mod shared_v2_checkpoint;
+#[path = "shared_v2_items.rs"]
+mod shared_v2_items;
 #[path = "shared_v2_play.rs"]
 mod shared_v2_play;
 #[path = "shared_v2_recovery.rs"]
 mod shared_v2_recovery;
 pub use crate::shared_peer_profile::SharedProjectionError;
 pub use shared_association::AssociationError;
+pub use shared_item_credit::SharedItemTickCredit;
 pub use shared_live_ground::SharedCommittedEpoch;
 #[cfg(feature = "shared-snapshot-renderer")]
 pub use shared_model_api::GuardedInitialPlan;
@@ -155,6 +160,12 @@ pub use shared_model_api::{
     SharedV2LoadingStartFailure, SharedV2MotionRestoreFailure,
 };
 pub use shared_v2_checkpoint::{PreparedSharedV2Checkpoint, SharedV2CheckpointError};
+pub use shared_v2_items::{
+    CommittedSharedItems, PreparedSharedItems, SharedItemError, SharedItemOutcome,
+};
+pub(crate) use shared_v2_items::{
+    SharedDropPreview, SharedGroundVisibilityPreview, SharedPickupPreview, SharedV2PickupCapability,
+};
 pub(crate) use shared_v2_play::SharedMotionWitness;
 pub use shared_v2_play::{
     CommittedSharedGroupMotion, SharedDigOutcome, SharedGroupMotionInput, SharedPlayError,
@@ -2447,4 +2458,8 @@ mod bundle_integration_tests {
     include!("shared_v2_activation_tests.rs");
     #[cfg(feature = "shared-snapshot-renderer")]
     include!("shared_guarded_plan_tests.rs");
+    #[cfg(feature = "shared-snapshot-renderer")]
+    include!("shared_v2_items_tests.rs");
+    #[cfg(feature = "shared-snapshot-renderer")]
+    include!("shared_item_credit_tests.rs");
 }

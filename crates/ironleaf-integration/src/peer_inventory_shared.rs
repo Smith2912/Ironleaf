@@ -210,14 +210,13 @@ pub(crate) struct SharedDropInitiator<'a> {
     pub(crate) candidate: &'a Inventory,
     pub(crate) cursor: Option<Stack>,
 }
-#[cfg(test)]
+#[must_use = "retain beside the actual model preparation, or drop unchanged"]
 pub(crate) struct PreparedSharedDropOutput<'a> {
     peer: &'a mut PeerState,
     visibility: PreparedVisibility<'a>,
     plan: crate::peer_publication::PacketPlan,
     inventory: Option<(InventoryClickHistory, i32)>,
 }
-#[cfg(test)]
 impl PreparedSharedDropOutput<'_> {
     pub(crate) fn commit(self) {
         self.visibility.commit();
@@ -226,6 +225,30 @@ impl PreparedSharedDropOutput<'_> {
             self.peer.inventory_state = state;
         }
         // Match the original nonempty publication discipline for each peer.
+        self.peer.inventory_drag = None;
+        let packets = self.plan.packets();
+        self.peer.outbox[..packets.len()].copy_from_slice(packets);
+        self.peer.queued = packets.len();
+    }
+}
+/// Complete item output and visibility transition for one actual recipient.
+/// The model transaction retains every recipient guard until all can commit.
+#[must_use = "retain beside the actual model preparation, or drop unchanged"]
+pub(crate) struct PreparedSharedItemOutput<'a> {
+    peer: &'a mut PeerState,
+    visibility: Option<PreparedVisibility<'a>>,
+    plan: crate::peer_publication::PacketPlan,
+    inventory_state: Option<i32>,
+}
+impl PreparedSharedItemOutput<'_> {
+    pub(crate) fn commit(self) {
+        if let Some(visibility) = self.visibility {
+            visibility.commit();
+        }
+        if let Some(state) = self.inventory_state {
+            self.peer.inventory_state = state;
+            *self.peer.inventory_clicks = InventoryClickHistory::EMPTY;
+        }
         self.peer.inventory_drag = None;
         let packets = self.plan.packets();
         self.peer.outbox[..packets.len()].copy_from_slice(packets);
@@ -906,6 +929,273 @@ impl SharedPeerProtocol {
     pub(crate) fn player_entity(&self) -> i32 {
         self.visible.player_entity()
     }
+    /// Read-only scheduling against this actual peer association. A positive
+    /// answer means a complete spawn plan was already committed to its queue.
+    pub(crate) fn item_visible(&self, generation: u64, id: u64) -> Result<bool, SharedPeerError> {
+        if generation != self.generation {
+            return Err(SharedPeerError::StaleGeneration);
+        }
+        self.visible
+            .identity(id)
+            .map_err(|_| SharedPeerError::Mapping)?;
+        Ok(self.visible.contains(id))
+    }
+
+    pub(crate) fn prepare_shared_selected_drop<'a>(
+        &'a mut self,
+        generation: u64,
+        preview: &crate::shared_alpha_owner::SharedDropPreview<'_>,
+    ) -> Result<PreparedSharedDropOutput<'a>, SharedPeerError> {
+        self.prepare_item_output(generation)?;
+        if self.recovery_blocked()?
+            || preview.collector_entity() != self.player_entity()
+            || !preview
+                .resident_entities()
+                .contains(&preview.collector_entity())
+        {
+            return Err(SharedPeerError::Mapping);
+        }
+        self.prepare_spawn_output(
+            preview.item(),
+            preview.resident_entities(),
+            Some((preview.inventory(), preview.cursor())),
+        )
+    }
+
+    pub(crate) fn prepare_shared_observed_drop<'a>(
+        &'a mut self,
+        generation: u64,
+        preview: &crate::shared_alpha_owner::SharedDropPreview<'_>,
+    ) -> Result<PreparedSharedDropOutput<'a>, SharedPeerError> {
+        self.prepare_item_output(generation)?;
+        if preview.collector_entity() == self.player_entity()
+            || !preview
+                .resident_entities()
+                .contains(&preview.collector_entity())
+        {
+            return Err(SharedPeerError::Mapping);
+        }
+        self.prepare_spawn_output(preview.item(), preview.resident_entities(), None)
+    }
+
+    /// Earned-step catchup reads one actual retained entry. No constructor or
+    /// scheduler read can insert visibility without this owned output guard.
+    pub(crate) fn prepare_shared_ground_visibility<'a>(
+        &'a mut self,
+        generation: u64,
+        preview: &crate::shared_alpha_owner::SharedGroundVisibilityPreview<'_>,
+        index: usize,
+    ) -> Result<PreparedSharedDropOutput<'a>, SharedPeerError> {
+        self.prepare_item_output(generation)?;
+        let item = preview
+            .items()
+            .get(index)
+            .copied()
+            .ok_or(SharedPeerError::Mapping)?;
+        self.prepare_spawn_output(item, preview.resident_entities(), None)
+    }
+
+    pub(crate) fn prepare_shared_pickup_collector<'a>(
+        &'a mut self,
+        generation: u64,
+        preview: &crate::shared_alpha_owner::SharedPickupPreview<'_>,
+    ) -> Result<PreparedSharedItemOutput<'a>, SharedPeerError> {
+        self.prepare_item_output(generation)?;
+        if self.recovery_blocked()? || preview.collector_entity() != self.player_entity() {
+            return Err(SharedPeerError::Mapping);
+        }
+        self.prepare_pickup_output(
+            preview.report(),
+            preview.collector_entity(),
+            preview.resident_entities(),
+            Some((preview.inventory(), preview.cursor())),
+        )
+    }
+
+    pub(crate) fn prepare_shared_pickup_observer<'a>(
+        &'a mut self,
+        generation: u64,
+        preview: &crate::shared_alpha_owner::SharedPickupPreview<'_>,
+    ) -> Result<PreparedSharedItemOutput<'a>, SharedPeerError> {
+        self.prepare_item_output(generation)?;
+        if preview.collector_entity() == self.player_entity() {
+            return Err(SharedPeerError::Mapping);
+        }
+        // Deliberately no inventory/cursor projection on the observer branch.
+        self.prepare_pickup_output(
+            preview.report(),
+            preview.collector_entity(),
+            preview.resident_entities(),
+            None,
+        )
+    }
+
+    fn prepare_item_output(&self, generation: u64) -> Result<(), SharedPeerError> {
+        if generation != self.generation {
+            return Err(SharedPeerError::StaleGeneration);
+        }
+        if self.state.queued != 0 {
+            return Err(SharedPeerError::Busy);
+        }
+        self.output_position()
+            .ok_or(SharedPeerError::CounterOverflow)?;
+        Ok(())
+    }
+
+    fn project_item_spawn(
+        &self,
+        item: ironleaf_sim::ground_items::GroundItem,
+        resident_entities: &[i32],
+    ) -> Result<crate::peer_publication::SpawnProjection, SharedPeerError> {
+        let (id, uuid) = self
+            .visible
+            .identity(item.id)
+            .map_err(|_| SharedPeerError::Mapping)?;
+        if resident_entities.contains(&id) {
+            return Err(SharedPeerError::Mapping);
+        }
+        let stack = self
+            .profile
+            .project(Some(item.stack))
+            .map_err(|_| SharedPeerError::Mapping)?
+            .ok_or(SharedPeerError::Mapping)?;
+        Ok(crate::peer_publication::SpawnProjection {
+            id,
+            uuid,
+            position: [
+                f64::from(item.position.x) + 0.5,
+                f64::from(item.position.y) + 0.25,
+                f64::from(item.position.z) + 0.5,
+            ],
+            stack,
+        })
+    }
+
+    /// Internal encoding shared by the typed actual drop and catchup routes.
+    fn prepare_spawn_output<'a>(
+        &'a mut self,
+        item: ironleaf_sim::ground_items::GroundItem,
+        resident_entities: &[i32],
+        inventory: Option<(&Inventory, Option<Stack>)>,
+    ) -> Result<PreparedSharedDropOutput<'a>, SharedPeerError> {
+        self.prepare_item_output(self.generation)?;
+        let spawn = self.project_item_spawn(item, resident_entities)?;
+        let (plan, inventory) = if let Some((inventory, cursor)) = inventory {
+            let next = self
+                .state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(SharedPeerError::CounterOverflow)?;
+            let content = snapshot(&self.profile, next, inventory, cursor)?;
+            (
+                crate::peer_publication::PacketPlan::voluntary_drop(
+                    &content,
+                    Some(spawn),
+                    self.limits,
+                ),
+                Some((InventoryClickHistory::EMPTY, next)),
+            )
+        } else {
+            (
+                crate::peer_publication::PacketPlan::spawn_item(
+                    spawn.id,
+                    spawn.uuid,
+                    spawn.position,
+                    spawn.stack,
+                ),
+                None,
+            )
+        };
+        let plan = plan.map_err(|e| SharedPeerError::Publication(HostPublicationError::Plan(e)))?;
+        if plan.packets().len() > self.state.outbox.len() {
+            return Err(SharedPeerError::Mapping);
+        }
+        let visibility = self
+            .visible
+            .prepare_insert(item.id)
+            .map_err(|_| SharedPeerError::Mapping)?;
+        Ok(PreparedSharedDropOutput {
+            peer: &mut self.state,
+            visibility,
+            plan,
+            inventory,
+        })
+    }
+
+    fn prepare_pickup_output<'a>(
+        &'a mut self,
+        report: crate::ground_pickup::PickupReport,
+        collector: i32,
+        resident_entities: &[i32],
+        inventory: Option<(&Inventory, Option<Stack>)>,
+    ) -> Result<PreparedSharedItemOutput<'a>, SharedPeerError> {
+        self.prepare_item_output(self.generation)?;
+        let (id, _) = self
+            .visible
+            .identity(report.before.id)
+            .map_err(|_| SharedPeerError::Mapping)?;
+        if !self.visible.contains(report.before.id)
+            || resident_entities.contains(&id)
+            || !resident_entities.contains(&collector)
+            || report.removed.count() == 0
+        {
+            return Err(SharedPeerError::Mapping);
+        }
+        let ground = if let Some(after) = report.after {
+            if after.id != report.before.id {
+                return Err(SharedPeerError::Mapping);
+            }
+            let stack = self
+                .profile
+                .project(Some(after.stack))
+                .map_err(|_| SharedPeerError::Mapping)?
+                .ok_or(SharedPeerError::Mapping)?;
+            crate::peer_publication::PickupGround::Remaining { id, stack }
+        } else {
+            crate::peer_publication::PickupGround::Collected {
+                id,
+                collector,
+                amount: u8::try_from(report.removed.count())
+                    .map_err(|_| SharedPeerError::Mapping)?,
+            }
+        };
+        let (plan, inventory_state) = if let Some((inventory, cursor)) = inventory {
+            let next = self
+                .state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(SharedPeerError::CounterOverflow)?;
+            let content = snapshot(&self.profile, next, inventory, cursor)?;
+            (
+                crate::peer_publication::PacketPlan::pickup(&content, ground, self.limits),
+                Some(next),
+            )
+        } else {
+            (
+                crate::peer_publication::PacketPlan::observed_pickup(ground),
+                None,
+            )
+        };
+        let plan = plan.map_err(|e| SharedPeerError::Publication(HostPublicationError::Plan(e)))?;
+        if plan.packets().len() > self.state.outbox.len() {
+            return Err(SharedPeerError::Mapping);
+        }
+        let visibility = if report.after.is_none() {
+            Some(
+                self.visible
+                    .prepare_remove(report.before.id)
+                    .map_err(|_| SharedPeerError::Mapping)?,
+            )
+        } else {
+            None
+        };
+        Ok(PreparedSharedItemOutput {
+            peer: &mut self.state,
+            visibility,
+            plan,
+            inventory_state,
+        })
+    }
     #[cfg(test)]
     pub(crate) fn prepare_selection(
         &mut self,
@@ -1447,3 +1737,7 @@ fn prediction_matches(
     }
     Ok(mask == request.changed_mask)
 }
+
+#[cfg(test)]
+#[path = "shared_item_publication_tests.rs"]
+mod item_publication_tests;

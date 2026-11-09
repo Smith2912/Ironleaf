@@ -20,6 +20,7 @@ pub(super) struct SharedPlayTerminal<'a> {
     ingress: Option<SharedMotionIngress>,
     entity: i32,
     gates: [bool; 3],
+    pending_drop_refusal_resync: bool,
     close_attempted: bool,
     closed_native: Option<native_output_custody::NativeOutputState>,
     closed_resolver: Option<ironleaf_host::diagnostic_connection::HostTerminalResolver>,
@@ -156,6 +157,7 @@ impl<'a> SharedTerminalSlot<'a> {
                     ingress: None,
                     entity,
                     gates: [false; 3],
+                    pending_drop_refusal_resync: false,
                     close_attempted: false,
                     closed_native: None,
                     closed_resolver: None,
@@ -234,11 +236,15 @@ impl SharedTerminalSlot<'_> {
         owner: &mut SharedAlphaOwner,
         observers: &[&SharedResidentPermit],
         bindings: &FiniteSurvivalBindings,
+        pending_items: &mut Option<ironleaf_integration::shared_alpha_owner::CommittedSharedItems>,
     ) -> Result<DiagnosticProgress, SharedTerminalError> {
         let Some(SharedTerminalPhase::Play(terminal)) = self.phase.as_mut() else {
             return Err(SharedTerminalError::Mismatch);
         };
         terminal.check()?;
+        if pending_items.is_some() {
+            return Err(SharedTerminalError::Mismatch);
+        }
         let Some(SharedPlayIo::Completed(core)) = terminal.io.as_mut() else {
             return Err(SharedTerminalError::Mismatch);
         };
@@ -290,6 +296,28 @@ impl SharedTerminalSlot<'_> {
                 SharedPlayInput::Place(value) => owner
                     .apply_v2_placement(permit, observers, value, bindings)
                     .map_err(SharedTerminalError::Play),
+                SharedPlayInput::Action(value) if matches!(value.action, 4 | 5) => {
+                    let prepared = match owner.prepare_v2_selected_drop(permit, observers, value) {
+                        Ok(prepared) => prepared,
+                        Err(error)
+                            if matches!(error, ironleaf_integration::shared_alpha_owner::SharedItemError::CorrectionPending)
+                                || error.is_retryable_output_refusal() =>
+                        {
+                            // Explicitly refuse this predicted mutation. One
+                            // bounded obligation coalesces refused Q frames;
+                            // consume it so later ACK/heartbeat can progress.
+                            terminal.pending_drop_refusal_resync = true;
+                            core.consume_packet().map_err(SharedTerminalError::Core)?;
+                            return Ok(progress);
+                        }
+                        Err(error) => return Err(SharedTerminalError::Item(error)),
+                    };
+                    *pending_items = Some(prepared.commit());
+                    owner
+                        .finish_v2_item_step(pending_items)
+                        .map(|_| ())
+                        .map_err(SharedTerminalError::Item)
+                }
                 SharedPlayInput::Action(value) => owner
                     .apply_v2_dig(permit, observers, value, bindings)
                     .map(|_| ())
@@ -463,6 +491,16 @@ impl SharedTerminalSlot<'_> {
         let Some(permit) = terminal.permit.as_mut() else {
             return Ok(());
         };
+        if terminal.pending_drop_refusal_resync {
+            match owner.resync_v2_item_inventory(permit) {
+                Ok(()) => terminal.pending_drop_refusal_resync = false,
+                Err(ironleaf_integration::shared_alpha_owner::SharedPlayError::Owner(
+                    ironleaf_integration::shared_alpha_owner::SharedOperationError::Busy,
+                )) => {}
+                Err(error) => return Err(SharedTerminalError::Play(error)),
+            }
+            return Ok(());
+        }
         owner
             .service_v2_pending_harvest(permit, observers, bindings)
             .map(|_| ())

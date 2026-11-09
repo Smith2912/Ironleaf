@@ -6,6 +6,7 @@ type ModelPlayFixture = (
     [Option<SharedResidentPermit>; 2],
     crate::survival_projection::FiniteSurvivalBindings,
 );
+type ModelPlayFixtureWithHeld = (ModelPlayFixture, [Option<SharedV2LoadingHandle>; 2]);
 
 pub(super) fn model_play_fixture(ready: usize) -> Result<ModelPlayFixture, String> {
     model_play_fixture_collectible(ready, true)
@@ -15,10 +16,16 @@ pub(super) fn model_play_fixture_collectible(
     ready: usize,
     collectible: bool,
 ) -> Result<ModelPlayFixture, String> {
-    if !(1..=2).contains(&ready) {
-        return Err("fixture ready count".into());
-    }
-    let root = temp_root()?;
+    let (fixture, _held) = model_play_fixture_with_held(ready, collectible)?;
+    Ok(fixture)
+}
+
+/// Retain the actual originally issued loading handles for membership tests;
+/// never reconstruct one from a saved player key or a Ready flag.
+pub(super) fn model_play_fixture_with_held(
+    ready: usize,
+    collectible: bool,
+) -> Result<ModelPlayFixtureWithHeld, String> {
     let mut saved = guarded_initial_plan_tests::fixture_for_plan()?;
     let value = saved.record.playable.actors.entries[0].inventory[9]
         .take()
@@ -27,6 +34,20 @@ pub(super) fn model_play_fixture_collectible(
         return Err("occupied fixture slot".into());
     }
     saved.record.playable.actors.entries[0].inventory[1] = Some(value);
+    model_play_fixture_with_seed(ready, collectible, saved)
+}
+
+/// Initialize a validated finite seed through the same actual store/loader path.
+/// This supports capacity/activation scenarios without minting replacement handles.
+pub(super) fn model_play_fixture_with_seed(
+    ready: usize,
+    collectible: bool,
+    saved: SharedAlphaRecordV2,
+) -> Result<ModelPlayFixtureWithHeld, String> {
+    if !(1..=2).contains(&ready) {
+        return Err("fixture ready count".into());
+    }
+    let root = temp_root()?;
     let bindings =
         guarded_initial_plan_tests::bindings(&saved, [201, 202, 203, 204, 205, 206, 207])?;
     let base_policy = shared_motion_policy(&saved)?;
@@ -117,7 +138,7 @@ pub(super) fn model_play_fixture_collectible(
         );
         assert!(handle.is_none());
     }
-    Ok((root, owner, permits, bindings))
+    Ok(((root, owner, permits, bindings), handles))
 }
 
 #[test]

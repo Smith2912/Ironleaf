@@ -506,7 +506,19 @@ impl<'a> PreparedSharedGroupMotion<'a> {
             outputs[index] = Some((
                 peer.peer
                     .prepare_shared_publication(peer.generation, plan)
-                    .map_err(|_| SharedPlayError::Owner(SharedOperationError::Busy))?,
+                    .map_err(|error| {
+                        SharedPlayError::Owner(match error {
+                            SharedPeerError::Busy => SharedOperationError::Busy,
+                            SharedPeerError::StaleGeneration => SharedOperationError::Stale,
+                            SharedPeerError::CounterOverflow => {
+                                SharedOperationError::CounterOverflow
+                            }
+                            SharedPeerError::Publication(error) => {
+                                SharedOperationError::Publication(error)
+                            }
+                            _ => SharedOperationError::Mapping,
+                        })
+                    })?,
                 publish,
             ));
             corrections[index] = correction;
@@ -549,6 +561,14 @@ impl PreparedSharedGroupPublication<'_> {
 pub struct CommittedSharedGroupMotion {
     fence: SharedV2ActionFence,
     reports: [Option<ironleaf_sim::player_motion::MotionChangeReport>; MAX_PLAYERS],
+}
+impl CommittedSharedGroupMotion {
+    pub(super) fn item_credit_source(&self) -> (SharedCommittedEpoch, [bool; MAX_PLAYERS]) {
+        (
+            self.fence.before,
+            self.reports.map(|report| report.is_some()),
+        )
+    }
 }
 impl SharedAlphaOwner {
     pub fn finish_v2_group_motion(

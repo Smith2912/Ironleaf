@@ -452,6 +452,48 @@ impl MiningProgress {
     pub fn profile(&self) -> MiningResourceProfile {
         self.profile
     }
+    /// Shared survival uses its one global ledger and the actual original
+    /// ground-pickup guard. No detached revision or alternate resource owner
+    /// may refresh this witness; all original timing/ACK fields stay unchanged.
+    pub(crate) fn prepare_shared_pickup_rebase<'a>(
+        &'a mut self,
+        witness: Option<PickupWitness>,
+        pickup: &crate::shared_alpha_owner::SharedV2PickupCapability<'_, '_>,
+    ) -> Result<Option<PreparedMiningPickup<'a>>, MiningRefusal> {
+        let Some(witness) = witness else {
+            return Ok(None);
+        };
+        if pickup.removed().wear().is_some()
+            || pickup.held(usize::from(self.selected)) != Some(witness.attempt.held)
+        {
+            return Ok(None);
+        }
+        if self.active != Some(witness.attempt)
+            || witness.attempt.profile != witness.profile
+            || self.selected != witness.selected
+            || self.sequence.last_sequence() != witness.sequence
+            || self.sequence.pending_ack() != witness.acknowledgement
+            || self.pending_finish != witness.pending_finish
+            || pickup.report().handle != witness.attempt.actor
+            || witness.attempt.custody.world_revision != pickup.world_revision()
+            || witness.attempt.custody.actor_revision.checked_add(1)
+                != Some(pickup.report().revision)
+            || !pickup.valid_decrement()
+        {
+            return Err(MiningRefusal::Sequence(SequenceError::RevisionMismatch));
+        }
+        let mut next = witness.attempt;
+        next.custody.actor_revision = pickup.report().revision;
+        let sequence = self
+            .sequence
+            .stage_shared_pickup_rebase(witness.attempt.custody, pickup)
+            .map_err(MiningRefusal::Sequence)?;
+        Ok(Some(PreparedMiningPickup {
+            sequence,
+            active: &mut self.active,
+            next,
+        }))
+    }
     pub(crate) fn prepare_survival_pickup_rebase<'a>(
         &'a mut self,
         witness: Option<PickupWitness>,

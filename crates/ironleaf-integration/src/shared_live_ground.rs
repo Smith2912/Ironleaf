@@ -95,6 +95,12 @@ pub struct SharedCommittedEpoch {
     dirty: bool,
 }
 impl SharedCommittedEpoch {
+    pub(super) fn same_lineage(&self, other: &Self) -> bool {
+        self.owner == other.owner && self.stamp.generation == other.stamp.generation
+    }
+    pub(super) fn ground_tick(&self) -> u64 {
+        self.stamp.ground_tick
+    }
     pub fn epoch(&self) -> u64 {
         self.epoch
     }

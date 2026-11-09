@@ -202,6 +202,9 @@ pub(crate) struct SharedAlphaGroup {
     issuer: SharedV2LoadingIssuer,
     clock: Option<ironleaf_host::shared_play_ingress::SharedGroupClock>,
     pending_motion: Option<ironleaf_integration::shared_alpha_owner::CommittedSharedGroupMotion>,
+    pending_item_credit: Option<ironleaf_integration::shared_alpha_owner::SharedItemTickCredit>,
+    pending_items: Option<ironleaf_integration::shared_alpha_owner::CommittedSharedItems>,
+    item_ingress_fault: bool,
     retiring_permits: [Option<ironleaf_integration::shared_alpha_owner::SharedResidentPermit>; 2],
     closed_transfers:
         [Option<ironleaf_integration::shared_loading_transfer::LoadingTransferIdentity>; 2],
@@ -346,6 +349,9 @@ impl SharedAlphaGroup {
             issuer,
             clock: None,
             pending_motion: None,
+            pending_item_credit: None,
+            pending_items: None,
+            item_ingress_fault: false,
             retiring_permits: [None, None],
             closed_transfers: [None, None],
         })
@@ -494,8 +500,15 @@ impl SharedAlphaGroup {
         use ironleaf_integration::shared_alpha_owner::{
             SharedGroupMotionInput, SharedResidentPermit,
         };
-        if slots.len() > 2 || self.pending_motion.is_some() {
+        if slots.len() > 2
+            || self.pending_motion.is_some()
+            || self.pending_items.is_some()
+            || self.item_ingress_fault
+        {
             return Err(SharedTerminalError::Mismatch);
+        }
+        if self.pending_item_credit.is_some() {
+            return Ok(false);
         }
         let mut residents: [Option<(&mut SharedResidentPermit, &mut SharedMotionIngress)>; 2] =
             [None, None];
@@ -548,41 +561,60 @@ impl SharedAlphaGroup {
                 inputs[index] = ingress.pending_input();
             }
         }
-        let prepared = match (&residents[0], &residents[1]) {
+        let preparation = match (&residents[0], &residents[1]) {
             (Some((first, _)), Some((second, _))) => self
                 .owner
                 .prepare_v2_group_motion(&[&**first, &**second], inputs),
             (Some((first, _)), None) => self.owner.prepare_v2_group_motion(&[&**first], inputs),
             (None, Some((second, _))) => self.owner.prepare_v2_group_motion(&[&**second], inputs),
             (None, None) => return Ok(false),
-        }
-        .map_err(SharedTerminalError::Play)?;
+        };
+        let prepared = match preparation {
+            Ok(prepared) => prepared,
+            Err(ironleaf_integration::shared_alpha_owner::SharedPlayError::Owner(
+                SharedOperationError::Busy,
+            )) => return Ok(false),
+            Err(error) => return Err(SharedTerminalError::Play(error)),
+        };
         let mut corrections = [None; 2];
         for (index, part) in residents.iter().enumerate() {
             if let (Some((_, ingress)), Some(report)) = (part, prepared.reports()[index]) {
                 corrections[index] = ingress.correction_look(report);
             }
         }
-        self.pending_motion = Some(
-            prepared
-                .prepare_outputs(corrections)
-                .map_err(SharedTerminalError::Play)?
-                .commit(),
+        let publication = match prepared.prepare_outputs(corrections) {
+            Ok(publication) => publication,
+            Err(ironleaf_integration::shared_alpha_owner::SharedPlayError::Owner(
+                SharedOperationError::Busy,
+            )) => return Ok(false),
+            Err(error) => return Err(SharedTerminalError::Play(error)),
+        };
+        // Only actual precommit queue/correction Busy waits. All guards are
+        // still uncommitted; the clock debt and ingress remain unchanged.
+        self.pending_motion = Some(publication.commit());
+        self.pending_item_credit = Some(
+            self.owner
+                .finish_v2_group_motion_with_item_credit(&mut self.pending_motion)
+                .map_err(SharedTerminalError::Play)?,
         );
-        self.owner
-            .finish_v2_group_motion(&mut self.pending_motion)
-            .map_err(SharedTerminalError::Play)?;
-        for (index, part) in residents.iter_mut().enumerate() {
-            if let Some((permit, ingress)) = part {
-                ingress
-                    .remember_committed(
-                        self.owner
-                            .v2_play_motion(permit)
-                            .map_err(SharedTerminalError::Association)?,
-                        corrections[index].is_some(),
-                    )
-                    .map_err(SharedTerminalError::Ingress)?;
+        let ingress_result = (|| {
+            for (index, part) in residents.iter_mut().enumerate() {
+                if let Some((permit, ingress)) = part {
+                    ingress
+                        .remember_committed(
+                            self.owner
+                                .v2_play_motion(permit)
+                                .map_err(SharedTerminalError::Association)?,
+                            corrections[index].is_some(),
+                        )
+                        .map_err(SharedTerminalError::Ingress)?;
+                }
             }
+            Ok(())
+        })();
+        if let Err(error) = ingress_result {
+            self.item_ingress_fault = true;
+            return Err(error);
         }
         Ok(true)
     }
@@ -620,7 +652,11 @@ impl SharedAlphaGroup {
         slots: &mut [&mut SharedGroupSlot<'_>],
         bindings: &ironleaf_integration::survival_projection::FiniteSurvivalBindings,
     ) -> Result<(), SharedTerminalError> {
-        if slots.len() > 2 || self.pending_motion.is_some() {
+        if slots.len() > 2
+            || self.pending_motion.is_some()
+            || self.pending_items.is_some()
+            || self.item_ingress_fault
+        {
             return Err(SharedTerminalError::Mismatch);
         }
         for ordinal in 0..slots.len() {
@@ -657,6 +693,7 @@ impl SharedAlphaGroup {
                 &mut self.owner,
                 observers,
                 bindings,
+                &mut self.pending_items,
             )?;
             current.capsule.shared_terminal().service_shared_pending(
                 &mut self.owner,
@@ -664,6 +701,7 @@ impl SharedAlphaGroup {
                 bindings,
             )?;
         }
+        self.service_shared_items(slots)?;
         self.poll_shared_motion(slots)?;
         Ok(())
     }
@@ -675,6 +713,60 @@ impl SharedGroupSlot<'_> {
     }
 }
 impl SharedAlphaGroup {
+    /// Input/control handling has already run. A precommit queue refusal keeps
+    /// the same credit and permits future ACK/heartbeat handling; it grants no
+    /// additional clock step. Successful commit retains its token before finish.
+    fn service_shared_items(
+        &mut self,
+        slots: &[&mut SharedGroupSlot<'_>],
+    ) -> Result<bool, SharedTerminalError> {
+        if self.pending_items.is_some() || self.item_ingress_fault {
+            return Err(SharedTerminalError::Mismatch);
+        }
+        if self.pending_item_credit.is_none() {
+            return Ok(false);
+        }
+        let mut permits = [None, None];
+        for slot in slots {
+            if let Some(permit) = slot
+                .capsule
+                .shared_terminal_ref()
+                .shared_operational_permit()?
+            {
+                let ordinal = self
+                    .owner
+                    .v2_play_ordinal(permit)
+                    .map_err(SharedTerminalError::Association)?;
+                if permits[ordinal].is_some() {
+                    return Err(SharedTerminalError::Mismatch);
+                }
+                permits[ordinal] = Some(permit);
+            }
+        }
+        let prepared = match (permits[0], permits[1]) {
+            (Some(first), Some(second)) => self
+                .owner
+                .prepare_v2_item_step(&mut self.pending_item_credit, &[first, second]),
+            (Some(first), None) => self
+                .owner
+                .prepare_v2_item_step(&mut self.pending_item_credit, &[first]),
+            (None, Some(second)) => self
+                .owner
+                .prepare_v2_item_step(&mut self.pending_item_credit, &[second]),
+            (None, None) => return Err(SharedTerminalError::Mismatch),
+        };
+        match prepared {
+            Ok(prepared) => self.pending_items = Some(prepared.commit()),
+            Err(error) if error.is_retryable_output_refusal() => return Ok(false),
+            Err(error) => return Err(SharedTerminalError::Item(error)),
+        }
+        self.owner
+            .finish_v2_item_step(&mut self.pending_items)
+            .map_err(SharedTerminalError::Item)?;
+        Ok(true)
+    }
+}
+impl SharedAlphaGroup {
     /// Real closed cores, concrete syscall/lease receipts, and captured native
     /// output stay in caller-owned slots throughout model retirement/storage.
     /// Any refusal retains collected permits in this same group, not a retry
@@ -683,7 +775,11 @@ impl SharedAlphaGroup {
         &mut self,
         slots: &mut [&mut SharedGroupSlot<'_>],
     ) -> Result<(), SharedTerminalError> {
-        if slots.len() > 2 || self.pending_motion.is_some() {
+        if slots.len() > 2
+            || self.pending_motion.is_some()
+            || self.pending_items.is_some()
+            || self.item_ingress_fault
+        {
             return Err(SharedTerminalError::Mismatch);
         }
         for slot in slots.iter_mut() {
@@ -697,6 +793,21 @@ impl SharedAlphaGroup {
                 self.closed_transfers[ordinal] = Some(identity);
             }
         }
+        // Every supplied slot has now yielded its actual checked close identity
+        // and exact retained permit. Validate complete current model coverage
+        // before cancelling ONLY unspent opportunity; no item effect is undone.
+        if let Some(credit) = self.pending_item_credit.as_ref() {
+            match (&self.retiring_permits[0], &self.retiring_permits[1]) {
+                (Some(first), Some(second)) => {
+                    self.owner.check_v2_item_credit(credit, &[first, second])
+                }
+                (Some(first), None) => self.owner.check_v2_item_credit(credit, &[first]),
+                (None, Some(second)) => self.owner.check_v2_item_credit(credit, &[second]),
+                (None, None) => return Err(SharedTerminalError::Mismatch),
+            }
+            .map_err(SharedTerminalError::Play)?;
+            let _ = self.pending_item_credit.take();
+        }
         self.owner
             .retire_v2_drained_model(&mut self.retiring_permits)
             .map_err(SharedTerminalError::Association)
@@ -708,6 +819,9 @@ impl SharedAlphaGroup {
         if slots.len() > 2
             || self.retiring_permits.iter().any(Option::is_some)
             || self.pending_motion.is_some()
+            || self.pending_item_credit.is_some()
+            || self.pending_items.is_some()
+            || self.item_ingress_fault
         {
             return Err(SharedTerminalError::Mismatch);
         }

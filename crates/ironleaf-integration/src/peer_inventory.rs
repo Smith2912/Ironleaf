@@ -8,9 +8,9 @@ mod shared;
 #[cfg(test)]
 pub(crate) use shared::SharedDropInitiator;
 pub(crate) use shared::{
-    InitialLoadingPackets, PreparedSharedHarvestOutput, PreparedSharedPeerOutput,
-    RecoveryDragInput, RecoveryPeerInputs, RecoveryPublicationInputs, SharedDragStep,
-    SharedPeerError, SharedPeerProtocol,
+    InitialLoadingPackets, PreparedSharedDropOutput, PreparedSharedHarvestOutput,
+    PreparedSharedItemOutput, PreparedSharedPeerOutput, RecoveryDragInput, RecoveryPeerInputs,
+    RecoveryPublicationInputs, SharedDragStep, SharedPeerError, SharedPeerProtocol,
 };
 #[cfg(test)]
 #[path = "peer_inventory_history_tests.rs"]

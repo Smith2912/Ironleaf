@@ -77,6 +77,7 @@ pub(crate) enum SharedTerminalError {
     Core(ironleaf_host::diagnostic_connection::DiagnosticError),
     Ingress(ironleaf_host::shared_play_ingress::SharedIngressError),
     Play(ironleaf_integration::shared_alpha_owner::SharedPlayError),
+    Item(ironleaf_integration::shared_alpha_owner::SharedItemError),
     NativeClose(ironleaf_auth_admission_candidate::NativeCloseError),
     Checkpoint(ironleaf_integration::shared_alpha_owner::SharedV2CheckpointError),
 }
