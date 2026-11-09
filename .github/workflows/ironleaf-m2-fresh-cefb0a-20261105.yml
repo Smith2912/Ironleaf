@@ -2,7 +2,7 @@
 name: Ironleaf controlled entry source qualification
 on:
   push:
-    branches: [codex/actions-entry-7fea-20261109]
+    branches: [codex/actions-entry-selectorfix-20261109]
 permissions:
   contents: read
 concurrency:
@@ -47,7 +47,7 @@ jobs:
           import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '1f09eca05fda8261dc3bd2add94f2d1763f98129079050f32fb30098e545d091'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '871b7e23d160f0b8334a34105ca63d8b448d3c9f089a1dfebce1e761474dc4d7'
           os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
           runpy.run_path(str(p), run_name='__main__')
           PYTHON

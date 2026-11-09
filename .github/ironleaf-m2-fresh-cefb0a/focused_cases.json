@@ -87,7 +87,7 @@
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::configuration_digest_guard_tests::initial_mismatch_and_absent_preamble_never_write",
+      "case": "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::initial_mismatch_and_absent_preamble_never_write",
       "manifest": "Cargo.toml"
     },
     {
@@ -98,7 +98,7 @@
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::configuration_digest_guard_tests::matching_plan_fragmented_reply_and_partial_writes_reach_finish",
+      "case": "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::matching_plan_fragmented_reply_and_partial_writes_reach_finish",
       "manifest": "Cargo.toml"
     },
     {
@@ -109,7 +109,7 @@
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::configuration_digest_guard_tests::reply_bound_commitment_mutations_refuse_before_any_data",
+      "case": "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::reply_bound_commitment_mutations_refuse_before_any_data",
       "manifest": "Cargo.toml"
     },
     {
@@ -120,7 +120,7 @@
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::configuration_digest_guard_tests::malformed_and_truncated_actual_replies_never_expose_data",
+      "case": "diagnostic_connection::railway60_tests::configuration_digest_guard_tests::malformed_and_truncated_actual_replies_never_expose_data",
       "manifest": "Cargo.toml"
     },
     {
