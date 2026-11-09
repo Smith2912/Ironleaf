@@ -513,6 +513,8 @@ fn actual_24_and_recovery_25_frame_producers_reach_same_core_model_activation() 
                 .accept_v2_loading_correction(handle.as_ref().ok_or("handle")?, wrong_position)
                 .is_err()
         );
+        // Synthetic control time only; real transport/session deadline remains.
+        done.core.clock_override = Some(0);
         done.begin_play().map_err(show)?;
         assert!(done.begin_play().is_err());
         let ack_payload = teleport::encode_accept(started.ack, TELEPORT).map_err(show)?;
@@ -561,6 +563,54 @@ fn actual_24_and_recovery_25_frame_producers_reach_same_core_model_activation() 
             ),
             (1, 3, 3)
         );
+        assert_eq!(snapshot(&mut owner)?, before);
+        // Use the same correlated control owner and retained packet API that C
+        // invokes in both pre-activation and operational keepalive branches.
+        assert!(matches!(
+            done.consume_keepalive(),
+            Err(DiagnosticError::EarlyControl)
+        ));
+        done.core.clock_override = Some(crate::keepalive::FIRST_NS);
+        let probe_start = trace.borrow().accepted.len();
+        assert!(matches!(
+            done.poll_keepalive().map_err(show)?,
+            DiagnosticProgress::Output
+        ));
+        let reply = {
+            let state = trace.borrow();
+            let probe = decode_uncompressed(&state.accepted[probe_start..], FRAME)
+                .map_err(show)?
+                .ok_or("keepalive probe")?;
+            assert_eq!(probe.id, 0x2d);
+            assert_eq!(probe.payload.len(), 8);
+            input_frame(0x1c, probe.payload)?
+        };
+        trace.borrow_mut().incoming.push_back(reply.clone());
+        assert!(matches!(
+            done.poll_input().map_err(show)?,
+            DiagnosticProgress::Input
+        ));
+        assert_eq!(
+            done.packet().map_err(show)?.ok_or("keepalive reply")?.0,
+            0x1c
+        );
+        done.consume_keepalive().map_err(show)?;
+        assert!(done.packet().map_err(show)?.is_none());
+        assert_eq!(
+            (done.core.control.issued(), done.core.control.accepted()),
+            (1, 1)
+        );
+        trace.borrow_mut().incoming.push_back(reply);
+        done.poll_input().map_err(show)?;
+        let retained = done.core.input.clone();
+        let frames = done.core.frames;
+        assert!(matches!(
+            done.consume_keepalive(),
+            Err(DiagnosticError::Control(_))
+        ));
+        assert_eq!(done.core.input, retained);
+        assert_eq!(done.core.frames, frames);
+        assert_eq!(done.core.control.accepted(), 1);
         assert_eq!(snapshot(&mut owner)?, before);
         drop((done, owner, permit));
         stored::remove_fixture(&root)?;

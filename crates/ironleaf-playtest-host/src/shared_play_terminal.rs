@@ -296,7 +296,7 @@ impl SharedTerminalSlot<'_> {
                     .map_err(SharedTerminalError::Play),
                 SharedPlayInput::KeepAlive(_) => {
                     return core
-                        .accept_keepalive()
+                        .consume_keepalive()
                         .map(|_| progress)
                         .map_err(SharedTerminalError::Core);
                 }
@@ -325,7 +325,7 @@ impl SharedTerminalSlot<'_> {
                     .map_err(SharedTerminalError::Association),
                 SharedPlayInput::KeepAlive(_) => {
                     return core
-                        .accept_keepalive()
+                        .consume_keepalive()
                         .map(|_| progress)
                         .map_err(SharedTerminalError::Core);
                 }
