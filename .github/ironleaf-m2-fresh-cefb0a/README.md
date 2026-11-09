@@ -2,7 +2,7 @@
 
 Prepared only. ROOT owns review, Git mutation/publication and fresh free-only resource/job admission; no provider/runtime action is authorized here.
 
-Exact source2a03f89a3e2f15abd44f388712038456a8c1d12c/tree39a0cc739470dd43dd449a99623abf0fbb477d53; controller branch codex/actions-shared-alpha30-20261109 from47be75ab452bee1d718fbf2c8507bb15e7167a5b. This successor changes six existing source paths: one host disjoint-field borrow repair and five explicit shared Alpha30 policy/configuration/wiring files. No source paths are added; the repaired cipher lock is retained.1515 canonical Git blobs include the same23 raw CRLF blobs; controls remain canonical LF under scoped .github/.gitattributes. All six changes occur in82 critical pins and67 reviewed-path union.
+Exact sourceec4eb50ab570db7760f60020149a957d80979e9f/treef4ce38a634acf060d8b3d930a76ea336ea2ed192; controller branch codex/actions-shared-policy-caller-20261109 from5d7cbe6ba98f0c9b993a6b6ec2be97fa5cd59375. This successor changes six existing source paths: one host disjoint-field borrow repair and five explicit shared Alpha30 policy/configuration/wiring files. No source paths are added; the repaired cipher lock is retained.1515 canonical Git blobs include the same23 raw CRLF blobs; controls remain canonical LF under scoped .github/.gitattributes. All six changes occur in82 critical pins and67 reviewed-path union.
 
 Accepted prior evidence: BHC run42687327428 executed149 Linux models/80 required smokes and the original helper Java syntax compile on source299e7adda26a32acae59f274d5838989ae6f028a, then failed the stale cipher lock. That is retained source/scoped evidence, not successor qualification. The reviewed six-path borrow/policy delta justifies the mandatory full32-phase successor; no retry of unchanged source or extra reference/projector execution.
 
@@ -49,3 +49,5 @@ Mandatory phase order:
 30. native-fixed-workload
 31. entry-native-release-build
 32. strict-native-feature-clippy
+
+Policy-caller data-pin refresh: only Config.policy routes its selected-policy match through the existing accessor. Previous six-path Alpha30 scope above is retained history; this source delta is one config.rs expression, source-reviewed but not yet compiled here. Prior run42693943294 passed the repaired host-shared gate and stopped at affected default index12 on the now-addressed unused accessor. No selector, command, function contract or runtime acceptance changes are claimed.
