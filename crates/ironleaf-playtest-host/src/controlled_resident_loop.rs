@@ -108,15 +108,32 @@ mod retirement_identity_tests {
         assert!(arm_b.is_reserved());
     }
     #[test]
-    fn vacant_config_slot_retains_duplicate_receivers_and_never_cancels() -> Result<(), &'static str> {
+    fn vacant_config_slot_retains_duplicate_receivers_and_never_cancels() -> Result<(), &'static str>
+    {
         struct Script;
         impl ironleaf_java::driver::CandidateTransport for Script {
-            fn read(&mut self, _: &mut [u8]) -> Result<ironleaf_java::driver::ReadResult, ironleaf_java::driver::TransportFault> { Ok(ironleaf_java::driver::ReadResult::Pending) }
-            fn write(&mut self, _: &[u8]) -> Result<ironleaf_java::driver::WriteResult, ironleaf_java::driver::TransportFault> { Ok(ironleaf_java::driver::WriteResult::Pending) }
+            fn read(
+                &mut self,
+                _: &mut [u8],
+            ) -> Result<ironleaf_java::driver::ReadResult, ironleaf_java::driver::TransportFault>
+            {
+                Ok(ironleaf_java::driver::ReadResult::Pending)
+            }
+            fn write(
+                &mut self,
+                _: &[u8],
+            ) -> Result<ironleaf_java::driver::WriteResult, ironleaf_java::driver::TransportFault>
+            {
+                Ok(ironleaf_java::driver::WriteResult::Pending)
+            }
         }
         impl ironleaf_java::driver::BoundedTransport for Script {
-            fn begin_play(&mut self) -> Result<(), ironleaf_java::driver::TransportFault> { Ok(()) }
-            fn before_action(&mut self) -> Result<(), ironleaf_java::driver::TransportFault> { Ok(()) }
+            fn begin_play(&mut self) -> Result<(), ironleaf_java::driver::TransportFault> {
+                Ok(())
+            }
+            fn before_action(&mut self) -> Result<(), ironleaf_java::driver::TransportFault> {
+                Ok(())
+            }
         }
         let (first, arm_a) = channel(Instant::now());
         let (second, arm_b) = channel(Instant::now());
@@ -124,12 +141,26 @@ mod retirement_identity_tests {
         let original_slot = &*slot as *const _;
         let mut owner = ConfigOnlyResultSlot::<Script>::new(slot);
         assert!(std::ptr::eq(original_slot, &*owner.slot));
-        assert!(matches!(owner.poll_configuration(), RetainedConfigPoll::Unavailable));
+        assert!(matches!(
+            owner.poll_configuration(),
+            RetainedConfigPoll::Unavailable
+        ));
         assert!(owner.attach_receiver(first).is_ok());
-        assert!(matches!(owner.poll_configuration(), RetainedConfigPoll::Unavailable));
-        let second = owner.attach_receiver(second).err().ok_or("duplicate receiver accepted")?;
+        assert!(matches!(
+            owner.poll_configuration(),
+            RetainedConfigPoll::Unavailable
+        ));
+        let second = owner
+            .attach_receiver(second)
+            .err()
+            .ok_or("duplicate receiver accepted")?;
         assert!(owner.pair_conflict);
-        assert!(owner.receiver.as_ref().is_some_and(|receiver| receiver.matches_arm(&arm_a)));
+        assert!(
+            owner
+                .receiver
+                .as_ref()
+                .is_some_and(|receiver| receiver.matches_arm(&arm_a))
+        );
         assert!(second.matches_arm(&arm_b));
         assert!(!owner.cancel_unattached());
         assert!(arm_a.is_reserved());
@@ -254,7 +285,11 @@ impl ReleaseArm {
         self.0.state.0.load(Ordering::Acquire) == RESERVED
     }
     fn cancel_unattached(&self) -> bool {
-        self.0.state.0.compare_exchange(RESERVED, CANCELLED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        self.0
+            .state
+            .0
+            .compare_exchange(RESERVED, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
     }
     pub(crate) fn attach(&self) -> bool {
         self.0
@@ -355,10 +390,21 @@ pub enum RetainedConfigPoll {
 }
 impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T> {
     pub(crate) fn new(slot: Box<Option<crate::session_pipeline::ConfigOnlyPhase<'r, T>>>) -> Self {
-        Self { slot, receiver: None, pair_conflict: false }
+        Self {
+            slot,
+            receiver: None,
+            pair_conflict: false,
+        }
     }
-    pub(crate) fn new_with_receiver(slot: Box<Option<crate::session_pipeline::ConfigOnlyPhase<'r, T>>>, receiver: ReleaseReceiver) -> Self {
-        Self { slot, receiver: Some(receiver), pair_conflict: false }
+    pub(crate) fn new_with_receiver(
+        slot: Box<Option<crate::session_pipeline::ConfigOnlyPhase<'r, T>>>,
+        receiver: ReleaseReceiver,
+    ) -> Self {
+        Self {
+            slot,
+            receiver: Some(receiver),
+            pair_conflict: false,
+        }
     }
     fn attach_receiver(&mut self, receiver: ReleaseReceiver) -> Result<(), ReleaseReceiver> {
         if self.receiver.is_none() {
@@ -373,39 +419,68 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T>
     /// host fence and reserved resident arm agree. The first poll error remains
     /// in the owner and blocks further polling; it is not a delivery receipt.
     pub fn poll_configuration(&mut self) -> RetainedConfigPoll {
-        if self.pair_conflict { return RetainedConfigPoll::Unavailable; }
-        let Some(receiver) = self.receiver.as_ref() else { return RetainedConfigPoll::Unavailable; };
-        let Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(state)) = self.slot.as_mut().as_mut() else { return RetainedConfigPoll::Unavailable; };
-        if state.poll_error.is_some() { return RetainedConfigPoll::Faulted; }
+        if self.pair_conflict {
+            return RetainedConfigPoll::Unavailable;
+        }
+        let Some(receiver) = self.receiver.as_ref() else {
+            return RetainedConfigPoll::Unavailable;
+        };
+        let Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(state)) =
+            self.slot.as_mut().as_mut()
+        else {
+            return RetainedConfigPoll::Unavailable;
+        };
+        if state.poll_error.is_some() {
+            return RetainedConfigPoll::Faulted;
+        }
         if !state.native.matches_configuration(&state.core)
             || !state.native.matches_resident(state.resident)
             || !state.resident.matches_reserved_release_arm(&state.arm)
             || !receiver.matches_arm(&state.arm)
-        { return RetainedConfigPoll::Unavailable; }
+        {
+            return RetainedConfigPoll::Unavailable;
+        }
         match state.core.poll() {
             Ok(progress) => RetainedConfigPoll::Progress(progress),
-            Err(error) => { state.poll_error = Some(error); RetainedConfigPoll::Faulted }
+            Err(error) => {
+                state.poll_error = Some(error);
+                RetainedConfigPoll::Faulted
+            }
         }
     }
     /// The exact first core error, if observed; it remains owned here.
-    pub fn configuration_error(&self) -> Option<&ironleaf_host::diagnostic_connection::DiagnosticError> {
+    pub fn configuration_error(
+        &self,
+    ) -> Option<&ironleaf_host::diagnostic_connection::DiagnosticError> {
         match self.slot.as_ref().as_ref() {
-            Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(state)) => state.poll_error.as_ref(),
+            Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(state)) => {
+                state.poll_error.as_ref()
+            }
             _ => None,
         }
     }
     /// Only a prepared core with matching retained identities may be cancelled.
     /// A failure, missing or duplicate receiver remains held and unchanged.
     pub fn cancel_unattached(&mut self) -> bool {
-        if self.pair_conflict { return false; }
-        let Some(receiver) = self.receiver.as_ref() else { return false; };
-        let Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(state)) = self.slot.as_mut().as_mut() else { return false; };
+        if self.pair_conflict {
+            return false;
+        }
+        let Some(receiver) = self.receiver.as_ref() else {
+            return false;
+        };
+        let Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(state)) =
+            self.slot.as_mut().as_mut()
+        else {
+            return false;
+        };
         if !state.native.matches_configuration(&state.core)
             || !state.native.matches_resident(state.resident)
             || !state.resident.matches_reserved_release_arm(&state.arm)
             || !receiver.matches_arm(&state.arm)
             || !state.arm.cancel_unattached()
-        { return false; }
+        {
+            return false;
+        }
         state.core.stop_local();
         true
     }
@@ -484,7 +559,9 @@ impl std::fmt::Debug for ControlledResidentEntryError {
                 .field("purpose", &custody.retained().map(|value| value.purpose))
                 .field("input_arm_receiver_retained", &true)
                 .finish(),
-            Self::MissingConfigSlot { .. } => f.write_str("MissingConfigSlot { receiver: retained }"),
+            Self::MissingConfigSlot { .. } => {
+                f.write_str("MissingConfigSlot { receiver: retained }")
+            }
             Self::Socket { error, .. } => f
                 .debug_struct("Socket")
                 .field("error", error)
@@ -535,7 +612,16 @@ pub(crate) async fn run_one<'a, 'r>(
     credits: &mut ProjectionCredits,
     stop: Option<&Cancellation>,
 ) -> Result<ControlledResidentAttempt<'a, 'r>, ControlledResidentEntryError> {
-    run_one_requested(slot, resident, input, membership, credits, stop, crate::session_pipeline::ControlledPurpose::Legacy).await
+    run_one_requested(
+        slot,
+        resident,
+        input,
+        membership,
+        credits,
+        stop,
+        crate::session_pipeline::ControlledPurpose::Legacy,
+    )
+    .await
 }
 
 pub(crate) async fn run_one_requested<'a, 'r>(
@@ -599,11 +685,17 @@ pub(crate) async fn run_one_requested<'a, 'r>(
             };
             let mut state = ConfigOnlyResultSlot::new(slot);
             let extra_receiver = state.attach_receiver(receiver).err();
-            ControlledResidentAttempt::ConfigurationRetained { state, extra_receiver }
+            ControlledResidentAttempt::ConfigurationRetained {
+                state,
+                extra_receiver,
+            }
         }
         ControlledConnectionOutcome::ConfigurationRetained(mut state) => {
             let extra_receiver = state.attach_receiver(receiver).err();
-            ControlledResidentAttempt::ConfigurationRetained { state, extra_receiver }
+            ControlledResidentAttempt::ConfigurationRetained {
+                state,
+                extra_receiver,
+            }
         }
         ControlledConnectionOutcome::NativeBlocked {
             connection,
