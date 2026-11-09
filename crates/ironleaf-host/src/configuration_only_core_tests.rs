@@ -372,6 +372,7 @@ mod digest_fenced_tests {
         configuration_digest::{DigestPlanV1, SectionV1},
     };
     use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+    type WrittenBytes = Rc<RefCell<Vec<u8>>>;
     fn core() -> Result<ConfigurationExchange, String> {
         let mut limits = exchange_limits();
         limits.frame.maximum_body_bytes = 4096;
@@ -473,7 +474,7 @@ mod digest_fenced_tests {
 
     struct Wire {
         input: VecDeque<Vec<u8>>,
-        written: Rc<RefCell<Vec<u8>>>,
+        written: WrittenBytes,
         cap: usize,
     }
     impl CandidateTransport for Wire {
@@ -509,7 +510,7 @@ mod digest_fenced_tests {
     fn prepare(
         plan: GuardedConfigurationPlan,
         cap: usize,
-    ) -> Result<(ConfigurationOnly<Wire>, Rc<RefCell<Vec<u8>>>), String> {
+    ) -> Result<(ConfigurationOnly<Wire>, WrittenBytes), String> {
         let mut reply = vec![22, 7];
         reply.extend_from_slice(b"\x01\x09minecraft\x04core\x0426.3");
         let input = vec![reply[..1].to_vec(), reply[1..].to_vec(), vec![1, 3]].into();
