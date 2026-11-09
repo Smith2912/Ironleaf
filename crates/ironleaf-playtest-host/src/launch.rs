@@ -16,7 +16,7 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
     if arguments.is_empty() {
         return Ok(Launch::Disabled);
     }
-    if arguments.len() > 9 {
+    if arguments.len() > 11 {
         return Err(ConfigError::Arguments);
     }
     if arguments
@@ -37,7 +37,7 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
     if checking && arguments.len() == 1 {
         return Ok(Launch::CheckConfig(Config::check_default()?));
     }
-    if ![5, 7, 9].contains(&arguments.len()) {
+    if ![5, 7, 9, 11].contains(&arguments.len()) {
         return Err(ConfigError::Arguments);
     }
     let mut bind = None;
@@ -45,6 +45,7 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
     let mut allowed_uuid = None;
     let mut resume = false;
     let mut epoch = None;
+    let mut session_policy = None;
     for pair in arguments[1..].chunks_exact(2) {
         match pair[0] {
             "--bind" if bind.is_none() => bind = Some(pair[1]),
@@ -55,6 +56,7 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
             }
             "--epoch" if epoch.is_none() => epoch = Some(pair[1]),
             "--allow-uuid" if allowed_uuid.is_none() => allowed_uuid = Some(pair[1]),
+            "--session-policy" if session_policy.is_none() => session_policy = Some(pair[1]),
             _ => return Err(ConfigError::Arguments),
         }
     }
@@ -73,6 +75,12 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
         (false, None) => {}
         _ => return Err(ConfigError::Epoch),
     }
+    if let Some(policy) = session_policy {
+        if arguments[0] != "--serve-shared" || policy != "alpha30" {
+            return Err(ConfigError::Arguments);
+        }
+        config = config.with_shared_alpha30()?;
+    }
     Ok(if checking {
         Launch::CheckConfig(config)
     } else {
@@ -83,6 +91,78 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
 #[cfg(all(test, feature = "native-http"))]
 mod shared_selection_tests {
     use super::*;
+    #[test]
+    fn alpha30_requires_explicit_shared_resume_and_preserves_fixed_caps() -> Result<(), ConfigError>
+    {
+        use ironleaf_session_policy::SessionPolicy;
+        use std::time::Duration;
+        let mut args = [
+            "--serve-shared",
+            "--bind",
+            "127.0.0.1:25565",
+            "--resume-world",
+            "/var/lib/ironleaf-playtest/selected",
+            "--epoch",
+            "2",
+            "--session-policy",
+            "alpha30",
+        ];
+        let Launch::Serve(config) = parse_launch(&args)? else {
+            return Err(ConfigError::Arguments);
+        };
+        let profile = config.shared_session_policy();
+        assert_eq!(profile, SessionPolicy::Alpha30);
+        let finite = config.policy();
+        assert_eq!(finite.auth_limit, Duration::from_secs(10));
+        assert_eq!(finite.whole_limit, Duration::from_secs(1830));
+        assert_eq!(finite.maximum_play_envelopes, profile.envelopes());
+        assert_eq!(
+            finite.maximum_updates_per_direction,
+            profile.cipher_updates() as usize
+        );
+        assert_eq!(
+            finite.maximum_bytes_per_direction,
+            profile.cipher_bytes() as usize
+        );
+        assert_eq!(
+            finite.maximum_update_bytes,
+            crate::config::FinitePolicy::FIXED.maximum_update_bytes
+        );
+        assert_eq!(
+            finite.shutdown_outgoing_bytes,
+            crate::config::FinitePolicy::FIXED.shutdown_outgoing_bytes
+        );
+        args[0] = "--serve";
+        assert!(parse_launch(&args).is_err());
+        args[0] = "--serve-shared";
+        args[8] = "unknown";
+        assert!(parse_launch(&args).is_err());
+        let fresh = [
+            "--serve-shared",
+            "--bind",
+            "127.0.0.1:25565",
+            "--fresh-world",
+            "/var/lib/ironleaf-playtest/selected",
+            "--session-policy",
+            "alpha30",
+        ];
+        assert!(parse_launch(&fresh).is_err());
+        let duplicate = [
+            "--serve-shared",
+            "--bind",
+            "127.0.0.1:25565",
+            "--resume-world",
+            "/var/lib/ironleaf-playtest/selected",
+            "--epoch",
+            "2",
+            "--session-policy",
+            "alpha30",
+            "--session-policy",
+            "alpha30",
+        ];
+        assert!(parse_launch(&duplicate).is_err());
+        Ok(())
+    }
     #[test]
     fn explicit_shared_selection_preserves_legacy_default() -> Result<(), ConfigError> {
         let args = [

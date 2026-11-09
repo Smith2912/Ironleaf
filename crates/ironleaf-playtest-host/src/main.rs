@@ -12,6 +12,7 @@ Usage: ironleaf-playtest-host --help\n\
        ironleaf-playtest-host --serve --bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID --allow-uuid UUID\n\
        ironleaf-playtest-host --serve --bind IP:PORT --resume-world /var/lib/ironleaf-playtest/RUN_ID --epoch N --allow-uuid UUID\n\
        ironleaf-playtest-host --serve-shared --bind IP:PORT --resume-world /var/lib/ironleaf-playtest/RUN_ID --epoch N --allow-uuid UUID\n\
+       ironleaf-playtest-host --serve-shared --bind IP:PORT --resume-world /var/lib/ironleaf-playtest/RUN_ID --epoch N --allow-uuid UUID --session-policy alpha30\n\
 Direct/default admission remains closed. A guarded build requires live supervisor custody.\n\
 Private membership requires one configured UUID matched only against sealed service identity.\n\
 Check-config validates source configuration and original assembly only; no listener, native call or world write.";
@@ -19,7 +20,7 @@ Check-config validates source configuration and original assembly only; no liste
 fn main() -> ExitCode {
     let mut arguments = Vec::new();
     for argument in std::env::args_os().skip(1) {
-        if arguments.len() == 9 {
+        if arguments.len() == 11 {
             eprintln!("too many arguments\n{USAGE}");
             return ExitCode::from(64);
         }

@@ -187,19 +187,17 @@ pub(crate) fn serve_shared_retained<'session, 'permit>(
     if !config.shared_frontend() || config.membership().is_empty() || frame.has_custody() {
         return Err(FrontendFault::Setup);
     }
+    let selected_policy = config.shared_session_policy();
     let started = Instant::now();
-    let auth_deadline = started
-        .checked_add(config.policy().auth_limit)
-        .ok_or(FrontendFault::Setup)?;
-    let whole_deadline = started
-        .checked_add(config.policy().whole_limit)
-        .ok_or(FrontendFault::Setup)?;
+    let (auth_deadline, whole_deadline) = original_shared_deadlines(started, config.policy())?;
     frame.startup = Some(qualified_shared_startup(&config).map_err(|_| FrontendFault::Setup)?);
-    // Config currently has only the fixed Diagnostic window. A producer may
-    // not silently select Alpha30 or restart its clock after acquisition.
-    if frame.startup.as_ref().is_none_or(|startup| {
-        startup.session_policy != ironleaf_session_policy::SessionPolicy::Diagnostic
-    }) {
+    // The selected policy and both original deadlines precede acquisition.
+    // Refusal retains the actual startup if the producer disagrees.
+    if frame
+        .startup
+        .as_ref()
+        .is_none_or(|startup| !selected_policy_matches(selected_policy, startup.session_policy))
+    {
         return Err(FrontendFault::Setup);
     }
     let Some(startup) = frame.startup.take() else {
@@ -301,6 +299,27 @@ pub(crate) fn serve_shared_retained<'session, 'permit>(
     let frontend = frame.frontend.as_mut().ok_or(FrontendFault::State)?;
     let runtime = frame.runtime.as_ref().ok_or(FrontendFault::State)?;
     runtime.block_on(run_retained(frontend, admission, &mut frame.input))
+}
+fn original_shared_deadlines(
+    started: Instant,
+    finite: crate::config::FinitePolicy,
+) -> Result<(Instant, Instant), FrontendFault> {
+    let auth = started
+        .checked_add(finite.auth_limit)
+        .ok_or(FrontendFault::Setup)?;
+    let whole = started
+        .checked_add(finite.whole_limit)
+        .ok_or(FrontendFault::Setup)?;
+    if auth <= started || whole < auth {
+        return Err(FrontendFault::Setup);
+    }
+    Ok((auth, whole))
+}
+fn selected_policy_matches(
+    selected: ironleaf_session_policy::SessionPolicy,
+    produced: ironleaf_session_policy::SessionPolicy,
+) -> bool {
+    selected == produced
 }
 async fn accept_retained(
     listener: &std::net::TcpListener,
@@ -828,6 +847,26 @@ impl PlayLoopControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn original_deadlines_preserve_selected_window_and_reject_overflow() -> Result<(), FrontendFault>
+    {
+        use std::time::Duration;
+        let now = Instant::now();
+        let mut finite = crate::config::FinitePolicy::FIXED;
+        finite.whole_limit = Duration::from_secs(1830);
+        let (auth, whole) = original_shared_deadlines(now, finite)?;
+        assert_eq!(auth.duration_since(now), Duration::from_secs(10));
+        assert_eq!(whole.duration_since(now), Duration::from_secs(1830));
+        finite.whole_limit = Duration::MAX;
+        assert!(matches!(
+            original_shared_deadlines(now, finite),
+            Err(FrontendFault::Setup)
+        ));
+        use ironleaf_session_policy::SessionPolicy::{Alpha30, Diagnostic};
+        assert!(selected_policy_matches(Alpha30, Alpha30));
+        assert!(!selected_policy_matches(Alpha30, Diagnostic));
+        Ok(())
+    }
     const PRIMITIVE_LIMITS: ironleaf_storage::RecordLimits = ironleaf_storage::RecordLimits {
         maximum_bytes: 65536,
         maximum_entries: 1024,

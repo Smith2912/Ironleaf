@@ -2207,7 +2207,11 @@ mod admission_preparation_tests {
     #[test]
     fn original_pre_auth_plan_binding_preserves_both_policy_windows_without_admission()
     -> Result<(), String> {
-        for profile in [SessionPolicy::Diagnostic, SessionPolicy::Railway60] {
+        for profile in [
+            SessionPolicy::Diagnostic,
+            SessionPolicy::Railway60,
+            SessionPolicy::Alpha30,
+        ] {
             let started = Instant::now();
             let auth = started + Duration::from_secs(9);
             let whole = started + Duration::from_secs(profile.whole_seconds() - 1);

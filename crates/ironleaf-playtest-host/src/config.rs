@@ -55,6 +55,7 @@ pub struct Config {
     membership: ironleaf_host::uuid_allowlist::UuidAllowlist,
     gameplay: crate::gameplay_mode::GameplayMode,
     shared_frontend: bool,
+    shared_session_policy: ironleaf_session_policy::SessionPolicy,
 }
 impl Config {
     pub(crate) fn with_shared_frontend(mut self) -> Self {
@@ -63,6 +64,16 @@ impl Config {
     }
     pub fn shared_frontend(&self) -> bool {
         self.shared_frontend
+    }
+    pub(crate) fn with_shared_alpha30(mut self) -> Result<Self, ConfigError> {
+        if !self.shared_frontend || !matches!(self.world_mode, WorldMode::Resume { .. }) {
+            return Err(ConfigError::Arguments);
+        }
+        self.shared_session_policy = ironleaf_session_policy::SessionPolicy::Alpha30;
+        Ok(self)
+    }
+    pub(crate) fn shared_session_policy(&self) -> ironleaf_session_policy::SessionPolicy {
+        self.shared_session_policy
     }
     pub fn gameplay(&self) -> crate::gameplay_mode::GameplayMode {
         self.gameplay
@@ -104,7 +115,16 @@ impl Config {
         &self.fresh_world
     }
     pub fn policy(&self) -> FinitePolicy {
-        FinitePolicy::FIXED
+        match self.shared_session_policy {
+            ironleaf_session_policy::SessionPolicy::Alpha30 => FinitePolicy {
+                whole_limit: Duration::from_secs(self.shared_session_policy.whole_seconds()),
+                maximum_play_envelopes: self.shared_session_policy.envelopes(),
+                maximum_updates_per_direction: self.shared_session_policy.cipher_updates() as usize,
+                maximum_bytes_per_direction: self.shared_session_policy.cipher_bytes() as usize,
+                ..FinitePolicy::FIXED
+            },
+            _ => FinitePolicy::FIXED,
+        }
     }
     pub fn compression_enabled(&self) -> bool {
         false
@@ -136,6 +156,7 @@ impl Config {
             membership: Default::default(),
             gameplay: Default::default(),
             shared_frontend: false,
+            shared_session_policy: ironleaf_session_policy::SessionPolicy::Diagnostic,
         })
     }
     pub(crate) fn check_default() -> Result<Self, ConfigError> {
