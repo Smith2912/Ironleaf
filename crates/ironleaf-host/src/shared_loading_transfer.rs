@@ -419,6 +419,11 @@ pub enum SharedOutputQueueError {
     Limit,
 }
 impl<T: BoundedTransport> CompletedSharedLoading<T> {
+    /// Isolated scripted liveness time; never available in the product build.
+    #[cfg(all(test, unix))]
+    pub(super) fn set_scripted_control_time(&mut self, now: u64) {
+        self.core.clock_override = Some(now);
+    }
     pub fn identity(&self) -> LoadingTransferIdentity {
         self.completion.identity()
     }
