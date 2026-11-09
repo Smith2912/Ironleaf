@@ -52,7 +52,7 @@ mod earned_item_credit_tests {
         }
         saved.record.ledger.source.wood -= 36 * 64 * 2;
         validate_shared_alpha_record(&saved.record, checkpoint_limits()).map_err(show)?;
-        let source = saved.record.ledger.source;
+        let source_ledger = saved.record.ledger.source;
         let ((root, mut owner, mut permits, bindings), mut held) =
             model_play_fixture_with_seed(1, true, saved)?;
         // Reconcile the original resident through an actual prior earned credit.
@@ -162,7 +162,7 @@ mod earned_item_credit_tests {
         owner.finish_v2_item_step(&mut next_commit).map_err(show)?;
         assert!(next_credit.is_none() && next_commit.is_none());
         assert!(owner.ground.items().is_empty());
-        assert_eq!(owner.snapshot().map_err(show)?.ledger.source, source);
+        assert_eq!(owner.snapshot().map_err(show)?.ledger.source, source_ledger);
         drain(&mut owner, &mut permits)?;
         drop((owner, permits, held));
         remove_fixture(&root)
