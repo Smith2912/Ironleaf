@@ -100,6 +100,10 @@ impl PublishedSegment {
     pub(crate) fn unknown(&mut self) {
         self.cursor.unknown();
     }
+    #[expect(
+        clippy::result_large_err,
+        reason = "Incomplete output returns the exact frames, offsets and model receipt without allocating on failure"
+    )]
     pub(crate) fn finish(self) -> Result<HostCompletion, Self> {
         if !self.cursor.complete() {
             return Err(self);
@@ -201,6 +205,10 @@ pub struct SharedLoading<T: BoundedTransport> {
 impl<T: BoundedTransport> ConfigurationOnly<T> {
     /// The caller must be the private concrete compositor holding native
     /// custody. Generic T and this method do not establish authentication.
+    #[expect(
+        clippy::result_large_err,
+        reason = "Refusal returns both the original core and uncommitted plan without failure-time allocation"
+    )]
     pub fn start_shared_loading<'a>(
         self,
         plan: GuardedInitialPlan<'a>,
@@ -356,6 +364,10 @@ impl<T: BoundedTransport> SharedLoading<T> {
             WriteResult::Bytes(_) => DiagnosticProgress::Output,
         })
     }
+    #[expect(
+        clippy::result_large_err,
+        reason = "Incomplete loading retains the actual transport, fence, segment and receipt inline"
+    )]
     pub fn finish(self) -> Result<CompletedSharedLoading<T>, Self> {
         if !self.segment.cursor.complete() {
             return Err(self);
@@ -723,6 +735,10 @@ impl<T: BoundedTransport> CompletedSharedLoading<T> {
     /// Reserve and frame the actual B-owned head before its infallible commit.
     /// The concrete compositor must check this head's association against the
     /// authenticated same-session owner before calling this generic method.
+    #[expect(
+        clippy::result_large_err,
+        reason = "Output refusal returns the uncommitted borrowed model guard; boxing at failure adds an allocation"
+    )]
     pub fn queue_shared_output<'a>(
         &mut self,
         prepared: ironleaf_integration::shared_alpha_owner::PreparedSharedOutput<'a>,
@@ -1091,6 +1107,10 @@ impl<T: SharedTransportShutdown> ClosedSharedTransfer<T> {
 }
 
 impl<T: SharedTransportShutdown> FrozenSharedLoading<T> {
+    #[expect(
+        clippy::result_large_err,
+        reason = "Failed checked shutdown returns the complete frozen owner with its exact transport and offsets"
+    )]
     pub fn close_checked(
         mut self,
         resolver: &HostTerminalResolver,
@@ -1112,6 +1132,10 @@ impl<T: SharedTransportShutdown> FrozenSharedLoading<T> {
 }
 
 impl<T: SharedTransportShutdown> FrozenCompletedSharedLoading<T> {
+    #[expect(
+        clippy::result_large_err,
+        reason = "Failed checked shutdown retains the complete core, receipt and pending output without allocating"
+    )]
     pub fn close_checked(
         mut self,
         resolver: &HostTerminalResolver,
