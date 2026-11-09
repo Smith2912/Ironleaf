@@ -21,6 +21,7 @@ pub(super) struct SharedPlayTerminal<'a> {
     entity: i32,
     gates: [bool; 3],
     pending_drop_refusal_resync: bool,
+    input_ingress_fault: bool,
     close_attempted: bool,
     closed_native: Option<native_output_custody::NativeOutputState>,
     closed_resolver: Option<ironleaf_host::diagnostic_connection::HostTerminalResolver>,
@@ -41,6 +42,19 @@ enum SharedPlayIo<'a> {
         ironleaf_host::diagnostic_connection::ClosedSharedTransfer<BoundedEncryptedTransport<'a>>,
     ),
 }
+
+/// Exclusive reservation of an unpublished resync obligation after this exact
+/// terminal's native close has been checked. Drop retains the obligation.
+pub(crate) struct PreparedClosedItemResync<'a> {
+    pending: &'a mut bool,
+}
+impl PreparedClosedItemResync<'_> {
+    /// C calls only after complete model retirement succeeds while every
+    /// supplied closed terminal remains exclusively borrowed by its guard.
+    pub(crate) fn cancel_after_retirement(self) {
+        *self.pending = false;
+    }
+}
 impl SharedPlayTerminal<'_> {
     pub(super) fn error(&self) -> Option<&SharedTerminalError> {
         self.retained.poll_error.as_ref()
@@ -48,6 +62,7 @@ impl SharedPlayTerminal<'_> {
     fn check(&self) -> Result<(), SharedTerminalError> {
         if self.close_attempted
             || self.retained.poll_error.is_some()
+            || self.input_ingress_fault
             || self.retained.stop.is_cancelled()
         {
             return Err(SharedTerminalError::Admission(AdmissionError::Cancelled));
@@ -158,6 +173,7 @@ impl<'a> SharedTerminalSlot<'a> {
                     entity,
                     gates: [false; 3],
                     pending_drop_refusal_resync: false,
+                    input_ingress_fault: false,
                     close_attempted: false,
                     closed_native: None,
                     closed_resolver: None,
@@ -360,19 +376,32 @@ impl SharedTerminalSlot<'_> {
                 _ => Err(SharedTerminalError::Mismatch),
             }
         };
-        core.consume_packet().map_err(SharedTerminalError::Core)?;
+        if let Err(error) = core.consume_packet() {
+            // An accepted model mutation may already have committed. Losing
+            // the matching input handoff must not permit another dispatch.
+            if result.is_ok() {
+                terminal.input_ingress_fault = true;
+            }
+            return Err(SharedTerminalError::Core(error));
+        }
         result?;
         // Use owned controls after their real commit, never a second clock.
         if let Some(permit) = terminal.permit.as_ref() {
-            let stamp = owner
-                .v2_play_motion(permit)
-                .map_err(SharedTerminalError::Association)?;
-            terminal
-                .ingress
-                .as_mut()
-                .ok_or(SharedTerminalError::Mismatch)?
-                .observe_controls(stamp)
-                .map_err(SharedTerminalError::Ingress)?;
+            let observed = (|| {
+                let stamp = owner
+                    .v2_play_motion(permit)
+                    .map_err(SharedTerminalError::Association)?;
+                terminal
+                    .ingress
+                    .as_mut()
+                    .ok_or(SharedTerminalError::Mismatch)?
+                    .observe_controls(stamp)
+                    .map_err(SharedTerminalError::Ingress)
+            })();
+            if let Err(error) = observed {
+                terminal.input_ingress_fault = true;
+                return Err(error);
+            }
         } else if terminal.gates == [true; 3] {
             let handle = terminal
                 .retained
@@ -441,6 +470,10 @@ impl SharedTerminalSlot<'_> {
 }
 
 impl SharedTerminalSlot<'_> {
+    pub(crate) fn shared_input_ingress_fault(&self) -> bool {
+        matches!(self.phase.as_ref(), Some(SharedTerminalPhase::Play(terminal)) if terminal.input_ingress_fault)
+    }
+
     /// Borrow only after the concrete same-session custody check. No generic
     /// receipt or caller flag can manufacture these retained operational parts.
     pub(crate) fn shared_operational_parts(
@@ -667,6 +700,24 @@ impl<'a> SharedTerminalSlot<'a> {
             Some(SharedTerminalPhase::Play(terminal)) => terminal.closed_transfer_identity(),
             _ => Err(SharedTerminalError::Mismatch),
         }
+    }
+    pub(crate) fn prepare_closed_item_resync_cancel(
+        &mut self,
+        expected: ironleaf_integration::shared_loading_transfer::LoadingTransferIdentity,
+    ) -> Result<PreparedClosedItemResync<'_>, SharedTerminalError> {
+        let Some(SharedTerminalPhase::Play(terminal)) = self.phase.as_mut() else {
+            return Err(SharedTerminalError::Mismatch);
+        };
+        if terminal.input_ingress_fault || terminal.closed_transfer_identity()? != expected {
+            return Err(SharedTerminalError::Mismatch);
+        }
+        Ok(PreparedClosedItemResync {
+            pending: &mut terminal.pending_drop_refusal_resync,
+        })
+    }
+    pub(crate) fn closed_item_resync_settled(&self) -> bool {
+        matches!(self.phase.as_ref(), Some(SharedTerminalPhase::Play(terminal))
+            if !terminal.pending_drop_refusal_resync && !terminal.input_ingress_fault)
     }
     pub(crate) fn closed_shared_ordinal(
         &self,

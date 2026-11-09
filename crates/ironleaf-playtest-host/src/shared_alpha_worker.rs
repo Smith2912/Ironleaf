@@ -9,7 +9,9 @@ use crate::{
     },
     session_pipeline::{
         ControlledSocketInput,
-        shared_config_terminal::{SharedConfigPoll, SharedTerminalError, SharedTerminalProgress},
+        shared_config_terminal::{
+            PreparedClosedItemResync, SharedConfigPoll, SharedTerminalError, SharedTerminalProgress,
+        },
     },
 };
 use ironleaf_attempt_budget_candidate::Cancellation;
@@ -689,12 +691,20 @@ impl SharedAlphaGroup {
                 .capsule
                 .shared_terminal()
                 .poll_shared_output(&mut self.owner)?;
-            current.capsule.shared_terminal().poll_shared_input(
+            let input_result = current.capsule.shared_terminal().poll_shared_input(
                 &mut self.owner,
                 observers,
                 bindings,
                 &mut self.pending_items,
-            )?;
+            );
+            if current
+                .capsule
+                .shared_terminal_ref()
+                .shared_input_ingress_fault()
+            {
+                self.item_ingress_fault = true;
+            }
+            input_result?;
             current.capsule.shared_terminal().service_shared_pending(
                 &mut self.owner,
                 observers,
@@ -806,11 +816,55 @@ impl SharedAlphaGroup {
                 (None, None) => return Err(SharedTerminalError::Mismatch),
             }
             .map_err(SharedTerminalError::Play)?;
-            let _ = self.pending_item_credit.take();
+        }
+        // These guards bind each still-owned terminal to its exact checked
+        // closed transfer. Failure or abandoned preparation retains every owed
+        // resync; none can be cancelled from a generic receipt or Drop alone.
+        // Previous partial attempts may already have moved permits into this
+        // group. Require their original terminals again: complete model permit
+        // coverage alone cannot cancel an omitted terminal's obligation.
+        let mut closed_seen = [false; 2];
+        for slot in slots.iter() {
+            let identity = slot
+                .capsule
+                .shared_terminal_ref()
+                .closed_shared_identity()?;
+            if let Some(ordinal) = self
+                .closed_transfers
+                .iter()
+                .position(|v| *v == Some(identity))
+            {
+                if closed_seen[ordinal] {
+                    return Err(SharedTerminalError::Mismatch);
+                }
+                closed_seen[ordinal] = true;
+            }
+        }
+        if self
+            .closed_transfers
+            .iter()
+            .enumerate()
+            .any(|(ordinal, identity)| identity.is_some() != closed_seen[ordinal])
+        {
+            return Err(SharedTerminalError::Mismatch);
+        }
+        let mut cancellations: [Option<PreparedClosedItemResync<'_>>; 2] =
+            std::array::from_fn(|_| None);
+        for (index, slot) in slots.iter_mut().enumerate() {
+            let terminal = slot.capsule.shared_terminal();
+            let identity = terminal.closed_shared_identity()?;
+            cancellations[index] = Some(terminal.prepare_closed_item_resync_cancel(identity)?);
         }
         self.owner
             .retire_v2_drained_model(&mut self.retiring_permits)
-            .map_err(SharedTerminalError::Association)
+            .map_err(SharedTerminalError::Association)?;
+        // Complete membership (including held loading associations) succeeded.
+        // No fallible operation remains before these unspent cancellations.
+        let _ = self.pending_item_credit.take();
+        for cancellation in cancellations.into_iter().flatten() {
+            cancellation.cancel_after_retirement();
+        }
+        Ok(())
     }
     pub(crate) fn checkpoint_closed_group(
         &mut self,
@@ -827,6 +881,13 @@ impl SharedAlphaGroup {
         }
         let mut seen = [false; 2];
         for slot in slots {
+            if !slot
+                .capsule
+                .shared_terminal_ref()
+                .closed_item_resync_settled()
+            {
+                return Err(SharedTerminalError::Mismatch);
+            }
             let identity = slot
                 .capsule
                 .shared_terminal_ref()

@@ -517,3 +517,4 @@ impl<'a> SharedTerminalSlot<'a> {
 
 #[path = "shared_play_terminal.rs"]
 mod shared_play_terminal;
+pub(crate) use shared_play_terminal::PreparedClosedItemResync;
