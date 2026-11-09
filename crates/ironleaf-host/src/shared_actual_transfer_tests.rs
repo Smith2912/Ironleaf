@@ -258,29 +258,63 @@ fn configured(
     trace: Rc<RefCell<Trace>>,
     lifetime: Duration,
 ) -> Result<(ConfigurationOnly<Script>, HostTerminalResolver, Instant), String> {
-    let mut exchange = super::configuration_only_core_tests::exchange()?;
-    for response in [&[2, 7, 0][..], &[1, 3][..]] {
-        let count = exchange.peek_output().ok_or("configuration offer")?.len();
-        exchange.consume_written(count).map_err(show)?;
-        exchange
-            .receive(response)
-            .map_err(show)?
-            .ok_or("configuration response")?;
+    // Derive the comparison transcript from the existing synthetic exchange,
+    // then attach a fresh exchange at its required initial output boundary.
+    let mut expected = super::configuration_only_core_tests::exchange()?;
+    let offer = expected
+        .peek_output()
+        .ok_or("configuration offer")?
+        .to_vec();
+    expected.consume_written(offer.len()).map_err(show)?;
+    expected
+        .receive(&[2, 7, 0])
+        .map_err(show)?
+        .ok_or("known packs")?;
+    let mut data = Vec::new();
+    while let Some(frame) = expected.peek_output() {
+        let count = frame.len();
+        data.extend_from_slice(frame);
+        expected.consume_written(count).map_err(show)?;
     }
+    let expected_output: Vec<_> = offer.iter().chain(&data).copied().collect();
+    // Fault injection and Trace counters belong to the loading/input phase.
+    // Configuration itself still uses the actual core and the same transport;
+    // its internal input, deadlines, byte/poll counters and fence are retained.
+    let loading_trace = std::mem::take(&mut *trace.borrow_mut());
     let (fence, resolver) = host_terminal_pair();
     let deadline = Instant::now() + lifetime;
-    let core = VacantFencedCore::reserve()
+    let mut core = VacantFencedCore::reserve()
         .fill(FencedCoreInputs {
-            transport: Script(trace),
-            configuration: exchange,
+            transport: Script(Rc::clone(&trace)),
+            configuration: super::configuration_only_core_tests::exchange()?,
             policy: SessionPolicy::Diagnostic,
             deadline,
             tail: RetainedLoginTail::new([0; 4096], 0, 0),
-            plan: Some(GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?),
+            plan: Some(GuardedConfigurationPlan::new(offer, data).map_err(show)?),
             fence,
         })
         .prepare()
         .map_err(|failure| show(failure.error()))?;
+    for _ in 0..64 {
+        match core.core.configuration.phase() {
+            ExchangePhase::AwaitKnownPacks => trace.borrow_mut().incoming.push_back(vec![2, 7, 0]),
+            ExchangePhase::AwaitFinishAck => trace.borrow_mut().incoming.push_back(vec![1, 3]),
+            ExchangePhase::CandidateComplete => break,
+            _ => {}
+        }
+        core.poll().map_err(show)?;
+    }
+    if core.core.configuration.phase() != ExchangePhase::CandidateComplete {
+        return Err("bounded actual configuration completion exhausted".into());
+    }
+    assert_eq!(
+        core.core.configuration_plan_mode,
+        ConfigurationPlanMode::GuardedMatched
+    );
+    assert_eq!(trace.borrow().accepted, expected_output);
+    assert!(trace.borrow().incoming.is_empty() && core.core.input.is_empty());
+    assert_eq!((trace.borrow().begin, trace.borrow().actions), (0, 0));
+    *trace.borrow_mut() = loading_trace;
     Ok((core, resolver, deadline))
 }
 struct Started {
