@@ -252,8 +252,8 @@ mod shared_items_model_tests {
                     item_id: 1
                 }
             );
-            for previous in 0..=resident {
-                let permit = permits[previous].as_ref().ok_or("permit")?;
+            for (previous, permit) in permits.iter().enumerate().take(resident + 1) {
+                let permit = permit.as_ref().ok_or("permit")?;
                 assert!(
                     owner.players[previous]
                         .peer
