@@ -2,7 +2,7 @@
 name: Ironleaf native872e bounded evidence delta
 on:
   push:
-    branches: [codex/actions-native-makefile-bound-20261109]
+    branches: [codex/actions-native-loader-diag-20261109]
 permissions:
   contents: read
 concurrency:
@@ -47,7 +47,7 @@ jobs:
           import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '567f17c8755224f30c2e565db85e3f51da603436a30b21778f0ce9a93c276f5b'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '953f1d92de1ceb3eabb1550a660f7fc2cf3e1fb0d76c7e6e8213a1e5c277eb07'
           os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
           runpy.run_path(str(p), run_name='__main__')
           PYTHON

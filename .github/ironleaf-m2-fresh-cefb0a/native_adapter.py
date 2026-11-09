@@ -18,7 +18,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from focused_adapter import cargo_json, CARGO_REASONS, failure_diagnostics
-from log_acceptance import accept_native_execution, accept_native_list, parse_loader_evidence
+from log_acceptance import InvalidLog, accept_native_execution, accept_native_list, parse_loader_evidence
 from receipt_logic import EXPECTED_SOURCE, EXPECTED_TREE, canonical, unique_pairs
 
 MIB = 1024**2
@@ -136,6 +136,90 @@ def snapshot(path, root, maximum=256*MIB, *, role=None):
         return {"path": str(path), "dev": first.st_dev, "ino": first.st_ino, "size": total, "mtime_ns": first.st_mtime_ns, "ctime_ns": first.st_ctime_ns, "mode": first.st_mode, "sha256": digest.hexdigest()}
     finally:
         os.close(fd)
+
+
+def sealed_loader_bytes(path, base, sealed):
+    """Read at most 1 MiB from the same immutable no-follow sealed object."""
+    path = no_link_parents(path, base)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fields = lambda s: {"dev": s.st_dev, "ino": s.st_ino, "size": s.st_size,
+                            "mtime_ns": s.st_mtime_ns, "ctime_ns": s.st_ctime_ns,
+                            "mode": s.st_mode}
+        expected = {key: sealed[key] for key in ("dev", "ino", "size", "mtime_ns", "ctime_ns", "mode")}
+        first = os.fstat(fd)
+        check_sealed_file_start(first, MIB)
+        require(fields(first) == expected and str(path) == sealed["path"], "loader sealed identity changed")
+        chunks = []; total = 0
+        while True:
+            chunk = os.read(fd, min(MIB, MIB + 1 - total))
+            if not chunk: break
+            total += len(chunk)
+            require(total <= MIB, "loader sealed read cap")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+        require(fields(os.fstat(fd)) == expected and total == sealed["size"] and
+                hashlib.sha256(raw).hexdigest() == sealed["sha256"], "loader sealed bytes changed")
+        require(fields(os.lstat(path)) == expected, "loader sealed path replacement")
+        return raw
+    finally:
+        os.close(fd)
+
+
+LOADER_REJECT_CODES = {
+    "loader stream incomplete/oversize": "stream_framing",
+    "loader process identity": "process_identity",
+    "unqualified/ambiguous native or transitive image": "image_not_qualified",
+    "loader wrong/missing PID": "pid_mismatch",
+    "duplicate/aliased loader image": "duplicate_image",
+    "duplicate loader init": "duplicate_init",
+    "loader wrong test ELF": "test_elf_mismatch",
+    "loader wrong executable control": "control_elf_mismatch",
+    "unsupported loader trace grammar": "unsupported_grammar",
+    "loader map/init/fini or program completion missing": "completion_missing",
+    "incomplete declared SSL image": "ssl_incomplete",
+}
+
+
+def emit_loader_context(stem, row, execution, image, provider):
+    identity = {key: execution["identity"][key] for key in ("pid", "start", "ppid", "group", "session")}
+    require(all(type(v) is int and 0 < v < 2**64 for v in identity.values()), "loader context identity")
+    require(row["domain"] in ("fixture", "workload") and
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_:]+", row["case"]) and
+            re.fullmatch(r"(?:fixture|workload)-[0-9]+", stem), "loader context selector")
+    snapshot_fields = ("path", "dev", "ino", "size", "mtime_ns", "ctime_ns", "mode", "sha256")
+    context = {"stem": stem, "domain": row["domain"], "case": row["case"], "identity": identity,
+               "image": {key: image[key] for key in snapshot_fields},
+               "provider_sha256": hashlib.sha256(canonical(provider).encode("ascii")).hexdigest(),
+               "libraries": {name: {key: provider["libraries"][name][key] for key in ("path", "sha256")}
+                             for name in ("libcrypto", "libssl")}}
+    value = canonical(context)
+    require(len(value.encode("ascii")) <= 4096, "loader context cap")
+    print("IRONLEAF_NATIVE_LOADER_CONTEXT_V1 " + value, flush=True)
+
+
+def retain_loader_evidence(loader_dir, execution, row, image, provider, base, stem):
+    pid = execution["identity"]["pid"]
+    path = loader_dir / ("trace." + str(pid))
+    require({f.name for f in loader_dir.iterdir()} == {path.name}, "unexpected loader stream/PID/alias")
+    sealed = snapshot(path, base, MIB)
+    require(sealed["mode"] & 0o077 == 0 and sealed["size"] > 0, "loader stream permissions/empty")
+    raw = sealed_loader_bytes(path, base, sealed)
+    require(snapshot(path, base, MIB) == sealed, "loader diagnostic changed")
+    require({f.name for f in loader_dir.iterdir()} == {path.name}, "unexpected loader stream/PID/alias")
+    # Transport only: rejected grammar must remain inspectable, never accepted.
+    # The parser consumes exactly the bytes whose framing/hash were emitted.
+    emit_loader_context(stem, row, execution, image, provider)
+    emit_raw(stem, "loader", raw)
+    try:
+        evidence = parse_loader_evidence(raw, pid, image["path"], provider)
+    except InvalidLog as error:
+        message = error.args[0] if len(error.args) == 1 and type(error.args[0]) is str else None
+        reason = LOADER_REJECT_CODES.get(message, "unknown")
+        print("IRONLEAF_NATIVE_LOADER_REJECT_V1 " + canonical({"stem": stem, "reason": reason}), file=sys.stderr, flush=True)
+        raise
+    require(snapshot(path, base, MIB) == sealed, "loader diagnostic changed")
+    return sealed, evidence
 
 
 def provider_snapshot(base):
@@ -310,13 +394,7 @@ def run_domain(cargo, domain, source, base):
         require(snapshot(image["path"], base) == image and check_provider(base) == provider, "native image/provider bookend")
         result = {"domain": domain, "case": row["case"], "evidence_class": row["evidence_class"], "image": image, "execution": execution, "discovery": listed, "run_ignored": row["run_ignored"], "passed": 1}
         if actual:
-            pid = execution["identity"]["pid"]; path = loader_dir / ("trace." + str(pid))
-            require({f.name for f in loader_dir.iterdir()} == {path.name}, "unexpected loader stream/PID/alias")
-            sealed = snapshot(path, base, MIB)
-            require(sealed["mode"] & 0o077 == 0 and sealed["size"] > 0, "loader stream permissions/empty")
-            evidence = parse_loader_evidence(path.read_bytes(), pid, image["path"], provider)
-            require(snapshot(path, base, MIB) == sealed, "loader diagnostic changed")
-            emit_raw(stem, "loader", path.read_bytes())
+            sealed, evidence = retain_loader_evidence(loader_dir, execution, row, image, provider, base, stem)
             result["loader"] = {"stream_stem": stem, "raw": sealed, "evidence": evidence, "classification": "PID-bound glibc-loader-reported map/init at sealed qualified path; not /proc/continuous mapping"}
         outputs.append(result)
         print("IRONLEAF_NATIVE_CASE_V1 " + canonical(result), flush=True)

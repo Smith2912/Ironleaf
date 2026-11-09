@@ -231,6 +231,160 @@ class SealDiagnosticTests(unittest.TestCase):
         self.assertEqual(json.loads(str(caught.exception))["predicate"], "nonregular")
 
 
+class LoaderRetentionTests(unittest.TestCase):
+    def context_facts(self):
+        row=dict(native.cases_manifest()["cases"][-2])
+        execution={"identity":{"pid":42,"start":99,"ppid":7,"group":7,"session":7}}
+        image={"path":"/owned/test-elf","dev":1,"ino":2,"size":3,"mtime_ns":4,
+               "ctime_ns":5,"mode":0o100700,"sha256":"e"*64}
+        return row,execution,image,provider_sample()
+
+    @contextlib.contextmanager
+    def modeled_loader(self, raw):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp); directory = base/"loader-fixture"; directory.mkdir()
+            path = directory/"trace.42"; path.write_bytes(raw); path.chmod(0o600)
+            with mock.patch.object(os, "O_NOFOLLOW", getattr(os,"O_NOFOLLOW",0), create=True), mock.patch.object(os, "O_NONBLOCK", getattr(os,"O_NONBLOCK",0), create=True):
+                yield base, directory, path
+
+    def test_rejected_loader_retains_exact_raw_and_no_acceptance(self):
+        # The adapter must emit the sealed trace even when grammar refuses.
+        raw = loader_sample()+b" 42:\tunsupported/private-secret-prose\n"
+        with self.modeled_loader(raw) as (base, directory, path):
+            row,execution,image,provider = self.context_facts()
+            # Real tiny-file snapshot/read custody; model only POSIX mode bits
+            # on Windows, whose stat exposes 0666 for a writable regular file.
+            original_snapshot = native.snapshot
+            def snapshot(*args, **kwargs):
+                result = original_snapshot(*args, **kwargs)
+                if os.name == "nt": result["mode"] = 0o100600
+                return result
+            original_read = native.sealed_loader_bytes
+            def read(path, base, sealed):
+                actual = dict(sealed)
+                if os.name == "nt": actual["mode"] = os.stat(path).st_mode
+                return original_read(path, base, actual)
+            def capture(argv, env, root, stem, *args, **kwargs):
+                if stem.endswith("-list"):
+                    return {"stdout":(row["case"]+": test\n1 test, 0 benchmarks\n").encode()}, {}
+                path.rename(directory/"old-trace")
+                # run_domain owns the dedicated loader directory creation.
+                target=base/"evidence/loader-fixture"; (target/"trace.42").write_bytes(raw)
+                return {"stdout":b"\nrunning 1 test\ntest "+row["case"].encode()+b" ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.10s\n\n"}, execution
+            (base/"evidence").mkdir(); output=io.StringIO(); errors=io.StringIO()
+            with mock.patch.object(native,"cases_manifest",return_value={"cases":[row]}), mock.patch.object(native,"build_test",return_value=(image,{})), mock.patch.object(native,"inspect_elf",return_value={"needed":["libcrypto.so.3"]}), mock.patch.object(native,"check_provider",return_value=provider), mock.patch.object(native,"capture",side_effect=capture), mock.patch.object(native,"snapshot",side_effect=lambda p,*a,**k: image if str(p)==image["path"] else snapshot(p,*a,**k)), mock.patch.object(native,"sealed_loader_bytes",side_effect=read), contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                with self.assertRaises(InvalidLog):
+                    native.run_domain("modeled-cargo", "fixture", base, base)
+            streams, records = native_records(output.getvalue().encode())
+            self.assertEqual(streams, {("fixture-0","loader"):raw})
+            self.assertEqual(records, [])
+            for marker in ("IRONLEAF_NATIVE_CASE_V1", "IRONLEAF_NATIVE_DOMAIN_V1", "IRONLEAF_NATIVE_ACCEPTED_V1"):
+                self.assertNotIn(marker, output.getvalue())
+            self.assertNotIn("private-secret-prose", output.getvalue())
+            context=json.loads(output.getvalue().splitlines()[0].split(" ",1)[1])
+            self.assertTrue(output.getvalue().startswith("IRONLEAF_NATIVE_LOADER_CONTEXT_V1 "))
+            self.assertEqual(context,{"stem":"fixture-0","domain":row["domain"],"case":row["case"],
+                "identity":execution["identity"],"image":image,"libraries":provider["libraries"],
+                "provider_sha256":hashlib.sha256(canonical(provider).encode()).hexdigest()})
+            self.assertEqual(errors.getvalue(),'IRONLEAF_NATIVE_LOADER_REJECT_V1 {"reason":"unsupported_grammar","stem":"fixture-0"}\n')
+
+    def test_valid_loader_uses_identical_emitted_and_parsed_bytes(self):
+        raw=loader_sample(); row,execution,image,provider=self.context_facts()
+        with self.modeled_loader(raw) as (base,directory,path):
+            # Keep real file guards; Windows mode modeling is explicit above.
+            original_snapshot=native.snapshot
+            def snapshot(*args,**kwargs):
+                value=original_snapshot(*args,**kwargs)
+                if os.name=="nt":value["mode"]=0o100600
+                return value
+            original_read=native.sealed_loader_bytes
+            def read(path,base,sealed):
+                actual=dict(sealed)
+                if os.name=="nt":actual["mode"]=os.stat(path).st_mode
+                return original_read(path,base,actual)
+            output=io.StringIO()
+            with mock.patch.object(native,"snapshot",side_effect=snapshot), mock.patch.object(native,"sealed_loader_bytes",side_effect=read), mock.patch.object(native,"parse_loader_evidence",wraps=parse_loader_evidence) as parser, mock.patch.object(native,"emit_raw",wraps=native.emit_raw) as emitted, contextlib.redirect_stdout(output):
+                sealed,evidence=native.retain_loader_evidence(directory,execution,row,image,provider,base,"fixture-0")
+            streams,records=native_records(output.getvalue().encode())
+            self.assertEqual(streams[("fixture-0","loader")], raw)
+            self.assertIs(parser.call_args.args[0], emitted.call_args.args[2])
+            self.assertEqual(parser.call_args.args[0], raw)
+            self.assertEqual(sealed["sha256"],hashlib.sha256(raw).hexdigest())
+            self.assertEqual(evidence,parse_loader_evidence(raw,42,image["path"],provider))
+            self.assertEqual(records,[])
+
+    def test_loader_custody_refuses_before_transport_and_diagnostic_is_static(self):
+        row,execution,image,provider=self.context_facts()
+        for change in ("extra_pid", "changed", "public_mode", "empty"):
+            with self.modeled_loader(loader_sample()) as (base,directory,path):
+                sealed={"mode":0o100600,"size":1}
+                if change=="extra_pid":(directory/"trace.43").write_bytes(b"extra")
+                if change=="public_mode":sealed["mode"]=0o100644
+                if change=="empty":sealed["size"]=0
+                changed=dict(sealed,size=2) if change=="changed" else sealed
+                with mock.patch.object(native,"snapshot",side_effect=[sealed,changed]), mock.patch.object(native,"sealed_loader_bytes",return_value=b"x"), mock.patch.object(native,"emit_raw") as emitted, mock.patch.object(native,"parse_loader_evidence") as parser:
+                    with self.assertRaises(ValueError):
+                        native.retain_loader_evidence(directory,execution,row,image,provider,base,"fixture-0")
+                    emitted.assert_not_called();parser.assert_not_called()
+        # Exercise the existing top-level exception boundary with untrusted
+        # exception prose: only a static class name, never its text, is printed.
+        tree=ast.parse((HERE/"native_adapter.py").read_text())
+        guard=next(n for n in tree.body if isinstance(n,ast.If) and isinstance(n.test,ast.Compare) and isinstance(n.test.left,ast.Name) and n.test.left.id=="__name__")
+        stderr=io.StringIO()
+        def reject():raise InvalidLog("/private/secret untrusted exception prose")
+        namespace={"__name__":"__main__","main":reject,"sys":SimpleNamespace(stderr=stderr),"canonical":canonical}
+        with self.assertRaises(SystemExit):exec(compile(ast.Module(body=[guard],type_ignores=[]),"static-failure-boundary","exec"),namespace)
+        self.assertEqual(stderr.getvalue(),'IRONLEAF_NATIVE_FAILURE_V1 {"class":"InvalidLog"}\n')
+
+    def test_static_loader_rejection_codes_and_bounded_context(self):
+        # Census comes from unchanged parser constants, never arbitrary prose.
+        parser_tree=ast.parse((HERE/"log_acceptance.py").read_text())
+        parser=next(n for n in parser_tree.body if isinstance(n,ast.FunctionDef) and n.name=="parse_loader_evidence")
+        messages={n.exc.args[0].value for n in ast.walk(parser) if isinstance(n,ast.Raise) and isinstance(n.exc,ast.Call) and isinstance(n.exc.func,ast.Name) and n.exc.func.id=="InvalidLog" and isinstance(n.exc.args[0],ast.Constant)}
+        self.assertEqual(set(native.LOADER_REJECT_CODES),messages)
+        row,execution,image,provider=self.context_facts()
+        for message in sorted(messages)+["/private/secret arbitrary exception prose"]:
+            error=InvalidLog(message); output=io.StringIO(); errors=io.StringIO()
+            with self.modeled_loader(b"x\n") as (base,directory,path), mock.patch.object(native,"snapshot",return_value={"mode":0o100600,"size":2}), mock.patch.object(native,"sealed_loader_bytes",return_value=b"x\n"), mock.patch.object(native,"parse_loader_evidence",side_effect=error), contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                with self.assertRaises(InvalidLog) as caught:
+                    native.retain_loader_evidence(directory,execution,row,image,provider,base,"fixture-0")
+                self.assertIs(caught.exception,error)
+            reason=json.loads(errors.getvalue().split(" ",1)[1])
+            self.assertEqual(reason,{"stem":"fixture-0","reason":native.LOADER_REJECT_CODES.get(message,"unknown")})
+            self.assertNotIn(message,errors.getvalue())
+            self.assertNotIn("private/secret",output.getvalue()+errors.getvalue())
+            self.assertLessEqual(len(errors.getvalue()),160)
+        output=io.StringIO()
+        with contextlib.redirect_stdout(output),self.assertRaisesRegex(ValueError,"loader context cap"):
+            native.emit_loader_context("fixture-0",row,execution,dict(image,path="x"*5000),provider)
+        self.assertEqual(output.getvalue(),"")
+
+    def test_bounded_loader_descriptor_guards_and_close(self):
+        info=SimpleNamespace(st_mode=0o100600,st_size=4,st_dev=1,st_ino=2,st_mtime_ns=3,st_ctime_ns=4)
+        sealed={"path":"safe-leaf","dev":1,"ino":2,"size":4,"mtime_ns":3,"ctime_ns":4,"mode":0o100600,"sha256":hashlib.sha256(b"data").hexdigest()}
+        model=SealDiagnosticTests().descriptor_model
+        changed=SimpleNamespace(**dict(vars(info),st_ctime_ns=9));replaced=SimpleNamespace(**dict(vars(info),st_ino=9))
+        for first,chunks,last,path_info,changed_hash in (
+            (info,(b"data",b""),info,info,False),
+            (SimpleNamespace(**dict(vars(info),st_mode=0o120777)),(),info,info,False),
+            (SimpleNamespace(**dict(vars(info),st_size=5)),(),info,info,False),
+            (info,(b"data!",),info,info,False),
+            (info,(b"data",b""),changed,info,False),
+            (info,(b"data",b""),info,replaced,False),
+            (info,(b"data",b""),info,info,True)):
+            expected=dict(sealed)
+            if changed_hash:expected["sha256"]="0"*64
+            valid=first is info and last is info and path_info is info and not changed_hash and chunks==(b"data",b"")
+            with mock.patch.object(native,"MIB",4),model(first,chunks,last,path_info) as (opened,read,closed):
+                if valid:self.assertEqual(native.sealed_loader_bytes("safe-leaf",".",expected),b"data")
+                else:
+                    with self.assertRaises(ValueError):native.sealed_loader_bytes("safe-leaf",".",expected)
+                closed.assert_called_once_with(91)
+                self.assertEqual(opened.call_args.args[1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+                self.assertTrue(all(call.args[1]<=4 for call in read.call_args_list))
+                if not chunks:read.assert_not_called()
+
+
 class NativeDomainTests(unittest.TestCase):
     def modeled_evidence(self, entry=False):
         """Canned JSON/libtest/loader bytes only; no executable exists or runs."""

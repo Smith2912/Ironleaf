@@ -66,7 +66,12 @@
       "test_native_cases_mock.SealDiagnosticTests.test_success_metadata_and_remaining_snapshot_guards_unchanged",
       "test_native_cases_mock.SealDiagnosticTests.test_nine_provider_callers_and_system_tool_route",
       "test_native_cases_mock.SealDiagnosticTests.test_failure_keeps_receipt_schema_and_never_publishes_seal",
-      "test_native_cases_mock.SealDiagnosticTests.test_observed_makefile_bound_is_role_specific"
+      "test_native_cases_mock.SealDiagnosticTests.test_observed_makefile_bound_is_role_specific",
+      "test_native_cases_mock.LoaderRetentionTests.test_rejected_loader_retains_exact_raw_and_no_acceptance",
+      "test_native_cases_mock.LoaderRetentionTests.test_valid_loader_uses_identical_emitted_and_parsed_bytes",
+      "test_native_cases_mock.LoaderRetentionTests.test_loader_custody_refuses_before_transport_and_diagnostic_is_static",
+      "test_native_cases_mock.LoaderRetentionTests.test_bounded_loader_descriptor_guards_and_close",
+      "test_native_cases_mock.LoaderRetentionTests.test_static_loader_rejection_codes_and_bounded_context"
     ],
     "entry_launch": false,
     "native_randomness": "fixed offline inputs with native randomness",

@@ -85,3 +85,46 @@ nonregular refusal and the distinct actual provider call-site limits. Prior
 105 Linux model PASS remains separate from this changed-control qualification;
 all 17 native cases in that run were unrun. Runtime repair acceptance requires
 the next reviewed ROOT-admitted attempt; no retry is authorized by this patch.
+
+
+Failed-loader retention v4 addresses the evidence gap in run 42624710314.
+That run passed provider sealing, 106 Linux models and all 15 component cases;
+the fixture assertion passed but its loader provenance gate raised InvalidLog.
+No fixture acceptance was established and no loader trace survived in the log.
+The actual rejected grammar remains unknown; the parser is unchanged.
+
+The dedicated exact-PID trace is now read through a bounded 1 MiB NOFOLLOW
+nonblocking descriptor. Its regular-file identity, size, timestamps, mode and
+SHA256 must match the existing snapshot; descriptor final identity and path
+identity must match, followed by another snapshot and exact directory census.
+The same immutable bytes are emitted as existing RAW/CHUNK/END transport before
+being passed to the unchanged parser. Failed parse transport is evidence only:
+no CASE, DOMAIN or ACCEPTED record is emitted on rejection. Success still needs
+the post-parse snapshot check. No exception prose is interpolated; the existing
+static failure class boundary is retained. No unbounded loader path read remains.
+
+Five mandatory Python models cover rejected-trace retention and framing/hash,
+no failure acceptance, unchanged valid trace semantics and exact byte identity,
+bounded descriptor/FD closure and tamper/oversize/symlink refusal, directory and
+custody refusal before transport, and the static non-leaking failure boundary.
+The prior 106 Linux model run is reused for unchanged behavior; the prospective
+full census is 111, mandatory before any compiler in a separately reviewed and
+ROOT-admitted attempt. All existing source, parser grammar, image allowlists,
+identity/authentication, phase/resource limits and four holds remain unchanged.
+
+
+V4 final supplement binds retained failure evidence before parser invocation:
+IRONLEAF_NATIVE_LOADER_CONTEXT_V1 is diagnostic only, capped at 4 KiB of ASCII
+JSON, with stem/domain/case, exact child pid/start/ppid/group/session, the exact
+test ELF snapshot, the complete provider seal SHA256 and the two library
+path/SHA256 facts used by the unchanged parser. It is emitted after file custody
+checks and before RAW transport/parsing; it does not claim case acceptance.
+An InvalidLog rejection emits IRONLEAF_NATIVE_LOADER_REJECT_V1 with only stem
+and a fixed reason code mapped from the parser's existing constant messages.
+Unknown exception arguments map to `unknown`; no arbitrary exception prose is
+printed. The same original exception is rethrown. No CASE/DOMAIN/ACCEPTED record
+is emitted on rejection. The additional mandatory model checks the static code
+census, unknown-code/no-leak behavior, exact context binding and context cap.
+Prior V4 31-model results are retained; the supplement runs only changed/new
+focused models and pin checks. The initial V4 patch/closure is superseded by the
+final supplement artifacts and is retained for audit.

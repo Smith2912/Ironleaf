@@ -37,6 +37,11 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    'test_native_cases_mock.LoaderRetentionTests.test_static_loader_rejection_codes_and_bounded_context',
+    'test_native_cases_mock.LoaderRetentionTests.test_rejected_loader_retains_exact_raw_and_no_acceptance',
+    'test_native_cases_mock.LoaderRetentionTests.test_valid_loader_uses_identical_emitted_and_parsed_bytes',
+    'test_native_cases_mock.LoaderRetentionTests.test_loader_custody_refuses_before_transport_and_diagnostic_is_static',
+    'test_native_cases_mock.LoaderRetentionTests.test_bounded_loader_descriptor_guards_and_close',
     'test_native_cases_mock.SealDiagnosticTests.test_observed_makefile_bound_is_role_specific',
     'test_native_cases_mock.SealDiagnosticTests.test_role_caps_boundaries_and_safe_failure_text',
     'test_native_cases_mock.SealDiagnosticTests.test_initial_refusal_precedes_read_and_closes_fd',
