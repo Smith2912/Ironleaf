@@ -9,7 +9,9 @@ BEGIN=b'IRONLEAF_FOCUSED_BEGIN_V1\n'; END=b'IRONLEAF_FOCUSED_END_V1\n'
 
 ENTRY_PROFILE = "entry-default-v1"
 NATIVE_STORAGE_PROFILE = "native-storage-v1"
-NATIVE_STORAGE_CASES = ('session_pipeline::native_output_custody::tests::terminal_take_retains_unknown_and_checks_exact_generation', 'session_pipeline::native_output_custody::tests::pending_and_mismatched_offer_do_not_advance', 'session_pipeline::native_output_custody::tests::borrow_conflict_is_sticky_and_preserves_terminal_unknown', 'session_pipeline::native_output_custody::tests::ambiguous_outcomes_cannot_be_replayed_or_restaged', 'session_pipeline::connection_generation_tests::generation_never_wraps_or_reuses_after_exhaustion', 'session_pipeline::connection_generation_tests::seal_identity_check_refuses_wrong_identity_or_zero_generation', 'session_pipeline::connection_generation_tests::concurrent_allocations_are_distinct', 'session_pipeline::tests::dropping_borrowed_partial_ack_future_retains_transfer_owner', 'session_pipeline::tests::ack_transfer_retains_fragmented_ack_and_coalesced_tail', 'session_pipeline::tests::controlled_expected_plan_remains_unavailable', 'session_pipeline::tests::guarded_handoff_selects_guard_and_retains_ack_tail', 'session_pipeline::tests::legacy_handoff_is_explicit_and_retains_input', 'session_pipeline::tests::first_failure_survives_owner_drop_and_preserves_closed_categories', 'session_pipeline::tests::acknowledged_prefix_retains_only_bounded_coalesced_tail', 'shared_alpha_worker::recovery_phase_tests::only_refused_or_checked_rollback_phases_permit_recovery', 'session_pipeline::connection_generation_tests::prepared_storage_is_bounded_and_returns_occupied_value', 'session_pipeline::connection_generation_tests::prepared_slot_refuses_unreserved_and_taken_storage', 'session_loop::admission_preparation_tests::prepared_reservation_failure_retains_exact_unsplit_input', 'assembly::controlled_reservation_tests::initialized_binding_absence_still_refuses_without_an_identity_or_model', 'controlled_resident_loop::retirement_identity_tests::vacant_config_slot_retains_duplicate_receivers_and_never_cancels', 'session_pipeline::tests::config_ack_missing_storage_refuses_before_accessing_empty_phase')
+HOST_STORAGE_PROFILE = "host-storage-v1"
+HOST_STORAGE_CASES = ('diagnostic_connection::configuration_only_core_tests::core_storage_refuses_zero_budget_before_input_fill', 'diagnostic_connection::configuration_only_core_tests::core_storage_accounts_both_reserved_owners', 'diagnostic_connection::configuration_only_core_tests::freeze_retains_exact_core_after_held_or_expired_without_io', 'diagnostic_connection::shared_actual_transfer_tests::actual_partial_then_unknown_output_retains_offset_fence_and_model')
+NATIVE_STORAGE_CASES = ('session_pipeline::native_output_custody::tests::terminal_take_retains_unknown_and_checks_exact_generation', 'session_pipeline::native_output_custody::tests::pending_and_mismatched_offer_do_not_advance', 'session_pipeline::native_output_custody::tests::borrow_conflict_is_sticky_and_preserves_terminal_unknown', 'session_pipeline::native_output_custody::tests::ambiguous_outcomes_cannot_be_replayed_or_restaged', 'session_pipeline::connection_generation_tests::generation_never_wraps_or_reuses_after_exhaustion', 'session_pipeline::connection_generation_tests::seal_identity_check_refuses_wrong_identity_or_zero_generation', 'session_pipeline::connection_generation_tests::concurrent_allocations_are_distinct', 'session_pipeline::tests::dropping_borrowed_partial_ack_future_retains_transfer_owner', 'session_pipeline::tests::ack_transfer_retains_fragmented_ack_and_coalesced_tail', 'session_pipeline::tests::controlled_expected_plan_remains_unavailable', 'session_pipeline::tests::guarded_handoff_selects_guard_and_retains_ack_tail', 'session_pipeline::tests::legacy_handoff_is_explicit_and_retains_input', 'session_pipeline::tests::first_failure_survives_owner_drop_and_preserves_closed_categories', 'session_pipeline::tests::acknowledged_prefix_retains_only_bounded_coalesced_tail', 'shared_alpha_worker::recovery_phase_tests::only_refused_or_checked_rollback_phases_permit_recovery', 'session_pipeline::connection_generation_tests::prepared_storage_is_bounded_and_returns_occupied_value', 'session_pipeline::connection_generation_tests::prepared_slot_refuses_unreserved_and_taken_storage', 'session_loop::admission_preparation_tests::prepared_reservation_failure_retains_exact_unsplit_input', 'assembly::controlled_reservation_tests::initialized_binding_absence_still_refuses_without_an_identity_or_model', 'controlled_resident_loop::retirement_identity_tests::vacant_config_slot_retains_duplicate_receivers_and_never_cancels', 'session_pipeline::tests::config_ack_missing_storage_refuses_before_accessing_empty_phase', 'session_pipeline::shared_config_terminal::storage_tests::shared_reservations_are_empty_and_within_combined_budget', 'session_pipeline::shared_config_terminal::storage_tests::shared_phase_publication_and_restore_reuse_capacity', 'session_loop::admission_preparation_tests::admission_stage_reservations_are_bounded_and_vacant', 'session_loop::admission_preparation_tests::shared_storage_reservation_refusal_keeps_unsplit_tuple', 'session_pipeline::tests::guarded_plan_storage_refuses_missing_and_occupied_without_legacy_fallback')
 
 def verify_list(data, exe, case):
     if len(data)>1024*1024 or not data.endswith(b'\n') or b'\r' in data: raise ValueError('invalid list size or framing')
@@ -231,7 +233,7 @@ def discover(cmd, limit=1024*1024):
 
 def validate_selection(rows, profile=ENTRY_PROFILE):
     if profile == NATIVE_STORAGE_PROFILE:
-        if type(rows) is not list or len(rows) != 21:
+        if type(rows) is not list or len(rows) != 26:
             raise ValueError('invalid native storage selection')
         for row, name in zip(rows, NATIVE_STORAGE_CASES):
             if row != {'package': 'ironleaf-playtest-host',
@@ -239,6 +241,13 @@ def validate_selection(rows, profile=ENTRY_PROFILE):
                        'exe': 'ironleaf_playtest_host', 'case': name,
                        'manifest': 'Cargo.toml'}:
                 raise ValueError('native storage name/order/package/feature binding')
+        return
+    if profile == HOST_STORAGE_PROFILE:
+        if type(rows) is not list or len(rows) != 4:
+            raise ValueError('invalid host storage selection')
+        for row, name in zip(rows, HOST_STORAGE_CASES):
+            if row != {'package': 'ironleaf-host', 'target': ['--lib', '--features', 'shared-play'], 'exe': 'ironleaf_host', 'case': name, 'manifest': 'Cargo.toml'}:
+                raise ValueError('host storage name/order/package/feature binding')
         return
     if profile != ENTRY_PROFILE:
         raise ValueError('unknown focused profile')
@@ -261,7 +270,7 @@ def validate_selection(rows, profile=ENTRY_PROFILE):
 def load_selection(profile=ENTRY_PROFILE):
     if profile == ENTRY_PROFILE:
         return json.loads(Path(__file__).with_name('focused_cases.json').read_text())
-    if profile != NATIVE_STORAGE_PROFILE:
+    if profile not in (NATIVE_STORAGE_PROFILE, HOST_STORAGE_PROFILE):
         raise ValueError('unknown focused profile')
     def unique(pairs):
         value = {}
@@ -270,11 +279,12 @@ def load_selection(profile=ENTRY_PROFILE):
                 raise ValueError('duplicate profile key')
             value[key] = item
         return value
-    data = json.loads(Path(__file__).with_name('focused_storage_cases.json').read_text(),
+    filename = 'focused_storage_cases.json' if profile == NATIVE_STORAGE_PROFILE else 'focused_host_storage_cases.json'
+    data = json.loads(Path(__file__).with_name(filename).read_text(),
                       object_pairs_hook=unique)
     inventory = json.loads(Path(__file__).with_name('source_inventory.json').read_text())
     if (type(data) is not dict or set(data) != {'profile', 'source', 'tree', 'cases'} or
-            data['profile'] != NATIVE_STORAGE_PROFILE or
+            data['profile'] != profile or
             data['source'] != inventory['source'] or data['tree'] != inventory['tree']):
         raise ValueError('native storage source/tree/profile binding')
     validate_selection(data['cases'], profile)
@@ -284,8 +294,8 @@ def load_selection(profile=ENTRY_PROFILE):
 def main():
     if len(sys.argv) == 2:
         profile = ENTRY_PROFILE
-    elif len(sys.argv) == 3 and sys.argv[2] == NATIVE_STORAGE_PROFILE:
-        profile = NATIVE_STORAGE_PROFILE
+    elif len(sys.argv) == 3 and sys.argv[2] in (NATIVE_STORAGE_PROFILE, HOST_STORAGE_PROFILE):
+        profile = sys.argv[2]
     else:
         return 64
     data=load_selection(profile)

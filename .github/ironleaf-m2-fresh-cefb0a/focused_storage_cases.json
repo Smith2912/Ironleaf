@@ -1,7 +1,7 @@
 {
   "profile": "native-storage-v1",
-  "source": "97b241bdf5b4f5913b030bf1227dd67d20b1bf15",
-  "tree": "07e76c8ab4b20b8bebf12d5bef99361454db1665",
+  "source": "299e7adda26a32acae59f274d5838989ae6f028a",
+  "tree": "42092e031bd092193bcf3bf4cbf6d0b14f6035e8",
   "cases": [
     {
       "package": "ironleaf-playtest-host",
@@ -232,6 +232,61 @@
       ],
       "exe": "ironleaf_playtest_host",
       "case": "session_pipeline::tests::config_ack_missing_storage_refuses_before_accessing_empty_phase",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::shared_config_terminal::storage_tests::shared_reservations_are_empty_and_within_combined_budget",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::shared_config_terminal::storage_tests::shared_phase_publication_and_restore_reuse_capacity",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_loop::admission_preparation_tests::admission_stage_reservations_are_bounded_and_vacant",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_loop::admission_preparation_tests::shared_storage_reservation_refusal_keeps_unsplit_tuple",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::guarded_plan_storage_refuses_missing_and_occupied_without_legacy_fallback",
       "manifest": "Cargo.toml"
     }
   ]

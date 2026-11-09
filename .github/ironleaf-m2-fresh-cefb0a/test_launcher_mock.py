@@ -87,7 +87,7 @@ class LauncherTests(unittest.TestCase):
                     isinstance(node.elts[0], ast.Attribute) and
                     isinstance(node.elts[0].value, ast.Name) and
                     node.elts[0].value.id == "sys" and node.elts[0].attr == "executable"]
-        self.assertEqual(len(children), 3)
+        self.assertEqual(len(children), 6)
         self.assertTrue(all(isolated(node) for node in children))
         main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
         bounded = [node for node in ast.walk(main) if isinstance(node, ast.Call) and
@@ -111,14 +111,14 @@ class LauncherTests(unittest.TestCase):
         profile=json.loads((folder/'focused_storage_cases.json').read_text())
         inventory=json.loads((folder/'source_inventory.json').read_text())
         self.assertEqual(profile['source'],inventory['source']);self.assertEqual(profile['tree'],inventory['tree'])
-        self.assertEqual(len(profile['cases']),21)
+        self.assertEqual(len(profile['cases']),26)
         launcher=ast.parse((folder/'pinned_launcher.py').read_text())
         files=next(n.value for n in launcher.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='FILES' for t in n.targets))
         self.assertIn('focused_storage_cases.json',ast.literal_eval(files.args[0]))
         tree=ast.parse((folder/'qualify_nativefrontend26a5520.py').read_text())
         main=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='main')
         calls=sorted([n for n in ast.walk(main) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='bounded' and n.args and isinstance(n.args[0],ast.Constant)],key=lambda n:n.lineno)
-        self.assertEqual([n.args[0].value for n in calls][-3:],['native-typecheck','native-storage-tests','strict-native-feature-clippy'])
+        self.assertEqual([n.args[0].value for n in calls][-4:],['native-typecheck','native-storage-tests','entry-native-release-build','strict-native-feature-clippy'])
         args=calls[-1].args[1];self.assertIsInstance(args,ast.List)
         self.assertEqual([n.value for n in args.elts[-3:]],['--','-D','warnings'])
 

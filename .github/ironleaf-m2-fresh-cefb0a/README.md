@@ -1,53 +1,55 @@
-# Phase storage component qualification control preparation
+# B/H/C source-bound qualification controls
 
-Exact source 97b241bdf5b4f5913b030bf1227dd67d20b1bf15; tree 07e76c8ab4b20b8bebf12d5bef99361454db1665. ROOT supplied the reviewed Package A source and four committed canonical blob hashes. This prepared tuple still requires independent Linux control review and fresh resource/job admission before publication or execution. ROOT owns staging, branch and admission; no automatic retry.
+Prepared only; ROOT owns independent review, source publication, resource admission and the single workflow publication. No retry or deployment is authorized here.
 
-Inventory: 1514 exact source blobs. All1514 source entries were rehashed from canonical Git blobs in binary mode without newline normalization. Exactly four hashes differ from the acceptedDA87 source, with no added or removed source paths. The59 reviewed-path union is recorded in entry/control-checks/PACKAGE_A_SOURCE_MANIFEST_97B241BD.json: prior58 paths plus newly reviewed controlled_alpha_worker.rs. All74 embedded FILES pins match the inventory; all73 prior pinned paths remain, including all four newly changed files. The13 exact selected rows are seven new fenced-core synthetic cases, four affected digest-guard regressions, the existing fenced-core preparation regression and one new preamble/reservation case. Matrix: host12 shared-play, playtest-host1 default library. The unchanged78-case shared-items focus census is not repeated. Each row must discover exactly one named case before exact single-thread execution. Ignored, failed, zero, extra, duplicate or disordered selected cases refuse.
+Source `299e7adda26a32acae59f274d5838989ae6f028a`, tree `42092e031bd092193bcf3bf4cbf6d0b14f6035e8`. Inventory1514 canonical Git blobs (including23 CRLF blobs) is hashed in binary mode. The13 changed source paths all occur in the77 critical FILES pins and62 reviewed-path union. Standalone cipher Cargo.toml/lock/lib are newly pinned because root workspace tests do not cover that excluded crate. The original20 source gates remain an ordered subsequence; original default13 focused rows stay unchanged.
 
-The source-only entry successor carries an independently supplied digest alternative through the existing fenced ConfigurationOnly owner. Both controlled factories remain Refused, and the new35-frame preamble builder is preparatory and uncalled by production entry. Its synthetic expected transcript is generated from a separate instance of the Rust candidate; it is a guard oracle, not an independently qualified reference expectation. The selected25 initialized values remain unqualified. The two native-only factory-refusal cases from the larger15-case entry checklist are outside this13-row default/shared-play focus selection and remain pending native-feature execution.
+Fixed selections: default13 (host12 shared-play, playtest-host1 default); host-storage-v1 exactly4 host library/shared-play cases; native-storage-v1 exactly26 playtest-host library/native-http cases. Each case must discover exactly one exact name before single-thread execution. Unknown profiles, wrong package/manifest/features/ELF, ignored, missing, duplicate, extra or disordered cases refuse. The existing preparation regression is already in default13 and is not repeated in host4.
 
-Twenty-two mandatory sequential phases: the existing20 remain an unchanged ordered prefix, with two native-group gates appended:
-1. supervision-models: full Linux Python mock suite, at least88 tests, zero skips, required smoke/binding/full-suite/budget tests.
-2. bootstrap: pinned Rust1.99.0/rustfmt/clippy; locked fetch for root, native-offline and standalone auth manifests.
-3. integration-default-check: root integration --lib with strict warnings.
-4. integration-renderer-check: same plus shared-snapshot-renderer.
-5. host-default-check: root host --lib.
-6. host-shared-check: same plus shared-play.
-7. affected-tests: all13 exact rows; per-command ceiling1200s, clipped by the pre-native group deadline.
-8. affected-clippy: integration+host --all-targets, features ironleaf-integration/shared-snapshot-renderer,ironleaf-host/shared-play, -- -D warnings.
-9. affected-format: integration+host+playtest-host -- --check.
-10. auth-clippy: standalone auth manifest, default --all-targets -- -D warnings.
-11. auth-format: standalone auth manifest -- --check.
-12. full-workspace-tests: cargo test --workspace --all-targets --locked --offline -j1; maximum300s.
-13. full-workspace-doctests: cargo test --workspace --doc --locked --offline -j1; maximum60s.
-14. full-renderer-tests: cargo test -p ironleaf-integration --lib --features shared-snapshot-renderer --locked --offline -j1; maximum90s.
-15. full-workspace-clippy: cargo clippy --workspace --all-targets --locked --offline -j1 -- -D warnings; maximum150s.
-16. full-workspace-format: cargo fmt --all -- --check; maximum15s.
-17. full-workspace-release-build: cargo build --workspace --release --locked --offline -j1; maximum250s.
-18. native-build: retained pinned OpenSSL3.5.9 build, make-j1.
-19. native-install: retained install_sw; upstream OpenSSL tests are not run.
-20. native-typecheck: root playtest-host --lib --features native-http --locked --offline -j1.
-21. native-storage-tests: fixed native-storage-v1 profile, exactly21 individually discovered and executed playtest-host lib/native-http cases; maximum300s clipped by the same native900/global work budgets.
-22. strict-native-feature-clippy LAST: cargo clippy -p ironleaf-playtest-host --lib --tests --features native-http --locked --offline -j1 -- -D warnings; maximum300s clipped by the same native900/global work budgets. This is a mandatory failing gate while native dead-code/layout findings remain; no suppression, forced success, skipped gate or continue-on-error.
+Whole standalone cipher and auth default LIB suites run explicitly with exact regression-presence checks and zero ignored cases. Cipher includes both new owned-buffer reservation tests and existing split/fragment/tail/failure/partial-output regressions. Auth includes existing identity-retirement and checked-terminal transport retention regressions. Native-only ignored actual listener/loopback tests remain excluded. All check/test/build/clippy commands use exact source manifest, --locked --offline -j1; formats bind the source manifest. No --all-features or broad --ignored.
 
-Every Cargo command binds the exact SOURCE manifest. All check/test/clippy/build commands use --locked --offline -j1. Format commands bind the manifest and -- --check. All build/test commands before native use retained -Dwarnings. The separate auth workspace/lockfile retains its dedicated gates and is not selected through root -p. No duplicate full host-feature test: cfg(any(test,feature=shared-play)) already exposes the shared module in unit tests; host dev-dependency enables integration renderer. Explicit feature library checks and affected feature strict lint remain required.
+Reviewed db491 native adapter/gate/seal/PID/loader contracts are reused unchanged outside its narrowed manifest and CLI. Two actual offline crypto domains remain distinct processes: fixed native fixture and the single explicitly named ignored fixed-secret workload. No duplicate15 component domain runs. Entry release compile/link/readelf inspection never launches the entry executable. Provider artifact and source bookends remain mandatory. Native-http typecheck uses ordinary warning settings; strict native Clippy is mandatory LAST and may still FAIL on unused graph/layout findings. No lint suppression or forced success.
 
-The three full test phases verify closed stdout against recorded bytes/hash, exact libtest counts and completed summaries: no failures, measured cases or filtered cases; nonzero passed total. Empty targets are allowed within a nonempty complete suite. Only the named existing ignored60s railway wall-clock test may remain ignored, and its exact name is reported separately from passed cases. Default workspace doctests must contain exactly15 passing compile-fail cases and no runnable or ignored example; the eight native-http module compile-fail examples are feature gated and not covered. No --all-features, --ignored, --include-ignored, server executable, reference executable or cargo run. Full all-target tests exclude doctests, hence the separate mandatory gate. The three auto-discovered examples use default test harnesses, not harness=false; export_snapshot_observation contains four pure render/path-validation tests. Their example mains are not executed by the test harness. Doctest compile-fail success is API/type refusal evidence, not runtime execution. Zero-test crate targets do not imply zero-test overall acceptance.
+The byte-exact original FiniteStaticObserver.java (32540B, SHA256 d6eb72f8171929c63e0f4af47513c4fab451bb1d337f4440777df599b046815d) is automation-only, outside the Rust inventory/build graph. Only preinstalled JAVA_HOME_25_X64 is accepted. Missing/non25 or unsafe JDK paths refuse; no download/install/fallback. Version and compile run directly through the existing owned POSIX supervisor after the mandatory Python models and before Rust bootstrap. Combined Java limit60s and64KiB stdout+stderr; JVM16m/128m; -proc:none --release25, empty owned classpath/sourcepath, exactly one source. Source/JDK executable/modules seals and observed /proc executable identity are checked;1..8 own classfiles total<=1MiB are hashed and validated then removed within the exact owned directory. No classfiles are uploaded. This is Linux Java25 syntax/API proof only, distinct from Windows supervisor/JDK custody, reference initialization/values or network-denial proof. The runner-image README advertises JAVA_HOME_25_X64, but actual job admission checks remain decisive: https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md#java
 
-The selected tests exercise original fenced-core sequencing, fragmented known-pack replies, partial writes, initial/reply/data/Finish mismatches, deadline and tail refusal, retained output/fence/transport and byte-plan compatibility. Preamble source order and frame/byte/update reservations are checked with caller-supplied structural values. These are synthetic transports and expectations; no service authentication, physical closure, shared C session, client or live save is exercised. Full workspace and required feature gates remain mandatory because owned core handoff behavior changed. Existing baseline results remain separate source-bound evidence and are not counted as proof of this successor.
+Resource limits remain45min outer,2340s work+60s settlement, pre-native1380s/native900s plus60s work margin,8GiB owned source/build/toolchain/provider pool, shared32MiB evidence, j1 and one job. Java adds no budget. Retained source20 timing794s and native9 timing622.440924s are planning evidence from different revisions/scopes, not proof this expanded32-phase run fits. Every phase is clipped to group/global deadlines; exhaustion fails, with no skipped gate or extension. Actual combined controlled64KiB/shared512KiB reservation and native stack remain unproved at this intermediate source; the isolated512KiB test does not close that gate. D final integrated revision requires exact requalification.
 
-The native-typecheck phase remains a library compile with ordinary rpath flags. The following native-storage-tests phase exercises21 original storage, receiver, generation, preparation, ACK/refusal and retirement-identity components compiled with native-http; their evidence is synthetic/component behavior, not authenticated native C gameplay or physical crypto/session qualification. Native storage uses only the fixed focused_storage_cases.json profile with exact source/tree, fixed package/root manifest/lib/native-http features and immutable ordered names. Unknown profiles, path/feature/name mutations, missing/extra/duplicate/ignored/failed cases refuse. The default13 selection and its behavior remain unchanged. Every successful native component requires a closed, hashed supervised stdout record and exact focused gate acceptance.
+Mandatory phase order:
+1. supervision-models
+2. jdk25-version
+3. jdk25-helper-compile
+4. bootstrap
+5. integration-default-check
+6. integration-renderer-check
+7. host-default-check
+8. host-shared-check
+9. affected-tests
+10. host-storage-tests
+11. cipher-default-lib-tests
+12. auth-default-lib-tests
+13. affected-clippy
+14. affected-format
+15. auth-clippy
+16. auth-format
+17. cipher-clippy
+18. cipher-format
+19. full-workspace-tests
+20. full-workspace-doctests
+21. full-renderer-tests
+22. full-workspace-clippy
+23. full-workspace-format
+24. full-workspace-release-build
+25. native-build
+26. native-install
+27. native-typecheck
+28. native-storage-tests
+29. native-fixed-fixture
+30. native-fixed-workload
+31. entry-native-release-build
+32. strict-native-feature-clippy
 
-The ignored session_loop::admission_preparation_tests::stop_before_first_poll_retains_actual_input is explicitly excluded: it needs a separate actual-native/loopback allocation. No --ignored or --include-ignored is admitted. The two actual offline crypto proofs from immutable872e are reused separately, not rerun or relabeled as full-session proof. No source authentication constructor, factory success, reference execution, client or live-save action is introduced here.
+The full Linux Python suite must have no skips and all required smoke names. Windows affected models explicitly skip POSIX execution checks; synthetic/fake evidence never counts as native/runtime/client PASS. Whole workspace all-target/default tests, doctests, renderer LIB tests, affected/default strict lint, formats and release build remain mandatory. Doctests require exactly15 passing compile-fail cases; only the existing named60s railway wall-clock ignored test may remain ignored in whole default suite acceptance. Full standalone scratch suites require no ignored cases.
 
-Strict native-feature Clippy is mandatory LAST, after those independently testable domains. The known94 native library warnings and layout findings remain failures; ordinary native compile/tests keep rpath-only flags, while final Clippy explicitly denies warnings. Failure leaves overall qualification FAIL and preserves per-domain outcomes and source bookends. No blanket suppression or visibility change is made. Native worker stack/high-water, authenticated C close/checkpoint/retirement and real-client behavior remain unverified. Required-feature server/controller executables are not launched.
+Both controlled factories remain Refused. The source-supplied ConfigurationOnly expected transcript is synthetic and selected25 initialized values remain unqualified. No foreign Minecraft/JAR/reference assets or generated datasets enter product/build. Actual authenticated C session/closure/retirement, combined capacity, worker stack, real client gameplay, generation parity, deployment and live-save acceptance remain separate. Reference execution, deployment, live saves and factory activation remain held.
 
-Resource contract: one future fresh-branch job after ROOT review/admission,45m outer/40m step,2340s work+60s settlement. Pre-native phases share START+1380s. Entering native requires at least960s remaining work (900s native plus60s work margin); native phases share900s from entry and never pass START+2280s. Every phase's existing ceiling is clipped by group/global remaining time. Estimated allocations are unmeasured; expanded full workspace/release/doctest fit is unproved. No required phase may be skipped, selector reduced or unchanged retry started to fit. A failed budget/cap gate leaves later phases visibly unrun.
-
-Owned ephemeral8GiB includes source plus debug+release targets/toolchain/OpenSSL/temp; evidence32MiB,512MiB free-disk floor,512MiB admission memory/128MiB stop floor. Retain one owned target directory, incremental disabled and dev/test debug0, single build/test thread, sanitized build environment and no color. Source1514 bookends, exact source/command binding, stop confirmation, both EOFs and reader/output closure are mandatory. Saved full-suite counters distinguish passed/ignored tests and are bound to closed raw logs. No uploads/cache/artifact/Packages, paid fallback, new resource, deletion, settings/retention change, local Rust build or reference transfer. ROOT prepared this isolated automation worktree; this runner creates no additional source worktree. Existing cache is preserved and excluded from bundle inventory. Simultaneous debug/release/native storage fit is unproved and subject to existing cap without cleanup.
-
-ROOT must perform independent exact committed-byte pin closure and fresh sole-job/source/provider/local storage/included-compute admission. Accepted872e/run42587357577 results are historical/source bound; fresh97b controls and execution are required. Prior capacity observations require ROOT admission and are not inherited run authority. All22 phases must pass on the frozen source before reporting this expanded bounded qualification complete; first20 successes do not close the final native component/lint gates. Ignored tests, native runtime/features, client behavior, generation parity, deployment/save/reference/factory actions and four existing holds remain outside qualification.
-
-Scoped source lint treatment: eight relevant existing expectations remain (six custody result_large_err, two item large_enum_variant), plus the separate pre-existing PlacementOutput large_enum_variant allow. These preserve bounded inline owner/guard state grammar. The approximately22KiB inline output remains unmeasured on the native worker stack. No new lint suppression is added by this successor; strict default/affected gates remain required and strict native lint remains a separate unclosed gate.
-
-Bundle control inventory grows only from31 to32 files for focused_storage_cases.json. The dedicated native crypto controller and its adapter are not imported. The prepared Package A source is pinned to97b; source inventory1514, critical pins74 and reviewed union59. Publication still requires ROOT independent review and resource admission.
+ROOT correction: controls are canonical LF with scoped Git attributes. The two shared storage selectors include session_pipeline::. Java evidence uses bounded existing RAW/CHUNK/END transport under java-syntax/json, retaining reported process/source/JDK/class/cleanup and failure facts without environment values. The one preinstalled-JDK syntax phase now targets the original authored static29 successor (37631 bytes, SHA256 4781c2885c813c750c1bef8c1ed340980bf6e6d185f10194590fa39704a42ea6; excluded source manifest00a6f06e). This replaces the earlier static25 target before publication; no second compile, selectors/JAR/assets or reference initialization. Old target and rejected raw controls remain in local review history. Prospective Linux149models,80requiredsmokes, zero skips;32phases and all runtime/resource budgets unchanged.

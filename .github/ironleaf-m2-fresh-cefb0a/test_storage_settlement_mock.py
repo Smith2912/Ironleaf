@@ -37,7 +37,7 @@ class OsProxy:
 
 class SettlementRegression(unittest.TestCase):
     def test_split_native_phase_order_is_required(self):
-        self.assertEqual(EXPECTED_PHASES, ('supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'full-workspace-tests', 'full-workspace-doctests', 'full-renderer-tests', 'full-workspace-clippy', 'full-workspace-format', 'full-workspace-release-build', 'native-build', 'native-install', 'native-typecheck', 'native-storage-tests', 'strict-native-feature-clippy'))
+        self.assertEqual(EXPECTED_PHASES, ('supervision-models', 'jdk25-version', 'jdk25-helper-compile', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'host-storage-tests', 'cipher-default-lib-tests', 'auth-default-lib-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'cipher-clippy', 'cipher-format', 'full-workspace-tests', 'full-workspace-doctests', 'full-renderer-tests', 'full-workspace-clippy', 'full-workspace-format', 'full-workspace-release-build', 'native-build', 'native-install', 'native-typecheck', 'native-storage-tests', 'native-fixed-fixture', 'native-fixed-workload', 'entry-native-release-build', 'strict-native-feature-clippy'))
 
     def test_pinned_source_inventory_census_matches_bookend(self):
         manifest = json.loads((HERE / "source_inventory.json").read_text())
@@ -49,7 +49,7 @@ class SettlementRegression(unittest.TestCase):
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text())
         tables = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "FILES" for t in n.targets)]
         self.assertEqual(len(tables), 1)
-        self.assertEqual(len(tables[0]), 74)
+        self.assertEqual(len(tables[0]), 77)
         inventory = {entry["path"]:entry["sha256"] for entry in manifest["entries"]}
         # The consumed 9032 candidate pin must never qualify this repaired source.
         self.assertNotEqual(tables[0]["crates/ironleaf-integration/src/shared_association.rs"], '99e31276d2f88e1c4482df91b308eb13c0c124ecd21d40ccccf6b8551dcfdc1d')
@@ -98,6 +98,12 @@ class SettlementRegression(unittest.TestCase):
                          "qualification_passed": False, "bookend": lambda: {"file": "c" * 40},
                          "sample": lambda: None, "check_mock_evidence": lambda *_: None, "phase_bytes": lambda *_: b"synthetic", "accept_focused": lambda *_, **kw: None,
                          "accept_full_suite": lambda *_, **kw: {"passed": 1, "ignored": []}, "work_phase_deadline": work_phase_deadline}
+            namespace.update(CIPHER_REQUIRED_CASES=("synthetic-cipher",), AUTH_REQUIRED_CASES=("synthetic-auth",),
+                cases_manifest=lambda: {"cases": [{"domain": "fixture"}, {"domain": "workload"}], "entry": {}},
+                seal_provider=lambda _: {"synthetic": True}, check_provider=lambda _: {"synthetic": True},
+                emit_raw=lambda *_: None, accept_scratch_suite=lambda *_: {"passed": 1, "ignored": []},
+                accept_native_domain=lambda raw, rows, *_: {"processes": [[1 if rows[0]["domain"] == "fixture" else 2, "synthetic"]]},
+                accept_native_entry=lambda *_: {"launched": False})
             seen = []; commands = []
             def run(label, argv, seconds, cwd=None, absolute_deadline=None):
                 commands.append((label, argv, cwd, env.get("RUSTFLAGS")))
@@ -108,6 +114,11 @@ class SettlementRegression(unittest.TestCase):
                     namespace["phase"] = label + ":running"
                     raise RuntimeError("stopped after observing final strict Clippy")
                 events.append(self.phase(label))
+            namespace.update(java_syntax=SimpleNamespace(
+                prepare=lambda env, base: {"env": dict(env), "version_argv": ["synthetic-javac", "--version"], "compile_argv": ["synthetic-javac", "compile"]},
+                closed_logs=lambda *_: {"stdout": b"javac 25\n", "stderr": b""}, accept_version=lambda *_: "javac 25",
+                finish=lambda _: {"cleanup": {"leftovers": False}}, cleanup=lambda _: {"leftovers": False}),
+                java_console_bytes=0, java_plan=None)
             namespace["run"] = run
             exec(compile(ast.Module(body=selected, type_ignores=[]), "selected-actual-helper", "exec"), namespace)
             captured = io.StringIO()
@@ -182,8 +193,8 @@ class SettlementRegression(unittest.TestCase):
         """Real child failure; Linux admission/process supervision is explicitly mocked."""
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text(encoding="utf8"))
         selected = [n for n in tree.body if isinstance(n, ast.FunctionDef) and
-                    n.name in {"require", "error_details", "emit_result", "sanitize_build_environment", "main"}]
-        self.assertEqual({n.name for n in selected}, {"require", "error_details", "emit_result", "sanitize_build_environment", "main"})
+                    n.name in {"require", "error_details", "emit_java_evidence", "emit_result", "sanitize_build_environment", "main"}]
+        self.assertEqual({n.name for n in selected}, {"require", "error_details", "emit_java_evidence", "emit_result", "sanitize_build_environment", "main"})
         with tempfile.TemporaryDirectory() as tmp:
             environ = dict(os.environ, SOURCE_DIR=tmp, RUNNER_TEMP=tmp)
             env = dict(environ)
@@ -205,7 +216,7 @@ class SettlementRegression(unittest.TestCase):
                          "accept_full_suite": lambda *_, **kw: {"passed": 1, "ignored": []}, "work_phase_deadline": work_phase_deadline}
 
             def run(label, argv, seconds, cwd=None, absolute_deadline=None):
-                if label in ("supervision-models", "bootstrap"):
+                if label in ("supervision-models", "jdk25-version", "jdk25-helper-compile", "bootstrap"):
                     events.append(self.phase(label))
                     return ""
                 self.assertEqual(label, "integration-default-check")
@@ -215,6 +226,11 @@ class SettlementRegression(unittest.TestCase):
                 namespace["phase"] = label + ":running"
                 raise RuntimeError("real nonzero synthetic child")
 
+            namespace.update(java_syntax=SimpleNamespace(
+                prepare=lambda env, base: {"env": dict(env), "version_argv": ["synthetic-javac", "--version"], "compile_argv": ["synthetic-javac", "compile"]},
+                closed_logs=lambda *_: {"stdout": b"javac 25\n", "stderr": b""}, accept_version=lambda *_: "javac 25",
+                finish=lambda _: {"cleanup": {"leftovers": False}}, cleanup=lambda _: {"leftovers": False}),
+                java_console_bytes=0, java_plan=None)
             namespace["run"] = run
             exec(compile(ast.Module(body=selected, type_ignores=[]), "selected-actual-helper", "exec"), namespace)
             captured = io.StringIO()
@@ -224,7 +240,7 @@ class SettlementRegression(unittest.TestCase):
             parsed = parse_settlement(lines)
             self.assertEqual(parsed["status"], "FAIL")
             self.assertEqual([row["label"] for row in parsed["phases"]],
-                             ["supervision-models", "bootstrap", "integration-default-check"])
+                             ["supervision-models", "jdk25-version", "jdk25-helper-compile", "bootstrap", "integration-default-check"])
             self.assertEqual(parsed["phases"][-1]["exit"], 23)
             self.assertIs(parsed["phases"][-1]["stop_confirmed"], True)
             self.assertIs(parsed["final"]["source_bookend_passed"], True)
@@ -236,7 +252,7 @@ class SettlementRegression(unittest.TestCase):
         record = {"status": "FAIL", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
                   "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
                   "source_before_count": 1, "source_after_count": 1, "source_bookend_passed": True,
-                  "events": [self.phase("supervision-models"), self.phase("bootstrap", 23)]}
+                  "events": [self.phase(label) for label in EXPECTED_PHASES[:3]] + [self.phase("bootstrap", 23)]}
         lines = encode_settlement(record, "d" * 64, True)
         self.assertEqual(parse_settlement(lines)["status"], "FAIL")
         for malformed in (lines[:-1], lines[1:], [lines[1], lines[0], lines[2]],
@@ -297,7 +313,7 @@ class SettlementRegression(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError): work_phase_deadline(*args)
 
     def test_native_storage_and_strict_share_native_budget(self):
-        for label in ("native-storage-tests", "strict-native-feature-clippy"):
+        for label in ("native-storage-tests", "native-fixed-fixture", "native-fixed-workload", "entry-native-release-build", "strict-native-feature-clippy"):
             self.assertEqual(work_phase_deadline(0,2279,label,1380),(2280,1380))
             with self.assertRaises(ValueError): work_phase_deadline(0,2280,label,1380)
             with self.assertRaises(ValueError): work_phase_deadline(0,1381,label,None)
@@ -305,7 +321,7 @@ class SettlementRegression(unittest.TestCase):
                   "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
                   "source_before_count": 1514, "source_after_count": 1514, "source_bookend_passed": True,
                   "events": [self.phase(label) for label in EXPECTED_PHASES]}
-        for label in ("native-storage-tests", "strict-native-feature-clippy"):
+        for label in ("native-storage-tests", "native-fixed-fixture", "native-fixed-workload", "entry-native-release-build", "strict-native-feature-clippy"):
             missing=dict(record,events=[e for e in record["events"] if e["label"]!=label])
             self.assertEqual(parse_settlement(encode_settlement(missing,"d"*64,True))["status"],"UNKNOWN")
         failed=dict(record,events=[*record["events"][:-1],self.phase("strict-native-feature-clippy",23)])
@@ -322,7 +338,7 @@ class SettlementRegression(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'native-storage-tests.stdout.log';path.write_bytes(raw)
             record=dict(self.phase('native-storage-tests'),logs={'stdout':{'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}})
-            self.assertEqual(accept_focused(phase_bytes(path,record,'native-storage-tests','stdout'),rows,NATIVE_STORAGE_PROFILE),21)
+            self.assertEqual(accept_focused(phase_bytes(path,record,'native-storage-tests','stdout'),rows,NATIVE_STORAGE_PROFILE),26)
             for change in ({'exit':23},{'stop_confirmed':False},{'reader_eof':{'stdout':True,'stderr':False}},{'readers_closed':False},{'outputs_closed':False}):
                 with self.assertRaises(InvalidLog):phase_bytes(path,dict(record,**change),'native-storage-tests','stdout')
             path.write_bytes(raw+b'late')
@@ -382,7 +398,7 @@ class SettlementRegression(unittest.TestCase):
                 self.assertTrue(row["readers_closed"])
                 self.assertTrue(row["outputs_closed"])
                 result = {"status": "FAIL", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
-                          "events": [self.phase("supervision-models"), self.phase("bootstrap"), row]}
+                          "events": [self.phase(label) for label in EXPECTED_PHASES[:4]] + [row]}
                 receipt = parse_settlement(encode_settlement(result, "d" * 64, True))
                 self.assertEqual(receipt["status"], "FAIL")
                 self.assertEqual(receipt["phases"][-1]["readers_closed"], True)

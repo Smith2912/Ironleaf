@@ -1,6 +1,6 @@
 {
-  "source": "97b241bdf5b4f5913b030bf1227dd67d20b1bf15",
-  "tree": "07e76c8ab4b20b8bebf12d5bef99361454db1665",
+  "source": "299e7adda26a32acae59f274d5838989ae6f028a",
+  "tree": "42092e031bd092193bcf3bf4cbf6d0b14f6035e8",
   "entries": [
     {
       "path": ".dockerignore",
@@ -76,7 +76,7 @@
     },
     {
       "path": "crates/ironleaf-host/src/configuration_only_core_tests.rs",
-      "sha256": "0ae6aa1c7c77ef11f188503fc1aa9b4665abb09bf0061631d600fa2fadc7037c"
+      "sha256": "91ad21088da0a173275c898d88515e3c4f449e3a4268320eb9c9e6d8175df912"
     },
     {
       "path": "crates/ironleaf-host/src/controlled_bootstrap_custody_tests.rs",
@@ -88,7 +88,7 @@
     },
     {
       "path": "crates/ironleaf-host/src/diagnostic_connection.rs",
-      "sha256": "430ccdb622472be4ee8a8b8a0b026d5a61a0a267a9e64fa46f0b04af9449b94f"
+      "sha256": "9d0620092e3ec638bb5954cfcef1bdfd23c9a5fd3d8d59047327e2fd0fa662b8"
     },
     {
       "path": "crates/ironleaf-host/src/gameplay_slice.rs",
@@ -184,7 +184,7 @@
     },
     {
       "path": "crates/ironleaf-host/src/shared_actual_transfer_tests.rs",
-      "sha256": "574fc803a4b1347e61932edaea73e03ea5a7475845664143c0860b85e5058118"
+      "sha256": "9ab994d377355c41199ee001a3e19f98f930371f88662a7f007283e95c6ec4d5"
     },
     {
       "path": "crates/ironleaf-host/src/shared_loading.rs",
@@ -196,7 +196,7 @@
     },
     {
       "path": "crates/ironleaf-host/src/shared_loading_transfer.rs",
-      "sha256": "f7c7b69403ff8a9b4149122ae8b97240e427b2f2e441e4a23920f5365b7ac7d2"
+      "sha256": "26891059bb83b46b8e0dd6ad1acf78ae6cdaf8f939e9b94d87792bbc144be223"
     },
     {
       "path": "crates/ironleaf-host/src/shared_loading_transfer_tests.rs",
@@ -1620,7 +1620,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/controlled_resident_loop.rs",
-      "sha256": "4cad4702401bfa250d25bd5ea7e949fc7972e3f8229f49d08c5883c89019758f"
+      "sha256": "fb7396910f97f8b23002c95381bd053211025ecd7f36b6afa859a8ef75b15d3c"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/dev_config.rs",
@@ -1740,7 +1740,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_loop.rs",
-      "sha256": "a2283cb130c915a9f1799d3a117b51b5755930692c2dd26bf2b2d4691383fca4"
+      "sha256": "136579b38a2d36b15da6f48cac22caf37439c9331e007de98b8850403e1df3d4"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_loop_borrowed_tests.rs",
@@ -1748,7 +1748,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
-      "sha256": "839b4b26104d708c38004a81cf2002052e3ac5e65d9eed9ce0a3169f79bcd5c9"
+      "sha256": "808cee0c8224f83446fa8be064403a5d864a65599e0bd62bb454ee7702be81dd"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_window.rs",
@@ -1756,15 +1756,15 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/shared_alpha_worker.rs",
-      "sha256": "57b2f21bfd8d760e5715945ea5bd08778a0587e5035c2381dd57b264f8fac318"
+      "sha256": "87cbe749e05ec15755b40ce5e704fcb7b40afdd71a02e5c518c2e48a874878bc"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/shared_config_terminal.rs",
-      "sha256": "217b755c2da801b486212996a50e335f855a082650bf0e8d28329ab47856b682"
+      "sha256": "26a3995007930720ec6825f54c8ea6047f63f5b08c90fbfa33b1dfc89acc836e"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/shared_play_terminal.rs",
-      "sha256": "dad57796c942b49bb9784dc91ccac944bafe08076d54c512286a8eef8520b55c"
+      "sha256": "f0e8d4e513c6c049779bbaf864e7d399579601c21f3bd191ab62aaac3a366f1b"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/survival_bridge.rs",
@@ -4496,7 +4496,7 @@
     },
     {
       "path": "scratch/auth-admission-candidate/src/actual.rs",
-      "sha256": "a236ff47b080d1ad605ce0d3eb2077f628f44109b2644729d4c7693fe5fee146"
+      "sha256": "845662014d443d7a1ebf4867a2671eeb7b4bdd7053910d062c38dd8310510799"
     },
     {
       "path": "scratch/auth-admission-candidate/src/actual_retention_tests.rs",
@@ -4644,11 +4644,11 @@
     },
     {
       "path": "scratch/cipher-cutover-candidate/src/lib.rs",
-      "sha256": "6c9c6b8eaa903798516eeca82fd335aa31b008d5d81c24dc0c75c1ce571bd9dc"
+      "sha256": "602522f4d001eba101dbe19ec879159984537f513c1bbbafb74549c3ee1f54f4"
     },
     {
       "path": "scratch/cipher-cutover-candidate/src/owned.rs",
-      "sha256": "607cf7bb532923eed220886d592911cb390185cd944a451af8fa1edf74b2ec07"
+      "sha256": "075beb5bbc56e332236d207f98dd0a11e5bda62e4a774ccf6429a10f578cb720"
     },
     {
       "path": "scratch/cipher-cutover-candidate/src/policy.rs",

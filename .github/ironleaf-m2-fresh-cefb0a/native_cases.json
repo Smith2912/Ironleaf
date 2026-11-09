@@ -1,0 +1,52 @@
+{
+  "schema": "ironleaf-bhc-native-crypto-cases-v1",
+  "source": "299e7adda26a32acae59f274d5838989ae6f028a",
+  "tree": "42092e031bd092193bcf3bf4cbf6d0b14f6035e8",
+  "cases": [
+    {
+      "domain": "fixture",
+      "package": "ironleaf-native-offline-candidate",
+      "manifest": "scratch/native-offline-candidate/Cargo.toml",
+      "artifact_manifest": "scratch/native-offline-candidate/Cargo.toml",
+      "feature": "native",
+      "artifact_features": [
+        "default",
+        "native"
+      ],
+      "exe": "ironleaf_native_offline_candidate",
+      "case": "ffi::tests::qualified_native_worker_pairs_and_retained_cfb8_fixture",
+      "source_file": "scratch/native-offline-candidate/src/ffi.rs",
+      "run_ignored": false,
+      "evidence_class": "actual offline native primitives; fixed inputs with native randomness"
+    },
+    {
+      "domain": "workload",
+      "package": "ironleaf-native-offline-candidate",
+      "manifest": "scratch/native-offline-candidate/Cargo.toml",
+      "artifact_manifest": "scratch/native-offline-candidate/Cargo.toml",
+      "feature": "native",
+      "artifact_features": [
+        "default",
+        "native"
+      ],
+      "exe": "ironleaf_native_offline_candidate",
+      "case": "custody::tests::railway_retained_native_cipher_original_workload",
+      "source_file": "scratch/native-offline-candidate/src/custody.rs",
+      "run_ignored": true,
+      "evidence_class": "actual offline native fixed-secret workload"
+    }
+  ],
+  "entry": {
+    "package": "ironleaf-playtest-host",
+    "manifest": "Cargo.toml",
+    "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+    "bin": "ironleaf-railway-playtest",
+    "feature": "railway-playtest",
+    "artifact_features": [
+      "default",
+      "native-http",
+      "railway-playtest"
+    ],
+    "launch": false
+  }
+}

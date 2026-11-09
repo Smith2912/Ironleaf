@@ -1,0 +1,51 @@
+{
+  "profile": "host-storage-v1",
+  "source": "299e7adda26a32acae59f274d5838989ae6f028a",
+  "tree": "42092e031bd092193bcf3bf4cbf6d0b14f6035e8",
+  "cases": [
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-play"
+      ],
+      "exe": "ironleaf_host",
+      "case": "diagnostic_connection::configuration_only_core_tests::core_storage_refuses_zero_budget_before_input_fill",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-play"
+      ],
+      "exe": "ironleaf_host",
+      "case": "diagnostic_connection::configuration_only_core_tests::core_storage_accounts_both_reserved_owners",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-play"
+      ],
+      "exe": "ironleaf_host",
+      "case": "diagnostic_connection::configuration_only_core_tests::freeze_retains_exact_core_after_held_or_expired_without_io",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-host",
+      "target": [
+        "--lib",
+        "--features",
+        "shared-play"
+      ],
+      "exe": "ironleaf_host",
+      "case": "diagnostic_connection::shared_actual_transfer_tests::actual_partial_then_unknown_output_retains_offset_fence_and_model",
+      "manifest": "Cargo.toml"
+    }
+  ]
+}
