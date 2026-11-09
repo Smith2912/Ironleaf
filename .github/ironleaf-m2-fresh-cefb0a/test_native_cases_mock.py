@@ -34,3 +34,286 @@ class AllocatorCaseGateTests(unittest.TestCase):
         zero = header + b"running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.01s\n" + END + b"0\n"
         with self.assertRaises(InvalidLog):
             accept(zero, {"ironleaf_playtest_host": ALLOCATOR_CASES}, allow_filtered=True, exact_cases=True)
+
+
+# Everything below is a Python model. No Rust ELF/native library is executed.
+import ast
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+from unittest import mock
+import native_adapter as native
+from log_acceptance import (accept_native_list, accept_native_execution,
+                            parse_loader_evidence, native_records, accept_native_domain,
+                            accept_native_entry)
+from receipt_logic import (EXPECTED_SOURCE, EXPECTED_TREE, EXPECTED_PHASES,
+                           NATIVE_PHASES, NATIVE_SECONDS, encode_settlement,
+                           parse_settlement, parse_native_settlement, canonical)
+
+HERE = Path(__file__).resolve().parent
+
+
+def loader_sample(pid=42, image="/owned/test-elf"):
+    lines = ["file=libcrypto.so.3 [0]; generating link map",
+             "dynamic: 0x01  base: 0x02  size: 0x03",
+             "entry: 0x00  phdr: 0x02  phnum: 10",
+             "calling init: /owned/openssl/lib/libcrypto.so.3",
+             "initialize program: " + image, "transferring control: " + image,
+             "calling fini:  [0]", "calling fini: /owned/openssl/lib/libcrypto.so.3 [0]"]
+    return ("".join(f" {pid}:\t{line}\n" for line in lines)).encode()
+
+
+def provider_sample():
+    return {"libraries": {name: {"path": "/owned/openssl/lib/" + name + ".so.3", "sha256": "a" * 64}
+                           for name in ("libcrypto", "libssl")}}
+
+
+class NativeDomainTests(unittest.TestCase):
+    def modeled_evidence(self, entry=False):
+        """Canned JSON/libtest/loader bytes only; no executable exists or runs."""
+        row = native.cases_manifest()["entry"] if entry else native.cases_manifest()["cases"][-2]
+        base = Path("/owned"); source = Path("/source")
+        image = {"path": str(base / "target" / ("release/"+row["bin"] if entry else "debug/deps/"+row["exe"]+"-abcdef")), "sha256": "e"*64}
+        objects = {"provider": provider_sample(), "row": row, "source_root": source, "base": base, "image": image}
+        streams = {}
+        def run(stem, argv, out, err=b"", pid=42):
+            streams[(stem, "stdout")] = out; streams[(stem, "stderr")] = err
+            return {"stem": stem, "argv": argv, "identity": {"pid": pid, "start": pid, "ppid": 7, "group": 7, "session": 7}, "exit": 0, "reader_eof": {"stdout": True, "stderr": True}, "logs": {k: {"size": len(v), "sha256": hashlib.sha256(v).hexdigest()} for k,v in (("stdout",out),("stderr",err))}}
+        cargo = str(base / "rustup/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin/cargo")
+        argv = [cargo, "build" if entry else "test", "--manifest-path", str(source/row["manifest"]), "-p", row["package"]] + (["--bin", row["bin"]] if entry else ["--lib"]) + ["--features", row["feature"]] + (["--release"] if entry else []) + ["--locked","--offline","-j1"] + ([] if entry else ["--no-run"]) + ["--message-format=json"]
+        artifact = {"reason":"compiler-artifact","manifest_path":str(source/row["artifact_manifest"]),"target":{"name":row["bin"] if entry else row["exe"],"kind":["bin"] if entry else ["lib"]},"features":row["artifact_features"],"profile":{"test":not entry},"executable":image["path"]}
+        built = run("build", argv, (json.dumps(artifact)+'\n{"reason":"build-finished","success":true}\n').encode())
+        if entry:
+            inspected = run("elf", ["/usr/bin/readelf", "--wide", "--file-header", "--program-headers", "--dynamic", image["path"]], b"ELF64 X86-64 [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]\n")
+            records = [("IRONLEAF_NATIVE_ENTRY_V1", {"source":EXPECTED_SOURCE,"tree":EXPECTED_TREE,"image":image,"build":built,"elf":{"raw":inspected,"needed":[]},"launched":False})]
+        else:
+            name = row["case"]
+            listed = run("list", [image["path"],name,"--exact","--list"], (name+": test\n\n1 test, 0 benchmarks\n").encode(), pid=41)
+            executed = run("run", [image["path"],name,"--exact","--test-threads=1"], ("running 1 test\ntest "+name+" ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.01s\n").encode())
+            loader = loader_sample(image=image["path"]); streams[("run","loader")] = loader
+            case = {"domain":"fixture","case":name,"evidence_class":row["evidence_class"],"image":image,"execution":executed,"discovery":listed,"run_ignored":False,"passed":1,"loader":{"stream_stem":"run","raw":{"path":"/owned/evidence/loader-fixture/trace.42","size":len(loader),"sha256":hashlib.sha256(loader).hexdigest(),"mode":0o100600},"evidence":parse_loader_evidence(loader,42,image["path"],objects["provider"])}}
+            summary = {"domain":"fixture","source":EXPECTED_SOURCE,"tree":EXPECTED_TREE,"passed":1,"provider_sha256":hashlib.sha256(canonical(objects["provider"]).encode()).hexdigest(),"test_elf_sha256":image["sha256"],"build":built}
+            records = [("IRONLEAF_NATIVE_CASE_V1",case),("IRONLEAF_NATIVE_DOMAIN_V1",summary)]
+        objects.update(streams=streams,records=records)
+        return objects
+
+    def render_modeled(self, obj):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            for (stem, channel), raw in obj["streams"].items(): native.emit_raw(stem,channel,raw)
+            for kind,value in obj["records"]: print(kind+" "+canonical(value))
+        return out.getvalue().encode()
+
+    def test_manifest_matrix_and_exact_ignored_scope(self):
+        value = native.cases_manifest()
+        self.assertEqual([sum(r["domain"] == name for r in value["cases"]) for name in ("components", "fixture", "workload")], [15, 1, 1])
+        self.assertEqual(sum(r["run_ignored"] for r in value["cases"]), 1)
+        self.assertIs(value["entry"]["launch"], False)
+        for mutate in (lambda j: j["cases"].pop(),
+                       lambda j: j["cases"][0].update(run_ignored=True),
+                       lambda j: j["cases"][0].update(feature="railway-playtest"),
+                       lambda j: j["cases"][0].update(manifest="../Cargo.toml"),
+                       lambda j: j["entry"].update(launch=True)):
+            changed = copy.deepcopy(value); mutate(changed)
+            with mock.patch.object(Path, "read_bytes", return_value=json.dumps(changed).encode()):
+                with self.assertRaises(ValueError): native.cases_manifest()
+
+    def test_loader_pid_path_init_and_unknown_grammar_refuse(self):
+        raw = loader_sample(); provider = provider_sample()
+        result = parse_loader_evidence(raw, 42, "/owned/test-elf", provider)
+        self.assertEqual(result["mapped_objects"], ["libcrypto"])
+        self.assertIn("not /proc", result["classification"])
+        for bad in (raw.replace(b"42:", b"41:"), raw[:-1],
+                    raw.replace(b"file=libcrypto.so.3 [0]; generating link map\n", b"trying file=/owned/openssl/lib/libcrypto.so.3\n"),
+                    raw.replace(b"calling init: /owned/openssl/lib/libcrypto.so.3", b"calling init: /usr/lib/x86_64-linux-gnu/libcrypto.so.3"),
+                    raw.replace(b"calling init: /owned/openssl/lib/libcrypto.so.3", b"calling init: /owned/openssl/lib/libcrypto.so"),
+                    raw.replace(b"calling init: /owned/openssl/lib/libcrypto.so.3", b"calling init: /owned/openssl/lib/libcrypto.so.3 (deleted)"),
+                    raw.replace(b"initialize program: /owned/test-elf", b"initialize program: /owned/wrong-elf"),
+                    raw.replace(b"calling fini: /owned/openssl/lib/libcrypto.so.3 [0]", b"trying file=/owned/openssl/lib/libcrypto.so.3"),
+                    raw + b" 42:\tfile=/tmp/unqualified-provider.so [0]; generating link map\n",
+                    raw + b" 42:\tunknown loader grammar\n",
+                    raw + b" 42:\tfile=libcrypto.so.3 [0]; generating link map\n"):
+            with self.subTest(bad=bad[-90:]), self.assertRaises(ValueError):
+                parse_loader_evidence(bad, 42, "/owned/test-elf", provider)
+
+    def test_dedicated_transport_cannot_be_forged_by_child_text(self):
+        payload = b'IRONLEAF_NATIVE_CASE_V1 {"passed":1}\nnot a loader diagnostic\n'
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream): native.emit_raw("fixture-0-run", "stdout", payload)
+        raw = stream.getvalue().encode(); streams, records = native_records(raw)
+        self.assertEqual(streams[("fixture-0-run", "stdout")], payload)
+        self.assertEqual(records, [])
+        for bad in (raw[:raw.rfind(b"IRONLEAF_NATIVE_RAW_END_V1")],
+                    raw.replace(b'"index":0', b'"index":1'),
+                    raw.replace(hashlib.sha256(payload).hexdigest().encode(), b"f" * 64, 1),
+                    raw + raw):
+            with self.assertRaises(ValueError): native_records(bad)
+
+    def test_exact_native_list_and_run_reject_zero_extra_and_ignored(self):
+        name = "ffi::tests::case"
+        listed = (name + ": test\n\n1 test, 0 benchmarks\n").encode()
+        accept_native_list(listed, name)
+        good = ("running 1 test\ntest " + name + " ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.01s\n").encode()
+        self.assertEqual(accept_native_execution(good, name), 1)
+        for raw in (good[:-1], good.replace(b"running 1", b"running 0"), good.replace(b" ... ok", b" ... ignored"), good.replace(b"1 passed", b"0 passed"), good + good):
+            with self.assertRaises(ValueError): accept_native_execution(raw, name)
+        with self.assertRaises(ValueError): accept_native_list(listed + listed, name)
+
+    def test_cargo_manifest_features_and_artifact_are_exact(self):
+        row = native.cases_manifest()["cases"][-2]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp); source = base / "source"; target = base / "target/debug/deps"; target.mkdir(parents=True)
+            image = target / (row["exe"] + "-abcdef")
+            header = bytearray(20); header[:6] = b"\x7fELF\x02\x01"; header[18:20] = b"\x3e\x00"; image.write_bytes(header)
+            obj = {"reason": "compiler-artifact", "manifest_path": str(source / row["artifact_manifest"]), "target": {"name": row["exe"], "kind": ["lib"]}, "features": row["artifact_features"], "profile": {"test": True}, "executable": str(image)}
+            def encode(value): return (json.dumps(value) + '\n{"reason":"build-finished","success":true}\n').encode()
+            # Windows models file metadata only. Linux no-follow custody is
+            # independently required by native_main and POSIX mock gates.
+            with mock.patch.object(os, "O_NOFOLLOW", getattr(os, "O_NOFOLLOW", 0), create=True), mock.patch.object(os, "O_NONBLOCK", getattr(os, "O_NONBLOCK", 0), create=True):
+                result = native.artifact_from_cargo(encode(obj), source, base, row)
+                self.assertEqual(result["sha256"], hashlib.sha256(header).hexdigest())
+                for field, value in (("manifest_path", str(source / "wrong/Cargo.toml")), ("features", ["native"]), ("profile", {"test": False}), ("target", {"name": row["exe"], "kind": ["bin"]}), ("executable", str(base / image.name))):
+                    bad = dict(obj); bad[field] = value
+                    with self.subTest(field=field), self.assertRaises(ValueError): native.artifact_from_cargo(encode(bad), source, base, row)
+                duplicate = (json.dumps(obj) + "\n").encode() + encode(obj)
+                with self.assertRaises(ValueError): native.artifact_from_cargo(duplicate, source, base, row)
+
+    def test_native_domain_requires_dedicated_loader_and_exact_process(self):
+        obj = self.modeled_evidence()
+        def check(value): return accept_native_domain(self.render_modeled(value),[value["row"]],value["provider"],EXPECTED_SOURCE,EXPECTED_TREE,value["source_root"],value["base"])
+        self.assertEqual(check(obj)["passed"],1)
+        for change in (lambda j:j["streams"].pop(("run","loader")),
+                       lambda j:j["records"][0][1]["execution"]["identity"].update(pid=43),
+                       lambda j:j["records"][0][1]["execution"]["argv"].append("--ignored"),
+                       lambda j:j["records"][0][1]["loader"]["raw"].update(mode=0o100644),
+                       lambda j:j["records"][0][1]["discovery"]["reader_eof"].update(stderr=False),
+                       lambda j:j["records"][1][1].update(provider_sha256="f"*64)):
+            bad=copy.deepcopy(obj);change(bad)
+            with self.assertRaises(ValueError):check(bad)
+
+    def test_entry_is_compile_link_inspection_only(self):
+        obj=self.modeled_evidence(entry=True)
+        def check(value):return accept_native_entry(self.render_modeled(value),value["row"],EXPECTED_SOURCE,value["base"],EXPECTED_TREE,value["source_root"])
+        self.assertIs(check(obj)["launched"],False)
+        for change in (lambda j:j["records"][0][1].update(launched=True),
+                       lambda j:j["records"][0][1]["elf"]["raw"]["argv"].__setitem__(0,j["image"]["path"]),
+                       lambda j:j["records"][0][1]["build"]["argv"].remove("--release")):
+            bad=copy.deepcopy(obj);change(bad)
+            with self.assertRaises(ValueError):check(bad)
+
+    def test_sealed_file_replacement_and_provider_drift_refuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp); (base / "evidence").mkdir(); file = base / "library"; file.write_bytes(b"original")
+            with mock.patch.object(os, "O_NOFOLLOW", getattr(os, "O_NOFOLLOW", 0), create=True), mock.patch.object(os, "O_NONBLOCK", getattr(os, "O_NONBLOCK", 0), create=True):
+                before = native.snapshot(file, base); file.write_bytes(b"changed!")
+                try: changed = native.snapshot(file, base)
+                except ValueError: pass  # Refusal is also the correct changed-file outcome.
+                else: self.assertNotEqual(changed, before)
+                value = provider_sample()
+                with mock.patch.object(native, "provider_snapshot", return_value=value), mock.patch.object(native, "snapshot", return_value={"modeled_metadata": True}):
+                    native.seal_provider(base); self.assertEqual(native.check_provider(base), value)
+                with mock.patch.object(native, "provider_snapshot", return_value={"changed": True}), mock.patch.object(native, "snapshot", return_value={"modeled_metadata": True}):
+                    with self.assertRaises(ValueError): native.check_provider(base)
+                with mock.patch.object(native.os, "lstat", return_value=SimpleNamespace(st_mode=0o120777)):
+                    with self.assertRaises(ValueError): native.no_link_parents(file, base)
+
+    def test_provider_archive_alias_and_version_cannot_be_header_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp);tool=base/"modeled-compiler";tool.write_bytes(b"not an executable")
+            link=SimpleNamespace(st_mode=0o120777,st_dev=1,st_ino=2,st_mtime_ns=3,st_ctime_ns=4)
+            original_lstat=os.lstat
+            def lstat(path,*args,**kwargs):
+                return link if str(path).endswith(("libcrypto.so","libssl.so")) else original_lstat(path,*args,**kwargs)
+            def sealed(path,*args):
+                return {"path":str(path),"sha256":native.ARCHIVE_SHA if str(path).endswith(".tar.gz") else "a"*64}
+            def target(path):return Path(path).name+".3"
+            with mock.patch.object(native,"snapshot",side_effect=sealed),mock.patch.object(native.os,"lstat",side_effect=lstat),mock.patch.object(native.os,"readlink",side_effect=target),mock.patch.object(native.shutil,"which",return_value=str(tool)),mock.patch.object(Path,"read_bytes",return_value=b"OpenSSL 3.5.9 header model"):
+                self.assertEqual(native.provider_snapshot(base)["archive"]["sha256"],native.ARCHIVE_SHA)
+                with mock.patch.object(native.os,"readlink",return_value="../../unqualified.so"):
+                    with self.assertRaises(ValueError):native.provider_snapshot(base)
+                with mock.patch.object(Path,"read_bytes",return_value=b"OpenSSL 3.0 header"):
+                    with self.assertRaises(ValueError):native.provider_snapshot(base)
+                with mock.patch.object(native,"snapshot",side_effect=lambda path,*args:dict(sealed(path),sha256="b"*64)):
+                    with self.assertRaises(ValueError):native.provider_snapshot(base)
+
+    def test_native_profile_cannot_accept_default_receipt(self):
+        def phase(label):
+            return {"label": label, "exit": 0, "stop_confirmed": True, "reader_eof": {"stdout": True, "stderr": True}, "readers_closed": True, "outputs_closed": True}
+        def record(phases):
+            return {"status": "PASS", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE, "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64, "source_before_count": 1514, "source_after_count": 1514, "source_bookend_passed": True, "events": [phase(s) for s in phases]}
+        old = encode_settlement(record(EXPECTED_PHASES), "d" * 64, True)
+        self.assertEqual(parse_settlement(old)["status"], "PASS")
+        self.assertEqual(parse_native_settlement(old)["status"], "UNKNOWN")
+        new = encode_settlement(record(NATIVE_PHASES), "d" * 64, True)
+        self.assertEqual(parse_native_settlement(new)["status"], "PASS")
+        self.assertEqual(parse_settlement(new)["status"], "UNKNOWN")
+        self.assertEqual(parse_native_settlement(encode_settlement(record(NATIVE_PHASES[:-1]), "d" * 64, True))["status"], "UNKNOWN")
+        self.assertEqual(sum(NATIVE_SECONDS), 2160)
+        self.assertEqual(NATIVE_PHASES[-1], "strict-native-feature-clippy")
+
+    @unittest.skipUnless(sys.platform == "linux" and hasattr(os, "pidfd_open") and hasattr(os, "waitid"), "native nested Python model requires Linux pidfd/session APIs")
+    def test_nested_python_child_records_identity_exit_and_pipe_closure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp);(base/"evidence").mkdir()
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out),mock.patch.object(sys,"stderr",SimpleNamespace(buffer=io.BytesIO())):
+                raw,record=native.capture([sys.executable,"-I","-S","-B","-c","print('bounded Python model')"],dict(os.environ),base,"python-model",5)
+                self.assertEqual(raw["stdout"],b"bounded Python model\n")
+                self.assertEqual(record["reader_eof"],{"stdout":True,"stderr":True})
+                self.assertEqual(record["exit"],0)
+                self.assertGreater(record["identity"]["start"],0)
+                with self.assertRaises(ValueError):
+                    native.capture([sys.executable,"-I","-S","-B","-c","raise SystemExit(7)"],dict(os.environ),base,"python-model-failure",5)
+
+    def test_native_orchestration_preserves_domains_before_final_strict_failure(self):
+        from test_storage_settlement_mock import OsProxy, SettlementRegression
+        tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text())
+        wanted = {"require", "error_details", "emit_result", "sanitize_build_environment", "native_main"}
+        selected = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
+        self.assertEqual({n.name for n in selected}, wanted)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp); source = directory / "source"; runner = directory / "runner"; source.mkdir(); runner.mkdir()
+            env = dict(os.environ); events = []; commands = []; provider = {"mock": "not a native library"}
+            proxy = OsProxy(dict(os.environ, SOURCE_DIR=str(source), RUNNER_TEMP=str(runner)))
+            proxy.O_NOFOLLOW=0;proxy.O_NONBLOCK=0
+            namespace = {"__file__": str(HERE / "qualify_nativefrontend26a5520.py"), "os": proxy, "sys": SimpleNamespace(platform="linux", executable=sys.executable), "signal": SimpleNamespace(SIGCHLD=1, SIG_IGN=2, getsignal=lambda _: 0, pidfd_send_signal=lambda *args: None), "ctypes": SimpleNamespace(CDLL=lambda _: SimpleNamespace(prctl=lambda *args: 0)), "Path": Path, "time": time, "json": json, "hashlib": hashlib, "shutil": SimpleNamespace(which=lambda _: "synthetic-rustup"), "canonical": canonical, "encode_settlement": encode_settlement, "inventory_digest": lambda _: "c" * 64, "COMMIT": EXPECTED_SOURCE, "TREE": EXPECTED_TREE, "START": time.monotonic(), "MIB": 1024**2, "ENV": env, "events": events, "console_bytes": 0, "phase": "init", "result_emitted": False, "qualification_passed": False, "NATIVE_PHASES": NATIVE_PHASES, "NATIVE_SECONDS": NATIVE_SECONDS, "bookend": lambda: {"synthetic": "c" * 40}, "sample": lambda: None, "check_mock_evidence": lambda *args, **kw: None, "phase_bytes": lambda *args: b"synthetic", "accept_native_entry": lambda *args: {"launched": False}}
+            def accept_domain(raw, rows, *args):
+                number = {"components": 101, "fixture": 102, "workload": 103}[rows[0]["domain"]]
+                return {"domain": rows[0]["domain"], "passed": len(rows), "processes": [(number, number)]}
+            namespace["accept_native_domain"] = accept_domain
+            def run(label, argv, seconds, cwd=None, absolute_deadline=None):
+                commands.append((label, argv, env.get("RUSTFLAGS")))
+                item = SettlementRegression.phase(label, 23 if label == NATIVE_PHASES[-1] else 0); events.append(item)
+                if label == NATIVE_PHASES[-1]:
+                    item["primary_failure"] = {"type": "RuntimeError"}; namespace["phase"] = label + ":running"
+                    raise RuntimeError("known-source strict warning domain failed")
+            namespace["run"] = run
+            exec(compile(ast.Module(body=selected, type_ignores=[]), "synthetic-native-main", "exec"), namespace)
+            with mock.patch.object(native, "seal_provider", return_value=provider), mock.patch.object(native, "check_provider", return_value=provider), mock.patch.object(native, "emit_raw"), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "strict warning"):
+                namespace["native_main"]()
+            self.assertEqual([r[0] for r in commands], list(NATIVE_PHASES))
+            by_label = {r[0]: r for r in commands}
+            for label in ("native-component-tests", "native-fixed-fixture", "native-fixed-workload", "entry-native-release-build"):
+                self.assertNotIn("-Dwarnings", by_label[label][2])
+                self.assertIn("-rpath", by_label[label][2])
+                argv = by_label[label][1]; self.assertEqual(argv[1:4], ["-I", "-S", "-B"])
+            argv = by_label["strict-native-feature-clippy"][1]
+            self.assertEqual(argv[-3:], ["--", "-D", "warnings"])
+            self.assertIn("--lib", argv); self.assertIn("--tests", argv)
+            self.assertEqual(argv[argv.index("--features")+1], "native-http")
+            self.assertNotIn("--all-features", argv)
+            saved = json.loads((namespace["BASE"] / "evidence/result.json").read_text())
+            self.assertEqual(saved["status"], "FAIL")
+            self.assertEqual(len(saved["native_results"]), 4)
+            self.assertFalse(namespace["qualification_passed"])
+            receipt = parse_native_settlement(encode_settlement(saved, "d" * 64, True))
+            self.assertEqual(receipt["status"], "FAIL")
+            self.assertEqual(receipt["phases"][-1]["exit"], 23)

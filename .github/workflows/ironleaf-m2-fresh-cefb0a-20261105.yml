@@ -1,8 +1,8 @@
 # Source-only candidate: do not publish or run without ROOT admission.
-name: Ironleaf receipt Play recovery qualification
+name: Ironleaf native872e bounded evidence delta
 on:
   push:
-    branches: [codex/actions-shared-items-872e-20261109]
+    branches: [codex/actions-native-872e-20261109]
 permissions:
   contents: read
 concurrency:
@@ -47,7 +47,7 @@ jobs:
           import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '02b6442044d412cdf107cb39616b1160bf05172b62595847f508480baa881167'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'c402c1d09ea8b997837eb4238ab27d39e40e18da6126ceaf5b053af0e43e9b50'
           os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
           runpy.run_path(str(p), run_name='__main__')
           PYTHON

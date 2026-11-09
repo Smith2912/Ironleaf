@@ -12,17 +12,25 @@
       "host::shared_alpha::full_store_source_tests::full_store_same_inode_mutation_before_reread_refuses"
     ],
     "shared_alpha_host": [
-      "fresh_rejects_legacy_or_temp_without_creating_marker", "failed_resume_is_never_fresh",
-      "corrupt_resume_after_open_retains_owned_marker_across_drop", "rejected_binding_or_wrong_generation_freezes_and_retains_marker",
-      "valid_fresh_commit_then_explicit_resume_preserves_complete_record", "target_hardlink_refused_before_marker",
-      "wrong_epoch_and_bad_profile_keep_lock_and_do_not_refill", "protected_position_map_mismatch_freezes_before_publication",
-      "incompatible_envelope_retains_marker_after_resume", "independent_resume_bundles_keep_exact_records_and_failure_preserves_snapshot",
+      "fresh_rejects_legacy_or_temp_without_creating_marker",
+      "failed_resume_is_never_fresh",
+      "corrupt_resume_after_open_retains_owned_marker_across_drop",
+      "rejected_binding_or_wrong_generation_freezes_and_retains_marker",
+      "valid_fresh_commit_then_explicit_resume_preserves_complete_record",
+      "target_hardlink_refused_before_marker",
+      "wrong_epoch_and_bad_profile_keep_lock_and_do_not_refill",
+      "protected_position_map_mismatch_freezes_before_publication",
+      "incompatible_envelope_retains_marker_after_resume",
+      "independent_resume_bundles_keep_exact_records_and_failure_preserves_snapshot",
       "low_level_persist_advances_owned_snapshot_and_stale_epoch_retains_proposal"
     ],
     "shared_alpha_record": [
-      "two_actor_cursor_table_and_wear_roundtrip", "custody_tamper_and_cross_type_offsets_refuse",
-      "malformed_truncated_and_wrong_version_refuse", "ground_once_and_owner_associations_are_validated",
-      "late_ground_corruption_and_table_owner_encoding_are_refused", "typed_and_encoded_tamper_refuse_without_cross_type_offsets",
+      "two_actor_cursor_table_and_wear_roundtrip",
+      "custody_tamper_and_cross_type_offsets_refuse",
+      "malformed_truncated_and_wrong_version_refuse",
+      "ground_once_and_owner_associations_are_validated",
+      "late_ground_corruption_and_table_owner_encoding_are_refused",
+      "typed_and_encoded_tamper_refuse_without_cross_type_offsets",
       "explicit_world_and_profile_binding_is_required_without_mutating_input"
     ],
     "ironleaf_integration": [
@@ -33,5 +41,29 @@
       "shared_alpha_owner::bundle_integration_tests::owner_bound_checkpoint_drop_then_durable_commit_advances_all_epochs",
       "shared_alpha_owner::bundle_integration_tests::rejected_publication_freezes_and_retains_exact_staged_candidate"
     ]
+  },
+  "native_entry_v1": {
+    "source": "872ea9d850a25fddd9195c31bd94c7e17f197349",
+    "tree": "9328396e335fbf52a472963d58b5ce9c8c37d5fa",
+    "manifest": "native_cases.json",
+    "component_cases": 15,
+    "crypto_cases": 2,
+    "required_smokes": [
+      "test_native_cases_mock.NativeDomainTests.test_manifest_matrix_and_exact_ignored_scope",
+      "test_native_cases_mock.NativeDomainTests.test_loader_pid_path_init_and_unknown_grammar_refuse",
+      "test_native_cases_mock.NativeDomainTests.test_dedicated_transport_cannot_be_forged_by_child_text",
+      "test_native_cases_mock.NativeDomainTests.test_exact_native_list_and_run_reject_zero_extra_and_ignored",
+      "test_native_cases_mock.NativeDomainTests.test_cargo_manifest_features_and_artifact_are_exact",
+      "test_native_cases_mock.NativeDomainTests.test_native_domain_requires_dedicated_loader_and_exact_process",
+      "test_native_cases_mock.NativeDomainTests.test_entry_is_compile_link_inspection_only",
+      "test_native_cases_mock.NativeDomainTests.test_sealed_file_replacement_and_provider_drift_refuse",
+      "test_native_cases_mock.NativeDomainTests.test_provider_archive_alias_and_version_cannot_be_header_only",
+      "test_native_cases_mock.NativeDomainTests.test_native_profile_cannot_accept_default_receipt",
+      "test_native_cases_mock.NativeDomainTests.test_nested_python_child_records_identity_exit_and_pipe_closure",
+      "test_native_cases_mock.NativeDomainTests.test_native_orchestration_preserves_domains_before_final_strict_failure"
+    ],
+    "entry_launch": false,
+    "native_randomness": "fixed offline inputs with native randomness",
+    "mapping_evidence": "PID-bound dedicated glibc loader diagnostics; not /proc attestation"
   }
 }

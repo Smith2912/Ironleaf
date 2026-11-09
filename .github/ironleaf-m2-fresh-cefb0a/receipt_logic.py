@@ -10,6 +10,8 @@ EXPECTED_PHASES = ('supervision-models', 'bootstrap', 'integration-default-check
 EXPECTED_SOURCE = "872ea9d850a25fddd9195c31bd94c7e17f197349"
 EXPECTED_SOURCE_COUNT = 1514
 EXPECTED_TREE = "9328396e335fbf52a472963d58b5ce9c8c37d5fa"
+NATIVE_PHASES = ('native-control-models', 'bootstrap', 'native-build', 'native-install', 'native-component-tests', 'native-fixed-fixture', 'native-fixed-workload', 'entry-native-release-build', 'strict-native-feature-clippy')
+NATIVE_SECONDS = (60, 180, 840, 60, 180, 90, 150, 300, 300)
 
 
 def unique_pairs(pairs):
@@ -80,7 +82,7 @@ def encode_settlement(result, receipt_sha256, receipt_saved):
     return lines
 
 
-def parse_settlement(lines):
+def parse_settlement(lines, expected_phases=EXPECTED_PHASES):
     """Return validated settlement or UNKNOWN; unrelated GitHub log lines are ignored."""
     rows, final = [], None
     try:
@@ -105,7 +107,7 @@ def parse_settlement(lines):
                         or any(type(row[k]) is not str or len(row[k]) > 80 for k in ("failure_type", "stop_failure_type", "output_failure_type"))):
                     raise ValueError("invalid or out-of-order phase")
                 rows.append(row)
-                if len(rows) > MAX_PHASES or tuple(r["label"] for r in rows) != EXPECTED_PHASES[:len(rows)]:
+                if len(rows) > MAX_PHASES or tuple(r["label"] for r in rows) != expected_phases[:len(rows)]:
                     raise ValueError("too many phases")
             else:
                 if final is not None:
@@ -143,7 +145,7 @@ def parse_settlement(lines):
         if any(type(final[k]) is not str for k in ("failure_type", "failure_phase", "failure_message")):
             raise ValueError("invalid failure detail")
         if final["status"] == "PASS" and (final.get("source_bookend_passed") is not True or
-                len(rows) != len(EXPECTED_PHASES) or not final["source_before_sha256"] or
+                len(rows) != len(expected_phases) or not final["source_before_sha256"] or
                 final["source_before_sha256"] != final["source_after_sha256"] or
                 type(final["source_before_count"]) is not int or final["source_before_count"] != EXPECTED_SOURCE_COUNT or
                 final["source_before_count"] != final["source_after_count"] or not final["receipt_saved"] or
@@ -156,6 +158,11 @@ def parse_settlement(lines):
         return {"status": final["status"], "final": final, "phases": rows}
     except (ValueError, TypeError, KeyError, UnicodeError, json.JSONDecodeError):
         return {"status": "UNKNOWN"}
+
+
+def parse_native_settlement(lines):
+    """An accepted default20 receipt is never a native9 qualification receipt."""
+    return parse_settlement(lines, expected_phases=NATIVE_PHASES)
 
 
 def work_phase_deadline(start, now, label, native_started):

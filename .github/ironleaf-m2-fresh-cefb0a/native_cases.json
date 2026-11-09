@@ -1,0 +1,292 @@
+{
+  "schema": "ironleaf-native-entry-cases-v1",
+  "source": "872ea9d850a25fddd9195c31bd94c7e17f197349",
+  "tree": "9328396e335fbf52a472963d58b5ce9c8c37d5fa",
+  "cases": [
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::native_output_custody::tests::terminal_take_retains_unknown_and_checks_exact_generation",
+      "source_file": "crates/ironleaf-playtest-host/src/native_output_custody.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::native_output_custody::tests::pending_and_mismatched_offer_do_not_advance",
+      "source_file": "crates/ironleaf-playtest-host/src/native_output_custody.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::native_output_custody::tests::borrow_conflict_is_sticky_and_preserves_terminal_unknown",
+      "source_file": "crates/ironleaf-playtest-host/src/native_output_custody.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::native_output_custody::tests::ambiguous_outcomes_cannot_be_replayed_or_restaged",
+      "source_file": "crates/ironleaf-playtest-host/src/native_output_custody.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::connection_generation_tests::generation_never_wraps_or_reuses_after_exhaustion",
+      "source_file": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::connection_generation_tests::seal_identity_check_refuses_wrong_identity_or_zero_generation",
+      "source_file": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::connection_generation_tests::concurrent_allocations_are_distinct",
+      "source_file": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::dropping_borrowed_partial_ack_future_retains_transfer_owner",
+      "source_file": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::ack_transfer_retains_fragmented_ack_and_coalesced_tail",
+      "source_file": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::controlled_expected_plan_remains_unavailable",
+      "source_file": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::guarded_handoff_selects_guard_and_retains_ack_tail",
+      "source_file": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::legacy_handoff_is_explicit_and_retains_input",
+      "source_file": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::first_failure_survives_owner_drop_and_preserves_closed_categories",
+      "source_file": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::acknowledged_prefix_retains_only_bounded_coalesced_tail",
+      "source_file": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "components",
+      "package": "ironleaf-playtest-host",
+      "manifest": "Cargo.toml",
+      "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+      "feature": "native-http",
+      "artifact_features": [
+        "default",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "shared_alpha_worker::recovery_phase_tests::only_refused_or_checked_rollback_phases_permit_recovery",
+      "source_file": "crates/ironleaf-playtest-host/src/shared_alpha_worker.rs",
+      "run_ignored": false,
+      "evidence_class": "synthetic component under native feature"
+    },
+    {
+      "domain": "fixture",
+      "package": "ironleaf-native-offline-candidate",
+      "manifest": "scratch/native-offline-candidate/Cargo.toml",
+      "artifact_manifest": "scratch/native-offline-candidate/Cargo.toml",
+      "feature": "native",
+      "artifact_features": [
+        "default",
+        "native"
+      ],
+      "exe": "ironleaf_native_offline_candidate",
+      "case": "ffi::tests::qualified_native_worker_pairs_and_retained_cfb8_fixture",
+      "source_file": "scratch/native-offline-candidate/src/ffi.rs",
+      "run_ignored": false,
+      "evidence_class": "actual offline native primitives; fixed inputs with native randomness"
+    },
+    {
+      "domain": "workload",
+      "package": "ironleaf-native-offline-candidate",
+      "manifest": "scratch/native-offline-candidate/Cargo.toml",
+      "artifact_manifest": "scratch/native-offline-candidate/Cargo.toml",
+      "feature": "native",
+      "artifact_features": [
+        "default",
+        "native"
+      ],
+      "exe": "ironleaf_native_offline_candidate",
+      "case": "custody::tests::railway_retained_native_cipher_original_workload",
+      "source_file": "scratch/native-offline-candidate/src/custody.rs",
+      "run_ignored": true,
+      "evidence_class": "actual offline native fixed-secret workload"
+    }
+  ],
+  "entry": {
+    "package": "ironleaf-playtest-host",
+    "manifest": "Cargo.toml",
+    "artifact_manifest": "crates/ironleaf-playtest-host/Cargo.toml",
+    "bin": "ironleaf-railway-playtest",
+    "feature": "railway-playtest",
+    "artifact_features": [
+      "default",
+      "native-http",
+      "railway-playtest"
+    ],
+    "launch": false
+  }
+}

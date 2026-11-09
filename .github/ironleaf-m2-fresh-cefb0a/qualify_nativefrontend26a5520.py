@@ -15,10 +15,10 @@ import stat
 import subprocess
 import sys
 import time
-from receipt_logic import canonical, encode_settlement, inventory_digest, unique_pairs, work_phase_deadline
+from receipt_logic import canonical, encode_settlement, inventory_digest, unique_pairs, work_phase_deadline, NATIVE_PHASES, NATIVE_SECONDS
 from supervisor_case_gate import phase_bytes, check_mock_evidence
 from batch_gate import accept_batches
-from log_acceptance import accept, accept_full_suite
+from log_acceptance import accept, accept_full_suite, accept_native_domain, accept_native_entry
 
 COMMIT = "872ea9d850a25fddd9195c31bd94c7e17f197349"
 TREE = "9328396e335fbf52a472963d58b5ce9c8c37d5fa"
@@ -419,10 +419,10 @@ def bookend():
 
 def sanitize_build_environment(environment):
     """Remove inherited compiler and ring controls without recording values."""
-    exact = {"RUSTFLAGS", "RUSTDOCFLAGS", "RUSTC", "RUSTDOC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "LD_PRELOAD", "LD_LIBRARY_PATH", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "CPATH", "LIBRARY_PATH", "CC", "CXX", "AR", "RANLIB", "TARGET_CC", "TARGET_CXX", "TARGET_AR", "HOST_CC", "HOST_CXX", "HOST_AR", "CRATE_CC_NO_DEFAULTS", "CC_ENABLE_DEBUG_OUTPUT", "RING_PREGENERATE_ASM"}
+    exact = {"RUSTFLAGS", "RUSTDOCFLAGS", "RUSTC", "RUSTDOC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG", "LD_DEBUG_OUTPUT", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "CPATH", "LIBRARY_PATH", "CC", "CXX", "AR", "RANLIB", "TARGET_CC", "TARGET_CXX", "TARGET_AR", "HOST_CC", "HOST_CXX", "HOST_AR", "CRATE_CC_NO_DEFAULTS", "CC_ENABLE_DEBUG_OUTPUT", "RING_PREGENERATE_ASM"}
     prefixes = ("CARGO_", "RUSTUP_", "CC_", "CXX_", "AR_", "RANLIB_", "CFLAGS_", "CXXFLAGS_", "RING_", "OPENSSL_", "SSL_", "IRONLEAF_")
     for key in list(environment):
-        if key in exact or key.startswith(prefixes):
+        if key in exact or key.startswith(prefixes) or key.startswith("LD_"):
             environment.pop(key, None)
 
 def main():
@@ -527,11 +527,97 @@ def main():
         finally:
             emit_result({"status": status, "failure": failure, "source": COMMIT, "tree": TREE, "secondary_failures": secondary_failures, "source_blobs": before, "source_before_sha256": inventory_digest(before), "source_after_sha256": inventory_digest(after), "source_before_count": len(before), "source_after_count": len(after) if after is not None else None, "source_bookend_passed": verified, "events": events, "console_raw_bytes": console_bytes, "scope": "shared items 78 exact tests (integration29 default+28 renderer, host14 shared-play, auth7 standalone default), full workspace default all-target tests/doctests/strict lint/format/release build, integration renderer full lib tests, retained affected/auth gates and native lib compile; ignored tests and feature-gated native runtime remain excluded; no native fixture/session, upstream OpenSSL tests, live client, deployment or parity qualification", "limits": "sampled observations; GitHub job VM teardown is final isolation"}, save=True)
 
+def native_main():
+    """Immutable872e delta only; default20 main remains for its retained mocks."""
+    global SOURCE, BASE, phase
+    from native_adapter import cases_manifest, seal_provider, check_provider, emit_raw
+    require(START <= time.monotonic() < START + 2340, "invalid/exhausted native step")
+    deadline = START + 2340
+    def bounded(label, argv, seconds, cwd=None):
+        require(label in NATIVE_PHASES and seconds == NATIVE_SECONDS[NATIVE_PHASES.index(label)], "native phase budget binding")
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "native whole-step deadline exhausted")
+        value = run(label, argv, min(seconds, remaining), cwd, absolute_deadline=deadline)
+        require(time.monotonic() < deadline, "native step deadline after closure")
+        return value
+    require(sys.platform == "linux" and all(hasattr(os, name) for name in ("waitid", "WNOWAIT", "pidfd_open", "O_NOFOLLOW", "O_NONBLOCK")) and hasattr(signal, "pidfd_send_signal"), "Linux native custody APIs required")
+    require(signal.getsignal(signal.SIGCHLD) != signal.SIG_IGN, "native child auto-reaping unsupported")
+    descriptor = os.pidfd_open(os.getpid(), 0); os.close(descriptor)
+    SOURCE = Path(os.environ["SOURCE_DIR"]).resolve(strict=True)
+    BASE = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "ironleaf-native-872e"
+    require(not BASE.exists() and not BASE.is_symlink(), "fresh native owned path required")
+    BASE.mkdir(mode=0o700); (BASE / "evidence").mkdir(mode=0o700); (BASE / "tmp").mkdir(mode=0o700)
+    with (BASE / "owner.json").open("x") as stream:
+        json.dump({"pid": os.getpid(), "source": COMMIT, "profile": "native-entry-v1"}, stream)
+    require(ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0, "native subreaper unavailable")
+    tool = BASE / "rustup/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin"
+    sanitize_build_environment(ENV)
+    ENV.update(RUSTUP_HOME=str(BASE / "rustup"), CARGO_HOME=str(BASE / "cargo"), CARGO_TARGET_DIR=str(BASE / "target"), CARGO_BUILD_JOBS="1", CARGO_TERM_COLOR="never", RUST_TEST_THREADS="1", CARGO_INCREMENTAL="0", CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0", PYTHONDONTWRITEBYTECODE="1", RUSTUP_AUTO_INSTALL="0", STORAGE_OWNED=str(BASE), SOURCE_DIR=str(SOURCE), TMPDIR=str(BASE / "tmp"), TMP=str(BASE / "tmp"), TEMP=str(BASE / "tmp"))
+    ENV["PATH"] = str(tool) + os.pathsep + ENV["PATH"]
+    ENV["RUSTFLAGS"] = "-Dwarnings"
+    before = bookend(); after = None; verified = False; status = "FAIL"; failure = None; secondary = []; native_results = []; provider = None
+    python = (sys.executable, "-I", "-S", "-B")
+    try:
+        manifest = cases_manifest()
+        inventory = json.loads(Path(__file__).with_name("source_inventory.json").read_bytes())
+        require(all(row["source_file"] in {r["path"] for r in inventory["entries"]} for row in manifest["cases"]), "native case source outside pinned inventory")
+        bounded("native-control-models", [*python, "-m", "unittest", "discover", "-v", "-s", str(Path(__file__).resolve().parent), "-p", "test_*_mock.py"], 60, BASE)
+        models = [e for e in events if e.get("label") == "native-control-models"]
+        require(len(models) == 1, "native mock phase ambiguity")
+        check_mock_evidence(BASE / "evidence/native-control-models.stderr.log", models[0], label="native-control-models")
+        launcher = shutil.which("rustup"); require(launcher, "existing rustup launcher required")
+        ENV["STORAGE_RUSTUP_LAUNCHER"] = launcher
+        bounded("bootstrap", ["bash", str(Path(__file__).with_name("bootstrap_storage693886.sh"))], 180, BASE)
+        ENV["CARGO_NET_OFFLINE"] = "true"
+        bounded("native-build", ["bash", str(Path(__file__).with_name("bootstrap_openssl359.sh")), "build"], 840, BASE)
+        bounded("native-install", ["bash", str(Path(__file__).with_name("bootstrap_openssl359.sh")), "install"], 60, BASE)
+        phase = "native-install:provider-seal"
+        provider = seal_provider(BASE)
+        emit_raw("provider", "json", (canonical(provider) + "\n").encode("ascii"))
+        prefix = BASE / "openssl"
+        ENV.update(IRONLEAF_OPENSSL_359_PREFIX=str(prefix), OPENSSL_DIR=str(prefix), OPENSSL_NO_VENDOR="1", LD_LIBRARY_PATH=str(prefix / "lib"), OPENSSL_CONF="/dev/null", OPENSSL_MODULES=str(prefix / "lib/ossl-modules"))
+        # Accepted872e already exposes94 native library warnings. Independent
+        # domains use ordinary rpath flags; the mandatory strict gate runs last.
+        ENV["RUSTFLAGS"] = "-C link-arg=-Wl,-rpath," + str(prefix / "lib")
+        cargo = str(tool / "cargo")
+        adapter = str(Path(__file__).with_name("native_adapter.py"))
+        for label, domain, seconds in (("native-component-tests", "components", 180), ("native-fixed-fixture", "fixture", 90), ("native-fixed-workload", "workload", 150)):
+            bounded(label, [*python, adapter, cargo, domain], seconds, BASE)
+            records = [e for e in events if e.get("label") == label]
+            require(len(records) == 1, "native domain phase ambiguity")
+            raw = phase_bytes(BASE / "evidence" / (label + ".stdout.log"), records[0], label, "stdout")
+            result = accept_native_domain(raw, [r for r in manifest["cases"] if r["domain"] == domain], provider, COMMIT, TREE, SOURCE, BASE)
+            native_results.append(result)
+            print("IRONLEAF_NATIVE_ACCEPTED_V1 " + canonical(result), flush=True)
+        require(native_results[1]["processes"][0] != native_results[2]["processes"][0], "native fixture process reused")
+        bounded("entry-native-release-build", [*python, adapter, cargo, "entry"], 300, BASE)
+        entry = next(e for e in events if e.get("label") == "entry-native-release-build")
+        raw = phase_bytes(BASE / "evidence/entry-native-release-build.stdout.log", entry, "entry-native-release-build", "stdout")
+        native_results.append(accept_native_entry(raw, manifest["entry"], COMMIT, BASE, TREE, SOURCE))
+        require(check_provider(BASE) == provider, "final native provider drift")
+        bounded("strict-native-feature-clippy", [cargo, "clippy", "--manifest-path", str(SOURCE / "Cargo.toml"), "-p", "ironleaf-playtest-host", "--lib", "--tests", "--features", "native-http", "--locked", "--offline", "-j1", "--", "-D", "warnings"], 300, BASE)
+        require([e["label"] for e in events if "label" in e] == list(NATIVE_PHASES), "native phase completion census")
+        status = "PASS"
+    except BaseException as error:
+        failure = error_details(error); raise
+    finally:
+        try:
+            phase = "native:source-bookend-after"; after = bookend(); require(after == before, "native source bookend changed")
+            if provider is not None: require(check_provider(BASE) == provider, "native final provider bookend")
+            verified = True; sample()
+        except BaseException as error:
+            status = "FAIL"
+            if failure is None: failure = error_details(error)
+            else: secondary.append(error_details(error))
+        finally:
+            emit_result({"status": status, "failure": failure, "source": COMMIT, "tree": TREE, "secondary_failures": secondary, "source_before_sha256": inventory_digest(before), "source_after_sha256": inventory_digest(after), "source_before_count": len(before), "source_after_count": len(after) if after is not None else None, "source_bookend_passed": verified, "events": events, "native_results": native_results, "provider": provider, "scope": "native-entry-v1: strict native-http LIB/tests lint;15 synthetic components;two separate offline crypto tests with native randomness and PID-bound glibc-loader-reported image map/init;railway native-feature release compile/link ONLY. Reuses exact accepted872e default20 gates; no production entry launch, sockets/account/client, factory, actual shared C lifecycle, /proc/continuous mapping, stack high-water or parity acceptance", "limits": "2340 work+60 settlement;8GiB sampled owned pool;32MiB evidence;no uploads/cache/paid fallback"}, save=True)
+
+
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(RuntimeError("job termination")))
     token = os.urandom(24).hex(); print(f"::stop-commands::{token}", flush=True)
     try:
-        main()
+        native_main()
         if not qualification_passed: sys.exit(1)
     except BaseException as error:
         if not result_emitted:

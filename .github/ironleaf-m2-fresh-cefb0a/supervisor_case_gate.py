@@ -37,6 +37,18 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    'test_native_cases_mock.NativeDomainTests.test_manifest_matrix_and_exact_ignored_scope',
+    'test_native_cases_mock.NativeDomainTests.test_loader_pid_path_init_and_unknown_grammar_refuse',
+    'test_native_cases_mock.NativeDomainTests.test_dedicated_transport_cannot_be_forged_by_child_text',
+    'test_native_cases_mock.NativeDomainTests.test_exact_native_list_and_run_reject_zero_extra_and_ignored',
+    'test_native_cases_mock.NativeDomainTests.test_cargo_manifest_features_and_artifact_are_exact',
+    'test_native_cases_mock.NativeDomainTests.test_native_domain_requires_dedicated_loader_and_exact_process',
+    'test_native_cases_mock.NativeDomainTests.test_entry_is_compile_link_inspection_only',
+    'test_native_cases_mock.NativeDomainTests.test_sealed_file_replacement_and_provider_drift_refuse',
+    'test_native_cases_mock.NativeDomainTests.test_provider_archive_alias_and_version_cannot_be_header_only',
+    'test_native_cases_mock.NativeDomainTests.test_native_profile_cannot_accept_default_receipt',
+    'test_native_cases_mock.NativeDomainTests.test_nested_python_child_records_identity_exit_and_pipe_closure',
+    'test_native_cases_mock.NativeDomainTests.test_native_orchestration_preserves_domains_before_final_strict_failure',
     "test_storage_settlement_mock.SettlementRegression.test_split_native_phase_order_is_required",
     "test_storage_settlement_mock.SettlementRegression.test_full_suite_rejects_empty_filtered_ignored_and_runtime_doctests",
     "test_storage_settlement_mock.SettlementRegression.test_work_budget_reserves_native_and_refuses_exhausted_groups",
@@ -59,8 +71,8 @@ REQUIRED_SMOKES = (
 )
 
 
-def check_mock_evidence(path, record):
-    raw = phase_bytes(path, record, "supervision-models", "stderr")
+def check_mock_evidence(path, record, label="supervision-models"):
+    raw = phase_bytes(path, record, label, "stderr")
     count = re.search(rb"(?m)^Ran ([0-9]+) tests? in [^\r\n]+\r?$", raw)
     if re.search(rb"(?im)\bskipped\b", raw) or count is None or int(count[1]) < 88:
         raise InvalidLog("synthetic tests missing, skipped or insufficient")
