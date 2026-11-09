@@ -815,6 +815,25 @@ pub struct SharedResidentDeclaration {
     recovery_wire: Option<crate::peer_publication::MenuWireDeclaration>,
 }
 impl SharedResidentDeclaration {
+    /// Structural equality only. This neither authenticates the resident nor
+    /// qualifies a native registry, menu or configuration context.
+    pub fn matches_projection(
+        &self,
+        bindings: &crate::survival_projection::FiniteSurvivalBindings,
+        menu: crate::peer_publication::MenuWireDeclaration,
+    ) -> bool {
+        self.matches_wire_declaration(bindings.wire_items(), menu)
+            && self
+                .mining_policy
+                .is_none_or(|policy| policy.profile() == bindings.profile())
+    }
+    fn matches_wire_declaration(
+        &self,
+        items: [i32; 7],
+        menu: crate::peer_publication::MenuWireDeclaration,
+    ) -> bool {
+        self.wire_items == items && self.recovery_wire == Some(menu)
+    }
     pub fn new(
         player: HostPlayerKey,
         entity_id: i32,
@@ -847,6 +866,44 @@ impl SharedResidentDeclaration {
     ) -> Self {
         self.mining_policy = Some(policy);
         self
+    }
+}
+#[cfg(test)]
+mod declaration_projection_tests {
+    use super::*;
+    /// Synthetic values exercise structural comparison only; no context,
+    /// authentication, native identifier or reference qualification is made.
+    #[test]
+    fn declaration_requires_all_items_and_exact_present_menu() -> Result<(), String> {
+        use crate::peer_publication::MenuWireDeclaration;
+        let menu = MenuWireDeclaration::new(2, 3, 4, 5).map_err(|e| format!("{e:?}"))?;
+        let items = [11, 12, 13, 14, 15, 16, 17];
+        let declaration = SharedResidentDeclaration::new(
+            HostPlayerKey([0; 16]),
+            1,
+            items,
+            InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        );
+        assert!(!declaration.matches_wire_declaration(items, menu));
+        let declaration = declaration.with_recovery_wire(menu);
+        assert!(declaration.matches_wire_declaration(items, menu));
+        for index in 0..items.len() {
+            let mut changed = items;
+            changed[index] += 100;
+            assert!(!declaration.matches_wire_declaration(changed, menu));
+        }
+        for (open, close, inbound, kind) in [(6, 3, 4, 5), (2, 6, 4, 5), (2, 3, 6, 5), (2, 3, 4, 6)]
+        {
+            let changed = MenuWireDeclaration::new(open, close, inbound, kind)
+                .map_err(|e| format!("{e:?}"))?;
+            assert!(!declaration.matches_wire_declaration(items, changed));
+        }
+        Ok(())
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

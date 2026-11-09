@@ -340,6 +340,9 @@ pub fn serve_shared_cli(config: Config, _policy: SharedCliPanicPolicy) -> Result
     if !config.shared_frontend() {
         return Err(LaunchError::QualificationIncomplete);
     }
+    #[cfg(feature = "native-http")]
+    let mut context_slot = crate::shared_frontend::SharedContextSlot::try_reserve()
+        .map_err(|_| LaunchError::QualificationIncomplete)?;
     let permit = qualification_gate()?;
     #[cfg(feature = "native-http")]
     {
@@ -349,6 +352,7 @@ pub fn serve_shared_cli(config: Config, _policy: SharedCliPanicPolicy) -> Result
             config,
             &permit,
             &mut admission,
+            &mut context_slot,
             &mut frame,
         );
         match result {
@@ -359,12 +363,14 @@ pub fn serve_shared_cli(config: Config, _policy: SharedCliPanicPolicy) -> Result
                 );
                 drop(frame);
                 drop(admission);
+                drop(context_slot);
                 permit.finish()
             }
             Err(_) if frame.has_custody() => crate::shared_frontend::fatal_unresolved(&frame),
             Err(_) => {
                 drop(frame);
                 drop(admission);
+                drop(context_slot);
                 preserve_preparation_result(
                     Err(LaunchError::QualificationIncomplete),
                     permit.finish(),

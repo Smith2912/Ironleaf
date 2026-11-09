@@ -41,12 +41,13 @@ enum Phase {
 /// The candidate has no values that can construct this owner today.
 pub(crate) struct QualifiedSharedContext {
     selection: ProjectionIdentity,
-    expected: Option<QualifiedSharedPlan>,
+    expected: std::cell::RefCell<Option<QualifiedSharedPlan>>,
     profile: ironleaf_java::core_profile::CandidateCoreProfile,
     _entity_registry: QualifiedItemEntityRegistry,
     _component_registry: QualifiedDamageComponent,
     _static_tag_registry: QualifiedStaticTagRegistry,
     bindings: FiniteSurvivalBindings,
+    menu_wire: ironleaf_integration::peer_publication::MenuWireDeclaration,
     limits: InitialPlanLimits,
     credits: ProjectionCredits,
 }
@@ -58,6 +59,26 @@ enum QualifiedItemEntityRegistry {}
 enum QualifiedDamageComponent {}
 enum QualifiedStaticTagRegistry {}
 impl QualifiedSharedContext {
+    pub(crate) fn is_controlled_selection(&self) -> bool {
+        self.selection == ProjectionIdentity::ControlledPlaytestV1
+    }
+    fn preflight(
+        &self,
+        configuration: &ironleaf_java::configuration_exchange::ConfigurationExchange,
+    ) -> bool {
+        self.expected
+            .try_borrow()
+            .ok()
+            .and_then(|expected| {
+                expected
+                    .as_ref()
+                    .map(|plan| plan.plan.preflight(configuration).is_ok())
+            })
+            .unwrap_or(false)
+    }
+    pub(crate) fn take_expected(&self) -> Option<QualifiedSharedPlan> {
+        self.expected.try_borrow_mut().ok()?.take()
+    }
     pub(crate) fn bindings(&self) -> &FiniteSurvivalBindings {
         &self.bindings
     }
@@ -115,6 +136,56 @@ fn qualified_shared_startup(
     _config: &crate::config::Config,
 ) -> Result<QualifiedSharedStartup, ironleaf_auth_admission_candidate::AdmissionError> {
     Err(ironleaf_auth_admission_candidate::AdmissionError::Refused)
+}
+/// Caller-owned stable context reservation, allocated before any shared owner.
+/// The measured allocation is charged against the existing pre-Hello budget.
+struct StableContextSlot<T> {
+    values: Vec<Option<T>>,
+    reserved_bytes: usize,
+}
+impl<T> StableContextSlot<T> {
+    fn try_reserve(limit: usize) -> Result<Self, ()> {
+        if std::mem::size_of::<Option<T>>() > limit {
+            return Err(());
+        }
+        let mut values = Vec::new();
+        values.try_reserve_exact(1).map_err(|_| ())?;
+        let reserved_bytes = values
+            .capacity()
+            .checked_mul(std::mem::size_of::<Option<T>>())
+            .ok_or(())?;
+        if reserved_bytes > limit {
+            return Err(());
+        }
+        values.push(None);
+        Ok(Self {
+            values,
+            reserved_bytes,
+        })
+    }
+    fn install<'a>(&'a mut self, source: &mut Option<T>) -> Option<&'a T> {
+        let slot = self.values.first_mut()?;
+        if slot.is_some() || source.is_none() {
+            return None;
+        }
+        *slot = source.take();
+        slot.as_ref()
+    }
+}
+pub(crate) struct SharedContextSlot(
+    StableContextSlot<QualifiedSharedContext>,
+    crate::session_loop::ControlledPlanBinding,
+);
+impl SharedContextSlot {
+    pub(crate) fn try_reserve() -> Result<Self, ()> {
+        Ok(Self(
+            StableContextSlot::try_reserve(512 * 1024)?,
+            crate::session_loop::ControlledPlanBinding::new(),
+        ))
+    }
+    pub(crate) fn reserved_bytes(&self) -> usize {
+        self.0.reserved_bytes
+    }
 }
 /// Selection remains behind the existing launch permit and held producer.
 pub(crate) fn serve_selected(
@@ -181,6 +252,7 @@ pub(crate) fn serve_shared_retained<'session, 'permit>(
     config: crate::config::Config,
     permit: &'permit LaunchPermit,
     admission: &'session mut SharedAdmissionSlot,
+    context_slot: &'session mut SharedContextSlot,
     frame: &mut SharedRunFrame<'session, 'permit>,
 ) -> Result<ironleaf_storage::host::shared_alpha::SharedReceipt, FrontendFault> {
     use ironleaf_native_offline_candidate::{KeyMode, NativeLogin};
@@ -219,6 +291,15 @@ pub(crate) fn serve_shared_retained<'session, 'permit>(
         plan,
         session_policy,
     });
+    let context_bytes = context_slot.reserved_bytes();
+    let binding = context_slot.1.clone();
+    let Some(pending) = frame.pending.as_mut() else {
+        fatal_unresolved(&bundle);
+    };
+    let context = match context_slot.0.install(&mut pending.context) {
+        Some(context) => context,
+        None => fatal_unresolved(&bundle),
+    };
     let group = match SharedAlphaGroup::resume(bundle, policy) {
         Ok(group) => group,
         Err(failure) => {
@@ -227,15 +308,6 @@ pub(crate) fn serve_shared_retained<'session, 'permit>(
         }
     };
     // No fallible work occurs between acquiring the group and placing it in the frame.
-    let context = frame
-        .pending
-        .as_mut()
-        .and_then(|pending| pending.context.take());
-    let Some(context) = context else {
-        // This invariant is established by the immediately preceding assignment.
-        // It must not become an ordinary error that drops the acquired group.
-        fatal_unresolved(&group);
-    };
     frame.frontend = Some(SharedFrontend::new(
         group,
         permit,
@@ -244,6 +316,8 @@ pub(crate) fn serve_shared_retained<'session, 'permit>(
         whole_deadline,
         session_policy,
         context,
+        context_bytes,
+        binding,
     ));
     let policy = frame
         .pending
@@ -375,7 +449,9 @@ pub(crate) struct SharedFrontend<'session, 'permit> {
     whole_deadline: Instant,
     session_policy: ironleaf_session_policy::SessionPolicy,
     phase: Phase,
-    context: QualifiedSharedContext,
+    context: &'session QualifiedSharedContext,
+    context_bytes: usize,
+    binding: crate::session_loop::ControlledPlanBinding,
     retained_receipt: Option<ironleaf_storage::host::shared_alpha::SharedReceipt>,
     retained_error: Option<SharedTerminalError>,
 }
@@ -403,33 +479,6 @@ pub(crate) enum FrontendFault {
 }
 
 impl<'session, 'permit> SharedFrontend<'session, 'permit> {
-    pub(crate) fn try_from_group(
-        group: SharedAlphaGroup,
-        permit: &'permit LaunchPermit,
-        stop: Cancellation,
-        auth_deadline: Instant,
-        whole_deadline: Instant,
-        session_policy: ironleaf_session_policy::SessionPolicy,
-    ) -> Result<
-        Self,
-        (
-            SharedAlphaGroup,
-            ironleaf_auth_admission_candidate::AdmissionError,
-        ),
-    > {
-        match qualified_shared_context() {
-            Ok(context) => Ok(Self::new(
-                group,
-                permit,
-                stop,
-                auth_deadline,
-                whole_deadline,
-                session_policy,
-                context,
-            )),
-            Err(error) => Err((group, error)),
-        }
-    }
     fn new(
         group: SharedAlphaGroup,
         permit: &'permit LaunchPermit,
@@ -437,7 +486,9 @@ impl<'session, 'permit> SharedFrontend<'session, 'permit> {
         auth_deadline: Instant,
         whole_deadline: Instant,
         session_policy: ironleaf_session_policy::SessionPolicy,
-        context: QualifiedSharedContext,
+        context: &'session QualifiedSharedContext,
+        context_bytes: usize,
+        binding: crate::session_loop::ControlledPlanBinding,
     ) -> Self {
         Self {
             group,
@@ -450,6 +501,8 @@ impl<'session, 'permit> SharedFrontend<'session, 'permit> {
             session_policy,
             phase: Phase::Vacant,
             context,
+            context_bytes,
+            binding,
             retained_receipt: None,
             retained_error: None,
         }
@@ -474,13 +527,11 @@ impl<'session, 'permit> SharedFrontend<'session, 'permit> {
         }
         self.active(self.auth_deadline)?;
         let candidate = input.as_ref().ok_or(FrontendFault::State)?;
-        if self.context.selection != ProjectionIdentity::ControlledPlaytestV1
-            || self.context.expected.as_ref().is_none_or(|expected| {
-                expected
-                    .plan
-                    .preflight(&candidate.input.configuration)
-                    .is_err()
-            })
+        if !self.context.is_controlled_selection()
+            || !self.context.preflight(&candidate.input.configuration)
+            || !candidate
+                .declaration
+                .matches_projection(&self.context.bindings, self.context.menu_wire)
         {
             return Err(FrontendFault::Configuration);
         }
@@ -497,9 +548,11 @@ impl<'session, 'permit> SharedFrontend<'session, 'permit> {
             candidate.input,
             candidate.membership,
             &self.stop,
+            self.context_bytes,
+            self.binding.clone(),
         ) {
             Ok(mut slot) => {
-                if !slot.install_expected(&mut self.context.expected) {
+                if !slot.install_context(self.context) {
                     self.slot = Some(slot);
                     self.phase = Phase::Faulted;
                     return Err(FrontendFault::Configuration);
@@ -593,7 +646,7 @@ impl<'session, 'permit> SharedFrontend<'session, 'permit> {
         let slot = self.slot.as_mut().ok_or(FrontendFault::State)?;
         match slot.poll_configuration(&self.group) {
             SharedConfigPoll::Progress(ConfigurationOnlyProgress::Held) => {
-                if let Err(error) = slot.start_shared_loading(&mut self.group, &self.context) {
+                if let Err(error) = slot.start_shared_loading(&mut self.group, self.context) {
                     self.retained_error = Some(error);
                     self.phase = Phase::Faulted;
                     return Err(FrontendFault::Loading);
@@ -847,6 +900,25 @@ impl PlayLoopControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stable_context_reservation_preserves_missing_and_occupied_inputs() -> Result<(), &'static str>
+    {
+        assert!(StableContextSlot::<u64>::try_reserve(0).is_err());
+        let mut slot = StableContextSlot::<u64>::try_reserve(1024).map_err(|_| "reserve")?;
+        let mut absent = None;
+        assert!(slot.install(&mut absent).is_none());
+        let mut first = Some(7);
+        let first_address = slot.install(&mut first).ok_or("install")? as *const u64;
+        assert!(first.is_none());
+        let mut second = Some(9);
+        assert!(slot.install(&mut second).is_none());
+        assert_eq!(second, Some(9));
+        assert_eq!(
+            slot.values[0].as_ref().ok_or("missing")? as *const u64,
+            first_address
+        );
+        Ok(())
+    }
     #[test]
     fn original_deadlines_preserve_selected_window_and_reject_overflow() -> Result<(), FrontendFault>
     {

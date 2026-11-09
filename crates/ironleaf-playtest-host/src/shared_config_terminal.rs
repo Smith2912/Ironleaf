@@ -14,6 +14,7 @@ pub(crate) struct SharedTerminalSlot<'a> {
     phase: PhaseCell<SharedTerminalPhase<'a>>,
     reserved: SharedPhaseReservations<'a>,
     remaining_bytes: usize,
+    context: Option<&'a crate::shared_frontend::QualifiedSharedContext>,
 }
 
 const MAX_SHARED_PHASE_STORAGE: usize = 512 * 1024;
@@ -71,6 +72,9 @@ impl<T> std::ops::DerefMut for OwnedPhase<T> {
 fn vacant<T>(values: &[T], capacity: usize) -> bool {
     values.is_empty() && capacity > 0
 }
+fn same_retained_owner<T>(retained: Option<&T>, candidate: &T) -> bool {
+    retained.is_some_and(|owner| std::ptr::eq(owner, candidate))
+}
 fn publish<T>(target: &mut Vec<T>, value: T) -> OwnedPhase<T> {
     let mut values = std::mem::take(target);
     values.push(value);
@@ -80,6 +84,15 @@ fn publish<T>(target: &mut Vec<T>, value: T) -> OwnedPhase<T> {
 #[cfg(test)]
 mod storage_tests {
     use super::*;
+    #[test]
+    fn retained_context_identity_rejects_absent_or_distinct_owner() {
+        let owner = 7_u8;
+        let same = &owner;
+        let equal_but_distinct = 7_u8;
+        assert!(!same_retained_owner(None, &owner));
+        assert!(same_retained_owner(Some(&owner), same));
+        assert!(!same_retained_owner(Some(&owner), &equal_but_distinct));
+    }
     #[test]
     fn shared_reservations_are_empty_and_within_combined_budget() -> Result<(), &'static str> {
         assert!(SharedTerminalSlot::try_reserve_with_limit(0).is_err());
@@ -210,6 +223,12 @@ impl<'a> SharedTerminalSlot<'a> {
     pub(crate) fn try_reserve() -> Result<Self, ()> {
         Self::try_reserve_with_limit(MAX_SHARED_PHASE_STORAGE)
     }
+    pub(crate) fn try_reserve_after_context(context_bytes: usize) -> Result<Self, ()> {
+        let remaining = MAX_SHARED_PHASE_STORAGE
+            .checked_sub(context_bytes)
+            .ok_or(())?;
+        Self::try_reserve_with_limit(remaining)
+    }
     fn try_reserve_with_limit(limit: usize) -> Result<Self, ()> {
         let mut remaining = limit;
         let mut phase = reserve_owner::<Option<SharedTerminalPhase<'a>>>(&mut remaining)?;
@@ -225,6 +244,7 @@ impl<'a> SharedTerminalSlot<'a> {
             phase: PhaseCell(phase),
             reserved,
             remaining_bytes: remaining,
+            context: None,
         })
     }
     pub(crate) fn remaining_core_bytes(&self) -> usize {
@@ -236,7 +256,10 @@ impl<'a> SharedTerminalSlot<'a> {
         &mut self,
         seed: &mut Option<crate::session_loop::CheckedSharedAck<'a>>,
     ) -> bool {
-        if self.phase.is_some() || !vacant(&self.reserved.ack, self.reserved.ack.capacity()) {
+        if self.context.is_some()
+            || self.phase.is_some()
+            || !vacant(&self.reserved.ack, self.reserved.ack.capacity())
+        {
             return false;
         }
         let Some(seed) = seed.take() else {
@@ -249,6 +272,7 @@ impl<'a> SharedTerminalSlot<'a> {
             reservations,
             ack,
             expected,
+            context,
             handle,
             membership,
             auth_deadline,
@@ -267,6 +291,7 @@ impl<'a> SharedTerminalSlot<'a> {
             failure,
         } = reservations;
         let mut session = session;
+        self.context = Some(context);
         session.enable_checked_terminal_policy();
         let transport = BoundedEncryptedTransport {
             session,
@@ -298,6 +323,12 @@ impl<'a> SharedTerminalSlot<'a> {
             },
         )));
         true
+    }
+    pub(crate) fn matches_context(
+        &self,
+        candidate: &crate::shared_frontend::QualifiedSharedContext,
+    ) -> bool {
+        same_retained_owner(self.context, candidate)
     }
     /// Actual error observation stays here; no phase or native owner is moved.
     pub(crate) fn error(&self) -> Option<&SharedTerminalError> {

@@ -210,11 +210,11 @@ impl Ledger {
     )]
     pub(crate) fn action(&mut self) -> Result<(), CutoverError> {
         self.check()?;
-        if self.phase != Phase::Play || self.actions >= self.plan.profile.envelopes() {
+        if self.phase != Phase::Play || self.actions >= self.profile().envelopes() {
             return Err(CutoverError::Policy);
         }
         if matches!(
-            self.plan.profile,
+            self.profile(),
             SessionPolicy::Railway60 | SessionPolicy::Alpha30
         ) {
             let remaining = self.plan.reservations[2][1];

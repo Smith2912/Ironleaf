@@ -368,6 +368,8 @@ impl SharedAlphaGroup {
         input: ControlledSocketInput,
         membership: UuidAllowlist,
         stop: &Cancellation,
+        context_bytes: usize,
+        binding: crate::session_loop::ControlledPlanBinding,
     ) -> Result<SharedGroupSlot<'a>, Box<SharedGroupSlotFailure>> {
         let mut failure = Box::new(SharedGroupSlotFailure {
             declaration,
@@ -396,7 +398,14 @@ impl SharedAlphaGroup {
                 return Err(failure);
             }
         };
-        match session_loop::prepare_paired_shared_boxed(input, handle, membership, stop) {
+        match session_loop::prepare_paired_shared_boxed_with_context(
+            input,
+            handle,
+            membership,
+            stop,
+            context_bytes,
+            Some(binding),
+        ) {
             PairedSharedPreparation::Ready { admission, capsule } => {
                 Ok(SharedGroupSlot { admission, capsule })
             }
@@ -441,11 +450,11 @@ impl SharedAlphaGroup {
 }
 
 impl<'a> SharedGroupSlot<'a> {
-    pub(crate) fn install_expected(
+    pub(crate) fn install_context(
         &mut self,
-        expected: &mut Option<crate::shared_frontend::QualifiedSharedPlan>,
+        context: &'a crate::shared_frontend::QualifiedSharedContext,
     ) -> bool {
-        self.capsule.install_expected(expected)
+        self.capsule.install_context(context)
     }
     pub(crate) fn poll_admission(&mut self) -> OwnedAdmissionProgress {
         self.admission.poll()
@@ -634,6 +643,9 @@ impl SharedGroupSlot<'_> {
         group: &mut SharedAlphaGroup,
         context: &crate::shared_frontend::QualifiedSharedContext,
     ) -> Result<(), SharedTerminalError> {
+        if !self.capsule.shared_terminal_ref().matches_context(context) {
+            return Err(SharedTerminalError::Mismatch);
+        }
         self.capsule
             .shared_terminal()
             .start_shared_loading(&mut group.owner, context)

@@ -127,7 +127,7 @@ pub enum PickupGround {
     Remaining { id: i32, stack: InventoryStack },
     Collected { id: i32, collector: i32, amount: u8 },
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuWireDeclaration {
     open_clientbound: i32,
     close_clientbound: i32,

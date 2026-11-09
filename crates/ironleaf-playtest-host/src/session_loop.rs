@@ -38,6 +38,9 @@ pub struct DeclaredAdmission {
 #[derive(Clone)]
 pub(crate) struct ControlledPlanBinding(std::rc::Rc<()>);
 impl ControlledPlanBinding {
+    pub(crate) fn new() -> Self {
+        Self(std::rc::Rc::new(()))
+    }
     pub(crate) fn same(&self, other: &Self) -> bool {
         std::rc::Rc::ptr_eq(&self.0, &other.0)
     }
@@ -1198,6 +1201,7 @@ pub(crate) struct CheckedSharedAckParts<'a> {
     pub(crate) reservations: session_pipeline::ConfigOnlyReservations<'a, 'static>,
     pub(crate) ack: Box<session_pipeline::AckTransfer>,
     pub(crate) expected: ironleaf_host::diagnostic_connection::GuardedConfigurationPlan,
+    pub(crate) context: &'a crate::shared_frontend::QualifiedSharedContext,
     pub(crate) handle: ironleaf_integration::shared_alpha_owner::SharedV2LoadingHandle,
     pub(crate) membership: UuidAllowlist,
     pub(crate) auth_deadline: Instant,
@@ -1229,6 +1233,7 @@ pub(crate) struct SharedConfigPreAuth<'a> {
     session: Option<ironleaf_auth_admission_candidate::BoundedSessionOwner<'a>>,
     capture_error: Option<AdmissionError>,
     expected: Option<ironleaf_host::diagnostic_connection::GuardedConfigurationPlan>,
+    context: Option<&'a crate::shared_frontend::QualifiedSharedContext>,
     terminal: session_pipeline::shared_config_terminal::SharedTerminalSlot<'a>,
 }
 #[must_use = "a refused input and handle remain owned"]
@@ -1262,6 +1267,16 @@ pub(crate) fn prepare_paired_shared_boxed<'a>(
     membership: UuidAllowlist,
     stop: &Cancellation,
 ) -> PairedSharedPreparation<'a> {
+    prepare_paired_shared_boxed_with_context(input, handle, membership, stop, 0, None)
+}
+pub(crate) fn prepare_paired_shared_boxed_with_context<'a>(
+    input: Box<crate::session_pipeline::ControlledSocketInput>,
+    handle: ironleaf_integration::shared_alpha_owner::SharedV2LoadingHandle,
+    membership: UuidAllowlist,
+    stop: &Cancellation,
+    context_bytes: usize,
+    reserved_binding: Option<ControlledPlanBinding>,
+) -> PairedSharedPreparation<'a> {
     let policy = input.login.policy();
     let actual_plan = match crate::assembly::controlled_session_plan(
         input.started,
@@ -1281,20 +1296,24 @@ pub(crate) fn prepare_paired_shared_boxed<'a>(
             };
         }
     };
-    let ((input, handle, membership), terminal) = match reserve_before_input_split(
-        (input, handle, membership),
-        session_pipeline::shared_config_terminal::SharedTerminalSlot::try_reserve,
-    ) {
-        Ok(parts) => parts,
-        Err((input, handle, membership)) => {
-            return PairedSharedPreparation::Refused {
-                input,
-                handle,
-                membership,
-                error: std::borrow::Cow::Borrowed("shared terminal storage reservation refused"),
-            };
-        }
-    };
+    let ((input, handle, membership), terminal) =
+        match reserve_before_input_split((input, handle, membership), || {
+            session_pipeline::shared_config_terminal::SharedTerminalSlot::try_reserve_after_context(
+                context_bytes,
+            )
+        }) {
+            Ok(parts) => parts,
+            Err((input, handle, membership)) => {
+                return PairedSharedPreparation::Refused {
+                    input,
+                    handle,
+                    membership,
+                    error: std::borrow::Cow::Borrowed(
+                        "shared terminal storage reservation refused",
+                    ),
+                };
+            }
+        };
     let host = match ironleaf_host::diagnostic_connection::VacantFencedCore::try_reserve(
         terminal.remaining_core_bytes(),
     ) {
@@ -1348,7 +1367,7 @@ pub(crate) fn prepare_paired_shared_boxed<'a>(
         whole_deadline,
         plan,
     } = *input;
-    let binding = ControlledPlanBinding(std::rc::Rc::new(()));
+    let binding = reserved_binding.unwrap_or_else(ControlledPlanBinding::new);
     let mut admission = CallerOwnedAdmission::new(
         AdmissionInput {
             stream,
@@ -1383,6 +1402,7 @@ pub(crate) fn prepare_paired_shared_boxed<'a>(
         session: None,
         capture_error: None,
         expected: None,
+        context: None,
         terminal,
     };
     PairedSharedPreparation::Ready { admission, capsule }
@@ -1491,19 +1511,46 @@ impl SharedAdmissionSlot {
     }
 }
 
+// Moves a plan only from the same owner placed in the paired slot. Occupied
+// slots and missing plans leave both the old owner and source untouched.
+fn install_context_pair<'a, C, P, Q>(
+    owner_slot: &mut Option<&'a C>,
+    plan_slot: &mut Option<Q>,
+    owner: &'a C,
+    take_plan: impl FnOnce(&C) -> Option<P>,
+    convert: impl FnOnce(P) -> Q,
+) -> bool {
+    if owner_slot.is_some() || plan_slot.is_some() {
+        return false;
+    }
+    let Some(plan) = take_plan(owner) else {
+        return false;
+    };
+    *plan_slot = Some(convert(plan));
+    *owner_slot = Some(owner);
+    true
+}
+
 impl<'a> SharedConfigPreAuth<'a> {
-    pub(crate) fn install_expected(
+    pub(crate) fn install_context(
         &mut self,
-        expected: &mut Option<crate::shared_frontend::QualifiedSharedPlan>,
+        context: &'a crate::shared_frontend::QualifiedSharedContext,
     ) -> bool {
-        if self.expected.is_some() || self.session.is_some() || self.capture_error.is_some() {
+        if self.expected.is_some()
+            || self.context.is_some()
+            || self.session.is_some()
+            || self.capture_error.is_some()
+            || !context.is_controlled_selection()
+        {
             return false;
         }
-        let Some(value) = expected.take() else {
-            return false;
-        };
-        self.expected = Some(value.into_plan());
-        true
+        install_context_pair(
+            &mut self.context,
+            &mut self.expected,
+            context,
+            |context| context.take_expected(),
+            |value| value.into_plan(),
+        )
     }
     pub(crate) fn shared_terminal(
         &mut self,
@@ -1579,9 +1626,12 @@ impl<'a> SharedConfigPreAuth<'a> {
         {
             return Err(AdmissionError::Refused);
         }
-        let (_bindings, _wire) = crate::assembly::qualified_controlled_bindings()?;
-        if self.expected.is_none() {
-            self.expected = Some(session_pipeline::qualified_controlled_configuration_plan()?);
+        if !self
+            .context
+            .as_ref()
+            .is_some_and(|context| context.is_controlled_selection())
+        {
+            return Err(AdmissionError::Refused);
         }
         self.expected
             .as_ref()
@@ -1604,6 +1654,7 @@ impl<'a> SharedConfigPreAuth<'a> {
             self.reservations.take(),
             self.ack.take(),
             self.expected.take(),
+            self.context.take(),
         );
         match parts {
             (
@@ -1615,6 +1666,7 @@ impl<'a> SharedConfigPreAuth<'a> {
                 Some(reservations),
                 Some(ack),
                 Some(expected),
+                Some(context),
             ) => {
                 let mut seed = Some(CheckedSharedAck {
                     parts: CheckedSharedAckParts {
@@ -1624,6 +1676,7 @@ impl<'a> SharedConfigPreAuth<'a> {
                         reservations,
                         ack,
                         expected,
+                        context,
                         handle,
                         membership,
                         auth_deadline: self.auth_deadline,
@@ -1645,6 +1698,7 @@ impl<'a> SharedConfigPreAuth<'a> {
                         handle,
                         membership,
                         expected,
+                        context,
                         ..
                     } = seed.into_parts();
                     self.session = Some(session);
@@ -1655,10 +1709,21 @@ impl<'a> SharedConfigPreAuth<'a> {
                     self.handle = Some(handle);
                     self.membership = Some(membership);
                     self.expected = Some(expected);
+                    self.context = Some(context);
                 }
                 Err(AdmissionError::Refused)
             }
-            (session, configuration, plan, handle, membership, reservations, ack, expected) => {
+            (
+                session,
+                configuration,
+                plan,
+                handle,
+                membership,
+                reservations,
+                ack,
+                expected,
+                context,
+            ) => {
                 self.session = session;
                 self.configuration = configuration;
                 self.plan = plan;
@@ -1667,6 +1732,7 @@ impl<'a> SharedConfigPreAuth<'a> {
                 self.reservations = reservations;
                 self.ack = ack;
                 self.expected = expected;
+                self.context = context;
                 Err(AdmissionError::Refused)
             }
         }
@@ -1936,6 +2002,43 @@ mod admission_preparation_tests {
     use ironleaf_session_policy::SessionPolicy;
 
     #[test]
+    fn structural_context_pair_retains_source_on_occupied_or_missing_plan() {
+        struct Structural(std::cell::RefCell<Option<u8>>);
+        let first = Structural(std::cell::RefCell::new(Some(7)));
+        let second = Structural(std::cell::RefCell::new(Some(9)));
+        let mut owner = None;
+        let mut plan = None;
+        assert!(install_context_pair(
+            &mut owner,
+            &mut plan,
+            &first,
+            |v| v.0.borrow_mut().take(),
+            |v| v
+        ));
+        assert_eq!(plan, Some(7));
+        assert!(std::ptr::eq(*owner.as_ref().expect("installed"), &first));
+        assert!(!install_context_pair(
+            &mut owner,
+            &mut plan,
+            &second,
+            |v| v.0.borrow_mut().take(),
+            |v| v
+        ));
+        assert_eq!(*second.0.borrow(), Some(9));
+        assert_eq!(plan, Some(7));
+        let mut vacant_owner = None;
+        let mut vacant_plan: Option<u8> = None;
+        assert!(!install_context_pair(
+            &mut vacant_owner,
+            &mut vacant_plan,
+            &first,
+            |v| v.0.borrow_mut().take(),
+            |v| v
+        ));
+        assert!(vacant_owner.is_none() && vacant_plan.is_none());
+    }
+
+    #[test]
     fn controlled_native_type_combined_prehello_reservations_fit_64k() -> Result<(), String> {
         type Transport = crate::session_pipeline::BoundedEncryptedTransport<'static>;
         let phase = crate::session_pipeline::ConfigPhaseSlot::<'static, Transport>::try_reserve()
@@ -1983,8 +2086,10 @@ mod admission_preparation_tests {
     #[test]
     fn shared_native_type_combined_prehello_reservations_fit_512k() -> Result<(), String> {
         type Transport = crate::session_pipeline::BoundedEncryptedTransport<'static>;
+        let context = crate::shared_frontend::SharedContextSlot::try_reserve()
+            .map_err(|_| "context reservation")?;
         let terminal =
-            crate::session_pipeline::shared_config_terminal::SharedTerminalSlot::try_reserve()
+            crate::session_pipeline::shared_config_terminal::SharedTerminalSlot::try_reserve_after_context(context.reserved_bytes())
                 .map_err(|_| "terminal reservation")?;
         let after_terminal = terminal.remaining_core_bytes();
         let host =
