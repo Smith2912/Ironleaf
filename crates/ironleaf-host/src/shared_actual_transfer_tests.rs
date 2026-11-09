@@ -9,7 +9,7 @@ use ironleaf_integration::{
     loading_chunk::{
         CHUNK_CELLS, CandidateChunkLimits, FINITE_CHUNK_COMPARISONS, FiniteCandidateChunkLimits,
     },
-    peer_publication::MenuWireDeclaration,
+    peer_inventory::MenuWireDeclaration,
     section_projection::{ProjectionCredits, StateMapping},
     shared_alpha_owner::{SharedAlphaOwner, SharedResidentDeclaration, SharedV2LoadingHandle},
     shared_initial_plan::InitialPlanLimits,
