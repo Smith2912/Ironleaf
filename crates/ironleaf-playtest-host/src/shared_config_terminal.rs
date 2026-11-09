@@ -11,15 +11,132 @@ use ironleaf_integration::{
 
 #[must_use = "shared native and model custody remain unresolved"]
 pub(crate) struct SharedTerminalSlot<'a> {
-    phase: Box<Option<SharedTerminalPhase<'a>>>,
+    phase: PhaseCell<SharedTerminalPhase<'a>>,
+    reserved: SharedPhaseReservations<'a>,
+    remaining_bytes: usize,
+}
+
+const MAX_SHARED_PHASE_STORAGE: usize = 512 * 1024;
+struct SharedPhaseReservations<'a> {
+    ack: Vec<SharedAckPending<'a>>,
+    prepared: Vec<SharedConfigTerminal<'a>>,
+    frozen: Vec<SharedFrozenConfig<'a>>,
+    refused: Vec<SharedHostRefusal<'a>>,
+    play: Vec<shared_play_terminal::SharedPlayTerminal<'a>>,
+}
+struct PhaseCell<T>(Vec<Option<T>>);
+impl<T> std::ops::Deref for PhaseCell<T> {
+    type Target = Option<T>;
+    fn deref(&self) -> &Self::Target {
+        &self.0[0]
+    }
+}
+impl<T> std::ops::DerefMut for PhaseCell<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0[0]
+    }
+}
+fn reserve_owner<T>(remaining: &mut usize) -> Result<Vec<T>, ()> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(1).map_err(|_| ())?;
+    let bytes = values
+        .capacity()
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or(())?;
+    *remaining = remaining.checked_sub(bytes).ok_or(())?;
+    Ok(values)
 }
 #[must_use]
 enum SharedTerminalPhase<'a> {
-    Ack(SharedAckPending<'a>),
-    Prepared(SharedConfigTerminal<'a>),
-    Frozen(SharedFrozenConfig<'a>),
-    HostRefused(SharedHostRefusal<'a>),
-    Play(shared_play_terminal::SharedPlayTerminal<'a>),
+    Ack(OwnedPhase<SharedAckPending<'a>>),
+    Prepared(OwnedPhase<SharedConfigTerminal<'a>>),
+    Frozen(OwnedPhase<SharedFrozenConfig<'a>>),
+    HostRefused(OwnedPhase<SharedHostRefusal<'a>>),
+    Play(OwnedPhase<shared_play_terminal::SharedPlayTerminal<'a>>),
+}
+// Each variant owns one pre-reserved vector with exactly one value. Only the
+// transition code below can construct it, after checking the target vacancy.
+struct OwnedPhase<T>(Vec<T>);
+impl<T> std::ops::Deref for OwnedPhase<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0[0]
+    }
+}
+impl<T> std::ops::DerefMut for OwnedPhase<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0[0]
+    }
+}
+fn vacant<T>(values: &[T], capacity: usize) -> bool {
+    values.is_empty() && capacity > 0
+}
+fn publish<T>(target: &mut Vec<T>, value: T) -> OwnedPhase<T> {
+    let mut values = std::mem::take(target);
+    values.push(value);
+    OwnedPhase(values)
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+    #[test]
+    fn shared_reservations_are_empty_and_within_combined_budget() -> Result<(), &'static str> {
+        assert!(SharedTerminalSlot::try_reserve_with_limit(0).is_err());
+        let slot = SharedTerminalSlot::try_reserve().map_err(|_| "reserve")?;
+        let r = &slot.reserved;
+        let mut total = 0usize;
+        macro_rules! account {
+            ($values:expr, $ty:ty) => {{
+                assert!(vacant($values, $values.capacity()));
+                total = total
+                    .checked_add(
+                        $values
+                            .capacity()
+                            .checked_mul(std::mem::size_of::<$ty>())
+                            .ok_or("overflow")?,
+                    )
+                    .ok_or("overflow")?;
+            }};
+        }
+        account!(&r.ack, SharedAckPending<'_>);
+        account!(&r.prepared, SharedConfigTerminal<'_>);
+        account!(&r.frozen, SharedFrozenConfig<'_>);
+        account!(&r.refused, SharedHostRefusal<'_>);
+        account!(&r.play, shared_play_terminal::SharedPlayTerminal<'_>);
+        assert_eq!(slot.phase.0.len(), 1);
+        total = total
+            .checked_add(
+                slot.phase
+                    .0
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<Option<SharedTerminalPhase<'_>>>())
+                    .ok_or("overflow")?,
+            )
+            .ok_or("overflow")?;
+        assert!(total <= MAX_SHARED_PHASE_STORAGE);
+        assert!(slot.phase.is_none());
+        Ok(())
+    }
+    #[test]
+    fn shared_phase_publication_and_restore_reuse_capacity() -> Result<(), &'static str> {
+        let mut remaining = 64;
+        let mut slot = reserve_owner::<u64>(&mut remaining).map_err(|_| "reserve")?;
+        let capacity = slot.capacity();
+        assert!(vacant(&slot, capacity));
+        let mut active = publish(&mut slot, 19);
+        assert!(!vacant(&slot, slot.capacity()));
+        assert_eq!(*active, 19);
+        let value = active.0.pop().ok_or("lost owner")?;
+        slot = active.0;
+        assert!(vacant(&slot, slot.capacity()));
+        let restored = publish(&mut slot, value);
+        assert_eq!(*restored, 19);
+        assert_eq!(restored.0.capacity(), capacity);
+        let mut no_capacity = 0;
+        assert!(reserve_owner::<u64>(&mut no_capacity).is_err());
+        Ok(())
+    }
 }
 struct SharedAckPending<'a> {
     transport: BoundedEncryptedTransport<'a>,
@@ -90,10 +207,28 @@ pub(crate) enum SharedTerminalProgress {
 
 impl<'a> SharedTerminalSlot<'a> {
     /// Reserve before Hello; this allocates no model, native or socket owner.
-    pub(crate) fn reserve() -> Self {
-        Self {
-            phase: Box::new(None),
-        }
+    pub(crate) fn try_reserve() -> Result<Self, ()> {
+        Self::try_reserve_with_limit(MAX_SHARED_PHASE_STORAGE)
+    }
+    fn try_reserve_with_limit(limit: usize) -> Result<Self, ()> {
+        let mut remaining = limit;
+        let mut phase = reserve_owner::<Option<SharedTerminalPhase<'a>>>(&mut remaining)?;
+        let reserved = SharedPhaseReservations {
+            ack: reserve_owner(&mut remaining)?,
+            prepared: reserve_owner(&mut remaining)?,
+            frozen: reserve_owner(&mut remaining)?,
+            refused: reserve_owner(&mut remaining)?,
+            play: reserve_owner(&mut remaining)?,
+        };
+        phase.push(None);
+        Ok(Self {
+            phase: PhaseCell(phase),
+            reserved,
+            remaining_bytes: remaining,
+        })
+    }
+    pub(crate) fn remaining_core_bytes(&self) -> usize {
+        self.remaining_bytes
     }
     /// Only session_loop can mint the checked seed, from its real paired owner.
     /// On an occupied slot the seed remains exactly in caller custody.
@@ -101,7 +236,7 @@ impl<'a> SharedTerminalSlot<'a> {
         &mut self,
         seed: &mut Option<crate::session_loop::CheckedSharedAck<'a>>,
     ) -> bool {
-        if self.phase.is_some() {
+        if self.phase.is_some() || !vacant(&self.reserved.ack, self.reserved.ack.capacity()) {
             return false;
         }
         let Some(seed) = seed.take() else {
@@ -142,23 +277,26 @@ impl<'a> SharedTerminalSlot<'a> {
             usage_witness: usage,
             failure_witness: failure,
         };
-        *self.phase = Some(SharedTerminalPhase::Ack(SharedAckPending {
-            transport,
-            transfer: ack,
-            host,
-            fence,
-            configuration,
-            plan,
-            expected,
-            handle,
-            membership,
-            auth_deadline,
-            whole_deadline,
-            policy,
-            stop,
-            taken: None,
-            error: None,
-        }));
+        *self.phase = Some(SharedTerminalPhase::Ack(publish(
+            &mut self.reserved.ack,
+            SharedAckPending {
+                transport,
+                transfer: ack,
+                host,
+                fence,
+                configuration,
+                plan,
+                expected,
+                handle,
+                membership,
+                auth_deadline,
+                whole_deadline,
+                policy,
+                stop,
+                taken: None,
+                error: None,
+            },
+        )));
         true
     }
     /// Actual error observation stays here; no phase or native owner is moved.
@@ -194,6 +332,11 @@ impl<'a> SharedTerminalSlot<'a> {
     /// This future borrows the caller-owned slot. It can never create a Ready
     /// state, and its failure retains the exact B handle and native components.
     pub(crate) async fn drive_ack(&mut self, owner: &SharedAlphaOwner) -> SharedTerminalProgress {
+        if !vacant(&self.reserved.prepared, self.reserved.prepared.capacity())
+            || !vacant(&self.reserved.refused, self.reserved.refused.capacity())
+        {
+            return SharedTerminalProgress::Refused;
+        }
         let auth_deadline = match self.phase.as_mut() {
             Some(SharedTerminalPhase::Ack(pending)) if pending.error.is_none() => {
                 pending.auth_deadline
@@ -209,6 +352,7 @@ impl<'a> SharedTerminalSlot<'a> {
         // before any output; this structural comparison is not authentication.
         let precheck = match guard.slot.phase.as_mut() {
             Some(SharedTerminalPhase::Ack(pending)) => (|| -> Result<(), SharedTerminalError> {
+                let pending = &mut **pending;
                 if pending.stop.is_cancelled() {
                     return Err(SharedTerminalError::Admission(AdmissionError::Cancelled));
                 }
@@ -245,6 +389,7 @@ impl<'a> SharedTerminalSlot<'a> {
         }
         let prepared = match guard.slot.phase.as_mut() {
             Some(SharedTerminalPhase::Ack(pending)) => (|| -> Result<[u8; 16], AdmissionError> {
+                let pending = &mut **pending;
                 if pending.stop.is_cancelled() {
                     return Err(AdmissionError::Cancelled);
                 }
@@ -283,6 +428,7 @@ impl<'a> SharedTerminalSlot<'a> {
         };
         let acknowledgment = match guard.slot.phase.as_mut() {
             Some(SharedTerminalPhase::Ack(pending)) => {
+                let pending = &mut **pending;
                 let stop = pending.stop.clone();
                 let future = acknowledge_retained_transfer(
                     &mut pending.transport,
@@ -311,6 +457,7 @@ impl<'a> SharedTerminalSlot<'a> {
         };
         // Only the actual same-session seal may select the B structural player.
         if let Some(SharedTerminalPhase::Ack(pending)) = guard.slot.phase.as_mut() {
+            let pending = &mut **pending;
             let checked = (|| -> Result<(), SharedTerminalError> {
                 if pending.stop.is_cancelled() {
                     return Err(SharedTerminalError::Admission(AdmissionError::Cancelled));
@@ -358,13 +505,22 @@ impl<'a> SharedTerminalSlot<'a> {
             guard.settled = true;
             return SharedTerminalProgress::Refused;
         };
-        let SharedTerminalPhase::Ack(mut pending) = phase else {
+        let SharedTerminalPhase::Ack(mut source) = phase else {
             *guard.slot.phase = Some(phase);
             guard.settled = true;
             return SharedTerminalProgress::Refused;
         };
+        let Some(mut pending) = source.0.pop() else {
+            *guard.slot.phase = Some(SharedTerminalPhase::Ack(source));
+            guard.settled = true;
+            return SharedTerminalProgress::Refused;
+        };
+        guard.slot.reserved.ack = source.0;
         let Some(native) = pending.taken.take() else {
-            *guard.slot.phase = Some(SharedTerminalPhase::Ack(pending));
+            *guard.slot.phase = Some(SharedTerminalPhase::Ack(publish(
+                &mut guard.slot.reserved.ack,
+                pending,
+            )));
             guard.settled = true;
             return SharedTerminalProgress::Refused;
         };
@@ -387,29 +543,35 @@ impl<'a> SharedTerminalSlot<'a> {
             .prepare();
         let (phase, progress) = match host {
             Ok(core) => (
-                SharedTerminalPhase::Prepared(SharedConfigTerminal {
-                    core: Some(core),
-                    native: Some(native),
-                    handle: Some(pending.handle),
-                    transfer: pending.transfer,
-                    plan: pending.plan,
-                    membership: pending.membership,
-                    stop: pending.stop,
-                    whole_deadline: pending.whole_deadline,
-                    poll_error: None,
-                }),
+                SharedTerminalPhase::Prepared(publish(
+                    &mut guard.slot.reserved.prepared,
+                    SharedConfigTerminal {
+                        core: Some(core),
+                        native: Some(native),
+                        handle: Some(pending.handle),
+                        transfer: pending.transfer,
+                        plan: pending.plan,
+                        membership: pending.membership,
+                        stop: pending.stop,
+                        whole_deadline: pending.whole_deadline,
+                        poll_error: None,
+                    },
+                )),
                 SharedTerminalProgress::Prepared,
             ),
             Err(host) => (
-                SharedTerminalPhase::HostRefused(SharedHostRefusal {
-                    host,
-                    native,
-                    handle: pending.handle,
-                    transfer: pending.transfer,
-                    plan: pending.plan,
-                    membership: pending.membership,
-                    stop: pending.stop,
-                }),
+                SharedTerminalPhase::HostRefused(publish(
+                    &mut guard.slot.reserved.refused,
+                    SharedHostRefusal {
+                        host,
+                        native,
+                        handle: pending.handle,
+                        transfer: pending.transfer,
+                        plan: pending.plan,
+                        membership: pending.membership,
+                        stop: pending.stop,
+                    },
+                )),
                 SharedTerminalProgress::HostRefused,
             ),
         };
@@ -428,17 +590,33 @@ pub(crate) enum SharedConfigPoll {
 }
 impl<'a> SharedTerminalSlot<'a> {
     fn freeze_prepared(&mut self) {
+        if !vacant(&self.reserved.frozen, self.reserved.frozen.capacity()) {
+            return;
+        }
         let Some(phase) = self.phase.take() else {
             return;
         };
         *self.phase = Some(match phase {
-            SharedTerminalPhase::Prepared(mut terminal) => match terminal.core.take() {
-                Some(core) => SharedTerminalPhase::Frozen(SharedFrozenConfig {
-                    _core: core.freeze(),
-                    retained: terminal,
-                }),
-                None => SharedTerminalPhase::Prepared(terminal),
-            },
+            SharedTerminalPhase::Prepared(mut source) => {
+                let Some(mut terminal) = source.0.pop() else {
+                    *self.phase = Some(SharedTerminalPhase::Prepared(source));
+                    return;
+                };
+                self.reserved.prepared = source.0;
+                match terminal.core.take() {
+                    Some(core) => SharedTerminalPhase::Frozen(publish(
+                        &mut self.reserved.frozen,
+                        SharedFrozenConfig {
+                            _core: core.freeze(),
+                            retained: terminal,
+                        },
+                    )),
+                    None => SharedTerminalPhase::Prepared(publish(
+                        &mut self.reserved.prepared,
+                        terminal,
+                    )),
+                }
+            }
             other => other,
         });
     }
@@ -451,6 +629,7 @@ impl<'a> SharedTerminalSlot<'a> {
                 SharedConfigPoll::Refused
             };
         };
+        let terminal = &mut **terminal;
         if terminal.poll_error.is_some() {
             self.freeze_prepared();
             return SharedConfigPoll::Faulted;

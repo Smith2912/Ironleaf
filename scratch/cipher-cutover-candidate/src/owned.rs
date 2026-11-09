@@ -7,6 +7,43 @@ const MAXIMUM_LIFETIME: Duration = Duration::from_secs(10);
 const INPUT: usize = 8192;
 const REQUEST: usize = 512;
 const SEGMENT: usize = 4096;
+
+/// Pre-authentication storage only. It contains no key, peer claim, or grant.
+/// Both capacities are charged before either buffer can be used by a cutover.
+pub struct CipherBufferReservation {
+    input: Vec<u8>,
+    plain: Vec<u8>,
+}
+impl CipherBufferReservation {
+    pub fn try_reserve(maximum_bytes: usize) -> Result<Self, CutoverError> {
+        let mut input = Vec::new();
+        input
+            .try_reserve_exact(INPUT)
+            .map_err(|_| CutoverError::InputCapacity)?;
+        let remaining = maximum_bytes
+            .checked_sub(input.capacity())
+            .ok_or(CutoverError::InputCapacity)?;
+        let mut plain = Vec::new();
+        plain
+            .try_reserve_exact(INPUT)
+            .map_err(|_| CutoverError::InputCapacity)?;
+        if plain.capacity() > remaining {
+            return Err(CutoverError::InputCapacity);
+        }
+        input.resize(INPUT, 0);
+        plain.resize(INPUT, 0);
+        Ok(Self { input, plain })
+    }
+    pub fn reserved_bytes(&self) -> Option<usize> {
+        self.input.capacity().checked_add(self.plain.capacity())
+    }
+}
+impl Drop for CipherBufferReservation {
+    fn drop(&mut self) {
+        self.input.fill(0);
+        self.plain.fill(0);
+    }
+}
 #[cfg(feature = "bounded-session")]
 fn service_error(error: ironleaf_session_service_candidate::ServiceError) -> CutoverError {
     match error {
@@ -52,9 +89,8 @@ struct Owner<B: Backend> {
     policy: Option<Ledger>,
     backend: Option<B>,
     pair: Option<B::Pair>,
-    input: [u8; INPUT],
+    buffers: CipherBufferReservation,
     input_len: usize,
-    plain: [u8; INPUT],
     plain_len: usize,
     request: [u8; REQUEST],
     request_len: usize,
@@ -84,6 +120,7 @@ fn framing(maximum_body_bytes: usize) -> FrameLimits {
 }
 impl<B: Backend> Owner<B> {
     fn new(backend: B, deadline: Instant) -> Result<Self, CutoverError> {
+        let buffers = CipherBufferReservation::try_reserve(2 * INPUT)?;
         let now = Instant::now();
         if deadline <= now || deadline.duration_since(now) > MAXIMUM_LIFETIME {
             return Err(CutoverError::InvalidDeadline);
@@ -119,9 +156,8 @@ impl<B: Backend> Owner<B> {
             policy: None,
             backend: Some(backend),
             pair: None,
-            input: [0; INPUT],
+            buffers,
             input_len: 0,
-            plain: [0; INPUT],
             plain_len: 0,
             request,
             request_len: bytes.len(),
@@ -134,6 +170,17 @@ impl<B: Backend> Owner<B> {
     // every ordinary failure. No alternate key, token or policy is accepted.
     #[cfg(any(test, feature = "native"))]
     fn new_retaining(backend: B, deadline: Instant) -> Result<Self, (CutoverError, B)> {
+        let buffers = match CipherBufferReservation::try_reserve(2 * INPUT) {
+            Ok(value) => value,
+            Err(error) => return Err((error, backend)),
+        };
+        Self::new_retaining_reserved(backend, deadline, buffers)
+    }
+    fn new_retaining_reserved(
+        backend: B,
+        deadline: Instant,
+        buffers: CipherBufferReservation,
+    ) -> Result<Self, (CutoverError, B)> {
         let request_result = (|| -> Result<_, CutoverError> {
             let now = Instant::now();
             if deadline <= now || deadline.duration_since(now) > MAXIMUM_LIFETIME {
@@ -174,9 +221,8 @@ impl<B: Backend> Owner<B> {
             policy: None,
             backend: Some(backend),
             pair: None,
-            input: [0; INPUT],
+            buffers,
             input_len: 0,
-            plain: [0; INPUT],
             plain_len: 0,
             request,
             request_len,
@@ -192,8 +238,8 @@ impl<B: Backend> Owner<B> {
     }
     fn close(&mut self) {
         self.closed = true;
-        self.input.fill(0);
-        self.plain.fill(0);
+        self.buffers.input.fill(0);
+        self.buffers.plain.fill(0);
         self.request.fill(0);
         self.input_len = 0;
         self.plain_len = 0;
@@ -237,7 +283,7 @@ impl<B: Backend> Owner<B> {
                 Some(pair) => decrypt_into(
                     pair,
                     bytes,
-                    &mut self.plain,
+                    &mut self.buffers.plain,
                     self.deadline,
                     &mut self.policy,
                 ),
@@ -255,7 +301,7 @@ impl<B: Backend> Owner<B> {
             if bytes.len() > INPUT - self.input_len {
                 return self.fail(CutoverError::InputCapacity);
             }
-            self.input[self.input_len..self.input_len + bytes.len()].copy_from_slice(bytes);
+            self.buffers.input[self.input_len..self.input_len + bytes.len()].copy_from_slice(bytes);
             self.input_len += bytes.len();
             Ok(())
         }
@@ -271,11 +317,12 @@ impl<B: Backend> Owner<B> {
         if self.request_written != self.request_len {
             return Err(CutoverError::OutputPending);
         }
-        let packet = match frame::decode_uncompressed(&self.input[..self.input_len], framing(517)) {
-            Ok(Some(packet)) => packet,
-            Ok(None) => return Ok(CutoverStep::NeedInput),
-            Err(_) => return self.fail(CutoverError::Malformed),
-        };
+        let packet =
+            match frame::decode_uncompressed(&self.buffers.input[..self.input_len], framing(517)) {
+                Ok(Some(packet)) => packet,
+                Ok(None) => return Ok(CutoverStep::NeedInput),
+                Err(_) => return self.fail(CutoverError::Malformed),
+            };
         let key = match login::decode_serverbound(packet.id, packet.payload, login_limits()) {
             Ok(ServerboundLogin::Key {
                 key_bytes,
@@ -300,7 +347,7 @@ impl<B: Backend> Owner<B> {
             Ok(bytes) => bytes,
             Err(error) => return self.fail(error),
         };
-        if canonical != self.input[..packet.consumed] {
+        if canonical != self.buffers.input[..packet.consumed] {
             return self.fail(CutoverError::Malformed);
         }
         let consumed = packet.consumed;
@@ -319,8 +366,8 @@ impl<B: Backend> Owner<B> {
         // directions; no caller can retry transformation or observe partial tail.
         let length = match decrypt_into(
             &mut pair,
-            &self.input[consumed..self.input_len],
-            &mut self.plain,
+            &self.buffers.input[consumed..self.input_len],
+            &mut self.buffers.plain,
             self.deadline,
             &mut self.policy,
         ) {
@@ -328,7 +375,7 @@ impl<B: Backend> Owner<B> {
             Err(error) => return self.fail(error),
         };
         self.poll_deadline()?;
-        self.input.fill(0);
+        self.buffers.input.fill(0);
         self.input_len = 0;
         self.plain_len = length;
         self.request.fill(0);
@@ -368,7 +415,7 @@ impl<B: Backend> Owner<B> {
     }
     fn plaintext(&self) -> Result<&[u8], CutoverError> {
         self.check()?;
-        Ok(&self.plain[..self.plain_len])
+        Ok(&self.buffers.plain[..self.plain_len])
     }
     fn consume_plaintext(&mut self, n: usize) -> Result<(), CutoverError> {
         self.poll_deadline()?;
@@ -378,8 +425,8 @@ impl<B: Backend> Owner<B> {
         if n > self.plain_len {
             return self.fail(CutoverError::Malformed);
         }
-        self.plain.copy_within(n..self.plain_len, 0);
-        self.plain[self.plain_len - n..self.plain_len].fill(0);
+        self.buffers.plain.copy_within(n..self.plain_len, 0);
+        self.buffers.plain[self.plain_len - n..self.plain_len].fill(0);
         self.plain_len -= n;
         Ok(())
     }
@@ -468,7 +515,7 @@ impl<B: Backend> Owner<B> {
         }
         self.poll_deadline()?;
         self.disconnect = true;
-        self.plain.fill(0);
+        self.buffers.plain.fill(0);
         self.plain_len = 0;
         Ok(())
     }
@@ -476,7 +523,7 @@ impl<B: Backend> Owner<B> {
 fn decrypt_into<D: Duplex>(
     pair: &mut D,
     input: &[u8],
-    output: &mut [u8; INPUT],
+    output: &mut [u8],
     deadline: Instant,
     policy: &mut Option<Ledger>,
 ) -> Result<usize, CutoverError> {
@@ -567,6 +614,35 @@ impl core::fmt::Debug for NativeCutover {
 }
 #[cfg(feature = "native")]
 impl NativeCutover {
+    pub fn new_with_plan_retaining_reserved(
+        login: ironleaf_native_offline_candidate::NativeLogin,
+        plan: SessionPlan,
+        buffers: CipherBufferReservation,
+    ) -> Result<
+        Self,
+        (
+            CutoverError,
+            ironleaf_native_offline_candidate::NativeLogin,
+            SessionPlan,
+        ),
+    > {
+        if login.policy() != plan.profile() {
+            return Err((CutoverError::Policy, login, plan));
+        }
+        let mut owner = match Owner::new_retaining_reserved(login, plan.auth_deadline(), buffers) {
+            Ok(owner) => owner,
+            Err((error, login)) => return Err((error, login, plan)),
+        };
+        owner.policy = Some(Ledger::new(plan));
+        Ok(Self { inner: owner })
+    }
+    pub fn new_retaining_reserved(
+        login: ironleaf_native_offline_candidate::NativeLogin,
+        deadline: Instant,
+        buffers: CipherBufferReservation,
+    ) -> Result<Self, (CutoverError, ironleaf_native_offline_candidate::NativeLogin)> {
+        Owner::new_retaining_reserved(login, deadline, buffers).map(|inner| Self { inner })
+    }
     pub fn new_with_plan(
         login: ironleaf_native_offline_candidate::NativeLogin,
         plan: SessionPlan,
@@ -861,6 +937,22 @@ impl NativeSessionCutover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cipher_buffer_reservation_is_bounded_and_initialized() -> Result<(), CutoverError> {
+        assert!(CipherBufferReservation::try_reserve(2 * INPUT - 1).is_err());
+        let storage = CipherBufferReservation::try_reserve(4 * INPUT)?;
+        assert_eq!(storage.input.len(), INPUT);
+        assert_eq!(storage.plain.len(), INPUT);
+        assert!(storage.input.iter().all(|byte| *byte == 0));
+        assert!(storage.plain.iter().all(|byte| *byte == 0));
+        assert!(
+            storage
+                .reserved_bytes()
+                .is_some_and(|n| (2 * INPUT..=4 * INPUT).contains(&n))
+        );
+        Ok(())
+    }
     use std::{cell::Cell, rc::Rc};
     struct Pair {
         incoming: Vec<u8>,
@@ -971,6 +1063,33 @@ mod tests {
                 usage: [Usage::default(); 2],
             })
         }
+    }
+    #[test]
+    fn reserved_cipher_buffers_keep_identity_and_wipe_on_close() -> Result<(), &'static str> {
+        let buffers = CipherBufferReservation::try_reserve(4 * INPUT).map_err(|_| "reserve")?;
+        let input = buffers.input.as_ptr();
+        let plain = buffers.plain.as_ptr();
+        let backend = Mock {
+            offline: false,
+            responses: Rc::new(Cell::new(0)),
+            transforms: Rc::new(Cell::new(0)),
+            reject: false,
+            fail_at: None,
+        };
+        let mut owner = Owner::new_retaining_reserved(
+            backend,
+            Instant::now() + Duration::from_secs(2),
+            buffers,
+        )
+        .map_err(|_| "construct")?;
+        assert_eq!(owner.buffers.input.as_ptr(), input);
+        assert_eq!(owner.buffers.plain.as_ptr(), plain);
+        owner.buffers.input[0] = 7;
+        owner.buffers.plain[0] = 9;
+        owner.close();
+        assert!(owner.buffers.input.iter().all(|value| *value == 0));
+        assert!(owner.buffers.plain.iter().all(|value| *value == 0));
+        Ok(())
     }
     #[test]
     fn retaining_constructor_returns_the_same_backend_on_deadline_refusal()
@@ -1093,9 +1212,10 @@ mod tests {
                 assert!(owner.backend.is_none() && owner.pair.is_none());
                 assert!(
                     owner
+                        .buffers
                         .input
                         .iter()
-                        .chain(&owner.plain)
+                        .chain(&owner.buffers.plain)
                         .chain(&owner.request)
                         .all(|b| *b == 0)
                 );

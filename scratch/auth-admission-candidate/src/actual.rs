@@ -126,6 +126,7 @@ pub struct PendingSocketLogin {
     cancellation: Cancellation,
     transferred: bool,
     plan: Option<SessionPlan>,
+    buffers: Option<ironleaf_cipher_cutover_candidate::CipherBufferReservation>,
 }
 impl core::fmt::Debug for PendingSocketLogin {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -174,6 +175,34 @@ impl PendingSocketLogin {
         plan: SessionPlan,
         cancellation: Cancellation,
         listener: &ListenerSessionOwner,
+    ) -> Result<Self, RetainedPendingSetupFailure> {
+        let buffers =
+            match ironleaf_cipher_cutover_candidate::CipherBufferReservation::try_reserve(2 * 8192)
+            {
+                Ok(buffers) => buffers,
+                Err(_) => {
+                    return Err(RetainedPendingSetupFailure {
+                        error: AdmissionError::Cutover,
+                        stream: Some(stream),
+                        socket: None,
+                        login: Some(login),
+                        plan: Some(plan),
+                        session: None,
+                        budget: None,
+                        cancellation,
+                        released: false,
+                    });
+                }
+            };
+        Self::new_with_plan_retaining_reserved(stream, login, plan, cancellation, listener, buffers)
+    }
+    pub fn new_with_plan_retaining_reserved(
+        stream: TcpStream,
+        login: NativeLogin,
+        plan: SessionPlan,
+        cancellation: Cancellation,
+        listener: &ListenerSessionOwner,
+        buffers: ironleaf_cipher_cutover_candidate::CipherBufferReservation,
     ) -> Result<Self, RetainedPendingSetupFailure> {
         let deadline = plan.auth_deadline();
         let mut held = RetainedPendingSetupFailure {
@@ -243,6 +272,7 @@ impl PendingSocketLogin {
                 cancellation: held.cancellation,
                 transferred: false,
                 plan: Some(plan),
+                buffers: Some(buffers),
             }),
             (socket, login, session, budget, plan) => {
                 held.socket = socket;
@@ -261,6 +291,9 @@ impl PendingSocketLogin {
         cancellation: Cancellation,
         listener: &ListenerSessionOwner,
     ) -> Result<Self, AdmissionError> {
+        let buffers =
+            ironleaf_cipher_cutover_candidate::CipherBufferReservation::try_reserve(2 * 8192)
+                .map_err(|_| AdmissionError::Cutover)?;
         let budget = AttemptBudget::new(deadline, cancellation.clone()).map_err(budget_error)?;
         budget.check().map_err(budget_error)?;
         let session = listener
@@ -278,6 +311,7 @@ impl PendingSocketLogin {
             cancellation,
             transferred: false,
             plan: None,
+            buffers: Some(buffers),
         })
     }
     /// Attach a predeclared finite cipher plan before KEY or any cipher update.
@@ -361,9 +395,12 @@ impl PendingSocketLogin {
             })
             .map_err(|_| AdmissionError::Cutover)?;
         self.budget.check().map_err(budget_error)?;
+        let buffers = self.buffers.take().ok_or(AdmissionError::Cutover)?;
         let mut cutover = match self.plan.take() {
-            Some(plan) => NativeCutover::new_with_plan(login, plan),
-            None => NativeCutover::new(login, self.budget.deadline()),
+            Some(plan) => NativeCutover::new_with_plan_retaining_reserved(login, plan, buffers)
+                .map_err(|(error, _, _)| error),
+            None => NativeCutover::new_retaining_reserved(login, self.budget.deadline(), buffers)
+                .map_err(|(error, _)| error),
         }
         .map_err(|_| AdmissionError::Cutover)?;
         if let Err(error) = self.budget.check() {
@@ -507,17 +544,24 @@ impl RetainedAuthTransition {
             })
             .map_err(|_| AdmissionError::Cutover)?;
         self.pending.budget.check().map_err(budget_error)?;
+        let buffers = self.pending.buffers.take().ok_or(AdmissionError::Cutover)?;
         let login = self.login.take().ok_or(AdmissionError::Refused)?;
         let cutover = match self.pending.plan.take() {
-            Some(plan) => match NativeCutover::new_with_plan_retaining(login, plan) {
-                Ok(cutover) => cutover,
-                Err((_, login, plan)) => {
-                    self.login = Some(login);
-                    self.pending.plan = Some(plan);
-                    return Err(AdmissionError::Cutover);
+            Some(plan) => {
+                match NativeCutover::new_with_plan_retaining_reserved(login, plan, buffers) {
+                    Ok(cutover) => cutover,
+                    Err((_, login, plan)) => {
+                        self.login = Some(login);
+                        self.pending.plan = Some(plan);
+                        return Err(AdmissionError::Cutover);
+                    }
                 }
-            },
-            None => match NativeCutover::new_retaining(login, self.pending.budget.deadline()) {
+            }
+            None => match NativeCutover::new_retaining_reserved(
+                login,
+                self.pending.budget.deadline(),
+                buffers,
+            ) {
                 Ok(cutover) => cutover,
                 Err((_, login)) => {
                     self.login = Some(login);

@@ -39,7 +39,7 @@ pub(crate) struct SharedWorkerStartFailure {
     handle: Option<SharedV2LoadingHandle>,
     resume_error: Option<SharedV2LoadingStartFailure>,
     peer_error: Option<SharedOperationError>,
-    pair_error: Option<String>,
+    pair_error: Option<std::borrow::Cow<'static, str>>,
 }
 
 /// Local refusal category; this is not a native or recovery receipt.
@@ -217,8 +217,8 @@ pub(crate) struct SharedAlphaGroup {
 enum SharedGroupFailurePhase {
     Preparing,
     PeerRefused(SharedOperationError),
-    PairUnpublished(String),
-    PairRolledBack(String),
+    PairUnpublished(std::borrow::Cow<'static, str>),
+    PairRolledBack(std::borrow::Cow<'static, str>),
     Internal,
 }
 /// Borrowed diagnosis of the exact retained pre-Hello setup refusal.

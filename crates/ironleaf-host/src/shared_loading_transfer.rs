@@ -158,8 +158,8 @@ fn handoff<R, E>(
 // This file is a child of diagnostic_connection: it uses the existing core,
 // rather than constructing a second legacy bootstrap or transport owner.
 use super::{
-    BoundedTransport, ConfigurationOnly, ConnectionCore, DiagnosticError, DiagnosticProgress,
-    ExchangePhase, HostTerminalResolver, INPUT, OUTPUT, WriteAttempt, WriteOutcome, WriteResult,
+    BoundedTransport, ConfigurationOnly, DiagnosticError, DiagnosticProgress, ExchangePhase,
+    HostTerminalResolver, INPUT, OUTPUT, StableCore, WriteAttempt, WriteOutcome, WriteResult,
     WriteSource,
 };
 use ironleaf_integration::shared_alpha_owner::GuardedInitialPlan;
@@ -198,7 +198,7 @@ impl<'a, T: BoundedTransport> SharedLoadingStartFailure<'a, T> {
 /// No authentication or operational readiness follows from this generic host.
 #[must_use = "retains the actual core, output fence and model receipt"]
 pub struct SharedLoading<T: BoundedTransport> {
-    core: ConnectionCore<T>,
+    core: StableCore<T>,
     segment: PublishedSegment,
 }
 
@@ -398,7 +398,7 @@ impl<T: BoundedTransport> SharedLoading<T> {
 /// Same core and actual completion; still no authentication or client receipt.
 #[must_use = "completion retains the core and model fence"]
 pub struct CompletedSharedLoading<T: BoundedTransport> {
-    core: ConnectionCore<T>,
+    core: StableCore<T>,
     completion: HostCompletion,
     input_ready: Option<usize>,
     play_attempted: bool,
@@ -922,7 +922,7 @@ impl<T: BoundedTransport + super::ConfigurationTransportObservation> CompletedSh
 /// it has no fabricated CandidateBootstrap or implicit fence settlement.
 #[must_use = "frozen custody does not prove native close or settle output"]
 pub struct FrozenSharedLoading<T: BoundedTransport> {
-    core: ConnectionCore<T>,
+    core: StableCore<T>,
     segment: PublishedSegment,
 }
 impl<T: BoundedTransport> FrozenSharedLoading<T> {
@@ -949,7 +949,7 @@ impl<T: BoundedTransport> FrozenSharedLoading<T> {
 /// Retains completed output, unread input, model receipt and terminal fence.
 #[must_use = "frozen completion is not a native close or fence settlement"]
 pub struct FrozenCompletedSharedLoading<T: BoundedTransport> {
-    core: ConnectionCore<T>,
+    core: StableCore<T>,
     completion: HostCompletion,
     input_ready: Option<usize>,
     play_attempted: bool,

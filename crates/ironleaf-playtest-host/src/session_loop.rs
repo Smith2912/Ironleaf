@@ -257,9 +257,12 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
         policy: ironleaf_session_policy::SessionPolicy,
         binding: crate::session_loop::ControlledPlanBinding,
         phase: crate::session_pipeline::ConfigOnlyPhaseSlot<'a, 'r>,
+        host: ironleaf_host::diagnostic_connection::VacantFencedCore<
+            session_pipeline::BoundedEncryptedTransport<'a>,
+        >,
     ) -> Self {
         let (receiver, arm) = crate::controlled_resident_loop::channel(whole_deadline);
-        let (reservations, ack) = crate::session_pipeline::reserve_config_only_parts();
+        let (reservations, ack) = crate::session_pipeline::reserve_config_only_parts(host);
         Self {
             binding,
             resident_reservation: Some(ResidentReservationAvailable),
@@ -628,6 +631,8 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
     } = custody;
     let session_pipeline::ControlledReservations {
         config_only,
+        cipher_buffers,
+        guarded_plan,
         ack,
         entry,
         preauthority,
@@ -696,6 +701,8 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
                 config_slot,
                 reservations: session_pipeline::ControlledReservations {
                     config_only,
+                    cipher_buffers,
+                    guarded_plan,
                     ack,
                     entry,
                     preauthority,
@@ -836,6 +843,7 @@ pub(crate) struct AdmissionInput {
     pub started: Instant,
     pub auth_deadline: Instant,
     pub whole_deadline: Instant,
+    pub buffers: Option<ironleaf_cipher_cutover_candidate::CipherBufferReservation>,
 }
 
 /// A bounded pre-admission poll result; it conveys no service identity or Play readiness.
@@ -863,25 +871,51 @@ pub(crate) struct CallerOwnedAdmission {
     input: Option<AdmissionInput>,
     binding: Option<ControlledPlanBinding>,
     declared: Option<OriginalSessionContext>,
-    hello: Option<ironleaf_auth_admission_candidate::RetainedAuthTransition>,
-    setup_failure: Option<ironleaf_auth_admission_candidate::RetainedPendingSetupFailure>,
-    context: Option<DeclaredAdmission>,
-    orphan_owner: Option<ironleaf_auth_admission_candidate::ConnectionAdmissionOwner>,
+    hello: Vec<ironleaf_auth_admission_candidate::RetainedAuthTransition>,
+    setup_failure: Vec<ironleaf_auth_admission_candidate::RetainedPendingSetupFailure>,
+    context: Vec<DeclaredAdmission>,
+    orphan_owner: Vec<ironleaf_auth_admission_candidate::ConnectionAdmissionOwner>,
     pump: Option<HandshakePump>,
     hello_polls: usize,
     complete: bool,
     error: Option<LaunchError>,
 }
+struct AdmissionStageStorage {
+    hello: Vec<ironleaf_auth_admission_candidate::RetainedAuthTransition>,
+    setup_failure: Vec<ironleaf_auth_admission_candidate::RetainedPendingSetupFailure>,
+    context: Vec<DeclaredAdmission>,
+    orphan_owner: Vec<ironleaf_auth_admission_candidate::ConnectionAdmissionOwner>,
+}
+fn reserve_admission_stage<T>(remaining: &mut usize) -> Result<Vec<T>, ()> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(1).map_err(|_| ())?;
+    let bytes = values
+        .capacity()
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or(())?;
+    *remaining = remaining.checked_sub(bytes).ok_or(())?;
+    Ok(values)
+}
+impl AdmissionStageStorage {
+    fn try_reserve(mut remaining: usize) -> Result<Self, ()> {
+        Ok(Self {
+            hello: reserve_admission_stage(&mut remaining)?,
+            setup_failure: reserve_admission_stage(&mut remaining)?,
+            context: reserve_admission_stage(&mut remaining)?,
+            orphan_owner: reserve_admission_stage(&mut remaining)?,
+        })
+    }
+}
 impl CallerOwnedAdmission {
-    pub(crate) fn new(input: AdmissionInput) -> Self {
+    fn new(input: AdmissionInput, stages: AdmissionStageStorage) -> Self {
         Self {
             input: Some(input),
             binding: None,
             declared: None,
-            hello: None,
-            setup_failure: None,
-            context: None,
-            orphan_owner: None,
+            hello: stages.hello,
+            setup_failure: stages.setup_failure,
+            context: stages.context,
+            orphan_owner: stages.orphan_owner,
             pump: None,
             hello_polls: 0,
             complete: false,
@@ -902,10 +936,10 @@ impl CallerOwnedAdmission {
             if let Some(declared) = self.declared.as_ref() {
                 declared.cancellation.cancel();
             }
-            if let Some(hello) = self.hello.as_mut() {
+            if let Some(hello) = self.hello.first_mut() {
                 let _ = hello.poll_hello();
             }
-            if let Some(context) = self.context.as_mut() {
+            if let Some(context) = self.context.first_mut() {
                 context.owner.transport_fault();
                 context.declared.cancellation.cancel();
             }
@@ -913,14 +947,14 @@ impl CallerOwnedAdmission {
             return self.refuse(LaunchError::Runtime("development stop requested"));
         }
         if self.complete {
-            let valid = self.context.as_ref().is_some_and(|context| {
+            let valid = self.context.first().is_some_and(|context| {
                 !context.declared.cancellation.is_cancelled()
                     && fresh(context.declared.window.auth_deadline()).is_ok()
             });
             if valid {
                 return OwnedAdmissionProgress::HandshakeComplete;
             }
-            if let Some(context) = self.context.as_mut() {
+            if let Some(context) = self.context.first_mut() {
                 context.owner.transport_fault();
                 context.declared.cancellation.cancel();
             }
@@ -928,6 +962,14 @@ impl CallerOwnedAdmission {
             return self.refuse(LaunchError::Runtime(
                 "original auth deadline or cancellation refused readiness",
             ));
+        }
+        if self.input.is_some()
+            && (!self.hello.is_empty()
+                || self.hello.capacity() == 0
+                || !self.setup_failure.is_empty()
+                || self.setup_failure.capacity() == 0)
+        {
+            return self.refuse(LaunchError::Runtime("admission storage unavailable"));
         }
         if let Some(input) = self.input.take() {
             let declared = match OriginalSessionContext::new(
@@ -947,23 +989,33 @@ impl CallerOwnedAdmission {
                 stream,
                 login,
                 plan,
+                buffers,
                 ..
             } = input;
             let listener = ListenerSessionOwner::new();
-            match PendingSocketLogin::new_with_plan_retaining(
-                stream,
-                login,
-                plan,
-                declared.cancellation.clone(),
-                &listener,
-            ) {
-                Ok(pending) => {
-                    self.hello = Some(
-                        ironleaf_auth_admission_candidate::RetainedAuthTransition::new(pending),
-                    )
-                }
+            let pending = match buffers {
+                Some(buffers) => PendingSocketLogin::new_with_plan_retaining_reserved(
+                    stream,
+                    login,
+                    plan,
+                    declared.cancellation.clone(),
+                    &listener,
+                    buffers,
+                ),
+                None => PendingSocketLogin::new_with_plan_retaining(
+                    stream,
+                    login,
+                    plan,
+                    declared.cancellation.clone(),
+                    &listener,
+                ),
+            };
+            match pending {
+                Ok(pending) => self
+                    .hello
+                    .push(ironleaf_auth_admission_candidate::RetainedAuthTransition::new(pending)),
                 Err(failure) => {
-                    self.setup_failure = Some(failure);
+                    self.setup_failure.push(failure);
                     self.declared = Some(declared);
                     return self.refuse(LaunchError::Runtime("same-socket login custody rejected"));
                 }
@@ -971,20 +1023,20 @@ impl CallerOwnedAdmission {
             self.declared = Some(declared);
             return OwnedAdmissionProgress::Pending;
         }
-        if self.hello.is_some() {
+        if !self.hello.is_empty() {
             let Some(declared) = self.declared.as_ref() else {
                 return self.refuse(LaunchError::Runtime("declared owner unavailable"));
             };
             if self.hello_polls >= MAXIMUM_POLLS || fresh(declared.window.auth_deadline()).is_err()
             {
                 declared.cancellation.cancel();
-                if let Some(hello) = self.hello.as_mut() {
+                if let Some(hello) = self.hello.first_mut() {
                     let _ = hello.poll_hello();
                 }
                 return self.refuse(LaunchError::Runtime("introduction budget exhausted"));
             }
             self.hello_polls += 1;
-            let step = match self.hello.as_mut() {
+            let step = match self.hello.first_mut() {
                 Some(hello) => hello.poll_hello(),
                 None => return self.refuse(LaunchError::Runtime("hello owner unavailable")),
             };
@@ -993,7 +1045,14 @@ impl CallerOwnedAdmission {
                 Err(_) => return self.refuse(LaunchError::Runtime("login introduction rejected")),
                 Ok(HelloStep::Parsed) => {}
             }
-            let owner = match self.hello.as_mut() {
+            if !self.context.is_empty()
+                || self.context.capacity() == 0
+                || !self.orphan_owner.is_empty()
+                || self.orphan_owner.capacity() == 0
+            {
+                return self.refuse(LaunchError::Runtime("admission storage unavailable"));
+            }
+            let owner = match self.hello.first_mut() {
                 Some(hello) => match hello.into_auth_once() {
                     Ok(owner) => owner,
                     Err(_) => {
@@ -1005,16 +1064,16 @@ impl CallerOwnedAdmission {
             };
             // The exact transport is now in `owner`; the completed Hello
             // transition contains no authority and has already wiped its tail.
-            self.hello = None;
+            self.hello.clear();
             let Some(declared) = self.declared.take() else {
-                self.orphan_owner = Some(owner);
+                self.orphan_owner.push(owner);
                 return self.refuse(LaunchError::Runtime("declared owner unavailable"));
             };
             self.pump = Some(HandshakePump::new(declared.window.auth_deadline()));
-            self.context = Some(declared.complete(owner));
+            self.context.push(declared.complete(owner));
             return OwnedAdmissionProgress::Pending;
         }
-        let (Some(context), Some(pump)) = (self.context.as_mut(), self.pump.as_mut()) else {
+        let (Some(context), Some(pump)) = (self.context.first_mut(), self.pump.as_mut()) else {
             return self.refuse(LaunchError::Runtime("handshake owner unavailable"));
         };
         let window = context.declared.window;
@@ -1062,13 +1121,13 @@ impl CallerOwnedAdmission {
     pub(crate) fn retained_stage(&self) -> RetainedAdmissionStage {
         if self.input.is_some() {
             RetainedAdmissionStage::Input
-        } else if self.setup_failure.is_some() {
+        } else if !self.setup_failure.is_empty() {
             RetainedAdmissionStage::SetupFailure
-        } else if self.hello.is_some() {
+        } else if !self.hello.is_empty() {
             RetainedAdmissionStage::Hello
-        } else if self.context.is_some() {
+        } else if !self.context.is_empty() {
             RetainedAdmissionStage::Handshake
-        } else if self.orphan_owner.is_some() {
+        } else if !self.orphan_owner.is_empty() {
             RetainedAdmissionStage::Orphan
         } else {
             RetainedAdmissionStage::Empty
@@ -1077,7 +1136,7 @@ impl CallerOwnedAdmission {
     /// Drop only the retained setup-failure resources locally. This is not a
     /// peer receipt or proof of OS closure and does not permit retry.
     pub(crate) fn release_failed_setup_local(&mut self) -> bool {
-        match self.setup_failure.as_mut() {
+        match self.setup_failure.first_mut() {
             Some(failure) => {
                 failure.release_local();
                 true
@@ -1094,7 +1153,7 @@ impl CallerOwnedAdmission {
             return None;
         }
         self.complete = false;
-        let mut context = self.context.take()?;
+        let mut context = self.context.pop()?;
         context.binding = self.binding.take();
         Some(context)
     }
@@ -1154,7 +1213,7 @@ pub(crate) enum PairedSharedPreparation<'a> {
         input: Box<crate::session_pipeline::ControlledSocketInput>,
         handle: ironleaf_integration::shared_alpha_owner::SharedV2LoadingHandle,
         membership: UuidAllowlist,
-        error: String,
+        error: std::borrow::Cow<'static, str>,
     },
 }
 /// Derive the actual SessionPlan once from the exact original input, before
@@ -1190,7 +1249,65 @@ pub(crate) fn prepare_paired_shared_boxed<'a>(
                 input,
                 handle,
                 membership,
-                error,
+                error: std::borrow::Cow::Owned(error),
+            };
+        }
+    };
+    let ((input, handle, membership), terminal) = match reserve_before_input_split(
+        (input, handle, membership),
+        session_pipeline::shared_config_terminal::SharedTerminalSlot::try_reserve,
+    ) {
+        Ok(parts) => parts,
+        Err((input, handle, membership)) => {
+            return PairedSharedPreparation::Refused {
+                input,
+                handle,
+                membership,
+                error: std::borrow::Cow::Borrowed("shared terminal storage reservation refused"),
+            };
+        }
+    };
+    let host = match ironleaf_host::diagnostic_connection::VacantFencedCore::try_reserve(
+        terminal.remaining_core_bytes(),
+    ) {
+        Ok(host) => host,
+        Err(_) => {
+            return PairedSharedPreparation::Refused {
+                input,
+                handle,
+                membership,
+                error: std::borrow::Cow::Borrowed("shared host core reservation refused"),
+            };
+        }
+    };
+    let buffer_budget = terminal
+        .remaining_core_bytes()
+        .checked_sub(host.reserved_core_bytes().unwrap_or(usize::MAX))
+        .unwrap_or(0);
+    let buffers = match ironleaf_cipher_cutover_candidate::CipherBufferReservation::try_reserve(
+        buffer_budget,
+    ) {
+        Ok(buffers) => buffers,
+        Err(_) => {
+            return PairedSharedPreparation::Refused {
+                input,
+                handle,
+                membership,
+                error: std::borrow::Cow::Borrowed("cipher storage reservation refused"),
+            };
+        }
+    };
+    let stage_budget = buffer_budget
+        .checked_sub(buffers.reserved_bytes().unwrap_or(usize::MAX))
+        .unwrap_or(0);
+    let stages = match AdmissionStageStorage::try_reserve(stage_budget) {
+        Ok(stages) => stages,
+        Err(()) => {
+            return PairedSharedPreparation::Refused {
+                input,
+                handle,
+                membership,
+                error: std::borrow::Cow::Borrowed("admission storage reservation refused"),
             };
         }
     };
@@ -1204,17 +1321,21 @@ pub(crate) fn prepare_paired_shared_boxed<'a>(
         plan,
     } = *input;
     let binding = ControlledPlanBinding(std::rc::Rc::new(()));
-    let mut admission = CallerOwnedAdmission::new(AdmissionInput {
-        stream,
-        login,
-        plan: actual_plan,
-        policy,
-        started,
-        auth_deadline,
-        whole_deadline,
-    });
+    let mut admission = CallerOwnedAdmission::new(
+        AdmissionInput {
+            stream,
+            login,
+            plan: actual_plan,
+            policy,
+            started,
+            auth_deadline,
+            whole_deadline,
+            buffers: Some(buffers),
+        },
+        stages,
+    );
     admission.binding = Some(binding.clone());
-    let (reservations, ack) = session_pipeline::reserve_config_only_parts();
+    let (reservations, ack) = session_pipeline::reserve_config_only_parts(host);
     let admission = SharedCallerAdmission {
         source: admission,
         stop: stop.clone(),
@@ -1233,7 +1354,7 @@ pub(crate) fn prepare_paired_shared_boxed<'a>(
         ack: Some(ack),
         session: None,
         capture_error: None,
-        terminal: session_pipeline::shared_config_terminal::SharedTerminalSlot::reserve(),
+        terminal,
     };
     PairedSharedPreparation::Ready { admission, capsule }
 }
@@ -1555,6 +1676,44 @@ pub(crate) fn prepare_paired_controlled<'a, 'r>(
                 };
             }
         };
+    let host = match ironleaf_host::diagnostic_connection::VacantFencedCore::try_reserve(
+        phase.remaining_core_bytes(),
+    ) {
+        Ok(host) => host,
+        Err(_) => {
+            return PairedControlledPreparation::Refused {
+                input,
+                error: std::borrow::Cow::Borrowed("configuration host core reservation refused"),
+            };
+        }
+    };
+    let buffer_budget = phase
+        .remaining_core_bytes()
+        .checked_sub(host.reserved_core_bytes().unwrap_or(usize::MAX))
+        .unwrap_or(0);
+    let buffers = match ironleaf_cipher_cutover_candidate::CipherBufferReservation::try_reserve(
+        buffer_budget,
+    ) {
+        Ok(buffers) => buffers,
+        Err(_) => {
+            return PairedControlledPreparation::Refused {
+                input,
+                error: std::borrow::Cow::Borrowed("cipher storage reservation refused"),
+            };
+        }
+    };
+    let stage_budget = buffer_budget
+        .checked_sub(buffers.reserved_bytes().unwrap_or(usize::MAX))
+        .unwrap_or(0);
+    let stages = match AdmissionStageStorage::try_reserve(stage_budget) {
+        Ok(stages) => stages,
+        Err(()) => {
+            return PairedControlledPreparation::Refused {
+                input,
+                error: std::borrow::Cow::Borrowed("admission storage reservation refused"),
+            };
+        }
+    };
     let crate::session_pipeline::ControlledSocketInput {
         stream,
         login,
@@ -1565,15 +1724,19 @@ pub(crate) fn prepare_paired_controlled<'a, 'r>(
         plan,
     } = *input;
     let binding = ControlledPlanBinding(std::rc::Rc::new(()));
-    let mut admission = CallerOwnedAdmission::new(AdmissionInput {
-        stream,
-        login,
-        plan: actual_plan,
-        policy,
-        started,
-        auth_deadline,
-        whole_deadline,
-    });
+    let mut admission = CallerOwnedAdmission::new(
+        AdmissionInput {
+            stream,
+            login,
+            plan: actual_plan,
+            policy,
+            started,
+            auth_deadline,
+            whole_deadline,
+            buffers: Some(buffers),
+        },
+        stages,
+    );
     admission.binding = Some(binding.clone());
     let capsule = crate::controlled_resident_loop::ConfigOnlyPreAuthCapsule::new(
         configuration,
@@ -1583,6 +1746,7 @@ pub(crate) fn prepare_paired_controlled<'a, 'r>(
         policy,
         binding,
         phase,
+        host,
     );
     PairedControlledPreparation::Ready { admission, capsule }
 }
@@ -1603,19 +1767,31 @@ pub(crate) async fn prepare_declared_admission(
         started,
         auth_deadline,
         whole_deadline,
+        buffers,
     } = input;
     check_stop(stop)?;
     let listener_session = ListenerSessionOwner::new();
     let declared =
         OriginalSessionContext::new(started, auth_deadline, whole_deadline, policy, &plan)?;
-    let mut pending = PendingSocketLogin::new_with_plan(
-        stream,
-        login,
-        plan,
-        declared.cancellation.clone(),
-        &listener_session,
-    )
-    .map_err(|_| LaunchError::Runtime("same-socket login custody rejected"))?;
+    let mut pending = match buffers {
+        Some(buffers) => PendingSocketLogin::new_with_plan_retaining_reserved(
+            stream,
+            login,
+            plan,
+            declared.cancellation.clone(),
+            &listener_session,
+            buffers,
+        )
+        .map_err(|_| LaunchError::Runtime("same-socket login custody rejected"))?,
+        None => PendingSocketLogin::new_with_plan(
+            stream,
+            login,
+            plan,
+            declared.cancellation.clone(),
+            &listener_session,
+        )
+        .map_err(|_| LaunchError::Runtime("same-socket login custody rejected"))?,
+    };
     let mut parsed = false;
     for _ in 0..MAXIMUM_POLLS {
         check_stop(stop)?;
@@ -1709,6 +1885,57 @@ mod admission_preparation_tests {
     use ironleaf_session_policy::SessionPolicy;
 
     #[test]
+    fn admission_stage_reservations_are_bounded_and_vacant() -> Result<(), &'static str> {
+        assert!(AdmissionStageStorage::try_reserve(0).is_err());
+        let stages = AdmissionStageStorage::try_reserve(512 * 1024).map_err(|_| "reserve")?;
+        assert!(stages.hello.is_empty() && stages.hello.capacity() > 0);
+        assert!(stages.setup_failure.is_empty() && stages.setup_failure.capacity() > 0);
+        assert!(stages.context.is_empty() && stages.context.capacity() > 0);
+        assert!(stages.orphan_owner.is_empty() && stages.orphan_owner.capacity() > 0);
+        let capacities = [
+            stages.hello.capacity().checked_mul(std::mem::size_of::<
+                ironleaf_auth_admission_candidate::RetainedAuthTransition,
+            >()),
+            stages
+                .setup_failure
+                .capacity()
+                .checked_mul(std::mem::size_of::<
+                    ironleaf_auth_admission_candidate::RetainedPendingSetupFailure,
+                >()),
+            stages
+                .context
+                .capacity()
+                .checked_mul(std::mem::size_of::<DeclaredAdmission>()),
+            stages
+                .orphan_owner
+                .capacity()
+                .checked_mul(std::mem::size_of::<
+                    ironleaf_auth_admission_candidate::ConnectionAdmissionOwner,
+                >()),
+        ];
+        let total = capacities
+            .into_iter()
+            .try_fold(0usize, |total, bytes| total.checked_add(bytes?))
+            .ok_or("capacity overflow")?;
+        assert!(total <= 512 * 1024);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_storage_reservation_refusal_keeps_unsplit_tuple() -> Result<(), &'static str> {
+        let input = Box::new([2_u8, 4]);
+        let original = &*input as *const _;
+        let tuple = (input, 7_u64, 11_u64);
+        let retained = match reserve_before_input_split(tuple, || -> Result<(), ()> { Err(()) }) {
+            Err(tuple) => tuple,
+            Ok(_) => return Err("reservation accepted"),
+        };
+        assert!(std::ptr::eq(original, &*retained.0));
+        assert_eq!((retained.1, retained.2), (7, 11));
+        Ok(())
+    }
+
+    #[test]
     fn prepared_reservation_failure_retains_exact_unsplit_input() -> Result<(), &'static str> {
         let original = Box::new([3_u8, 5, 8]);
         let pointer = &*original as *const _;
@@ -1762,15 +1989,19 @@ mod admission_preparation_tests {
         let policy = SessionPolicy::Diagnostic;
         let plan = metadata_plan(policy, auth_deadline, whole_deadline)?;
         Ok((
-            CallerOwnedAdmission::new(AdmissionInput {
-                stream,
-                login,
-                plan,
-                policy,
-                started,
-                auth_deadline,
-                whole_deadline,
-            }),
+            CallerOwnedAdmission::new(
+                AdmissionInput {
+                    stream,
+                    login,
+                    plan,
+                    policy,
+                    started,
+                    auth_deadline,
+                    whole_deadline,
+                    buffers: None,
+                },
+                AdmissionStageStorage::try_reserve(512 * 1024).map_err(|_| "stage reservation")?,
+            ),
             peer,
         ))
     }
@@ -1950,6 +2181,7 @@ pub(crate) async fn run(
             started,
             auth_deadline,
             whole_deadline,
+            buffers: None,
         },
         stop,
     )

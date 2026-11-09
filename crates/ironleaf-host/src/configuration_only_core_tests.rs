@@ -29,7 +29,8 @@ fn digest_preflight_refusal_retains_fenced_inputs() -> Result<(), String> {
         sequence: [0; 32],
     };
     let (fence, resolver) = host_terminal_pair();
-    let failure = match VacantFencedCore::reserve()
+    let failure = match VacantFencedCore::try_reserve(64 * 1024)
+        .map_err(show)?
         .fill(FencedCoreInputs {
             transport: Script,
             configuration: exchange()?,
@@ -128,7 +129,8 @@ fn observation_delegates_to_retained_transport_and_refuses_after_local_stop() ->
 {
     let (fence, _) = host_terminal_pair();
     let plan = GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?;
-    let mut core = VacantFencedCore::reserve()
+    let mut core = VacantFencedCore::try_reserve(64 * 1024)
+        .map_err(show)?
         .fill(FencedCoreInputs {
             transport: Script,
             configuration: exchange()?,
@@ -150,7 +152,9 @@ fn observation_delegates_to_retained_transport_and_refuses_after_local_stop() ->
 fn core_preparation_retains_fence_and_exact_tail_without_io() -> Result<(), String> {
     let (fence, resolver) = host_terminal_pair();
     let plan = GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?;
-    let state = VacantFencedCore::reserve().fill(FencedCoreInputs {
+    let reservation = VacantFencedCore::try_reserve(64 * 1024).map_err(show)?;
+    let original_core_slot = reservation.core_slot.as_ptr();
+    let state = reservation.fill(FencedCoreInputs {
         transport: Script,
         configuration: exchange()?,
         policy: SessionPolicy::Diagnostic,
@@ -160,11 +164,41 @@ fn core_preparation_retains_fence_and_exact_tail_without_io() -> Result<(), Stri
         fence,
     });
     let core = state.prepare().map_err(|f| show(f.error()))?;
+    assert!(std::ptr::eq(original_core_slot, &*core.core));
     assert_eq!(core.core.input, [5, 5, 5]);
     assert_eq!(core.core.bytes, 3);
     assert!(!core.core.play_started);
     let fence = core.core.terminal_fence.as_ref().ok_or("missing fence")?;
     assert!(Arc::ptr_eq(&fence.identity, &resolver.identity));
+    Ok(())
+}
+#[test]
+fn core_storage_refuses_zero_budget_before_input_fill() {
+    assert!(VacantFencedCore::<Script>::try_reserve(0).is_err());
+}
+#[test]
+fn core_storage_accounts_both_reserved_owners() -> Result<(), String> {
+    let slot = VacantFencedCore::<Script>::try_reserve(64 * 1024).map_err(show)?;
+    let core_bytes = slot
+        .core_slot
+        .capacity()
+        .checked_mul(std::mem::size_of::<ConnectionCore<Script>>())
+        .ok_or("core overflow")?;
+    let build_bytes = slot
+        .slot
+        .0
+        .capacity()
+        .checked_mul(std::mem::size_of::<Option<CoreOnlyBuildState<Script>>>())
+        .ok_or("build overflow")?;
+    assert_eq!(
+        slot.reserved_core_bytes(),
+        core_bytes.checked_add(build_bytes)
+    );
+    assert!(
+        slot.reserved_core_bytes()
+            .is_some_and(|bytes| bytes <= 64 * 1024)
+    );
+    assert!(VacantFencedCore::<Script>::try_reserve(core_bytes).is_err());
     Ok(())
 }
 #[test]
@@ -179,15 +213,17 @@ fn invalid_tail_or_missing_plan_retains_actual_inputs() -> Result<(), String> {
         } else {
             None
         };
-        let state = VacantFencedCore::reserve().fill(FencedCoreInputs {
-            transport: Script,
-            configuration: exchange()?,
-            policy: SessionPolicy::Diagnostic,
-            deadline: Instant::now() + Duration::from_secs(10),
-            tail,
-            plan,
-            fence,
-        });
+        let state = VacantFencedCore::try_reserve(64 * 1024)
+            .map_err(show)?
+            .fill(FencedCoreInputs {
+                transport: Script,
+                configuration: exchange()?,
+                policy: SessionPolicy::Diagnostic,
+                deadline: Instant::now() + Duration::from_secs(10),
+                tail,
+                plan,
+                fence,
+            });
         let mut failure = match state.prepare() {
             Err(f) => f,
             Ok(_) => return Err("invalid input accepted".into()),
@@ -224,15 +260,17 @@ fn invalid_tail_or_missing_plan_retains_actual_inputs() -> Result<(), String> {
 fn core_poll_never_mints_play_and_failure_retains_fence() -> Result<(), String> {
     let (fence, resolver) = host_terminal_pair();
     let plan = GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?;
-    let state = VacantFencedCore::reserve().fill(FencedCoreInputs {
-        transport: Script,
-        configuration: exchange()?,
-        policy: SessionPolicy::Diagnostic,
-        deadline: Instant::now() + Duration::from_secs(10),
-        tail: RetainedLoginTail::new([0; 4096], 0, 0),
-        plan: Some(plan),
-        fence,
-    });
+    let state = VacantFencedCore::try_reserve(64 * 1024)
+        .map_err(show)?
+        .fill(FencedCoreInputs {
+            transport: Script,
+            configuration: exchange()?,
+            policy: SessionPolicy::Diagnostic,
+            deadline: Instant::now() + Duration::from_secs(10),
+            tail: RetainedLoginTail::new([0; 4096], 0, 0),
+            plan: Some(plan),
+            fence,
+        });
     let mut core = state.prepare().map_err(|f| show(f.error()))?;
     let _ = core.poll().map_err(show)?;
     assert!(!core.core.play_started);
@@ -283,19 +321,21 @@ fn freeze_retains_exact_core_after_held_or_expired_without_io() -> Result<(), St
             let (fence, resolver) = host_terminal_pair();
             let (_, wrong_resolver) = host_terminal_pair();
             let plan = GuardedConfigurationPlan::new(vec![], vec![]).map_err(show)?;
-            let state = VacantFencedCore::reserve().fill(FencedCoreInputs {
-                transport: CountingTransport {
-                    reads: Rc::clone(&reads),
-                    writes: Rc::clone(&writes),
-                    drops: Rc::clone(&drops),
-                },
-                configuration: exchange()?,
-                policy: SessionPolicy::Diagnostic,
-                deadline: Instant::now() + Duration::from_secs(10),
-                tail: RetainedLoginTail::new([5; 4096], 4, 7),
-                plan: Some(plan),
-                fence,
-            });
+            let state = VacantFencedCore::try_reserve(64 * 1024)
+                .map_err(show)?
+                .fill(FencedCoreInputs {
+                    transport: CountingTransport {
+                        reads: Rc::clone(&reads),
+                        writes: Rc::clone(&writes),
+                        drops: Rc::clone(&drops),
+                    },
+                    configuration: exchange()?,
+                    policy: SessionPolicy::Diagnostic,
+                    deadline: Instant::now() + Duration::from_secs(10),
+                    tail: RetainedLoginTail::new([5; 4096], 4, 7),
+                    plan: Some(plan),
+                    fence,
+                });
             let mut owner = state.prepare().map_err(|f| show(f.error()))?;
             if held {
                 let n = owner.core.configuration.peek_output().ok_or("offer")?.len();
@@ -332,9 +372,11 @@ fn freeze_retains_exact_core_after_held_or_expired_without_io() -> Result<(), St
             let polls = owner.core.polls;
             let before_reads = reads.get();
             let before_writes = writes.get();
+            let original_core = &*owner.core as *const _;
             assert_eq!(before_reads, 0);
             assert_eq!(before_writes, 0);
             let frozen = owner.freeze();
+            assert!(std::ptr::eq(original_core, &*frozen.core));
             assert_eq!(reads.get(), before_reads);
             assert_eq!(writes.get(), before_writes);
             assert_eq!(drops.get(), 0);
@@ -516,7 +558,8 @@ mod digest_fenced_tests {
         let input = vec![reply[..1].to_vec(), reply[1..].to_vec(), vec![1, 3]].into();
         let written = Rc::new(RefCell::new(Vec::new()));
         let (fence, _) = host_terminal_pair();
-        let result = VacantFencedCore::reserve()
+        let result = VacantFencedCore::try_reserve(64 * 1024)
+            .map_err(show)?
             .fill(FencedCoreInputs {
                 transport: Wire {
                     input,
@@ -641,7 +684,8 @@ mod digest_fenced_tests {
         for invalid_tail in [false, true] {
             let (fence, resolver) = host_terminal_pair();
             let written = Rc::new(RefCell::new(Vec::new()));
-            let failure = match VacantFencedCore::reserve()
+            let failure = match VacantFencedCore::try_reserve(64 * 1024)
+                .map_err(show)?
                 .fill(FencedCoreInputs {
                     transport: Wire {
                         input: VecDeque::new(),

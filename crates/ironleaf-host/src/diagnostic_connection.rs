@@ -552,18 +552,53 @@ struct CoreOnlyBuildState<T: BoundedTransport> {
 /// Allocate before processing a LoginFinished ACK; no authentication is implied.
 #[must_use = "unfilled allocation has not transferred custody"]
 pub struct VacantFencedCore<T: BoundedTransport> {
-    slot: Box<Option<CoreOnlyBuildState<T>>>,
+    slot: StableBuildSlot<T>,
+    core_slot: Vec<ConnectionCore<T>>,
+}
+struct StableBuildSlot<T: BoundedTransport>(Vec<Option<CoreOnlyBuildState<T>>>);
+impl<T: BoundedTransport> std::ops::Deref for StableBuildSlot<T> {
+    type Target = Option<CoreOnlyBuildState<T>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0[0]
+    }
+}
+impl<T: BoundedTransport> std::ops::DerefMut for StableBuildSlot<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0[0]
+    }
+}
+impl<T: BoundedTransport> AsRef<Option<CoreOnlyBuildState<T>>> for StableBuildSlot<T> {
+    fn as_ref(&self) -> &Option<CoreOnlyBuildState<T>> {
+        &self.0[0]
+    }
+}
+impl<T: BoundedTransport> AsMut<Option<CoreOnlyBuildState<T>>> for StableBuildSlot<T> {
+    fn as_mut(&mut self) -> &mut Option<CoreOnlyBuildState<T>> {
+        &mut self.0[0]
+    }
+}
+struct StableCore<T: CandidateTransport>(Vec<ConnectionCore<T>>);
+impl<T: CandidateTransport> std::ops::Deref for StableCore<T> {
+    type Target = ConnectionCore<T>;
+    fn deref(&self) -> &Self::Target {
+        &self.0[0]
+    }
+}
+impl<T: CandidateTransport> std::ops::DerefMut for StableCore<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0[0]
+    }
 }
 /// The existing model-free core, without a readiness or output API.
 #[must_use = "fenced core custody is not settled by dropping"]
 pub struct ConfigurationOnly<T: BoundedTransport> {
-    core: ConnectionCore<T>,
+    core: StableCore<T>,
 }
 /// Opaque retained configuration core. This owner cannot poll or expose the
 /// transport. Dropping it is not native closure, delivery, or settlement.
 #[must_use = "frozen core custody is not settled by dropping"]
 pub struct FrozenConfiguration<T: BoundedTransport> {
-    core: ConnectionCore<T>,
+    core: StableCore<T>,
 }
 impl<T: BoundedTransport> FrozenConfiguration<T> {
     /// Compare the actual retained fence; this grants no release authority.
@@ -577,7 +612,7 @@ impl<T: BoundedTransport> FrozenConfiguration<T> {
 /// Opaque owning failure; the original transport remains borrowed, never replaced.
 #[must_use = "failed core retains unresolved transport and fence"]
 pub struct CoreOnlyBuildFailure<T: BoundedTransport> {
-    slot: Box<Option<CoreOnlyBuildState<T>>>,
+    slot: StableBuildSlot<T>,
     error: DiagnosticError,
 }
 /// Explicit owned handoff inputs; none are authentication evidence by themselves.
@@ -591,11 +626,47 @@ pub struct FencedCoreInputs<T: BoundedTransport> {
     pub fence: HostTerminalFence,
 }
 impl<T: BoundedTransport> VacantFencedCore<T> {
-    /// Allocate before external side effects; allocation failure may abort.
-    pub fn reserve() -> Self {
-        Self {
-            slot: Box::new(None),
+    /// Reserve both separately typed owners before external side effects.
+    pub fn try_reserve(maximum_bytes: usize) -> Result<Self, DiagnosticError> {
+        let mut build_slot = Vec::<Option<CoreOnlyBuildState<T>>>::new();
+        build_slot
+            .try_reserve_exact(1)
+            .map_err(|_| DiagnosticError::AllocationCapacity)?;
+        let build_bytes = build_slot
+            .capacity()
+            .checked_mul(std::mem::size_of::<Option<CoreOnlyBuildState<T>>>())
+            .ok_or(DiagnosticError::Budget)?;
+        let remaining = maximum_bytes
+            .checked_sub(build_bytes)
+            .ok_or(DiagnosticError::Budget)?;
+        let mut core_slot = Vec::<ConnectionCore<T>>::new();
+        core_slot
+            .try_reserve_exact(1)
+            .map_err(|_| DiagnosticError::AllocationCapacity)?;
+        let bytes = core_slot
+            .capacity()
+            .checked_mul(std::mem::size_of::<ConnectionCore<T>>())
+            .ok_or(DiagnosticError::Budget)?;
+        if bytes > remaining {
+            return Err(DiagnosticError::Budget);
         }
+        build_slot.push(None);
+        Ok(Self {
+            slot: StableBuildSlot(build_slot),
+            core_slot,
+        })
+    }
+    pub fn reserved_core_bytes(&self) -> Option<usize> {
+        let core = self
+            .core_slot
+            .capacity()
+            .checked_mul(std::mem::size_of::<ConnectionCore<T>>())?;
+        let build = self
+            .slot
+            .0
+            .capacity()
+            .checked_mul(std::mem::size_of::<Option<CoreOnlyBuildState<T>>>())?;
+        core.checked_add(build)
     }
     /// Fill the existing allocation without an allocation or fallible operation.
     pub fn fill(mut self, input: FencedCoreInputs<T>) -> FilledFencedCore<T> {
@@ -620,13 +691,17 @@ impl<T: BoundedTransport> VacantFencedCore<T> {
             output: Vec::new(),
             control: None,
         });
-        FilledFencedCore { slot: self.slot }
+        FilledFencedCore {
+            slot: self.slot,
+            core_slot: self.core_slot,
+        }
     }
 }
 /// Holds the exact transport and host inputs; preparation may refuse with custody.
 #[must_use = "filled core retains unresolved transport and fence"]
 pub struct FilledFencedCore<T: BoundedTransport> {
-    slot: Box<Option<CoreOnlyBuildState<T>>>,
+    slot: StableBuildSlot<T>,
+    core_slot: Vec<ConnectionCore<T>>,
 }
 impl<T: BoundedTransport> FilledFencedCore<T> {
     /// Buffer reservations may allocate after ACK; any ordinary error retains
@@ -729,50 +804,51 @@ impl<T: BoundedTransport> FilledFencedCore<T> {
             None => (None, None, ConfigurationPlanMode::GuardedPending),
         };
         let bytes = input.len();
-        Ok(ConfigurationOnly {
-            core: ConnectionCore {
-                policy,
-                rate: None,
-                play_work_deadline: if policy.play_seconds().is_some() {
-                    deadline - Duration::from_secs(policy.terminal_seconds())
-                } else {
-                    deadline
-                },
-                pre_probe_input_bytes: 0,
-                quiescing: false,
-                quiesce_drained: false,
-                control,
-                clock_origin: now,
-                #[cfg(test)]
-                clock_override: None,
-                transport: Some(transport),
-                terminal_fence: Some(fence),
-                configuration,
-                configuration_plan: plan,
-                digest_plan,
-                configuration_plan_mode,
-                last_write_attempt: None,
-                input,
-                output,
-                offset: 0,
-                deadline,
-                polls: 0,
-                frames: 0,
-                bytes,
-                hooks: Some(SessionHooks {
-                    begin_play: T::begin_play,
-                    before_action: T::before_action,
-                }),
-                play_started: false,
-                initial_player_input: None,
-                actions: 0,
-                last_frame: None,
-                budget: None,
-                input_bytes_at_close: None,
-                shutdown: Vec::new(),
-                shutdown_offset: 0,
-                shutdown_done: false,
+        self.core_slot.push(ConnectionCore {
+            policy,
+            rate: None,
+            play_work_deadline: if policy.play_seconds().is_some() {
+                deadline - Duration::from_secs(policy.terminal_seconds())
+            } else {
+                deadline
             },
+            pre_probe_input_bytes: 0,
+            quiescing: false,
+            quiesce_drained: false,
+            control,
+            clock_origin: now,
+            #[cfg(test)]
+            clock_override: None,
+            transport: Some(transport),
+            terminal_fence: Some(fence),
+            configuration,
+            configuration_plan: plan,
+            digest_plan,
+            configuration_plan_mode,
+            last_write_attempt: None,
+            input,
+            output,
+            offset: 0,
+            deadline,
+            polls: 0,
+            frames: 0,
+            bytes,
+            hooks: Some(SessionHooks {
+                begin_play: T::begin_play,
+                before_action: T::before_action,
+            }),
+            play_started: false,
+            initial_player_input: None,
+            actions: 0,
+            last_frame: None,
+            budget: None,
+            input_bytes_at_close: None,
+            shutdown: Vec::new(),
+            shutdown_offset: 0,
+            shutdown_done: false,
+        });
+        Ok(ConfigurationOnly {
+            core: StableCore(self.core_slot),
         })
     }
 }

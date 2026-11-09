@@ -107,13 +107,21 @@ impl<'a> SharedTerminalSlot<'a> {
         limits: InitialPlanLimits,
         credits: ProjectionCredits,
     ) -> Result<(), SharedTerminalError> {
+        if !vacant(&self.reserved.play, self.reserved.play.capacity()) {
+            return Err(SharedTerminalError::Mismatch);
+        }
         let Some(phase) = self.phase.take() else {
             return Err(SharedTerminalError::Mismatch);
         };
-        let SharedTerminalPhase::Prepared(mut terminal) = phase else {
+        let SharedTerminalPhase::Prepared(mut source) = phase else {
             *self.phase = Some(phase);
             return Err(SharedTerminalError::Mismatch);
         };
+        let Some(mut terminal) = source.0.pop() else {
+            *self.phase = Some(SharedTerminalPhase::Prepared(source));
+            return Err(SharedTerminalError::Mismatch);
+        };
+        self.reserved.prepared = source.0;
         let result = (|| {
             if terminal.stop.is_cancelled()
                 || terminal.poll_error.is_some()
@@ -165,24 +173,30 @@ impl<'a> SharedTerminalSlot<'a> {
                         0
                     }
                 };
-                *self.phase = Some(SharedTerminalPhase::Play(SharedPlayTerminal {
-                    retained: terminal,
-                    io: Some(SharedPlayIo::Loading(core)),
-                    permit: None,
-                    ingress: None,
-                    entity,
-                    gates: [false; 3],
-                    pending_drop_refusal_resync: false,
-                    input_ingress_fault: false,
-                    close_attempted: false,
-                    closed_native: None,
-                    closed_resolver: None,
-                    closed_identity: None,
-                }));
+                *self.phase = Some(SharedTerminalPhase::Play(publish(
+                    &mut self.reserved.play,
+                    SharedPlayTerminal {
+                        retained: terminal,
+                        io: Some(SharedPlayIo::Loading(core)),
+                        permit: None,
+                        ingress: None,
+                        entity,
+                        gates: [false; 3],
+                        pending_drop_refusal_resync: false,
+                        input_ingress_fault: false,
+                        close_attempted: false,
+                        closed_native: None,
+                        closed_resolver: None,
+                        closed_identity: None,
+                    },
+                )));
                 Ok(())
             }
             Err(error) => {
-                *self.phase = Some(SharedTerminalPhase::Prepared(terminal));
+                *self.phase = Some(SharedTerminalPhase::Prepared(publish(
+                    &mut self.reserved.prepared,
+                    terminal,
+                )));
                 Err(error)
             }
         }
@@ -197,6 +211,7 @@ impl<'a> SharedTerminalSlot<'a> {
         let Some(SharedTerminalPhase::Play(terminal)) = self.phase.as_mut() else {
             return Err(SharedTerminalError::Mismatch);
         };
+        let terminal = &mut **terminal;
         terminal.check()?;
         let Some(io) = terminal.io.take() else {
             return Err(SharedTerminalError::Mismatch);
@@ -257,6 +272,7 @@ impl SharedTerminalSlot<'_> {
         let Some(SharedTerminalPhase::Play(terminal)) = self.phase.as_mut() else {
             return Err(SharedTerminalError::Mismatch);
         };
+        let terminal = &mut **terminal;
         terminal.check()?;
         if pending_items.is_some() {
             return Err(SharedTerminalError::Mismatch);
@@ -430,6 +446,7 @@ impl SharedTerminalSlot<'_> {
         let Some(SharedTerminalPhase::Play(terminal)) = self.phase.as_mut() else {
             return Err(SharedTerminalError::Mismatch);
         };
+        let terminal = &mut **terminal;
         terminal.check()?;
         let Some(SharedPlayIo::Completed(core)) = terminal.io.as_mut() else {
             return Err(SharedTerminalError::Mismatch);
@@ -489,6 +506,7 @@ impl SharedTerminalSlot<'_> {
         let Some(SharedTerminalPhase::Play(terminal)) = self.phase.as_mut() else {
             return Ok(None);
         };
+        let terminal = &mut **terminal;
         terminal.check()?;
         let Some(permit) = terminal.permit.as_mut() else {
             return Ok(None);
@@ -520,6 +538,7 @@ impl SharedTerminalSlot<'_> {
         let Some(SharedTerminalPhase::Play(terminal)) = self.phase.as_mut() else {
             return Ok(());
         };
+        let terminal = &mut **terminal;
         terminal.check()?;
         let Some(permit) = terminal.permit.as_mut() else {
             return Ok(());
@@ -587,6 +606,7 @@ impl<'a> SharedTerminalSlot<'a> {
         let Some(SharedTerminalPhase::Play(terminal)) = self.phase.as_mut() else {
             return Err(SharedTerminalError::Mismatch);
         };
+        let terminal = &mut **terminal;
         if terminal.close_attempted {
             return Err(SharedTerminalError::Mismatch);
         }
@@ -708,6 +728,7 @@ impl<'a> SharedTerminalSlot<'a> {
         let Some(SharedTerminalPhase::Play(terminal)) = self.phase.as_mut() else {
             return Err(SharedTerminalError::Mismatch);
         };
+        let terminal = &mut **terminal;
         if terminal.input_ingress_fault || terminal.closed_transfer_identity()? != expected {
             return Err(SharedTerminalError::Mismatch);
         }
@@ -751,6 +772,7 @@ impl<'a> SharedTerminalSlot<'a> {
         let Some(SharedTerminalPhase::Play(terminal)) = self.phase.as_mut() else {
             return Err(SharedTerminalError::Mismatch);
         };
+        let terminal = &mut **terminal;
         let identity = terminal.closed_transfer_identity()?;
         if let Some(permit) = terminal.permit.as_ref() {
             if owner

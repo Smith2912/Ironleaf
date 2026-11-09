@@ -346,7 +346,7 @@ impl<A: ironleaf_host::session_authority::SessionAuthority> std::fmt::Debug
 pub struct ControlledBootstrapCustody<A: ironleaf_host::session_authority::SessionAuthority> {
     configuration: ConfigurationExchange,
     plan: crate::assembly::ControlledConnectionPlan,
-    expected_configuration: GuardedConfigurationPlan,
+    expected_configuration: GuardedPlanStorage,
     stage: ControlledBootstrapStage<A>,
     credits_cells: usize,
     credits_comparisons: usize,
@@ -368,7 +368,11 @@ impl<A: ironleaf_host::session_authority::SessionAuthority> std::fmt::Debug
             .field("maximum_bytes", &self.plan.limits.maximum_bytes)
             .field(
                 "expected_configuration_lengths",
-                &self.expected_configuration.retained_lengths(),
+                &self
+                    .expected_configuration
+                    .0
+                    .first()
+                    .map(GuardedConfigurationPlan::retained_lengths),
             )
             .field("credits_cells", &self.credits_cells)
             .field("credits_comparisons", &self.credits_comparisons);
@@ -389,6 +393,7 @@ pub struct ControlledPreAuthorityCustody {
     plan: crate::assembly::ControlledConnectionPlan,
     arm: Option<crate::controlled_resident_loop::ReleaseArm>,
     expected_configuration: Option<GuardedConfigurationPlan>,
+    retained_guarded_storage: Option<GuardedPlanStorage>,
     purpose: ControlledPurpose,
     error: AdmissionError,
     credits_cells: usize,
@@ -407,6 +412,7 @@ pub(crate) fn retain_controlled_pre_authority(
         plan,
         arm,
         expected_configuration: None,
+        retained_guarded_storage: None,
         purpose,
         error,
         credits_cells: credits.cells,
@@ -421,6 +427,10 @@ impl std::fmt::Debug for ControlledPreAuthorityCustody {
                 &self.configuration.is_initial_output_boundary(),
             )
             .field("arm_retained", &self.arm.is_some())
+            .field(
+                "guarded_storage_retained",
+                &self.retained_guarded_storage.is_some(),
+            )
             .field("purpose", &self.purpose)
             .field(
                 "expected_configuration",
@@ -440,7 +450,7 @@ impl std::fmt::Debug for ControlledPreAuthorityCustody {
 pub struct ControlledArmBorrowCustody<'r> {
     configuration: ConfigurationExchange,
     plan: crate::assembly::ControlledConnectionPlan,
-    expected_configuration: GuardedConfigurationPlan,
+    expected_configuration: GuardedPlanStorage,
     failure: crate::survival_session::ResidentArmBorrowFailure<'r>,
     credits_cells: usize,
     credits_comparisons: usize,
@@ -455,7 +465,11 @@ impl std::fmt::Debug for ControlledArmBorrowCustody<'_> {
             .field("maximum_bytes", &self.plan.limits.maximum_bytes)
             .field(
                 "expected_configuration_lengths",
-                &self.expected_configuration.retained_lengths(),
+                &self
+                    .expected_configuration
+                    .0
+                    .first()
+                    .map(GuardedConfigurationPlan::retained_lengths),
             )
             .field("failure_error", &self.failure.error())
             .field("failure_stage", &self.failure.stage())
@@ -1195,6 +1209,7 @@ impl<T> PreparedStorage<T> {
 pub(crate) struct ConfigPhaseSlot<'r, T: ironleaf_java::driver::BoundedTransport> {
     phase: Vec<Option<ConfigOnlyPhase<'r, T>>>,
     prepared: Option<PreparedStorage<ConfigOnlyPreattached<'r, T>>>,
+    remaining_bytes: usize,
 }
 impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigPhaseSlot<'r, T> {
     pub(crate) fn try_reserve() -> Result<Self, ()> {
@@ -1222,7 +1237,11 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigPhaseSlot<'r, T> {
         Ok(Self {
             phase,
             prepared: Some(prepared),
+            remaining_bytes: limit - phase_bytes - prepared_bytes,
         })
+    }
+    pub(crate) fn remaining_core_bytes(&self) -> usize {
+        self.remaining_bytes
     }
     pub(crate) fn prepared_vacant(&self) -> bool {
         self.prepared
@@ -1249,13 +1268,14 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> std::ops::DerefMut for Conf
 }
 
 /// Reserve the exact config-only native/host/ACK parts together, before I/O.
-pub(crate) fn reserve_config_only_parts<'a, 'r>()
--> (ConfigOnlyReservations<'a, 'r>, Box<AckTransfer>) {
+pub(crate) fn reserve_config_only_parts<'a, 'r>(
+    host: ironleaf_host::diagnostic_connection::VacantFencedCore<BoundedEncryptedTransport<'a>>,
+) -> (ConfigOnlyReservations<'a, 'r>, Box<AckTransfer>) {
     let (writer, receiver) = native_output_custody::pair();
     let (fence, resolver) = ironleaf_host::diagnostic_connection::host_terminal_pair();
     (
         ConfigOnlyReservations {
-            host: ironleaf_host::diagnostic_connection::VacantFencedCore::reserve(),
+            host,
             owner: None,
             writer,
             receiver,
@@ -1270,6 +1290,8 @@ pub(crate) fn reserve_config_only_parts<'a, 'r>()
 
 pub(crate) struct ControlledReservations<'a, 'r> {
     pub(crate) config_only: Option<ConfigOnlyReservations<'a, 'r>>,
+    pub(crate) cipher_buffers: Option<ironleaf_cipher_cutover_candidate::CipherBufferReservation>,
+    pub(crate) guarded_plan: Option<GuardedPlanStorage>,
     pub ack: Box<AckTransfer>,
     pub entry: NativeCustodyReservation<ControlledSocketEntryState>,
     pub preauthority: NativeCustodyReservation<ControlledPreAuthorityCustody>,
@@ -1289,6 +1311,8 @@ impl<'a, 'r> ControlledReservations<'a, 'r> {
     pub(crate) fn reserve() -> Self {
         Self {
             config_only: None,
+            cipher_buffers: None,
+            guarded_plan: None,
             ack: AckTransfer::vacant(),
             entry: NativeCustodyReservation::reserve(),
             preauthority: NativeCustodyReservation::reserve(),
@@ -1301,13 +1325,16 @@ impl<'a, 'r> ControlledReservations<'a, 'r> {
     pub(crate) fn reserve_for(
         purpose: ControlledPurpose,
         phase: Option<ConfigOnlyPhaseSlot<'a, 'r>>,
+        host: Option<
+            ironleaf_host::diagnostic_connection::VacantFencedCore<BoundedEncryptedTransport<'a>>,
+        >,
     ) -> Self {
         let mut reservations = Self::reserve();
-        if purpose == ControlledPurpose::ConfigurationOnly {
+        if let (ControlledPurpose::ConfigurationOnly, Some(host)) = (purpose, host) {
             let (writer, receiver) = native_output_custody::pair();
             let (fence, resolver) = ironleaf_host::diagnostic_connection::host_terminal_pair();
             reservations.config_only = Some(ConfigOnlyReservations {
-                host: ironleaf_host::diagnostic_connection::VacantFencedCore::reserve(),
+                host,
                 owner: phase,
                 writer,
                 receiver,
@@ -1484,7 +1511,38 @@ pub async fn run_bounded<'a>(
 /// A guarded handoff owns its comparison input; it cannot degrade to legacy.
 enum ConfigurationHandoff {
     Legacy,
-    Guarded(GuardedConfigurationPlan),
+    Guarded(GuardedPlanStorage),
+}
+pub(crate) struct GuardedPlanStorage(Vec<GuardedConfigurationPlan>);
+impl GuardedPlanStorage {
+    pub(crate) fn try_reserve(maximum_bytes: usize) -> Result<Self, ()> {
+        let mut slot = Vec::<GuardedConfigurationPlan>::new();
+        slot.try_reserve_exact(1).map_err(|_| ())?;
+        let bytes = slot
+            .capacity()
+            .checked_mul(std::mem::size_of::<GuardedConfigurationPlan>())
+            .ok_or(())?;
+        if bytes > maximum_bytes {
+            return Err(());
+        }
+        Ok(Self(slot))
+    }
+    fn vacant(&self) -> bool {
+        self.0.is_empty() && self.0.capacity() > 0
+    }
+    fn retain(
+        mut self,
+        plan: GuardedConfigurationPlan,
+    ) -> Result<Self, (Self, GuardedConfigurationPlan)> {
+        if !self.vacant() {
+            return Err((self, plan));
+        }
+        self.0.push(plan);
+        Ok(self)
+    }
+    fn take(mut self) -> Option<GuardedConfigurationPlan> {
+        self.0.pop()
+    }
 }
 
 // This owner stays outside the supervised ACK future. The future only borrows
@@ -1924,10 +1982,14 @@ fn dispatch_configuration_handoff<C, R>(
     context: C,
     legacy: impl FnOnce(C) -> R,
     guarded: impl FnOnce(C, GuardedConfigurationPlan) -> R,
+    missing: impl FnOnce(C) -> R,
 ) -> R {
     match handoff {
         ConfigurationHandoff::Legacy => legacy(context),
-        ConfigurationHandoff::Guarded(plan) => guarded(context, plan),
+        ConfigurationHandoff::Guarded(slot) => match slot.take() {
+            Some(plan) => guarded(context, plan),
+            None => missing(context),
+        },
     }
 }
 
@@ -2021,7 +2083,7 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
         Err(error) => {
             let plan = match handoff {
                 ConfigurationHandoff::Legacy => None,
-                ConfigurationHandoff::Guarded(plan) => Some(plan),
+                ConfigurationHandoff::Guarded(slot) => slot.take(),
             };
             let unstarted_slot = unstarted_slot.retain(retain_pre_auth_custody(
                 configuration,
@@ -2096,7 +2158,7 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
             drop(transport);
             let plan = match handoff {
                 ConfigurationHandoff::Legacy => None,
-                ConfigurationHandoff::Guarded(plan) => Some(plan),
+                ConfigurationHandoff::Guarded(slot) => slot.take(),
             };
             let tail =
                 ironleaf_host::diagnostic_connection::RetainedLoginTail::new(ack, 0, ack_len);
@@ -2142,6 +2204,17 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
                 deadline,
                 tail,
                 Some(plan),
+                fence,
+            )
+        },
+        |(transport, configuration, bootstrap, deadline, tail, fence)| {
+            ironleaf_host::diagnostic_connection::BoundedConnection::new_bounded_guarded_fenced(
+                transport,
+                configuration,
+                bootstrap,
+                deadline,
+                tail,
+                None,
                 fence,
             )
         },
@@ -2237,6 +2310,8 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
     } = custody;
     let ControlledReservations {
         config_only,
+        cipher_buffers: _,
+        guarded_plan,
         ack,
         entry: _entry,
         preauthority,
@@ -2518,6 +2593,40 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
         });
         return Err(ControlledFinishFailure::ConfigurationCompleted);
     }
+    let guarded_plan = match guarded_plan {
+        Some(slot) => match slot.retain(expected_configuration) {
+            Ok(slot) => slot,
+            Err((slot, expected)) => {
+                let mut retained = retain_controlled_pre_authority(
+                    configuration,
+                    plan,
+                    arm,
+                    purpose,
+                    AdmissionError::Refused,
+                    credits,
+                );
+                retained.expected_configuration = Some(expected);
+                retained.retained_guarded_storage = Some(slot);
+                return Err(ControlledFinishFailure::PreAuthority(
+                    preauthority.retain(retained),
+                ));
+            }
+        },
+        None => {
+            let mut retained = retain_controlled_pre_authority(
+                configuration,
+                plan,
+                arm,
+                purpose,
+                AdmissionError::Refused,
+                credits,
+            );
+            retained.expected_configuration = Some(expected_configuration);
+            return Err(ControlledFinishFailure::PreAuthority(
+                preauthority.retain(retained),
+            ));
+        }
+    };
     let authority = match resident.borrow_authenticated_with_release_arm_lossless(
         &evidence,
         arm,
@@ -2529,7 +2638,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
                 ControlledArmBorrowCustody {
                     configuration,
                     plan,
-                    expected_configuration,
+                    expected_configuration: guarded_plan,
                     failure,
                     credits_cells: credits.cells,
                     credits_comparisons: credits.comparisons,
@@ -2542,7 +2651,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
             ControlledBootstrapCustody {
                 configuration,
                 plan,
-                expected_configuration,
+                expected_configuration: guarded_plan,
                 stage: ControlledBootstrapStage::BindingRefused(authority),
                 credits_cells: credits.cells,
                 credits_comparisons: credits.comparisons,
@@ -2566,7 +2675,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
                 ControlledBootstrapCustody {
                     configuration,
                     plan,
-                    expected_configuration,
+                    expected_configuration: guarded_plan,
                     stage: ControlledBootstrapStage::Constructor(failure),
                     credits_cells: credits.cells,
                     credits_comparisons: credits.comparisons,
@@ -2580,7 +2689,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
         configuration,
         bootstrap,
         maximum,
-        ConfigurationHandoff::Guarded(expected_configuration),
+        ConfigurationHandoff::Guarded(guarded_plan),
         HostTerminalPair {
             fence,
             resolver,
@@ -3053,6 +3162,8 @@ async fn run_controlled_socket_inner<'a, 'r>(
     let (reservations, purpose, config_slot) = requested;
     let ControlledReservations {
         config_only,
+        cipher_buffers,
+        guarded_plan,
         ack,
         entry: entry_slot,
         preauthority,
@@ -3127,6 +3238,7 @@ async fn run_controlled_socket_inner<'a, 'r>(
             started,
             auth_deadline,
             whole_deadline,
+            buffers: cipher_buffers,
         },
         stop,
     )
@@ -3179,6 +3291,8 @@ async fn run_controlled_socket_inner<'a, 'r>(
             config_slot,
             reservations: ControlledReservations {
                 config_only,
+                cipher_buffers: None,
+                guarded_plan,
                 ack,
                 entry: entry_slot,
                 preauthority,
@@ -3324,8 +3438,11 @@ mod tests {
             GuardedConfigurationPlan::new(vec![1], vec![2]).map_err(|_| AdmissionError::Input)?;
         let legacy_called = std::cell::Cell::new(false);
         let guarded_called = std::cell::Cell::new(false);
+        let storage =
+            GuardedPlanStorage::try_reserve(64 * 1024).map_err(|_| AdmissionError::Input)?;
+        let storage = storage.retain(plan).map_err(|_| AdmissionError::Input)?;
         let result = dispatch_configuration_handoff(
-            ConfigurationHandoff::Guarded(plan),
+            ConfigurationHandoff::Guarded(storage),
             (&input[consumed..], 42_u8),
             |_| {
                 legacy_called.set(true);
@@ -3335,6 +3452,7 @@ mod tests {
                 guarded_called.set(true);
                 tail == [2, 0, 0] && deadline == 42
             },
+            |_| false,
         );
         assert!(result);
         assert!(!legacy_called.get());
@@ -3353,9 +3471,45 @@ mod tests {
                 guarded_called.set(true);
                 false
             },
+            |_| false,
         );
         assert!(result);
         assert!(!guarded_called.get());
+    }
+    #[test]
+    fn guarded_plan_storage_refuses_missing_and_occupied_without_legacy_fallback()
+    -> Result<(), AdmissionError> {
+        assert!(
+            std::mem::size_of::<ConfigurationHandoff>()
+                < std::mem::size_of::<GuardedConfigurationPlan>()
+        );
+        assert!(GuardedPlanStorage::try_reserve(0).is_err());
+        let slot = GuardedPlanStorage::try_reserve(64 * 1024).map_err(|_| AdmissionError::Input)?;
+        let plan =
+            GuardedConfigurationPlan::new(vec![1], vec![2]).map_err(|_| AdmissionError::Input)?;
+        let slot = slot.retain(plan).map_err(|_| AdmissionError::Input)?;
+        let other =
+            GuardedConfigurationPlan::new(vec![3], vec![4]).map_err(|_| AdmissionError::Input)?;
+        let (slot, other) = match slot.retain(other) {
+            Err(pair) => pair,
+            Ok(_) => return Err(AdmissionError::Mismatch),
+        };
+        assert_eq!(other.retained_lengths(), (1, 1));
+        assert_eq!(
+            slot.take().ok_or(AdmissionError::Input)?.retained_lengths(),
+            (1, 1)
+        );
+        let empty =
+            GuardedPlanStorage::try_reserve(64 * 1024).map_err(|_| AdmissionError::Input)?;
+        let result = dispatch_configuration_handoff(
+            ConfigurationHandoff::Guarded(empty),
+            7,
+            |_| false,
+            |_, _| false,
+            |value| value == 7,
+        );
+        assert!(result);
+        Ok(())
     }
 
     #[test]

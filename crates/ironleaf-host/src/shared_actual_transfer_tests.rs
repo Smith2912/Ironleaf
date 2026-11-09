@@ -283,7 +283,8 @@ fn configured(
     let loading_trace = std::mem::take(&mut *trace.borrow_mut());
     let (fence, resolver) = host_terminal_pair();
     let deadline = Instant::now() + lifetime;
-    let mut core = VacantFencedCore::reserve()
+    let mut core = VacantFencedCore::try_reserve(64 * 1024)
+        .map_err(show)?
         .fill(FencedCoreInputs {
             transport: Script(Rc::clone(&trace)),
             configuration: super::configuration_only_core_tests::exchange()?,

@@ -658,8 +658,76 @@ pub(crate) async fn run_one_requested<'a, 'r>(
     } else {
         None
     };
+    let host = if let Some(phase) = phase.as_ref() {
+        match ironleaf_host::diagnostic_connection::VacantFencedCore::try_reserve(
+            phase.remaining_core_bytes(),
+        ) {
+            Ok(host) => Some(host),
+            Err(error) => {
+                return Err(ControlledResidentEntryError::Resident {
+                    custody: resident_custody.retain(ResidentEntryCustody {
+                        purpose,
+                        error: if matches!(error, ironleaf_host::diagnostic_connection::DiagnosticError::AllocationCapacity) { SessionError::Allocation } else { SessionError::Policy },
+                        _input: input,
+                        _arm: arm,
+                        _receiver: receiver,
+                    }),
+                });
+            }
+        }
+    } else {
+        None
+    };
+    let cipher_budget = if let (Some(phase), Some(host)) = (phase.as_ref(), host.as_ref()) {
+        phase
+            .remaining_core_bytes()
+            .checked_sub(host.reserved_core_bytes().unwrap_or(usize::MAX))
+            .unwrap_or(0)
+    } else {
+        64 * 1024
+    };
+    let cipher_buffers =
+        match ironleaf_cipher_cutover_candidate::CipherBufferReservation::try_reserve(cipher_budget)
+        {
+            Ok(buffers) => Some(buffers),
+            Err(_) => {
+                return Err(ControlledResidentEntryError::Resident {
+                    custody: resident_custody.retain(ResidentEntryCustody {
+                        purpose,
+                        error: SessionError::Allocation,
+                        _input: input,
+                        _arm: arm,
+                        _receiver: receiver,
+                    }),
+                });
+            }
+        };
+    let plan_budget = cipher_budget
+        .checked_sub(
+            cipher_buffers
+                .as_ref()
+                .and_then(|buffers| buffers.reserved_bytes())
+                .unwrap_or(usize::MAX),
+        )
+        .unwrap_or(0);
+    let guarded_plan = match crate::session_pipeline::GuardedPlanStorage::try_reserve(plan_budget) {
+        Ok(slot) => Some(slot),
+        Err(()) => {
+            return Err(ControlledResidentEntryError::Resident {
+                custody: resident_custody.retain(ResidentEntryCustody {
+                    purpose,
+                    error: SessionError::Allocation,
+                    _input: input,
+                    _arm: arm,
+                    _receiver: receiver,
+                }),
+            });
+        }
+    };
     let mut reservations =
-        crate::session_pipeline::ControlledReservations::reserve_for(purpose, phase);
+        crate::session_pipeline::ControlledReservations::reserve_for(purpose, phase, host);
+    reservations.cipher_buffers = cipher_buffers;
+    reservations.guarded_plan = guarded_plan;
     // This allocation remains in this outer owner while nested ACK work borrows it.
     let mut config_slot = reservations.take_config_slot();
     if let Err(error) = resident.reserve_release_arm(&arm) {

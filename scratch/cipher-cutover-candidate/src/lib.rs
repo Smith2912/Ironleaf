@@ -3,7 +3,7 @@
 #[cfg(any(test, feature = "native"))]
 mod owned;
 #[cfg(feature = "native")]
-pub use owned::{CutoverError, CutoverStep, NativeCutover};
+pub use owned::{CipherBufferReservation, CutoverError, CutoverStep, NativeCutover};
 
 #[cfg(any(test, feature = "native"))]
 mod policy;
