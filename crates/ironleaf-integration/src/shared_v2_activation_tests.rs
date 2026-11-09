@@ -62,9 +62,20 @@ pub(super) fn model_play_fixture_with_seed(
         ControlledMiningPolicy::new(base_policy.profile(), [[cell; 4]; 5], 10, 40)
             .map_err(|e| format!("{e:?}"))?
     };
+    // Bind this explicit validated seed before initialization, as the original
+    // capacity fixture does. The ordinary bridge helper binds its own fixed
+    // seed and cannot admit a different material budget.
+    let mut shared = input(root.clone());
+    shared.binding.source = saved.record.ledger.source;
+    let bundle = open_fresh_v2(SharedV2Inputs {
+        shared,
+        policy: saved.policy.clone(),
+    })
+    .map_err(|error| format!("{error:?}"))?
+    .initialize(saved)
+    .map_err(|error| format!("{error:?}"))?;
     let (mut owner, issuer) =
-        SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&root, saved.clone())?, policy)
-            .map_err(|_| "resume")?;
+        SharedAlphaOwner::resume_v2_loading(bundle, policy).map_err(|_| "resume")?;
     let mut handles = [None, None];
     for (index, target) in handles.iter_mut().enumerate() {
         *target = Some(
