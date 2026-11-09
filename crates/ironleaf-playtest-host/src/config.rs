@@ -115,7 +115,7 @@ impl Config {
         &self.fresh_world
     }
     pub fn policy(&self) -> FinitePolicy {
-        match self.shared_session_policy {
+        match self.shared_session_policy() {
             ironleaf_session_policy::SessionPolicy::Alpha30 => FinitePolicy {
                 whole_limit: Duration::from_secs(self.shared_session_policy.whole_seconds()),
                 maximum_play_envelopes: self.shared_session_policy.envelopes(),
