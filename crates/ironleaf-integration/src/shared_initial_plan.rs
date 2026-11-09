@@ -201,7 +201,17 @@ pub enum InitialPlanError {
 
 /// These are private assembly inputs, never a public source of authority.
 /// ROOT derives every field from the same epoch-validated owner guard.
-pub(crate) struct InitialPlanInputs<'a> {
+/// Structural access to a profile, not a registry qualification or send grant.
+pub trait InitialPlanContext {
+    fn candidate_profile(&self) -> &ironleaf_java::core_profile::CandidateCoreProfile;
+}
+impl InitialPlanContext for ironleaf_java::core_profile::CandidateCoreProfile {
+    fn candidate_profile(&self) -> &Self {
+        self
+    }
+}
+pub(crate) struct InitialPlanInputs<'a, C: InitialPlanContext + ?Sized> {
+    pub(crate) context: &'a C,
     pub(crate) maximum_players: i32,
     pub(crate) world: &'a ironleaf_world::ChunkSnapshot,
     pub(crate) policy: &'a ironleaf_storage::shared_alpha_v2::AlphaWorldPolicyV2,
@@ -234,8 +244,8 @@ impl InitialPlan {
 }
 
 #[cfg(feature = "shared-snapshot-renderer")]
-pub(crate) fn build_initial_plan(
-    input: InitialPlanInputs<'_>,
+pub(crate) fn build_initial_plan<C: InitialPlanContext + ?Sized>(
+    input: InitialPlanInputs<'_, C>,
     limits: InitialPlanLimits,
     credits: crate::section_projection::ProjectionCredits,
 ) -> Result<InitialPlan, InitialPlanError> {
@@ -274,7 +284,6 @@ pub(crate) fn build_initial_plan(
     };
     use ironleaf_java::{
         bootstrap_state::BootstrapStateLimits,
-        core_profile::CandidateCoreProfile,
         level_setup::LevelLimits,
         packed_position,
         teleport::{TeleportCorrection, TeleportLimits, TeleportState, encode_correction},
@@ -295,7 +304,7 @@ pub(crate) fn build_initial_plan(
         }
         _ => return Err(InitialPlanError::Heads),
     };
-    let profile = CandidateCoreProfile::new().map_err(InitialPlanError::Profile)?;
+    let profile = input.context.candidate_profile();
     let dimension = profile
         .id("minecraft:dimension_type", "minecraft:overworld")
         .map_err(InitialPlanError::Profile)?;
@@ -335,7 +344,7 @@ pub(crate) fn build_initial_plan(
     )
     .map_err(InitialPlanError::Join)?;
     let level = crate::loading_level::encode_candidate_level(
-        &profile,
+        profile,
         center.x,
         center.z,
         packed,

@@ -7,9 +7,7 @@ use ironleaf_host::{
     shared_play_ingress::{SharedMotionIngress, decode_shared_play},
 };
 use ironleaf_integration::{
-    section_projection::ProjectionCredits,
     shared_alpha_owner::{SharedPlayInput, SharedResidentPermit},
-    shared_initial_plan::InitialPlanLimits,
     survival_projection::FiniteSurvivalBindings,
 };
 
@@ -103,10 +101,9 @@ impl<'a> SharedTerminalSlot<'a> {
     pub(crate) fn start_shared_loading(
         &mut self,
         owner: &mut SharedAlphaOwner,
-        bindings: &FiniteSurvivalBindings,
-        limits: InitialPlanLimits,
-        credits: ProjectionCredits,
+        context: &crate::shared_frontend::QualifiedSharedContext,
     ) -> Result<(), SharedTerminalError> {
+        let limits = context.limits();
         if !vacant(&self.reserved.play, self.reserved.play.capacity()) {
             return Err(SharedTerminalError::Mismatch);
         }
@@ -141,7 +138,12 @@ impl<'a> SharedTerminalSlot<'a> {
                 .prepare_v2_loading_guard(handle)
                 .map_err(SharedTerminalError::Association)?;
             let plan = guard
-                .prepare_initial_plan(bindings, limits, credits)
+                .prepare_initial_plan_with_context(
+                    context,
+                    context.bindings(),
+                    limits,
+                    context.credits(),
+                )
                 .map_err(|_| SharedTerminalError::Mismatch)?;
             let core = terminal.core.take().ok_or(SharedTerminalError::Mismatch)?;
             match core.start_shared_loading(

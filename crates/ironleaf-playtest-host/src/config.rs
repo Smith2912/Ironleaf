@@ -54,8 +54,16 @@ pub struct Config {
     fresh_world: PathBuf,
     membership: ironleaf_host::uuid_allowlist::UuidAllowlist,
     gameplay: crate::gameplay_mode::GameplayMode,
+    shared_frontend: bool,
 }
 impl Config {
+    pub(crate) fn with_shared_frontend(mut self) -> Self {
+        self.shared_frontend = true;
+        self
+    }
+    pub fn shared_frontend(&self) -> bool {
+        self.shared_frontend
+    }
     pub fn gameplay(&self) -> crate::gameplay_mode::GameplayMode {
         self.gameplay
     }
@@ -127,6 +135,7 @@ impl Config {
             fresh_world: PathBuf::from(fresh_world),
             membership: Default::default(),
             gameplay: Default::default(),
+            shared_frontend: false,
         })
     }
     pub(crate) fn check_default() -> Result<Self, ConfigError> {

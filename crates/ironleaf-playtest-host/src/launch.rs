@@ -31,6 +31,7 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
     let checking = match arguments[0] {
         "--check-config" => true,
         "--serve" => false,
+        "--serve-shared" => false,
         _ => return Err(ConfigError::Arguments),
     };
     if checking && arguments.len() == 1 {
@@ -61,6 +62,9 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
         bind.ok_or(ConfigError::Arguments)?,
         world.ok_or(ConfigError::Arguments)?,
     )?;
+    if arguments[0] == "--serve-shared" {
+        config = config.with_shared_frontend();
+    }
     if let Some(uuid) = allowed_uuid {
         config = config.with_allowed_uuid(uuid)?;
     }
@@ -74,6 +78,37 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
     } else {
         Launch::Serve(config)
     })
+}
+
+#[cfg(all(test, feature = "native-http"))]
+mod shared_selection_tests {
+    use super::*;
+    #[test]
+    fn explicit_shared_selection_preserves_legacy_default() -> Result<(), ConfigError> {
+        let args = [
+            "--serve-shared",
+            "--bind",
+            "127.0.0.1:25565",
+            "--fresh-world",
+            "/var/lib/ironleaf-playtest/selected",
+        ];
+        let Launch::Serve(selected) = parse_launch(&args)? else {
+            return Err(ConfigError::Arguments);
+        };
+        assert!(selected.shared_frontend());
+        let legacy = [
+            "--serve",
+            "--bind",
+            "127.0.0.1:25565",
+            "--fresh-world",
+            "/var/lib/ironleaf-playtest/selected",
+        ];
+        let Launch::Serve(default) = parse_launch(&legacy)? else {
+            return Err(ConfigError::Arguments);
+        };
+        assert!(!default.shared_frontend());
+        Ok(())
+    }
 }
 #[derive(Debug)]
 pub enum LaunchError {
@@ -95,6 +130,7 @@ pub enum LaunchError {
     Resume(Box<crate::world_session::ResumeFailure>),
     ResumeStage(Box<crate::world_session::ResumeStageBlocked>),
     QualificationIncomplete,
+    SharedUnresolved,
     GuardedControl,
     Runtime(&'static str),
     World(Box<crate::world_session::TerminalBlocked>),
@@ -114,6 +150,7 @@ impl PartialEq for LaunchError {
                 core::ptr::eq(a.as_ref(), b.as_ref())
             }
             (Self::QualificationIncomplete, Self::QualificationIncomplete) => true,
+            (Self::SharedUnresolved, Self::SharedUnresolved) => true,
             (Self::GuardedControl, Self::GuardedControl) => true,
             (Self::Runtime(a), Self::Runtime(b)) => a == b,
             (Self::World(a), Self::World(b)) => core::ptr::eq(a.as_ref(), b.as_ref()),
@@ -199,6 +236,66 @@ fn preserve_preparation_result(
         }
         (Err(error), Ok(())) => Err(error),
         (Ok(()), finish) => finish,
+    }
+}
+/// Records that the dedicated CLI installed its process-wide fatal panic policy.
+/// This is process-global: only the dedicated shared CLI should opt into it,
+/// and the hook must not be replaced while shared owners exist.
+pub struct SharedCliPanicPolicy {
+    _private: (),
+}
+
+/// Install before acquiring a permit, store, native or shared owner. A Rust
+/// panic is process-terminal before unwinding; exit 74 is unresolved, not a
+/// cleanup, checkpoint, durability or supervisor acknowledgement.
+/// The hook intentionally remains installed through process termination.
+pub fn install_shared_cli_panic_policy() -> SharedCliPanicPolicy {
+    std::panic::set_hook(Box::new(|_| std::process::exit(74)));
+    SharedCliPanicPolicy { _private: () }
+}
+
+/// Dedicated CLI entry. Its token records installation of the process policy;
+/// unrelated embedding applications must not treat this as a general API.
+pub fn serve_shared_cli(config: Config, _policy: SharedCliPanicPolicy) -> Result<(), LaunchError> {
+    if !config.shared_frontend() {
+        return Err(LaunchError::QualificationIncomplete);
+    }
+    let permit = qualification_gate()?;
+    #[cfg(feature = "native-http")]
+    {
+        let mut admission = crate::session_loop::SharedAdmissionSlot::new();
+        let mut frame = crate::shared_frontend::SharedRunFrame::new();
+        let result = crate::shared_frontend::serve_shared_retained(
+            config,
+            &permit,
+            &mut admission,
+            &mut frame,
+        );
+        match result {
+            Ok(receipt) => {
+                eprintln!(
+                    "shared checkpoint confirmed generation={}",
+                    receipt.generation()
+                );
+                drop(frame);
+                drop(admission);
+                permit.finish()
+            }
+            Err(_) if frame.has_custody() => crate::shared_frontend::fatal_unresolved(&frame),
+            Err(_) => {
+                drop(frame);
+                drop(admission);
+                preserve_preparation_result(
+                    Err(LaunchError::QualificationIncomplete),
+                    permit.finish(),
+                )
+            }
+        }
+    }
+    #[cfg(not(feature = "native-http"))]
+    {
+        let _ = config;
+        preserve_preparation_result(Err(LaunchError::QualificationIncomplete), permit.finish())
     }
 }
 /// Fails before world creation, native setup, runtime creation, authentication

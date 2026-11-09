@@ -380,6 +380,22 @@ impl PreparedV2LoadingGuard<'_> {
         limits: crate::shared_initial_plan::InitialPlanLimits,
         credits: crate::section_projection::ProjectionCredits,
     ) -> Result<GuardedInitialPlan<'_>, crate::shared_initial_plan::InitialPlanError> {
+        let profile = ironleaf_java::core_profile::CandidateCoreProfile::new()
+            .map_err(crate::shared_initial_plan::InitialPlanError::Profile)?;
+        self.prepare_initial_plan_with_context(&profile, bindings, limits, credits)
+    }
+
+    /// Uses the caller's context for structural plan assembly. Implementing the
+    /// context trait conveys no registry qualification or authority.
+    pub fn prepare_initial_plan_with_context<
+        C: crate::shared_initial_plan::InitialPlanContext + ?Sized,
+    >(
+        &mut self,
+        context: &C,
+        bindings: &crate::survival_projection::FiniteSurvivalBindings,
+        limits: crate::shared_initial_plan::InitialPlanLimits,
+        credits: crate::section_projection::ProjectionCredits,
+    ) -> Result<GuardedInitialPlan<'_>, crate::shared_initial_plan::InitialPlanError> {
         use crate::shared_initial_plan::{
             InitialPlanError as E, InitialPlanInputs, build_initial_plan,
         };
@@ -464,6 +480,7 @@ impl PreparedV2LoadingGuard<'_> {
             .map_err(|error| E::Owner(SharedOperationError::Teleport(error)))?;
         let plan = build_initial_plan(
             InitialPlanInputs {
+                context,
                 maximum_players: i32::try_from(MAX_PLAYERS).map_err(|_| E::Context)?,
                 world: &self.snapshot.playable.world,
                 policy: &bundle.record().policy,

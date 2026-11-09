@@ -905,6 +905,33 @@ impl AdmissionStageStorage {
             orphan_owner: reserve_admission_stage(&mut remaining)?,
         })
     }
+    #[cfg(test)]
+    fn reserved_bytes(&self) -> Option<usize> {
+        self.hello
+            .capacity()
+            .checked_mul(std::mem::size_of::<
+                ironleaf_auth_admission_candidate::RetainedAuthTransition,
+            >())?
+            .checked_add(
+                self.setup_failure
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<
+                        ironleaf_auth_admission_candidate::RetainedPendingSetupFailure,
+                    >())?,
+            )?
+            .checked_add(
+                self.context
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<DeclaredAdmission>())?,
+            )?
+            .checked_add(
+                self.orphan_owner
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<
+                        ironleaf_auth_admission_candidate::ConnectionAdmissionOwner,
+                    >())?,
+            )
+    }
 }
 impl CallerOwnedAdmission {
     fn new(input: AdmissionInput, stages: AdmissionStageStorage) -> Self {
@@ -1201,6 +1228,7 @@ pub(crate) struct SharedConfigPreAuth<'a> {
     ack: Option<Box<session_pipeline::AckTransfer>>,
     session: Option<ironleaf_auth_admission_candidate::BoundedSessionOwner<'a>>,
     capture_error: Option<AdmissionError>,
+    expected: Option<ironleaf_host::diagnostic_connection::GuardedConfigurationPlan>,
     terminal: session_pipeline::shared_config_terminal::SharedTerminalSlot<'a>,
 }
 #[must_use = "a refused input and handle remain owned"]
@@ -1354,6 +1382,7 @@ pub(crate) fn prepare_paired_shared_boxed<'a>(
         ack: Some(ack),
         session: None,
         capture_error: None,
+        expected: None,
         terminal,
     };
     PairedSharedPreparation::Ready { admission, capsule }
@@ -1463,6 +1492,19 @@ impl SharedAdmissionSlot {
 }
 
 impl<'a> SharedConfigPreAuth<'a> {
+    pub(crate) fn install_expected(
+        &mut self,
+        expected: &mut Option<crate::shared_frontend::QualifiedSharedPlan>,
+    ) -> bool {
+        if self.expected.is_some() || self.session.is_some() || self.capture_error.is_some() {
+            return false;
+        }
+        let Some(value) = expected.take() else {
+            return false;
+        };
+        self.expected = Some(value.into_plan());
+        true
+    }
     pub(crate) fn shared_terminal(
         &mut self,
     ) -> &mut session_pipeline::shared_config_terminal::SharedTerminalSlot<'a> {
@@ -1538,8 +1580,12 @@ impl<'a> SharedConfigPreAuth<'a> {
             return Err(AdmissionError::Refused);
         }
         let (_bindings, _wire) = crate::assembly::qualified_controlled_bindings()?;
-        let expected = session_pipeline::qualified_controlled_configuration_plan()?;
-        expected
+        if self.expected.is_none() {
+            self.expected = Some(session_pipeline::qualified_controlled_configuration_plan()?);
+        }
+        self.expected
+            .as_ref()
+            .ok_or(AdmissionError::Refused)?
             .preflight(self.configuration.as_ref().ok_or(AdmissionError::Refused)?)
             .map_err(|_| AdmissionError::Mismatch)?;
         if self.stop.is_cancelled() {
@@ -1557,6 +1603,7 @@ impl<'a> SharedConfigPreAuth<'a> {
             self.membership.take(),
             self.reservations.take(),
             self.ack.take(),
+            self.expected.take(),
         );
         match parts {
             (
@@ -1567,6 +1614,7 @@ impl<'a> SharedConfigPreAuth<'a> {
                 Some(membership),
                 Some(reservations),
                 Some(ack),
+                Some(expected),
             ) => {
                 let mut seed = Some(CheckedSharedAck {
                     parts: CheckedSharedAckParts {
@@ -1596,6 +1644,7 @@ impl<'a> SharedConfigPreAuth<'a> {
                         ack,
                         handle,
                         membership,
+                        expected,
                         ..
                     } = seed.into_parts();
                     self.session = Some(session);
@@ -1605,10 +1654,11 @@ impl<'a> SharedConfigPreAuth<'a> {
                     self.ack = Some(ack);
                     self.handle = Some(handle);
                     self.membership = Some(membership);
+                    self.expected = Some(expected);
                 }
                 Err(AdmissionError::Refused)
             }
-            (session, configuration, plan, handle, membership, reservations, ack) => {
+            (session, configuration, plan, handle, membership, reservations, ack, expected) => {
                 self.session = session;
                 self.configuration = configuration;
                 self.plan = plan;
@@ -1616,6 +1666,7 @@ impl<'a> SharedConfigPreAuth<'a> {
                 self.membership = membership;
                 self.reservations = reservations;
                 self.ack = ack;
+                self.expected = expected;
                 Err(AdmissionError::Refused)
             }
         }
@@ -1883,6 +1934,89 @@ mod admission_preparation_tests {
     use super::*;
     use ironleaf_cipher_cutover_candidate::{CompressionPolicy, SessionPlan, StageSegments};
     use ironleaf_session_policy::SessionPolicy;
+
+    #[test]
+    fn controlled_native_type_combined_prehello_reservations_fit_64k() -> Result<(), String> {
+        type Transport = crate::session_pipeline::BoundedEncryptedTransport<'static>;
+        let phase = crate::session_pipeline::ConfigPhaseSlot::<'static, Transport>::try_reserve()
+            .map_err(|_| "phase reservation")?;
+        let after_phase = phase.remaining_core_bytes();
+        let host =
+            ironleaf_host::diagnostic_connection::VacantFencedCore::<Transport>::try_reserve(
+                after_phase,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        let host_bytes = host.reserved_core_bytes().ok_or("host overflow")?;
+        let after_host = after_phase.checked_sub(host_bytes).ok_or("host budget")?;
+        let buffers =
+            ironleaf_cipher_cutover_candidate::CipherBufferReservation::try_reserve(after_host)
+                .map_err(|e| format!("{e:?}"))?;
+        let cipher_bytes = buffers.reserved_bytes().ok_or("cipher overflow")?;
+        let after_cipher = after_host
+            .checked_sub(cipher_bytes)
+            .ok_or("cipher budget")?;
+        let stages =
+            AdmissionStageStorage::try_reserve(after_cipher).map_err(|_| "admission budget")?;
+        let stage_bytes = stages.reserved_bytes().ok_or("stage overflow")?;
+        let phase_bytes = (64usize * 1024)
+            .checked_sub(after_phase)
+            .ok_or("phase budget")?;
+        let total = phase_bytes
+            .checked_add(host_bytes)
+            .and_then(|v| v.checked_add(cipher_bytes))
+            .and_then(|v| v.checked_add(stage_bytes))
+            .ok_or("total overflow")?;
+        assert!(total <= 64 * 1024);
+        assert!(AdmissionStageStorage::try_reserve(0).is_err());
+        let input = Box::new([3u8, 5]);
+        let original = &*input as *const _;
+        let retained = match reserve_before_input_split(input, || {
+            ironleaf_host::diagnostic_connection::VacantFencedCore::<Transport>::try_reserve(0)
+                .map_err(|_| ())
+        }) {
+            Err(input) => input,
+            Ok(_) => return Err("zero budget accepted".into()),
+        };
+        assert!(std::ptr::eq(original, &*retained));
+        Ok(())
+    }
+    #[test]
+    fn shared_native_type_combined_prehello_reservations_fit_512k() -> Result<(), String> {
+        type Transport = crate::session_pipeline::BoundedEncryptedTransport<'static>;
+        let terminal =
+            crate::session_pipeline::shared_config_terminal::SharedTerminalSlot::try_reserve()
+                .map_err(|_| "terminal reservation")?;
+        let after_terminal = terminal.remaining_core_bytes();
+        let host =
+            ironleaf_host::diagnostic_connection::VacantFencedCore::<Transport>::try_reserve(
+                after_terminal,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        let host_bytes = host.reserved_core_bytes().ok_or("host overflow")?;
+        let after_host = after_terminal
+            .checked_sub(host_bytes)
+            .ok_or("host budget")?;
+        let buffers =
+            ironleaf_cipher_cutover_candidate::CipherBufferReservation::try_reserve(after_host)
+                .map_err(|e| format!("{e:?}"))?;
+        let cipher_bytes = buffers.reserved_bytes().ok_or("cipher overflow")?;
+        let after_cipher = after_host
+            .checked_sub(cipher_bytes)
+            .ok_or("cipher budget")?;
+        let stages =
+            AdmissionStageStorage::try_reserve(after_cipher).map_err(|_| "admission budget")?;
+        let stage_bytes = stages.reserved_bytes().ok_or("stage overflow")?;
+        let terminal_bytes = (512usize * 1024)
+            .checked_sub(after_terminal)
+            .ok_or("terminal budget")?;
+        let total = terminal_bytes
+            .checked_add(host_bytes)
+            .and_then(|v| v.checked_add(cipher_bytes))
+            .and_then(|v| v.checked_add(stage_bytes))
+            .ok_or("total overflow")?;
+        assert!(total <= 512 * 1024);
+        Ok(())
+    }
 
     #[test]
     fn admission_stage_reservations_are_bounded_and_vacant() -> Result<(), &'static str> {

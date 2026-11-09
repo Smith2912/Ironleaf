@@ -37,6 +37,8 @@ mod session_loop;
 mod session_window;
 #[cfg(feature = "native-http")]
 mod shared_alpha_worker;
+#[cfg(feature = "native-http")]
+mod shared_frontend;
 
 pub mod railway_config;
 #[cfg(feature = "railway-playtest")]

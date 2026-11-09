@@ -17,8 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAXIMUM_POLLS: usize = 4096;
-const PAUSE: Duration = Duration::from_millis(10);
+pub(crate) const MAXIMUM_POLLS: usize = 4096;
+pub(crate) const PAUSE: Duration = Duration::from_millis(10);
 fn ensure_fresh_root(config: &Config) -> Result<(), LaunchError> {
     let root = config.fresh_world();
     let parent = root
@@ -59,7 +59,10 @@ fn fresh(deadline: Instant) -> Result<(), LaunchError> {
         Ok(())
     }
 }
-async fn accept_once(listener: &TcpListener, deadline: Instant) -> Result<TcpStream, LaunchError> {
+pub(crate) async fn accept_once(
+    listener: &TcpListener,
+    deadline: Instant,
+) -> Result<TcpStream, LaunchError> {
     for _ in 0..MAXIMUM_POLLS {
         fresh(deadline)?;
         match listener.accept() {
@@ -77,6 +80,9 @@ async fn accept_once(listener: &TcpListener, deadline: Instant) -> Result<TcpStr
 /// Guarded source path only. The caller retains the live permit across this
 /// function; all effects remain downstream of that same gate.
 pub(crate) fn serve_once(config: Config, _permit: &LaunchPermit) -> Result<(), LaunchError> {
+    if config.shared_frontend() {
+        return crate::shared_frontend::serve_selected(config, _permit);
+    }
     if config.membership().is_empty() {
         return Err(LaunchError::Runtime(
             "private membership configuration missing",

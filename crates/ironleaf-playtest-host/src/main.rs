@@ -11,6 +11,7 @@ Usage: ironleaf-playtest-host --help\n\
        ironleaf-playtest-host --check-config [--bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID]\n\
        ironleaf-playtest-host --serve --bind IP:PORT --fresh-world /var/lib/ironleaf-playtest/RUN_ID --allow-uuid UUID\n\
        ironleaf-playtest-host --serve --bind IP:PORT --resume-world /var/lib/ironleaf-playtest/RUN_ID --epoch N --allow-uuid UUID\n\
+       ironleaf-playtest-host --serve-shared --bind IP:PORT --resume-world /var/lib/ironleaf-playtest/RUN_ID --epoch N --allow-uuid UUID\n\
 Direct/default admission remains closed. A guarded build requires live supervisor custody.\n\
 Private membership requires one configured UUID matched only against sealed service identity.\n\
 Check-config validates source configuration and original assembly only; no listener, native call or world write.";
@@ -56,13 +57,24 @@ fn main() -> ExitCode {
                 ExitCode::from(78)
             }
         },
-        Ok(Launch::Serve(config)) => match launch::serve(config) {
+        Ok(Launch::Serve(config)) => match if config.shared_frontend() {
+            let policy = launch::install_shared_cli_panic_policy();
+            launch::serve_shared_cli(config, policy)
+        } else {
+            launch::serve(config)
+        } {
             Ok(()) => ExitCode::SUCCESS,
             Err(launch::LaunchError::World(mut blocked)) => {
                 blocked.retain_reconciliation_marker();
                 eprintln!(
                     "terminal world failure: confirmed-sync={}; reconciliation marker and target/temp retained; automatic future open refused. No retry/cleanup. CLI exit can lose unsaved memory; marker is not recovery or durability.",
                     blocked.confirmed_sync()
+                );
+                ExitCode::from(74)
+            }
+            Err(launch::LaunchError::SharedUnresolved) => {
+                eprintln!(
+                    "shared session unresolved at process termination; reconciliation marker remains required. Native closure and checkpoint are unproved; supervisor cleanup is separate."
                 );
                 ExitCode::from(74)
             }

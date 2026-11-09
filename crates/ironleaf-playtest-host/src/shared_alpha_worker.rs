@@ -441,6 +441,12 @@ impl SharedAlphaGroup {
 }
 
 impl<'a> SharedGroupSlot<'a> {
+    pub(crate) fn install_expected(
+        &mut self,
+        expected: &mut Option<crate::shared_frontend::QualifiedSharedPlan>,
+    ) -> bool {
+        self.capsule.install_expected(expected)
+    }
     pub(crate) fn poll_admission(&mut self) -> OwnedAdmissionProgress {
         self.admission.poll()
     }
@@ -626,16 +632,11 @@ impl SharedGroupSlot<'_> {
     pub(crate) fn start_shared_loading(
         &mut self,
         group: &mut SharedAlphaGroup,
-        bindings: &ironleaf_integration::survival_projection::FiniteSurvivalBindings,
-        limits: ironleaf_integration::shared_initial_plan::InitialPlanLimits,
-        credits: ironleaf_integration::section_projection::ProjectionCredits,
+        context: &crate::shared_frontend::QualifiedSharedContext,
     ) -> Result<(), SharedTerminalError> {
-        self.capsule.shared_terminal().start_shared_loading(
-            &mut group.owner,
-            bindings,
-            limits,
-            credits,
-        )
+        self.capsule
+            .shared_terminal()
+            .start_shared_loading(&mut group.owner, context)
     }
     pub(crate) fn poll_shared_loading(
         &mut self,
