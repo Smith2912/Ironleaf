@@ -270,6 +270,7 @@ class LoaderRetentionTests(unittest.TestCase):
                 path.rename(directory/"old-trace")
                 # run_domain owns the dedicated loader directory creation.
                 target=base/"evidence/loader-fixture"; (target/"trace.42").write_bytes(raw)
+                (target/"trace.42").chmod(0o600)
                 return {"stdout":b"\nrunning 1 test\ntest "+row["case"].encode()+b" ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.10s\n\n"}, execution
             (base/"evidence").mkdir(); output=io.StringIO(); errors=io.StringIO()
             with mock.patch.object(native,"cases_manifest",return_value={"cases":[row]}), mock.patch.object(native,"build_test",return_value=(image,{})), mock.patch.object(native,"inspect_elf",return_value={"needed":["libcrypto.so.3"]}), mock.patch.object(native,"check_provider",return_value=provider), mock.patch.object(native,"capture",side_effect=capture), mock.patch.object(native,"snapshot",side_effect=lambda p,*a,**k: image if str(p)==image["path"] else snapshot(p,*a,**k)), mock.patch.object(native,"sealed_loader_bytes",side_effect=read), contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):

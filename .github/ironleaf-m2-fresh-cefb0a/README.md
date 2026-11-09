@@ -128,3 +128,12 @@ census, unknown-code/no-leak behavior, exact context binding and context cap.
 Prior V4 31-model results are retained; the supplement runs only changed/new
 focused models and pin checks. The initial V4 patch/closure is superseded by the
 final supplement artifacts and is retained for audit.
+
+
+Linux fixture-mode correction v5 fixes the rejected-trace model's injected
+trace file to chmod 0600 immediately after writing it, matching the production
+child's private trace contract. Run 42628584442 stopped in the 111-model phase
+because that fixture was not private; the production permission guard correctly
+refused it. No runtime adapter, parser, permission guard, selector or model count
+changes. Only the failing model and affected pin checks are rerun locally;
+111 Linux models with zero skips remain mandatory before any compiler.
