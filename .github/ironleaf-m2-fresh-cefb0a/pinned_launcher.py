@@ -13,7 +13,7 @@ import re
 import runpy
 import stat
 
-MANIFEST_SHA256 = '72f6a115c092dee44416b5ba21a98f0a4e3d12cc9b1ecf340ef2facf04d5ade2'
+MANIFEST_SHA256 = 'c58536093c12baec4ce034916eb1a6239ee78ba4060c978bc19ddcce46f3d009'
 FILES = frozenset(['FiniteStaticObserver.java', 'ORIGIN_REVIEW.md', 'README.md', 'batch_adapter.py', 'batch_gate.py', 'batches.json', 'bootstrap_openssl359.sh', 'bootstrap_storage693886.sh', 'cargo_adapter.py', 'focused_adapter.py', 'focused_cases.json', 'focused_gate.py', 'focused_host_storage_cases.json', 'focused_storage_cases.json', 'java_syntax.py', 'log_acceptance.py', 'native_adapter.py', 'native_cases.json', 'qualify_nativefrontend26a5520.py', 'receipt_logic.py', 'required_tests.json', 'source_inventory.json', 'supervisor_case_gate.py', 'test_batch_adapter_mock.py', 'test_batch_gate_mock.py', 'test_bhc_control_mock.py', 'test_build_env_mock.py', 'test_focused_gate_mock.py', 'test_headroom_mock.py', 'test_integrated_run_mock.py', 'test_isolated_focused_mock.py', 'test_java_syntax_mock.py', 'test_launcher_mock.py', 'test_log_draft_mock.py', 'test_native_cases_mock.py', 'test_posix_owned_run_mock.py', 'test_smoke_gate_mock.py', 'test_storage_settlement_mock.py', 'test_supervision_mock.py'])
 
 

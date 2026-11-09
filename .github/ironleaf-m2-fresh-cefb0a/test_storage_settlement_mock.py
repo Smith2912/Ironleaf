@@ -42,14 +42,14 @@ class SettlementRegression(unittest.TestCase):
     def test_pinned_source_inventory_census_matches_bookend(self):
         manifest = json.loads((HERE / "source_inventory.json").read_text())
         paths = [entry["path"] for entry in manifest["entries"]]
-        self.assertEqual(len(paths), 1514)
+        self.assertEqual(len(paths), 1515)
         self.assertEqual(manifest["source"], EXPECTED_SOURCE)
         self.assertEqual(manifest["tree"], EXPECTED_TREE)
         self.assertEqual(len(paths), len(set(paths)))
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text())
         tables = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "FILES" for t in n.targets)]
         self.assertEqual(len(tables), 1)
-        self.assertEqual(len(tables[0]), 77)
+        self.assertEqual(len(tables[0]), 82)
         inventory = {entry["path"]:entry["sha256"] for entry in manifest["entries"]}
         # The consumed 9032 candidate pin must never qualify this repaired source.
         self.assertNotEqual(tables[0]["crates/ironleaf-integration/src/shared_association.rs"], '99e31276d2f88e1c4482df91b308eb13c0c124ecd21d40ccccf6b8551dcfdc1d')
@@ -263,7 +263,7 @@ class SettlementRegression(unittest.TestCase):
     def test_success_requires_every_phase_and_matching_source_bookends(self):
         record = {"status": "PASS", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
                   "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
-                  "source_before_count": 1514, "source_after_count": 1514, "source_bookend_passed": True,
+                  "source_before_count": 1515, "source_after_count": 1515, "source_bookend_passed": True,
                   "events": [self.phase(label) for label in EXPECTED_PHASES]}
         lines = encode_settlement(record, "d" * 64, True)
         self.assertEqual(parse_settlement(lines)["status"], "PASS")
@@ -319,7 +319,7 @@ class SettlementRegression(unittest.TestCase):
             with self.assertRaises(ValueError): work_phase_deadline(0,1381,label,None)
         record = {"status": "PASS", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
                   "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
-                  "source_before_count": 1514, "source_after_count": 1514, "source_bookend_passed": True,
+                  "source_before_count": 1515, "source_after_count": 1515, "source_bookend_passed": True,
                   "events": [self.phase(label) for label in EXPECTED_PHASES]}
         for label in ("native-storage-tests", "native-fixed-fixture", "native-fixed-workload", "entry-native-release-build", "strict-native-feature-clippy"):
             missing=dict(record,events=[e for e in record["events"] if e["label"]!=label])
@@ -338,7 +338,7 @@ class SettlementRegression(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'native-storage-tests.stdout.log';path.write_bytes(raw)
             record=dict(self.phase('native-storage-tests'),logs={'stdout':{'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}})
-            self.assertEqual(accept_focused(phase_bytes(path,record,'native-storage-tests','stdout'),rows,NATIVE_STORAGE_PROFILE),26)
+            self.assertEqual(accept_focused(phase_bytes(path,record,'native-storage-tests','stdout'),rows,NATIVE_STORAGE_PROFILE),35)
             for change in ({'exit':23},{'stop_confirmed':False},{'reader_eof':{'stdout':True,'stderr':False}},{'readers_closed':False},{'outputs_closed':False}):
                 with self.assertRaises(InvalidLog):phase_bytes(path,dict(record,**change),'native-storage-tests','stdout')
             path.write_bytes(raw+b'late')

@@ -84,9 +84,9 @@ runpy.run_path(adapter,run_name='__main__')
     result=subprocess.run([sys.executable,'-I','-S','-B','-c',program,str(adapter),mode],env=dict(os.environ,SOURCE_DIR=directory),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
    if mode=='ok':
     self.assertEqual(result.returncode,0,result.stderr.decode('utf-8','replace'))
-    self.assertEqual(accept_focused(result.stdout,rows,NATIVE_STORAGE_PROFILE),26)
-    self.assertEqual(result.stdout.count(b'IRONLEAF_FOCUSED_LIST '),26)
-    self.assertEqual(result.stdout.count(b'IRONLEAF_FOCUSED_DONE '),26)
+    self.assertEqual(accept_focused(result.stdout,rows,NATIVE_STORAGE_PROFILE),35)
+    self.assertEqual(result.stdout.count(b'IRONLEAF_FOCUSED_LIST '),35)
+    self.assertEqual(result.stdout.count(b'IRONLEAF_FOCUSED_DONE '),35)
    else:
     self.assertNotEqual(result.returncode,0)
     self.assertNotIn(b'IRONLEAF_FOCUSED_END_V1',result.stdout)

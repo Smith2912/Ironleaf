@@ -1,6 +1,6 @@
 {
-  "source": "299e7adda26a32acae59f274d5838989ae6f028a",
-  "tree": "42092e031bd092193bcf3bf4cbf6d0b14f6035e8",
+  "source": "5d818010713a12f88db7a06a5e4943e6b2e04d46",
+  "tree": "bd2c19996faf78d0134ac2bea7e85ae08cf147bb",
   "entries": [
     {
       "path": ".dockerignore",
@@ -668,7 +668,7 @@
     },
     {
       "path": "crates/ironleaf-integration/src/shared_initial_plan.rs",
-      "sha256": "9a586c7719d03542c32b258d1c31803172f8db183491fadc7cad5dc41a9aff1d"
+      "sha256": "c8cd8ebdb613fbeb03d4cfc2e512c7cb6c1d2ac213678e07487d5472633cb0d2"
     },
     {
       "path": "crates/ironleaf-integration/src/shared_initial_plan_tests.rs",
@@ -704,7 +704,7 @@
     },
     {
       "path": "crates/ironleaf-integration/src/shared_model_api.rs",
-      "sha256": "f053b0534b2e27743abfca1d36b6d16d7fdb12a634ab91bdf7c5edd31124d02d"
+      "sha256": "e9d599afa0a1f11b76a8154eee700010b11b6ca91feff1dbc6df993cbdc09bdf"
     },
     {
       "path": "crates/ironleaf-integration/src/shared_motion.rs",
@@ -1604,7 +1604,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/config.rs",
-      "sha256": "7d73519ed6ab000b9a870c933da962e88420f318bbd336896ed781409ff330ac"
+      "sha256": "d955b7d123997e0cb024240e8041b1f860d225ad0b040a6b88b8a64edf12dbd6"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/controlled_alpha_worker.rs",
@@ -1656,15 +1656,15 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/launch.rs",
-      "sha256": "6757f0567bc90fec49f106022a729cd7b0ed3bb269818980fbff2c5eadebca04"
+      "sha256": "03f77693608af65b355c5964962881ea9853ec931abb35e18732b7e8327b7ca7"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/lib.rs",
-      "sha256": "d20909051dd591c4164d77fd365a66a05d611bb73387f9d5d6cdf1ab97e9af18"
+      "sha256": "2f60fb7cc11e02793ba180a49ccd019f565fdd2beb478aebb2e7056ef0928e9e"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/main.rs",
-      "sha256": "85ac74d08ec7b8945d40df53c2de4c4e6e77f14108f4224bce4575edd41dcfa0"
+      "sha256": "35d53bcb334efa58ea225a5841ed6a3e3339fda4fefb548d0a813daee665e131"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/native_output_custody.rs",
@@ -1724,7 +1724,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/runtime.rs",
-      "sha256": "6dae84e308d1d8f01c39f9cc90d4cd9eca95d099adee5062a1c026aecd899783"
+      "sha256": "7b7e0d08ba23c91ed7915add13aa3b0f308155ee3232ee1e7ea5bbe5d67487bb"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_custody.rs",
@@ -1740,7 +1740,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_loop.rs",
-      "sha256": "136579b38a2d36b15da6f48cac22caf37439c9331e007de98b8850403e1df3d4"
+      "sha256": "422b57f1c63995a3e3f759d8cae2a3379a68f58ce5277cfd2542f0ca12a9ded0"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_loop_borrowed_tests.rs",
@@ -1756,15 +1756,19 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/shared_alpha_worker.rs",
-      "sha256": "87cbe749e05ec15755b40ce5e704fcb7b40afdd71a02e5c518c2e48a874878bc"
+      "sha256": "683eb71a555b47e25ff8fc429852b6709992e6e7625e7c36199fde3ad255412c"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/shared_config_terminal.rs",
       "sha256": "26a3995007930720ec6825f54c8ea6047f63f5b08c90fbfa33b1dfc89acc836e"
     },
     {
+      "path": "crates/ironleaf-playtest-host/src/shared_frontend.rs",
+      "sha256": "351e7cf8147275e782e747c2908b5c7b46f774b65edb796ebfcaab9ef5114446"
+    },
+    {
       "path": "crates/ironleaf-playtest-host/src/shared_play_terminal.rs",
-      "sha256": "f0e8d4e513c6c049779bbaf864e7d399579601c21f3bd191ab62aaac3a366f1b"
+      "sha256": "62b77b9f3fbfc6d653fbbd1fbb7ccbb2eecd8b8fed1b9fd40b6e5f4187f5798d"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/survival_bridge.rs",
@@ -4628,7 +4632,7 @@
     },
     {
       "path": "scratch/cipher-cutover-candidate/Cargo.lock",
-      "sha256": "80ce005a24c37984025be2e47db1b2d393b36bd7845534cc8a32d109ff6c02c0"
+      "sha256": "f8846942928c0503f79df14bbf9e8e6ec222c4c87913f8387f2e327c4bb39ce7"
     },
     {
       "path": "scratch/cipher-cutover-candidate/Cargo.toml",

@@ -120,8 +120,8 @@ class FocusedGateTests(unittest.TestCase):
   import copy
   profile=focused_adapter.NATIVE_STORAGE_PROFILE
   rows=json.loads(Path(__file__).with_name('focused_storage_cases.json').read_text())['cases']
-  self.assertEqual(len(rows),26);self.assertEqual(len(set(focused_adapter.NATIVE_STORAGE_CASES)),26)
-  raw=sample(rows);self.assertEqual(accept_focused(raw,rows,profile),26)
+  self.assertEqual(len(rows),35);self.assertEqual(len(set(focused_adapter.NATIVE_STORAGE_CASES)),35)
+  raw=sample(rows);self.assertEqual(accept_focused(raw,rows,profile),35)
   invalid=[[],rows[:-1],rows+[rows[0]],list(reversed(rows)),rows[:1]+[rows[0]]+rows[2:]]
   for field,value in [('manifest','../Cargo.toml'),('manifest','scratch/auth-admission-candidate/Cargo.toml'),('target',['--lib']),('target',['--lib','--features','shared-play']),('target',['--lib','--features','native-http','--ignored']),('exe','wrong'),('package','ironleaf-host'),('case','session_loop::admission_preparation_tests::stop_before_first_poll_retains_actual_input'),('ignored',True)]:
    bad=copy.deepcopy(rows);bad[0][field]=value;invalid.append(bad)
