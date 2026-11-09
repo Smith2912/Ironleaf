@@ -622,31 +622,31 @@ impl<T: BoundedTransport> CompletedSharedLoading<T> {
     /// Poll the existing correlated keepalive owner on this same core. This is
     /// liveness scheduling only, never a shared gameplay eligibility decision.
     pub fn poll_keepalive(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
-        if !self.core.play_started || self.control_fault {
+        let core = &mut *self.core;
+        if !core.play_started || self.control_fault {
             return Err(DiagnosticError::InvalidInitialState);
         }
-        self.core.begin_poll()?;
-        self.core.poll_control(true)?;
+        core.begin_poll()?;
+        core.poll_control(true)?;
         if self.output.is_some() {
             return Ok(DiagnosticProgress::Pending);
         }
-        let Some(source) = self.core.control.output() else {
+        let Some(source) = core.control.output() else {
             return Ok(DiagnosticProgress::Pending);
         };
-        let allowance = 4096.min(self.core.policy.io_bytes().saturating_sub(self.core.bytes));
+        let allowance = 4096.min(core.policy.io_bytes().saturating_sub(core.bytes));
         if allowance == 0 {
             return Err(DiagnosticError::Budget);
         }
         let source = &source[..source.len().min(allowance)];
         let offered = source.len();
-        self.core.last_write_attempt = Some(WriteAttempt {
+        core.last_write_attempt = Some(WriteAttempt {
             source: WriteSource::Control,
             offset: None,
             offered,
             outcome: WriteOutcome::Offered,
         });
-        let result = match self
-            .core
+        let result = match core
             .transport
             .as_mut()
             .ok_or(DiagnosticError::Closed)?
@@ -655,7 +655,7 @@ impl<T: BoundedTransport> CompletedSharedLoading<T> {
             Ok(value) => value,
             Err(_) => {
                 self.control_fault = true;
-                if let Some(attempt) = &mut self.core.last_write_attempt {
+                if let Some(attempt) = &mut core.last_write_attempt {
                     attempt.outcome = WriteOutcome::Unknown;
                 }
                 return Err(DiagnosticError::Transport);
@@ -663,30 +663,30 @@ impl<T: BoundedTransport> CompletedSharedLoading<T> {
         };
         match result {
             WriteResult::Pending => {
-                if let Some(attempt) = &mut self.core.last_write_attempt {
+                if let Some(attempt) = &mut core.last_write_attempt {
                     attempt.outcome = WriteOutcome::Pending;
                 }
             }
             WriteResult::Bytes(count) => {
                 if count == 0 || count > offered {
                     self.control_fault = true;
-                    if let Some(attempt) = &mut self.core.last_write_attempt {
+                    if let Some(attempt) = &mut core.last_write_attempt {
                         attempt.outcome = WriteOutcome::Unknown;
                     }
                     return Err(DiagnosticError::InvalidCount);
                 }
-                self.core.bytes += count;
-                if let Some(attempt) = &mut self.core.last_write_attempt {
+                core.bytes += count;
+                if let Some(attempt) = &mut core.last_write_attempt {
                     attempt.outcome = WriteOutcome::Bytes(count);
                 }
-                let now = self.core.control_now();
-                if let Err(error) = self.core.control.written(count, now) {
+                let now = core.control_now();
+                if let Err(error) = core.control.written(count, now) {
                     self.control_fault = true;
                     return Err(DiagnosticError::Control(error));
                 }
             }
         }
-        if Instant::now() >= self.core.active_deadline() {
+        if Instant::now() >= core.active_deadline() {
             return Err(DiagnosticError::Expired);
         }
         Ok(match result {
@@ -697,17 +697,18 @@ impl<T: BoundedTransport> CompletedSharedLoading<T> {
     /// Correlate only the currently retained keepalive frame, including the
     /// original pre-probe input ordering rule, then consume that exact frame.
     pub fn consume_keepalive(&mut self) -> Result<(), DiagnosticError> {
-        if Instant::now() >= self.core.active_deadline() {
+        let core = &mut *self.core;
+        if Instant::now() >= core.active_deadline() {
             return Err(DiagnosticError::Expired);
         }
         if self.input_fault {
             return Err(DiagnosticError::InvalidInitialState);
         }
-        if self.input_ready.is_none() || self.core.pre_probe_input_bytes != 0 {
+        if self.input_ready.is_none() || core.pre_probe_input_bytes != 0 {
             return Err(DiagnosticError::EarlyControl);
         }
         let packet = decode_uncompressed(
-            &self.core.input,
+            &core.input,
             FrameLimits {
                 maximum_body_bytes: 4096,
                 maximum_length_prefix_bytes: 5,
@@ -718,9 +719,8 @@ impl<T: BoundedTransport> CompletedSharedLoading<T> {
         if packet.id != 0x1c {
             return Err(DiagnosticError::InvalidInitialState);
         }
-        let now = self.core.control_now();
-        self.core
-            .control
+        let now = core.control_now();
+        core.control
             .accept(packet.payload, now)
             .map_err(DiagnosticError::Control)?;
         self.consume_packet()
@@ -791,7 +791,8 @@ impl<T: BoundedTransport> CompletedSharedLoading<T> {
     /// Writes at most one fragment on the existing transport, retaining the
     /// original receipt, buffer, offset and terminal fence on every refusal.
     pub fn poll_shared_output(&mut self) -> Result<DiagnosticProgress, DiagnosticError> {
-        self.core.begin_poll()?;
+        let core = &mut *self.core;
+        core.begin_poll()?;
         let output = self
             .output
             .as_mut()
@@ -799,24 +800,23 @@ impl<T: BoundedTransport> CompletedSharedLoading<T> {
         if output.fault {
             return Err(DiagnosticError::Transport);
         }
-        if self.core.offset == self.core.output.len() {
+        if core.offset == core.output.len() {
             return Ok(DiagnosticProgress::Quiesced);
         }
-        let allowance = 4096.min(self.core.policy.io_bytes().saturating_sub(self.core.bytes));
+        let allowance = 4096.min(core.policy.io_bytes().saturating_sub(core.bytes));
         if allowance == 0 {
             return Err(DiagnosticError::Budget);
         }
-        let source = &self.core.output[self.core.offset..];
+        let source = &core.output[core.offset..];
         let source = &source[..source.len().min(allowance)];
         let offered = source.len();
-        self.core.last_write_attempt = Some(WriteAttempt {
+        core.last_write_attempt = Some(WriteAttempt {
             source: WriteSource::Frame,
-            offset: Some(self.core.offset),
+            offset: Some(core.offset),
             offered,
             outcome: WriteOutcome::Offered,
         });
-        let result = match self
-            .core
+        let result = match core
             .transport
             .as_mut()
             .ok_or(DiagnosticError::Closed)?
@@ -825,7 +825,7 @@ impl<T: BoundedTransport> CompletedSharedLoading<T> {
             Ok(value) => value,
             Err(_) => {
                 output.fault = true;
-                if let Some(attempt) = &mut self.core.last_write_attempt {
+                if let Some(attempt) = &mut core.last_write_attempt {
                     attempt.outcome = WriteOutcome::Unknown;
                 }
                 return Err(DiagnosticError::Transport);
@@ -833,29 +833,29 @@ impl<T: BoundedTransport> CompletedSharedLoading<T> {
         };
         match result {
             WriteResult::Pending => {
-                if let Some(attempt) = &mut self.core.last_write_attempt {
+                if let Some(attempt) = &mut core.last_write_attempt {
                     attempt.outcome = WriteOutcome::Pending;
                 }
             }
             WriteResult::Bytes(count) => {
                 if count == 0 || count > offered {
                     output.fault = true;
-                    if let Some(attempt) = &mut self.core.last_write_attempt {
+                    if let Some(attempt) = &mut core.last_write_attempt {
                         attempt.outcome = WriteOutcome::Unknown;
                     }
                     return Err(DiagnosticError::InvalidCount);
                 }
-                self.core.offset += count;
-                self.core.bytes += count;
-                if self.core.offset == self.core.output.len() {
-                    self.core.frames += 1;
+                core.offset += count;
+                core.bytes += count;
+                if core.offset == core.output.len() {
+                    core.frames += 1;
                 }
-                if let Some(attempt) = &mut self.core.last_write_attempt {
+                if let Some(attempt) = &mut core.last_write_attempt {
                     attempt.outcome = WriteOutcome::Bytes(count);
                 }
             }
         }
-        if Instant::now() >= self.core.active_deadline() {
+        if Instant::now() >= core.active_deadline() {
             return Err(DiagnosticError::Expired);
         }
         Ok(match result {
