@@ -1,6 +1,6 @@
 {
-  "source": "866de41aabcb1557c27bd57cb6c29b77f53ca77e",
-  "tree": "760a1f63e3bd10fda247ee9ba0a94cf9e94a3497",
+  "source": "2109be06eed398005761006f23fcf5f82882564d",
+  "tree": "3ae5a392ad3edfb44f57c25dd9883d7ba5f6f6f2",
   "entries": [
     {
       "path": ".dockerignore",
@@ -1600,7 +1600,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/controlled_resident_loop.rs",
-      "sha256": "327241a24e7991e9730c8a6d59b0470d1eac49b7c333e5e0d49c44a3f2376574"
+      "sha256": "432f2d4d1a6d68578e5db1bb8576b3afba76792604282d58e86f0287507bb8c4"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/dev_config.rs",
@@ -1640,7 +1640,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/lib.rs",
-      "sha256": "e24fdab0de4cebba2f467810c9b379c1173025b4f7805c64476a68ee5ce25f83"
+      "sha256": "d20909051dd591c4164d77fd365a66a05d611bb73387f9d5d6cdf1ab97e9af18"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/main.rs",
@@ -1752,7 +1752,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/survival_session.rs",
-      "sha256": "c673da5d067978cc964987eacf6740112623e4cddb7923eb452deb5e9e2ca482"
+      "sha256": "cc0aae0a077845059798c22bed9cf36060bf48e2b4dd65a017a7865ecc570bbd"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/tool_projection_identity_tests.rs",
