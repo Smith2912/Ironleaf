@@ -2,7 +2,7 @@
 name: Ironleaf receipt Play recovery qualification
 on:
   push:
-    branches: [codex/actions-shared-items-233f-20261109]
+    branches: [codex/actions-shared-items-7800-20261109]
 permissions:
   contents: read
 concurrency:
@@ -28,7 +28,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 233fb56e38a537c3e8ce4744892c48957d40f49f
+          ref: 7800980057c8c51ac709924b05119afb831d6f88
           path: source
           fetch-depth: 1
           persist-credentials: false
@@ -47,7 +47,7 @@ jobs:
           import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '6e04bce5e0628a7565b451dae91954bc23b43119c7f5492807b656a9f7e70f56'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '7d8bb52dbf5436a1759ec667447875e4ce492a48f441feca52b02740c1887d6c'
           os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
           runpy.run_path(str(p), run_name='__main__')
           PYTHON
