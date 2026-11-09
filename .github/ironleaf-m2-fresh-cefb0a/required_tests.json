@@ -60,7 +60,12 @@
       "test_native_cases_mock.NativeDomainTests.test_provider_archive_alias_and_version_cannot_be_header_only",
       "test_native_cases_mock.NativeDomainTests.test_native_profile_cannot_accept_default_receipt",
       "test_native_cases_mock.NativeDomainTests.test_nested_python_child_records_identity_exit_and_pipe_closure",
-      "test_native_cases_mock.NativeDomainTests.test_native_orchestration_preserves_domains_before_final_strict_failure"
+      "test_native_cases_mock.NativeDomainTests.test_native_orchestration_preserves_domains_before_final_strict_failure",
+      "test_native_cases_mock.SealDiagnosticTests.test_role_caps_boundaries_and_safe_failure_text",
+      "test_native_cases_mock.SealDiagnosticTests.test_initial_refusal_precedes_read_and_closes_fd",
+      "test_native_cases_mock.SealDiagnosticTests.test_success_metadata_and_remaining_snapshot_guards_unchanged",
+      "test_native_cases_mock.SealDiagnosticTests.test_nine_provider_callers_and_system_tool_route",
+      "test_native_cases_mock.SealDiagnosticTests.test_failure_keeps_receipt_schema_and_never_publishes_seal"
     ],
     "entry_launch": false,
     "native_randomness": "fixed offline inputs with native randomness",

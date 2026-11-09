@@ -37,6 +37,11 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    'test_native_cases_mock.SealDiagnosticTests.test_role_caps_boundaries_and_safe_failure_text',
+    'test_native_cases_mock.SealDiagnosticTests.test_initial_refusal_precedes_read_and_closes_fd',
+    'test_native_cases_mock.SealDiagnosticTests.test_success_metadata_and_remaining_snapshot_guards_unchanged',
+    'test_native_cases_mock.SealDiagnosticTests.test_nine_provider_callers_and_system_tool_route',
+    'test_native_cases_mock.SealDiagnosticTests.test_failure_keeps_receipt_schema_and_never_publishes_seal',
     'test_native_cases_mock.NativeDomainTests.test_manifest_matrix_and_exact_ignored_scope',
     'test_native_cases_mock.NativeDomainTests.test_loader_pid_path_init_and_unknown_grammar_refuse',
     'test_native_cases_mock.NativeDomainTests.test_dedicated_transport_cannot_be_forged_by_child_text',

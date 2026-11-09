@@ -76,6 +76,139 @@ def provider_sample():
                            for name in ("libcrypto", "libssl")}}
 
 
+class SealDiagnosticTests(unittest.TestCase):
+    def test_role_caps_boundaries_and_safe_failure_text(self):
+        expected = {
+            "libcrypto_image": (256*1024**2, "openssl/lib/libcrypto.so.3"),
+            "libssl_image": (256*1024**2, "openssl/lib/libssl.so.3"),
+            "openssl_header": (1024**2, "openssl/include/openssl/opensslv.h"),
+            "openssl_archive": (54000000, "openssl-3.5.9.tar.gz"),
+            "openssl_makefile": (4*1024**2, "openssl-3.5.9/Makefile"),
+            "openssl_configdata": (4*1024**2, "openssl-3.5.9/configdata.pm"),
+            "tool_gcc": (256*1024**2, "gcc"), "tool_cc": (256*1024**2, "cc"),
+            "tool_make": (256*1024**2, "make"),
+        }
+        self.assertEqual(native.PROVIDER_SEAL_ROLES, expected)
+        for role, (limit, leaf) in expected.items():
+            native.check_sealed_file_start(SimpleNamespace(st_mode=0o100600, st_size=limit), limit, role)
+            for mode, kind in ((0o100600, "regular"), (0o040700, "directory"),
+                               (0o010600, "fifo"), (0o140600, "socket"),
+                               (0o020600, "character"), (0o060600, "block"),
+                               (0o120777, "symlink"), (0, "other")):
+                for size in (limit+1, 2**64-1, 2**64, -1):
+                    if kind == "regular" and size == -1:
+                        continue
+                    info = SimpleNamespace(st_mode=mode, st_size=size)
+                    with self.assertRaises(ValueError) as caught:
+                        native.check_sealed_file_start(info, limit, role)
+                    message = str(caught.exception)
+                    self.assertLessEqual(len(message.encode("ascii")), 240)
+                    self.assertEqual(json.loads(message), {
+                        "role": role, "predicate": "initial_size_exceeds_limit" if kind == "regular" else "nonregular",
+                        "kind": kind, "size": size if 0 <= size < 2**64 else None,
+                        "limit": limit, "leaf": leaf})
+                    with self.assertRaisesRegex(ValueError, "^") as repeated:
+                        native.check_sealed_file_start(info, limit, role)
+                    self.assertEqual(str(repeated.exception), message)
+        info = SimpleNamespace(st_mode=0o040700, st_size=0)
+        for role in ("/private/secret\nprose", [], 7):
+            with self.assertRaisesRegex(ValueError, "^invalid provider seal role$"):
+                native.check_sealed_file_start(info, native.MIB, role)
+        with self.assertRaisesRegex(ValueError, "^invalid provider seal limit$"):
+            native.check_sealed_file_start(info, native.MIB+1, "openssl_header")
+        with self.assertRaisesRegex(ValueError, "^invalid sealed file$"):
+            native.check_sealed_file_start(info, native.MIB)
+
+    @contextlib.contextmanager
+    def descriptor_model(self, info, chunks=(), last=None, path_info=None):
+        # Synthetic FD only; no library/compiler is opened or executed.
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(native, "no_link_parents", side_effect=lambda p,r: Path(p)))
+            stack.enter_context(mock.patch.object(os, "O_NOFOLLOW", 0x20000, create=True))
+            stack.enter_context(mock.patch.object(os, "O_NONBLOCK", 0x800, create=True))
+            opened = stack.enter_context(mock.patch.object(os, "open", return_value=91))
+            stack.enter_context(mock.patch.object(os, "fstat", side_effect=[info, last or info]))
+            read = stack.enter_context(mock.patch.object(os, "read", side_effect=list(chunks)))
+            stack.enter_context(mock.patch.object(os, "lstat", return_value=path_info or info))
+            closed = stack.enter_context(mock.patch.object(os, "close"))
+            yield opened, read, closed
+
+    def test_initial_refusal_precedes_read_and_closes_fd(self):
+        for mode, size, predicate in ((0o040700, 0, "nonregular"),
+                                      (0o100600, native.MIB+1, "initial_size_exceeds_limit")):
+            with self.descriptor_model(SimpleNamespace(st_mode=mode, st_size=size)) as (opened, read, closed):
+                with self.assertRaises(ValueError) as caught:
+                    native.snapshot("/private/secret", "/private", native.MIB, role="openssl_header")
+                self.assertEqual(json.loads(str(caught.exception))["predicate"], predicate)
+                self.assertNotIn("private", str(caught.exception))
+                read.assert_not_called(); closed.assert_called_once_with(91)
+                self.assertEqual(opened.call_args.args[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    def test_success_metadata_and_remaining_snapshot_guards_unchanged(self):
+        info = SimpleNamespace(st_mode=0o100600, st_size=4, st_dev=1, st_ino=2,
+                               st_mtime_ns=3, st_ctime_ns=4)
+        for role in (None, "openssl_header"):
+            with self.descriptor_model(info, (b"data", b"")) as (_, read, closed):
+                value = native.snapshot("safe-leaf", ".", native.MIB, role=role)
+                self.assertEqual(value, {"path": "safe-leaf", "dev": 1, "ino": 2, "size": 4,
+                    "mtime_ns": 3, "ctime_ns": 4, "mode": 0o100600,
+                    "sha256": hashlib.sha256(b"data").hexdigest()})
+                self.assertEqual(read.call_args_list[0].args, (91, native.MIB))
+                closed.assert_called_once_with(91)
+        replaced = SimpleNamespace(**dict(vars(info), st_ino=9))
+        changed = SimpleNamespace(**dict(vars(info), st_ctime_ns=9))
+        for chunks, last, path_info, message in (
+            ((b"data!",), info, info, "sealed file cap"),
+            ((b"data", b""), changed, info, "sealed file changed"),
+            ((b"data", b""), info, replaced, "sealed path replacement")):
+            with self.descriptor_model(info, chunks, last, path_info) as (_, _, closed):
+                with self.assertRaisesRegex(ValueError, "^"+message+"$"):
+                    native.snapshot("safe-leaf", ".", 4 if message == "sealed file cap" else native.MIB,
+                                    role=None if message == "sealed file cap" else "openssl_header")
+                closed.assert_called_once_with(91)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "path escapes owned root"):
+                native.no_link_parents(Path(tmp).parent/"outside", tmp)
+
+    def test_nine_provider_callers_and_system_tool_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)/"owned"; base.mkdir()
+            system = Path(tmp)/"system"; system.mkdir()
+            tool = system/"modeled-tool"; tool.write_bytes(b"model only")
+            original_lstat = os.lstat
+            link = SimpleNamespace(st_mode=0o120777, st_dev=1, st_ino=2, st_mtime_ns=3, st_ctime_ns=4)
+            calls = []
+            def sealed(path, root, maximum=256*native.MIB, *, role=None):
+                calls.append((Path(path), Path(root), maximum, role))
+                return {"path": str(path), "sha256": native.ARCHIVE_SHA}
+            def lstat(path, *args, **kwargs):
+                return link if str(path).endswith(("libcrypto.so", "libssl.so")) else original_lstat(path,*args,**kwargs)
+            with mock.patch.object(native, "snapshot", side_effect=sealed), mock.patch.object(os, "lstat", side_effect=lstat), mock.patch.object(os, "readlink", side_effect=lambda p:Path(p).name+".3"), mock.patch.object(native.shutil, "which", return_value=str(tool)), mock.patch.object(Path, "read_bytes", return_value=b"OpenSSL 3.5.9"):
+                value = native.provider_snapshot(base)
+            self.assertEqual([c[3] for c in calls], list(native.PROVIDER_SEAL_ROLES))
+            for path, root, limit, role in calls:
+                self.assertEqual(limit, native.PROVIDER_SEAL_ROLES[role][0])
+                self.assertEqual(root, system.resolve() if role.startswith("tool_") else base)
+                self.assertEqual(path, tool.resolve() if role.startswith("tool_") else base/native.PROVIDER_SEAL_ROLES[role][1])
+            self.assertEqual(set(value), {"schema", "archive", "header", "libraries", "build_lineage", "available_build_tools", "configure", "version_evidence"})
+
+    def test_failure_keeps_receipt_schema_and_never_publishes_seal(self):
+        with self.assertRaises(ValueError) as caught:
+            native.check_sealed_file_start(SimpleNamespace(st_mode=0o100600, st_size=4*native.MIB+1), 4*native.MIB, "openssl_makefile")
+        message = str(caught.exception)
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(native, "provider_snapshot", side_effect=ValueError(message)):
+                with self.assertRaisesRegex(ValueError, "initial_size_exceeds_limit"):
+                    native.seal_provider(tmp)
+            self.assertFalse((Path(tmp)/"evidence/native_provider.json").exists())
+        saved = {"status": "FAIL", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
+                 "events": [], "failure": {"type": "ValueError", "phase": "native-install:provider-seal", "message": message}}
+        result = parse_native_settlement(encode_settlement(saved, "d"*64, True))
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(result["final"]["failure_message"], message)
+        self.assertEqual(result["final"]["failure_phase"], "native-install:provider-seal")
+
+
 class NativeDomainTests(unittest.TestCase):
     def modeled_evidence(self, entry=False):
         """Canned JSON/libtest/loader bytes only; no executable exists or runs."""
@@ -232,7 +365,7 @@ class NativeDomainTests(unittest.TestCase):
             original_lstat=os.lstat
             def lstat(path,*args,**kwargs):
                 return link if str(path).endswith(("libcrypto.so","libssl.so")) else original_lstat(path,*args,**kwargs)
-            def sealed(path,*args):
+            def sealed(path,*args,**kwargs):
                 return {"path":str(path),"sha256":native.ARCHIVE_SHA if str(path).endswith(".tar.gz") else "a"*64}
             def target(path):return Path(path).name+".3"
             with mock.patch.object(native,"snapshot",side_effect=sealed),mock.patch.object(native.os,"lstat",side_effect=lstat),mock.patch.object(native.os,"readlink",side_effect=target),mock.patch.object(native.shutil,"which",return_value=str(tool)),mock.patch.object(Path,"read_bytes",return_value=b"OpenSSL 3.5.9 header model"):
@@ -241,7 +374,7 @@ class NativeDomainTests(unittest.TestCase):
                     with self.assertRaises(ValueError):native.provider_snapshot(base)
                 with mock.patch.object(Path,"read_bytes",return_value=b"OpenSSL 3.0 header"):
                     with self.assertRaises(ValueError):native.provider_snapshot(base)
-                with mock.patch.object(native,"snapshot",side_effect=lambda path,*args:dict(sealed(path),sha256="b"*64)):
+                with mock.patch.object(native,"snapshot",side_effect=lambda path,*args,**kwargs:dict(sealed(path),sha256="b"*64)):
                     with self.assertRaises(ValueError):native.provider_snapshot(base)
 
     def test_native_profile_cannot_accept_default_receipt(self):

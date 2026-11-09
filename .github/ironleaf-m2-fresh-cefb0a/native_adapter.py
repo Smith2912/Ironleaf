@@ -76,12 +76,52 @@ def no_link_parents(path, root):
     return path
 
 
-def snapshot(path, root, maximum=256*MIB):
+# Static labels only: never derive failure text from a path or provider bytes.
+PROVIDER_SEAL_ROLES = {
+    "libcrypto_image": (256*MIB, "openssl/lib/libcrypto.so.3"),
+    "libssl_image": (256*MIB, "openssl/lib/libssl.so.3"),
+    "openssl_header": (MIB, "openssl/include/openssl/opensslv.h"),
+    "openssl_archive": (54000000, "openssl-3.5.9.tar.gz"),
+    "openssl_makefile": (4*MIB, "openssl-3.5.9/Makefile"),
+    "openssl_configdata": (4*MIB, "openssl-3.5.9/configdata.pm"),
+    "tool_gcc": (256*MIB, "gcc"),
+    "tool_cc": (256*MIB, "cc"),
+    "tool_make": (256*MIB, "make"),
+}
+
+
+def check_sealed_file_start(info, maximum, role=None):
+    if role is not None:
+        require(type(role) is str and role in PROVIDER_SEAL_ROLES,
+                "invalid provider seal role")
+        require(type(maximum) is int and maximum == PROVIDER_SEAL_ROLES[role][0],
+                "invalid provider seal limit")
+    predicate = ("nonregular" if not stat.S_ISREG(info.st_mode) else
+                 "initial_size_exceeds_limit" if info.st_size > maximum else None)
+    if predicate is None:
+        return
+    if role is None:
+        raise ValueError("invalid sealed file")
+    kind = next((name for check, name in (
+        (stat.S_ISREG, "regular"), (stat.S_ISDIR, "directory"),
+        (stat.S_ISFIFO, "fifo"), (stat.S_ISSOCK, "socket"),
+        (stat.S_ISCHR, "character"), (stat.S_ISBLK, "block"),
+        (stat.S_ISLNK, "symlink")) if check(info.st_mode)), "other")
+    # fstat sizes fit signed 64 bits; also bound synthetic/unexpected values.
+    size = info.st_size if type(info.st_size) is int and 0 <= info.st_size < 2**64 else None
+    message = canonical({"role": role, "predicate": predicate, "kind": kind,
+                         "size": size, "limit": maximum,
+                         "leaf": PROVIDER_SEAL_ROLES[role][1]})
+    require(len(message.encode("ascii")) <= 240, "provider seal diagnostic cap")
+    raise ValueError(message)
+
+
+def snapshot(path, root, maximum=256*MIB, *, role=None):
     path = no_link_parents(path, root)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         first = os.fstat(fd)
-        require(stat.S_ISREG(first.st_mode) and first.st_size <= maximum, "invalid sealed file")
+        check_sealed_file_start(first, maximum, role)
         digest = hashlib.sha256()
         total = 0
         while True:
@@ -103,23 +143,25 @@ def provider_snapshot(base):
     files = {}
     for name in ("libcrypto", "libssl"):
         real = base / "openssl/lib" / (name + ".so.3")
-        value = snapshot(real, base)
+        value = snapshot(real, base, role={"libcrypto": "libcrypto_image", "libssl": "libssl_image"}[name])
         alias = real.with_name(name + ".so")
         info = os.lstat(alias)
         require(stat.S_ISLNK(info.st_mode) and os.readlink(alias) == real.name, "unqualified library alias")
         value["alias"] = {"path": str(alias), "target": os.readlink(alias), "dev": info.st_dev, "ino": info.st_ino, "mtime_ns": info.st_mtime_ns, "ctime_ns": info.st_ctime_ns}
         files[name] = value
-    header = snapshot(base / "openssl/include/openssl/opensslv.h", base, MIB)
+    header = snapshot(base / "openssl/include/openssl/opensslv.h", base, MIB, role="openssl_header")
     require(b"OpenSSL 3.5.9" in Path(header["path"]).read_bytes(), "native header version")
-    archive = snapshot(base / "openssl-3.5.9.tar.gz", base, 54000000)
+    archive = snapshot(base / "openssl-3.5.9.tar.gz", base, 54000000, role="openssl_archive")
     require(archive["sha256"] == ARCHIVE_SHA, "native archive provenance")
-    lineage = {name: snapshot(base / "openssl-3.5.9" / name, base, 4*MIB) for name in ("Makefile", "configdata.pm")}
+    lineage = {name: snapshot(base / "openssl-3.5.9" / name, base, 4*MIB,
+                             role={"Makefile": "openssl_makefile", "configdata.pm": "openssl_configdata"}[name])
+               for name in ("Makefile", "configdata.pm")}
     tools = {}
     for name in ("gcc", "cc", "make"):
         target = shutil.which(name)
         require(target, "native build tool unavailable")
         real = Path(target).resolve(strict=True)
-        tools[name] = snapshot(real, real.parent)
+        tools[name] = snapshot(real, real.parent, role={"gcc": "tool_gcc", "cc": "tool_cc", "make": "tool_make"}[name])
     return {"schema": "ironleaf-owned-provider-v1", "archive": archive, "header": header, "libraries": files, "build_lineage": lineage, "available_build_tools": tools, "configure": "linux-x86_64 shared no-afalgeng --libdir=lib", "version_evidence": "header/source lineage, not an independent runtime version call"}
 
 

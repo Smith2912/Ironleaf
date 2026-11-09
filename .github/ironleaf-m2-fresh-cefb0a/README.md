@@ -49,3 +49,25 @@ All subprocesses stay inside the existing watchdog's owned session/group. Nested
 The old default20 receipt parser remains separate from explicit parse_native_settlement's9-phase profile. A default baseline PASS cannot be reported as native delta PASS. Any final strict failure makes overall FAIL while saved/logged native domain results remain distinctly classified. Exact1514 source bookends and provider seals are required even after failure. No artifact upload: bounded job logs retain raw evidence for ROOT's later one-download custody.
 
 Before cloud: independent QA actual-diff review,ROOT exact committed-byte33-bundle->manifest->launcher->workflow audit,fresh included compute/private destination/storage/headroom checks and one sole observer admission. Source inventory/focused78/product branches and other owners/caches are untouched. The four holds remain reference runs,deployment,live saves,factory activation; real Minecraft/account launch and actual C lifecycle are not in this delta.
+
+
+Provider seal diagnostics v2 preserve all nine existing snapshot caps: library
+images and resolved gcc/cc/make tools 256 MiB each, header 1 MiB, archive
+54,000,000 bytes, Makefile/configdata.pm 4 MiB each. Each existing caller supplies
+one fixed internal role. Only the initial nonregular/size refusal changes text:
+canonical ASCII JSON (at most 240 bytes) reports role, predicate, kind, bounded
+size, limit and a static leaf/tool label. No arbitrary path or contents are
+included. The ValueError and settlement schema, successful snapshot metadata,
+NOFOLLOW, containment, FD closure, read cap, hash, inode, alias and replacement
+checks remain unchanged. Tools still use their resolved parent as their root.
+
+Actual run 42614938398 reached provider sealing after installation and failed
+with `invalid sealed file`; it did not identify the role, kind or size. This
+patch improves that missing evidence and does not identify or repair a runtime
+input, raise a cap, add a phase or establish native/entry acceptance. The prior
+100 Linux model PASS is reused for untouched behavior. Five diagnostic models
+and affected provider/pin/launcher models are the bounded local check; Windows
+POSIX skips are not Linux acceptance. A new native attempt requires ROOT's
+fresh reviewed admission and free sole-provider capacity. Reference runs,
+deployment, live saves and factory activation remain held; all existing time,
+storage, source and strict-native-last failure contracts remain in force.
