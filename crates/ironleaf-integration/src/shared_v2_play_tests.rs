@@ -212,7 +212,9 @@ fn actual_busy_shared_queue_preserves_staged_ground_and_observer_pending() -> Re
 // physical write completion, authentication, a client result or native parity.
 #[cfg(all(unix, feature = "shared-snapshot-renderer"))]
 mod actual_model {
-    use super::super::super::bundle_integration_tests::model_play_fixture;
+    use super::super::super::bundle_integration_tests::{
+        model_play_fixture, model_play_fixture_collectible,
+    };
     use super::*;
     fn drain(
         owner: &mut SharedAlphaOwner,
@@ -398,73 +400,89 @@ mod actual_model {
     #[test]
     fn actual_two_ready_pending_finish_completes_only_at_earned_tick_and_keeps_mass()
     -> Result<(), String> {
-        let (_root, mut owner, mut permits, bindings) = model_play_fixture(2)?;
-        let (first, second) = permits.split_at_mut(1);
-        let player = first[0].as_mut().ok_or("first actual permit")?;
-        let observer = second[0].as_mut().ok_or("second actual permit")?;
-        let before = owner.snapshot().map_err(show)?;
-        let request = PlayerAction {
-            action: 0,
-            packed_position: ironleaf_java::packed_position::pack(1, 0, 0).map_err(show)?,
-            face: 1,
-            sequence: 1,
-        };
-        assert_eq!(
-            owner
-                .apply_v2_dig(player, &[&*observer], request, &bindings)
-                .map_err(show)?,
-            SharedDigOutcome::Started
-        );
-        assert_eq!(
-            owner
-                .apply_v2_dig(
-                    player,
-                    &[&*observer],
-                    PlayerAction {
-                        action: 3,
-                        sequence: 2,
-                        ..request
-                    },
-                    &bindings
-                )
-                .map_err(show)?,
-            SharedDigOutcome::Pending
-        );
-        assert!(
-            owner
-                .service_v2_pending_harvest(player, &[&*observer], &bindings)
-                .map_err(show)?
-                .is_none()
-        );
-        for _ in 0..3 {
-            step(&mut owner, &[&*player, &*observer])?;
-            drain(&mut owner, player)?;
-            drain(&mut owner, observer)?;
+        for collectible in [true, false] {
+            let (_root, mut owner, mut permits, bindings) =
+                model_play_fixture_collectible(2, collectible)?;
+            let (first, second) = permits.split_at_mut(1);
+            let player = first[0].as_mut().ok_or("first actual permit")?;
+            let observer = second[0].as_mut().ok_or("second actual permit")?;
+            let before = owner.snapshot().map_err(show)?;
+            let request = PlayerAction {
+                action: 0,
+                packed_position: ironleaf_java::packed_position::pack(1, 0, 0).map_err(show)?,
+                face: 1,
+                sequence: 1,
+            };
+            assert_eq!(
+                owner
+                    .apply_v2_dig(player, &[&*observer], request, &bindings)
+                    .map_err(show)?,
+                SharedDigOutcome::Started
+            );
+            assert_eq!(
+                owner
+                    .apply_v2_dig(
+                        player,
+                        &[&*observer],
+                        PlayerAction {
+                            action: 3,
+                            sequence: 2,
+                            ..request
+                        },
+                        &bindings
+                    )
+                    .map_err(show)?,
+                SharedDigOutcome::Pending
+            );
+            assert!(
+                owner
+                    .service_v2_pending_harvest(player, &[&*observer], &bindings)
+                    .map_err(show)?
+                    .is_none()
+            );
+            for _ in 0..3 {
+                step(&mut owner, &[&*player, &*observer])?;
+                drain(&mut owner, player)?;
+                drain(&mut owner, observer)?;
+            }
+            assert_eq!(
+                owner
+                    .service_v2_pending_harvest(player, &[&*observer], &bindings)
+                    .map_err(show)?,
+                Some(SharedDigOutcome::Harvested)
+            );
+            let after = owner.snapshot().map_err(show)?;
+            assert_eq!(after.ledger.source, before.ledger.source);
+            if collectible {
+                assert_eq!(after.ledger.destroyed, before.ledger.destroyed);
+            } else {
+                assert_eq!(after.ledger.destroyed.wood, before.ledger.destroyed.wood);
+                assert_eq!(
+                    after.ledger.destroyed.stone,
+                    before.ledger.destroyed.stone + 1
+                );
+            }
+            assert_eq!(after.ledger.tools, before.ledger.tools);
+            assert_eq!(owner.ground.total_count(), u64::from(collectible));
+            assert_eq!(
+                owner
+                    .world
+                    .block(ironleaf_model::BlockPos { x: 1, y: 0, z: 0 })
+                    .map_err(show)?,
+                owner.profile.states[0]
+            );
+            if collectible {
+                assert!(owner.ground.items()[0].available_at > owner.ground.tick());
+            } else {
+                assert!(owner.ground.items().is_empty());
+            }
+            assert!(
+                owner
+                    .apply_v2_dig(player, &[&*observer], request, &bindings)
+                    .is_err()
+            );
+            assert_eq!(owner.ground.total_count(), u64::from(collectible));
         }
-        assert_eq!(
-            owner
-                .service_v2_pending_harvest(player, &[&*observer], &bindings)
-                .map_err(show)?,
-            Some(SharedDigOutcome::Harvested)
-        );
-        let after = owner.snapshot().map_err(show)?;
-        assert_eq!(after.ledger.source, before.ledger.source);
-        assert_eq!(after.ledger.destroyed, before.ledger.destroyed);
-        assert_eq!(owner.ground.total_count(), 1);
-        assert_eq!(
-            owner
-                .world
-                .block(ironleaf_model::BlockPos { x: 1, y: 0, z: 0 })
-                .map_err(show)?,
-            owner.profile.states[0]
-        );
-        assert!(owner.ground.items()[0].available_at > owner.ground.tick());
-        assert!(
-            owner
-                .apply_v2_dig(player, &[&*observer], request, &bindings)
-                .is_err()
-        );
-        assert_eq!(owner.ground.total_count(), 1);
         Ok(())
     }
 }

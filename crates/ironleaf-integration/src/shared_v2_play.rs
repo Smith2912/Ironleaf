@@ -1510,7 +1510,7 @@ impl SharedAlphaOwner {
             .mining_policy
             .ok_or(SharedPlayError::Target)?;
         let profile = policy.profile();
-        let state = self
+        let block_state = self
             .world
             .block(target)
             .map_err(|_| SharedPlayError::Target)?;
@@ -1532,7 +1532,7 @@ impl SharedAlphaOwner {
             .stage_changed(
                 ironleaf_sim::BlockCommand {
                     position: target,
-                    expected: state,
+                    expected: block_state,
                     replacement: profile.states()[0],
                 },
                 MAX_WORLD_ENTRIES,
@@ -1588,29 +1588,31 @@ impl SharedAlphaOwner {
         let proof = match mining.outcome() {
             Ok(Some(proof)) => proof,
             Ok(None) => {
-                let peer = player.peer.as_mut().ok_or(SharedPlayError::Target)?;
-                let (_, limits) = peer.publication_limits();
-                let plan = crate::peer_publication::PacketPlan::motion_tick(None, None, limits)
-                    .map_err(|_| SharedPlayError::Target)?;
-                let reservation = peer
-                    .prepare_shared_publication(permit.generation(), plan)
-                    .map_err(|_| SharedPlayError::Owner(SharedOperationError::Busy))?;
-                let _known = mining.commit();
-                drop(reservation);
+                {
+                    let peer = player.peer.as_mut().ok_or(SharedPlayError::Target)?;
+                    let (_, limits) = peer.publication_limits();
+                    let plan = crate::peer_publication::PacketPlan::motion_tick(None, None, limits)
+                        .map_err(|_| SharedPlayError::Target)?;
+                    let _reservation =
+                        peer.prepare_shared_publication(permit.generation(), plan)
+                            .map_err(|_| SharedPlayError::Owner(SharedOperationError::Busy))?;
+                    let _known = mining.commit();
+                }
                 self.finish_v2_play_transaction(fence)
                     .map_err(SharedPlayError::Owner)?;
                 return Ok(SharedDigOutcome::Pending);
             }
             Err(reason) => {
-                let peer = player.peer.as_mut().ok_or(SharedPlayError::Target)?;
-                let (_, limits) = peer.publication_limits();
-                let plan = crate::peer_publication::PacketPlan::motion_tick(None, None, limits)
-                    .map_err(|_| SharedPlayError::Target)?;
-                let reservation = peer
-                    .prepare_shared_publication(permit.generation(), plan)
-                    .map_err(|_| SharedPlayError::Owner(SharedOperationError::Busy))?;
-                let _known = mining.commit();
-                drop(reservation);
+                {
+                    let peer = player.peer.as_mut().ok_or(SharedPlayError::Target)?;
+                    let (_, limits) = peer.publication_limits();
+                    let plan = crate::peer_publication::PacketPlan::motion_tick(None, None, limits)
+                        .map_err(|_| SharedPlayError::Target)?;
+                    let _reservation =
+                        peer.prepare_shared_publication(permit.generation(), plan)
+                            .map_err(|_| SharedPlayError::Owner(SharedOperationError::Busy))?;
+                    let _known = mining.commit();
+                }
                 self.finish_v2_play_transaction(fence)
                     .map_err(SharedPlayError::Owner)?;
                 return Ok(SharedDigOutcome::Refused(reason));
@@ -1644,7 +1646,11 @@ impl SharedAlphaOwner {
         let mut lost = if binding.cell.collectible() {
             ironleaf_storage::survival_record::MaterialUnits::default()
         } else {
-            profile.block_units(state)
+            let units = profile.block_units(block_state);
+            ironleaf_storage::survival_record::MaterialUnits {
+                wood: units.wood,
+                stone: units.stone,
+            }
         };
         if let Some(held) = proof.attempt().held().filter(|held| held.wear().is_some()) {
             let wear = held.wear().ok_or(SharedPlayError::Target)?;

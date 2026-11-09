@@ -11,6 +11,21 @@ pub(super) fn model_play_fixture(
     ),
     String,
 > {
+    model_play_fixture_collectible(ready, true)
+}
+
+pub(super) fn model_play_fixture_collectible(
+    ready: usize,
+    collectible: bool,
+) -> Result<
+    (
+        PathBuf,
+        SharedAlphaOwner,
+        [Option<SharedResidentPermit>; 2],
+        crate::survival_projection::FiniteSurvivalBindings,
+    ),
+    String,
+> {
     if !(1..=2).contains(&ready) {
         return Err("fixture ready count".into());
     }
@@ -25,11 +40,21 @@ pub(super) fn model_play_fixture(
     saved.record.playable.actors.entries[0].inventory[1] = Some(value);
     let bindings =
         guarded_initial_plan_tests::bindings(&saved, [201, 202, 203, 204, 205, 206, 207])?;
-    let (mut owner, issuer) = SharedAlphaOwner::resume_v2_loading(
-        bridge_v2_bundle(&root, saved.clone())?,
-        shared_motion_policy(&saved)?,
-    )
-    .map_err(|_| "resume")?;
+    let base_policy = shared_motion_policy(&saved)?;
+    let policy = if collectible {
+        base_policy
+    } else {
+        use crate::fractional_survival::{
+            ControlledBreakability, ControlledMiningCell, ControlledMiningPolicy,
+        };
+        let cell = ControlledMiningCell::new(ControlledBreakability::Break, false, 2, 3, 0)
+            .map_err(|e| format!("{e:?}"))?;
+        ControlledMiningPolicy::new(base_policy.profile(), [[cell; 4]; 5], 10, 40)
+            .map_err(|e| format!("{e:?}"))?
+    };
+    let (mut owner, issuer) =
+        SharedAlphaOwner::resume_v2_loading(bridge_v2_bundle(&root, saved.clone())?, policy)
+            .map_err(|_| "resume")?;
     let mut handles = [None, None];
     for (index, target) in handles.iter_mut().enumerate() {
         *target = Some(
