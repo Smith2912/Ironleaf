@@ -1,6 +1,6 @@
 {
-  "source": "ec4eb50ab570db7760f60020149a957d80979e9f",
-  "tree": "f4ce38a634acf060d8b3d930a76ea336ea2ed192",
+  "source": "674043cbfb89c6238b58a631eec067ed730e46de",
+  "tree": "82840e2b92ba81835c554b85f77708d6ee745da5",
   "entries": [
     {
       "path": ".dockerignore",
@@ -568,7 +568,7 @@
     },
     {
       "path": "crates/ironleaf-integration/src/peer_publication.rs",
-      "sha256": "b10537c35fd8326d0dfe535098e62e3a0cdc18e9e7209c1b8bb66daf251c2792"
+      "sha256": "48bb04bda278d02ab1fa3c30117810b3bd16293f97643c6a0638b972a1063d7f"
     },
     {
       "path": "crates/ironleaf-integration/src/placement.rs",
@@ -704,7 +704,7 @@
     },
     {
       "path": "crates/ironleaf-integration/src/shared_model_api.rs",
-      "sha256": "e9d599afa0a1f11b76a8154eee700010b11b6ca91feff1dbc6df993cbdc09bdf"
+      "sha256": "3b79698b6bec8a43daf91eaac562de06f38ca87336ac34fb7a08379778eec5ae"
     },
     {
       "path": "crates/ironleaf-integration/src/shared_motion.rs",
@@ -1656,7 +1656,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/launch.rs",
-      "sha256": "03f8e4de0c3c2305b9ef4c48d323e181174a262483fb231fb4f33454dedddd16"
+      "sha256": "7d8339fa1f5fd5b591f210defdb512c067f3aac937d3d1d93143b8d4fbd86a8f"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/lib.rs",
@@ -1740,7 +1740,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_loop.rs",
-      "sha256": "96465b16218655755bc5af634c8bec46ce1440c9402821d7f5bbdf1ebbd631b5"
+      "sha256": "80de8e098a6c0843d6695beb76ec37afa97bf7e706cfe98a77032d7756f8696f"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_loop_borrowed_tests.rs",
@@ -1756,15 +1756,15 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/shared_alpha_worker.rs",
-      "sha256": "683eb71a555b47e25ff8fc429852b6709992e6e7625e7c36199fde3ad255412c"
+      "sha256": "6fdb1b05dc3157215cb8a3fc8abd07aa4fe26bbb3b1c30568e3fb106f150fbc0"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/shared_config_terminal.rs",
-      "sha256": "26a3995007930720ec6825f54c8ea6047f63f5b08c90fbfa33b1dfc89acc836e"
+      "sha256": "2f785a9501e3abdaa679b2b3a99d44948eae0ed93051b587349655c370bb726b"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/shared_frontend.rs",
-      "sha256": "3f924eb7c805db9cad5424380420b22925fc130dfe09661b92d7e6939476785c"
+      "sha256": "e0e645b2cd7bb62275344f03bdd4074d52c9e6f119bba1b0b0f7da911a2c98f2"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/shared_play_terminal.rs",
@@ -4656,7 +4656,7 @@
     },
     {
       "path": "scratch/cipher-cutover-candidate/src/policy.rs",
-      "sha256": "f7e3e4e1d1ebf003deaaac7232dd8fdfaeaf80a25b6ca443d26ae2503e845be9"
+      "sha256": "be4765ad564174df6e78a738b82aa2bc04528bdc754180a38f87854f630a733f"
     },
     {
       "path": "scratch/http-candidate/Cargo.lock",

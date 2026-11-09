@@ -2,7 +2,7 @@
 name: Ironleaf phase storage component qualification
 on:
   push:
-    branches: [codex/actions-shared-policy-caller-20261109]
+    branches: [codex/actions-shared-context-bindings-20261109]
 permissions:
   contents: read
 concurrency:
@@ -28,7 +28,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: ec4eb50ab570db7760f60020149a957d80979e9f
+          ref: 674043cbfb89c6238b58a631eec067ed730e46de
           path: source
           fetch-depth: 1
           persist-credentials: false
@@ -47,7 +47,7 @@ jobs:
           import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '76e8a0bdf398368ea7c26e8381b8d0c31fa866f2ec4477357327d8a6310f3299'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '8f83c0f36d84fcad502b52848c9fe805824019fa2c126ffed65a417c53825582'
           os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
           runpy.run_path(str(p), run_name='__main__')
           PYTHON

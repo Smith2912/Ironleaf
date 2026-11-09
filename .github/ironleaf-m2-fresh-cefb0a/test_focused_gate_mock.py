@@ -120,11 +120,15 @@ class FocusedGateTests(unittest.TestCase):
   import copy
   profile=focused_adapter.NATIVE_STORAGE_PROFILE
   rows=json.loads(Path(__file__).with_name('focused_storage_cases.json').read_text())['cases']
-  self.assertEqual(len(rows),38);self.assertEqual(len(set(focused_adapter.NATIVE_STORAGE_CASES)),38)
-  raw=sample(rows);self.assertEqual(accept_focused(raw,rows,profile),38)
+  self.assertEqual(len(rows),42);self.assertEqual(len(set(focused_adapter.NATIVE_STORAGE_CASES)),42)
+  raw=sample(rows);self.assertEqual(accept_focused(raw,rows,profile),42)
   invalid=[[],rows[:-1],rows+[rows[0]],list(reversed(rows)),rows[:1]+[rows[0]]+rows[2:]]
   for field,value in [('manifest','../Cargo.toml'),('manifest','scratch/auth-admission-candidate/Cargo.toml'),('target',['--lib']),('target',['--lib','--features','shared-play']),('target',['--lib','--features','native-http','--ignored']),('exe','wrong'),('package','ironleaf-host'),('case','session_loop::admission_preparation_tests::stop_before_first_poll_retains_actual_input'),('ignored',True)]:
    bad=copy.deepcopy(rows);bad[0][field]=value;invalid.append(bad)
+  # Only exact final integration/default row is allowed; never movable authority.
+  bad=copy.deepcopy(rows);bad[0].update(package='ironleaf-integration',target=['--lib'],exe='ironleaf_integration');invalid.append(bad)
+  bad=copy.deepcopy(rows);bad[-1]['target']=['--lib','--features','native-http'];invalid.append(bad)
+  bad=copy.deepcopy(rows);bad[-1]['package']='ironleaf-playtest-host';invalid.append(bad)
   for bad in invalid:
    with self.subTest(rows=bad[:1]),self.assertRaises(InvalidLog):accept_focused(raw,bad,profile)
   for bad_profile in ('../focused_storage_cases.json','native-http',focused_adapter.ENTRY_PROFILE):
