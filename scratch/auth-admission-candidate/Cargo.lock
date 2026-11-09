@@ -567,6 +567,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironleaf-session-policy"
+version = "0.1.0"
+
+[[package]]
 name = "ironleaf-session-service-candidate"
 version = "0.0.0"
 dependencies = [
@@ -588,6 +592,7 @@ version = "0.1.0"
 dependencies = [
  "ironleaf-model",
  "ironleaf-nbt",
+ "ironleaf-sim",
  "ironleaf-wire",
  "ironleaf-world",
 ]
@@ -1703,6 +1708,3 @@ dependencies = [
  "quote",
  "syn 3.0.8",
 ]
-[[package]]
-name = "ironleaf-session-policy"
-version = "0.1.0"
