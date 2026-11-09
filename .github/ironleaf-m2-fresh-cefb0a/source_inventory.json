@@ -1,6 +1,6 @@
 {
-  "source": "01ff03521297d487c1bf751db348e340324d6a8d",
-  "tree": "612525f52220ac41eb5924d140975a1383854e36",
+  "source": "0285a89af26a6b3fdc8f8a16f7d1a6938167b6cc",
+  "tree": "258eea707decaddc221c19feba7f1422cc8b4467",
   "entries": [
     {
       "path": ".dockerignore",
@@ -4460,7 +4460,7 @@
     },
     {
       "path": "scratch/auth-admission-candidate/Cargo.lock",
-      "sha256": "15f895962e3dc85365d58b1af714cf59422883f7ff6372629d34afbae40f61cb"
+      "sha256": "b3a87a5f8b6fe11c396914a5932b3e85a1e42b5850ffbf72ee83731697be61e7"
     },
     {
       "path": "scratch/auth-admission-candidate/Cargo.toml",
