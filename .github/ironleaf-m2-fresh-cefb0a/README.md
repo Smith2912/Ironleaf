@@ -1,6 +1,6 @@
 # Shared items qualification control preparation
 
-Exact source 7800980057c8c51ac709924b05119afb831d6f88; tree 07720bb1e054a7f3a176e757520958ec78209f3f. Preparation only: ROOT owns staging, branch, publication and fresh job admission. No inherited admission or automatic retry.
+Exact source 9f7666fba86a1fa43e78919226dcaa87d0552199; tree 973d35c578125a69ed088fabbb6e61bff7c664f6. Preparation only: ROOT owns staging, branch, publication and fresh job admission. No inherited admission or automatic retry.
 
 Inventory: 1514 exact source blobs. All 56 reviewed changed blobs match ROOT shared-items-v1/SOURCE_MANIFEST.json; all 71 embedded FILES pins match the inventory. All 66 prior pinned paths are retained, plus five new files. The 78 exact selected rows preserve all 59 prior package/manifest/feature/executable/name bindings and append 12 SURVIVAL renderer, two ROOT renderer and five ENTITIES default cases. Matrix: integration29 default +28 renderer, host14 shared-play, auth7 standalone default. Each must discover exactly one named case before exact single-thread execution. Ignored, failed, zero, extra or disordered selected cases refuse.
 
