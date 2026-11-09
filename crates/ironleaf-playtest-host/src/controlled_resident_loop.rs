@@ -137,7 +137,8 @@ mod retirement_identity_tests {
         }
         let (first, arm_a) = channel(Instant::now());
         let (second, arm_b) = channel(Instant::now());
-        let slot = Box::new(None);
+        let slot =
+            crate::session_pipeline::ConfigPhaseSlot::try_reserve().map_err(|_| "reserve")?;
         let original_slot = &*slot as *const _;
         let mut owner = ConfigOnlyResultSlot::<Script>::new(slot);
         assert!(std::ptr::eq(original_slot, &*owner.slot));
@@ -377,7 +378,7 @@ pub struct ConfigOnlyPreattached<'r, T: ironleaf_java::driver::BoundedTransport>
 /// This is not a delivery, authentication, readiness, or release receipt.
 #[must_use = "configuration-only custody remains unresolved"]
 pub struct ConfigOnlyResultSlot<'r, T: ironleaf_java::driver::BoundedTransport> {
-    pub(crate) slot: Box<Option<crate::session_pipeline::ConfigOnlyPhase<'r, T>>>,
+    pub(crate) slot: crate::session_pipeline::ConfigPhaseSlot<'r, T>,
     receiver: Option<ReleaseReceiver>,
     pair_conflict: bool,
 }
@@ -389,7 +390,7 @@ pub enum RetainedConfigPoll {
     Unavailable,
 }
 impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T> {
-    pub(crate) fn new(slot: Box<Option<crate::session_pipeline::ConfigOnlyPhase<'r, T>>>) -> Self {
+    pub(crate) fn new(slot: crate::session_pipeline::ConfigPhaseSlot<'r, T>) -> Self {
         Self {
             slot,
             receiver: None,
@@ -397,7 +398,7 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T>
         }
     }
     pub(crate) fn new_with_receiver(
-        slot: Box<Option<crate::session_pipeline::ConfigOnlyPhase<'r, T>>>,
+        slot: crate::session_pipeline::ConfigPhaseSlot<'r, T>,
         receiver: ReleaseReceiver,
     ) -> Self {
         Self {
@@ -425,9 +426,11 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T>
         let Some(receiver) = self.receiver.as_ref() else {
             return RetainedConfigPoll::Unavailable;
         };
-        let Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(state)) =
-            self.slot.as_mut().as_mut()
+        let Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(storage)) = self.slot.as_mut()
         else {
+            return RetainedConfigPoll::Unavailable;
+        };
+        let Some(state) = storage.get_mut() else {
             return RetainedConfigPoll::Unavailable;
         };
         if state.poll_error.is_some() {
@@ -452,9 +455,9 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T>
     pub fn configuration_error(
         &self,
     ) -> Option<&ironleaf_host::diagnostic_connection::DiagnosticError> {
-        match self.slot.as_ref().as_ref() {
-            Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(state)) => {
-                state.poll_error.as_ref()
+        match self.slot.as_ref() {
+            Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(storage)) => {
+                storage.get().and_then(|state| state.poll_error.as_ref())
             }
             _ => None,
         }
@@ -468,9 +471,11 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T>
         let Some(receiver) = self.receiver.as_ref() else {
             return false;
         };
-        let Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(state)) =
-            self.slot.as_mut().as_mut()
+        let Some(crate::session_pipeline::ConfigOnlyPhase::Prepared(storage)) = self.slot.as_mut()
         else {
+            return false;
+        };
+        let Some(state) = storage.get_mut() else {
             return false;
         };
         if !state.native.matches_configuration(&state.core)
@@ -634,10 +639,29 @@ pub(crate) async fn run_one_requested<'a, 'r>(
     purpose: crate::session_pipeline::ControlledPurpose,
 ) -> Result<ControlledResidentAttempt<'a, 'r>, ControlledResidentEntryError> {
     let resident_custody = crate::session_pipeline::NativeCustodyReservation::reserve();
-    let mut reservations = crate::session_pipeline::ControlledReservations::reserve_for(purpose);
+    let (receiver, arm) = channel(input.whole_deadline);
+    let phase = if purpose == crate::session_pipeline::ControlledPurpose::ConfigurationOnly {
+        match crate::session_pipeline::ConfigPhaseSlot::try_reserve() {
+            Ok(phase) => Some(phase),
+            Err(()) => {
+                return Err(ControlledResidentEntryError::Resident {
+                    custody: resident_custody.retain(ResidentEntryCustody {
+                        purpose,
+                        error: SessionError::Policy,
+                        _input: input,
+                        _arm: arm,
+                        _receiver: receiver,
+                    }),
+                });
+            }
+        }
+    } else {
+        None
+    };
+    let mut reservations =
+        crate::session_pipeline::ControlledReservations::reserve_for(purpose, phase);
     // This allocation remains in this outer owner while nested ACK work borrows it.
     let mut config_slot = reservations.take_config_slot();
-    let (receiver, arm) = channel(input.whole_deadline);
     if let Err(error) = resident.reserve_release_arm(&arm) {
         return Err(ControlledResidentEntryError::Resident {
             custody: resident_custody.retain(ResidentEntryCustody {

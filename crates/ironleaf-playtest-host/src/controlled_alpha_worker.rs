@@ -23,7 +23,7 @@ pub(crate) enum ControlledWorkerPreparation<'a, 'r> {
     Ready(ControlledAlphaWorker<'a, 'r>),
     Refused {
         input: Box<ControlledSocketInput>,
-        error: String,
+        error: std::borrow::Cow<'static, str>,
     },
 }
 

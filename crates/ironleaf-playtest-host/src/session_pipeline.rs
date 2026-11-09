@@ -46,6 +46,94 @@ mod connection_generation_tests {
     use super::*;
 
     #[test]
+    fn prepared_storage_is_bounded_and_returns_occupied_value() -> Result<(), &'static str> {
+        let mut slot = PreparedStorage::<u64>::try_reserve().map_err(|_| "reserve")?;
+        assert!(
+            slot.values
+                .capacity()
+                .checked_mul(std::mem::size_of::<u64>())
+                .is_some_and(|bytes| bytes <= MAX_PREPARED_STORAGE_BYTES)
+        );
+        let capacity = slot.values.capacity();
+        assert!(slot.get().is_none());
+        slot.insert(17).map_err(|_| "first insert")?;
+        assert_eq!(slot.insert(19), Err(19));
+        assert_eq!(slot.get(), Some(&17));
+        *slot.get_mut().ok_or("lost value")? = 23;
+        assert_eq!(slot.get(), Some(&23));
+        assert_eq!(slot.values.capacity(), capacity);
+        assert_eq!(slot.values.len(), 1);
+        assert!(PreparedStorage::<u64>::try_reserve_with_limit(7).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_slot_refuses_unreserved_and_taken_storage() -> Result<(), &'static str> {
+        struct Script;
+        impl CandidateTransport for Script {
+            fn read(&mut self, _: &mut [u8]) -> Result<ReadResult, TransportFault> {
+                Ok(ReadResult::Pending)
+            }
+            fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> {
+                Ok(WriteResult::Pending)
+            }
+        }
+        impl ironleaf_java::driver::BoundedTransport for Script {
+            fn begin_play(&mut self) -> Result<(), TransportFault> {
+                Ok(())
+            }
+            fn before_action(&mut self) -> Result<(), TransportFault> {
+                Ok(())
+            }
+        }
+        let mut slot = ConfigPhaseSlot::<'static, Script>::try_reserve().map_err(|_| "reserve")?;
+        assert!(slot.prepared_vacant());
+        assert!(ConfigPhaseSlot::<'static, Script>::try_reserve_with_limit(0).is_err());
+        let phase_bytes = slot
+            .phase
+            .capacity()
+            .checked_mul(std::mem::size_of::<Option<ConfigOnlyPhase<'static, Script>>>())
+            .ok_or("overflow")?;
+        let prepared_bytes = slot
+            .prepared
+            .as_ref()
+            .ok_or("missing storage")?
+            .values
+            .capacity()
+            .checked_mul(std::mem::size_of::<ConfigOnlyPreattached<'static, Script>>())
+            .ok_or("overflow")?;
+        assert!(
+            phase_bytes
+                .checked_add(prepared_bytes)
+                .is_some_and(|bytes| bytes <= MAX_PREPARED_STORAGE_BYTES)
+        );
+        let retained = slot.take_vacant_prepared().ok_or("missing storage")?;
+        assert!(!slot.prepared_vacant());
+        assert!(slot.take_vacant_prepared().is_none());
+        assert!(retained.get().is_none());
+        slot.prepared = Some(retained);
+        assert!(slot.prepared_vacant());
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_storage_cancel_and_refusal_do_not_grow_or_consume_value() -> Result<(), &'static str>
+    {
+        let mut storage = PreparedStorage::<u64>::try_reserve().map_err(|_| "reserve")?;
+        let capacity = storage.values.capacity();
+        // Cancellation before the handoff never inserts into the reserved slot.
+        assert!(storage.can_insert());
+        assert!(storage.get().is_none());
+        assert_eq!(storage.values.capacity(), capacity);
+        storage.insert(5).map_err(|_| "first insert")?;
+        assert!(!storage.can_insert());
+        assert_eq!(storage.insert(9), Err(9));
+        assert_eq!(storage.get(), Some(&5));
+        assert_eq!(storage.values.capacity(), capacity);
+        Ok(())
+    }
+
+    #[test]
     fn generation_never_wraps_or_reuses_after_exhaustion() -> Result<(), AdmissionError> {
         let counter = AtomicU64::new(u64::MAX - 1);
         assert_eq!(allocate_generation(&counter)?, u64::MAX - 1);
@@ -1053,15 +1141,116 @@ pub(crate) struct ConfigOnlyReservations<'a, 'r> {
     usage: CipherUsageWitness,
     failure: TransportFailureWitness,
 }
-pub(crate) type ConfigOnlyPhaseSlot<'a, 'r> =
-    Box<Option<ConfigOnlyPhase<'r, BoundedEncryptedTransport<'a>>>>;
+pub(crate) type ConfigOnlyPhaseSlot<'a, 'r> = ConfigPhaseSlot<'r, BoundedEncryptedTransport<'a>>;
+
+// Single pre-Hello reservation for the eventual Prepared owner. A full or
+// unavailable slot returns the value to its caller without growing the buffer.
+// This capacity is additional to the existing phase and native reservations.
+const MAX_PREPARED_STORAGE_BYTES: usize = 64 * 1024;
+pub(crate) struct PreparedStorage<T> {
+    values: Vec<T>,
+}
+impl<T> PreparedStorage<T> {
+    #[cfg(test)]
+    fn try_reserve() -> Result<Self, ()> {
+        Self::try_reserve_with_limit(MAX_PREPARED_STORAGE_BYTES)
+    }
+
+    fn try_reserve_with_limit(limit: usize) -> Result<Self, ()> {
+        let size = std::mem::size_of::<T>();
+        if size > limit {
+            return Err(());
+        }
+        let mut values = Vec::new();
+        values.try_reserve_exact(1).map_err(|_| ())?;
+        let bytes = values.capacity().checked_mul(size).ok_or(())?;
+        if bytes > limit {
+            return Err(());
+        }
+        Ok(Self { values })
+    }
+
+    fn can_insert(&self) -> bool {
+        self.values.is_empty() && self.values.capacity() > 0
+    }
+
+    #[cfg(test)]
+    fn insert(&mut self, value: T) -> Result<(), T> {
+        if !self.can_insert() {
+            return Err(value);
+        }
+        self.values.push(value);
+        Ok(())
+    }
+
+    pub(crate) fn get(&self) -> Option<&T> {
+        self.values.first()
+    }
+
+    pub(crate) fn get_mut(&mut self) -> Option<&mut T> {
+        self.values.first_mut()
+    }
+}
+
+pub(crate) struct ConfigPhaseSlot<'r, T: ironleaf_java::driver::BoundedTransport> {
+    phase: Vec<Option<ConfigOnlyPhase<'r, T>>>,
+    prepared: Option<PreparedStorage<ConfigOnlyPreattached<'r, T>>>,
+}
+impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigPhaseSlot<'r, T> {
+    pub(crate) fn try_reserve() -> Result<Self, ()> {
+        Self::try_reserve_with_limit(MAX_PREPARED_STORAGE_BYTES)
+    }
+    fn try_reserve_with_limit(limit: usize) -> Result<Self, ()> {
+        let mut phase = Vec::<Option<ConfigOnlyPhase<'r, T>>>::new();
+        phase.try_reserve_exact(1).map_err(|_| ())?;
+        let phase_bytes = phase
+            .capacity()
+            .checked_mul(std::mem::size_of::<Option<ConfigOnlyPhase<'r, T>>>())
+            .ok_or(())?;
+        let remaining = limit.checked_sub(phase_bytes).ok_or(())?;
+        let prepared =
+            PreparedStorage::<ConfigOnlyPreattached<'r, T>>::try_reserve_with_limit(remaining)?;
+        let prepared_bytes = prepared
+            .values
+            .capacity()
+            .checked_mul(std::mem::size_of::<ConfigOnlyPreattached<'r, T>>())
+            .ok_or(())?;
+        if phase_bytes.checked_add(prepared_bytes).ok_or(())? > limit {
+            return Err(());
+        }
+        phase.push(None);
+        Ok(Self {
+            phase,
+            prepared: Some(prepared),
+        })
+    }
+    pub(crate) fn prepared_vacant(&self) -> bool {
+        self.prepared
+            .as_ref()
+            .is_some_and(PreparedStorage::can_insert)
+    }
+    fn take_vacant_prepared(&mut self) -> Option<PreparedStorage<ConfigOnlyPreattached<'r, T>>> {
+        if !self.prepared_vacant() {
+            return None;
+        }
+        self.prepared.take()
+    }
+}
+impl<'r, T: ironleaf_java::driver::BoundedTransport> std::ops::Deref for ConfigPhaseSlot<'r, T> {
+    type Target = Option<ConfigOnlyPhase<'r, T>>;
+    fn deref(&self) -> &Self::Target {
+        &self.phase[0]
+    }
+}
+impl<'r, T: ironleaf_java::driver::BoundedTransport> std::ops::DerefMut for ConfigPhaseSlot<'r, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.phase[0]
+    }
+}
 
 /// Reserve the exact config-only native/host/ACK parts together, before I/O.
-pub(crate) fn reserve_config_only_parts<'a, 'r>() -> (
-    ConfigOnlyReservations<'a, 'r>,
-    Box<AckTransfer>,
-    ConfigOnlyPhaseSlot<'a, 'r>,
-) {
+pub(crate) fn reserve_config_only_parts<'a, 'r>()
+-> (ConfigOnlyReservations<'a, 'r>, Box<AckTransfer>) {
     let (writer, receiver) = native_output_custody::pair();
     let (fence, resolver) = ironleaf_host::diagnostic_connection::host_terminal_pair();
     (
@@ -1076,7 +1265,6 @@ pub(crate) fn reserve_config_only_parts<'a, 'r>() -> (
             failure: TransportFailureWitness::default(),
         },
         AckTransfer::vacant(),
-        Box::new(None),
     )
 }
 
@@ -1110,14 +1298,17 @@ impl<'a, 'r> ControlledReservations<'a, 'r> {
             arm_failure: crate::survival_session::ResidentArmFailureSlot::new(),
         }
     }
-    pub(crate) fn reserve_for(purpose: ControlledPurpose) -> Self {
+    pub(crate) fn reserve_for(
+        purpose: ControlledPurpose,
+        phase: Option<ConfigOnlyPhaseSlot<'a, 'r>>,
+    ) -> Self {
         let mut reservations = Self::reserve();
         if purpose == ControlledPurpose::ConfigurationOnly {
             let (writer, receiver) = native_output_custody::pair();
             let (fence, resolver) = ironleaf_host::diagnostic_connection::host_terminal_pair();
             reservations.config_only = Some(ConfigOnlyReservations {
                 host: ironleaf_host::diagnostic_connection::VacantFencedCore::reserve(),
-                owner: Some(Box::new(None)),
+                owner: phase,
                 writer,
                 receiver,
                 fence,
@@ -1321,7 +1512,7 @@ pub(crate) enum ConfigOnlyPhase<'r, T: ironleaf_java::driver::BoundedTransport> 
     AckPending(ConfigOnlyAckFailure<'r, T>),
     AckFailed(ConfigOnlyAckFailure<'r, T>),
     HostBuildFailed(ConfigOnlyHostBuildFailure<'r, T>),
-    Prepared(ConfigOnlyPreattached<'r, T>),
+    Prepared(PreparedStorage<ConfigOnlyPreattached<'r, T>>),
 }
 pub(crate) struct ConfigOnlyAckFailure<'r, T: ironleaf_java::driver::BoundedTransport> {
     ack_owner: NativeAckOwner<T>,
@@ -1519,6 +1710,9 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
     phase: &mut ConfigOnlyPhaseSlot<'a, 'r>,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
 ) -> Result<ConfigAckOutcome, AdmissionError> {
+    if !phase.prepared_vacant() {
+        return Err(AdmissionError::Refused);
+    }
     let auth_deadline = match phase.as_mut() {
         Some(ConfigOnlyPhase::AckPending(state)) if state.error.is_none() => state.auth_deadline,
         Some(ConfigOnlyPhase::AckPending(state)) => {
@@ -1649,6 +1843,12 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
             return Err(AdmissionError::Refused);
         }
     };
+    let Some(mut prepared_storage) = guard.phase.take_vacant_prepared() else {
+        state.taken = Some(native);
+        **guard.phase = Some(ConfigOnlyPhase::AckPending(state));
+        guard.settled = true;
+        return Err(AdmissionError::Refused);
+    };
     let NativeAckOwner {
         transport,
         transfer,
@@ -1673,8 +1873,8 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
         })
         .prepare();
     let (next_phase, outcome) = match host {
-        Ok(core) => (
-            ConfigOnlyPhase::Prepared(ConfigOnlyPreattached {
+        Ok(core) => {
+            prepared_storage.values.push(ConfigOnlyPreattached {
                 core,
                 native,
                 arm: state.arm,
@@ -1685,9 +1885,12 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
                 credits_cells: state.credits_cells,
                 credits_comparisons: state.credits_comparisons,
                 poll_error: None,
-            }),
-            ConfigAckOutcome::Prepared,
-        ),
+            });
+            (
+                ConfigOnlyPhase::Prepared(prepared_storage),
+                ConfigAckOutcome::Prepared,
+            )
+        }
         Err(host) => (
             ConfigOnlyPhase::HostBuildFailed(ConfigOnlyHostBuildFailure {
                 host,
@@ -2151,6 +2354,12 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
             credits_cells: credits.cells,
             credits_comparisons: credits.comparisons,
         }));
+        if !slot.prepared_vacant() {
+            if let Some(ConfigOnlyPhase::AckPending(state)) = slot.as_mut() {
+                state.error = Some(AdmissionError::Refused);
+            }
+            return Err(ControlledFinishFailure::ConfigurationCompleted);
+        }
         // All preparation touches the exact retained session and slot. A failed
         // observation remains in the outer slot; no default usage is created.
         let prepared = match slot.as_mut() {
@@ -2250,6 +2459,11 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
                 return Err(ControlledFinishFailure::ConfigurationCompleted);
             }
         };
+        let Some(mut prepared_storage) = slot.take_vacant_prepared() else {
+            state.taken = Some(native);
+            **slot = Some(ConfigOnlyPhase::AckPending(state));
+            return Err(ControlledFinishFailure::ConfigurationCompleted);
+        };
         let NativeAckOwner {
             transport,
             transfer,
@@ -2275,18 +2489,21 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
             })
             .prepare();
         **slot = Some(match host {
-            Ok(core) => ConfigOnlyPhase::Prepared(ConfigOnlyPreattached {
-                core,
-                native,
-                arm: state.arm,
-                resident: state.resident,
-                plan: state.plan,
-                login_frame: frame,
-                login_written: written,
-                credits_cells: state.credits_cells,
-                credits_comparisons: state.credits_comparisons,
-                poll_error: None,
-            }),
+            Ok(core) => {
+                prepared_storage.values.push(ConfigOnlyPreattached {
+                    core,
+                    native,
+                    arm: state.arm,
+                    resident: state.resident,
+                    plan: state.plan,
+                    login_frame: frame,
+                    login_written: written,
+                    credits_cells: state.credits_cells,
+                    credits_comparisons: state.credits_comparisons,
+                    poll_error: None,
+                });
+                ConfigOnlyPhase::Prepared(prepared_storage)
+            }
             Err(host) => ConfigOnlyPhase::HostBuildFailed(ConfigOnlyHostBuildFailure {
                 host,
                 native,
@@ -2994,6 +3211,32 @@ pub(crate) fn admission_category(error: AdmissionError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_ack_missing_storage_refuses_before_accessing_empty_phase() -> Result<(), &'static str>
+    {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        let mut slot = ConfigOnlyPhaseSlot::try_reserve().map_err(|_| "reserve")?;
+        let retained_storage = slot.prepared.take().ok_or("missing reservation")?;
+        let phase_address = &*slot as *const _;
+        {
+            let mut future = std::pin::pin!(drive_config_ack_phase(&mut slot, None));
+            assert!(matches!(
+                future
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Err(AdmissionError::Refused))
+            ));
+        }
+        assert!(std::ptr::eq(phase_address, &*slot));
+        assert!(slot.is_none());
+        assert!(retained_storage.get().is_none());
+        assert!(!slot.prepared_vacant());
+        Ok(())
+    }
 
     #[test]
     fn dropping_borrowed_partial_ack_future_retains_transfer_owner() -> Result<(), AdmissionError> {

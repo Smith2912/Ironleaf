@@ -256,9 +256,10 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
         whole_deadline: Instant,
         policy: ironleaf_session_policy::SessionPolicy,
         binding: crate::session_loop::ControlledPlanBinding,
+        phase: crate::session_pipeline::ConfigOnlyPhaseSlot<'a, 'r>,
     ) -> Self {
         let (receiver, arm) = crate::controlled_resident_loop::channel(whole_deadline);
-        let (reservations, ack, phase) = crate::session_pipeline::reserve_config_only_parts();
+        let (reservations, ack) = crate::session_pipeline::reserve_config_only_parts();
         Self {
             binding,
             resident_reservation: Some(ResidentReservationAvailable),
@@ -448,7 +449,7 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
                     self.arm = Some(arm);
                     return Err(AdmissionError::Refused);
                 };
-                if phase.is_some() {
+                if phase.is_some() || !phase.prepared_vacant() {
                     self.session = Some(session);
                     self.configuration = Some(configuration);
                     self.plan = Some(plan);
@@ -1213,10 +1214,7 @@ pub(crate) fn prepare_paired_shared_boxed<'a>(
         whole_deadline,
     });
     admission.binding = Some(binding.clone());
-    let (reservations, ack, unused_empty_phase) = session_pipeline::reserve_config_only_parts();
-    // This empty legacy allocation is discarded before any I/O; shared custody
-    // uses its own slot and never constructs a legacy resident or release arm.
-    drop(unused_empty_phase);
+    let (reservations, ack) = session_pipeline::reserve_config_only_parts();
     let admission = SharedCallerAdmission {
         source: admission,
         stop: stop.clone(),
@@ -1513,8 +1511,17 @@ pub(crate) enum PairedControlledPreparation<'a, 'r> {
     },
     Refused {
         input: Box<crate::session_pipeline::ControlledSocketInput>,
-        error: String,
+        error: std::borrow::Cow<'static, str>,
     },
+}
+fn reserve_before_input_split<I, R>(
+    input: I,
+    reserve: impl FnOnce() -> Result<R, ()>,
+) -> Result<(I, R), I> {
+    match reserve() {
+        Ok(reservation) => Ok((input, reservation)),
+        Err(()) => Err(input),
+    }
 }
 pub(crate) fn prepare_paired_controlled<'a, 'r>(
     input: crate::session_pipeline::ControlledSocketInput,
@@ -1531,8 +1538,23 @@ pub(crate) fn prepare_paired_controlled<'a, 'r>(
         &input.plan,
     ) {
         Ok(plan) => plan,
-        Err(error) => return PairedControlledPreparation::Refused { input, error },
+        Err(error) => {
+            return PairedControlledPreparation::Refused {
+                input,
+                error: std::borrow::Cow::Owned(error),
+            };
+        }
     };
+    let (input, phase) =
+        match reserve_before_input_split(input, session_pipeline::ConfigPhaseSlot::try_reserve) {
+            Ok(parts) => parts,
+            Err(input) => {
+                return PairedControlledPreparation::Refused {
+                    input,
+                    error: std::borrow::Cow::Borrowed("configuration storage reservation refused"),
+                };
+            }
+        };
     let crate::session_pipeline::ControlledSocketInput {
         stream,
         login,
@@ -1560,6 +1582,7 @@ pub(crate) fn prepare_paired_controlled<'a, 'r>(
         whole_deadline,
         policy,
         binding,
+        phase,
     );
     PairedControlledPreparation::Ready { admission, capsule }
 }
@@ -1684,6 +1707,20 @@ mod admission_preparation_tests {
     use super::*;
     use ironleaf_cipher_cutover_candidate::{CompressionPolicy, SessionPlan, StageSegments};
     use ironleaf_session_policy::SessionPolicy;
+
+    #[test]
+    fn prepared_reservation_failure_retains_exact_unsplit_input() -> Result<(), &'static str> {
+        let original = Box::new([3_u8, 5, 8]);
+        let pointer = &*original as *const _;
+        let retained = match reserve_before_input_split(original, || -> Result<(), ()> { Err(()) })
+        {
+            Err(input) => input,
+            Ok(_) => return Err("failed reservation accepted"),
+        };
+        assert!(std::ptr::eq(pointer, &*retained));
+        assert_eq!(*retained, [3, 5, 8]);
+        Ok(())
+    }
 
     fn metadata_plan(
         profile: SessionPolicy,
