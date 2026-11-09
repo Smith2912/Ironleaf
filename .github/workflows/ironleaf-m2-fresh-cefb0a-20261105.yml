@@ -1,8 +1,8 @@
 # Source-only candidate: do not publish or run without ROOT admission.
-name: Ironleaf receipt Play recovery qualification
+name: Ironleaf controlled entry source qualification
 on:
   push:
-    branches: [codex/actions-shared-items-872e-20261109]
+    branches: [codex/actions-entry-7fea-20261109]
 permissions:
   contents: read
 concurrency:
@@ -28,7 +28,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 872ea9d850a25fddd9195c31bd94c7e17f197349
+          ref: 7feaff4c387f7fa60843789e3419a0bb9b5b7f37
           path: source
           fetch-depth: 1
           persist-credentials: false
@@ -47,7 +47,7 @@ jobs:
           import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == '02b6442044d412cdf107cb39616b1160bf05172b62595847f508480baa881167'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '1f09eca05fda8261dc3bd2add94f2d1763f98129079050f32fb30098e545d091'
           os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
           runpy.run_path(str(p), run_name='__main__')
           PYTHON

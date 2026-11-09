@@ -4,7 +4,7 @@ from cargo_adapter import BEGIN as CBEGIN, END as CEND
 from log_acceptance import InvalidLog, accept, MAX_BYTES
 
 def accept_focused(raw, rows):
-    if not isinstance(raw,bytes) or len(raw)>MAX_BYTES or len(rows)!=78 or len({(r['exe'],r['case']) for r in rows})!=78:raise InvalidLog('invalid selection')
+    if not isinstance(raw,bytes) or len(raw)>MAX_BYTES or len(rows)!=13 or len({(r['exe'],r['case']) for r in rows})!=13:raise InvalidLog('invalid selection')
     try: validate_selection(rows)
     except (ValueError, KeyError, TypeError) as error: raise InvalidLog('invalid binding') from error
     if not raw.startswith(BEGIN) or not raw.endswith(END):raise InvalidLog('invalid sequence')

@@ -226,22 +226,20 @@ def discover(cmd, limit=1024*1024):
     return raw
 
 def validate_selection(rows):
-    if len(rows) != 78 or len({(r['exe'], r['case']) for r in rows}) != 78:
+    if len(rows) != 13 or len({(r['exe'], r['case']) for r in rows}) != 13:
         raise ValueError('invalid selection')
-    counts = [0, 0, 0, 0]
+    counts = [0, 0]
     for r in rows:
         if r['exe'] != r['package'].replace('-', '_'):
             raise ValueError('executable binding')
-        if r['package'] == 'ironleaf-integration' and r['manifest'] == 'Cargo.toml':
-            if r['target'] == ['--lib']: counts[0] += 1
-            elif r['target'] == ['--lib', '--features', 'shared-snapshot-renderer']: counts[1] += 1
-            else: raise ValueError('integration feature binding')
-        elif r['package'] == 'ironleaf-host' and r['manifest'] == 'Cargo.toml' and r['target'] == ['--lib', '--features', 'shared-play']:
-            counts[2] += 1
-        elif r['package'] == 'ironleaf-auth-admission-candidate' and r['manifest'] == 'scratch/auth-admission-candidate/Cargo.toml' and r['target'] == ['--lib']:
-            counts[3] += 1
-        else: raise ValueError('package manifest feature binding')
-    if counts != [29, 28, 14, 7]: raise ValueError('selection matrix')
+        if r['package'] == 'ironleaf-host' and r['manifest'] == 'Cargo.toml' and r['target'] == ['--lib', '--features', 'shared-play']:
+            counts[0] += 1
+        elif r['package'] == 'ironleaf-playtest-host' and r['manifest'] == 'Cargo.toml' and r['target'] == ['--lib']:
+            counts[1] += 1
+        else:
+            raise ValueError('package manifest feature binding')
+    if counts != [12, 1]:
+        raise ValueError('selection matrix')
 
 
 def main():

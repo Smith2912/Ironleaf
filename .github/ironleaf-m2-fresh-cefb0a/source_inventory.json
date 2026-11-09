@@ -1,6 +1,6 @@
 {
-  "source": "872ea9d850a25fddd9195c31bd94c7e17f197349",
-  "tree": "9328396e335fbf52a472963d58b5ce9c8c37d5fa",
+  "source": "7feaff4c387f7fa60843789e3419a0bb9b5b7f37",
+  "tree": "131888bb375bbf617414297f92fb5165c2422aa8",
   "entries": [
     {
       "path": ".dockerignore",
@@ -76,7 +76,7 @@
     },
     {
       "path": "crates/ironleaf-host/src/configuration_only_core_tests.rs",
-      "sha256": "3dfde0da1928b8a1c002c14c70244243fbb9089d14223f27fd6b09b7a0790626"
+      "sha256": "ef8d56abd24fe8ab25c2be5bd6218d0b79244752dd855aa4f66ab702def2f70b"
     },
     {
       "path": "crates/ironleaf-host/src/controlled_bootstrap_custody_tests.rs",
@@ -88,7 +88,7 @@
     },
     {
       "path": "crates/ironleaf-host/src/diagnostic_connection.rs",
-      "sha256": "3555b98b6ae5ddaefe329dae6c7b2514e5e5e5587df5905b5cc731ccd298ef19"
+      "sha256": "430ccdb622472be4ee8a8b8a0b026d5a61a0a267a9e64fa46f0b04af9449b94f"
     },
     {
       "path": "crates/ironleaf-host/src/gameplay_slice.rs",
@@ -1580,7 +1580,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/assembly.rs",
-      "sha256": "ba25db89d4ce6e9c1259556e52b466a8f541bab28b550ffe6c98a902eb0b8542"
+      "sha256": "5fa79010c33548c4673e773280907b006d74215d49b47bdbd0c93342e412c8c2"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/bin/ironleaf-dev-host.rs",
@@ -1740,7 +1740,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_loop.rs",
-      "sha256": "6bb3d31140bfe189c9b16e72705361f599a1b6c059785967ff4c4b3b83e4da7b"
+      "sha256": "33450b2b58bd23755bebf54eb47a68138d47bcb2684e10893648f2c5428d08e3"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_loop_borrowed_tests.rs",
@@ -1748,7 +1748,7 @@
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_pipeline.rs",
-      "sha256": "7e40af1a2742d5f557258257607fa6fa78c565d3f2e8f2ed05e86854d999664c"
+      "sha256": "5f489e94da57334c9f2c3affb427e117afebbdf822c27480653132b207408bce"
     },
     {
       "path": "crates/ironleaf-playtest-host/src/session_window.rs",

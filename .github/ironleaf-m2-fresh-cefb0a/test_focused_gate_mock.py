@@ -23,10 +23,10 @@ class FocusedGateTests(unittest.TestCase):
     with self.subTest(case=row['case'],result=replacement),self.assertRaises(InvalidLog):accept_focused(changed,ROWS)
  def test_package_manifest_feature_binding_is_exact(self):
   focused_adapter.validate_selection(ROWS)
-  for index,field,value in [(0,'manifest','../Cargo.toml'),(0,'manifest','scratch/auth-admission-candidate/Cargo.toml'),(0,'target',['--lib','--features','native-http']),(38,'manifest','scratch/auth-admission-candidate/Cargo.toml'),(52,'manifest','Cargo.toml'),(52,'target',['--lib','--features','native-http'])]:
+  for index,field,value in [(0,'manifest','../Cargo.toml'),(0,'manifest','scratch/auth-admission-candidate/Cargo.toml'),(0,'target',['--lib','--features','native-http']),(5,'manifest','scratch/auth-admission-candidate/Cargo.toml'),(12,'manifest','scratch/auth-admission-candidate/Cargo.toml'),(12,'target',['--lib','--features','native-http']),(12,'target',['--lib','--features','shared-play']),(12,'package','ironleaf-host'),(0,'target',['--lib'])]:
    rows=[dict(r) for r in ROWS];rows[index][field]=value
    with self.subTest(index=index,field=field),self.assertRaises(InvalidLog):accept_focused(sample(),rows)
- def test_exact_all(self):self.assertEqual(accept_focused(sample(),ROWS),78)
+ def test_exact_all(self):self.assertEqual(accept_focused(sample(),ROWS),13)
  def test_reject_missing_duplicate_and_wrong_executable(self):
   raw=sample(); name=ROWS[0]['case'].encode(); exe=ROWS[0]['exe'].encode()
   bad=[raw[:-1],raw.replace(name+b': test',b'missing: test',1),raw.replace(name+b': test',name+b': test\n'+name+b': test',1),raw.replace(exe+b'-abc123',b'wrong-abc123',1),raw.replace(b'... ok',b'... ignored',1),raw.replace(b'1 test, 0 benchmarks',b'0 tests, 0 benchmarks',1)]

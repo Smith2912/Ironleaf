@@ -1,791 +1,146 @@
 {
-  "source": "872ea9d850a25fddd9195c31bd94c7e17f197349",
-  "tree": "9328396e335fbf52a472963d58b5ce9c8c37d5fa",
+  "source": "7feaff4c387f7fa60843789e3419a0bb9b5b7f37",
+  "tree": "131888bb375bbf617414297f92fb5165c2422aa8",
   "cases": [
     {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::live_ground_conversion_preserves_order_wear_delay_and_refuses_bad_sequence",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::actual_v2_resume_owns_live_ground_and_preserves_immutable_baseline",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::ground_conversion_failure_precedes_owner_publication_without_changing_record",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::committed_epoch_tick_drop_and_commit_preserve_two_residents_and_dirty_baseline",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::committed_epoch_rejects_other_owner_and_unrecorded_component_mutation",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::epoch_overflow_and_capture_failure_leave_actual_ground_and_baseline_unchanged",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_motion_restores_both_exact_snapshots_without_unfreezing",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_motion_rejects_unmatched_grounding_without_partial_install",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_resume_retains_exact_record_and_refuses_mutation_and_checkpoint",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_reconstruction_preflight_refusal_keeps_original_bundle",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_reopened_store_remains_bound_to_the_resumed_owner",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_loading_peer_permit_validates_real_owner_and_unpublished_rollback",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_loading_handle_drop_retains_owner_permit_and_fence",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_cutover_hold_retains_both_peer_mutation_gates",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_initial_session_look_follows_exact_association_and_rollback",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::private_shared_drop_preview_preserves_live_custody_when_discarded",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::private_shared_drop_preserves_worn_tool_and_refuses_bad_extraction",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_initial_plan::tests::shared_join_advertises_configured_capacity_without_changing_legacy",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_initial_plan::tests::complete_order_keeps_actual_heads_distinct_and_all_nine_columns",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_initial_plan::tests::budget_refusal_is_atomic_at_exact_boundaries_and_overflow",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_initial_plan::tests::neighbor_yard_contains_eight_distinct_expected_columns",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_initial_plan::tests::ordering_evidence_distinguishes_located_and_unresolved_edges",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::guarded_initial_plan_tests::actual_two_peer_plans_have_ordered_heads_correction_and_nine_columns",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::guarded_initial_plan_tests::actual_guard_budget_credit_mapping_refusals_preserve_heads_and_correction",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::guarded_initial_plan_tests::dirty_epoch_guard_accepts_current_stamp_and_refuses_wrong_owner_stale_and_recovery",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_recovery_tests::actual_recovery_constructor_refusals_preserve_resumed_custody"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_checkpoint_tests::complete_v2_capture_uses_current_ground_and_actual_resident_ticks"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_checkpoint_tests::held_capture_commit_refuses_without_retirement_and_never_writes"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_checkpoint_tests::invalid_actual_ledger_or_resident_state_refuses_complete_capture"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_checkpoint_tests::v1_and_unrestored_v2_cannot_invent_complete_capture"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::shared_v2_play::tests::actual_pending_ack_refusals_and_drop_preserve_exact_owned_stamp"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::shared_v2_play::tests::actual_busy_shared_queue_preserves_staged_ground_and_observer_pending"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::actual_model_loading_receipt_ack_batch_loaded_gate_play"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::actual_model_retirement_checkpoint_reopens_complete_v2_state"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::v2_recovery_tests::actual_recovery_guard_has_three_exact_heads_and_twenty_five_frames"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::shared_v2_play::tests::actual_model::actual_ready_one_held_one_group_preparation_drop_is_atomic"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::shared_v2_play::tests::actual_model::actual_world_effect_queue_refusal_and_pending_observer_replacement_conserve"
-    },
-    {
-      "package": "ironleaf-integration",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::shared_v2_play::tests::actual_model::actual_two_ready_pending_finish_completes_only_at_earned_tick_and_keeps_mass"
-    },
-    {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::shared_actual_transfer_tests::actual_24_and_recovery_25_frame_producers_reach_same_core_model_activation"
+      "case": "diagnostic_connection::configuration_only_core_tests::digest_preflight_refusal_retains_fenced_inputs",
+      "manifest": "Cargo.toml"
     },
     {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::shared_actual_transfer_tests::actual_partial_then_unknown_output_retains_offset_fence_and_model"
+      "case": "diagnostic_connection::configuration_only_core_tests::digest_fenced_tests::digest_fenced_fragmented_reply_partial_writes_and_finish_ack",
+      "manifest": "Cargo.toml"
     },
     {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::shared_actual_transfer_tests::actual_completed_core_input_eof_and_malformed_are_sticky"
+      "case": "diagnostic_connection::configuration_only_core_tests::digest_fenced_tests::digest_fenced_reply_data_and_finish_mutations_refuse_before_data",
+      "manifest": "Cargo.toml"
     },
     {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::shared_actual_transfer_tests::actual_deadline_refuses_before_play_and_after_input_hook_without_more_reads"
+      "case": "diagnostic_connection::configuration_only_core_tests::digest_fenced_tests::digest_fenced_initial_mutation_refuses_before_output",
+      "manifest": "Cargo.toml"
     },
     {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::shared_actual_transfer_tests::actual_final_successful_write_crossing_deadline_retains_completion_without_play"
+      "case": "diagnostic_connection::configuration_only_core_tests::digest_fenced_tests::digest_fenced_deadline_and_bounds_retain_ownership",
+      "manifest": "Cargo.toml"
     },
     {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::shared_loading_transfer::tests::partial_writes_preserve_exact_frame_and_offset"
+      "case": "diagnostic_connection::configuration_only_core_tests::digest_fenced_tests::digest_fenced_expiration_after_partial_output_retains_prefix_and_transport",
+      "manifest": "Cargo.toml"
     },
     {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::shared_loading_transfer::tests::unknown_or_impossible_write_is_sticky_and_preserves_last_offset"
+      "case": "diagnostic_connection::configuration_only_core_tests::digest_fenced_tests::byte_guard_regression_fenced_matching_and_mismatch",
+      "manifest": "Cargo.toml"
     },
     {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::shared_loading_transfer::tests::handoff_refusal_preserves_owner_and_success_is_one_shot"
+      "case": "diagnostic_connection::configuration_digest_guard_tests::initial_mismatch_and_absent_preamble_never_write",
+      "manifest": "Cargo.toml"
     },
     {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "diagnostic_connection::shared_loading_transfer::tests::checked_close_retains_transport_on_refusal_and_drops_only_on_success"
+      "case": "diagnostic_connection::configuration_digest_guard_tests::matching_plan_fragmented_reply_and_partial_writes_reach_finish",
+      "manifest": "Cargo.toml"
     },
     {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "shared_play_ingress::tests::actual_codecs_route_movement_dig_place_selection_and_ack_without_mutation"
+      "case": "diagnostic_connection::configuration_digest_guard_tests::reply_bound_commitment_mutations_refuse_before_any_data",
+      "manifest": "Cargo.toml"
     },
     {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "shared_play_ingress::tests::loading_controls_remain_distinct_and_malformed_input_does_not_become_action"
+      "case": "diagnostic_connection::configuration_digest_guard_tests::malformed_and_truncated_actual_replies_never_expose_data",
+      "manifest": "Cargo.toml"
     },
     {
       "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
       "target": [
         "--lib",
         "--features",
         "shared-play"
       ],
       "exe": "ironleaf_host",
-      "case": "shared_play_ingress::tests::original_ingress_queue_failure_and_prep_retry_preserve_reports_look_and_controls"
+      "case": "diagnostic_connection::configuration_only_core_tests::core_preparation_retains_fence_and_exact_tail_without_io",
+      "manifest": "Cargo.toml"
     },
     {
-      "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-play"
-      ],
-      "exe": "ironleaf_host",
-      "case": "shared_play_ingress::tests::oversized_horizontal_and_unknown_height_request_real_correction_without_position_adoption"
-    },
-    {
-      "package": "ironleaf-host",
-      "manifest": "Cargo.toml",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-play"
-      ],
-      "exe": "ironleaf_host",
-      "case": "shared_loading::tests::actual_stage_failure_success_and_rollback_keep_custody"
-    },
-    {
-      "package": "ironleaf-auth-admission-candidate",
-      "manifest": "scratch/auth-admission-candidate/Cargo.toml",
+      "package": "ironleaf-playtest-host",
       "target": [
         "--lib"
       ],
-      "exe": "ironleaf_auth_admission_candidate",
-      "case": "listener_session::tests::explicit_retirement_is_exact_one_shot_and_drop_cannot_retire_reused_slot"
-    },
-    {
-      "package": "ironleaf-auth-admission-candidate",
-      "manifest": "scratch/auth-admission-candidate/Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_auth_admission_candidate",
-      "case": "listener_session::tests::checked_retirement_borrow_failure_keeps_capacity_and_poison_is_sticky"
-    },
-    {
-      "package": "ironleaf-auth-admission-candidate",
-      "manifest": "scratch/auth-admission-candidate/Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_auth_admission_candidate",
-      "case": "listener_session::tests::checked_stale_retirement_never_changes_current_slot_or_nonce"
-    },
-    {
-      "package": "ironleaf-auth-admission-candidate",
-      "manifest": "scratch/auth-admission-candidate/Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_auth_admission_candidate",
-      "case": "listener_session::tests::retirement_identity_distinguishes_listener_domains_with_same_counters"
-    },
-    {
-      "package": "ironleaf-auth-admission-candidate",
-      "manifest": "scratch/auth-admission-candidate/Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_auth_admission_candidate",
-      "case": "listener_session::tests::explicit_close_failure_quarantine_survives_outer_lease_drop"
-    },
-    {
-      "package": "ironleaf-auth-admission-candidate",
-      "manifest": "scratch/auth-admission-candidate/Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_auth_admission_candidate",
-      "case": "socket::checked_terminal_tests::cipher_eof_and_write_fault_retain_transport_only_under_opt_in"
-    },
-    {
-      "package": "ironleaf-auth-admission-candidate",
-      "manifest": "scratch/auth-admission-candidate/Cargo.toml",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_auth_admission_candidate",
-      "case": "socket::checked_terminal_tests::opt_in_does_not_change_budget_gate_or_legacy_prelude_cleanup"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::retained_visibility_stabilizes_across_ticks_then_pickup_commits_once",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::full_and_partial_storage_keep_exact_id_count_and_persisted_equation",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::repeated_zero_sequence_selected_controls_preserve_wear_noop_and_delay40",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::dropped_prepare_and_later_observer_refusal_retain_credit_model_and_retry",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::wrong_owner_stale_credit_and_wrong_finish_never_replay_item_effect",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::actual_pickup_rebases_valid_mining_without_refreshing_delayed_finish",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::worn_ground_pickup_survives_complete_v2_model_checkpoint_and_resume",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::actual_selected_drop_observer_refusal_and_abandon_preserve_all_custody",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::pending_correction_refuses_both_selected_controls_until_actual_ack",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::retained_recovery_menu_refuses_actual_drop_and_pickup_but_allows_ground_visibility",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::actual_item_consumers_refuse_stale_peer_generation_without_spending_credit",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::shared_items_model_tests::contested_partial_pickup_then_second_collector_preserves_same_ground_id",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::earned_item_credit_tests::actual_mint_roster_excludes_later_activation_but_includes_new_observer",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib",
-        "--features",
-        "shared-snapshot-renderer"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "shared_alpha_owner::bundle_integration_tests::earned_item_credit_tests::pending_credit_allows_actual_ack_and_completed_nonclock_epoch_before_service",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "peer_inventory::shared::item_publication_tests::positive_drop_guards_own_exact_spawn_and_initiator_inventory_only",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "peer_inventory::shared::item_publication_tests::actual_partial_and_full_pickup_keep_observer_inventory_private_and_collector_identity_exact",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "peer_inventory::shared::item_publication_tests::later_recipient_refusal_drops_all_prior_pickup_preparations_unchanged",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "peer_inventory::shared::item_publication_tests::retained_visibility_requires_owned_queue_and_refuses_stale_duplicate_collision_and_overflow",
-      "manifest": "Cargo.toml"
-    },
-    {
-      "package": "ironleaf-integration",
-      "target": [
-        "--lib"
-      ],
-      "exe": "ironleaf_integration",
-      "case": "peer_inventory::shared::item_publication_tests::item_inventory_codec_state_and_visibility_capacity_refusals_do_not_publish",
+      "exe": "ironleaf_playtest_host",
+      "case": "assembly::controlled_reservation_tests::supplied_preamble_order_limits_and_reservation",
       "manifest": "Cargo.toml"
     }
   ]
