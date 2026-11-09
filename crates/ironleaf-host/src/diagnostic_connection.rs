@@ -255,6 +255,7 @@ impl<'a, A> ClosedReleaseProof<'a, A> {
 pub struct GuardedConfigurationPlan {
     expected_offer: Vec<u8>,
     expected_data_and_finish: Vec<u8>,
+    digest: Option<DigestPlanV1>,
 }
 impl GuardedConfigurationPlan {
     /// Bounded transcript lengths for custody diagnostics, not qualification.
@@ -276,7 +277,31 @@ impl GuardedConfigurationPlan {
         Ok(Self {
             expected_offer,
             expected_data_and_finish,
+            digest: None,
         })
+    }
+
+    /// Carries an independently supplied commitment; it grants no authority.
+    pub fn from_digest(digest: DigestPlanV1) -> Self {
+        Self {
+            expected_offer: Vec::new(),
+            expected_data_and_finish: Vec::new(),
+            digest: Some(digest),
+        }
+    }
+
+    /// Check a digest plan before any configuration output; byte plans retain
+    /// their existing later comparison behavior.
+    pub fn preflight(&self, configuration: &ConfigurationExchange) -> Result<(), DiagnosticError> {
+        if let Some(digest) = &self.digest {
+            if !configuration
+                .compare_digest_pre_offer(digest)
+                .map_err(DiagnosticError::Configuration)?
+            {
+                return Err(DiagnosticError::ConfigurationPlanMismatch);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -630,6 +655,9 @@ impl<T: BoundedTransport> FilledFencedCore<T> {
             if state.plan.is_none() {
                 return Err(DiagnosticError::ConfigurationPlanUnavailable);
             }
+            if let Some(plan) = &state.plan {
+                plan.preflight(&state.configuration)?;
+            }
             state
                 .input
                 .try_reserve_exact(INPUT)
@@ -693,6 +721,13 @@ impl<T: BoundedTransport> FilledFencedCore<T> {
             output,
             control: _,
         } = state;
+        let (plan, digest_plan, configuration_plan_mode) = match plan {
+            Some(mut plan) => match plan.digest.take() {
+                Some(digest) => (None, Some(digest), ConfigurationPlanMode::DigestPending),
+                None => (Some(plan), None, ConfigurationPlanMode::GuardedPending),
+            },
+            None => (None, None, ConfigurationPlanMode::GuardedPending),
+        };
         let bytes = input.len();
         Ok(ConfigurationOnly {
             core: ConnectionCore {
@@ -714,8 +749,8 @@ impl<T: BoundedTransport> FilledFencedCore<T> {
                 terminal_fence: Some(fence),
                 configuration,
                 configuration_plan: plan,
-                digest_plan: None,
-                configuration_plan_mode: ConfigurationPlanMode::GuardedPending,
+                digest_plan,
+                configuration_plan_mode,
                 last_write_attempt: None,
                 input,
                 output,
@@ -1637,6 +1672,13 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
             if state.guarded && state.plan.is_none() {
                 return Err(DiagnosticError::ConfigurationPlanUnavailable);
             }
+            if state
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.digest.is_some())
+            {
+                return Err(DiagnosticError::ConfigurationPlanUnavailable);
+            }
             let bytes = state.tail.slice().ok_or(DiagnosticError::Budget)?;
             if bytes.len() > INPUT || bytes.len() > state.bootstrap.policy().io_bytes() {
                 return Err(DiagnosticError::Budget);
@@ -2001,6 +2043,12 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
         hooks: Option<SessionHooks<T>>,
         configuration_plan: Option<GuardedConfigurationPlan>,
     ) -> Result<Self, DiagnosticError> {
+        if configuration_plan
+            .as_ref()
+            .is_some_and(|plan| plan.digest.is_some())
+        {
+            return Err(DiagnosticError::ConfigurationPlanUnavailable);
+        }
         let now = Instant::now();
         let policy = bootstrap.policy();
         if deadline <= now || deadline.duration_since(now) > maximum_duration {

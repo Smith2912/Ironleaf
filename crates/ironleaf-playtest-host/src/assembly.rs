@@ -12,8 +12,9 @@ use ironleaf_integration::{
     survival_slice::initialize_survival_slice,
 };
 use ironleaf_java::{
-    configuration::ConfigurationLimits,
+    configuration::{ClientboundConfiguration, ConfigurationLimits, Identifiers},
     configuration_exchange::{ConfigurationExchange, ExchangeLimits},
+    configuration_frame::CandidateConfigurationPayload,
     configuration_nested::NestedLimits,
     gameplay::GameplayLimits,
     gameplay_inventory::InventoryLimits,
@@ -564,6 +565,25 @@ fn exchange() -> Result<ConfigurationExchange, String> {
     ConfigurationExchange::new_core_profile(exchange_limits()).map_err(show)
 }
 
+/// Construct the controlled-entry candidate from caller-owned preamble values.
+/// This supplies no qualification, identity, or factory authority. Connecting
+/// production entry awaits independently qualified preamble values and producer.
+pub fn controlled_exchange_with_preamble(
+    brand_payload: &[u8],
+    features: Identifiers<'_>,
+) -> Result<ConfigurationExchange, String> {
+    let mut limits = exchange_limits();
+    limits.maximum_plan_frames = 35;
+    let preamble = [
+        CandidateConfigurationPayload::Simple(ClientboundConfiguration::CustomPayload {
+            identifier: "minecraft:brand",
+            payload: brand_payload,
+        }),
+        CandidateConfigurationPayload::Simple(ClientboundConfiguration::Features(features)),
+    ];
+    ConfigurationExchange::new_core_profile_with_preamble(&preamble, limits).map_err(show)
+}
+
 #[cfg(any(test, feature = "native-http"))]
 fn fixed_bootstrap_reservation(
     configuration_bytes: usize,
@@ -951,6 +971,51 @@ mod controlled_reservation_tests {
     use super::*;
     use ironleaf_java::configuration_exchange::ExchangeOutputPlan;
     use ironleaf_session_policy::SessionPolicy;
+
+    #[test]
+    fn supplied_preamble_order_limits_and_reservation() -> Result<(), String> {
+        use ironleaf_wire::frame::decode_uncompressed;
+        let feature_bytes = [1, 1, b'f'];
+        let features = Identifiers::from_encoded(&feature_bytes, 64).map_err(show)?;
+        let candidate = controlled_exchange_with_preamble(&[4, b'f', b'a', b'k', b'e'], features)?;
+        let baseline = exchange()?;
+        let mut remaining = candidate.peek_output().ok_or("missing output")?;
+        let mut ids = Vec::new();
+        while !remaining.is_empty() {
+            let frame = decode_uncompressed(remaining, exchange_limits().frame)
+                .map_err(show)?
+                .ok_or("partial frame")?;
+            ids.push(frame.id);
+            remaining = &remaining[frame.consumed..];
+        }
+        assert_eq!(ids, [1, 13, 15]);
+        let out = candidate.output_plan();
+        let base = baseline.output_plan();
+        assert!(out.offer_bytes > base.offer_bytes);
+        assert_eq!(out.data_bytes, base.data_bytes);
+        assert_eq!(out.finish_bytes, base.finish_bytes);
+        assert_eq!(
+            out.total_bytes,
+            out.offer_bytes + out.data_bytes + out.finish_bytes
+        );
+        let updates = controlled_reservation_bounds(SessionPolicy::Railway60, 1, out)?;
+        let base_updates = controlled_reservation_bounds(SessionPolicy::Railway60, 1, base)?;
+        assert!(updates >= base_updates);
+        let features = Identifiers::from_encoded(&feature_bytes, 64).map_err(show)?;
+        assert!(controlled_exchange_with_preamble(&vec![0; 4097], features).is_err());
+        let features = Identifiers::from_encoded(&feature_bytes, 64).map_err(show)?;
+        let preamble = [
+            CandidateConfigurationPayload::Simple(ClientboundConfiguration::CustomPayload {
+                identifier: "minecraft:brand",
+                payload: &[0],
+            }),
+            CandidateConfigurationPayload::Simple(ClientboundConfiguration::Features(features)),
+        ];
+        let mut limits = exchange_limits();
+        limits.maximum_plan_frames = 34;
+        assert!(ConfigurationExchange::new_core_profile_with_preamble(&preamble, limits).is_err());
+        Ok(())
+    }
 
     fn output(offer_bytes: usize, data_bytes: usize, finish_bytes: usize) -> ExchangeOutputPlan {
         ExchangeOutputPlan {

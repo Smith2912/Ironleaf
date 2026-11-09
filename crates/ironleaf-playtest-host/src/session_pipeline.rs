@@ -2078,6 +2078,20 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
         Ok(value) => value,
         Err(error) => retain_pre_authority!(error),
     };
+    if expected_configuration.preflight(&configuration).is_err() {
+        let mut retained = retain_controlled_pre_authority(
+            configuration,
+            plan,
+            arm,
+            purpose,
+            AdmissionError::Mismatch,
+            credits,
+        );
+        retained.expected_configuration = Some(expected_configuration);
+        return Err(ControlledFinishFailure::PreAuthority(
+            preauthority.retain(retained),
+        ));
+    }
     if purpose == ControlledPurpose::ConfigurationOnly {
         let (reserved, slot, arm) = match (config_only, config_slot, arm) {
             (Some(reserved), Some(slot), Some(arm)) if slot.is_none() => (reserved, slot, arm),

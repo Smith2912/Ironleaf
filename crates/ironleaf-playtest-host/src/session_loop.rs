@@ -411,6 +411,9 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
         // Both existing qualified factories remain mandatory; no fallback IDs.
         let (_bindings, _wire) = crate::assembly::qualified_controlled_bindings()?;
         let expected = session_pipeline::qualified_controlled_configuration_plan()?;
+        expected
+            .preflight(self.configuration.as_ref().ok_or(AdmissionError::Refused)?)
+            .map_err(|_| AdmissionError::Mismatch)?;
         // The factories must not silently extend the original auth window.
         if stop.is_some_and(Cancellation::is_cancelled) {
             return Err(AdmissionError::Cancelled);
@@ -1417,6 +1420,9 @@ impl<'a> SharedConfigPreAuth<'a> {
         }
         let (_bindings, _wire) = crate::assembly::qualified_controlled_bindings()?;
         let expected = session_pipeline::qualified_controlled_configuration_plan()?;
+        expected
+            .preflight(self.configuration.as_ref().ok_or(AdmissionError::Refused)?)
+            .map_err(|_| AdmissionError::Mismatch)?;
         if self.stop.is_cancelled() {
             return Err(AdmissionError::Cancelled);
         }
