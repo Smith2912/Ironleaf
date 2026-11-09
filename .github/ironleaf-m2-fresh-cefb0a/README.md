@@ -1,6 +1,6 @@
 # Receipt, ACK, Play and recovery control preparation
 
-Exact source f90718eaa1858446613170c0bfd468f178074b40; tree bc0346c3c585eda094fec9cc3abe5133754da9d3. This is preparation only: ROOT owns Git staging, branch, publication and any job admission. No automatic retry or inherited admission.
+Exact source 86a2c355fdd774a3387e38178244bddffadffa62; tree 21e8ce3a803e603801af51beba2a62f1c3dfa122. This is preparation only: ROOT owns Git staging, branch, publication and any job admission. No automatic retry or inherited admission.
 
 Source inventory: 1509 exact Git blobs. All 51 reviewed changed blobs match the retained FINAL_COMMIT_SOURCE_MANIFEST.json; all 66 embedded FILES pins match source inventory, including standalone auth Cargo.toml and Cargo.lock. The 59 exact selected rows retain the prior 25 package/feature/executable/test bindings, plus 13 integration, 14 host (13 new plus affected legacy stage regression), and 7 pure auth cases. Matrix: integration24 default +14 renderer, host14 shared-play, auth7 standalone default. Each must discover exactly one named test before exact single-thread execution; ignored/failed/zero/extra/disordered cases refuse. The final successful write crossing deadline case remains selected. Tests model original owners and scripted transports; no real socket/client/reference execution or authentication/retirement acceptance is inferred.
 
