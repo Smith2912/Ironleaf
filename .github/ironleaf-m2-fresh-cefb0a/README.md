@@ -51,9 +51,9 @@ The old default20 receipt parser remains separate from explicit parse_native_set
 Before cloud: independent QA actual-diff review,ROOT exact committed-byte33-bundle->manifest->launcher->workflow audit,fresh included compute/private destination/storage/headroom checks and one sole observer admission. Source inventory/focused78/product branches and other owners/caches are untouched. The four holds remain reference runs,deployment,live saves,factory activation; real Minecraft/account launch and actual C lifecycle are not in this delta.
 
 
-Provider seal diagnostics v2 preserve all nine existing snapshot caps: library
+Provider seal diagnostics use bounded role-specific snapshot caps: library
 images and resolved gcc/cc/make tools 256 MiB each, header 1 MiB, archive
-54,000,000 bytes, Makefile/configdata.pm 4 MiB each. Each existing caller supplies
+54,000,000 bytes, Makefile 8 MiB and configdata.pm 4 MiB. Each existing caller supplies
 one fixed internal role. Only the initial nonregular/size refusal changes text:
 canonical ASCII JSON (at most 240 bytes) reports role, predicate, kind, bounded
 size, limit and a static leaf/tool label. No arbitrary path or contents are
@@ -62,12 +62,26 @@ NOFOLLOW, containment, FD closure, read cap, hash, inode, alias and replacement
 checks remain unchanged. Tools still use their resolved parent as their root.
 
 Actual run 42614938398 reached provider sealing after installation and failed
-with `invalid sealed file`; it did not identify the role, kind or size. This
-patch improves that missing evidence and does not identify or repair a runtime
-input, raise a cap, add a phase or establish native/entry acceptance. The prior
-100 Linux model PASS is reused for untouched behavior. Five diagnostic models
-and affected provider/pin/launcher models are the bounded local check; Windows
+with `invalid sealed file`; it did not identify the role, kind or size. The v2
+diagnostic-only patch improved that missing evidence without changing caps or
+establishing native/entry acceptance. Its five diagnostic models and affected
+provider/pin/launcher checks preceded the diagnostic run described below. Windows
 POSIX skips are not Linux acceptance. A new native attempt requires ROOT's
 fresh reviewed admission and free sole-provider capacity. Reference runs,
 deployment, live saves and factory activation remain held; all existing time,
 storage, source and strict-native-last failure contracts remain in force.
+
+
+Makefile bound repair v3 addresses the observed diagnostic run 42621291191:
+its generated regular Makefile was 6,835,666 bytes and exceeded the former
+4,194,304-byte inspection cap. Only the openssl_makefile role and its matching
+provider call site now permit up to 8,388,608 bytes. Configdata remains bounded
+at 4,194,304 bytes; every other role cap is unchanged. This finite inspection
+bound still requires full streaming hash/size/inode/replacement checks and does
+not grant a runtime or authentication exemption. No global time, disk, memory,
+phase, source, selected-case or evidence allowance changes. Models cover the
+observed size, the 8 MiB boundary and one-byte overflow, configdata over 4 MiB,
+nonregular refusal and the distinct actual provider call-site limits. Prior
+105 Linux model PASS remains separate from this changed-control qualification;
+all 17 native cases in that run were unrun. Runtime repair acceptance requires
+the next reviewed ROOT-admitted attempt; no retry is authorized by this patch.

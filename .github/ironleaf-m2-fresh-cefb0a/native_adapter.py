@@ -82,7 +82,7 @@ PROVIDER_SEAL_ROLES = {
     "libssl_image": (256*MIB, "openssl/lib/libssl.so.3"),
     "openssl_header": (MIB, "openssl/include/openssl/opensslv.h"),
     "openssl_archive": (54000000, "openssl-3.5.9.tar.gz"),
-    "openssl_makefile": (4*MIB, "openssl-3.5.9/Makefile"),
+    "openssl_makefile": (8*MIB, "openssl-3.5.9/Makefile"),
     "openssl_configdata": (4*MIB, "openssl-3.5.9/configdata.pm"),
     "tool_gcc": (256*MIB, "gcc"),
     "tool_cc": (256*MIB, "cc"),
@@ -153,7 +153,8 @@ def provider_snapshot(base):
     require(b"OpenSSL 3.5.9" in Path(header["path"]).read_bytes(), "native header version")
     archive = snapshot(base / "openssl-3.5.9.tar.gz", base, 54000000, role="openssl_archive")
     require(archive["sha256"] == ARCHIVE_SHA, "native archive provenance")
-    lineage = {name: snapshot(base / "openssl-3.5.9" / name, base, 4*MIB,
+    lineage = {name: snapshot(base / "openssl-3.5.9" / name, base,
+                             {"Makefile": 8*MIB, "configdata.pm": 4*MIB}[name],
                              role={"Makefile": "openssl_makefile", "configdata.pm": "openssl_configdata"}[name])
                for name in ("Makefile", "configdata.pm")}
     tools = {}

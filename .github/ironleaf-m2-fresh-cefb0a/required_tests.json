@@ -65,7 +65,8 @@
       "test_native_cases_mock.SealDiagnosticTests.test_initial_refusal_precedes_read_and_closes_fd",
       "test_native_cases_mock.SealDiagnosticTests.test_success_metadata_and_remaining_snapshot_guards_unchanged",
       "test_native_cases_mock.SealDiagnosticTests.test_nine_provider_callers_and_system_tool_route",
-      "test_native_cases_mock.SealDiagnosticTests.test_failure_keeps_receipt_schema_and_never_publishes_seal"
+      "test_native_cases_mock.SealDiagnosticTests.test_failure_keeps_receipt_schema_and_never_publishes_seal",
+      "test_native_cases_mock.SealDiagnosticTests.test_observed_makefile_bound_is_role_specific"
     ],
     "entry_launch": false,
     "native_randomness": "fixed offline inputs with native randomness",

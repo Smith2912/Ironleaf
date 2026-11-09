@@ -37,6 +37,7 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    'test_native_cases_mock.SealDiagnosticTests.test_observed_makefile_bound_is_role_specific',
     'test_native_cases_mock.SealDiagnosticTests.test_role_caps_boundaries_and_safe_failure_text',
     'test_native_cases_mock.SealDiagnosticTests.test_initial_refusal_precedes_read_and_closes_fd',
     'test_native_cases_mock.SealDiagnosticTests.test_success_metadata_and_remaining_snapshot_guards_unchanged',

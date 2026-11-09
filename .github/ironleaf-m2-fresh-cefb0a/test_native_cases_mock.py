@@ -83,7 +83,7 @@ class SealDiagnosticTests(unittest.TestCase):
             "libssl_image": (256*1024**2, "openssl/lib/libssl.so.3"),
             "openssl_header": (1024**2, "openssl/include/openssl/opensslv.h"),
             "openssl_archive": (54000000, "openssl-3.5.9.tar.gz"),
-            "openssl_makefile": (4*1024**2, "openssl-3.5.9/Makefile"),
+            "openssl_makefile": (8*1024**2, "openssl-3.5.9/Makefile"),
             "openssl_configdata": (4*1024**2, "openssl-3.5.9/configdata.pm"),
             "tool_gcc": (256*1024**2, "gcc"), "tool_cc": (256*1024**2, "cc"),
             "tool_make": (256*1024**2, "make"),
@@ -186,6 +186,8 @@ class SealDiagnosticTests(unittest.TestCase):
             with mock.patch.object(native, "snapshot", side_effect=sealed), mock.patch.object(os, "lstat", side_effect=lstat), mock.patch.object(os, "readlink", side_effect=lambda p:Path(p).name+".3"), mock.patch.object(native.shutil, "which", return_value=str(tool)), mock.patch.object(Path, "read_bytes", return_value=b"OpenSSL 3.5.9"):
                 value = native.provider_snapshot(base)
             self.assertEqual([c[3] for c in calls], list(native.PROVIDER_SEAL_ROLES))
+            self.assertEqual([(c[2], c[3]) for c in calls[4:6]],
+                             [(8*native.MIB, "openssl_makefile"), (4*native.MIB, "openssl_configdata")])
             for path, root, limit, role in calls:
                 self.assertEqual(limit, native.PROVIDER_SEAL_ROLES[role][0])
                 self.assertEqual(root, system.resolve() if role.startswith("tool_") else base)
@@ -194,7 +196,7 @@ class SealDiagnosticTests(unittest.TestCase):
 
     def test_failure_keeps_receipt_schema_and_never_publishes_seal(self):
         with self.assertRaises(ValueError) as caught:
-            native.check_sealed_file_start(SimpleNamespace(st_mode=0o100600, st_size=4*native.MIB+1), 4*native.MIB, "openssl_makefile")
+            native.check_sealed_file_start(SimpleNamespace(st_mode=0o100600, st_size=8*native.MIB+1), 8*native.MIB, "openssl_makefile")
         message = str(caught.exception)
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(native, "provider_snapshot", side_effect=ValueError(message)):
@@ -207,6 +209,26 @@ class SealDiagnosticTests(unittest.TestCase):
         self.assertEqual(result["status"], "FAIL")
         self.assertEqual(result["final"]["failure_message"], message)
         self.assertEqual(result["final"]["failure_phase"], "native-install:provider-seal")
+
+
+    def test_observed_makefile_bound_is_role_specific(self):
+        # Initial metadata check only: no multi-megabyte file or native execution.
+        observed = SimpleNamespace(st_mode=0o100600, st_size=6835666)
+        native.check_sealed_file_start(observed, 8*native.MIB, "openssl_makefile")
+        native.check_sealed_file_start(SimpleNamespace(st_mode=0o100600, st_size=8*native.MIB),
+                                       8*native.MIB, "openssl_makefile")
+        for role, limit, size in (("openssl_configdata", 4*native.MIB, 6835666),
+                                  ("openssl_configdata", 4*native.MIB, 4*native.MIB+1),
+                                  ("openssl_makefile", 8*native.MIB, 8*native.MIB+1)):
+            with self.assertRaises(ValueError) as caught:
+                native.check_sealed_file_start(SimpleNamespace(st_mode=0o100600, st_size=size), limit, role)
+            self.assertEqual(json.loads(str(caught.exception))["predicate"], "initial_size_exceeds_limit")
+        with self.assertRaisesRegex(ValueError, "^invalid provider seal limit$"):
+            native.check_sealed_file_start(observed, 8*native.MIB, "openssl_configdata")
+        with self.assertRaises(ValueError) as caught:
+            native.check_sealed_file_start(SimpleNamespace(st_mode=0o040700, st_size=6835666),
+                                           8*native.MIB, "openssl_makefile")
+        self.assertEqual(json.loads(str(caught.exception))["predicate"], "nonregular")
 
 
 class NativeDomainTests(unittest.TestCase):
