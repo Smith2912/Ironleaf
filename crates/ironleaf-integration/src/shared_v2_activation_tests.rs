@@ -1,31 +1,20 @@
 // Actual model producer against isolated stored V2. Frames and ACKs are
 // model-simulated; no native authentication, socket completion or client proof.
-pub(super) fn model_play_fixture(
-    ready: usize,
-) -> Result<
-    (
-        PathBuf,
-        SharedAlphaOwner,
-        [Option<SharedResidentPermit>; 2],
-        crate::survival_projection::FiniteSurvivalBindings,
-    ),
-    String,
-> {
+type ModelPlayFixture = (
+    PathBuf,
+    SharedAlphaOwner,
+    [Option<SharedResidentPermit>; 2],
+    crate::survival_projection::FiniteSurvivalBindings,
+);
+
+pub(super) fn model_play_fixture(ready: usize) -> Result<ModelPlayFixture, String> {
     model_play_fixture_collectible(ready, true)
 }
 
 pub(super) fn model_play_fixture_collectible(
     ready: usize,
     collectible: bool,
-) -> Result<
-    (
-        PathBuf,
-        SharedAlphaOwner,
-        [Option<SharedResidentPermit>; 2],
-        crate::survival_projection::FiniteSurvivalBindings,
-    ),
-    String,
-> {
+) -> Result<ModelPlayFixture, String> {
     if !(1..=2).contains(&ready) {
         return Err("fixture ready count".into());
     }

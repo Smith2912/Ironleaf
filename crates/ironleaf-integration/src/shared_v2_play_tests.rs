@@ -253,7 +253,7 @@ mod actual_model {
                 .map_err(show)?;
             assert!(staged.reports()[0].is_some());
             assert!(staged.reports()[1].is_none());
-            drop(staged.prepare_outputs([None; 2]).map_err(show)?);
+            let _publication = staged.prepare_outputs([None; 2]).map_err(show)?;
         }
         assert_eq!(owner.snapshot().map_err(show)?, before);
         assert!(owner.validate_committed_epoch(&epoch).is_ok());
