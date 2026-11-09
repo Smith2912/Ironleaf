@@ -436,6 +436,21 @@ class NativeDomainTests(unittest.TestCase):
             with mock.patch.object(Path, "read_bytes", return_value=json.dumps(changed).encode()):
                 with self.assertRaises(ValueError): native.cases_manifest()
 
+    def test_loader_phnum_ascii_padding_preserves_mapping_guards(self):
+        raw=loader_sample(); metadata=b"entry: 0x00  phdr: 0x02  phnum: 10"
+        expected=parse_loader_evidence(raw,42,"/owned/test-elf",provider_sample())
+        for count in (1,2,17):
+            padded=metadata.replace(b"phnum: 10",b"phnum:"+b" "*count+b"10")
+            self.assertEqual(parse_loader_evidence(raw.replace(metadata,padded),42,"/owned/test-elf",provider_sample()),expected)
+        for field in (b"phnum:10",b"phnum: +10",b"phnum: -10",b"phnum: 0xa",
+                      b"phnum: ",b"phnum:\t10",b"phnum: \t10",b"phnum: \xc2\xa010",b"phnum: 10 extra"):
+            malformed=metadata.replace(b"phnum: 10",field)
+            with self.subTest(field=field),self.assertRaises((InvalidLog,UnicodeError)):
+                parse_loader_evidence(raw.replace(metadata,malformed),42,"/owned/test-elf",provider_sample())
+        metadata_only=b" 42:\t"+metadata.replace(b"phnum: 10",b"phnum:                 11")+b"\n"
+        with self.assertRaisesRegex(InvalidLog,"loader map/init/fini or program completion missing"):
+            parse_loader_evidence(metadata_only,42,"/owned/test-elf",provider_sample())
+
     def test_loader_pid_path_init_and_unknown_grammar_refuse(self):
         raw = loader_sample(); provider = provider_sample()
         result = parse_loader_evidence(raw, 42, "/owned/test-elf", provider)

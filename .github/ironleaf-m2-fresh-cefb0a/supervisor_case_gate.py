@@ -37,6 +37,7 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    'test_native_cases_mock.NativeDomainTests.test_loader_phnum_ascii_padding_preserves_mapping_guards',
     'test_native_cases_mock.LoaderRetentionTests.test_static_loader_rejection_codes_and_bounded_context',
     'test_native_cases_mock.LoaderRetentionTests.test_rejected_loader_retains_exact_raw_and_no_acceptance',
     'test_native_cases_mock.LoaderRetentionTests.test_valid_loader_uses_identical_emitted_and_parsed_bytes',

@@ -71,7 +71,8 @@
       "test_native_cases_mock.LoaderRetentionTests.test_valid_loader_uses_identical_emitted_and_parsed_bytes",
       "test_native_cases_mock.LoaderRetentionTests.test_loader_custody_refuses_before_transport_and_diagnostic_is_static",
       "test_native_cases_mock.LoaderRetentionTests.test_bounded_loader_descriptor_guards_and_close",
-      "test_native_cases_mock.LoaderRetentionTests.test_static_loader_rejection_codes_and_bounded_context"
+      "test_native_cases_mock.LoaderRetentionTests.test_static_loader_rejection_codes_and_bounded_context",
+      "test_native_cases_mock.NativeDomainTests.test_loader_phnum_ascii_padding_preserves_mapping_guards"
     ],
     "entry_launch": false,
     "native_randomness": "fixed offline inputs with native randomness",

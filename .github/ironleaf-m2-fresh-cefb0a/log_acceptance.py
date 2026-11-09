@@ -267,7 +267,7 @@ def parse_loader_evidence(raw, pid, image, provider):
             pass
         elif re.fullmatch(r"dynamic: 0x[0-9a-f]+\s+base: 0x[0-9a-f]+\s+size: 0x[0-9a-f]+", line):
             pass
-        elif re.fullmatch(r"entry: 0x[0-9a-f]+\s+phdr: 0x[0-9a-f]+\s+phnum: [0-9]+", line):
+        elif re.fullmatch(r"entry: 0x[0-9a-f]+\s+phdr: 0x[0-9a-f]+\s+phnum: +[0-9]+", line):
             pass
         else:
             raise InvalidLog("unsupported loader trace grammar")

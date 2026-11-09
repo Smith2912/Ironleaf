@@ -137,3 +137,23 @@ because that fixture was not private; the production permission guard correctly
 refused it. No runtime adapter, parser, permission guard, selector or model count
 changes. Only the failing model and affected pin checks are rerun locally;
 111 Linux models with zero skips remain mandatory before any compiler.
+
+
+Observed loader-padding repair v6 changes only the entry/phdr/phnum metadata
+record's single literal ASCII space after `phnum:` to one or more literal ASCII
+spaces. The actual run 42629221562 trace padded that decimal field with spaces.
+No other whitespace, field, record, image, PID or mapping rule changes. This
+ignored metadata still cannot supply map/init/fini or program-completion proof.
+A mandatory regression covers 1/2/17 spaces, malformed zero-space/sign/hex/empty/
+tab/non-ASCII/extra fields and metadata-only refusal. The prospective model
+census is 112; prior 111 Linux models are reused for unchanged behavior.
+
+The full actual 5,049-byte trace (SHA256
+00032237be083914579fd2beee89124762d75e857585888573bff693dbddb6a1) was replayed
+locally with the candidate parser and its retained actual context. Parsing
+succeeded with no later rejection. This is local candidate-parser evidence,
+not a new runtime/native-domain acceptance. Raw trace/context remain only in
+the outer retained evidence; no actual trace was copied into source. Native
+adapter, sealed evidence guards, case selectors, product and global limits are
+unchanged. ROOT must review and admit any later cloud attempt; no retry is
+authorized by this patch. All four holds remain.
