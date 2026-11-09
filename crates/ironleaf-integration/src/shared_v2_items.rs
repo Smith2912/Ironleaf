@@ -215,6 +215,10 @@ impl ItemModel<'_> {
         }
     }
 }
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one actual recipient guard stays bounded inline without failure-path allocation"
+)]
 enum ItemOutput<'a> {
     Drop(crate::peer_inventory::PreparedSharedDropOutput<'a>),
     Pickup(crate::peer_inventory::PreparedSharedItemOutput<'a>),
