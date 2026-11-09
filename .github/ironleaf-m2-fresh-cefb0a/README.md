@@ -1,6 +1,6 @@
 # Controlled entry source qualification control preparation
 
-Exact source 7feaff4c387f7fa60843789e3419a0bb9b5b7f37; tree 131888bb375bbf617414297f92fb5165c2422aa8. Preparation only: ROOT owns staging, branch, publication and fresh job admission. No inherited admission or automatic retry.
+Exact source da87f496a9cda46d96c1277671592195722d9b9f; tree 9626b0c6747ecdf1fe98dd8610e5248e57bb3cd2. Preparation only: ROOT owns staging, branch, publication and fresh job admission. No inherited admission or automatic retry.
 
 Inventory: 1514 exact source blobs. The accepted872e inventory is reused with exactly five committed blob changes and no added source files. All58 reviewed paths match ROOT native-entry-v1/entry/SOURCE_MANIFEST.json:57 retained baseline paths plus newly reviewed assembly.rs. All73 embedded FILES pins match the inventory; all72 prior pinned paths remain. The13 exact selected rows are seven new fenced-core synthetic cases, four affected digest-guard regressions, the existing fenced-core preparation regression and one new preamble/reservation case. Matrix: host12 shared-play, playtest-host1 default library. The unchanged78-case shared-items focus census is not repeated. Each row must discover exactly one named case before exact single-thread execution. Ignored, failed, zero, extra, duplicate or disordered selected cases refuse.
 

@@ -1,6 +1,6 @@
 # Controlled entry source controls: pending ROOT final review
 
-This automation revision targets7feaff4c387f7fa60843789e3419a0bb9b5b7f37, tree131888bb375bbf617414297f92fb5165c2422aa8 only. ROOT owns committed-byte closure, private publication and fresh resource/job admission. No dispatch, retry or deployment is authorized by this document.
+This automation revision targetsda87f496a9cda46d96c1277671592195722d9b9f, tree9626b0c6747ecdf1fe98dd8610e5248e57bb3cd2 only. ROOT owns committed-byte closure, private publication and fresh resource/job admission. No dispatch, retry or deployment is authorized by this document.
 
 The baseline20-phase source runner at6a93ff0c is reused, with exact source pins and13 focused bindings replacing the unchanged78-case focus census. The five-file entry diff received independent REA source review; tests are not proof until the admitted job actually executes them. All default workspace/full feature gates remain unchanged. The extra reviewed assembly.rs makes58 reviewed paths and73 embedded pins;1514 tracked-source entries remain.
 
