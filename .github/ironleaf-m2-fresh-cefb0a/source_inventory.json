@@ -1,6 +1,6 @@
 {
-  "source": "7d2d416f7de7f01187daee9a50c0d2521324b99c",
-  "tree": "4146d6696861b5abd22f7048728bb4a0bcbc5317",
+  "source": "f7a5bb4b7c70f962b38bd7c95dc098032f645a69",
+  "tree": "97355a72a5883e624ce96f8149b47879d748a31c",
   "entries": [
     {
       "path": ".dockerignore",
@@ -680,7 +680,7 @@
     },
     {
       "path": "crates/ironleaf-integration/src/shared_item_credit_tests.rs",
-      "sha256": "654f35eae1e62828cc299f1b1c2fcef83a2c110aa742f164cb485f4d8d1445cc"
+      "sha256": "e1713982d5da2d10138c403ffd095e004b73aab425a6d6062c0df0873be9a335"
     },
     {
       "path": "crates/ironleaf-integration/src/shared_item_publication_tests.rs",

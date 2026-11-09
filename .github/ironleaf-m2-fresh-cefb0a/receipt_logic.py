@@ -7,9 +7,9 @@ FINAL = "IRONLEAF_STORAGE_FINAL_V1 "
 MAX_PHASES = 32
 MAX_LINE_BYTES = 4096
 EXPECTED_PHASES = ('supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'full-workspace-tests', 'full-workspace-doctests', 'full-renderer-tests', 'full-workspace-clippy', 'full-workspace-format', 'full-workspace-release-build', 'native-build', 'native-install', 'native-typecheck')
-EXPECTED_SOURCE = "7d2d416f7de7f01187daee9a50c0d2521324b99c"
+EXPECTED_SOURCE = "f7a5bb4b7c70f962b38bd7c95dc098032f645a69"
 EXPECTED_SOURCE_COUNT = 1514
-EXPECTED_TREE = "4146d6696861b5abd22f7048728bb4a0bcbc5317"
+EXPECTED_TREE = "97355a72a5883e624ce96f8149b47879d748a31c"
 
 
 def unique_pairs(pairs):
