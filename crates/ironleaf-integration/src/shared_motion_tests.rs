@@ -686,7 +686,7 @@ fn v2_cutover_hold_retains_both_peer_mutation_gates() -> Result<(), String> {
     owner.mode = OwnerMode::Faulted;
     assert!(matches!(
         owner.rollback_v2_loading_peer(&issuer, &mut first_custody),
-        Err(SharedOperationError::Association(AssociationError::Stale))
+        Err(SharedOperationError::Association(AssociationError::Frozen))
     ));
     assert!(first_custody.is_some());
     owner.mode = OwnerMode::V2AdvancementHeld;
