@@ -226,7 +226,7 @@ def discover(cmd, limit=1024*1024):
     return raw
 
 def validate_selection(rows):
-    if len(rows) != 59 or len({(r['exe'], r['case']) for r in rows}) != 59:
+    if len(rows) != 78 or len({(r['exe'], r['case']) for r in rows}) != 78:
         raise ValueError('invalid selection')
     counts = [0, 0, 0, 0]
     for r in rows:
@@ -241,7 +241,7 @@ def validate_selection(rows):
         elif r['package'] == 'ironleaf-auth-admission-candidate' and r['manifest'] == 'scratch/auth-admission-candidate/Cargo.toml' and r['target'] == ['--lib']:
             counts[3] += 1
         else: raise ValueError('package manifest feature binding')
-    if counts != [24, 14, 14, 7]: raise ValueError('selection matrix')
+    if counts != [29, 28, 14, 7]: raise ValueError('selection matrix')
 
 
 def main():

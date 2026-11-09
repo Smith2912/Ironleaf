@@ -15,7 +15,7 @@ class Child:
   case=cmd[cmd.index("--")-1]
   manifest = "scratch/auth-admission-candidate/Cargo.toml" if package == "ironleaf-auth-admission-candidate" else "Cargo.toml"
   assert cmd[cmd.index("--manifest-path")+1] == str(Path(os.environ["SOURCE_DIR"])/manifest)
-  renderer = ("shared_initial_plan::tests::" in case or "::guarded_initial_plan_tests::" in case or "::tests::actual_model::" in case or case.endswith("::actual_model_loading_receipt_ack_batch_loaded_gate_play") or case.endswith("::actual_model_retirement_checkpoint_reopens_complete_v2_state") or case.endswith("::actual_recovery_guard_has_three_exact_heads_and_twenty_five_frames"))
+  renderer = ("::shared_items_model_tests::" in case or "::earned_item_credit_tests::" in case or "shared_initial_plan::tests::" in case or "::guarded_initial_plan_tests::" in case or "::tests::actual_model::" in case or case.endswith("::actual_model_loading_receipt_ack_batch_loaded_gate_play") or case.endswith("::actual_model_retirement_checkpoint_reopens_complete_v2_state") or case.endswith("::actual_recovery_guard_has_three_exact_heads_and_twenty_five_frames"))
   feature = "shared-play" if package == "ironleaf-host" else "shared-snapshot-renderer" if renderer else None
   assert ("--features" in cmd) == (feature is not None)
   if feature: assert cmd[cmd.index("--features")+1] == feature
@@ -44,7 +44,7 @@ runpy.run_path(adapter, run_name="__main__")
   self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
   self.assertTrue(result.stdout.startswith(b"IRONLEAF_FOCUSED_BEGIN_V1\n"))
   self.assertTrue(result.stdout.endswith(b"IRONLEAF_FOCUSED_END_V1\n"))
-  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_LIST "), 59)
-  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_DONE "), 59)
+  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_LIST "), 78)
+  self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_DONE "), 78)
 
 if __name__ == "__main__": unittest.main()

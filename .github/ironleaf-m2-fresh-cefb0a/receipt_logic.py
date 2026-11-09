@@ -6,10 +6,10 @@ PHASE = "IRONLEAF_STORAGE_PHASE_V1 "
 FINAL = "IRONLEAF_STORAGE_FINAL_V1 "
 MAX_PHASES = 32
 MAX_LINE_BYTES = 4096
-EXPECTED_PHASES = ('supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'native-build', 'native-install', 'native-typecheck')
-EXPECTED_SOURCE = "e4cabcc87aa239e04453e735737d3f47cbc2d60f"
-EXPECTED_SOURCE_COUNT = 1509
-EXPECTED_TREE = "3657b875498338a10d330bab4c996417af8dab9c"
+EXPECTED_PHASES = ('supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'full-workspace-tests', 'full-workspace-doctests', 'full-renderer-tests', 'full-workspace-clippy', 'full-workspace-format', 'full-workspace-release-build', 'native-build', 'native-install', 'native-typecheck')
+EXPECTED_SOURCE = "7d2d416f7de7f01187daee9a50c0d2521324b99c"
+EXPECTED_SOURCE_COUNT = 1514
+EXPECTED_TREE = "4146d6696861b5abd22f7048728bb4a0bcbc5317"
 
 
 def unique_pairs(pairs):
@@ -156,3 +156,22 @@ def parse_settlement(lines):
         return {"status": final["status"], "final": final, "phases": rows}
     except (ValueError, TypeError, KeyError, UnicodeError, json.JSONDecodeError):
         return {"status": "UNKNOWN"}
+
+
+def work_phase_deadline(start, now, label, native_started):
+    """One work budget: pre-native1380, native900, margin60; settlement separate."""
+    native = label in ("native-build", "native-install", "native-typecheck")
+    whole = start + 2340
+    if not native:
+        if native_started is not None:
+            raise ValueError("pre-native phase after native work")
+        cutoff = start + 1380
+    else:
+        if native_started is None:
+            if whole - now < 960:
+                raise ValueError("native900 plus work margin60 unavailable")
+            native_started = now
+        cutoff = min(whole - 60, native_started + 900)
+    if now < start or now >= cutoff:
+        raise ValueError("work group deadline exhausted")
+    return cutoff, native_started

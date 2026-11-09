@@ -1,29 +1,41 @@
-# Receipt, ACK, Play and recovery control preparation
+# Shared items qualification control preparation
 
-Exact source e4cabcc87aa239e04453e735737d3f47cbc2d60f; tree 3657b875498338a10d330bab4c996417af8dab9c. This is preparation only: ROOT owns Git staging, branch, publication and any job admission. No automatic retry or inherited admission.
+Exact source 7d2d416f7de7f01187daee9a50c0d2521324b99c; tree 4146d6696861b5abd22f7048728bb4a0bcbc5317. Preparation only: ROOT owns staging, branch, publication and fresh job admission. No inherited admission or automatic retry.
 
-Source inventory: 1509 exact Git blobs. All 51 reviewed changed blobs match the retained FINAL_COMMIT_SOURCE_MANIFEST.json; all 66 embedded FILES pins match source inventory, including standalone auth Cargo.toml and Cargo.lock. The 59 exact selected rows retain the prior 25 package/feature/executable/test bindings, plus 13 integration, 14 host (13 new plus affected legacy stage regression), and 7 pure auth cases. Matrix: integration24 default +14 renderer, host14 shared-play, auth7 standalone default. Each must discover exactly one named test before exact single-thread execution; ignored/failed/zero/extra/disordered cases refuse. The final successful write crossing deadline case remains selected. Tests model original owners and scripted transports; no real socket/client/reference execution or authentication/retirement acceptance is inferred.
+Inventory: 1514 exact source blobs. All 56 reviewed changed blobs match ROOT shared-items-v1/SOURCE_MANIFEST.json; all 71 embedded FILES pins match the inventory. All 66 prior pinned paths are retained, plus five new files. The 78 exact selected rows preserve all 59 prior package/manifest/feature/executable/name bindings and append 12 SURVIVAL renderer, two ROOT renderer and five ENTITIES default cases. Matrix: integration29 default +28 renderer, host14 shared-play, auth7 standalone default. Each must discover exactly one named case before exact single-thread execution. Ignored, failed, zero, extra or disordered selected cases refuse.
 
-Fourteen mandatory phases, sequential and all under the whole-step deadline:
-1. supervision-models: Linux Python mock suite, zero skips, required smoke/binding tests.
-2. bootstrap: pinned Rust1.99.0 with rustfmt/clippy; locked dependency fetch for root, native-offline and standalone auth manifests.
-3. integration-default-check: root manifest, integration --lib, strict warnings.
+Twenty mandatory sequential phases (the prior14 remain an ordered subsequence):
+1. supervision-models: full Linux Python mock suite, at least88 tests, zero skips, required smoke/binding/full-suite/budget tests.
+2. bootstrap: pinned Rust1.99.0/rustfmt/clippy; locked fetch for root, native-offline and standalone auth manifests.
+3. integration-default-check: root integration --lib with strict warnings.
 4. integration-renderer-check: same plus shared-snapshot-renderer.
-5. host-default-check: root manifest, host --lib.
+5. host-default-check: root host --lib.
 6. host-shared-check: same plus shared-play.
-7. affected-tests: all59 exact rows, separate manifest/feature matrix; maximum1200s, limited further by remaining work time.
-8. affected-clippy: root integration+host --all-targets with ironleaf-integration/shared-snapshot-renderer,ironleaf-host/shared-play, -- -D warnings.
-9. affected-format: root integration+host+playtest-host, -- --check.
-10. auth-clippy: standalone scratch/auth-admission-candidate/Cargo.toml, default --all-targets, -- -D warnings.
-11. auth-format: same standalone manifest, -- --check.
-12. native-build: retained pinned OpenSSL3.5.9 build, make-j1.
-13. native-install: retained OpenSSL install_sw; no upstream OpenSSL suite.
-14. native-typecheck: root playtest-host --lib --features native-http.
+7. affected-tests: all78 exact rows; per-command ceiling1200s, clipped by the pre-native group deadline.
+8. affected-clippy: integration+host --all-targets, features ironleaf-integration/shared-snapshot-renderer,ironleaf-host/shared-play, -- -D warnings.
+9. affected-format: integration+host+playtest-host -- --check.
+10. auth-clippy: standalone auth manifest, default --all-targets -- -D warnings.
+11. auth-format: standalone auth manifest -- --check.
+12. full-workspace-tests: cargo test --workspace --all-targets --locked --offline -j1; maximum300s.
+13. full-workspace-doctests: cargo test --workspace --doc --locked --offline -j1; maximum60s.
+14. full-renderer-tests: cargo test -p ironleaf-integration --lib --features shared-snapshot-renderer --locked --offline -j1; maximum90s.
+15. full-workspace-clippy: cargo clippy --workspace --all-targets --locked --offline -j1 -- -D warnings; maximum150s.
+16. full-workspace-format: cargo fmt --all -- --check; maximum15s.
+17. full-workspace-release-build: cargo build --workspace --release --locked --offline -j1; maximum250s.
+18. native-build: retained pinned OpenSSL3.5.9 build, make-j1.
+19. native-install: retained install_sw; upstream OpenSSL tests are not run.
+20. native-typecheck: root playtest-host --lib --features native-http --locked --offline -j1.
 
-All check/test/clippy commands bind their exact SOURCE manifest, --locked --offline -j1; cargo/target/temp homes stay in owned ephemeral storage. The auth manifest has its own workspace/lockfile; it is not selected via root -p. Its default pure tests/lint need no native-http feature. Native RUSTFLAGS provide rpath without strict warnings: no strict native lint or native runtime claim. Formatter manifest commands use -- --check.
+Every Cargo command binds the exact SOURCE manifest. All check/test/clippy/build commands use --locked --offline -j1. Format commands bind the manifest and -- --check. All build/test commands before native use retained -Dwarnings. The separate auth workspace/lockfile retains its dedicated gates and is not selected through root -p. No duplicate full host-feature test: cfg(any(test,feature=shared-play)) already exposes the shared module in unit tests; host dev-dependency enables integration renderer. Explicit feature library checks and affected feature strict lint remain required.
 
-One future fresh-branch job only after ROOT review/resource admission: 45m outer,40m step,2340s work plus60s settlement. Phase maxima are clipped by remaining work; completion/fit has not been measured for this source. Required phases may not be skipped or selectors reduced to fit. Owned ephemeral cap8GiB; evidence32MiB;512MiB free-disk floor;512MiB admission-memory/128MiB stop floor; exact1509 source bookends plus both EOFs, readers/output closure and confirmed stop required. No cache/artifact/Packages upload, paid fallback, retention/settings changes, local build/cache/new worktree, source copy, reference/runtime/server/save/client/factory action. Four existing holds remain; no cache deletion.
+The three full test phases verify closed stdout against recorded bytes/hash, exact libtest counts and completed summaries: no failures, measured cases or filtered cases; nonzero passed total. Empty targets are allowed within a nonempty complete suite. Only the named existing ignored60s railway wall-clock test may remain ignored, and its exact name is reported separately from passed cases. Default workspace doctests must contain exactly15 passing compile-fail cases and no runnable or ignored example; the eight native-http module compile-fail examples are feature gated and not covered. No --all-features, --ignored, --include-ignored, server executable, reference executable or cargo run. Full all-target tests exclude doctests, hence the separate mandatory gate. The three auto-discovered examples use default test harnesses, not harness=false; export_snapshot_observation contains four pure render/path-validation tests. Their example mains are not executed by the test harness. Doctest compile-fail success is API/type refusal evidence, not runtime execution. Zero-test crate targets do not imply zero-test overall acceptance.
 
-Before any ROOT job admission: fresh included compute margin for at most$0.27 plus minute rounding, private repo/sole run/automation branch absence/exact source availability, provider storage facts and local log floor/headroom. Displayed allowance may lag; no paid usage permission. Source branch is workflow-free. Publication and final Git-byte pin review are ROOT operations. No full release/full workspace/final alpha, generation parity or real-client acceptance claim.
+SURVIVAL tests compose original V2 model/store/guard producers, conservation/refusal/rebase/checkpoint/resume with simulated output completion. ENTITIES tests compose synthetic peer publication with original ground/pickup guards and scripted head transfer. ROOT tests exercise original earned-credit/roster/ack model behavior. The selected host24/25 uses scripted transports. Local test temp files, the existing scripted5.05s keepalive sleep and adversarial local deadlines are not live sockets, native authentication, physical closure or client acceptance. The final native check only compiles the library, with rpath RUSTFLAGS rather than strict warnings; no strict native lint or runtime claim. Required-feature native/controller binaries stay disabled in default workspace tests/lint/release build; building a binary is not executing it.
 
-Scoped source lint treatment: this reviewed candidate declares six function-scoped #[expect(clippy::result_large_err, reason)] attributes on the exact host APIs retaining complete owners/guards on refusal. A future affected-Clippy pass is qualified with these six explicit expectations; global -D warnings and all selected gates remain in force. Successor execution must establish expectation fulfillment.
+Resource contract: one future fresh-branch job after ROOT review/admission,45m outer/40m step,2340s work+60s settlement. Pre-native phases share START+1380s. Entering native requires at least960s remaining work (900s native plus60s work margin); native phases share900s from entry and never pass START+2280s. Every phase's existing ceiling is clipped by group/global remaining time. Estimated allocations are unmeasured; expanded full workspace/release/doctest fit is unproved. No required phase may be skipped, selector reduced or unchanged retry started to fit. A failed budget/cap gate leaves later phases visibly unrun.
+
+Owned ephemeral8GiB includes source plus debug+release targets/toolchain/OpenSSL/temp; evidence32MiB,512MiB free-disk floor,512MiB admission memory/128MiB stop floor. Retain one owned target directory, incremental disabled and dev/test debug0, single build/test thread, sanitized build environment and no color. Source1514 bookends, exact source/command binding, stop confirmation, both EOFs and reader/output closure are mandatory. Saved full-suite counters distinguish passed/ignored tests and are bound to closed raw logs. No uploads/cache/artifact/Packages, paid fallback, new resource, deletion, settings/retention change, local Rust build, source copy or new worktree. Existing cache is preserved and excluded from bundle inventory. Simultaneous debug/release/native storage fit is unproved and subject to existing cap without cleanup.
+
+ROOT must perform independent exact committed-byte pin closure and fresh sole-job/source/provider/local storage/included-compute admission. Prior capacity facts and prior14phase PASS are historical/source bound, not expanded qualification. All20 phases must pass on the frozen source before reporting these default full-source gates complete. Ignored tests, native runtime/features, client behavior, generation parity, deployment/save/reference/factory actions and four existing holds remain outside qualification.
+
+Scoped source lint treatment: six function-scoped #[expect(clippy::result_large_err, reason)] attributes retain complete host owners/guards on refusal. Global -D warnings and all gates remain required; successful lint remains qualified by those six explicit expectations. No broad new suppression.

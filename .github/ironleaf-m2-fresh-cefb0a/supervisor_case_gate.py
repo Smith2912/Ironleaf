@@ -37,6 +37,9 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    "test_storage_settlement_mock.SettlementRegression.test_split_native_phase_order_is_required",
+    "test_storage_settlement_mock.SettlementRegression.test_full_suite_rejects_empty_filtered_ignored_and_runtime_doctests",
+    "test_storage_settlement_mock.SettlementRegression.test_work_budget_reserves_native_and_refuses_exhausted_groups",
     "test_focused_gate_mock.FocusedGateTests.test_package_manifest_feature_binding_is_exact",
     "test_focused_gate_mock.FocusedGateTests.test_every_case_must_pass_once",
     "test_isolated_focused_mock.IsolatedFocusedTests.test_real_isolated_interpreter_runs_adapter_with_mock_cargo",
@@ -58,7 +61,8 @@ REQUIRED_SMOKES = (
 
 def check_mock_evidence(path, record):
     raw = phase_bytes(path, record, "supervision-models", "stderr")
-    if re.search(rb"(?im)\bskipped\b", raw) or not re.search(rb"(?m)^Ran ([5-9][0-9]|[1-9][0-9]{2,}) tests? in [^\r\n]+\r?$", raw):
+    count = re.search(rb"(?m)^Ran ([0-9]+) tests? in [^\r\n]+\r?$", raw)
+    if re.search(rb"(?im)\bskipped\b", raw) or count is None or int(count[1]) < 88:
         raise InvalidLog("synthetic tests missing, skipped or insufficient")
     if not re.search(rb"(?m)^OK\r?$", raw):
         raise InvalidLog("synthetic test summary not successful")

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from receipt_logic import EXPECTED_PHASES, EXPECTED_SOURCE, EXPECTED_TREE, encode_settlement, inventory_digest, parse_settlement
+from receipt_logic import EXPECTED_PHASES, EXPECTED_SOURCE, EXPECTED_TREE, encode_settlement, inventory_digest, parse_settlement, work_phase_deadline
 
 HERE = Path(__file__).resolve().parent
 
@@ -37,19 +37,19 @@ class OsProxy:
 
 class SettlementRegression(unittest.TestCase):
     def test_split_native_phase_order_is_required(self):
-        self.assertEqual(EXPECTED_PHASES, ('supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'native-build', 'native-install', 'native-typecheck'))
+        self.assertEqual(EXPECTED_PHASES, ('supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'full-workspace-tests', 'full-workspace-doctests', 'full-renderer-tests', 'full-workspace-clippy', 'full-workspace-format', 'full-workspace-release-build', 'native-build', 'native-install', 'native-typecheck'))
 
     def test_pinned_source_inventory_census_matches_bookend(self):
         manifest = json.loads((HERE / "source_inventory.json").read_text())
         paths = [entry["path"] for entry in manifest["entries"]]
-        self.assertEqual(len(paths), 1509)
+        self.assertEqual(len(paths), 1514)
         self.assertEqual(manifest["source"], EXPECTED_SOURCE)
         self.assertEqual(manifest["tree"], EXPECTED_TREE)
         self.assertEqual(len(paths), len(set(paths)))
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text())
         tables = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "FILES" for t in n.targets)]
         self.assertEqual(len(tables), 1)
-        self.assertEqual(len(tables[0]), 66)
+        self.assertEqual(len(tables[0]), 71)
         inventory = {entry["path"]:entry["sha256"] for entry in manifest["entries"]}
         # The consumed 9032 candidate pin must never qualify this repaired source.
         self.assertNotEqual(tables[0]["crates/ironleaf-integration/src/shared_association.rs"], '99e31276d2f88e1c4482df91b308eb13c0c124ecd21d40ccccf6b8551dcfdc1d')
@@ -96,7 +96,8 @@ class SettlementRegression(unittest.TestCase):
                          "FILES": {}, "TESTS": (), "ENV": env, "events": events,
                          "console_bytes": 0, "phase": "initialization", "result_emitted": False,
                          "qualification_passed": False, "bookend": lambda: {"file": "c" * 40},
-                         "sample": lambda: None, "check_mock_evidence": lambda *_: None, "phase_bytes": lambda *_: b"synthetic", "accept_focused": lambda *_: None}
+                         "sample": lambda: None, "check_mock_evidence": lambda *_: None, "phase_bytes": lambda *_: b"synthetic", "accept_focused": lambda *_: None,
+                         "accept_full_suite": lambda *_, **kw: {"passed": 1, "ignored": []}, "work_phase_deadline": work_phase_deadline}
             seen = []; commands = []
             def run(label, argv, seconds, cwd=None, absolute_deadline=None):
                 commands.append((label, argv, cwd, env.get("RUSTFLAGS")))
@@ -133,6 +134,26 @@ class SettlementRegression(unittest.TestCase):
             self.assertEqual(by_label["affected-clippy"][3], "-Dwarnings")
             self.assertNotIn("-Dwarnings", by_label["native-typecheck"][3])
             self.assertEqual(by_label["affected-format"][1][-2:], ["--", "--check"])
+            full_labels = ("full-workspace-tests", "full-workspace-doctests", "full-renderer-tests", "full-workspace-clippy", "full-workspace-format", "full-workspace-release-build")
+            for label in full_labels:
+                argv = by_label[label][1]
+                self.assertEqual(argv[argv.index("--manifest-path")+1], str(source / "Cargo.toml"))
+                self.assertEqual(by_label[label][3], "-Dwarnings")
+                self.assertNotIn("--all-features", argv)
+                self.assertNotIn("--ignored", argv)
+                self.assertNotIn("--include-ignored", argv)
+                if label != "full-workspace-format":
+                    self.assertTrue(all(flag in argv for flag in ("--locked", "--offline", "-j1")))
+            self.assertTrue(all(flag in by_label["full-workspace-tests"][1] for flag in ("--workspace", "--all-targets")))
+            self.assertIn("--doc", by_label["full-workspace-doctests"][1])
+            self.assertNotIn("--all-targets", by_label["full-workspace-doctests"][1])
+            self.assertIn("shared-snapshot-renderer", by_label["full-renderer-tests"][1])
+            for label in ("full-workspace-tests", "full-workspace-doctests", "full-workspace-clippy", "full-workspace-release-build"):
+                self.assertIn("--workspace", by_label[label][1])
+                self.assertNotIn("--features", by_label[label][1])
+            self.assertEqual(by_label["full-workspace-clippy"][1][-3:], ["--", "-D", "warnings"])
+            self.assertEqual(by_label["full-workspace-format"][1][-3:], ["--all", "--", "--check"])
+            self.assertIn("--release", by_label["full-workspace-release-build"][1])
             self.assertEqual(len(seen), 1)
             argv, cwd = seen[0]
             self.assertEqual(argv[1:], ["check", "--manifest-path", str(source / "Cargo.toml"),
@@ -163,7 +184,8 @@ class SettlementRegression(unittest.TestCase):
                          "FILES": {}, "TESTS": (), "ENV": env, "events": events,
                          "console_bytes": 0, "phase": "initialization", "result_emitted": False,
                          "qualification_passed": False, "bookend": lambda: {"file": "c" * 40},
-                         "sample": lambda: None, "check_mock_evidence": lambda *_: None, "phase_bytes": lambda *_: b"synthetic", "accept_focused": lambda *_: None}
+                         "sample": lambda: None, "check_mock_evidence": lambda *_: None, "phase_bytes": lambda *_: b"synthetic", "accept_focused": lambda *_: None,
+                         "accept_full_suite": lambda *_, **kw: {"passed": 1, "ignored": []}, "work_phase_deadline": work_phase_deadline}
 
             def run(label, argv, seconds, cwd=None, absolute_deadline=None):
                 if label in ("supervision-models", "bootstrap"):
@@ -208,7 +230,7 @@ class SettlementRegression(unittest.TestCase):
     def test_success_requires_every_phase_and_matching_source_bookends(self):
         record = {"status": "PASS", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
                   "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
-                  "source_before_count": 1509, "source_after_count": 1509, "source_bookend_passed": True,
+                  "source_before_count": 1514, "source_after_count": 1514, "source_bookend_passed": True,
                   "events": [self.phase(label) for label in EXPECTED_PHASES]}
         lines = encode_settlement(record, "d" * 64, True)
         self.assertEqual(parse_settlement(lines)["status"], "PASS")
@@ -218,10 +240,44 @@ class SettlementRegression(unittest.TestCase):
         self.assertEqual(parse_settlement(encode_settlement(changed, "d" * 64, True))["status"], "UNKNOWN")
         incomplete = dict(record, events=record["events"][:-1])
         self.assertEqual(parse_settlement(encode_settlement(incomplete, "d" * 64, True))["status"], "UNKNOWN")
+        for label in EXPECTED_PHASES:
+            if label.startswith("full-"):
+                omitted = dict(record, events=[row for row in record["events"] if row["label"] != label])
+                self.assertEqual(parse_settlement(encode_settlement(omitted, "d" * 64, True))["status"], "UNKNOWN")
         contradictory = dict(record, failure={"type": "RuntimeError", "phase": "test", "message": "failed"})
         self.assertEqual(parse_settlement(encode_settlement(contradictory, "d" * 64, True))["status"], "UNKNOWN")
         output_error = dict(record, events=[*record["events"][:-1], dict(record["events"][-1], log_finalization_failure={"type": "OSError"})])
         self.assertEqual(parse_settlement(encode_settlement(output_error, "d" * 64, True))["status"], "UNKNOWN")
+
+    def test_full_suite_rejects_empty_filtered_ignored_and_runtime_doctests(self):
+        from log_acceptance import accept_full_suite, InvalidLog, FULL_IGNORED
+        def block(names, ignored=(), filtered=0):
+            lines = [f"running {len(names)+len(ignored)} tests"]
+            lines += [f"test {name} ... ok" for name in names]
+            lines += [f"test {name} ... ignored, retained allocation hold" for name in ignored]
+            lines += [f"test result: ok. {len(names)} passed; 0 failed; {len(ignored)} ignored; 0 measured; {filtered} filtered out; finished in 0.00s"]
+            return ("\n".join(lines)+"\n").encode()
+        good = block(["a", "b"], sorted(FULL_IGNORED))
+        self.assertEqual(accept_full_suite(good)["passed"], 2)
+        self.assertEqual(accept_full_suite(good)["ignored"], sorted(FULL_IGNORED))
+        for bad in (b"", block([]), block(["a"], filtered=1), block(["a"], ["unapproved"]),
+                    block(["a", "a"]), good[:-1], good.replace(b" ... ok", b" ... FAILED", 1),
+                    b"running 1 test\ntest a ... ok\n", good.replace(b"2 passed", b"3 passed")):
+            with self.subTest(bad=bad[:80]), self.assertRaises(InvalidLog):
+                accept_full_suite(bad)
+        docs = [f"src/lib.rs - case_{i} (line {i+1}) - compile fail" for i in range(15)]
+        self.assertEqual(accept_full_suite(block(docs), doctests=True)["passed"], 15)
+        for bad in (block(docs[:-1]), block([*docs[:-1], "executable example"]), block(docs, sorted(FULL_IGNORED))):
+            with self.assertRaises(InvalidLog): accept_full_suite(bad, doctests=True)
+
+    def test_work_budget_reserves_native_and_refuses_exhausted_groups(self):
+        self.assertEqual(work_phase_deadline(0, 100, "full-workspace-tests", None), (1380, None))
+        self.assertEqual(work_phase_deadline(0, 1380, "native-build", None), (2280, 1380))
+        self.assertEqual(work_phase_deadline(0, 2279, "native-typecheck", 1380), (2280, 1380))
+        for args in ((0, 1380, "full-workspace-tests", None), (0, 1381, "native-build", None),
+                     (0, 2280, "native-typecheck", 1380), (0, 1200, "full-renderer-tests", 1100),
+                     (0, -1, "bootstrap", None)):
+            with self.subTest(args=args), self.assertRaises(ValueError): work_phase_deadline(*args)
 
     def test_actual_run_closes_readers_and_reports_log_finalization_failure(self):
         """Actual run/finalize_io with a real child; Linux PID/selector mechanisms mocked."""
