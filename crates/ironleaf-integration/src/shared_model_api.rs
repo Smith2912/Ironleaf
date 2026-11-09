@@ -1070,29 +1070,26 @@ impl SharedAlphaOwner {
         permit: &SharedResidentPermit,
         receipt: &SharedOutputReceipt,
     ) -> Result<(), SharedOperationError> {
-        let result = (|| {
-            self.validate_permit(permit)?;
-            if self.mode != OwnerMode::V2Operational {
-                return Err(SharedOperationError::Stale);
-            }
-            let index = self
-                .players
-                .iter()
-                .position(|p| p.identity == permit.player())
-                .ok_or(SharedOperationError::UnknownResident)?;
-            let source = receipt.source;
-            if source.owner != self.bindings.owner_identity()
-                || source.root_generation != self.bundle.generation()
-                || source.player != permit.player()
-                || source.resident_generation != permit.generation()
-                || self.players[index].native_output != Some(source)
-            {
-                return Err(SharedOperationError::Stale);
-            }
-            self.players[index].native_output = None;
-            Ok(())
-        })();
-        result
+        self.validate_permit(permit)?;
+        if self.mode != OwnerMode::V2Operational {
+            return Err(SharedOperationError::Stale);
+        }
+        let index = self
+            .players
+            .iter()
+            .position(|p| p.identity == permit.player())
+            .ok_or(SharedOperationError::UnknownResident)?;
+        let source = receipt.source;
+        if source.owner != self.bindings.owner_identity()
+            || source.root_generation != self.bundle.generation()
+            || source.player != permit.player()
+            || source.resident_generation != permit.generation()
+            || self.players[index].native_output != Some(source)
+        {
+            return Err(SharedOperationError::Stale);
+        }
+        self.players[index].native_output = None;
+        Ok(())
     }
 
     pub fn accept_v2_loading_receipt(
@@ -1100,20 +1097,17 @@ impl SharedAlphaOwner {
         handle: &SharedV2LoadingHandle,
         receipt: &crate::shared_loading_transfer::LoadingModelReceipt,
     ) -> Result<(), SharedOperationError> {
-        let result = (|| {
-            let index = self.v2_published_index(handle)?;
-            let transfer = self.players[index]
-                .v2_loading_permit
-                .as_mut()
-                .and_then(|permit| permit.transfer.as_mut())
-                .ok_or(SharedOperationError::Stale)?;
-            if transfer.output_observed || transfer.identity != receipt.identity() {
-                return Err(SharedOperationError::Stale);
-            }
-            transfer.output_observed = true;
-            Ok(())
-        })();
-        result
+        let index = self.v2_published_index(handle)?;
+        let transfer = self.players[index]
+            .v2_loading_permit
+            .as_mut()
+            .and_then(|permit| permit.transfer.as_mut())
+            .ok_or(SharedOperationError::Stale)?;
+        if transfer.output_observed || transfer.identity != receipt.identity() {
+            return Err(SharedOperationError::Stale);
+        }
+        transfer.output_observed = true;
+        Ok(())
     }
 
     /// Reserve untouched initial heads under the existing capture fence.

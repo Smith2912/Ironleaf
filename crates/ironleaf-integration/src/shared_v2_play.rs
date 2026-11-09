@@ -361,20 +361,28 @@ impl Default for SharedGroupMotionInput {
     }
 }
 
-enum GroupTracking<'a> {
-    Continuity(crate::mining_progress::PreparedMiningMotion<'a>),
+// Keep the prepared continuity guard in bounded inline storage, rather than
+// introducing an allocation and another failure boundary during preparation.
+struct GroupTracking<'a> {
+    continuity: Option<crate::mining_progress::PreparedMiningMotion<'a>>,
+    plain: Option<GroupPlainTracking<'a>>,
+}
+enum GroupPlainTracking<'a> {
     Resource(&'a mut crate::mining_progress::MiningProgress),
     Legacy(&'a mut crate::action_sequence::ActionSequence),
 }
 impl GroupTracking<'_> {
     fn commit(self) {
-        match self {
-            Self::Continuity(prepared) => prepared.commit_shared_ack(),
-            Self::Resource(progress) => {
-                progress.take_tick_ack();
-            }
-            Self::Legacy(sequence) => {
-                sequence.take_tick_ack();
+        if let Some(prepared) = self.continuity {
+            prepared.commit_shared_ack();
+        } else if let Some(plain) = self.plain {
+            match plain {
+                GroupPlainTracking::Resource(progress) => {
+                    progress.take_tick_ack();
+                }
+                GroupPlainTracking::Legacy(sequence) => {
+                    sequence.take_tick_ack();
+                }
             }
         }
     }
@@ -744,7 +752,7 @@ impl SharedAlphaOwner {
                             .map(|second| second.revision)
                     }
                 })
-                .map_or(player.motion.revision, |revision| revision);
+                .unwrap_or(player.motion.revision);
             let source =
                 sources[index].ok_or(SharedPlayError::Owner(SharedOperationError::Model))?;
             let witness = SharedMotionWitness {
@@ -763,18 +771,25 @@ impl SharedAlphaOwner {
             let tracking = match tracker {
                 crate::action_tracking::ActionTracking::Resource(progress) => {
                     if let Some(original) = witnesses[index].take() {
-                        GroupTracking::Continuity(
-                            progress
-                                .prepare_shared_motion_continuity(original, &witness)
-                                .map_err(SharedPlayError::Mining)?,
-                        )
+                        GroupTracking {
+                            continuity: Some(
+                                progress
+                                    .prepare_shared_motion_continuity(original, &witness)
+                                    .map_err(SharedPlayError::Mining)?,
+                            ),
+                            plain: None,
+                        }
                     } else {
-                        GroupTracking::Resource(progress)
+                        GroupTracking {
+                            continuity: None,
+                            plain: Some(GroupPlainTracking::Resource(progress)),
+                        }
                     }
                 }
-                crate::action_tracking::ActionTracking::Legacy(sequence) => {
-                    GroupTracking::Legacy(sequence)
-                }
+                crate::action_tracking::ActionTracking::Legacy(sequence) => GroupTracking {
+                    continuity: None,
+                    plain: Some(GroupPlainTracking::Legacy(sequence)),
+                },
             };
             let entry = crate::motion_checkpoint::capture_snapshot(
                 player.motion.slot,
