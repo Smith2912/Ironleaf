@@ -6,10 +6,10 @@ PHASE = "IRONLEAF_STORAGE_PHASE_V1 "
 FINAL = "IRONLEAF_STORAGE_FINAL_V1 "
 MAX_PHASES = 32
 MAX_LINE_BYTES = 4096
-EXPECTED_PHASES = ('supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'full-workspace-tests', 'full-workspace-doctests', 'full-renderer-tests', 'full-workspace-clippy', 'full-workspace-format', 'full-workspace-release-build', 'native-build', 'native-install', 'native-typecheck')
-EXPECTED_SOURCE = "da87f496a9cda46d96c1277671592195722d9b9f"
+EXPECTED_PHASES = ('supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'full-workspace-tests', 'full-workspace-doctests', 'full-renderer-tests', 'full-workspace-clippy', 'full-workspace-format', 'full-workspace-release-build', 'native-build', 'native-install', 'native-typecheck', 'native-storage-tests', 'strict-native-feature-clippy')
+EXPECTED_SOURCE = "97b241bdf5b4f5913b030bf1227dd67d20b1bf15"
 EXPECTED_SOURCE_COUNT = 1514
-EXPECTED_TREE = "9626b0c6747ecdf1fe98dd8610e5248e57bb3cd2"
+EXPECTED_TREE = "07e76c8ab4b20b8bebf12d5bef99361454db1665"
 
 
 def unique_pairs(pairs):
@@ -160,7 +160,7 @@ def parse_settlement(lines):
 
 def work_phase_deadline(start, now, label, native_started):
     """One work budget: pre-native1380, native900, margin60; settlement separate."""
-    native = label in ("native-build", "native-install", "native-typecheck")
+    native = label in ("native-build", "native-install", "native-typecheck", "native-storage-tests", "strict-native-feature-clippy")
     whole = start + 2340
     if not native:
         if native_started is not None:

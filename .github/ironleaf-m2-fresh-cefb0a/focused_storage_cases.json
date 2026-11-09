@@ -1,0 +1,238 @@
+{
+  "profile": "native-storage-v1",
+  "source": "97b241bdf5b4f5913b030bf1227dd67d20b1bf15",
+  "tree": "07e76c8ab4b20b8bebf12d5bef99361454db1665",
+  "cases": [
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::native_output_custody::tests::terminal_take_retains_unknown_and_checks_exact_generation",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::native_output_custody::tests::pending_and_mismatched_offer_do_not_advance",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::native_output_custody::tests::borrow_conflict_is_sticky_and_preserves_terminal_unknown",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::native_output_custody::tests::ambiguous_outcomes_cannot_be_replayed_or_restaged",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::connection_generation_tests::generation_never_wraps_or_reuses_after_exhaustion",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::connection_generation_tests::seal_identity_check_refuses_wrong_identity_or_zero_generation",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::connection_generation_tests::concurrent_allocations_are_distinct",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::dropping_borrowed_partial_ack_future_retains_transfer_owner",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::ack_transfer_retains_fragmented_ack_and_coalesced_tail",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::controlled_expected_plan_remains_unavailable",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::guarded_handoff_selects_guard_and_retains_ack_tail",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::legacy_handoff_is_explicit_and_retains_input",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::first_failure_survives_owner_drop_and_preserves_closed_categories",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::acknowledged_prefix_retains_only_bounded_coalesced_tail",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "shared_alpha_worker::recovery_phase_tests::only_refused_or_checked_rollback_phases_permit_recovery",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::connection_generation_tests::prepared_storage_is_bounded_and_returns_occupied_value",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::connection_generation_tests::prepared_slot_refuses_unreserved_and_taken_storage",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_loop::admission_preparation_tests::prepared_reservation_failure_retains_exact_unsplit_input",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "assembly::controlled_reservation_tests::initialized_binding_absence_still_refuses_without_an_identity_or_model",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "controlled_resident_loop::retirement_identity_tests::vacant_config_slot_retains_duplicate_receivers_and_never_cancels",
+      "manifest": "Cargo.toml"
+    },
+    {
+      "package": "ironleaf-playtest-host",
+      "target": [
+        "--lib",
+        "--features",
+        "native-http"
+      ],
+      "exe": "ironleaf_playtest_host",
+      "case": "session_pipeline::tests::config_ack_missing_storage_refuses_before_accessing_empty_phase",
+      "manifest": "Cargo.toml"
+    }
+  ]
+}

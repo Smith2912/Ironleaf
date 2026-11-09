@@ -37,7 +37,7 @@ class OsProxy:
 
 class SettlementRegression(unittest.TestCase):
     def test_split_native_phase_order_is_required(self):
-        self.assertEqual(EXPECTED_PHASES, ('supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'full-workspace-tests', 'full-workspace-doctests', 'full-renderer-tests', 'full-workspace-clippy', 'full-workspace-format', 'full-workspace-release-build', 'native-build', 'native-install', 'native-typecheck'))
+        self.assertEqual(EXPECTED_PHASES, ('supervision-models', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'full-workspace-tests', 'full-workspace-doctests', 'full-renderer-tests', 'full-workspace-clippy', 'full-workspace-format', 'full-workspace-release-build', 'native-build', 'native-install', 'native-typecheck', 'native-storage-tests', 'strict-native-feature-clippy'))
 
     def test_pinned_source_inventory_census_matches_bookend(self):
         manifest = json.loads((HERE / "source_inventory.json").read_text())
@@ -49,7 +49,7 @@ class SettlementRegression(unittest.TestCase):
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text())
         tables = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "FILES" for t in n.targets)]
         self.assertEqual(len(tables), 1)
-        self.assertEqual(len(tables[0]), 73)
+        self.assertEqual(len(tables[0]), 74)
         inventory = {entry["path"]:entry["sha256"] for entry in manifest["entries"]}
         # The consumed 9032 candidate pin must never qualify this repaired source.
         self.assertNotEqual(tables[0]["crates/ironleaf-integration/src/shared_association.rs"], '99e31276d2f88e1c4482df91b308eb13c0c124ecd21d40ccccf6b8551dcfdc1d')
@@ -96,20 +96,29 @@ class SettlementRegression(unittest.TestCase):
                          "FILES": {}, "TESTS": (), "ENV": env, "events": events,
                          "console_bytes": 0, "phase": "initialization", "result_emitted": False,
                          "qualification_passed": False, "bookend": lambda: {"file": "c" * 40},
-                         "sample": lambda: None, "check_mock_evidence": lambda *_: None, "phase_bytes": lambda *_: b"synthetic", "accept_focused": lambda *_: None,
+                         "sample": lambda: None, "check_mock_evidence": lambda *_: None, "phase_bytes": lambda *_: b"synthetic", "accept_focused": lambda *_, **kw: None,
                          "accept_full_suite": lambda *_, **kw: {"passed": 1, "ignored": []}, "work_phase_deadline": work_phase_deadline}
             seen = []; commands = []
             def run(label, argv, seconds, cwd=None, absolute_deadline=None):
                 commands.append((label, argv, cwd, env.get("RUSTFLAGS")))
                 if label == "native-typecheck":
                     seen.append((argv, cwd))
-                    raise RuntimeError("stopped after observing typecheck")
+                if label == "strict-native-feature-clippy":
+                    events.append(self.phase(label, 23))
+                    namespace["phase"] = label + ":running"
+                    raise RuntimeError("stopped after observing final strict Clippy")
                 events.append(self.phase(label))
             namespace["run"] = run
             exec(compile(ast.Module(body=selected, type_ignores=[]), "selected-actual-helper", "exec"), namespace)
-            with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "observing typecheck"):
+            captured = io.StringIO()
+            with contextlib.redirect_stdout(captured), self.assertRaisesRegex(RuntimeError, "observing final strict"):
                 namespace["main"]()
             self.assertEqual([row[0] for row in commands], list(EXPECTED_PHASES))
+            parsed = parse_settlement(captured.getvalue().splitlines())
+            self.assertEqual(parsed["status"], "FAIL")
+            self.assertEqual(parsed["phases"][-1]["label"], "strict-native-feature-clippy")
+            self.assertEqual(parsed["phases"][-1]["exit"], 23)
+            self.assertFalse(namespace["qualification_passed"])
             by_label = {row[0]:row for row in commands}
             for label in ("integration-default-check", "integration-renderer-check", "host-default-check", "host-shared-check", "affected-clippy", "native-typecheck"):
                 argv = by_label[label][1]
@@ -160,6 +169,14 @@ class SettlementRegression(unittest.TestCase):
                 "-p", "ironleaf-playtest-host", "--lib", "--features", "native-http", "--locked", "--offline", "-j1"])
             self.assertEqual(cwd, runner / "ironleaf-m2-fresh-cefb0a")
             self.assertNotEqual(cwd, source)
+            native = by_label["native-storage-tests"]
+            self.assertEqual(native[1][-1], "native-storage-v1")
+            self.assertEqual(native[1][1:4], ["-I", "-S", "-B"])
+            self.assertNotIn("-Dwarnings", native[3])
+            strict = by_label["strict-native-feature-clippy"]
+            self.assertEqual(strict[1][1:], ["clippy", "--manifest-path", str(source / "Cargo.toml"), "-p", "ironleaf-playtest-host", "--lib", "--tests", "--features", "native-http", "--locked", "--offline", "-j1", "--", "-D", "warnings"])
+            self.assertNotIn("-Dwarnings", strict[3])
+            self.assertEqual(commands[-1][0], "strict-native-feature-clippy")
 
     def test_real_nonzero_child_finalizes_actual_main_failure_path(self):
         """Real child failure; Linux admission/process supervision is explicitly mocked."""
@@ -184,7 +201,7 @@ class SettlementRegression(unittest.TestCase):
                          "FILES": {}, "TESTS": (), "ENV": env, "events": events,
                          "console_bytes": 0, "phase": "initialization", "result_emitted": False,
                          "qualification_passed": False, "bookend": lambda: {"file": "c" * 40},
-                         "sample": lambda: None, "check_mock_evidence": lambda *_: None, "phase_bytes": lambda *_: b"synthetic", "accept_focused": lambda *_: None,
+                         "sample": lambda: None, "check_mock_evidence": lambda *_: None, "phase_bytes": lambda *_: b"synthetic", "accept_focused": lambda *_, **kw: None,
                          "accept_full_suite": lambda *_, **kw: {"passed": 1, "ignored": []}, "work_phase_deadline": work_phase_deadline}
 
             def run(label, argv, seconds, cwd=None, absolute_deadline=None):
@@ -278,6 +295,38 @@ class SettlementRegression(unittest.TestCase):
                      (0, 2280, "native-typecheck", 1380), (0, 1200, "full-renderer-tests", 1100),
                      (0, -1, "bootstrap", None)):
             with self.subTest(args=args), self.assertRaises(ValueError): work_phase_deadline(*args)
+
+    def test_native_storage_and_strict_share_native_budget(self):
+        for label in ("native-storage-tests", "strict-native-feature-clippy"):
+            self.assertEqual(work_phase_deadline(0,2279,label,1380),(2280,1380))
+            with self.assertRaises(ValueError): work_phase_deadline(0,2280,label,1380)
+            with self.assertRaises(ValueError): work_phase_deadline(0,1381,label,None)
+        record = {"status": "PASS", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
+                  "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
+                  "source_before_count": 1514, "source_after_count": 1514, "source_bookend_passed": True,
+                  "events": [self.phase(label) for label in EXPECTED_PHASES]}
+        for label in ("native-storage-tests", "strict-native-feature-clippy"):
+            missing=dict(record,events=[e for e in record["events"] if e["label"]!=label])
+            self.assertEqual(parse_settlement(encode_settlement(missing,"d"*64,True))["status"],"UNKNOWN")
+        failed=dict(record,events=[*record["events"][:-1],self.phase("strict-native-feature-clippy",23)])
+        self.assertEqual(parse_settlement(encode_settlement(failed,"d"*64,True))["status"],"UNKNOWN")
+
+    def test_native_storage_requires_closed_hashed_profile_log(self):
+        from focused_adapter import NATIVE_STORAGE_PROFILE
+        from focused_gate import accept_focused
+        from log_acceptance import InvalidLog
+        from supervisor_case_gate import phase_bytes
+        from test_focused_gate_mock import sample
+        rows=json.loads((HERE/'focused_storage_cases.json').read_text())['cases']
+        raw=sample(rows)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'native-storage-tests.stdout.log';path.write_bytes(raw)
+            record=dict(self.phase('native-storage-tests'),logs={'stdout':{'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}})
+            self.assertEqual(accept_focused(phase_bytes(path,record,'native-storage-tests','stdout'),rows,NATIVE_STORAGE_PROFILE),21)
+            for change in ({'exit':23},{'stop_confirmed':False},{'reader_eof':{'stdout':True,'stderr':False}},{'readers_closed':False},{'outputs_closed':False}):
+                with self.assertRaises(InvalidLog):phase_bytes(path,dict(record,**change),'native-storage-tests','stdout')
+            path.write_bytes(raw+b'late')
+            with self.assertRaises(InvalidLog):phase_bytes(path,record,'native-storage-tests','stdout')
 
     def test_actual_run_closes_readers_and_reports_log_finalization_failure(self):
         """Actual run/finalize_io with a real child; Linux PID/selector mechanisms mocked."""

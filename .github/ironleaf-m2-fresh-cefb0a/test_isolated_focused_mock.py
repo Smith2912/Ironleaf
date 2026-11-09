@@ -47,4 +47,49 @@ runpy.run_path(adapter, run_name="__main__")
   self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_LIST "), 13)
   self.assertEqual(result.stdout.count(b"IRONLEAF_FOCUSED_DONE "), 13)
 
+ def test_native_storage_isolated_profile_and_missing_discovery(self):
+  from focused_adapter import NATIVE_STORAGE_PROFILE
+  from focused_gate import accept_focused
+  import json
+  adapter=Path(__file__).with_name('focused_adapter.py')
+  rows=json.loads(Path(__file__).with_name('focused_storage_cases.json').read_text())['cases']
+  program=r'''
+import io, os, runpy, subprocess, sys
+from pathlib import Path
+adapter, mode = sys.argv[1:]
+sys.argv=[adapter,'fake-cargo','native-storage-v1']
+class Child:
+ def __init__(self,cmd,**kw):
+  assert cmd[0]=='fake-cargo' and cmd[1]=='test'
+  assert cmd[cmd.index('--manifest-path')+1]==str(Path(os.environ['SOURCE_DIR'])/'Cargo.toml')
+  assert cmd[cmd.index('-p')+1]=='ironleaf-playtest-host'
+  assert cmd[cmd.index('--features')+1]=='native-http' and '--lib' in cmd
+  assert all(f in cmd for f in ('--locked','--offline','-j1','--exact'))
+  assert '--ignored' not in cmd and '--include-ignored' not in cmd
+  name=cmd[cmd.index('--')-1]
+  header='     Running unittests src/lib.rs (/tmp/target/debug/deps/ironleaf_playtest_host-abc123)\n'
+  if '--list' in cmd:
+   payload=header+('\n0 tests, 0 benchmarks\n' if mode=='missing' else name+': test\n\n1 test, 0 benchmarks\n')
+   self.stdout=io.BytesIO(payload.encode())
+  else:
+   assert '--test-threads=1' in cmd
+   payload=header+'\nrunning 1 test\ntest '+name+' ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n'
+   kw['stdout'].write(payload.encode());kw['stdout'].flush()
+ def wait(self):return 0
+subprocess.Popen=Child
+runpy.run_path(adapter,run_name='__main__')
+'''
+  for mode in ('ok','missing'):
+   with self.subTest(mode=mode),tempfile.TemporaryDirectory() as directory:
+    result=subprocess.run([sys.executable,'-I','-S','-B','-c',program,str(adapter),mode],env=dict(os.environ,SOURCE_DIR=directory),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
+   if mode=='ok':
+    self.assertEqual(result.returncode,0,result.stderr.decode('utf-8','replace'))
+    self.assertEqual(accept_focused(result.stdout,rows,NATIVE_STORAGE_PROFILE),21)
+    self.assertEqual(result.stdout.count(b'IRONLEAF_FOCUSED_LIST '),21)
+    self.assertEqual(result.stdout.count(b'IRONLEAF_FOCUSED_DONE '),21)
+   else:
+    self.assertNotEqual(result.returncode,0)
+    self.assertNotIn(b'IRONLEAF_FOCUSED_END_V1',result.stdout)
+    self.assertIn(b'class=selector',result.stderr)
+
 if __name__ == "__main__": unittest.main()

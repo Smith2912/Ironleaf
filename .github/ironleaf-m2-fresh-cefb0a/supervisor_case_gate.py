@@ -37,6 +37,12 @@ def check_case_evidence(path, record, required):
 
 
 REQUIRED_SMOKES = (
+    "test_focused_gate_mock.FocusedGateTests.test_native_storage_profile_is_exact_and_closed",
+    "test_focused_gate_mock.FocusedGateTests.test_native_storage_manifest_source_and_profile_binding",
+    "test_isolated_focused_mock.IsolatedFocusedTests.test_native_storage_isolated_profile_and_missing_discovery",
+    "test_storage_settlement_mock.SettlementRegression.test_native_storage_and_strict_share_native_budget",
+    "test_storage_settlement_mock.SettlementRegression.test_native_storage_requires_closed_hashed_profile_log",
+    "test_launcher_mock.LauncherTests.test_native_profile_is_pinned_and_strict_gate_is_last",
     "test_storage_settlement_mock.SettlementRegression.test_split_native_phase_order_is_required",
     "test_storage_settlement_mock.SettlementRegression.test_full_suite_rejects_empty_filtered_ignored_and_runtime_doctests",
     "test_storage_settlement_mock.SettlementRegression.test_work_budget_reserves_native_and_refuses_exhausted_groups",

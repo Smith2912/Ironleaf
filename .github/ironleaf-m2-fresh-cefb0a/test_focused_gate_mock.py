@@ -6,9 +6,9 @@ from focused_adapter import BEGIN,END,verify_list
 from focused_gate import accept_focused
 from log_acceptance import InvalidLog
 ROWS=json.loads(Path(__file__).with_name('focused_cases.json').read_text())['cases']
-def sample():
+def sample(rows=ROWS):
  out=bytearray(BEGIN)
- for i,r in enumerate(ROWS):
+ for i,r in enumerate(rows):
   target='unittests src/lib.rs' if '--lib' in r['target'] else 'tests/'+r['target'][1]+'.rs'
   h=f'     Running {target} (/tmp/target/debug/deps/{r["exe"]}-abc123)\n'
   out.extend(f'IRONLEAF_FOCUSED_LIST {i}\n{h}{r["case"]}: test\n\n1 test, 0 benchmarks\nIRONLEAF_FOCUSED_TEST {i}\n{h}\nrunning 1 test\ntest {r["case"]} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s\nIRONLEAF_FOCUSED_DONE {i}\n'.encode())
@@ -116,4 +116,39 @@ class FocusedGateTests(unittest.TestCase):
  def test_reject_duplicate_selection(self):
   rows=[dict(r) for r in ROWS];rows.append(dict(rows[0]))
   with self.assertRaises(InvalidLog):accept_focused(sample(),rows)
+ def test_native_storage_profile_is_exact_and_closed(self):
+  import copy
+  profile=focused_adapter.NATIVE_STORAGE_PROFILE
+  rows=json.loads(Path(__file__).with_name('focused_storage_cases.json').read_text())['cases']
+  self.assertEqual(len(rows),21);self.assertEqual(len(set(focused_adapter.NATIVE_STORAGE_CASES)),21)
+  raw=sample(rows);self.assertEqual(accept_focused(raw,rows,profile),21)
+  invalid=[[],rows[:-1],rows+[rows[0]],list(reversed(rows)),rows[:1]+[rows[0]]+rows[2:]]
+  for field,value in [('manifest','../Cargo.toml'),('manifest','scratch/auth-admission-candidate/Cargo.toml'),('target',['--lib']),('target',['--lib','--features','shared-play']),('target',['--lib','--features','native-http','--ignored']),('exe','wrong'),('package','ironleaf-host'),('case','session_loop::admission_preparation_tests::stop_before_first_poll_retains_actual_input'),('ignored',True)]:
+   bad=copy.deepcopy(rows);bad[0][field]=value;invalid.append(bad)
+  for bad in invalid:
+   with self.subTest(rows=bad[:1]),self.assertRaises(InvalidLog):accept_focused(raw,bad,profile)
+  for bad_profile in ('../focused_storage_cases.json','native-http',focused_adapter.ENTRY_PROFILE):
+   with self.subTest(profile=bad_profile),self.assertRaises(InvalidLog):accept_focused(raw,rows,bad_profile)
+  with self.assertRaises(InvalidLog):accept_focused(sample(),ROWS,profile)
+  for row in rows:
+   name=row['case'].encode()
+   for result in (b'ignored',b'FAILED'):
+    with self.subTest(case=row['case'],result=result),self.assertRaises(InvalidLog):accept_focused(raw.replace(b'test '+name+b' ... ok',b'test '+name+b' ... '+result,1),rows,profile)
+  for bad in (raw[:-1],raw+END,raw.replace(b'1 test, 0 benchmarks',b'0 tests, 0 benchmarks',1),raw.replace(b'ironleaf_playtest_host-abc123',b'wrong-abc123',1)):
+   with self.assertRaises(InvalidLog):accept_focused(bad,rows,profile)
+ def test_native_storage_manifest_source_and_profile_binding(self):
+  import copy
+  path=Path(__file__).with_name('focused_storage_cases.json')
+  good=json.loads(path.read_text());inventory=json.loads(Path(__file__).with_name('source_inventory.json').read_text())
+  self.assertEqual(focused_adapter.load_selection(focused_adapter.NATIVE_STORAGE_PROFILE),good)
+  bad_values=[]
+  for field,value in [('source','0'*40),('tree','0'*40),('profile','entry-default-v1'),('profile','../../arbitrary.json'),('cases',good['cases'][:-1]),('extra',True)]:
+   bad=copy.deepcopy(good);bad[field]=value;bad_values.append(json.dumps(bad))
+  bad_values += [json.dumps(good)[:-1]+',"source":"0"}',json.dumps({k:v for k,v in good.items() if k!='profile'}),'[]']
+  for payload in bad_values:
+   def read_text(p,*args,**kwargs):return payload if p.name=='focused_storage_cases.json' else json.dumps(inventory)
+   with self.subTest(payload=payload[:60]),mock.patch.object(Path,'read_text',read_text),self.assertRaises(ValueError):focused_adapter.load_selection(focused_adapter.NATIVE_STORAGE_PROFILE)
+  with mock.patch.object(Path,'read_text') as reader,self.assertRaises(ValueError):focused_adapter.load_selection('/tmp/arbitrary.json')
+  reader.assert_not_called()
+
 if __name__=='__main__':unittest.main()
