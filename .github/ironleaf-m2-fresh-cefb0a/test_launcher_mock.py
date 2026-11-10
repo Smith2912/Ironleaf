@@ -111,10 +111,11 @@ class LauncherTests(unittest.TestCase):
         profile=json.loads((folder/'focused_storage_cases.json').read_text())
         inventory=json.loads((folder/'source_inventory.json').read_text())
         self.assertEqual(profile['source'],inventory['source']);self.assertEqual(profile['tree'],inventory['tree'])
-        self.assertEqual(len(profile['cases']),42)
-        self.assertEqual([r["case"] for r in profile["cases"][-4:]], ['shared_frontend::tests::stable_context_reservation_preserves_missing_and_occupied_inputs', 'session_loop::admission_preparation_tests::structural_context_pair_retains_source_on_occupied_or_missing_plan', 'session_pipeline::shared_config_terminal::storage_tests::retained_context_identity_rejects_absent_or_distinct_owner', 'shared_alpha_owner::shared_model_api::declaration_projection_tests::declaration_requires_all_items_and_exact_present_menu'])
+        self.assertEqual(len(profile['cases']),47)
+        self.assertEqual([r["case"] for r in profile["cases"][38:42]], ['shared_frontend::tests::stable_context_reservation_preserves_missing_and_occupied_inputs', 'session_loop::admission_preparation_tests::structural_context_pair_retains_source_on_occupied_or_missing_plan', 'session_pipeline::shared_config_terminal::storage_tests::retained_context_identity_rejects_absent_or_distinct_owner', 'shared_alpha_owner::shared_model_api::declaration_projection_tests::declaration_requires_all_items_and_exact_present_menu'])
         self.assertEqual([r["case"] for r in profile["cases"][35:38]], ['launch::shared_selection_tests::alpha30_requires_explicit_shared_resume_and_preserves_fixed_caps', 'shared_frontend::tests::original_deadlines_preserve_selected_window_and_reject_overflow', 'session_loop::admission_preparation_tests::original_pre_auth_plan_binding_preserves_both_policy_windows_without_admission'])
         self.assertEqual([r["case"] for r in profile["cases"][26:35]], ['shared_frontend::tests::fatal_containment_primitive_retains_marker', 'shared_frontend::tests::fatal_containment_panic_retains_marker', 'shared_frontend::tests::play_cutoff_reserves_terminal_time_and_obeys_ready_limit', 'shared_frontend::tests::alpha_play_loop_uses_policy_budget_and_never_treats_exhaustion_as_success', 'shared_frontend::tests::qualified_shared_context_remains_refused', 'shared_frontend::tests::qualified_shared_startup_remains_refused_before_resources', 'session_loop::admission_preparation_tests::controlled_native_type_combined_prehello_reservations_fit_64k', 'session_loop::admission_preparation_tests::shared_native_type_combined_prehello_reservations_fit_512k', 'session_loop::admission_preparation_tests::development_stop_in_configuration_closes_without_io_and_preserves_prior_refusal'])
+        self.assertEqual(profile["cases"][42:], [{'package': 'ironleaf-playtest-host', 'target': ['--lib', '--features', 'guarded-launch'], 'exe': 'ironleaf_playtest_host', 'case': 'guarded_startup::tests::profile_bound_arm_rejects_cross_profile_and_extra_fields', 'manifest': 'Cargo.toml'}, {'package': 'ironleaf-playtest-host', 'target': ['--lib', '--features', 'guarded-launch'], 'exe': 'ironleaf_playtest_host', 'case': 'guarded_startup::tests::control_lines_are_exact_and_nonce_is_attempt_local', 'manifest': 'Cargo.toml'}, {'package': 'ironleaf-playtest-host', 'target': ['--lib', '--features', 'guarded-launch'], 'exe': 'ironleaf_playtest_host', 'case': 'guarded_startup::tests::bounded_parsers_refuse_weak_or_unlimited_observations', 'manifest': 'Cargo.toml'}, {'package': 'ironleaf-playtest-host', 'target': ['--bin', 'ironleaf-playtest-supervisor'], 'exe': 'ironleaf_playtest_supervisor', 'case': 'profile_tests::shared_profile_requires_resume_and_builds_exact_worker_selection', 'manifest': 'Cargo.toml'}, {'package': 'ironleaf-playtest-host', 'target': ['--bin', 'ironleaf-playtest-controller', '--features', 'outer-controller'], 'exe': 'ironleaf_playtest_controller', 'case': 'lifecycle_profile_tests::selection_and_deadlines_are_bounded_without_extra_terminal_reserve', 'manifest': 'Cargo.toml'}])
         self.assertNotIn("shared_frontend::tests::fatal_containment_child_entry", [r["case"] for r in profile["cases"]])
         launcher=ast.parse((folder/'pinned_launcher.py').read_text())
         files=next(n.value for n in launcher.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='FILES' for t in n.targets))
@@ -125,6 +126,14 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual([n.args[0].value for n in calls][-4:],['native-typecheck','native-storage-tests','entry-native-release-build','strict-native-feature-clippy'])
         args=calls[-1].args[1];self.assertIsInstance(args,ast.List)
         self.assertEqual([n.value for n in args.elts[-3:]],['--','-D','warnings'])
+        for label in ('native-typecheck','strict-native-feature-clippy'):
+            call=next(n for n in calls if n.args[0].value==label)
+            flags=[n.value for n in call.args[1].elts if isinstance(n,ast.Constant)]
+            self.assertIn('--lib',flags);self.assertIn('--bins',flags)
+            self.assertEqual(flags[flags.index('--features')+1],'native-http,guarded-launch,outer-controller')
+            self.assertTrue(all(flag in flags for flag in ('--locked','--offline','-j1')))
+            self.assertNotIn('--all-features',flags)
+
 
 if __name__ == "__main__":
     unittest.main()

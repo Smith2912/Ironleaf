@@ -64,16 +64,25 @@ class Child:
   assert cmd[cmd.index('--manifest-path')+1]==str(Path(os.environ['SOURCE_DIR'])/'Cargo.toml')
   selected=cmd[cmd.index('--')-1]
   integration=selected=='shared_alpha_owner::shared_model_api::declaration_projection_tests::declaration_requires_all_items_and_exact_present_menu'
+  supervisor=selected=='profile_tests::shared_profile_requires_resume_and_builds_exact_worker_selection'
+  controller=selected=='lifecycle_profile_tests::selection_and_deadlines_are_bounded_without_extra_terminal_reserve'
+  guarded=selected.startswith('guarded_startup::tests::')
   if integration:
    assert cmd[cmd.index('-p')+1]=='ironleaf-integration' and '--features' not in cmd and '--lib' in cmd
   else:
    assert cmd[cmd.index('-p')+1]=='ironleaf-playtest-host'
-   assert cmd[cmd.index('--features')+1]=='native-http' and '--lib' in cmd
+   if supervisor:
+    assert cmd[cmd.index('--bin')+1]=='ironleaf-playtest-supervisor' and '--features' not in cmd and '--lib' not in cmd
+   elif controller:
+    assert cmd[cmd.index('--bin')+1]=='ironleaf-playtest-controller' and cmd[cmd.index('--features')+1]=='outer-controller' and '--lib' not in cmd
+   else:
+    assert cmd[cmd.index('--features')+1]==('guarded-launch' if guarded else 'native-http') and '--lib' in cmd and '--bin' not in cmd
   assert all(f in cmd for f in ('--locked','--offline','-j1','--exact'))
   assert '--ignored' not in cmd and '--include-ignored' not in cmd
   name=cmd[cmd.index('--')-1]
-  exe='ironleaf_integration' if integration else 'ironleaf_playtest_host'
-  header='     Running unittests src/lib.rs (/tmp/target/debug/deps/'+exe+'-abc123)\n'
+  exe=('ironleaf_integration' if integration else 'ironleaf_playtest_supervisor' if supervisor else 'ironleaf_playtest_controller' if controller else 'ironleaf_playtest_host')
+  target='src/bin/'+cmd[cmd.index('--bin')+1]+'.rs' if '--bin' in cmd else 'src/lib.rs'
+  header='     Running unittests '+target+' (/tmp/target/debug/deps/'+exe+'-abc123)\n'
   if '--list' in cmd:
    payload=header+('\n0 tests, 0 benchmarks\n' if mode=='missing' else name+': test\n\n1 test, 0 benchmarks\n')
    self.stdout=io.BytesIO(payload.encode())
@@ -90,9 +99,9 @@ runpy.run_path(adapter,run_name='__main__')
     result=subprocess.run([sys.executable,'-I','-S','-B','-c',program,str(adapter),mode],env=dict(os.environ,SOURCE_DIR=directory),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
    if mode=='ok':
     self.assertEqual(result.returncode,0,result.stderr.decode('utf-8','replace'))
-    self.assertEqual(accept_focused(result.stdout,rows,NATIVE_STORAGE_PROFILE),42)
-    self.assertEqual(result.stdout.count(b'IRONLEAF_FOCUSED_LIST '),42)
-    self.assertEqual(result.stdout.count(b'IRONLEAF_FOCUSED_DONE '),42)
+    self.assertEqual(accept_focused(result.stdout,rows,NATIVE_STORAGE_PROFILE),47)
+    self.assertEqual(result.stdout.count(b'IRONLEAF_FOCUSED_LIST '),47)
+    self.assertEqual(result.stdout.count(b'IRONLEAF_FOCUSED_DONE '),47)
    else:
     self.assertNotEqual(result.returncode,0)
     self.assertNotIn(b'IRONLEAF_FOCUSED_END_V1',result.stdout)

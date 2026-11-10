@@ -49,7 +49,7 @@ class SettlementRegression(unittest.TestCase):
         tree = ast.parse((HERE / "qualify_nativefrontend26a5520.py").read_text())
         tables = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "FILES" for t in n.targets)]
         self.assertEqual(len(tables), 1)
-        self.assertEqual(len(tables[0]), 83)
+        self.assertEqual(len(tables[0]), 86)
         inventory = {entry["path"]:entry["sha256"] for entry in manifest["entries"]}
         # The consumed 9032 candidate pin must never qualify this repaired source.
         self.assertNotEqual(tables[0]["crates/ironleaf-integration/src/shared_association.rs"], '99e31276d2f88e1c4482df91b308eb13c0c124ecd21d40ccccf6b8551dcfdc1d')
@@ -131,6 +131,12 @@ class SettlementRegression(unittest.TestCase):
             self.assertEqual(parsed["phases"][-1]["exit"], 23)
             self.assertFalse(namespace["qualification_passed"])
             by_label = {row[0]:row for row in commands}
+            for label in ('native-typecheck','strict-native-feature-clippy'):
+                argv=by_label[label][1]
+                self.assertIn('--lib',argv);self.assertIn('--bins',argv)
+                self.assertEqual(argv[argv.index('--features')+1],'native-http,guarded-launch,outer-controller')
+                self.assertNotIn('--all-features',argv)
+
             for label in ("integration-default-check", "integration-renderer-check", "host-default-check", "host-shared-check", "affected-clippy", "native-typecheck"):
                 argv = by_label[label][1]
                 self.assertEqual(argv[argv.index("--manifest-path")+1], str(source / "Cargo.toml"))
@@ -177,7 +183,7 @@ class SettlementRegression(unittest.TestCase):
             self.assertEqual(len(seen), 1)
             argv, cwd = seen[0]
             self.assertEqual(argv[1:], ["check", "--manifest-path", str(source / "Cargo.toml"),
-                "-p", "ironleaf-playtest-host", "--lib", "--features", "native-http", "--locked", "--offline", "-j1"])
+                "-p", "ironleaf-playtest-host", "--lib", "--bins", "--features", "native-http,guarded-launch,outer-controller", "--locked", "--offline", "-j1"])
             self.assertEqual(cwd, runner / "ironleaf-m2-fresh-cefb0a")
             self.assertNotEqual(cwd, source)
             native = by_label["native-storage-tests"]
@@ -185,7 +191,7 @@ class SettlementRegression(unittest.TestCase):
             self.assertEqual(native[1][1:4], ["-I", "-S", "-B"])
             self.assertNotIn("-Dwarnings", native[3])
             strict = by_label["strict-native-feature-clippy"]
-            self.assertEqual(strict[1][1:], ["clippy", "--manifest-path", str(source / "Cargo.toml"), "-p", "ironleaf-playtest-host", "--lib", "--tests", "--features", "native-http", "--locked", "--offline", "-j1", "--", "-D", "warnings"])
+            self.assertEqual(strict[1][1:], ["clippy", "--manifest-path", str(source / "Cargo.toml"), "-p", "ironleaf-playtest-host", "--lib", "--bins", "--tests", "--features", "native-http,guarded-launch,outer-controller", "--locked", "--offline", "-j1", "--", "-D", "warnings"])
             self.assertNotIn("-Dwarnings", strict[3])
             self.assertEqual(commands[-1][0], "strict-native-feature-clippy")
 
@@ -338,7 +344,7 @@ class SettlementRegression(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'native-storage-tests.stdout.log';path.write_bytes(raw)
             record=dict(self.phase('native-storage-tests'),logs={'stdout':{'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}})
-            self.assertEqual(accept_focused(phase_bytes(path,record,'native-storage-tests','stdout'),rows,NATIVE_STORAGE_PROFILE),42)
+            self.assertEqual(accept_focused(phase_bytes(path,record,'native-storage-tests','stdout'),rows,NATIVE_STORAGE_PROFILE),47)
             for change in ({'exit':23},{'stop_confirmed':False},{'reader_eof':{'stdout':True,'stderr':False}},{'readers_closed':False},{'outputs_closed':False}):
                 with self.assertRaises(InvalidLog):phase_bytes(path,dict(record,**change),'native-storage-tests','stdout')
             path.write_bytes(raw+b'late')

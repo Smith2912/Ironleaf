@@ -9,7 +9,8 @@ ROWS=json.loads(Path(__file__).with_name('focused_cases.json').read_text())['cas
 def sample(rows=ROWS):
  out=bytearray(BEGIN)
  for i,r in enumerate(rows):
-  target='unittests src/lib.rs' if '--lib' in r['target'] else 'tests/'+r['target'][1]+'.rs'
+  target=('unittests src/lib.rs' if '--lib' in r['target'] else
+          'unittests src/bin/'+r['target'][1]+'.rs' if '--bin' in r['target'] else 'tests/'+r['target'][1]+'.rs')
   h=f'     Running {target} (/tmp/target/debug/deps/{r["exe"]}-abc123)\n'
   out.extend(f'IRONLEAF_FOCUSED_LIST {i}\n{h}{r["case"]}: test\n\n1 test, 0 benchmarks\nIRONLEAF_FOCUSED_TEST {i}\n{h}\nrunning 1 test\ntest {r["case"]} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s\nIRONLEAF_FOCUSED_DONE {i}\n'.encode())
  return bytes(out)+END
@@ -120,15 +121,18 @@ class FocusedGateTests(unittest.TestCase):
   import copy
   profile=focused_adapter.NATIVE_STORAGE_PROFILE
   rows=json.loads(Path(__file__).with_name('focused_storage_cases.json').read_text())['cases']
-  self.assertEqual(len(rows),42);self.assertEqual(len(set(focused_adapter.NATIVE_STORAGE_CASES)),42)
-  raw=sample(rows);self.assertEqual(accept_focused(raw,rows,profile),42)
+  self.assertEqual(len(rows),47);self.assertEqual(len(set(focused_adapter.NATIVE_STORAGE_CASES)),47)
+  raw=sample(rows);self.assertEqual(accept_focused(raw,rows,profile),47)
   invalid=[[],rows[:-1],rows+[rows[0]],list(reversed(rows)),rows[:1]+[rows[0]]+rows[2:]]
   for field,value in [('manifest','../Cargo.toml'),('manifest','scratch/auth-admission-candidate/Cargo.toml'),('target',['--lib']),('target',['--lib','--features','shared-play']),('target',['--lib','--features','native-http','--ignored']),('exe','wrong'),('package','ironleaf-host'),('case','session_loop::admission_preparation_tests::stop_before_first_poll_retains_actual_input'),('ignored',True)]:
    bad=copy.deepcopy(rows);bad[0][field]=value;invalid.append(bad)
   # Only exact final integration/default row is allowed; never movable authority.
   bad=copy.deepcopy(rows);bad[0].update(package='ironleaf-integration',target=['--lib'],exe='ironleaf_integration');invalid.append(bad)
-  bad=copy.deepcopy(rows);bad[-1]['target']=['--lib','--features','native-http'];invalid.append(bad)
-  bad=copy.deepcopy(rows);bad[-1]['package']='ironleaf-playtest-host';invalid.append(bad)
+  bad=copy.deepcopy(rows);bad[41]['target']=['--lib','--features','native-http'];invalid.append(bad)
+  bad=copy.deepcopy(rows);bad[41]['package']='ironleaf-playtest-host';invalid.append(bad)
+  for index,field,value in [(0,'target',['--lib','--features','guarded-launch']),(0,'target',['--bin','ironleaf-playtest-supervisor']),(42,'target',['--lib','--features','native-http']),(42,'target',['--lib','--features','guarded-launch,outer-controller']),(42,'exe','ironleaf_playtest_controller'),(45,'target',['--bin','ironleaf-playtest-controller']),(45,'target',['--bin','ironleaf-playtest-supervisor','--features','outer-controller']),(45,'exe','ironleaf_playtest_host'),(46,'target',['--bin','ironleaf-playtest-controller']),(46,'target',['--bin','ironleaf-playtest-controller','--features','guarded-launch']),(46,'package','ironleaf-integration'),(46,'manifest','../Cargo.toml')]:
+   bad=copy.deepcopy(rows);bad[index][field]=value;invalid.append(bad)
+  bad=copy.deepcopy(rows);bad[45],bad[46]=bad[46],bad[45];invalid.append(bad)
   for bad in invalid:
    with self.subTest(rows=bad[:1]),self.assertRaises(InvalidLog):accept_focused(raw,bad,profile)
   for bad_profile in ('../focused_storage_cases.json','native-http',focused_adapter.ENTRY_PROFILE):
