@@ -344,7 +344,7 @@ class SettlementRegression(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'native-storage-tests.stdout.log';path.write_bytes(raw)
             record=dict(self.phase('native-storage-tests'),logs={'stdout':{'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}})
-            self.assertEqual(accept_focused(phase_bytes(path,record,'native-storage-tests','stdout'),rows,NATIVE_STORAGE_PROFILE),47)
+            self.assertEqual(accept_focused(phase_bytes(path,record,'native-storage-tests','stdout'),rows,NATIVE_STORAGE_PROFILE),48)
             for change in ({'exit':23},{'stop_confirmed':False},{'reader_eof':{'stdout':True,'stderr':False}},{'readers_closed':False},{'outputs_closed':False}):
                 with self.assertRaises(InvalidLog):phase_bytes(path,dict(record,**change),'native-storage-tests','stdout')
             path.write_bytes(raw+b'late')
