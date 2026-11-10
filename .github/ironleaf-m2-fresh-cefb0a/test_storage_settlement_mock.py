@@ -37,7 +37,7 @@ class OsProxy:
 
 class SettlementRegression(unittest.TestCase):
     def test_split_native_phase_order_is_required(self):
-        self.assertEqual(EXPECTED_PHASES, ('supervision-models', 'jdk25-version', 'jdk25-helper-compile', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'host-storage-tests', 'cipher-default-lib-tests', 'auth-default-lib-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'cipher-clippy', 'cipher-format', 'full-workspace-tests', 'full-workspace-doctests', 'full-renderer-tests', 'full-workspace-clippy', 'full-workspace-format', 'full-workspace-release-build', 'native-build', 'native-install', 'native-typecheck', 'native-storage-tests', 'native-fixed-fixture', 'native-fixed-workload', 'entry-native-release-build', 'strict-native-feature-clippy'))
+        self.assertEqual(EXPECTED_PHASES, ('supervision-models','bootstrap','native-build','native-install','native-typecheck','native-storage-tests','native-fixed-fixture','native-fixed-workload','entry-native-release-build','strict-native-feature-clippy'))
 
     def test_pinned_source_inventory_census_matches_bookend(self):
         manifest = json.loads((HERE / "source_inventory.json").read_text())
@@ -65,6 +65,21 @@ class SettlementRegression(unittest.TestCase):
         checks = [n for n in ast.walk(bookend) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "require" and len(n.args) > 1 and isinstance(n.args[1], ast.Constant) and n.args[1].value == "source inventory count/duplicates"]
         self.assertEqual(len(checks), 1)
         self.assertEqual(ast.literal_eval(checks[0].args[0].comparators[-1]), len(paths))
+        constants={n.targets[0].id:ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id.startswith(('REUSED_','REUSE_INPUT_'))}
+        self.assertEqual(constants['REUSED_SOURCE_BOOKEND_SHA256'],'3ac689b0619dbe494962fe98dbd72c327a4585ca493959cb365c1b4282ac5bf7')
+        self.assertEqual(constants['REUSED_SOURCE'],EXPECTED_SOURCE);self.assertEqual(constants['REUSED_TREE'],EXPECTED_TREE)
+        for name,digest in constants['REUSE_INPUT_PINS'].items():self.assertEqual(hashlib.sha256((HERE/name).read_bytes()).hexdigest(),digest)
+        selected=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ('require','verify_reuse_contract')]
+        scope=dict(constants,__file__=str(HERE/'qualify_nativefrontend26a5520.py'),Path=Path,hashlib=hashlib,COMMIT=EXPECTED_SOURCE,TREE=EXPECTED_TREE,inventory_digest=lambda _:constants['REUSED_SOURCE_BOOKEND_SHA256'])
+        exec(compile(ast.Module(body=selected,type_ignores=[]),'actual-eligibility','exec'),scope)
+        self.assertEqual(scope['verify_reuse_contract']({})['status'],'INPUT_ELIGIBILITY_ONLY')
+        scope['inventory_digest']=lambda _:'0'*64
+        with self.assertRaisesRegex(RuntimeError,'census changed'):scope['verify_reuse_contract']({})
+        scope['inventory_digest']=lambda _:constants['REUSED_SOURCE_BOOKEND_SHA256'];scope['COMMIT']='0'*40
+        with self.assertRaisesRegex(RuntimeError,'identity changed'):scope['verify_reuse_contract']({})
+        scope['COMMIT']=EXPECTED_SOURCE;scope['REUSE_INPUT_PINS']=dict(constants['REUSE_INPUT_PINS'],**{'bootstrap_storage693886.sh':'0'*64})
+        with self.assertRaisesRegex(RuntimeError,'reused input changed'):scope['verify_reuse_contract']({})
+
 
     @staticmethod
     def phase(label, code=0):
@@ -119,81 +134,26 @@ class SettlementRegression(unittest.TestCase):
                 closed_logs=lambda *_: {"stdout": b"javac 25\n", "stderr": b""}, accept_version=lambda *_: "javac 25",
                 finish=lambda _: {"cleanup": {"leftovers": False}}, cleanup=lambda _: {"leftovers": False}),
                 java_console_bytes=0, java_plan=None)
+            namespace["verify_reuse_contract"] = lambda _: {"status":"MODEL_INPUTS_ONLY"}
             namespace["run"] = run
             exec(compile(ast.Module(body=selected, type_ignores=[]), "selected-actual-helper", "exec"), namespace)
             captured = io.StringIO()
             with contextlib.redirect_stdout(captured), self.assertRaisesRegex(RuntimeError, "observing final strict"):
                 namespace["main"]()
-            self.assertEqual([row[0] for row in commands], list(EXPECTED_PHASES))
-            parsed = parse_settlement(captured.getvalue().splitlines())
-            self.assertEqual(parsed["status"], "FAIL")
-            self.assertEqual(parsed["phases"][-1]["label"], "strict-native-feature-clippy")
-            self.assertEqual(parsed["phases"][-1]["exit"], 23)
-            self.assertFalse(namespace["qualification_passed"])
-            by_label = {row[0]:row for row in commands}
+            self.assertEqual([row[0] for row in commands],list(EXPECTED_PHASES))
+            self.assertEqual(len(commands),10)
+            parsed=parse_settlement(captured.getvalue().splitlines())
+            self.assertEqual(parsed['status'],'FAIL');self.assertEqual(parsed['phases'][-1]['exit'],23)
+            self.assertFalse(namespace['qualification_passed'])
             for label in ('native-typecheck','strict-native-feature-clippy'):
-                argv=by_label[label][1]
+                argv=next(row[1] for row in commands if row[0]==label)
+                self.assertEqual(argv[argv.index('--manifest-path')+1],str(source/'Cargo.toml'))
                 self.assertIn('--lib',argv);self.assertIn('--bins',argv)
                 self.assertEqual(argv[argv.index('--features')+1],'native-http,guarded-launch,outer-controller')
-                self.assertNotIn('--all-features',argv)
-
-            for label in ("integration-default-check", "integration-renderer-check", "host-default-check", "host-shared-check", "affected-clippy", "native-typecheck"):
-                argv = by_label[label][1]
-                self.assertEqual(argv[argv.index("--manifest-path")+1], str(source / "Cargo.toml"))
-                self.assertTrue(all(flag in argv for flag in ("--locked", "--offline", "-j1")))
-            for label, expected in (("affected-clippy", ["ironleaf-integration", "ironleaf-host"]), ("affected-format", ["ironleaf-integration", "ironleaf-host", "ironleaf-playtest-host"])):
-                argv = by_label[label][1]
-                self.assertEqual([argv[i+1] for i,v in enumerate(argv) if v == "-p"], expected)
-            for label in ("integration-default-check", "host-default-check", "auth-clippy"):
-                self.assertNotIn("--features", by_label[label][1])
-            for label, expected in (("integration-renderer-check", "shared-snapshot-renderer"), ("host-shared-check", "shared-play"), ("affected-clippy", "ironleaf-integration/shared-snapshot-renderer,ironleaf-host/shared-play")):
-                argv = by_label[label][1]
-                self.assertEqual(argv[argv.index("--features")+1], expected)
-            for label in ("auth-clippy", "auth-format"):
-                argv = by_label[label][1]
-                self.assertEqual(argv[argv.index("--manifest-path")+1], str(source / "scratch/auth-admission-candidate/Cargo.toml"))
-                self.assertEqual(by_label[label][3], "-Dwarnings")
-            self.assertTrue(all(flag in by_label["auth-clippy"][1] for flag in ("--locked", "--offline", "-j1")))
-            self.assertEqual(by_label["auth-clippy"][1][-3:], ["--", "-D", "warnings"])
-            self.assertEqual(by_label["auth-format"][1][-2:], ["--", "--check"])
-            self.assertEqual(by_label["affected-clippy"][1][-3:], ["--", "-D", "warnings"])
-            self.assertEqual(by_label["affected-clippy"][3], "-Dwarnings")
-            self.assertNotIn("-Dwarnings", by_label["native-typecheck"][3])
-            self.assertEqual(by_label["affected-format"][1][-2:], ["--", "--check"])
-            full_labels = ("full-workspace-tests", "full-workspace-doctests", "full-renderer-tests", "full-workspace-clippy", "full-workspace-format", "full-workspace-release-build")
-            for label in full_labels:
-                argv = by_label[label][1]
-                self.assertEqual(argv[argv.index("--manifest-path")+1], str(source / "Cargo.toml"))
-                self.assertEqual(by_label[label][3], "-Dwarnings")
-                self.assertNotIn("--all-features", argv)
-                self.assertNotIn("--ignored", argv)
-                self.assertNotIn("--include-ignored", argv)
-                if label != "full-workspace-format":
-                    self.assertTrue(all(flag in argv for flag in ("--locked", "--offline", "-j1")))
-            self.assertTrue(all(flag in by_label["full-workspace-tests"][1] for flag in ("--workspace", "--all-targets")))
-            self.assertIn("--doc", by_label["full-workspace-doctests"][1])
-            self.assertNotIn("--all-targets", by_label["full-workspace-doctests"][1])
-            self.assertIn("shared-snapshot-renderer", by_label["full-renderer-tests"][1])
-            for label in ("full-workspace-tests", "full-workspace-doctests", "full-workspace-clippy", "full-workspace-release-build"):
-                self.assertIn("--workspace", by_label[label][1])
-                self.assertNotIn("--features", by_label[label][1])
-            self.assertEqual(by_label["full-workspace-clippy"][1][-3:], ["--", "-D", "warnings"])
-            self.assertEqual(by_label["full-workspace-format"][1][-3:], ["--all", "--", "--check"])
-            self.assertIn("--release", by_label["full-workspace-release-build"][1])
-            self.assertEqual(len(seen), 1)
-            argv, cwd = seen[0]
-            self.assertEqual(argv[1:], ["check", "--manifest-path", str(source / "Cargo.toml"),
-                "-p", "ironleaf-playtest-host", "--lib", "--bins", "--features", "native-http,guarded-launch,outer-controller", "--locked", "--offline", "-j1"])
-            self.assertEqual(cwd, runner / "ironleaf-m2-fresh-cefb0a")
-            self.assertNotEqual(cwd, source)
-            native = by_label["native-storage-tests"]
-            self.assertEqual(native[1][-1], "native-storage-v1")
-            self.assertEqual(native[1][1:4], ["-I", "-S", "-B"])
-            self.assertNotIn("-Dwarnings", native[3])
-            strict = by_label["strict-native-feature-clippy"]
-            self.assertEqual(strict[1][1:], ["clippy", "--manifest-path", str(source / "Cargo.toml"), "-p", "ironleaf-playtest-host", "--lib", "--bins", "--tests", "--features", "native-http,guarded-launch,outer-controller", "--locked", "--offline", "-j1", "--", "-D", "warnings"])
-            self.assertNotIn("-Dwarnings", strict[3])
-            self.assertEqual(commands[-1][0], "strict-native-feature-clippy")
+                self.assertTrue(all(flag in argv for flag in ('--locked','--offline','-j1')))
+            self.assertEqual(commands[-1][1][-3:],['--','-D','warnings'])
+            self.assertEqual(seen[0][1],runner/'ironleaf-m2-fresh-cefb0a')
+            self.assertNotIn('IRONLEAF_STORAGE_FINAL_V1',captured.getvalue())
 
     def test_real_nonzero_child_finalizes_actual_main_failure_path(self):
         """Real child failure; Linux admission/process supervision is explicitly mocked."""
@@ -210,7 +170,7 @@ class SettlementRegression(unittest.TestCase):
                          "signal": SimpleNamespace(SIGCHLD=1, SIG_IGN=2, getsignal=lambda _: 0,
                                                    pidfd_send_signal=lambda *args: None),
                          "ctypes": SimpleNamespace(CDLL=lambda _: SimpleNamespace(prctl=lambda *args: 0)),
-                         "Path": Path, "hashlib": hashlib, "json": json, "time": __import__("time"),
+                         "Path": Path, "stat": __import__("stat"), "hashlib": hashlib, "json": json, "time": __import__("time"),
                          "shutil": SimpleNamespace(which=lambda _: "synthetic-rustup"),
                          "canonical": __import__("receipt_logic").canonical,
                          "encode_settlement": encode_settlement, "inventory_digest": inventory_digest,
@@ -222,10 +182,10 @@ class SettlementRegression(unittest.TestCase):
                          "accept_full_suite": lambda *_, **kw: {"passed": 1, "ignored": []}, "work_phase_deadline": work_phase_deadline}
 
             def run(label, argv, seconds, cwd=None, absolute_deadline=None):
-                if label in ("supervision-models", "jdk25-version", "jdk25-helper-compile", "bootstrap"):
+                if label in ("supervision-models", "bootstrap"):
                     events.append(self.phase(label))
                     return ""
-                self.assertEqual(label, "integration-default-check")
+                self.assertEqual(label, "native-build")
                 child = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", "raise SystemExit(23)"],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
                 events.append(dict(self.phase(label, child.returncode), primary_failure={"type": "RuntimeError"}))
@@ -237,6 +197,7 @@ class SettlementRegression(unittest.TestCase):
                 closed_logs=lambda *_: {"stdout": b"javac 25\n", "stderr": b""}, accept_version=lambda *_: "javac 25",
                 finish=lambda _: {"cleanup": {"leftovers": False}}, cleanup=lambda _: {"leftovers": False}),
                 java_console_bytes=0, java_plan=None)
+            namespace["verify_reuse_contract"] = lambda _: {"status":"MODEL_INPUTS_ONLY"}
             namespace["run"] = run
             exec(compile(ast.Module(body=selected, type_ignores=[]), "selected-actual-helper", "exec"), namespace)
             captured = io.StringIO()
@@ -246,7 +207,7 @@ class SettlementRegression(unittest.TestCase):
             parsed = parse_settlement(lines)
             self.assertEqual(parsed["status"], "FAIL")
             self.assertEqual([row["label"] for row in parsed["phases"]],
-                             ["supervision-models", "jdk25-version", "jdk25-helper-compile", "bootstrap", "integration-default-check"])
+                             ["supervision-models", "bootstrap", "native-build"])
             self.assertEqual(parsed["phases"][-1]["exit"], 23)
             self.assertIs(parsed["phases"][-1]["stop_confirmed"], True)
             self.assertIs(parsed["final"]["source_bookend_passed"], True)
@@ -258,9 +219,15 @@ class SettlementRegression(unittest.TestCase):
         record = {"status": "FAIL", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
                   "source_before_sha256": "c" * 64, "source_after_sha256": "c" * 64,
                   "source_before_count": 1, "source_after_count": 1, "source_bookend_passed": True,
-                  "events": [self.phase(label) for label in EXPECTED_PHASES[:3]] + [self.phase("bootstrap", 23)]}
+                  "events": [self.phase(label) for label in EXPECTED_PHASES[:2]] + [self.phase("native-build", 23)]}
         lines = encode_settlement(record, "d" * 64, True)
         self.assertEqual(parse_settlement(lines)["status"], "FAIL")
+        legacy=[line.replace('IRONLEAF_NATIVE_REMAINDER_PHASE_V1','IRONLEAF_STORAGE_PHASE_V1').replace('IRONLEAF_NATIVE_REMAINDER_FINAL_V1','IRONLEAF_STORAGE_FINAL_V1') for line in lines]
+        self.assertEqual(parse_settlement(legacy)['status'],'UNKNOWN')
+        wrong_schema=[line.replace('ironleaf-native-remainder-settlement-v1','ironleaf-storage-settlement-v1') for line in lines]
+        self.assertEqual(parse_settlement(wrong_schema)['status'],'UNKNOWN')
+        with self.assertRaises(ValueError):encode_settlement(dict(record,events=[self.phase('supervision-models')]*32),'d'*64,True)
+
         for malformed in (lines[:-1], lines[1:], [lines[1], lines[0], lines[2]],
                           [lines[0], lines[0], lines[1], lines[2]], lines + [lines[-1]],
                           [lines[0], lines[1], lines[2][:-1]], [lines[0], lines[2]]):
@@ -280,9 +247,8 @@ class SettlementRegression(unittest.TestCase):
         incomplete = dict(record, events=record["events"][:-1])
         self.assertEqual(parse_settlement(encode_settlement(incomplete, "d" * 64, True))["status"], "UNKNOWN")
         for label in EXPECTED_PHASES:
-            if label.startswith("full-"):
-                omitted = dict(record, events=[row for row in record["events"] if row["label"] != label])
-                self.assertEqual(parse_settlement(encode_settlement(omitted, "d" * 64, True))["status"], "UNKNOWN")
+            omitted = dict(record, events=[row for row in record["events"] if row["label"] != label])
+            self.assertEqual(parse_settlement(encode_settlement(omitted, "d" * 64, True))["status"], "UNKNOWN")
         contradictory = dict(record, failure={"type": "RuntimeError", "phase": "test", "message": "failed"})
         self.assertEqual(parse_settlement(encode_settlement(contradictory, "d" * 64, True))["status"], "UNKNOWN")
         output_error = dict(record, events=[*record["events"][:-1], dict(record["events"][-1], log_finalization_failure={"type": "OSError"})])
@@ -310,7 +276,7 @@ class SettlementRegression(unittest.TestCase):
             with self.assertRaises(InvalidLog): accept_full_suite(bad, doctests=True)
 
     def test_work_budget_reserves_native_and_refuses_exhausted_groups(self):
-        self.assertEqual(work_phase_deadline(0, 100, "full-workspace-tests", None), (1380, None))
+        self.assertEqual(work_phase_deadline(0, 100, "bootstrap", None), (1380, None))
         self.assertEqual(work_phase_deadline(0, 1380, "native-build", None), (2280, 1380))
         self.assertEqual(work_phase_deadline(0, 2279, "native-typecheck", 1380), (2280, 1380))
         for args in ((0, 1380, "full-workspace-tests", None), (0, 1381, "native-build", None),

@@ -1,49 +1,19 @@
-# Reviewed fault-observation and admission-stage source controls
+# E940 native-remainder qualification controls
 
-Source-only minimal successor for ROOT independent review. Exact producte94076b2d7845059b01b70ffdd6549082d8ddbbd/treebd62b6faa7ca24994f94fa0ba8cd240f9beceb60; controller codex/actions-fault-observation-20261110, base408386dd96385c5fc2f6bf6a81c779ed5d895ec9. ROOT owns committed-byte audit/publication/resources and fresh run admission. No compiler/provider/runtime grant here.
+Fixed source-only successor to4fe75e0d6e0c32a4f78e1549da7ffba4bf390d22. Product remains exacte94076b2d7845059b01b70ffdd6549082d8ddbbd/treebd62b6faa7ca24994f94fa0ba8cd240f9beceb60;1515sourcepaths/23rawCRLF/86critical71reviewed unchanged. ROOT alone owns committed43LF audit/publication/resources/newrun admission. No compiler/provider lease is granted here.
 
-Three canonical product paths change from28a2: launch.rs, session_loop.rs, shared_frontend.rs. SourceQA accepted a preallocated mutually-exclusive admission enum stage preserving64/512KiB caps and actual failure-byte diagnostics, followed by CLI fault/retained-checkpoint-generation observations before existing fatal74. These descriptions are source facts, not actual capacity/stack/lifecycle success. No activation, warning suppression, new authority, save/reset or reference change.1515inventory paths/23rawCRLF/86critical71reviewed unchanged;43existingLFcontrols,0new.
+This runner executes exactly TEN actual phases, with distinct IRONLEAF_NATIVE_REMAINDER_PHASE_V1/FINAL_V1 markers and ironleaf-native-remainder-settlement-v1 schema. Its reader accepts only the fixed10 sequence, never old32 receipts or arbitrary omitted/added/reordered phases. Immutableold4fe32reader/results remain historical; no genericdual-mode/skip/continuation framework.
 
-All48 mandatory case names and complete row dictionaries are unchanged as a SET. The ONLY order change swaps formerindex32 controlled_native_type_combined_prehello_reservations_fit_64k with formerindex47 startup_epoch_selection_refuses_fresh_root_profile_and_epoch_mismatch. Startupguard is nowindex32; legacy64 is mandatoryLAST atindex47. Integration/default remains exactindex41; guardedLIB42..44/supervisorbin45/controllerbin46 unchanged. No new generic target/feature allowance. Fixed tuple+row equality refuses formerorder, missing/duplicated/skipped/reordered cases and rowauthority substitution. The existing abort-on-first-failure runner remains unchanged: if mandatorylastlegacy64 fails, the group and overall qualification FAIL, latercrypto/entry/strict phasesUNRUN. No continuationframework or forced success.
+Actual10 order: supervision-models;bootstrap;native-build;native-install;native-typecheck;native-storage-tests;native-fixed-fixture;native-fixed-workload;entry-native-release-build;strict-native-feature-clippy LAST. Fresh149Linuxmodels0skip/all80mandatorysmokes, Rustbootstrap, providerbuild/install/typecheck, completecorrected48group, crypto2/entry/strict allmandatory. Existing commands/features/--locked/offline/j1/processownership/EOF/stop/loghash/provider/PID/loader/entry rules preserved. Entrycompile/link/readelf ONLY, neverlaunch.
 
-Group composition remains42native-httpLIB+1integrationdefaultLIB+3guardedLIB+2binaryunit selections. This is component regression coverage, not48authenticated/nativecrypto sessions. Same default13/host4/two separateofflinecrypto domains, exactdiscovery/onepass/orderedclosedstream/EOF/stop evidence. Only existing containment parents invoke their exact ignoredchild.
+Only selector correction is row34 session_loop::tests::development_stop_in_configuration_closes_without_io_and_preserves_prior_refusal, matching E940session_loop.rs2848 inmodtests2806. Preserve all48intendedtests/order, startupguard32/shared51233/legacy64mandatoryLAST47, index41integration/default and42..46guarded/bin fullpermissions. No droppedcase, ignoredselection, continuation or forcedsuccess. Previous34visiblecomponentpasses do not substitute for full48freshsuccess.
 
-All32phaseorder/149Linuxmodels0skip/80smokes/wholeexcludedcipherauthLIB/fullworkspace tests/docs/renderer/lint/fmt/release/entrycompile/nativeprovider/PIDloader gates remain. Expanded nativecheck --lib --bins featuresnative-http,guarded-launch,outer-controller and finalstrictalso--tests/-Dwarnings unchanged; strict remainsLAST overall. Same Java4781syntax-onlyhelper/transport/bootstrap/nativeadapter. No actualhelper/reference/serverlaunch or extra projectorphase.
+Before any phase, reuse eligibility requires exact product/tree/sourcecensus3ac689b0... and pinnedsourceinventory/Rustbootstrap/OpenSSLbootstrap/helper4781/java_syntax bytes. Drift refuses. These are input eligibility facts, not imported PASS evidence. No Java phase executes and no fresh Java-evidence frame is emitted; unused original helper/evidence functions stay for their retained unitmodels. Old helper/JDK proof is identified only in the LOCAL ledger.
 
-Same45minouter/2340work+60settle/1380prenative/900native/300focused/60margin/8GiBpool/32MiBsharedstage/solejob/cargoj1/--locked/offline. No caprise/skip/retry/newresource/upload/cleanup. Fit, actual reserved capacity, compile/stack/native/runtime/real-client/30min/parity acceptance remain unproved for this source. FactoriesRefused and heldfact/witness/lifetime/globalOOM/scopedallocation limits persist. Prior28a2/408386completefailedraw preserved as separate evidence. Reference/deployment/live-save/factory holds remain.
+Outer LOCAL_32_GATE_LEDGER_E940.json accounts32distinctprojectgates: oldfirst24 retained; models/bootstrap also MUSTpassfresh, plus all8nativegates fresh (22old-only+2both+8fresh). Old run42766314653 staysFAIL. New PASS means native-remainder only. Composite qualification requires localreview of original complete oldraw/audit and actualfresh receipts; no oldrawupload, fakePASS/zero-timephase or Windowspathcloud-access claim. ParentSHA constants identify intended evidence; runnerdoesnotreadoldWindowsraw.
 
-Only source-pin/order-fixture control models run locally; reuse accepted unchanged command/supervision/budget semantics rather than rerunfull149. ROOT QA controlsreview, committedraw43hash audit and freshstorage/includedallowance admission are mandatory before any new run.
+The ledger is eligible ONLYforE940. Ifproductsourcechanges, oldprefix cannotqualify that newcommit. Native10 can provide componentfeedback only under separate reviewedsource controls; full32 finalproject gates remainpending and mustrunagainstcoherentfinalintegratedcommit before merge/deploy authority. Currentimplementation has no genericfuture-source mode.
 
-Mandatory unchanged phase order:
-1. supervision-models
-2. jdk25-version
-3. jdk25-helper-compile
-4. bootstrap
-5. integration-default-check
-6. integration-renderer-check
-7. host-default-check
-8. host-shared-check
-9. affected-tests
-10. host-storage-tests
-11. cipher-default-lib-tests
-12. auth-default-lib-tests
-13. affected-clippy
-14. affected-format
-15. auth-clippy
-16. auth-format
-17. cipher-clippy
-18. cipher-format
-19. full-workspace-tests
-20. full-workspace-doctests
-21. full-renderer-tests
-22. full-workspace-clippy
-23. full-workspace-format
-24. full-workspace-release-build
-25. native-build
-26. native-install
-27. native-typecheck
-28. native-storage-tests
-29. native-fixed-fixture
-30. native-fixed-workload
-31. entry-native-release-build
-32. strict-native-feature-clippy
+Same45minouter/2340work+60settle/pre1380/native900/margin60/300focused/8GiB/solejob/cargoj1. Freshclocks/native-start unchanged; no carry/reset/caprise. Coldnativefit unproved. ROOT40MiBlocalstaging active, old32MiBsealedcontracts preserved; freshperrun decoded6MiB/directgzip1MiB/report192KiB bounds. No uploads/cache/Packages/cleanup/paidfallback or concurrentJava compiler underCIreservation. ROOTfreshcapacity/admission required.
+
+Actualnative/runtime/stack/capacity/48cases/crypto/entry/strict are unproved here. Compositegate coverage isnot authenticatedsharedsession/liveguardedlease/close/checkpointdurability/client/30min/parity acceptance. Factories/heldfacts/witness/globalOOM limits and reference/deploy/live-save/factory holds persist.

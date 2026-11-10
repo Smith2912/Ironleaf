@@ -76,15 +76,6 @@ def emit_java_evidence(result):
 
 def emit_result(result, save=False):
     global result_emitted, qualification_passed
-    try:
-        result["java_evidence_sha256"] = emit_java_evidence(result)
-    except BaseException as error:
-        result["status"] = "FAIL"
-        detail = error_details(error)
-        if result.get("failure") is None:
-            result["failure"] = detail
-        else:
-            result.setdefault("secondary_failures", []).append(detail)
     data = canonical(result).encode("ascii")
     saved = False
     if len(data) >= MIB:
@@ -483,8 +474,32 @@ def sanitize_build_environment(environment):
 CIPHER_REQUIRED_CASES = ('owned::tests::cipher_buffer_reservation_is_bounded_and_initialized', 'owned::tests::reserved_cipher_buffers_keep_identity_and_wipe_on_close', 'owned::tests::plaintext_request_drains_before_one_key_and_raw_tail_migrates_once', 'owned::tests::every_key_split_and_fragmented_encrypted_tail_preserve_stream_offset', 'owned::tests::partial_tail_crypto_failure_and_malformed_plaintext_never_publish', 'owned::tests::encrypted_disconnect_includes_outer_prefix_and_zero_partial_writes_retain_bytes', 'owned::tests::diagnostic_segments_retain_partial_ciphertext_and_outbound_offset', 'owned::tests::diagnostic_crypto_failure_and_expiry_close_without_reusing_pair')
 AUTH_REQUIRED_CASES = ('listener_session::tests::explicit_retirement_is_exact_one_shot_and_drop_cannot_retire_reused_slot', 'listener_session::tests::checked_retirement_borrow_failure_keeps_capacity_and_poison_is_sticky', 'listener_session::tests::checked_stale_retirement_never_changes_current_slot_or_nonce', 'listener_session::tests::retirement_identity_distinguishes_listener_domains_with_same_counters', 'listener_session::tests::explicit_close_failure_quarantine_survives_outer_lease_drop', 'socket::checked_terminal_tests::cipher_eof_and_write_fault_retain_transport_only_under_opt_in', 'socket::checked_terminal_tests::opt_in_does_not_change_budget_gate_or_legacy_prelude_cleanup')
 
+REUSED_SOURCE = "e94076b2d7845059b01b70ffdd6549082d8ddbbd"
+REUSED_TREE = "bd62b6faa7ca24994f94fa0ba8cd240f9beceb60"
+REUSED_SOURCE_BOOKEND_SHA256 = "3ac689b0619dbe494962fe98dbd72c327a4585ca493959cb365c1b4282ac5bf7"
+REUSED_PREFIX_AUTOMATION = "4fe75e0d6e0c32a4f78e1549da7ffba4bf390d22"
+REUSED_PREFIX_RAW_SHA256 = "0f63abba17bdae76454ca3ac723cc2fd2f4c70371a693300da0b0e362bed5c66"
+REUSED_PREFIX_AUDIT_SHA256 = "2b284b0824d001be3f9b3ec9fe61192c446639698bdc3b9b105bbbd039260b50"
+REUSE_INPUT_PINS = {'source_inventory.json': 'bf0e66c045acbd4dabbb3ae8f275e9bbda8414ac5fe0fd73fb2dfb64524ffe08', 'bootstrap_storage693886.sh': '1ad6ca0369a581d48943f0a8caa42cf6c41ca3737276640905813435e561f994', 'bootstrap_openssl359.sh': '0a5a0bd8db2a50eb312dd3dc0f6de5f7abb3444d81eb6e4d0a915a0753527726', 'FiniteStaticObserver.java': '4781c2885c813c750c1bef8c1ed340980bf6e6d185f10194590fa39704a42ea6', 'java_syntax.py': 'c4f9c78221f159156bd1a43e47e3264782cd6f334bc4e635c5c602e3f94129b0'}
+
+
+def verify_reuse_contract(blobs):
+    """Input eligibility only; old gate proof is joined by a local reviewer."""
+    require(COMMIT == REUSED_SOURCE and TREE == REUSED_TREE, "reused product identity changed")
+    require(inventory_digest(blobs) == REUSED_SOURCE_BOOKEND_SHA256, "reused source census changed")
+    for name, expected in REUSE_INPUT_PINS.items():
+        require(hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest() == expected,
+                "reused input changed: " + name)
+    return {"status": "INPUT_ELIGIBILITY_ONLY", "parent_run": 42766314653,
+            "parent_automation": REUSED_PREFIX_AUTOMATION,
+            "parent_raw_sha256": REUSED_PREFIX_RAW_SHA256,
+            "parent_audit_sha256": REUSED_PREFIX_AUDIT_SHA256,
+            "source_census_sha256": REUSED_SOURCE_BOOKEND_SHA256,
+            "scope": "No reused PASS events; composite gate assessment stays local and separate"}
+
+
 def main():
-    global SOURCE, BASE, phase, java_plan, ENV
+    global SOURCE, BASE, phase, ENV
     require(START <= time.monotonic() and time.monotonic() - START < 2340, "invalid or exhausted step start")
     deadline = START + 2340  # Reserve 60 seconds of the 40-minute step for settlement.
     native_started = None
@@ -514,98 +529,21 @@ def main():
     ENV.update(RUSTUP_HOME=str(BASE / "rustup"), CARGO_HOME=str(BASE / "cargo"), CARGO_TARGET_DIR=str(BASE / "target"), CARGO_BUILD_JOBS="1", CARGO_TERM_COLOR="never", RUST_TEST_THREADS="1", CARGO_INCREMENTAL="0", CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0", PYTHONDONTWRITEBYTECODE="1", RUSTUP_AUTO_INSTALL="0", STORAGE_OWNED=str(BASE), SOURCE_DIR=str(SOURCE), TMPDIR=str(BASE / "tmp"), TMP=str(BASE / "tmp"), TEMP=str(BASE / "tmp"))
     ENV["PATH"] = str(tool)+os.pathsep+ENV["PATH"]
     ENV["RUSTFLAGS"] = "-Dwarnings"
-    phase = "source-bookend-before"; before = bookend(); after = None; verified = False; status = "FAIL"; failure = None; secondary_failures = []; provider = None; native_results = []; java_result = None; java_cleanup = None
+    phase = "source-bookend-before"; before = bookend(); after = None; verified = False; status = "FAIL"; failure = None; secondary_failures = []; provider = None; native_results = []; reuse_contract = None
     try:
         for path, expected in FILES.items():
             require(hashlib.sha256((SOURCE / path).read_bytes()).hexdigest() == expected, "affected SHA mismatch: " + path)
+        phase = "reuse-contract"; reuse_contract = verify_reuse_contract(before)
         bounded("supervision-models", [sys.executable, "-I", "-S", "-B", "-m", "unittest", "discover", "-v", "-s", str(Path(__file__).resolve().parent), "-p", "test_*_mock.py"], 60, BASE)
         model_records = [event for event in events if event.get("label") == "supervision-models"]
         require(len(model_records) == 1, "ambiguous synthetic phase")
         check_mock_evidence(BASE / "evidence" / "supervision-models.stderr.log", model_records[0])
-        java_started = time.monotonic()
-        phase = "jdk25-helper:preflight"
-        java_plan = java_syntax.prepare(ENV, BASE)
-        build_env = ENV
-        try:
-            ENV = java_plan["env"]
-            for label, key, limit in (("jdk25-version", "version_argv", 10), ("jdk25-helper-compile", "compile_argv", 50)):
-                remaining = 60 - (time.monotonic() - java_started)
-                require(remaining > 0, "combined Java phase deadline exhausted")
-                bounded(label, java_plan[key], min(limit, remaining), BASE)
-                require(time.monotonic() - java_started < 60, "combined Java phase deadline exceeded")
-                java_records = [e for e in events if e.get("label") == label]
-                require(len(java_records) == 1, "Java phase ambiguity")
-                raw_java = java_syntax.closed_logs(BASE, label, java_records[0])
-                if label == "jdk25-version":
-                    java_syntax.accept_version(raw_java["stdout"], raw_java["stderr"])
-            phase = "jdk25-helper:metadata"
-            java_result = java_syntax.finish(java_plan)
-            java_cleanup = java_result["cleanup"]
-            require(time.monotonic() - java_started < 60, "combined Java metadata deadline exceeded")
-        finally:
-            ENV = build_env
-            if java_cleanup is None:
-                java_primary = sys.exc_info()[1]
-                try:
-                    java_cleanup = java_syntax.cleanup(java_plan)
-                except BaseException as cleanup_error:
-                    if java_primary is None:
-                        raise
-                    secondary_failures.append(error_details(cleanup_error))
         launcher = shutil.which("rustup"); require(launcher, "existing rustup launcher required")
         ENV["STORAGE_RUSTUP_LAUNCHER"] = launcher
         bounded("bootstrap", ["bash", str(Path(__file__).with_name("bootstrap_storage693886.sh"))], 900, BASE)
         ENV["CARGO_NET_OFFLINE"] = "true"
         cargo = str(tool / "cargo")
-        common = ["--manifest-path", str(SOURCE / "Cargo.toml")]
-        locked = ["--locked", "--offline", "-j1"]
-        bounded("integration-default-check", [cargo, "check", *common, "-p", "ironleaf-integration", "--lib", *locked], 600, BASE)
-        bounded("integration-renderer-check", [cargo, "check", *common, "-p", "ironleaf-integration", "--lib", "--features", "shared-snapshot-renderer", *locked], 600, BASE)
-        bounded("host-default-check", [cargo, "check", *common, "-p", "ironleaf-host", "--lib", *locked], 600, BASE)
-        bounded("host-shared-check", [cargo, "check", *common, "-p", "ironleaf-host", "--lib", "--features", "shared-play", *locked], 600, BASE)
         require(ENV["TMPDIR"] == str(BASE / "tmp") and stat.S_ISDIR(os.lstat(BASE / "tmp").st_mode) and not (BASE / "tmp").is_symlink(), "owned temporary directory mismatch")
-        bounded("affected-tests", [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("focused_adapter.py")), cargo], 1200, BASE)
-        records = [event for event in events if event.get("label") == "affected-tests"]
-        require(len(records) == 1, "ambiguous affected-test phase")
-        manifest = json.loads(Path(__file__).with_name("focused_cases.json").read_bytes())
-        require(manifest["source"] == COMMIT and manifest["tree"] == TREE and len(manifest["cases"]) == 13, "affected case identity mismatch")
-        accept_focused(phase_bytes(BASE / "evidence" / "affected-tests.stdout.log", records[0], "affected-tests", "stdout"), manifest["cases"])
-        host_manifest = json.loads(Path(__file__).with_name("focused_host_storage_cases.json").read_bytes())
-        require(host_manifest["source"] == COMMIT and host_manifest["tree"] == TREE and host_manifest["profile"] == "host-storage-v1" and len(host_manifest["cases"]) == 4, "host storage identity mismatch")
-        bounded("host-storage-tests", [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("focused_adapter.py")), cargo, "host-storage-v1"], 180, BASE)
-        host_records = [e for e in events if e.get("label") == "host-storage-tests"]
-        require(len(host_records) == 1, "host storage phase ambiguity")
-        accept_focused(phase_bytes(BASE / "evidence/host-storage-tests.stdout.log", host_records[0], "host-storage-tests", "stdout"), host_manifest["cases"], profile="host-storage-v1")
-        for label, manifest_path, package, required in (("cipher-default-lib-tests", "scratch/cipher-cutover-candidate/Cargo.toml", "ironleaf-cipher-cutover-candidate", CIPHER_REQUIRED_CASES), ("auth-default-lib-tests", "scratch/auth-admission-candidate/Cargo.toml", "ironleaf-auth-admission-candidate", AUTH_REQUIRED_CASES)):
-            bounded(label, [cargo, "test", "--manifest-path", str(SOURCE / manifest_path), "-p", package, "--lib", "--locked", "--offline", "-j1"], 180, BASE)
-            scratch_records = [e for e in events if e.get("label") == label]
-            require(len(scratch_records) == 1, "scratch suite phase ambiguity")
-            scratch_records[0]["full_suite"] = accept_scratch_suite(phase_bytes(BASE / "evidence" / (label + ".stdout.log"), scratch_records[0], label, "stdout"), required)
-        packages = ["-p", "ironleaf-integration", "-p", "ironleaf-host"]
-        bounded("affected-clippy", [cargo, "clippy", *common, *packages, "--all-targets", "--features", "ironleaf-integration/shared-snapshot-renderer,ironleaf-host/shared-play", *locked, "--", "-D", "warnings"], 900, BASE)
-        bounded("affected-format", [cargo, "fmt", *common, *packages, "-p", "ironleaf-playtest-host", "--", "--check"], 120, BASE)
-        auth = ["--manifest-path", str(SOURCE / "scratch/auth-admission-candidate/Cargo.toml")]
-        bounded("auth-clippy", [cargo, "clippy", *auth, "--all-targets", *locked, "--", "-D", "warnings"], 600, BASE)
-        bounded("auth-format", [cargo, "fmt", *auth, "--", "--check"], 120, BASE)
-        cipher = ["--manifest-path", str(SOURCE / "scratch/cipher-cutover-candidate/Cargo.toml")]
-        bounded("cipher-clippy", [cargo, "clippy", *cipher, "--lib", *locked, "--", "-D", "warnings"], 180, BASE)
-        bounded("cipher-format", [cargo, "fmt", *cipher, "--", "--check"], 30, BASE)
-        full_tests = (
-            ("full-workspace-tests", [cargo, "test", *common, "--workspace", "--all-targets", *locked], 300, False),
-            ("full-workspace-doctests", [cargo, "test", *common, "--workspace", "--doc", *locked], 60, True),
-            ("full-renderer-tests", [cargo, "test", *common, "-p", "ironleaf-integration", "--lib", "--features", "shared-snapshot-renderer", *locked], 90, False),
-        )
-        for label, argv, seconds, doctests in full_tests:
-            bounded(label, argv, seconds, BASE)
-            records = [event for event in events if event.get("label") == label]
-            require(len(records) == 1, "ambiguous full suite phase")
-            records[0]["full_suite"] = accept_full_suite(
-                phase_bytes(BASE / "evidence" / (label + ".stdout.log"), records[0], label, "stdout"),
-                doctests=doctests)
-            print("IRONLEAF_FULL_SUITE_V1 " + canonical(dict(label=label, **records[0]["full_suite"])), flush=True)
-        bounded("full-workspace-clippy", [cargo, "clippy", *common, "--workspace", "--all-targets", *locked, "--", "-D", "warnings"], 150, BASE)
-        bounded("full-workspace-format", [cargo, "fmt", *common, "--all", "--", "--check"], 15, BASE)
-        bounded("full-workspace-release-build", [cargo, "build", *common, "--workspace", "--release", *locked], 250, BASE)
         for label, argument in (("native-build", "build"), ("native-install", "install")):
             bounded(label, ["bash", str(Path(__file__).with_name("bootstrap_openssl359.sh")), argument], 900, BASE)
         native_manifest = cases_manifest()
@@ -659,7 +597,7 @@ def main():
             if failure is None: failure = error_details(error)
             else: secondary_failures.append(error_details(error))
         finally:
-            emit_result({"status": status, "failure": failure, "source": COMMIT, "tree": TREE, "secondary_failures": secondary_failures, "source_blobs": before, "source_before_sha256": inventory_digest(before), "source_after_sha256": inventory_digest(after), "source_before_count": len(before), "source_after_count": len(after) if after is not None else None, "source_bookend_passed": verified, "events": events, "console_raw_bytes": console_bytes, "native_results": native_results, "provider": provider, "java_syntax": java_result, "java_cleanup": java_cleanup, "java_raw_bytes": java_console_bytes, "scope": "controlled entry 13 exact synthetic tests (host12 shared-play, playtest-host1 default); source candidate expectations are not reference qualification, full workspace default all-target tests/doctests/strict lint/format/release build, integration renderer full lib tests, retained affected/auth gates and native library/binary typecheck, host4 plus whole cipher/auth default LIB tests and48 exact focused component cases (42 playtest-host LIB/native-http +1 integration LIB/default +3 guarded-launch LIB +2 binary unit cases), two source-bound offline native crypto domains and entry release compile/readelf ONLY and mandatory strict native-feature Clippy LAST; ignored actual-native/loopback tests remain excluded; the fatal-containment child is invoked only by the two bounded parent tests, not counted as a selected PASS; Java25 syntax/API compile only (no helper execution), no authenticated session, upstream OpenSSL tests, live client, deployment or parity qualification", "limits": "sampled observations; GitHub job VM teardown is final isolation"}, save=True)
+            emit_result({"status": status, "failure": failure, "source": COMMIT, "tree": TREE, "secondary_failures": secondary_failures, "source_blobs": before, "source_before_sha256": inventory_digest(before), "source_after_sha256": inventory_digest(after), "source_before_count": len(before), "source_after_count": len(after) if after is not None else None, "source_bookend_passed": verified, "events": events, "console_raw_bytes": console_bytes, "native_results": native_results, "provider": provider, "qualification_kind": "native-remainder-v1", "reuse_contract": reuse_contract, "scope": "Native-remainder: TEN actually executed phases only; models/bootstrap/fresh native build/install/typecheck/full48 corrected source-component cases/two offline crypto domains/entry release compile-link-inspection ONLY/strict native Clippy LAST. Same-product prior E940 prefix is retained separately for LOCAL composite assessment; no old phase copied or fabricated, no Java execution or new Java evidence. No server launch, authenticated shared session, client, 30-minute or parity qualification.", "limits": "sampled observations; GitHub job VM teardown is final isolation"}, save=True)
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(RuntimeError("job termination")))

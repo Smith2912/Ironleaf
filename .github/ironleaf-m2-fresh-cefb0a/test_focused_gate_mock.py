@@ -138,6 +138,7 @@ class FocusedGateTests(unittest.TestCase):
   bad=copy.deepcopy(rows);bad[41],bad[47]=bad[47],bad[41];invalid.append(bad)
   # The former sequence is no longer allowed; legacy64 remains mandatory LAST.
   bad=copy.deepcopy(rows);bad[32],bad[47]=bad[47],bad[32];invalid.append(bad)
+  bad=copy.deepcopy(rows);bad[34]['case']='session_loop::admission_preparation_tests::development_stop_in_configuration_closes_without_io_and_preserves_prior_refusal';invalid.append(bad)
 
   for bad in invalid:
    with self.subTest(rows=bad[:1]),self.assertRaises(InvalidLog):accept_focused(raw,bad,profile)

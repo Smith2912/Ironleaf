@@ -1,8 +1,8 @@
 # Source-only candidate: do not publish or run without ROOT admission.
-name: Ironleaf phase storage component qualification
+name: Ironleaf E940 native remainder qualification
 on:
   push:
-    branches: [codex/actions-fault-observation-20261110]
+    branches: [codex/actions-native-remainder-20261110]
 permissions:
   contents: read
 concurrency:
@@ -34,7 +34,7 @@ jobs:
           persist-credentials: false
           submodules: false
           lfs: false
-      - name: Verify launcher and run bounded qualification
+      - name: Verify launcher and run bounded native remainder
         timeout-minutes: 40
         shell: bash
         env:
@@ -47,7 +47,7 @@ jobs:
           import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'b697ac2570f1f998a3fe1e3c1bb04d2f3be15e8ce01b2cc2dfa9baa421125fb3'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'b39bb8f1610915b512c0fd62a92bbc4a067bb094fadaa6a5d10a606bde485528'
           os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
           runpy.run_path(str(p), run_name='__main__')
           PYTHON

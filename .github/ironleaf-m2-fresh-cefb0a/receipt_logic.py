@@ -2,11 +2,11 @@
 import hashlib
 import json
 
-PHASE = "IRONLEAF_STORAGE_PHASE_V1 "
-FINAL = "IRONLEAF_STORAGE_FINAL_V1 "
-MAX_PHASES = 32
+PHASE = "IRONLEAF_NATIVE_REMAINDER_PHASE_V1 "
+FINAL = "IRONLEAF_NATIVE_REMAINDER_FINAL_V1 "
+MAX_PHASES = 10
 MAX_LINE_BYTES = 4096
-EXPECTED_PHASES = ('supervision-models', 'jdk25-version', 'jdk25-helper-compile', 'bootstrap', 'integration-default-check', 'integration-renderer-check', 'host-default-check', 'host-shared-check', 'affected-tests', 'host-storage-tests', 'cipher-default-lib-tests', 'auth-default-lib-tests', 'affected-clippy', 'affected-format', 'auth-clippy', 'auth-format', 'cipher-clippy', 'cipher-format', 'full-workspace-tests', 'full-workspace-doctests', 'full-renderer-tests', 'full-workspace-clippy', 'full-workspace-format', 'full-workspace-release-build', 'native-build', 'native-install', 'native-typecheck', 'native-storage-tests', 'native-fixed-fixture', 'native-fixed-workload', 'entry-native-release-build', 'strict-native-feature-clippy')
+EXPECTED_PHASES = ('supervision-models', 'bootstrap', 'native-build', 'native-install', 'native-typecheck', 'native-storage-tests', 'native-fixed-fixture', 'native-fixed-workload', 'entry-native-release-build', 'strict-native-feature-clippy')
 EXPECTED_SOURCE = 'e94076b2d7845059b01b70ffdd6549082d8ddbbd'
 EXPECTED_SOURCE_COUNT = 1515
 EXPECTED_TREE = 'bd62b6faa7ca24994f94fa0ba8cd240f9beceb60'
@@ -60,7 +60,7 @@ def encode_settlement(result, receipt_sha256, receipt_saved):
     encoded = [canonical(row) for row in rows]
     phase_hash = hashlib.sha256("".join(value + "\n" for value in encoded).encode("ascii")).hexdigest()
     failure = result.get("failure") or {}
-    final = {"schema": "ironleaf-storage-settlement-v1", "status": result.get("status", "FAIL"),
+    final = {"schema": "ironleaf-native-remainder-settlement-v1", "status": result.get("status", "FAIL"),
              "source": result.get("source"), "tree": result.get("tree"),
              "source_before_sha256": result.get("source_before_sha256"),
              "source_after_sha256": result.get("source_after_sha256"),
@@ -112,7 +112,7 @@ def parse_settlement(lines):
                     raise ValueError("duplicate final")
                 final = json.loads(line.split(FINAL, 1)[1], object_pairs_hook=unique_pairs)
         fields = {"schema", "status", "source", "tree", "source_before_sha256", "source_after_sha256", "source_before_count", "source_after_count", "source_bookend_passed", "phase_count", "phases_sha256", "failure_type", "failure_phase", "failure_message", "secondary_failure_types", "finalization_failure", "receipt_sha256", "receipt_saved"}
-        if type(final) is not dict or set(final) != fields or final.get("schema") != "ironleaf-storage-settlement-v1":
+        if type(final) is not dict or set(final) != fields or final.get("schema") != "ironleaf-native-remainder-settlement-v1":
             raise ValueError("missing final")
         if final["source"] != EXPECTED_SOURCE or final["tree"] != EXPECTED_TREE:
             raise ValueError("wrong source identity")
@@ -160,6 +160,8 @@ def parse_settlement(lines):
 
 def work_phase_deadline(start, now, label, native_started):
     """One work budget: pre-native1380, native900, margin60; settlement separate."""
+    if label not in EXPECTED_PHASES:
+        raise ValueError("not a native-remainder phase")
     native = label in ("native-build", "native-install", "native-typecheck", "native-storage-tests", "native-fixed-fixture", "native-fixed-workload", "entry-native-release-build", "strict-native-feature-clippy")
     whole = start + 2340
     if not native:

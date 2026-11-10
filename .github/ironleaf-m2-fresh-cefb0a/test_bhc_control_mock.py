@@ -28,38 +28,30 @@ class BHCControls(unittest.TestCase):
   for data,needed in ((raw(['a']),('a','b')),(raw(['a','a']),('a',)),(raw(['a'],1),('a',)),(raw([]),('a',))):
    with self.assertRaises(InvalidLog):accept_scratch_suite(data,needed)
  def test_java_uses_existing_supervisor_and_shared_caps(self):
-  tree=ast.parse((HERE/'qualify_nativefrontend26a5520.py').read_text())
-  run=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='run')
-  text=ast.unparse(run)
-  self.assertIn('java_syntax.observe_process(group, java_plan)',text)
-  self.assertIn('java_console_bytes + len(chunk) <= 65536',text)
-  main=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='main')
-  text=ast.unparse(main)
-  for part in ('60 - (time.monotonic() - java_started)', 'java_syntax.closed_logs', 'java_syntax.finish', 'java_syntax.cleanup'):
-   self.assertIn(part,text)
-  self.assertLess(text.index('check_mock_evidence'),text.index('java_syntax.prepare'))
-  self.assertLess(text.index('java_syntax.prepare'),text.index("bounded('bootstrap'"))
+     # Keep the retained model identity; remainder must not execute inherited Java.
+     tree=ast.parse((HERE/'qualify_nativefrontend26a5520.py').read_text())
+     run=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='run')
+     self.assertIn('java_syntax.observe_process(group, java_plan)',ast.unparse(run))
+     main=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='main')
+     text=ast.unparse(main)
+     self.assertNotIn('java_syntax.prepare',text);self.assertNotIn('java_syntax.cleanup',text)
+     self.assertNotIn('jdk25-version',text);self.assertNotIn('jdk25-helper-compile',text)
+     self.assertLess(text.index('verify_reuse_contract'),text.index('check_mock_evidence'))
+     self.assertLess(text.index('check_mock_evidence'),text.index("bounded('bootstrap'"))
  def test_java_primary_failure_survives_cleanup_refusal(self):
-  import sys
-  from types import SimpleNamespace
-  tree=ast.parse((HERE/'qualify_nativefrontend26a5520.py').read_text())
-  main=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='main')
-  start=next(i for i,n in enumerate(main.body) if isinstance(n,ast.Try))
-  body=main.body[start].body
-  first=next(i for i,n in enumerate(body) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='java_started' for t in n.targets))
-  last=next(i for i,n in enumerate(body[first:],first) if isinstance(n,ast.Try))
-  env={"original":True};events=[]
-  def bounded(label,*args):events.append({"label":label})
-  def closed(*args):raise RuntimeError('primary Java failure')
-  def cleanup(*args):raise ValueError('cleanup refusal')
-  scope=dict(time=SimpleNamespace(monotonic=lambda:1),sys=sys,ENV=env,BASE=HERE,events=events,java_cleanup=None,secondary_failures=[],bounded=bounded,
-   require=lambda ok,msg: None if ok else (_ for _ in ()).throw(RuntimeError(msg)),
-   error_details=lambda e:{'type':type(e).__name__,'message':str(e)},
-   java_syntax=SimpleNamespace(prepare=lambda *_:{'env':{},'version_argv':['fake']},closed_logs=closed,cleanup=cleanup))
-  with self.assertRaisesRegex(RuntimeError,'primary Java failure'):
-   exec(compile(ast.Module(body=body[first:last+1],type_ignores=[]),'actual-java-block','exec'),scope)
-  self.assertIs(scope['ENV'],env)
-  self.assertEqual(scope['secondary_failures'],[{'type':'ValueError','message':'cleanup refusal'}])
+     # Historical name retained; no-Java settlement must preserve both failures.
+     tree=ast.parse((HERE/'qualify_nativefrontend26a5520.py').read_text())
+     nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='emit_result']
+     primary={'type':'RuntimeError','message':'primary'}
+     secondary={'type':'ValueError','message':'cleanup refusal'}
+     def forbidden(_): raise AssertionError('Java transport must not run')
+     scope=dict(canonical=lambda r:json.dumps(r,sort_keys=True),hashlib=hashlib,MIB=1048576,
+                encode_settlement=lambda *args:[],emit_java_evidence=forbidden)
+     exec(compile(ast.Module(body=nodes,type_ignores=[]),'actual-remainder-settlement','exec'),scope)
+     result={'status':'FAIL','failure':primary,'secondary_failures':[secondary]}
+     scope['emit_result'](result)
+     self.assertIs(result['failure'],primary);self.assertEqual(result['secondary_failures'],[secondary])
+     self.assertNotIn('java_evidence_sha256',result);self.assertFalse(scope['qualification_passed'])
 class RetainedJavaEvidence(unittest.TestCase):
  def functions(self, *names, **extra):
   tree=ast.parse((HERE/'qualify_nativefrontend26a5520.py').read_text())
@@ -110,14 +102,15 @@ class RetainedJavaEvidence(unittest.TestCase):
    scope['emit_java_evidence']({'java_syntax':{'untrusted_model':'x'*32769}})
   self.assertEqual(output.getvalue(),'')
  def test_java_transport_refusal_preserves_original_primary(self):
-  primary={'type':'RuntimeError','message':'original phase failure'}
-  def fail(_):raise ValueError('transport unavailable')
-  scope=self.functions('error_details','emit_result',emit_java_evidence=fail,
-                       encode_settlement=lambda *args:[],result_emitted=False,qualification_passed=False)
-  result={'status':'FAIL','failure':primary}
-  scope['emit_result'](result)
-  self.assertIs(result['failure'],primary);self.assertEqual(result['secondary_failures'][0]['type'],'ValueError')
-  self.assertFalse(scope['qualification_passed'])
+     primary={'type':'RuntimeError','message':'original phase failure'}
+     def forbidden(_):raise AssertionError('obsolete Java proof must not be emitted')
+     scope=self.functions('error_details','emit_result',emit_java_evidence=forbidden,
+                          encode_settlement=lambda *args:[],result_emitted=False,qualification_passed=False)
+     result={'status':'FAIL','failure':primary};output=io.StringIO()
+     with contextlib.redirect_stdout(output):scope['emit_result'](result)
+     self.assertIs(result['failure'],primary);self.assertNotIn('secondary_failures',result)
+     self.assertNotIn('java_evidence_sha256',result);self.assertEqual(output.getvalue(),'')
+     self.assertFalse(scope['qualification_passed'])
  def test_control_checkout_bytes_are_canonical_lf(self):
   for path in HERE.iterdir():
    if path.is_file():self.assertNotIn(b'\r',path.read_bytes(),path.name)
@@ -135,5 +128,10 @@ class RetainedJavaEvidence(unittest.TestCase):
    self.assertIn('fn '+suffix,terminal)
    matches=[r['case'] for r in rows if r['case'].endswith('::'+suffix)]
    self.assertEqual(matches,['session_pipeline::shared_config_terminal::storage_tests::'+suffix])
+  loop=(source/'session_loop.rs').read_text()
+  self.assertIn('mod tests {',loop)
+  self.assertIn('fn development_stop_in_configuration_closes_without_io_and_preserves_prior_refusal(',loop)
+  self.assertEqual(rows[34]['case'],'session_loop::tests::development_stop_in_configuration_closes_without_io_and_preserves_prior_refusal')
+  self.assertNotIn('session_loop::admission_preparation_tests::development_stop_in_configuration_closes_without_io_and_preserves_prior_refusal',[r['case'] for r in rows])
 
 if __name__=='__main__':unittest.main()

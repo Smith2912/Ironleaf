@@ -385,7 +385,7 @@
         "native-http"
       ],
       "exe": "ironleaf_playtest_host",
-      "case": "session_loop::admission_preparation_tests::development_stop_in_configuration_closes_without_io_and_preserves_prior_refusal",
+      "case": "session_loop::tests::development_stop_in_configuration_closes_without_io_and_preserves_prior_refusal",
       "manifest": "Cargo.toml"
     },
     {
