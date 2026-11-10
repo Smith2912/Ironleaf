@@ -1,9 +1,9 @@
-# Startup-menu controls: frozen source-only successor
+# Fault-observation controls: source-only minimal successor
 
-Exactsource28a2b19cb397cf0a763b82d781d316c179ddf92c/tree28651b136dc76c9e5d44705850aa201286be6029; base4d6620577b27cdbe517c37d026a5fb042e893cd1, isolatedcodex/actions-shared-startup-menu-20261109. ROOT owns sourceQA/committedbyteaudit/publication/resources. No executiongrant.
+Exactsourcee94076b2d7845059b01b70ffdd6549082d8ddbbd/treebd62b6faa7ca24994f94fa0ba8cd240f9beceb60, controlsbase408386dd96385c5fc2f6bf6a81c779ed5d895ec9, isolatedcodex/actions-fault-observation-20261110. ROOTsolepublication/resourceadmission; no executiongrant.
 
-ProductdeltaONLYshared_frontend.rs from13fb: original held-input startupV2adapter/pure guards plus reviewed publicpeer_inventoryalias correction for actualE0603. Onecanonical sourcepin changes;1515inventory/23rawCRLF/86critical71reviewed/43LFcontrols unchanged.
+SourceQA accepted mutuallyexclusive admissionenumstage/64+512KiBpreservation/failurebytes plus CLI fault/retainedcheckpointgeneration observations beforeexistingfatal74. Canonical source deltaexact3files launch/session_loop/shared_frontend;1515/23rawCRLF/86critical71reviewed unchanged. No activation/warningbypass.
 
-AppendONE exactnative-httpLIB row47 startup_epoch_selection_refuses_fresh_root_profile_and_epoch_mismatch for48total; old47prefix/index41integration/index42..46guardedbins remainexact. No newrowpermission; existingnativeHTTP fullrow binding used. Necessarycount/negative models and pins refreshed. Same32phases149models80smokes/default13host4crypto2/nativecheck+strictLASTexpandedfeatures/alllimits/Java4781/transport/bootstrap/nativeadapter remain.
+Data-onlyorder32<->47: startupguardnow32; legacy64mandatoryLAST47. Same48caseSET and samefullrowpermissions; integration41/guarded42..44/bin45..46 fixed. Existingrunner aborts onfailure; lastcasefailure stillfailsqualification andblocksremaininggates. Formerorder rejected in targetedmodel. Source/order/pins/closurefixtures only; no runtimefunction/harness/phase/cap change.
 
-FactoriesRefused, heldinput/witness/lifetime/globalOOM limits explicit. Noactualcompile/native/auth/guardedlease/server/client/30minute/parity claim. Prior13fb/4d662andraw untouched; no followuprun or runtime authority here. Reference/deploy/live-save/factory holds persist.
+Same32gates149models80smokes/default13host4crypto2/nativecheck+strictfeatures/strictLAST/--locked/offline/j1/Java4781/transport/bootstrap/nativeadapter. Prioractualsource/rawretained; no newactualcompile/capacity/stack/auth/client/30minute/parity claim. Factory/heldfact/witness/globalOOM limits andfourholds persist. ROOTQA/committedaudit/freshadmission required.

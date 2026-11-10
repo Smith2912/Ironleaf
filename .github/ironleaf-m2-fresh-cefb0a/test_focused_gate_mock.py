@@ -136,6 +136,8 @@ class FocusedGateTests(unittest.TestCase):
   for field,value in [('target',['--lib']),('target',['--lib','--features','guarded-launch']),('target',['--bin','ironleaf-playtest-supervisor']),('package','ironleaf-integration'),('exe','ironleaf_integration'),('manifest','scratch/auth-admission-candidate/Cargo.toml'),('case',rows[0]['case'])]:
    bad=copy.deepcopy(rows);bad[47][field]=value;invalid.append(bad)
   bad=copy.deepcopy(rows);bad[41],bad[47]=bad[47],bad[41];invalid.append(bad)
+  # The former sequence is no longer allowed; legacy64 remains mandatory LAST.
+  bad=copy.deepcopy(rows);bad[32],bad[47]=bad[47],bad[32];invalid.append(bad)
 
   for bad in invalid:
    with self.subTest(rows=bad[:1]),self.assertRaises(InvalidLog):accept_focused(raw,bad,profile)
