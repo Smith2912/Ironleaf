@@ -130,6 +130,16 @@ struct QualifiedSharedStartup {
     plan: crate::assembly::ControlledConnectionPlan,
     session_policy: ironleaf_session_policy::SessionPolicy,
 }
+/// Existing producer inputs kept together; this carrier grants no authority.
+struct QualifiedSharedStartupInputs {
+    storage: ironleaf_storage::host::shared_alpha::shared_alpha_v2::SharedV2Inputs,
+    policy: ironleaf_integration::fractional_survival::ControlledMiningPolicy,
+    declaration: SharedResidentDeclaration,
+    context: QualifiedSharedContext,
+    configuration: ironleaf_java::configuration_exchange::ConfigurationExchange,
+    plan: crate::assembly::ControlledConnectionPlan,
+    session_policy: ironleaf_session_policy::SessionPolicy,
+}
 /// A failed acquiring producer retains the exact original storage failure.
 /// `None` is reserved for a refusal before any store owner was acquired.
 /// This is not a cleanup or checkpoint receipt.
@@ -137,12 +147,67 @@ struct QualifiedSharedStartup {
 struct SharedStartupFailure {
     open: Option<Box<ironleaf_storage::host::shared_alpha::shared_alpha_v2::SharedV2ResumeFailure>>,
 }
-/// The producer must return the actual source-bound bundle, plan, and context.
-/// No candidate-generated transcript or placeholder identity fills this gate.
-fn qualified_shared_startup(
+/// Genuine independently qualified inputs do not yet exist. No resource is
+/// acquired on this refusal and no candidate-derived value fills this gate.
+fn qualified_shared_startup_inputs(
     _config: &crate::config::Config,
-) -> Result<QualifiedSharedStartup, SharedStartupFailure> {
+) -> Result<QualifiedSharedStartupInputs, SharedStartupFailure> {
     Err(SharedStartupFailure { open: None })
+}
+fn shared_startup_epoch(
+    shared: bool,
+    mode: crate::config::WorldMode,
+    configured_root: &std::path::Path,
+    input_root: &std::path::Path,
+    selected: ironleaf_session_policy::SessionPolicy,
+    produced: ironleaf_session_policy::SessionPolicy,
+) -> Option<u64> {
+    if !shared || configured_root != input_root || selected != produced {
+        return None;
+    }
+    match mode {
+        crate::config::WorldMode::Resume { epoch } if epoch != 0 && epoch != u64::MAX => {
+            Some(epoch)
+        }
+        _ => None,
+    }
+}
+/// Called after the caller's original permit and clock. Any failed V2 open
+/// remains the original boxed failure, including its possible store owner.
+fn qualified_shared_startup(
+    config: &crate::config::Config,
+) -> Result<QualifiedSharedStartup, SharedStartupFailure> {
+    let input = qualified_shared_startup_inputs(config)?;
+    let epoch = shared_startup_epoch(
+        config.shared_frontend(),
+        config.world_mode(),
+        config.fresh_world(),
+        &input.storage.shared.root,
+        config.shared_session_policy(),
+        input.session_policy,
+    )
+    .ok_or(SharedStartupFailure { open: None })?;
+    let QualifiedSharedStartupInputs {
+        storage,
+        policy,
+        declaration,
+        context,
+        configuration,
+        plan,
+        session_policy,
+    } = input;
+    let bundle =
+        ironleaf_storage::host::shared_alpha::shared_alpha_v2::open_resume_v2(storage, epoch)
+            .map_err(|open| SharedStartupFailure { open: Some(open) })?;
+    Ok(QualifiedSharedStartup {
+        bundle,
+        policy,
+        declaration,
+        context,
+        configuration,
+        plan,
+        session_policy,
+    })
 }
 /// Caller-owned stable context reservation, allocated before any shared owner.
 /// The measured allocation is charged against the existing pre-Hello budget.
@@ -920,6 +985,47 @@ impl PlayLoopControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_epoch_selection_refuses_fresh_root_profile_and_epoch_mismatch() {
+        use crate::config::WorldMode;
+        use ironleaf_session_policy::SessionPolicy::{Alpha30, Diagnostic};
+        let root = std::path::Path::new("/var/lib/ironleaf-playtest/selected");
+        let other = std::path::Path::new("/var/lib/ironleaf-playtest/other");
+        let mode = WorldMode::Resume { epoch: 2 };
+        assert_eq!(
+            shared_startup_epoch(true, mode, root, root, Alpha30, Alpha30),
+            Some(2)
+        );
+        assert_eq!(
+            shared_startup_epoch(false, mode, root, root, Alpha30, Alpha30),
+            None
+        );
+        assert_eq!(
+            shared_startup_epoch(true, WorldMode::Fresh, root, root, Alpha30, Alpha30),
+            None
+        );
+        assert_eq!(
+            shared_startup_epoch(true, mode, root, other, Alpha30, Alpha30),
+            None
+        );
+        assert_eq!(
+            shared_startup_epoch(true, mode, root, root, Alpha30, Diagnostic),
+            None
+        );
+        for epoch in [0, u64::MAX] {
+            assert_eq!(
+                shared_startup_epoch(
+                    true,
+                    WorldMode::Resume { epoch },
+                    root,
+                    root,
+                    Alpha30,
+                    Alpha30
+                ),
+                None
+            );
+        }
+    }
     #[test]
     fn stable_context_reservation_preserves_missing_and_occupied_inputs() -> Result<(), &'static str>
     {
