@@ -366,7 +366,15 @@ pub fn serve_shared_cli(config: Config, _policy: SharedCliPanicPolicy) -> Result
                 drop(context_slot);
                 permit.finish()
             }
-            Err(_) if frame.has_custody() => crate::shared_frontend::fatal_unresolved(&frame),
+            Err(fault) if frame.has_custody() => {
+                use std::io::Write;
+                let generation = frame.retained_checkpoint_generation();
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "shared session fault={fault:?} retained_checkpoint_generation={generation:?}; receipt observation does not establish native closure or supervisor completion"
+                );
+                crate::shared_frontend::fatal_unresolved(&frame)
+            }
             Err(_) => {
                 drop(frame);
                 drop(admission);

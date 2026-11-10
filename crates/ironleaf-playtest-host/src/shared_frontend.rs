@@ -320,6 +320,14 @@ impl SharedRunFrame<'_, '_> {
             || self.stream.is_some()
             || self.input.is_some()
     }
+    /// Borrow the actual checkpoint result without releasing any retained owner.
+    /// Absence does not establish whether a checkpoint exists outside this frame.
+    pub(crate) fn retained_checkpoint_generation(&self) -> Option<u64> {
+        self.frontend
+            .as_ref()
+            .and_then(SharedFrontend::retained_receipt)
+            .map(ironleaf_storage::host::shared_alpha::SharedReceipt::generation)
+    }
 }
 /// All fallible steps after a successful factory place their owners in `frame`.
 /// A returned fault is merely a classification; the caller must retain the
@@ -516,7 +524,7 @@ pub(crate) fn fatal_unresolved<T: ?Sized>(_custody: &T) -> ! {
     use std::io::Write;
     let _ = writeln!(
         std::io::stderr().lock(),
-        "shared session fatal unresolved; native closure, checkpoint and supervisor completion are not established"
+        "shared session fatal unresolved; native closure and supervisor completion are not established; inspect retained checkpoint observation separately"
     );
     std::process::exit(74)
 }
