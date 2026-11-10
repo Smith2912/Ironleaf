@@ -47,7 +47,7 @@ pub(crate) struct QualifiedSharedContext {
     _component_registry: QualifiedDamageComponent,
     _static_tag_registry: QualifiedStaticTagRegistry,
     bindings: FiniteSurvivalBindings,
-    menu_wire: ironleaf_integration::peer_publication::MenuWireDeclaration,
+    menu_wire: ironleaf_integration::peer_inventory::MenuWireDeclaration,
     limits: InitialPlanLimits,
     credits: ProjectionCredits,
 }
