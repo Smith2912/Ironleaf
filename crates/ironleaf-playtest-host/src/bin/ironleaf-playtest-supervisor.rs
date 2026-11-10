@@ -19,7 +19,24 @@ const CHALLENGE: &str = "IRONLEAF-GUARDED-CHALLENGE-V1";
 const ARM: &str = "IRONLEAF-GUARDED-START-V1";
 const FINISH: &str = "IRONLEAF-GUARDED-FINISH-V1";
 const ACK: &str = "IRONLEAF-GUARDED-CUSTODY-V1";
-const WHOLE_LIMIT: Duration = Duration::from_secs(35);
+const DIAGNOSTIC_WHOLE_LIMIT: Duration = Duration::from_secs(35);
+const WORKER_GRACE: Duration = Duration::from_secs(5);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectedProfile {
+    Diagnostic,
+    SharedAlpha30,
+}
+impl SelectedProfile {
+    fn watchdog_limit(self) -> Duration {
+        match self {
+            Self::Diagnostic => DIAGNOSTIC_WHOLE_LIMIT,
+            Self::SharedAlpha30 => {
+                Duration::from_secs(ironleaf_session_policy::SessionPolicy::Alpha30.whole_seconds())
+                    + WORKER_GRACE
+            }
+        }
+    }
+}
 const POLL: Duration = Duration::from_millis(10);
 const MAXIMUM_CONTROL_LINE: usize = 192;
 
@@ -40,7 +57,7 @@ fn supervise() -> Result<ExitStatus, &'static str> {
     if std::process::id() != 1 || !Path::new(HOST).is_file() {
         return Err("protected PID1 container layout required");
     }
-    let arguments = launcher_arguments()?;
+    let (arguments, profile) = launcher_arguments()?;
     let started = Instant::now();
     let mut child = Command::new(HOST);
     child
@@ -60,7 +77,11 @@ fn supervise() -> Result<ExitStatus, &'static str> {
     let watcher = thread::Builder::new()
         .name("guarded-whole-watchdog".to_owned())
         .spawn(move || {
-            let result = watch(&mut child, started + WHOLE_LIMIT, &watch_cancel);
+            let result = watch(
+                &mut child,
+                started + profile.watchdog_limit(),
+                &watch_cancel,
+            );
             let _ = sender.send(result);
         })
         .map_err(|_| "watchdog start failed")?;
@@ -69,7 +90,11 @@ fn supervise() -> Result<ExitStatus, &'static str> {
         let challenge = read_line(&mut output)?;
         let nonce = parse(&challenge, CHALLENGE)?;
         validate_nonce(nonce)?;
-        writeln!(input, "{ARM} {MANIFEST} {nonce}").map_err(|_| "arm write failed")?;
+        match profile {
+            SelectedProfile::Diagnostic => writeln!(input, "{ARM} {MANIFEST} {nonce}"),
+            SelectedProfile::SharedAlpha30 => writeln!(input, "{ARM} {MANIFEST} alpha30 {nonce}"),
+        }
+        .map_err(|_| "arm write failed")?;
         input.flush().map_err(|_| "arm flush failed")?;
         let finish = read_line(&mut output)?;
         if parse(&finish, FINISH)? != nonce {
@@ -119,7 +144,7 @@ fn terminate_reap(child: &mut Child, kill_error: &'static str) -> Result<ExitSta
     }
 }
 
-fn launcher_arguments() -> Result<Vec<std::ffi::OsString>, &'static str> {
+fn launcher_arguments() -> Result<(Vec<std::ffi::OsString>, SelectedProfile), &'static str> {
     if std::env::args_os().count() != 1 {
         return Err("supervisor arguments rejected");
     }
@@ -140,18 +165,45 @@ fn launcher_arguments() -> Result<Vec<std::ffi::OsString>, &'static str> {
     }
     let uuid = std::env::var("IRONLEAF_ALLOWED_UUID")
         .map_err(|_| "one private membership UUID required")?;
-    let mode = std::env::var("IRONLEAF_WORLD_MODE").unwrap_or_else(|_| "fresh".to_owned());
-    let mut values = vec!["--serve".into(), "--bind".into(), "0.0.0.0:25565".into()];
-    match mode.as_str() {
-        "fresh" if std::env::var_os("IRONLEAF_WORLD_EPOCH").is_none() => {
+    let mode = std::env::var_os("IRONLEAF_WORLD_MODE")
+        .map(|v| v.into_string().map_err(|_| "world mode rejected"))
+        .transpose()?
+        .unwrap_or_else(|| "fresh".to_owned());
+    let selection = std::env::var_os("IRONLEAF_SESSION_POLICY")
+        .map(|v| v.into_string().map_err(|_| "session policy rejected"))
+        .transpose()?;
+    let epoch = std::env::var_os("IRONLEAF_WORLD_EPOCH")
+        .map(|v| v.into_string().map_err(|_| "resume epoch rejected"))
+        .transpose()?;
+    build_launcher_arguments(selection.as_deref(), &mode, epoch.as_deref(), &uuid)
+}
+fn build_launcher_arguments(
+    selection: Option<&str>,
+    mode: &str,
+    epoch: Option<&str>,
+    uuid: &str,
+) -> Result<(Vec<std::ffi::OsString>, SelectedProfile), &'static str> {
+    let profile = match selection {
+        None => SelectedProfile::Diagnostic,
+        Some("alpha30") if mode == "resume" => SelectedProfile::SharedAlpha30,
+        _ => return Err("session policy rejected"),
+    };
+    let program = if profile == SelectedProfile::SharedAlpha30 {
+        "--serve-shared"
+    } else {
+        "--serve"
+    };
+    let mut values: Vec<std::ffi::OsString> =
+        vec![program.into(), "--bind".into(), "0.0.0.0:25565".into()];
+    match mode {
+        "fresh" if epoch.is_none() => {
             values.extend([
                 "--fresh-world".into(),
                 "/var/lib/ironleaf-playtest/fresh-world".into(),
             ]);
         }
         "resume" => {
-            let epoch =
-                std::env::var("IRONLEAF_WORLD_EPOCH").map_err(|_| "resume epoch required")?;
+            let epoch = epoch.ok_or("resume epoch required")?;
             values.extend([
                 "--resume-world".into(),
                 "/var/lib/ironleaf-playtest/fresh-world".into(),
@@ -162,7 +214,20 @@ fn launcher_arguments() -> Result<Vec<std::ffi::OsString>, &'static str> {
         _ => return Err("world mode rejected"),
     }
     values.extend(["--allow-uuid".into(), uuid.into()]);
-    Ok(values)
+    if profile == SelectedProfile::SharedAlpha30 {
+        values.extend(["--session-policy".into(), "alpha30".into()]);
+    }
+    let borrowed: Vec<&str> = values
+        .iter()
+        .map(|v| v.to_str().ok_or("nonutf8 argument"))
+        .collect::<Result<_, _>>()?;
+    if !matches!(
+        ironleaf_playtest_host::launch::parse_launch(&borrowed),
+        Ok(ironleaf_playtest_host::launch::Launch::Serve(_))
+    ) {
+        return Err("worker arguments rejected");
+    }
+    Ok((values, profile))
 }
 
 fn fixed_environment() -> [(&'static str, &'static str); 11] {
@@ -238,5 +303,30 @@ fn validate_nonce(nonce: &str) -> Result<(), &'static str> {
         Ok(())
     } else {
         Err("control nonce rejected")
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    #[test]
+    fn shared_profile_requires_resume_and_builds_exact_worker_selection() -> Result<(), &'static str>
+    {
+        let uuid = "00000000-0000-0000-0000-000000000001";
+        let (args, profile) = build_launcher_arguments(Some("alpha30"), "resume", Some("2"), uuid)?;
+        let text: Vec<&str> = args
+            .iter()
+            .map(|arg| arg.to_str().ok_or("utf8"))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(text[0], "--serve-shared");
+        assert_eq!(&text[text.len() - 2..], ["--session-policy", "alpha30"]);
+        assert_eq!(profile.watchdog_limit(), Duration::from_secs(1835));
+        assert!(build_launcher_arguments(Some("alpha30"), "fresh", None, uuid).is_err());
+        assert!(build_launcher_arguments(Some("unknown"), "resume", Some("2"), uuid).is_err());
+        assert!(build_launcher_arguments(Some("alpha30"), "resume", Some("0"), uuid).is_err());
+        let (legacy, profile) = build_launcher_arguments(None, "fresh", None, uuid)?;
+        assert_eq!(legacy[0], "--serve");
+        assert_eq!(profile.watchdog_limit(), Duration::from_secs(35));
+        Ok(())
     }
 }

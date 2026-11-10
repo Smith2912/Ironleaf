@@ -130,12 +130,19 @@ struct QualifiedSharedStartup {
     plan: crate::assembly::ControlledConnectionPlan,
     session_policy: ironleaf_session_policy::SessionPolicy,
 }
+/// A failed acquiring producer retains the exact original storage failure.
+/// `None` is reserved for a refusal before any store owner was acquired.
+/// This is not a cleanup or checkpoint receipt.
+#[must_use = "an acquired startup failure must remain in the caller's run frame"]
+struct SharedStartupFailure {
+    open: Option<Box<ironleaf_storage::host::shared_alpha::shared_alpha_v2::SharedV2ResumeFailure>>,
+}
 /// The producer must return the actual source-bound bundle, plan, and context.
 /// No candidate-generated transcript or placeholder identity fills this gate.
 fn qualified_shared_startup(
     _config: &crate::config::Config,
-) -> Result<QualifiedSharedStartup, ironleaf_auth_admission_candidate::AdmissionError> {
-    Err(ironleaf_auth_admission_candidate::AdmissionError::Refused)
+) -> Result<QualifiedSharedStartup, SharedStartupFailure> {
+    Err(SharedStartupFailure { open: None })
 }
 /// Caller-owned stable context reservation, allocated before any shared owner.
 /// The measured allocation is charged against the existing pre-Hello budget.
@@ -203,6 +210,8 @@ pub(crate) fn serve_selected(
 #[must_use = "unresolved shared run retains native and model custody"]
 pub(crate) struct SharedRunFrame<'session, 'permit> {
     startup: Option<QualifiedSharedStartup>,
+    startup_open_failure:
+        Option<Box<ironleaf_storage::host::shared_alpha::shared_alpha_v2::SharedV2ResumeFailure>>,
     pending: Option<SharedPending>,
     resume_failure: Option<ironleaf_integration::shared_alpha_owner::SharedV2LoadingStartFailure>,
     frontend: Option<SharedFrontend<'session, 'permit>>,
@@ -223,6 +232,7 @@ impl SharedRunFrame<'_, '_> {
     pub(crate) fn new() -> Self {
         Self {
             startup: None,
+            startup_open_failure: None,
             pending: None,
             resume_failure: None,
             frontend: None,
@@ -235,6 +245,7 @@ impl SharedRunFrame<'_, '_> {
     }
     pub(crate) fn has_custody(&self) -> bool {
         self.startup.is_some()
+            || self.startup_open_failure.is_some()
             || self.pending.is_some()
             || self.resume_failure.is_some()
             || self.frontend.is_some()
@@ -262,7 +273,16 @@ pub(crate) fn serve_shared_retained<'session, 'permit>(
     let selected_policy = config.shared_session_policy();
     let started = Instant::now();
     let (auth_deadline, whole_deadline) = original_shared_deadlines(started, config.policy())?;
-    frame.startup = Some(qualified_shared_startup(&config).map_err(|_| FrontendFault::Setup)?);
+    // Move the original open failure into retained custody before classifying it.
+    // In particular, open_resume_v2 can fail with an owned missing-record store;
+    // mapping that failure directly to AdmissionError would drop its owner.
+    match qualified_shared_startup(&config) {
+        Ok(startup) => frame.startup = Some(startup),
+        Err(failure) => {
+            frame.startup_open_failure = failure.open;
+            return Err(FrontendFault::Setup);
+        }
+    }
     // The selected policy and both original deadlines precede acquisition.
     // Refusal retains the actual startup if the producer disagrees.
     if frame
@@ -1154,7 +1174,7 @@ mod tests {
         let config = crate::config::Config::check_default()?;
         assert!(matches!(
             qualified_shared_startup(&config),
-            Err(ironleaf_auth_admission_candidate::AdmissionError::Refused)
+            Err(SharedStartupFailure { open: None })
         ));
         Ok(())
     }

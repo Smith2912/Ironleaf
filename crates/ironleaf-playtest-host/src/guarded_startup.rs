@@ -53,6 +53,7 @@ pub(crate) struct SupervisorLease {
 
 impl SupervisorLease {
     pub(crate) fn acquire() -> Result<Self, GuardError> {
+        let profile = worker_profile()?;
         observe_containment()?;
         verify_supervisor_parent()?;
         verify_fixed_environment()?;
@@ -64,7 +65,7 @@ impl SupervisorLease {
             .and_then(|()| output.flush())
             .map_err(|_| GuardError::Control)?;
         let arm = read_line(&mut input)?;
-        if parse_control_line(&arm, ARM_PREFIX, true)? != nonce {
+        if parse_arm(&arm, profile)? != nonce {
             return Err(GuardError::Control);
         }
         let state = Arc::new((
@@ -116,6 +117,50 @@ impl SupervisorLease {
         self.completed = true;
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkerProfile {
+    Diagnostic,
+    SharedAlpha30,
+}
+fn worker_profile() -> Result<WorkerProfile, GuardError> {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|v| v.into_string().map_err(|_| GuardError::Control))
+        .collect::<Result<_, _>>()?;
+    let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
+    match crate::launch::parse_launch(&borrowed) {
+        Ok(crate::launch::Launch::Serve(config)) if !config.shared_frontend() => {
+            Ok(WorkerProfile::Diagnostic)
+        }
+        Ok(crate::launch::Launch::Serve(config))
+            if config.shared_frontend()
+                && config.shared_session_policy()
+                    == ironleaf_session_policy::SessionPolicy::Alpha30 =>
+        {
+            Ok(WorkerProfile::SharedAlpha30)
+        }
+        _ => Err(GuardError::Control),
+    }
+}
+fn parse_arm(line: &[u8], profile: WorkerProfile) -> Result<[u8; 16], GuardError> {
+    if profile == WorkerProfile::Diagnostic {
+        return parse_control_line(line, ARM_PREFIX, true);
+    }
+    let text = core::str::from_utf8(line).map_err(|_| GuardError::Control)?;
+    let mut fields = text.split(' ');
+    if fields.next() != Some(ARM_PREFIX)
+        || fields.next() != Some(QUALIFIED_MANIFEST_SHA256)
+        || fields.next() != Some("alpha30")
+    {
+        return Err(GuardError::Control);
+    }
+    let nonce = decode_nonce(fields.next().ok_or(GuardError::Control)?)?;
+    if fields.next().is_some() {
+        return Err(GuardError::Control);
+    }
+    Ok(nonce)
 }
 
 impl Drop for SupervisorLease {
@@ -484,6 +529,23 @@ fn require_mounts() -> Result<(), GuardError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_bound_arm_rejects_cross_profile_and_extra_fields() {
+        let nonce = "0102030405060708090a0b0c0d0e0f10";
+        let diagnostic = format!("{ARM_PREFIX} {QUALIFIED_MANIFEST_SHA256} {nonce}");
+        let alpha = format!("{ARM_PREFIX} {QUALIFIED_MANIFEST_SHA256} alpha30 {nonce}");
+        assert!(parse_arm(diagnostic.as_bytes(), WorkerProfile::Diagnostic).is_ok());
+        assert!(parse_arm(alpha.as_bytes(), WorkerProfile::SharedAlpha30).is_ok());
+        assert!(parse_arm(diagnostic.as_bytes(), WorkerProfile::SharedAlpha30).is_err());
+        assert!(parse_arm(alpha.as_bytes(), WorkerProfile::Diagnostic).is_err());
+        assert!(
+            parse_arm(
+                format!("{alpha} extra").as_bytes(),
+                WorkerProfile::SharedAlpha30
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn control_lines_are_exact_and_nonce_is_attempt_local() {

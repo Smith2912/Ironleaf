@@ -26,6 +26,8 @@ const PRODUCT_COMMIT: &str = "7af0a06c48bea2d45f46c413cf7577c1d183f882";
 const MANIFEST: &str = "fc5152cf15b5f27496c8bc27b77351758046b835c301d78f2929d2900be3bb1d";
 const OWNER_LABEL: &str = "ironleaf-guarded-v1";
 const WHOLE_LIMIT: Duration = Duration::from_secs(45);
+const INNER_GRACE: Duration = Duration::from_secs(5);
+const OUTER_GRACE: Duration = Duration::from_secs(10);
 const CLEANUP_LIMIT: Duration = Duration::from_secs(15);
 const COMMAND_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(10);
@@ -56,6 +58,24 @@ struct Config {
     host_sha256: String,
     supervisor_sha256: String,
     allowed_uuid: String,
+    shared_epoch: Option<String>,
+}
+impl Config {
+    fn inner_limit(&self) -> Duration {
+        if self.shared_epoch.is_some() {
+            Duration::from_secs(ironleaf_session_policy::SessionPolicy::Alpha30.whole_seconds())
+                + INNER_GRACE
+        } else {
+            Duration::from_secs(35)
+        }
+    }
+    fn outer_limit(&self) -> Duration {
+        if self.shared_epoch.is_some() {
+            self.inner_limit() + OUTER_GRACE
+        } else {
+            WHOLE_LIMIT
+        }
+    }
 }
 
 struct Output {
@@ -132,7 +152,7 @@ fn watchdog_entry() -> Result<(), Failure> {
     let started = Instant::now();
     lease.record("capacity-held", None)?;
     let mut domain = Domain::new(&config, &lease);
-    let lifecycle = domain.run(started + WHOLE_LIMIT);
+    let lifecycle = domain.run(started + config.outer_limit());
     let terminal = if lifecycle.is_ok() {
         "inner-exit"
     } else {
@@ -163,6 +183,8 @@ impl Config {
         let mut package_provenance_sha256 = None;
         let mut host_sha256 = None;
         let mut supervisor_sha256 = None;
+        let mut session_policy = None;
+        let mut shared_epoch = None;
         while let Some(name) = args.next() {
             let value = args.next().ok_or(Failure::Arguments)?;
             let value = value.into_string().map_err(|_| Failure::Arguments)?;
@@ -179,6 +201,10 @@ impl Config {
                 Some("--supervisor-sha256") if supervisor_sha256.is_none() => {
                     supervisor_sha256 = Some(value);
                 }
+                Some("--session-policy") if session_policy.is_none() => {
+                    session_policy = Some(value)
+                }
+                Some("--world-epoch") if shared_epoch.is_none() => shared_epoch = Some(value),
                 _ => return Err(Failure::Arguments),
             }
         }
@@ -200,6 +226,7 @@ impl Config {
         if !valid_hex_64(&host_sha256) || !valid_hex_64(&supervisor_sha256) {
             return Err(Failure::Arguments);
         }
+        let shared_epoch = selected_epoch(session_policy.as_deref(), shared_epoch.as_deref())?;
         let allowed_uuid =
             std::env::var("IRONLEAF_ALLOWED_UUID").map_err(|_| Failure::Environment)?;
         if !valid_uuid(&allowed_uuid) {
@@ -208,6 +235,7 @@ impl Config {
         for name in [
             "IRONLEAF_WORLD_MODE",
             "IRONLEAF_WORLD_EPOCH",
+            "IRONLEAF_SESSION_POLICY",
             "LD_PRELOAD",
             "LD_AUDIT",
             "LD_LIBRARY_PATH",
@@ -233,6 +261,7 @@ impl Config {
             host_sha256,
             supervisor_sha256,
             allowed_uuid,
+            shared_epoch,
         })
     }
 }
@@ -327,6 +356,13 @@ impl<'a> Domain<'a> {
         verify_binaries(self.config, &container, deadline)?;
         self.lease
             .record("verified-before-start", Some(&container))?;
+        if self.config.shared_epoch.is_some()
+            && deadline
+                .checked_duration_since(Instant::now())
+                .is_none_or(|left| left < self.config.inner_limit())
+        {
+            return Err(Failure::Deadline);
+        }
         let attached = docker(
             &["start".into(), "--attach".into(), container.clone().into()],
             deadline,
@@ -340,7 +376,7 @@ impl<'a> Domain<'a> {
     }
 
     fn create_arguments(&self) -> Vec<OsString> {
-        vec![
+        let mut arguments = vec![
             "create".into(),
             "--name".into(),
             self.name.clone().into(),
@@ -385,10 +421,20 @@ impl<'a> Domain<'a> {
             "/var/lib/ironleaf-playtest:rw,noexec,nosuid,nodev,size=67108864,mode=0700,uid=2626,gid=2626".into(),
             "--env".into(),
             format!("IRONLEAF_ALLOWED_UUID={}", self.config.allowed_uuid).into(),
-            "--env".into(),
-            "IRONLEAF_WORLD_MODE=fresh".into(),
-            self.config.image.clone().into(),
-        ]
+        ];
+        match self.config.shared_epoch.as_ref() {
+            Some(epoch) => arguments.extend([
+                "--env".into(),
+                "IRONLEAF_WORLD_MODE=resume".into(),
+                "--env".into(),
+                format!("IRONLEAF_WORLD_EPOCH={epoch}").into(),
+                "--env".into(),
+                "IRONLEAF_SESSION_POLICY=alpha30".into(),
+            ]),
+            None => arguments.extend(["--env".into(), "IRONLEAF_WORLD_MODE=fresh".into()]),
+        }
+        arguments.push(self.config.image.clone().into());
+        arguments
     }
 
     fn cleanup(&mut self, terminal: &str) -> Result<String, Failure> {
@@ -622,10 +668,16 @@ fn verify_container(
         ],
         command_deadline(deadline)?,
     )?;
-    let expected_env = format!(
-        "[\"PATH=/usr/bin:/bin\",\"IRONLEAF_ALLOWED_UUID={}\",\"IRONLEAF_WORLD_MODE=fresh\"]",
-        config.allowed_uuid
-    );
+    let expected_env = match config.shared_epoch.as_ref() {
+        None => format!(
+            "[\"PATH=/usr/bin:/bin\",\"IRONLEAF_ALLOWED_UUID={}\",\"IRONLEAF_WORLD_MODE=fresh\"]",
+            config.allowed_uuid
+        ),
+        Some(epoch) => format!(
+            "[\"PATH=/usr/bin:/bin\",\"IRONLEAF_ALLOWED_UUID={}\",\"IRONLEAF_WORLD_MODE=resume\",\"IRONLEAF_WORLD_EPOCH={}\",\"IRONLEAF_SESSION_POLICY=alpha30\"]",
+            config.allowed_uuid, epoch
+        ),
+    };
     let expected_name = format!("/{name}");
     let expected = [
         container,
@@ -992,6 +1044,21 @@ fn valid_uuid(value: &str) -> bool {
         _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
     })
 }
+fn valid_epoch(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 20
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value
+            .parse::<u64>()
+            .is_ok_and(|epoch| epoch > 0 && epoch < u64::MAX)
+}
+fn selected_epoch(policy: Option<&str>, epoch: Option<&str>) -> Result<Option<String>, Failure> {
+    match (policy, epoch) {
+        (None, None) => Ok(None),
+        (Some("alpha30"), Some(value)) if valid_epoch(value) => Ok(Some(value.to_owned())),
+        _ => Err(Failure::Arguments),
+    }
+}
 
 fn command_deadline(whole: Instant) -> Result<Instant, Failure> {
     let command = Instant::now()
@@ -1171,4 +1238,44 @@ fn sync_directory(directory: &Path) -> Result<(), Failure> {
     File::open(directory)
         .and_then(|file| file.sync_all())
         .map_err(|_| Failure::Filesystem)
+}
+
+#[cfg(test)]
+mod lifecycle_profile_tests {
+    use super::*;
+    #[test]
+    fn selection_and_deadlines_are_bounded_without_extra_terminal_reserve() {
+        assert!(matches!(selected_epoch(None, None), Ok(None)));
+        assert!(
+            matches!(selected_epoch(Some("alpha30"), Some("2")), Ok(Some(value)) if value == "2")
+        );
+        for (policy, epoch) in [
+            (Some("unknown"), Some("2")),
+            (None, Some("2")),
+            (Some("alpha30"), None),
+            (Some("alpha30"), Some("0")),
+            (Some("alpha30"), Some("18446744073709551615")),
+        ] {
+            assert!(selected_epoch(policy, epoch).is_err());
+        }
+        let config = Config {
+            image: String::new(),
+            package_commit: String::new(),
+            package_tree: String::new(),
+            package_provenance_sha256: String::new(),
+            host_sha256: String::new(),
+            supervisor_sha256: String::new(),
+            allowed_uuid: String::new(),
+            shared_epoch: Some("2".into()),
+        };
+        assert_eq!(config.inner_limit(), Duration::from_secs(1835));
+        assert_eq!(config.outer_limit(), Duration::from_secs(1845));
+        assert_eq!(config.outer_limit() - config.inner_limit(), OUTER_GRACE);
+        let diagnostic = Config {
+            shared_epoch: None,
+            ..config
+        };
+        assert_eq!(diagnostic.inner_limit(), Duration::from_secs(35));
+        assert_eq!(diagnostic.outer_limit(), Duration::from_secs(45));
+    }
 }
