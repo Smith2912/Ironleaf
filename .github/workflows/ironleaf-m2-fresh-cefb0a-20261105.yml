@@ -2,7 +2,7 @@
 name: Ironleaf E940 native remainder qualification
 on:
   push:
-    branches: [codex/actions-native-remainder-20261110]
+    branches: [codex/actions-native-model-fixtures-20261110]
 permissions:
   contents: read
 concurrency:
@@ -47,7 +47,7 @@ jobs:
           import hashlib, os, runpy
           from pathlib import Path
           p = Path('automation/.github/ironleaf-m2-fresh-cefb0a/pinned_launcher.py')
-          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'b39bb8f1610915b512c0fd62a92bbc4a067bb094fadaa6a5d10a606bde485528'
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == '42b3a440c7cce6e87dcb6b7e782c55008876aced2cbc7bd00c2dafcc4dd135a8'
           os.environ['IRONLEAF_CI_STEP_STARTED'] = repr(started)
           runpy.run_path(str(p), run_name='__main__')
           PYTHON

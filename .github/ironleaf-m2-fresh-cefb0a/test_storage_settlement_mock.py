@@ -362,7 +362,7 @@ class SettlementRegression(unittest.TestCase):
                         f"import sys; print('out'); print('err', file=sys.stderr); raise SystemExit({exit_code})"]
                 error_type = OSError if exit_code == 0 else RuntimeError
                 with patcher, self.assertRaises(error_type):
-                    namespace["run"]("integration-default-check", argv, 10)
+                    namespace["run"]("bootstrap", argv, 10)
                 row = events[0]
                 self.assertEqual(row["exit"], exit_code)
                 self.assertTrue(row["stop_confirmed"])
@@ -370,7 +370,7 @@ class SettlementRegression(unittest.TestCase):
                 self.assertTrue(row["readers_closed"])
                 self.assertTrue(row["outputs_closed"])
                 result = {"status": "FAIL", "source": EXPECTED_SOURCE, "tree": EXPECTED_TREE,
-                          "events": [self.phase(label) for label in EXPECTED_PHASES[:4]] + [row]}
+                          "events": [self.phase(label) for label in EXPECTED_PHASES[:1]] + [row]}
                 receipt = parse_settlement(encode_settlement(result, "d" * 64, True))
                 self.assertEqual(receipt["status"], "FAIL")
                 self.assertEqual(receipt["phases"][-1]["readers_closed"], True)

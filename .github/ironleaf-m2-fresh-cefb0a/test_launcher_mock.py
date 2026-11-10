@@ -87,7 +87,7 @@ class LauncherTests(unittest.TestCase):
                     isinstance(node.elts[0], ast.Attribute) and
                     isinstance(node.elts[0].value, ast.Name) and
                     node.elts[0].value.id == "sys" and node.elts[0].attr == "executable"]
-        self.assertEqual(len(children), 6)
+        self.assertEqual(len(children), 4)
         self.assertTrue(all(isolated(node) for node in children))
         main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
         bounded = [node for node in ast.walk(main) if isinstance(node, ast.Call) and
@@ -104,7 +104,7 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(workflow.count("runpy.run_path(str(p), run_name='__main__')"), 1)
         self.assertIn("hashlib.sha256(p.read_bytes()).hexdigest() ==", workflow)
         self.assertIn('name: Ironleaf E940 native remainder qualification',workflow)
-        self.assertIn('branches: [codex/actions-native-remainder-20261110]',workflow)
+        self.assertIn('branches: [codex/actions-native-model-fixtures-20261110]',workflow)
 
 
     def test_native_profile_is_pinned_and_strict_gate_is_last(self):
