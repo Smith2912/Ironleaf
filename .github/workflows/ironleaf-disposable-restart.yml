@@ -1,0 +1,35 @@
+# Local draft. Publishing the exact trigger branch starts the metered job.
+name: Ironleaf disposable restart
+on:
+  push:
+    branches: [codex/ironleaf-disposable-restart-run-20261128]
+permissions:
+  contents: read
+concurrency:
+  group: ironleaf-disposable-restart-20261128
+  cancel-in-progress: false
+jobs:
+  restart:
+    if: ${{ github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.event.created == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          path: controls
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: e94076b2d7845059b01b70ffdd6549082d8ddbbd
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ace4854e0521d2fcb4497851bd274a294733784a
+          path: native-controls
+          persist-credentials: false
+      - name: Verify candidate and run disposable restart
+        shell: bash
+        run: |
+          bash controls/restart/run.sh
