@@ -74,11 +74,33 @@ export LD_LIBRARY_PATH="$IRONLEAF_OPENSSL_359_PREFIX/lib"
 export OPENSSL_CONF=/dev/null OPENSSL_MODULES="$LD_LIBRARY_PATH/ossl-modules"
 cargo="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin/cargo"
 rustc="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin/rustc"
-(
+if (
   cd "$SOURCE_DIR"
   RUSTC="$rustc" "$cargo" test --locked --offline -j1 -p ironleaf-playtest-host \
     --features railway-playtest --test disposable_restart --no-run --message-format=json
-) > "$STORAGE_OWNED/cargo.json"
+) > "$STORAGE_OWNED/cargo.json"; then
+  :
+else
+  cargo_exit=$?
+  python3 -I -S -B - "$STORAGE_OWNED/cargo.json" <<'PY' || echo "Cargo diagnostic extraction failed"
+import json
+import sys
+
+remaining = 16_384
+with open(sys.argv[1], encoding="utf-8") as report:
+    for line in report:
+        row = json.loads(line)
+        if row.get("reason") != "compiler-message" or row["message"]["level"] != "error":
+            continue
+        message = row["message"]
+        raw = (message.get("rendered") or message["message"] + "\n").encode("utf-8")
+        sys.stdout.buffer.write(raw[:remaining])
+        remaining -= min(remaining, len(raw))
+        if remaining == 0:
+            break
+PY
+  exit "$cargo_exit"
+fi
 test "$(du -s -B1 "$CARGO_TARGET_DIR" | cut -f1)" -le 8589934592
 executables=$(python3 -I -S -B - "$STORAGE_OWNED/cargo.json" "$CARGO_TARGET_DIR" "$SOURCE_DIR" <<'PY'
 import json, sys

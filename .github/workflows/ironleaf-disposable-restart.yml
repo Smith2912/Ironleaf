@@ -2,7 +2,7 @@
 name: Ironleaf disposable restart
 on:
   push:
-    branches: [codex/ironleaf-disposable-restart-run-20261128]
+    branches: [codex/ironleaf-disposable-restart-diag-20261128]
 permissions:
   contents: read
 concurrency:
