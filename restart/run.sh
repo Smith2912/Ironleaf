@@ -7,7 +7,7 @@ native="$PWD/native-controls/.github/ironleaf-m2-fresh-cefb0a"
 printf '%s  %s\n' \
   '0a5a0bd8db2a50eb312dd3dc0f6de5f7abb3444d81eb6e4d0a915a0753527726' "$native/bootstrap_openssl359.sh" \
   '1ad6ca0369a581d48943f0a8caa42cf6c41ca3737276640905813435e561f994' "$native/bootstrap_storage693886.sh" \
-  'dbc3e3548dbf8426eceaefc8111dd3f02a38dd280c2f29b297d1c6a1ee2fd29d' controls/restart/EFFECTIVE_SOURCE_MANIFEST.json \
+  '87cf93dd0118612185098f42ce89bae0b9e7bd775a02eaf84c1ba10aa7066fbe' controls/restart/EFFECTIVE_SOURCE_MANIFEST.json \
   '988808003a4f00fa715e97ba414eb701542ba739eed9485e3e463f79c1ba7254' controls/restart/disposable_restart.rs | sha256sum --strict --check
 python3 -I -S -B - <<'PY'
 import hashlib, json, subprocess
@@ -30,12 +30,12 @@ def sha(data):
 
 assert len(paths) == len(rows) == 1515
 assert sha(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()) == (
-    "1c15c2d0e31f6471aa1bae23b04d108430d4018ad126edc783be4793d2811d88"
+    "27baca2eb25035822b734e4788e07eb20ec1d82351b50a2cf1858eca18735f0b"
 )
 assert paths == set(subprocess.check_output(
     ["git", "-C", str(root), "ls-files", "-z"]
 ).decode().rstrip("\0").split("\0"))
-assert sum(row["bytes"] for row in rows) == 16_232_760
+assert sum(row["bytes"] for row in rows) == 16_232_747
 for row in rows:
     name = row["path"]
     file = root / name

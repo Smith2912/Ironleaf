@@ -1811,7 +1811,6 @@ pub(crate) enum PairedControlledPreparation<'a, 'r> {
         error: std::borrow::Cow<'static, str>,
     },
 }
-#[cfg(test)]
 fn reserve_before_input_split<I, R>(
     input: I,
     reserve: impl FnOnce() -> Result<R, ()>,
