@@ -172,9 +172,12 @@ pub fn commit_coordinated(
     let status = if stopped {
         CheckpointStatus::NotAttempted
     } else {
-        match checkpoint_actors(actors, &prepared.actors, session.actor_store(), limits) {
-            Ok(report) => CheckpointStatus::Committed(report),
-            Err(error) => CheckpointStatus::Failed(RecordCheckpointError::Actors(error)),
+        match session.actor_store() {
+            Ok(store) => match checkpoint_actors(actors, &prepared.actors, store, limits) {
+                Ok(report) => CheckpointStatus::Committed(report),
+                Err(error) => CheckpointStatus::Failed(RecordCheckpointError::Actors(error)),
+            },
+            Err(error) => CheckpointStatus::Failed(RecordCheckpointError::World(error)),
         }
     };
     records.push(RecordCheckpointReport {

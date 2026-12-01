@@ -43,8 +43,8 @@ fn endpoints(document: &Document, map: usize) -> Result<(), CandidateError> {
     Ok(())
 }
 /// Outer prod/minecraft identity and all five endpoint families are mandatory.
-/// Nested product is optional legacy metadata, checked if present. Endpoint
-/// descriptors have uri, validUris, or both, matching first-party discovery.
+/// Nested product and signaling are optional. If present, both are validated.
+/// Endpoint descriptors have uri, validUris, or both.
 /// Unknown/duplicate keys and malformed types refuse. Only verify.uri selects
 /// the exact pinned HTTPS endpoint; validUris is never a fallback or authority.
 pub fn parse_discovery(input: &[u8], limits: JsonLimits) -> Result<SelectedVerify, CandidateError> {
@@ -65,7 +65,7 @@ pub fn parse_discovery(input: &[u8], limits: JsonLimits) -> Result<SelectedVerif
             "profiles",
             "telemetry",
         ],
-        &["product"],
+        &["product", "signaling"],
     )?;
     if let Some(product) = document.optional_field(discovery, "product")? {
         if document.string(product)? != "minecraft" {
@@ -82,6 +82,10 @@ pub fn parse_discovery(input: &[u8], limits: JsonLimits) -> Result<SelectedVerif
         let holder = document.field(discovery, family)?;
         document.fields(holder, &["endpoints"])?;
         endpoints(&document, document.field(holder, "endpoints")?)?;
+    }
+    if let Some(signaling) = document.optional_field(discovery, "signaling")? {
+        document.fields(signaling, &["endpoints"])?;
+        endpoints(&document, document.field(signaling, "endpoints")?)?;
     }
     let session = document.field(discovery, "session")?;
     let verify = document.field(document.field(session, "endpoints")?, "verify")?;

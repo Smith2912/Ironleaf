@@ -30,6 +30,17 @@ pub fn encode_candidate_level(
     packed_spawn: i64,
     limits: LevelLimits,
 ) -> Result<CandidateLevel, CandidateLevelError> {
+    encode_candidate_level_with_region(profile, center_x, center_z, packed_spawn, limits, false)
+}
+
+pub fn encode_candidate_level_with_region(
+    profile: &CandidateCoreProfile,
+    center_x: i32,
+    center_z: i32,
+    packed_spawn: i64,
+    limits: LevelLimits,
+    region: bool,
+) -> Result<CandidateLevel, CandidateLevelError> {
     let registry = profile
         .registries()
         .iter()
@@ -62,8 +73,8 @@ pub fn encode_candidate_level(
         &LevelSetup::Border(Border {
             center_x: f64::from(center_x) * 16.0 + 8.0,
             center_z: f64::from(center_z) * 16.0 + 8.0,
-            current_size: 16.0,
-            target_size: 16.0,
+            current_size: if region { 48.0 } else { 16.0 },
+            target_size: if region { 48.0 } else { 16.0 },
             remaining_ticks: 0,
             absolute_maximum: 33_554_432,
             warning_blocks: 0,

@@ -103,6 +103,29 @@ impl SessionPlan {
             ],
         })
     }
+    /// One explicitly staged disposable region. Login, incoming bootstrap,
+    /// Play and shutdown retain Railway60 reservations and deadlines.
+    pub fn railway60_region_loading(
+        auth_deadline: Instant,
+        whole_deadline: Instant,
+        outgoing_bytes: usize,
+        outgoing_updates: usize,
+    ) -> Result<Self, CutoverError> {
+        if outgoing_bytes == 0
+            || outgoing_bytes > 768 * 1024
+            || outgoing_updates == 0
+            || outgoing_updates > 256
+        {
+            return Err(CutoverError::Policy);
+        }
+        let mut plan = Self::railway60(auth_deadline, whole_deadline)?;
+        plan.reservations[1][1] = Usage {
+            updates: outgoing_updates,
+            bytes: outgoing_bytes,
+        };
+        Ok(plan)
+    }
+
     /// Explicit finite alpha reservation; auth/bootstrap/shutdown retain Railway60 limits.
     pub fn alpha30(auth_deadline: Instant, whole_deadline: Instant) -> Result<Self, CutoverError> {
         let now = Instant::now();

@@ -585,6 +585,134 @@ fn bounded_owner_with_chunks(
         trace,
     ))
 }
+
+#[test]
+fn region_batches_wait_for_distinct_acks_and_final_loading_before_play() -> Result<(), String> {
+    use ironleaf_integration::normal_region::NormalRegion;
+    use ironleaf_java::core_profile::CandidateCoreProfile;
+    let frames = FrameLimits {
+        maximum_body_bytes: MAXIMUM_BOOTSTRAP_BYTES,
+        maximum_length_prefix_bytes: 5,
+    };
+    let ack = encode_uncompressed(0x0b, &1_f32.to_be_bytes(), frames).map_err(show)?;
+    for duplicate in [false, true] {
+        let region = NormalRegion::generate(0, ChunkPos { x: 0, z: 0 }).map_err(show)?;
+        let profile = CandidateCoreProfile::new().map_err(show)?;
+        let chunks = region
+            .stage_chunk_batch(&profile, MAXIMUM_REGION_LOADING_BYTES)
+            .map_err(show)?;
+        // The existing single-chunk actor is used as a transport-only fixture.
+        // This test does not bind gameplay to the independently generated region.
+        let mut bootstrap = fixture()?;
+        bootstrap
+            .stage_ordered_region_loading(chunks)
+            .map_err(show)?;
+        assert!(bootstrap.staged_bytes() > MAXIMUM_BOOTSTRAP_BYTES);
+        let (mut connection, trace) = bounded_owner_with_chunks(
+            vec![vec![2, 7, 0], vec![1, 3]],
+            Instant::now() + Duration::from_secs(25),
+            bootstrap,
+        )?;
+        trace.borrow_mut().write_override = Some(997);
+        let mut offset = 0;
+        let mut finish_counts = Vec::new();
+        let mut total_chunks = 0;
+        let mut group_chunks = 0;
+        let collect = |trace: &Trace,
+                       offset: &mut usize,
+                       counts: &mut Vec<usize>,
+                       total: &mut usize,
+                       in_group: &mut usize|
+         -> Result<(), String> {
+            while let Some(packet) =
+                decode_uncompressed(&trace.writes[*offset..], frames).map_err(show)?
+            {
+                *offset += packet.consumed;
+                match packet.id {
+                    0x0c => assert_eq!(*in_group, 0),
+                    0x2e => {
+                        *in_group += 1;
+                        *total += 1;
+                    }
+                    0x0b if *in_group != 0 => {
+                        assert_eq!(packet.payload, &[*in_group as u8]);
+                        counts.push(*in_group);
+                        *in_group = 0;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        };
+        for _ in 0..2000 {
+            connection.poll().map_err(show)?;
+            collect(
+                &trace.borrow(),
+                &mut offset,
+                &mut finish_counts,
+                &mut total_chunks,
+                &mut group_chunks,
+            )?;
+            if finish_counts.len() == 1 {
+                break;
+            }
+        }
+        assert_eq!(finish_counts.len(), 1);
+        assert!(!connection.observation().play_started);
+        let first_chunks = total_chunks;
+        if duplicate {
+            trace
+                .borrow_mut()
+                .injected
+                .push_back([ack.as_slice(), ack.as_slice()].concat());
+            connection.poll().map_err(show)?;
+            assert!(matches!(
+                connection.poll(),
+                Err(DiagnosticError::Bootstrap(BootstrapError::DuplicateControl))
+            ));
+            assert!(connection.is_closed());
+            assert_eq!(trace.borrow().writes.len(), offset);
+            continue;
+        }
+        trace
+            .borrow_mut()
+            .injected
+            .push_back(controls_and_actions(0)?);
+        for _ in 0..3 {
+            connection.poll().map_err(show)?;
+        }
+        assert!(connection.bootstrap().loaded());
+        assert!(!connection.bootstrap().batch_received());
+        assert_eq!(trace.borrow().writes.len(), offset);
+        while total_chunks < 9 {
+            let previous = finish_counts.len();
+            for _ in 0..2000 {
+                connection.poll().map_err(show)?;
+                collect(
+                    &trace.borrow(),
+                    &mut offset,
+                    &mut finish_counts,
+                    &mut total_chunks,
+                    &mut group_chunks,
+                )?;
+                if finish_counts.len() > previous {
+                    break;
+                }
+            }
+            assert!(finish_counts.len() > previous);
+            assert!(!connection.observation().play_started);
+            trace.borrow_mut().injected.push_back(ack.clone());
+            connection.poll().map_err(show)?;
+        }
+        assert!(first_chunks < 9);
+        assert_eq!(total_chunks, 9);
+        assert!(connection.bootstrap().batch_received());
+        connection.poll().map_err(show)?;
+        assert!(connection.observation().play_started);
+        assert_eq!(trace.borrow().play, 1);
+    }
+    Ok(())
+}
 fn controls_and_actions(actions: usize) -> Result<Vec<u8>, String> {
     let frame = FrameLimits {
         maximum_body_bytes: 4096,

@@ -293,6 +293,21 @@ pub fn cobblestone_rate(
     tool: CobblestoneTool,
     grounded: bool,
 ) -> Result<MiningRate, MiningRateError> {
+    stone_material_rate(2.0, tool, grounded)
+}
+
+pub(crate) fn stone_rate(
+    tool: CobblestoneTool,
+    grounded: bool,
+) -> Result<MiningRate, MiningRateError> {
+    stone_material_rate(1.5, tool, grounded)
+}
+
+fn stone_material_rate(
+    hardness: f32,
+    tool: CobblestoneTool,
+    grounded: bool,
+) -> Result<MiningRate, MiningRateError> {
     let held = match tool {
         CobblestoneTool::Hand => HeldTool::Hand,
         CobblestoneTool::StonePickaxe => HeldTool::Stock {
@@ -301,7 +316,7 @@ pub fn cobblestone_rate(
             components: ComponentProfile::UnmodifiedStock,
         },
     };
-    // Existing closed cobblestone-policy facts only. These do not establish a
+    // Existing closed stone/cobblestone facts only. These do not establish a
     // loaded tag closure, native item/block ID or a broader supported inventory.
     let target = MiningTarget {
         behavior: BlockMiningBehavior::Ordinary,
@@ -317,9 +332,25 @@ pub fn cobblestone_rate(
         },
     };
     ordinary_profile_mining_rate(
-        OrdinaryHardness::Timed(2.0),
+        OrdinaryHardness::Timed(hardness),
         held,
         target,
+        MiningModifiers {
+            grounded,
+            ..MiningModifiers::default()
+        },
+    )
+}
+
+pub(crate) fn grass_block_hand_rate(grounded: bool) -> Result<MiningRate, MiningRateError> {
+    ordinary_profile_mining_rate(
+        OrdinaryHardness::Timed(0.6),
+        HeldTool::Hand,
+        MiningTarget {
+            behavior: BlockMiningBehavior::Ordinary,
+            requires_correct_tool: KnownFlag::No,
+            tags: None,
+        },
         MiningModifiers {
             grounded,
             ..MiningModifiers::default()

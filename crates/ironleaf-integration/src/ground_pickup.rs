@@ -19,6 +19,7 @@ pub struct PickupPolicy {
     radius: f64,
     layout: InventoryLayout,
     maximum_staged_slots: usize,
+    region: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickupError {
@@ -56,10 +57,22 @@ impl PickupPolicy {
             radius,
             layout,
             maximum_staged_slots,
+            region: false,
         })
     }
+    pub(crate) fn with_region(mut self) -> Self {
+        self.region = true;
+        self
+    }
     fn admits(self, position: BlockPos) -> bool {
-        chunk_position(position) == self.chunk
+        let chunk = chunk_position(position);
+        let inside = if self.region {
+            i64::from(chunk.x).abs_diff(i64::from(self.chunk.x)) <= 1
+                && i64::from(chunk.z).abs_diff(i64::from(self.chunk.z)) <= 1
+        } else {
+            chunk == self.chunk
+        };
+        inside
             && position.y >= self.minimum_y
             && position.y <= self.maximum_y
     }

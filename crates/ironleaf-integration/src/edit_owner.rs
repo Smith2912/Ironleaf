@@ -1,4 +1,4 @@
-//! Original one-chunk edit ownership and checkpoint acknowledgment contracts.
+//! Original resident edit ownership and one-chunk checkpoint contracts.
 use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, WorldError};
 use ironleaf_sim::{AdvanceError, BlockCommand, BlockEvent, BlockOutcome, Simulation};
 use ironleaf_world::{
@@ -6,6 +6,9 @@ use ironleaf_world::{
 };
 
 pub const MAXIMUM_STAGED_WORLD_ENTRIES: usize = 4096;
+pub const FULL_DEPTH_REGION_ENTRIES: usize =
+    ironleaf_world::normal_block_interpolation::NORMAL_BLOCK_COUNT;
+const DISPOSABLE_REGION_CHUNKS: usize = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StagedEditError {
@@ -45,6 +48,8 @@ pub enum EditError {
     Restore(SnapshotError),
     Simulation(AdvanceError),
     WrongChunk,
+    InvalidRegion,
+    PersistenceDisabled,
     RevisionOverflow,
     InvalidGeneration,
     GenerationOverflow,
@@ -76,8 +81,8 @@ impl PreparedCheckpoint {
     }
 }
 
-/// Owns exactly one resident chunk. All mutable state is private; neither world
-/// mutation nor generation changes can bypass this owner's revision contract.
+/// Owns one checkpointable chunk or one disposable 3x3 region. All mutable
+/// resident state shares this owner's edit revision and simulation clock.
 #[derive(Debug)]
 pub struct ChunkEditor {
     world: ChunkStore,
@@ -87,11 +92,91 @@ pub struct ChunkEditor {
     persisted_generation: Option<u64>,
     dirty: bool,
     maximum_entries: usize,
+    disposable_region: bool,
 }
 
 impl ChunkEditor {
     pub fn new(snapshot: ChunkSnapshot, maximum_entries: usize) -> Result<Self, EditError> {
         Self::construct(snapshot, None, maximum_entries, true)
+    }
+
+    /// Admit exactly the center and its eight resident neighbors in RAM.
+    /// Every chunk shares a default state and the normal per-chunk edit cap.
+    pub fn new_disposable_region(
+        center: ChunkPos,
+        snapshots: Vec<ChunkSnapshot>,
+        maximum_entries: usize,
+    ) -> Result<Self, EditError> {
+        if maximum_entries > MAXIMUM_STAGED_WORLD_ENTRIES {
+            return Err(EditError::InvalidRegion);
+        }
+        Self::construct_disposable_region(center, snapshots, maximum_entries)
+    }
+
+    /// Full-height disposable uploads use a separate cap; stored and legacy
+    /// editors retain their entry budgets.
+    pub(crate) fn new_full_depth_region(
+        center: ChunkPos,
+        snapshots: Vec<ChunkSnapshot>,
+    ) -> Result<Self, EditError> {
+        if snapshots.len() != DISPOSABLE_REGION_CHUNKS
+            || snapshots.iter().any(|snapshot| {
+                snapshot.entries.len() > FULL_DEPTH_REGION_ENTRIES
+                    || snapshot
+                        .entries
+                        .iter()
+                        .any(|(pos, _)| !(-64..320).contains(&pos.y))
+            })
+        {
+            return Err(EditError::InvalidRegion);
+        }
+        Self::construct_disposable_region(center, snapshots, FULL_DEPTH_REGION_ENTRIES)
+    }
+
+    fn construct_disposable_region(
+        center: ChunkPos,
+        snapshots: Vec<ChunkSnapshot>,
+        maximum_entries: usize,
+    ) -> Result<Self, EditError> {
+        if snapshots.len() != DISPOSABLE_REGION_CHUNKS
+            || [center.x, center.z].into_iter().any(|axis| {
+                axis.checked_sub(1)
+                    .and_then(|n| n.checked_mul(16))
+                    .is_none()
+                    || axis
+                        .checked_add(1)
+                        .and_then(|n| n.checked_mul(16))
+                        .and_then(|n| n.checked_add(15))
+                        .is_none()
+            })
+        {
+            return Err(EditError::InvalidRegion);
+        }
+        let mut world = ChunkStore::new(
+            snapshots[0].default_state,
+            DISPOSABLE_REGION_CHUNKS,
+            maximum_entries,
+        );
+        for snapshot in snapshots {
+            let position = snapshot.position;
+            if center.x.abs_diff(position.x) > 1
+                || center.z.abs_diff(position.z) > 1
+                || world.is_loaded(position)
+            {
+                return Err(EditError::InvalidRegion);
+            }
+            world.restore_chunk(&snapshot).map_err(EditError::Restore)?;
+        }
+        Ok(Self {
+            world,
+            simulation: Simulation::new(1),
+            position: center,
+            revision: 0,
+            persisted_generation: None,
+            dirty: true,
+            maximum_entries,
+            disposable_region: true,
+        })
     }
 
     pub fn from_stored(
@@ -122,11 +207,35 @@ impl ChunkEditor {
             persisted_generation: generation,
             dirty,
             maximum_entries,
+            disposable_region: false,
         })
     }
 
     pub fn position(&self) -> ChunkPos {
         self.position
+    }
+    pub fn is_disposable_region(&self) -> bool {
+        self.disposable_region
+    }
+    pub(crate) fn entry_ceiling(&self) -> usize {
+        if self.disposable_region && self.maximum_entries == FULL_DEPTH_REGION_ENTRIES {
+            FULL_DEPTH_REGION_ENTRIES
+        } else {
+            MAXIMUM_STAGED_WORLD_ENTRIES
+        }
+    }
+    pub fn contains_chunk(&self, chunk: ChunkPos) -> bool {
+        self.world.is_loaded(chunk)
+    }
+    fn resident_positions(&self) -> impl Iterator<Item = ChunkPos> {
+        let center = self.position;
+        let radius = i32::from(self.disposable_region);
+        (-radius..=radius).flat_map(move |dx| {
+            (-radius..=radius).map(move |dz| ChunkPos {
+                x: center.x + dx,
+                z: center.z + dz,
+            })
+        })
     }
     pub fn default_state(&self) -> BlockState {
         self.world.default_state()
@@ -151,11 +260,14 @@ impl ChunkEditor {
         state: BlockState,
         maximum_entries: usize,
     ) -> Result<usize, SnapshotCaptureError> {
-        if maximum_entries > MAXIMUM_STAGED_WORLD_ENTRIES {
+        if maximum_entries > self.entry_ceiling() {
             return Err(SnapshotCaptureError::Capacity);
         }
-        self.world
-            .count_state_entries(self.position, state, maximum_entries)
+        self.resident_positions().try_fold(0, |total, chunk| {
+            self.world
+                .count_state_entries(chunk, state, maximum_entries)
+                .map(|count| total + count)
+        })
     }
 
     /// Bounded immutable source capture for projection preflight. This does not
@@ -164,11 +276,19 @@ impl ChunkEditor {
         &self,
         maximum_entries: usize,
     ) -> Result<ChunkSnapshot, SnapshotCaptureError> {
-        if maximum_entries > MAXIMUM_STAGED_WORLD_ENTRIES {
+        self.capture_resident_projection_source(self.position, maximum_entries)
+    }
+
+    /// Capture one resident for projection under the ordinary per-chunk bound.
+    pub fn capture_resident_projection_source(
+        &self,
+        chunk: ChunkPos,
+        maximum_entries: usize,
+    ) -> Result<ChunkSnapshot, SnapshotCaptureError> {
+        if maximum_entries > self.entry_ceiling() {
             return Err(SnapshotCaptureError::Capacity);
         }
-        self.world
-            .try_snapshot_chunk(self.position, maximum_entries)
+        self.world.try_snapshot_chunk(chunk, maximum_entries)
     }
 
     /// Complete private staging; all returned errors preserve the original editor.
@@ -177,10 +297,11 @@ impl ChunkEditor {
         command: BlockCommand,
         maximum_staged_entries: usize,
     ) -> Result<StagedEditorEdit, StagedEditError> {
-        if maximum_staged_entries > MAXIMUM_STAGED_WORLD_ENTRIES {
+        if maximum_staged_entries > self.entry_ceiling() {
             return Err(StagedEditError::InvalidLimit);
         }
-        if chunk_position(command.position) != self.position {
+        let target_chunk = chunk_position(command.position);
+        if !self.contains_chunk(target_chunk) {
             return Err(StagedEditError::Edit(EditError::WrongChunk));
         }
         let actual = self
@@ -204,12 +325,20 @@ impl ChunkEditor {
             .ok_or(StagedEditError::Edit(EditError::Simulation(
                 AdvanceError::TickOverflow,
             )))?;
-        let snapshot = self
-            .world
-            .try_snapshot_chunk(self.position, maximum_staged_entries)
-            .map_err(StagedEditError::Snapshot)?;
-        let previous_entries = snapshot.entries.len();
-        let default = snapshot.default_state;
+        let mut previous_entries = 0;
+        for chunk in self.resident_positions() {
+            let length = self
+                .world
+                .entry_count(chunk)
+                .ok_or(StagedEditError::Snapshot(SnapshotCaptureError::Unavailable))?;
+            if length > maximum_staged_entries {
+                return Err(StagedEditError::Snapshot(SnapshotCaptureError::Capacity));
+            }
+            if chunk == target_chunk {
+                previous_entries = length;
+            }
+        }
+        let default = self.default_state();
         let entries = if actual == default {
             previous_entries
                 .checked_add(1)
@@ -224,17 +353,18 @@ impl ChunkEditor {
         if entries > maximum_staged_entries || entries > self.maximum_entries {
             return Err(StagedEditError::StageCapacity);
         }
-        // All BTree allocation is on a private candidate before either live effect.
-        // Stable BTreeMap has no fallible reserve: allocator OOM may abort here.
-        let mut candidate = Self::construct(
-            snapshot,
-            self.persisted_generation,
-            self.maximum_entries,
-            self.dirty,
-        )
-        .map_err(StagedEditError::Edit)?;
-        candidate.revision = self.revision;
-        candidate.simulation = Simulation::at_tick(self.simulation.tick(), 1);
+        // The staged write forks only the target chunk's entries. Other
+        // residents share immutable storage until a candidate writes to them.
+        let mut candidate = Self {
+            world: self.world.clone(),
+            simulation: Simulation::at_tick(self.simulation.tick(), 1),
+            position: self.position,
+            revision: self.revision,
+            persisted_generation: self.persisted_generation,
+            dirty: self.dirty,
+            maximum_entries: self.maximum_entries,
+            disposable_region: self.disposable_region,
+        };
         let event = candidate.apply(command).map_err(StagedEditError::Edit)?;
         if !matches!(event.outcome, BlockOutcome::Applied { previous, current } if previous == actual && current == command.replacement && previous != current)
         {
@@ -252,7 +382,9 @@ impl ChunkEditor {
     /// Accepted commands advance the logical tick; only changed successful writes
     /// advance the edit revision and mark dirty. World failures remain events.
     pub fn apply(&mut self, command: BlockCommand) -> Result<BlockEvent, EditError> {
-        if chunk_position(command.position) != self.position {
+        if !self.contains_chunk(chunk_position(command.position))
+            || (self.disposable_region && !(-64..320).contains(&command.position.y))
+        {
             return Err(EditError::WrongChunk);
         }
         let next_revision = self
@@ -276,6 +408,9 @@ impl ChunkEditor {
     /// Captures a sorted owned snapshot. Existing ChunkStore snapshot allocation
     /// uses standard infallible allocation behavior, not recoverable OOM errors.
     pub fn prepare_checkpoint(&self) -> Result<PreparedCheckpoint, EditError> {
+        if self.disposable_region {
+            return Err(EditError::PersistenceDisabled);
+        }
         let snapshot = self
             .world
             .snapshot_chunk(self.position)
@@ -289,6 +424,9 @@ impl ChunkEditor {
 
     /// Fallible bounded capture for a combined owner; legacy checkpoint unchanged.
     pub(crate) fn prepare_coherent_checkpoint(&self) -> Result<PreparedCheckpoint, EditError> {
+        if self.disposable_region {
+            return Err(EditError::PersistenceDisabled);
+        }
         let snapshot = self
             .world
             .try_snapshot_chunk(
@@ -308,6 +446,9 @@ impl ChunkEditor {
         &self,
         checkpoint: &PreparedCheckpoint,
     ) -> Result<(), EditError> {
+        if self.disposable_region {
+            return Err(EditError::PersistenceDisabled);
+        }
         if checkpoint.snapshot.position != self.position
             || checkpoint.revision != self.revision
             || checkpoint.expected_generation != self.persisted_generation
@@ -325,13 +466,18 @@ impl ChunkEditor {
     /// owners and the nonzero shared generation, retaining exclusive custody
     /// through I/O. This does not touch legacy per-record storage or allocate.
     pub(crate) fn acknowledge_coherent_checkpoint(&mut self, generation: u64, durable: bool) {
-        self.persisted_generation = Some(generation);
-        self.dirty = !durable;
+        if !self.disposable_region {
+            self.persisted_generation = Some(generation);
+            self.dirty = !durable;
+        }
     }
 
     /// Call before external I/O. Content equality also rejects tokens from an
     /// editor with equal position/revision/generation but different block data.
     pub fn validate_checkpoint(&self, checkpoint: &PreparedCheckpoint) -> Result<(), EditError> {
+        if self.disposable_region {
+            return Err(EditError::PersistenceDisabled);
+        }
         if checkpoint.snapshot.position != self.position
             || checkpoint.revision != self.revision
             || checkpoint.expected_generation != self.persisted_generation
@@ -500,6 +646,181 @@ mod boundary_source {
         assert_eq!(owner.prepare_checkpoint()?, token);
         assert_eq!(owner.revision(), 0);
         assert!(!owner.is_dirty());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod disposable_region_tests {
+    use super::*;
+    use ironleaf_world::LocalBlockPos;
+
+    const CENTER: ChunkPos = ChunkPos { x: -1, z: 0 };
+    const AIR: BlockState = BlockState(0);
+    const SOLID: BlockState = BlockState(1);
+
+    fn snapshots() -> Vec<ChunkSnapshot> {
+        (-2..=0)
+            .flat_map(|x| (-1..=1).map(move |z| ChunkPos { x, z }))
+            .rev()
+            .map(|position| ChunkSnapshot {
+                position,
+                default_state: AIR,
+                entries: vec![(LocalBlockPos { x: 0, y: 60, z: 0 }, SOLID)],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn regional_edits_stage_neighbors_and_share_revision_and_tick() -> Result<(), String> {
+        let show = |error: EditError| format!("{error:?}");
+        let east = ChunkPos { x: 0, z: 0 };
+        let outside = ChunkPos { x: 1, z: 0 };
+        let mut region =
+            ChunkEditor::new_disposable_region(CENTER, snapshots(), 2).map_err(show)?;
+        assert!(region.is_disposable_region());
+        assert!(region.contains_chunk(east));
+        assert!(!region.contains_chunk(outside));
+        assert_eq!(
+            region.capture_resident_projection_source(outside, 2),
+            Err(SnapshotCaptureError::Unavailable)
+        );
+        assert_eq!(region.count_state_entries(SOLID, 1), Ok(9));
+        assert_eq!(
+            region.count_state_entries(SOLID, 0),
+            Err(SnapshotCaptureError::Capacity)
+        );
+        let center_before = region.capture_projection_source(2);
+        let command = BlockCommand {
+            position: BlockPos { x: 0, y: 61, z: 0 },
+            expected: AIR,
+            replacement: SOLID,
+        };
+        assert!(matches!(
+            region.stage_changed(command, 1),
+            Err(StagedEditError::StageCapacity)
+        ));
+        let (candidate, _, previous_entries, entries) = region
+            .stage_changed(command, 2)
+            .map_err(|error| format!("{error:?}"))?
+            .into_parts();
+        assert_eq!((previous_entries, entries), (1, 2));
+        assert_eq!(region.block(command.position), Ok(AIR));
+        assert_eq!(region.revision(), 0);
+        assert_eq!(region.simulation.tick(), 0);
+        assert_eq!(candidate.capture_projection_source(2), center_before);
+        assert_eq!(candidate.block(command.position), Ok(SOLID));
+        assert_eq!(candidate.count_state_entries(SOLID, 2), Ok(10));
+        assert_eq!(
+            candidate.count_state_entries(SOLID, 1),
+            Err(SnapshotCaptureError::Capacity)
+        );
+        assert_eq!(candidate.world.loaded_chunks(), DISPOSABLE_REGION_CHUNKS);
+        assert_eq!(candidate.revision(), 1);
+        assert_eq!(candidate.simulation.tick(), 1);
+
+        region = candidate;
+        let west = BlockPos {
+            x: -32,
+            y: 60,
+            z: -16,
+        };
+        region
+            .apply(BlockCommand {
+                position: west,
+                expected: SOLID,
+                replacement: AIR,
+            })
+            .map_err(show)?;
+        assert_eq!(region.block(west), Ok(AIR));
+        assert_eq!(region.block(command.position), Ok(SOLID));
+        assert_eq!(region.count_state_entries(SOLID, 2), Ok(9));
+        assert_eq!(region.revision(), 2);
+        assert_eq!(region.simulation.tick(), 2);
+        assert_eq!(
+            region.apply(BlockCommand {
+                position: BlockPos { x: 16, ..west },
+                expected: AIR,
+                replacement: SOLID
+            }),
+            Err(EditError::WrongChunk)
+        );
+        assert_eq!(region.revision(), 2);
+        assert_eq!(region.simulation.tick(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn region_requires_exact_residents_caps_and_common_default() {
+        let mut missing = snapshots();
+        missing.pop();
+        let mut duplicate = snapshots();
+        duplicate[1].position = duplicate[0].position;
+        let mut outside = snapshots();
+        outside[0].position.x += 2;
+        for invalid in [missing, duplicate, outside] {
+            assert!(matches!(
+                ChunkEditor::new_disposable_region(CENTER, invalid, 1),
+                Err(EditError::InvalidRegion)
+            ));
+        }
+        assert!(matches!(
+            ChunkEditor::new_disposable_region(
+                CENTER,
+                snapshots(),
+                MAXIMUM_STAGED_WORLD_ENTRIES + 1
+            ),
+            Err(EditError::InvalidRegion)
+        ));
+        assert!(matches!(
+            ChunkEditor::new_disposable_region(CENTER, snapshots(), 0),
+            Err(EditError::Restore(SnapshotError::World(
+                WorldError::Capacity
+            )))
+        ));
+        let mut mismatched = snapshots();
+        mismatched[5].default_state = BlockState(3);
+        assert!(matches!(
+            ChunkEditor::new_disposable_region(CENTER, mismatched, 1),
+            Err(EditError::Restore(
+                SnapshotError::DefaultStateMismatch { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn region_refuses_persistence_even_with_matching_center_snapshot() -> Result<(), EditError> {
+        let snapshots = snapshots();
+        let index = snapshots
+            .iter()
+            .position(|snapshot| snapshot.position == CENTER)
+            .ok_or(EditError::InvalidRegion)?;
+        let legacy = ChunkEditor::new(snapshots[index].clone(), 1)?;
+        let token = legacy.prepare_checkpoint()?;
+        let mut region = ChunkEditor::new_disposable_region(CENTER, snapshots, 1)?;
+        assert_eq!(
+            region.capture_projection_source(1).as_ref(),
+            Ok(token.snapshot())
+        );
+        assert_eq!(
+            region.prepare_checkpoint(),
+            Err(EditError::PersistenceDisabled)
+        );
+        assert_eq!(
+            region.prepare_coherent_checkpoint(),
+            Err(EditError::PersistenceDisabled)
+        );
+        assert_eq!(
+            region.validate_coherent_checkpoint(&token),
+            Err(EditError::PersistenceDisabled)
+        );
+        assert_eq!(
+            region.accept_checkpoint(&token, 1, true),
+            Err(EditError::PersistenceDisabled)
+        );
+        region.acknowledge_coherent_checkpoint(1, true);
+        assert!(region.is_dirty());
+        assert_eq!(region.persisted_generation(), None);
         Ok(())
     }
 }

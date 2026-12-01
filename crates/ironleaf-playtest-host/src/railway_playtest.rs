@@ -96,15 +96,29 @@ pub fn run(
     config: RailwayConfig,
     persistence: &crate::session_lifecycle::SessionPersistence,
 ) -> Result<RailwayOutcome, RailwayError> {
+    if config.normal_region_preview() && persistence.epoch().is_some() {
+        return Err(RailwayError::Setup("Normal region preview requires in-memory mode"));
+    }
+    if config.normal_surface_preview() && persistence.epoch().is_some() {
+        return Err(RailwayError::Setup(
+            "Normal surface preview requires in-memory mode",
+        ));
+    }
     persistence
         .require_writable_epoch()
         .map_err(|_| RailwayError::Setup("persistent epoch exhausted; writable session refused"))?;
     let process_started = Instant::now();
-    let (configuration, bootstrap) = assembly::assemble_gameplay(
-        ironleaf_session_policy::SessionPolicy::Railway60,
-        config.gameplay(),
-    )
-    .map_err(|_| RailwayError::Setup("configured in-memory assembly failed"))?;
+    let policy = ironleaf_session_policy::SessionPolicy::Railway60;
+    let (configuration, bootstrap) = if config.normal_region_preview() {
+        assembly::assemble_normal_region_preview(policy)
+            .map_err(|_| RailwayError::Setup("Normal region preview assembly failed"))?
+    } else if config.normal_surface_preview() {
+        assembly::assemble_normal_surface_preview(policy)
+            .map_err(|_| RailwayError::Setup("Normal surface preview assembly failed"))?
+    } else {
+        assembly::assemble_gameplay(policy, config.gameplay())
+            .map_err(|_| RailwayError::Setup("configured in-memory assembly failed"))?
+    };
     let store =
         crate::session_custody::optional_from_configuration(persistence).map_err(|error| {
             RailwayError::Session(crate::launch::LaunchError::SessionStore(Box::new(error)))

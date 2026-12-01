@@ -7,8 +7,8 @@ use crate::{
     actors::{ActorHandle, Actors},
     edit_owner::ChunkEditor,
     flat_initialization::FlatContext,
+    fractional_survival::check_editor_boundary,
     mining_resources::MiningResourceProfile,
-    survival_slice::check_survival_boundary,
 };
 use ironleaf_model::BlockPos;
 use ironleaf_sim::{ground_items::GroundItems, inventory::Stack};
@@ -184,6 +184,7 @@ pub struct MiningProgress {
 pub(crate) struct PickupWitness {
     attempt: TimedAttempt,
     profile: MiningResourceProfile,
+    owner_profile: MiningResourceProfile,
     selected: u8,
     sequence: Option<i32>,
     acknowledgement: Option<i32>,
@@ -257,7 +258,8 @@ impl MiningProgress {
             return Ok(None);
         };
         if self.active != Some(witness.attempt)
-            || self.profile != witness.profile
+            || self.profile != witness.owner_profile
+            || witness.attempt.profile != witness.profile
             || self.selected != witness.selected
             || self.sequence.last_sequence() != witness.sequence
             || self.sequence.pending_ack() != witness.acknowledgement
@@ -267,12 +269,12 @@ impl MiningProgress {
         {
             return Err(MiningRefusal::Sequence(SequenceError::RevisionMismatch));
         }
-        let allow_airborne = self.timing.supports_airborne();
+        let allow_airborne = witness.attempt.timing.supports_airborne();
         let keep = movement.preserves_mining_target(witness.attempt.custody.target, allow_airborne);
         let next = if keep {
             let mut next = witness.attempt;
             next.custody.actor_revision = movement.preview().actor_revision;
-            (next.ready, next.completion) = self.timing.deadlines(
+            (next.ready, next.completion) = next.timing.deadlines(
                 next.started,
                 next.suitable_tool,
                 movement.preview().motion.snapshot.grounded,
@@ -394,6 +396,7 @@ impl MiningProgress {
         Some(PickupWitness {
             attempt,
             profile: attempt.profile,
+            owner_profile: self.profile,
             selected: self.selected,
             sequence: self.sequence.last_sequence(),
             acknowledgement: self.sequence.pending_ack(),
@@ -426,7 +429,8 @@ impl MiningProgress {
             return Ok(None);
         }
         if self.active != Some(witness.attempt)
-            || self.profile != witness.profile
+            || self.profile != witness.owner_profile
+            || witness.attempt.profile != witness.profile
             || self.selected != witness.selected
             || self.sequence.last_sequence() != witness.sequence
             || self.sequence.pending_ack() != witness.acknowledgement
@@ -743,10 +747,9 @@ impl MiningProgress {
             let actor_view = actors
                 .view(actor)
                 .map_err(|_| MiningRefusal::ActorUnavailable)?;
-            check_survival_boundary(editor.position(), context, actor_view.position)
+            check_editor_boundary(editor, context, actor_view.position)
                 .map_err(|_| MiningRefusal::Boundary)?;
-            check_survival_boundary(editor.position(), context, target)
-                .map_err(|_| MiningRefusal::Boundary)?;
+            check_editor_boundary(editor, context, target).map_err(|_| MiningRefusal::Boundary)?;
             let distance = [
                 i64::from(target.x) - i64::from(actor_view.position.x),
                 i64::from(target.y) - i64::from(actor_view.position.y),
@@ -782,7 +785,10 @@ impl MiningProgress {
                             .wear()
                             .is_some_and(|wear| wear.maximum() == profile.tool_durability()) =>
                 {
-                    true
+                    // A pickaxe speeds up stone and cobblestone. Grass in
+                    // the disposable terrain pass follows the hand rule.
+                    profile.material() != crate::normal_region::GRASS
+                        || editor.entry_ceiling() != crate::edit_owner::FULL_DEPTH_REGION_ENTRIES
                 }
                 Some(_) if other_held_materials => false,
                 _ => return Err(MiningRefusal::HeldItem),

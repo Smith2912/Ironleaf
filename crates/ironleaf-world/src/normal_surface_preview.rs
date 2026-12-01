@@ -1,0 +1,343 @@
+//! Disposable Normal surface preview from original native pre-cave density.
+//! It retains a thin solid/air surface shell. It has no cave, fluid, biome,
+//! surface-material, feature or finished Overworld semantics.
+
+use crate::{
+    ChunkSnapshot, LocalBlockPos,
+    blended_noise::Base3dCredits,
+    density_program::DensityError,
+    normal_block_interpolation::{
+        InterpolationError, InterpolationLimits, NORMAL_BLOCK_COUNT, NORMAL_CORNER_COUNT,
+        NormalInterpolatedBlockVolume, SuppliedNormal4x8Corners,
+    },
+    normal_native_sloped_cheese::{NativeSlopedError, NativeSlopedLimits},
+    normal_planar_terrain::PlanarTerrainContext,
+    overworld_caves::{MAX_SLID_CAVES_NODE_VISITS, NormalOverworldSlidCaves},
+    overworld_underground::UndergroundBuildError,
+    unadjusted_normal_construction::ConstructionCredits,
+    world_random_state::WorkCredits,
+};
+use ironleaf_model::{BlockState, ChunkPos};
+
+const MINIMUM_Y: i32 = -64;
+const MAXIMUM_Y: i32 = 320;
+const COLUMN_HEIGHT: usize = (MAXIMUM_Y - MINIMUM_Y) as usize;
+const COLUMN_COUNT: usize = 16 * 16;
+const SHELL_DEPTH: usize = 3;
+const CORNER_BYTES: usize = NORMAL_CORNER_COUNT * size_of::<f32>();
+
+#[derive(Debug)]
+pub enum NormalSurfacePreviewError {
+    EqualStates,
+    Setup(UndergroundBuildError),
+    NativeDensity(NativeSlopedError),
+    ScalarDensity(DensityError),
+    Interpolation(InterpolationError),
+    NoPositiveDensity,
+    AllocationCapacity,
+}
+
+fn normal_surface_density(
+    seed: i64,
+    position: ChunkPos,
+) -> Result<NormalInterpolatedBlockVolume, NormalSurfacePreviewError> {
+    let mut base = Base3dCredits {
+        root_draws: 2,
+        resource_hashes: 1,
+        terrain_draws: 100_000,
+    };
+    let mut work = WorkCredits {
+        resource_hashes: 23,
+        construction: ConstructionCredits {
+            parent_draws: 512,
+            child_draws: 131_072,
+            named_hashes: 1024,
+        },
+    };
+    let mut terrain =
+        NormalOverworldSlidCaves::new(seed, &mut base).map_err(NormalSurfacePreviewError::Setup)?;
+    let native_limits =
+        NativeSlopedLimits::maximum().map_err(NormalSurfacePreviewError::NativeDensity)?;
+    let native = terrain
+        .bind_native_sloped_cheese(
+            position,
+            PlanarTerrainContext::UnblendedCacheEnabled,
+            &mut work,
+            native_limits,
+        )
+        .and_then(|mut bound| bound.fill_main())
+        .map_err(NormalSurfacePreviewError::NativeDensity)?;
+    // Use the full vertical lattice so clipped-cell initialization cannot
+    // change any floating-point sign near the eventual surface.
+    let corners = SuppliedNormal4x8Corners::new(position, native.values(), CORNER_BYTES)
+        .map_err(NormalSurfacePreviewError::Interpolation)?;
+    drop(native);
+    interpolate_preview(&corners)
+}
+
+fn interpolate_preview(
+    corners: &SuppliedNormal4x8Corners,
+) -> Result<NormalInterpolatedBlockVolume, NormalSurfacePreviewError> {
+    corners
+        .interpolate(
+            MINIMUM_Y,
+            MAXIMUM_Y,
+            InterpolationLimits {
+                maximum_output_samples: NORMAL_BLOCK_COUNT,
+                maximum_horizontal_lerps: 36_864,
+                maximum_y_segments: 12_288,
+                maximum_y_additions: NORMAL_BLOCK_COUNT,
+                maximum_live_payload_bytes: CORNER_BYTES + NORMAL_BLOCK_COUNT * size_of::<f32>(),
+            },
+        )
+        .map_err(NormalSurfacePreviewError::Interpolation)
+}
+
+/// Generate one bounded preview chunk from the native Normal pre-cave field.
+/// Each column retains its highest positive-density voxel and up to two
+/// contiguous positive voxels below it. Cell coordinates and density samples
+/// stay unchanged. The caller still owns spawn selection and support checks.
+pub fn materialize_normal_surface_preview(
+    seed: i64,
+    position: ChunkPos,
+    air: BlockState,
+    solid: BlockState,
+) -> Result<ChunkSnapshot, NormalSurfacePreviewError> {
+    if air == solid {
+        return Err(NormalSurfacePreviewError::EqualStates);
+    }
+    let density = normal_surface_density(seed, position)?;
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(COLUMN_COUNT * SHELL_DEPTH)
+        .map_err(|_| NormalSurfacePreviewError::AllocationCapacity)?;
+    for (column, values) in density.values().chunks_exact(COLUMN_HEIGHT).enumerate() {
+        if let Some(top) = values.iter().rposition(|&value| value > 0.0) {
+            let bottom = top.saturating_sub(SHELL_DEPTH - 1);
+            for (depth, _) in values[bottom..=top]
+                .iter()
+                .rev()
+                .take_while(|&&value| value > 0.0)
+                .enumerate()
+            {
+                entries.push((
+                    LocalBlockPos {
+                        x: (column % 16) as u8,
+                        y: MINIMUM_Y + (top - depth) as i32,
+                        z: (column / 16) as u8,
+                    },
+                    solid,
+                ));
+            }
+        }
+    }
+    if entries.is_empty() {
+        return Err(NormalSurfacePreviewError::NoPositiveDensity);
+    }
+    entries.sort_unstable_by_key(|(position, _)| *position);
+    Ok(ChunkSnapshot {
+        position,
+        default_state: air,
+        entries,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub struct NormalDepthMaterials {
+    pub air: BlockState,
+    pub stone: BlockState,
+    pub grass: BlockState,
+    pub dirt: BlockState,
+    pub bedrock: BlockState,
+}
+
+/// Materialize every positive block in the existing scalar cave-choice and
+/// slide field after 4×8 interpolation. The disposable Plains surface uses
+/// grass with up to three contiguous dirt layers and a bedrock floor.
+/// Cave voids are preserved; full surface rules and aquifers are separate.
+pub fn materialize_normal_depth_preview(
+    seed: i64,
+    position: ChunkPos,
+    materials: NormalDepthMaterials,
+) -> Result<ChunkSnapshot, NormalSurfacePreviewError> {
+    let NormalDepthMaterials {
+        air,
+        stone,
+        grass,
+        dirt,
+        bedrock,
+    } = materials;
+    if [stone, grass, dirt, bedrock].contains(&air) {
+        return Err(NormalSurfacePreviewError::EqualStates);
+    }
+    let origin = [position.x, position.z].map(|axis| i64::from(axis) * 16);
+    if origin
+        .iter()
+        .any(|&axis| i32::try_from(axis).is_err() || i32::try_from(axis + 19).is_err())
+    {
+        return Err(NormalSurfacePreviewError::Interpolation(
+            InterpolationError::CoordinateOverflow,
+        ));
+    }
+    let mut owner = NormalOverworldSlidCaves::new(
+        seed,
+        &mut Base3dCredits {
+            root_draws: 2,
+            resource_hashes: 1,
+            terrain_draws: 100_000,
+        },
+    )
+    .map_err(NormalSurfacePreviewError::Setup)?;
+    let mut work = WorkCredits {
+        resource_hashes: 32,
+        construction: ConstructionCredits {
+            parent_draws: 512,
+            child_draws: 131_072,
+            named_hashes: 1024,
+        },
+    };
+    let mut field = owner
+        .bind(&mut work)
+        .map_err(NormalSurfacePreviewError::ScalarDensity)?;
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(NORMAL_CORNER_COUNT)
+        .map_err(|_| NormalSurfacePreviewError::AllocationCapacity)?;
+    for z in 0..5 {
+        for x in 0..5 {
+            for y in 0..49 {
+                let sample = field
+                    .sample(
+                        [
+                            (origin[0] + x * 4) as i32,
+                            MINIMUM_Y + y * 8,
+                            (origin[1] + z * 4) as i32,
+                        ],
+                        MAX_SLID_CAVES_NODE_VISITS,
+                    )
+                    .map_err(NormalSurfacePreviewError::ScalarDensity)?;
+                values.push(sample.value);
+            }
+        }
+    }
+    let corners = SuppliedNormal4x8Corners::new(position, &values, CORNER_BYTES)
+        .map_err(NormalSurfacePreviewError::Interpolation)?;
+    drop(values);
+    let density = interpolate_preview(&corners)?;
+    let count = density
+        .values()
+        .iter()
+        .filter(|&&value| value > 0.0)
+        .count();
+    if count == 0 {
+        return Err(NormalSurfacePreviewError::NoPositiveDensity);
+    }
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(count)
+        .map_err(|_| NormalSurfacePreviewError::AllocationCapacity)?;
+    for (column, values) in density.values().chunks_exact(COLUMN_HEIGHT).enumerate() {
+        let Some(top) = values.iter().rposition(|&value| value > 0.0) else {
+            continue;
+        };
+        let dirt_layers = values[..top]
+            .iter()
+            .rev()
+            .take(3)
+            .take_while(|&&v| v > 0.0)
+            .count();
+        for (y, &value) in values.iter().enumerate() {
+            if value > 0.0 {
+                let state = if y == 0 {
+                    bedrock
+                } else if y == top {
+                    grass
+                } else if y >= top - dirt_layers {
+                    dirt
+                } else {
+                    stone
+                };
+                entries.push((
+                    LocalBlockPos {
+                        x: (column % 16) as u8,
+                        y: MINIMUM_Y + y as i32,
+                        z: (column / 16) as u8,
+                    },
+                    state,
+                ));
+            }
+        }
+    }
+    entries.sort_unstable_by_key(|(position, _)| *position);
+    Ok(ChunkSnapshot {
+        position,
+        default_state: air,
+        entries,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_preview_preserves_the_highest_contiguous_positive_density()
+    -> Result<(), NormalSurfacePreviewError> {
+        let position = ChunkPos { x: 0, z: 0 };
+        let snapshot =
+            materialize_normal_surface_preview(0, position, BlockState(2), BlockState(9))?;
+        assert_eq!(
+            snapshot,
+            materialize_normal_surface_preview(0, position, BlockState(2), BlockState(9))?
+        );
+        let density = normal_surface_density(0, position)?;
+        let mut highest = [i32::MIN; COLUMN_COUNT];
+        let mut total = 0;
+        for x in 0..16 {
+            for z in 0..16 {
+                let mut remaining = SHELL_DEPTH;
+                for y in (MINIMUM_Y..MAXIMUM_Y).rev() {
+                    let positive = density.value(x, y, z).is_some_and(|value| value > 0.0);
+                    let column = usize::from(x) + usize::from(z) * 16;
+                    if !positive {
+                        if highest[column] != i32::MIN {
+                            remaining = 0;
+                        }
+                        continue;
+                    }
+                    highest[column] = highest[column].max(y);
+                    if remaining != 0 {
+                        let cell = LocalBlockPos { x, y, z };
+                        let state = snapshot
+                            .entries
+                            .binary_search_by_key(&cell, |(pos, _)| *pos)
+                            .ok()
+                            .map(|index| snapshot.entries[index].1);
+                        assert_eq!(state, Some(BlockState(9)));
+                        total += 1;
+                        remaining -= 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(snapshot.entries.len(), total);
+        assert_eq!(total, 768);
+        assert_eq!(highest.iter().min(), Some(&54));
+        assert_eq!(highest.iter().max(), Some(&65));
+        assert_eq!(&highest[11 * 16 + 4..11 * 16 + 12], &[62; 8]);
+        Ok(())
+    }
+
+    #[test]
+    fn identical_states_are_refused_before_generation() {
+        assert!(matches!(
+            materialize_normal_surface_preview(
+                0,
+                ChunkPos { x: 0, z: 0 },
+                BlockState(2),
+                BlockState(2)
+            ),
+            Err(NormalSurfacePreviewError::EqualStates)
+        ));
+    }
+}

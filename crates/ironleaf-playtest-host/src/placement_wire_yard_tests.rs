@@ -133,6 +133,50 @@ fn use_on(hand: u8, sequence: i32) -> Result<ServerboundGameplay, String> {
 }
 
 #[test]
+fn normal_surface_preview_projects_generated_cells_and_a_clear_sprint_lane() -> Result<(), String> {
+    let (_, mut bootstrap) = crate::assembly::assemble_normal_surface_preview(POLICY)?;
+    let host = bootstrap.gameplay().host();
+    let [x, y, z] = host.position();
+    let spawn = BlockPos {
+        x: x.floor() as i32,
+        y: y as i32,
+        z: z.floor() as i32,
+    };
+    assert_eq!([x.fract(), y.fract(), z.fract()], [0.5, 0.0, 0.5]);
+    assert!(host.motion_snapshot().ok_or("spawn motion")?.grounded);
+
+    let wire = primary_chunk(&mut bootstrap, 14)?;
+    assert_eq!(
+        wire.blocks.iter().filter(|&&state| state == 14).count(),
+        768
+    );
+    assert_eq!(wire.heights.iter().min(), Some(&119));
+    assert_eq!(wire.heights.iter().max(), Some(&130));
+    for delta in 0..7 {
+        let x = spawn.x + delta;
+        let z = spawn.z;
+        assert_eq!(
+            wire.at(BlockPos {
+                x,
+                y: spawn.y - 1,
+                z
+            })?,
+            14
+        );
+        assert_eq!(wire.at(BlockPos { x, y: spawn.y, z })?, 0);
+        assert_eq!(
+            wire.at(BlockPos {
+                x,
+                y: spawn.y + 1,
+                z
+            })?,
+            0
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn native_yard_initial_support_place_and_v3_rebootstrap_use_cobble_for_both_hands_and_profiles()
 -> Result<(), String> {
     let support = BlockPos { x: 9, y: 0, z: 8 };

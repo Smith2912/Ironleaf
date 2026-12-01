@@ -442,3 +442,217 @@ impl NormalOverworldBase3d {
         })
     }
 }
+
+/// Limits for the fixed native main-corner input, separate from block volumes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Base3dCornerLimits {
+    pub maximum_output_values: usize,
+    pub maximum_layer_samples: usize,
+    /// Live logical f32 payload only; excludes allocator/Vec and sampler storage.
+    pub maximum_live_f32_payload_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Base3dCornerError {
+    Frame(crate::normal_corner_volume::NormalCornerError),
+    ArithmeticOverflow,
+    OutputLimit,
+    LayerSampleLimit,
+    StorageLimit,
+    Kernel(Base3dError),
+    NonFiniteBlend { index: usize },
+    WorkAccounting,
+}
+
+/// Measured completed work; payload excludes allocator overhead and input state.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Base3dCornerWork {
+    pub output_values: usize,
+    pub layer_samples: usize,
+    pub parameter_sets: usize,
+    pub peak_f32_payload_bytes: usize,
+}
+
+/// Native Base3D input corners, not interpolated or final terrain density.
+#[derive(Debug)]
+pub struct Base3dCornerVolume {
+    position: ChunkPos,
+    frame: crate::normal_corner_volume::CornerFrame,
+    values: Vec<f32>,
+    work: Base3dCornerWork,
+}
+
+impl Base3dCornerVolume {
+    pub fn position(&self) -> ChunkPos {
+        self.position
+    }
+    pub fn origin(&self) -> [i32; 3] {
+        self.frame.origin
+    }
+    pub fn sizes(&self) -> [usize; 3] {
+        self.frame.sizes
+    }
+    pub fn steps(&self) -> [i32; 3] {
+        [4, 8, 4]
+    }
+    pub fn inclusive_max(&self) -> [i32; 3] {
+        let last = self.frame.last();
+        [last[0] + 3, last[1] + 7, last[2] + 3]
+    }
+    /// Y-fast: y + (x + z*5)*49.
+    pub fn values(&self) -> &[f32] {
+        &self.values
+    }
+    pub fn work(&self) -> Base3dCornerWork {
+        self.work
+    }
+    pub fn coordinate(&self, x: u8, y: u8, z: u8) -> Option<[i32; 3]> {
+        let [x, y, z] = [usize::from(x), usize::from(y), usize::from(z)];
+        if x >= 5 || y >= 49 || z >= 5 {
+            return None;
+        }
+        Some(self.frame.point(x, y, z))
+    }
+    pub fn value(&self, x: u8, y: u8, z: u8) -> Option<f32> {
+        self.coordinate(x, y, z)?;
+        self.values
+            .get(
+                self.frame
+                    .index(usize::from(x), usize::from(y), usize::from(z)),
+            )
+            .copied()
+    }
+}
+
+impl BlendedSampler {
+    fn corner_group(
+        &self,
+        frame: crate::normal_corner_volume::CornerFrame,
+        range: Range<usize>,
+        scales: [f64; 2],
+        values: &mut [f32],
+        work: &mut Base3dCornerWork,
+    ) -> Result<(), Base3dCornerError> {
+        for index in range {
+            let layer = self
+                .layers
+                .get(index)
+                .ok_or(Base3dCornerError::Kernel(Base3dError::MissingLayer))?;
+            let xz_scale = scales[0] * layer.frequency;
+            let y_scale = scales[1] * layer.frequency;
+            work.parameter_sets += 1;
+            for z in 0..5 {
+                for x in 0..5 {
+                    for y in 0..49 {
+                        let integer = frame.point(x, y, z);
+                        let point = [
+                            f64::from(integer[0]) * xz_scale,
+                            f64::from(integer[1]) * y_scale,
+                            f64::from(integer[2]) * xz_scale,
+                        ];
+                        let sample = layer
+                            .noise
+                            .sample_smeared_volume(point, layer.fudge_y_scale)
+                            .map_err(|source| {
+                                Base3dCornerError::Kernel(Base3dError::Smear {
+                                    layer: index,
+                                    source,
+                                })
+                            })?;
+                        let contribution = layer.weight * sample;
+                        let slot = frame.index(x, y, z);
+                        values[slot] += contribution;
+                        if !contribution.is_finite() || !values[slot].is_finite() {
+                            return Err(Base3dCornerError::Kernel(Base3dError::NonFinite {
+                                layer: index,
+                            }));
+                        }
+                        work.layer_samples += 1;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl NormalOverworldBase3d {
+    /// Fixed normal main input: 5x49x5, stride4/8/4, including Y320.
+    /// Eager native volume arithmetic; construction credits are never modified.
+    pub fn sample_normal_corners(
+        &self,
+        position: ChunkPos,
+        limits: Base3dCornerLimits,
+    ) -> Result<Base3dCornerVolume, Base3dCornerError> {
+        let frame = crate::normal_corner_volume::CornerFrame::main(position)
+            .map_err(Base3dCornerError::Frame)?;
+        let count = frame
+            .sizes
+            .into_iter()
+            .try_fold(1_usize, |n, size| n.checked_mul(size))
+            .ok_or(Base3dCornerError::ArithmeticOverflow)?;
+        let layer_samples = count
+            .checked_mul(BASE3D_LAYERS)
+            .ok_or(Base3dCornerError::ArithmeticOverflow)?;
+        let bytes = count
+            .checked_mul(size_of::<f32>())
+            .and_then(|n| n.checked_mul(3))
+            .ok_or(Base3dCornerError::ArithmeticOverflow)?;
+        if count > limits.maximum_output_values {
+            return Err(Base3dCornerError::OutputLimit);
+        }
+        if layer_samples > limits.maximum_layer_samples {
+            return Err(Base3dCornerError::LayerSampleLimit);
+        }
+        if bytes > limits.maximum_live_f32_payload_bytes {
+            return Err(Base3dCornerError::StorageLimit);
+        }
+        let mut choice = buffer(count).map_err(Base3dCornerError::Kernel)?;
+        let mut first = buffer(count).map_err(Base3dCornerError::Kernel)?;
+        let mut second = buffer(count).map_err(Base3dCornerError::Kernel)?;
+        let mut work = Base3dCornerWork {
+            peak_f32_payload_bytes: core::mem::size_of_val(choice.as_slice())
+                + core::mem::size_of_val(first.as_slice())
+                + core::mem::size_of_val(second.as_slice()),
+            ..Base3dCornerWork::default()
+        };
+        self.sampler.corner_group(
+            frame,
+            32..40,
+            [XZ / 80.0, Y / 160.0],
+            &mut choice,
+            &mut work,
+        )?;
+        for value in &mut choice {
+            *value = clamp_choice(*value + 0.5_f32);
+        }
+        self.sampler
+            .corner_group(frame, 0..16, [XZ, Y], &mut first, &mut work)?;
+        self.sampler
+            .corner_group(frame, 16..32, [XZ, Y], &mut second, &mut work)?;
+        for (index, ((value, first), second)) in
+            choice.iter_mut().zip(first).zip(second).enumerate()
+        {
+            *value = mix(*value, first, second);
+            if !value.is_finite() {
+                return Err(Base3dCornerError::NonFiniteBlend { index });
+            }
+            work.output_values += 1;
+        }
+        let expected = Base3dCornerWork {
+            output_values: count,
+            layer_samples,
+            parameter_sets: BASE3D_LAYERS,
+            peak_f32_payload_bytes: bytes,
+        };
+        if work != expected || choice.len() != frame.count() {
+            return Err(Base3dCornerError::WorkAccounting);
+        }
+        Ok(Base3dCornerVolume {
+            position,
+            frame,
+            values: choice,
+            work,
+        })
+    }
+}

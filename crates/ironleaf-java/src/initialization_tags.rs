@@ -7,6 +7,7 @@ pub(crate) enum Members {
     Damage(&'static [&'static str]),
     EnvironmentDamage,
     Blocks,
+    Pickaxe,
 }
 pub(crate) struct Tag {
     pub name: &'static str,
@@ -123,7 +124,7 @@ pub(crate) const GROUPS: &[Group] = &[
             empty!("mineable/hoe"),
             Tag {
                 name: "minecraft:mineable/pickaxe",
-                members: Members::Blocks,
+                members: Members::Pickaxe,
             },
             empty!("mineable/shovel"),
             empty!("sword_efficient"),
@@ -154,6 +155,12 @@ impl Tag {
         match &self.members {
             Members::Empty => Ok(&[]),
             Members::Blocks => Ok(&["minecraft:netherrack", "minecraft:magma_block"]),
+            Members::Pickaxe => Ok(&[
+                "minecraft:netherrack",
+                "minecraft:magma_block",
+                "minecraft:stone",
+                "minecraft:cobblestone",
+            ]),
             Members::Damage(names) => Ok(names),
             Members::EnvironmentDamage => {
                 let names = profile
@@ -180,13 +187,12 @@ impl Tag {
         };
         match &self.members {
             Members::Empty => {}
-            Members::Blocks => {
+            Members::Blocks | Members::Pickaxe => {
                 if registry != "minecraft:block" {
                     return Err(());
                 }
-                // Reuse typed, reviewed raw block bindings. Stone state/item1
-                // does not prove its block-registry ID; omit that unsupported
-                // tag membership until independently qualified.
+                // Retain the existing shared block members. Only the pickaxe
+                // tag adds the reviewed raw block IDs for stone and cobblestone.
                 let binding = profile.static_tag_bindings().first().ok_or(())?;
                 if binding.registry != registry || binding.members.len() != 2 {
                     return Err(());
@@ -195,6 +201,10 @@ impl Tag {
                     result.ids[index] = member.raw_block_id();
                 }
                 result.len = binding.members.len();
+                if matches!(self.members, Members::Pickaxe) {
+                    result.ids[2..4].copy_from_slice(&[1, 12]);
+                    result.len = 4;
+                }
             }
             members => {
                 if registry != "minecraft:damage_type" {

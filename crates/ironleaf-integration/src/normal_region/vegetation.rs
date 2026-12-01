@@ -1,0 +1,205 @@
+//! Seeded vegetation for the bounded disposable Plains preview.
+use std::collections::BTreeMap;
+
+use ironleaf_model::{BlockPos, BlockState, ChunkPos};
+use ironleaf_world::{
+    ChunkSnapshot, chunk_position, local_position, positional_random::PositionalXoroshiro,
+    xoroshiro::Xoroshiro128PlusPlus,
+};
+
+use super::{AIR, GRASS, NormalRegionError, OAK_LEAVES, OAK_LOG, SHORT_GRASS};
+
+const MAXIMUM_TREES: usize = 8;
+const TREE_SPACING: u32 = 6;
+
+pub(super) fn decorate(
+    seed: i64,
+    center: ChunkPos,
+    snapshots: &mut [ChunkSnapshot],
+) -> Result<(), NormalRegionError> {
+    let mut random = Xoroshiro128PlusPlus::from_seed(seed);
+    let oak = PositionalXoroshiro::fork_from(&mut random);
+    let cover = PositionalXoroshiro::fork_from(&mut random);
+    let mut candidates = Vec::new();
+    candidates
+        .try_reserve_exact(snapshots.len() * 256)
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    for chunk in snapshots.iter() {
+        for &(cell, state) in &chunk.entries {
+            if state == GRASS {
+                let base = BlockPos {
+                    x: chunk.position.x * 16 + i32::from(cell.x),
+                    y: cell.y + 1,
+                    z: chunk.position.z * 16 + i32::from(cell.z),
+                };
+                let rank = oak.at(base.x, base.y, base.z).next_u64();
+                candidates.push((rank, base));
+            }
+        }
+    }
+    candidates.sort_unstable();
+
+    let east = center.x * 16 + 16;
+    let north = center.z * 16;
+    let mut edits = BTreeMap::new();
+    let mut trunks = Vec::<BlockPos>::with_capacity(MAXIMUM_TREES);
+    // Prefer an east-seam tree for this preview so both resident packets
+    // carry the same generated crown. The candidate ordering is seeded.
+    let on_east_seam = |base: BlockPos| {
+        (east - 1..=east).contains(&base.x) && (north + 6..=north + 13).contains(&base.z)
+    };
+    let clear_runway =
+        |base: BlockPos| base.x.abs_diff(east) <= 3 && (north - 2..north + 6).contains(&base.z);
+    for &(rank, base) in candidates.iter().filter(|&&(_, base)| on_east_seam(base)) {
+        if stage_tree(snapshots, &mut edits, base, 4 + (rank % 2) as i32) {
+            trunks.push(base);
+            break;
+        }
+    }
+    for &(rank, base) in &candidates {
+        if trunks.len() == MAXIMUM_TREES {
+            break;
+        }
+        if clear_runway(base)
+            || trunks
+                .iter()
+                .any(|trunk| trunk.x.abs_diff(base.x).max(trunk.z.abs_diff(base.z)) < TREE_SPACING)
+        {
+            continue;
+        }
+        if stage_tree(snapshots, &mut edits, base, 4 + (rank % 2) as i32) {
+            trunks.push(base);
+        }
+    }
+    for &(_, base) in &candidates {
+        if !clear_runway(base)
+            && cover.at(base.x, base.y, base.z).next_u64() % 10 == 0
+            && terrain(snapshots, base) == Some(AIR)
+            && !edits.contains_key(&base)
+        {
+            edits.insert(base, SHORT_GRASS);
+        }
+    }
+    for snapshot in snapshots {
+        let chunk = snapshot.position;
+        let local_edits = || {
+            edits
+                .iter()
+                .filter(|(pos, _)| chunk_position(**pos) == chunk)
+        };
+        snapshot
+            .entries
+            .try_reserve_exact(local_edits().count())
+            .map_err(|_| NormalRegionError::AllocationCapacity)?;
+        snapshot
+            .entries
+            .extend(local_edits().map(|(&pos, &state)| (local_position(pos), state)));
+        snapshot.entries.sort_unstable_by_key(|&(pos, _)| pos);
+    }
+    Ok(())
+}
+
+fn stage_tree(
+    snapshots: &[ChunkSnapshot],
+    edits: &mut BTreeMap<BlockPos, BlockState>,
+    base: BlockPos,
+    height: i32,
+) -> bool {
+    let mut tree = Vec::with_capacity(96);
+    for dy in 0..height {
+        tree.push((
+            BlockPos {
+                y: base.y + dy,
+                ..base
+            },
+            OAK_LOG,
+        ));
+    }
+    for dy in height - 2..=height + 1 {
+        let radius: i32 = if dy < height { 2 } else { 1 };
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                if dx.abs() + dz.abs() > radius + 1 || (dx == 0 && dz == 0 && dy < height) {
+                    continue;
+                }
+                let (Some(x), Some(z)) = (base.x.checked_add(dx), base.z.checked_add(dz)) else {
+                    return false;
+                };
+                tree.push((
+                    BlockPos {
+                        x,
+                        y: base.y + dy,
+                        z,
+                    },
+                    OAK_LEAVES,
+                ));
+            }
+        }
+    }
+    if tree
+        .iter()
+        .any(|&(pos, _)| terrain(snapshots, pos) != Some(AIR) || edits.contains_key(&pos))
+    {
+        return false;
+    }
+    edits.extend(tree);
+    true
+}
+
+fn terrain(snapshots: &[ChunkSnapshot], pos: BlockPos) -> Option<BlockState> {
+    if !(-64..320).contains(&pos.y) {
+        return None;
+    }
+    let snapshot = snapshots
+        .iter()
+        .find(|chunk| chunk.position == chunk_position(pos))?;
+    let cell = local_position(pos);
+    Some(
+        snapshot
+            .entries
+            .binary_search_by_key(&cell, |&(position, _)| position)
+            .map_or(snapshot.default_state, |index| snapshot.entries[index].1),
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn vegetation_tree_refuses_missing_neighbor_and_is_seed_and_order_stable()
+-> Result<(), NormalRegionError> {
+    use ironleaf_world::LocalBlockPos;
+    let center = ChunkPos { x: 0, z: 0 };
+    let original: Vec<_> = super::positions(center)?
+        .into_iter()
+        .map(|position| ChunkSnapshot {
+            position,
+            default_state: AIR,
+            entries: (0..16)
+                .flat_map(|x| (0..16).map(move |z| (LocalBlockPos { x, y: 62, z }, GRASS)))
+                .collect(),
+        })
+        .collect();
+    let mut incomplete = original.clone();
+    incomplete.retain(|snapshot| snapshot.position != (ChunkPos { x: 1, z: 0 }));
+    let mut tree = BTreeMap::new();
+    assert!(!stage_tree(
+        &incomplete,
+        &mut tree,
+        BlockPos { x: 15, y: 63, z: 8 },
+        4
+    ));
+    assert!(tree.is_empty());
+
+    let mut first = original.clone();
+    let mut reverse = original.clone();
+    let mut other_seed = original;
+    reverse.reverse();
+    decorate(0, center, &mut first)?;
+    decorate(0, center, &mut reverse)?;
+    decorate(1, center, &mut other_seed)?;
+    for chunks in [&mut first, &mut reverse, &mut other_seed] {
+        chunks.sort_unstable_by_key(|snapshot| snapshot.position);
+    }
+    assert_eq!(first, reverse);
+    assert_ne!(first, other_seed);
+    Ok(())
+}

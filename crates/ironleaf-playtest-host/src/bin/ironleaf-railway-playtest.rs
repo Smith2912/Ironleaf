@@ -10,9 +10,11 @@ fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).take(2).collect();
     let checking = arguments == ["--check-config"];
     let advancing = arguments == ["--advance-session-epoch"];
-    if !checking && !advancing && arguments != ["--serve"] {
+    let preview = arguments == ["--serve-normal-surface-preview"];
+    let region = arguments == ["--serve-normal-region-preview"];
+    if !checking && !advancing && !preview && !region && arguments != ["--serve"] {
         eprintln!(
-            "Use --check-config, --advance-session-epoch or --serve; source/environment selects only the fixed Railway TCP25565 worker."
+            "Use --check-config, --advance-session-epoch, --serve, --serve-normal-surface-preview or --serve-normal-region-preview."
         );
         return ExitCode::from(64);
     }
@@ -54,12 +56,25 @@ fn main() -> ExitCode {
         return ExitCode::from(78);
     };
     // Generic config constructors remain ground-only. Peers cannot choose a
-    // mode, and the dedicated worker admits only these two authored profiles.
+    // mode. The surface preview has a single fixed resource profile.
     let Ok(profile) = ironleaf_playtest_host::assembly::resource_yard_motion_profile() else {
         eprintln!("Controlled resource movement profile refused");
         return ExitCode::from(78);
     };
     let config = config.with_gameplay(yard_policy.gameplay(profile));
+    let config = if preview || region {
+        if yard_policy != YardPolicy::Legacy8 {
+            eprintln!("Normal surface preview requires the legacy8 inventory policy");
+            return ExitCode::from(78);
+        }
+        if region {
+            config.with_normal_region_preview()
+        } else {
+            config.with_normal_surface_preview()
+        }
+    } else {
+        config
+    };
     if checking {
         println!(
             "Original Railway worker config valid: TCP25565; fixed 60-second Play profile; controlled cobblestone/resource yard; explicit session policy; no storage/runtime/native/network started."

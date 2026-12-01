@@ -42,6 +42,11 @@ impl MotionProfile {
             maximum_fall_speed,
         })
     }
+
+    /// The configured first-step ascent before collision is resolved.
+    pub fn jump_impulse(self) -> f64 {
+        self.jump_impulse
+    }
 }
 
 /// Complete process-independent motion fields. Tick is rebased only by an

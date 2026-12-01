@@ -275,7 +275,7 @@ fn prepare_harvest_inner<'a>(
 ) -> Result<PreparedHarvest<'a>, HarvestError> {
     if policy.wear_cost == 0
         || policy.maximum_staged_slots > ironleaf_sim::inventory::MAXIMUM_TRANSACTION_SLOTS
-        || policy.maximum_staged_entries > crate::edit_owner::MAXIMUM_STAGED_WORLD_ENTRIES
+        || policy.maximum_staged_entries > editor.entry_ceiling()
     {
         return Err(HarvestError::Policy);
     }
@@ -311,7 +311,12 @@ fn prepare_harvest_inner<'a>(
         .outcome()
         .map_err(HarvestError::Mining)?
         .ok_or(HarvestError::Invariant)?;
-    if proof.profile() != resources.snapshot().profile {
+    if proof.profile()
+        != resources
+            .snapshot()
+            .profile
+            .for_region_target(editor, proof.profile().material())
+    {
         return Err(HarvestError::Profile);
     }
     let attempt = proof.attempt();

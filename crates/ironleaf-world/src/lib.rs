@@ -16,9 +16,17 @@ pub mod java_numeric;
 pub mod named_octave_seed;
 pub mod noise_octaves;
 pub mod normal_block_interpolation;
+pub mod normal_corner_coordinates;
+pub mod normal_corner_volume;
 pub mod normal_deviation;
 pub mod normal_factor;
+pub mod normal_native_cavern_density;
+pub mod normal_native_caves_context;
+pub mod normal_native_sloped_cheese;
 pub mod normal_noise;
+pub mod normal_planar_terrain;
+pub mod normal_spline_volume;
+pub mod normal_surface_preview;
 pub mod overworld_cave_entrances;
 pub mod overworld_caves;
 pub mod overworld_climate;
@@ -43,7 +51,7 @@ pub mod unadjusted_parameters;
 pub mod world_random_state;
 pub mod xoroshiro;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, WorldError};
 
@@ -109,12 +117,12 @@ pub enum SnapshotError {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ChunkStore {
     default_state: BlockState,
     max_chunks: usize,
     max_entries_per_chunk: usize,
-    chunks: BTreeMap<ChunkPos, BTreeMap<LocalBlockPos, BlockState>>,
+    chunks: BTreeMap<ChunkPos, Arc<BTreeMap<LocalBlockPos, BlockState>>>,
 }
 
 impl ChunkStore {
@@ -150,7 +158,7 @@ impl ChunkStore {
         if self.chunks.len() >= self.max_chunks {
             return Err(WorldError::Capacity);
         }
-        self.chunks.insert(position, BTreeMap::new());
+        self.chunks.insert(position, Arc::default());
         Ok(true)
     }
 
@@ -165,6 +173,10 @@ impl ChunkStore {
             default_state: self.default_state,
             entries: entries.iter().map(|(&key, &value)| (key, value)).collect(),
         })
+    }
+
+    pub fn entry_count(&self, position: ChunkPos) -> Option<usize> {
+        self.chunks.get(&position).map(|entries| entries.len())
     }
 
     /// Count matching explicit entries without copying or enumerating implicit
@@ -242,7 +254,7 @@ impl ChunkStore {
             restored.insert(position, state);
         }
         // The live store is touched only after validation of the entire snapshot.
-        self.chunks.insert(snapshot.position, restored);
+        self.chunks.insert(snapshot.position, Arc::new(restored));
         Ok(())
     }
 }
@@ -270,15 +282,18 @@ impl BlockWorld for ChunkStore {
             .ok_or(WorldError::Unavailable)?;
         let local = local_position(position);
         let previous = chunk.get(&local).copied().unwrap_or(self.default_state);
+        if previous == state {
+            return Ok(previous);
+        }
         if state == self.default_state {
-            chunk.remove(&local);
+            Arc::make_mut(chunk).remove(&local);
         } else {
             // Updating a present entry consumes no additional capacity.
             // Check before mutation so policy failures preserve all contents.
             if !chunk.contains_key(&local) && chunk.len() >= self.max_entries_per_chunk {
                 return Err(WorldError::Capacity);
             }
-            chunk.insert(local, state);
+            Arc::make_mut(chunk).insert(local, state);
         }
         Ok(previous)
     }

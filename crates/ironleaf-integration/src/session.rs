@@ -1,4 +1,4 @@
-//! Original bounded two-resident world ownership and sequential edit routing.
+//! Bounded resident world ownership and sequential edit routing.
 
 use ironleaf_model::{BlockPos, BlockState, ChunkPos, WorldError};
 use ironleaf_sim::{BlockCommand, BlockEvent, BlockOutcome};
@@ -39,6 +39,7 @@ pub enum SessionError {
     StepOverflow,
     OutcomeCapacity,
     DirtyResident,
+    PersistenceDisabled,
     Invariant,
     Edit(EditError),
     Host(HostError),
@@ -70,6 +71,8 @@ struct Resident {
 #[derive(Debug)]
 pub(crate) struct PreparedSessionEdit<'a> {
     resident: &'a mut Resident,
+    neighbors_before: &'a [Resident],
+    neighbors_after: &'a [Resident],
     total: &'a mut usize,
     step: &'a mut u64,
     candidate: ChunkEditor,
@@ -84,6 +87,24 @@ impl PreparedSessionEdit<'_> {
     }
     pub(crate) fn step(&self) -> u64 {
         self.new_step
+    }
+    /// Borrow the unchanged residents and overlay only the prepared edit.
+    pub(crate) fn block_after(&self, position: BlockPos) -> Result<BlockState, WorldError> {
+        let chunk = chunk_position(position);
+        match chunk.cmp(&self.candidate.position()) {
+            std::cmp::Ordering::Equal => self.candidate.block(position),
+            order => {
+                let neighbors = if order.is_lt() {
+                    self.neighbors_before
+                } else {
+                    self.neighbors_after
+                };
+                let index = neighbors
+                    .binary_search_by_key(&chunk, |entry| entry.editor.position())
+                    .map_err(|_| WorldError::Unavailable)?;
+                neighbors[index].editor.block(position)
+            }
+        }
     }
     /// Direct refs, no indexes/queries/allocation/assertions after installation.
     pub(crate) fn commit(self) -> SessionCommandResult {
@@ -103,7 +124,7 @@ impl PreparedSessionEdit<'_> {
 #[derive(Debug)]
 pub struct WorldSession {
     checkpoint_owner: u64,
-    store: HostStore,
+    store: Option<HostStore>,
     residents: Vec<Resident>,
     limits: SessionLimits,
     total_entries: usize,
@@ -121,6 +142,22 @@ impl WorldSession {
         if limits.maximum_resident_chunks > 2 {
             return Err(SessionError::InvalidLimits);
         }
+        Self::with_store(Some(store), limits)
+    }
+
+    /// Bounded RAM-only world for a disposable preview. Storage
+    /// operations have no backing store to open or update.
+    pub fn new_disposable(limits: SessionLimits) -> Result<Self, SessionError> {
+        if limits.maximum_resident_chunks > 9
+            || limits.maximum_entries_per_chunk > MAXIMUM_STAGED_WORLD_ENTRIES
+            || limits.maximum_total_entries > 9 * MAXIMUM_STAGED_WORLD_ENTRIES
+        {
+            return Err(SessionError::InvalidLimits);
+        }
+        Self::with_store(None, limits)
+    }
+
+    fn with_store(store: Option<HostStore>, limits: SessionLimits) -> Result<Self, SessionError> {
         let mut residents = Vec::new();
         residents
             .try_reserve_exact(limits.maximum_resident_chunks)
@@ -169,8 +206,8 @@ impl WorldSession {
             .map(|resident| resident.editor.position())
     }
 
-    pub(crate) fn actor_store(&mut self) -> &mut HostStore {
-        &mut self.store
+    pub(crate) fn actor_store(&mut self) -> Result<&mut HostStore, SessionError> {
+        self.store.as_mut().ok_or(SessionError::PersistenceDisabled)
     }
 
     /// Explicit validated read; never repairs records or grants actor authority.
@@ -179,7 +216,11 @@ impl WorldSession {
         limits: ironleaf_storage::actors::ActorRecordLimits,
     ) -> Result<Option<ironleaf_storage::host::StoredActors>, ironleaf_storage::host::HostActorError>
     {
-        self.store.read_actors(limits)
+        self.store
+            .as_ref()
+            .map(|store| store.read_actors(limits))
+            .transpose()
+            .map(Option::flatten)
     }
 
     pub(crate) fn validate_prepared_checkpoint(
@@ -214,6 +255,8 @@ impl WorldSession {
         let index = self.vacant_index(position)?;
         let stored = self
             .store
+            .as_ref()
+            .ok_or(SessionError::PersistenceDisabled)?
             .read(position)
             .map_err(SessionError::Host)?
             .ok_or(SessionError::MissingChunk)?;
@@ -242,12 +285,7 @@ impl WorldSession {
         default_state: BlockState,
     ) -> Result<(), SessionError> {
         let index = self.vacant_index(position)?;
-        if self
-            .store
-            .read(position)
-            .map_err(SessionError::Host)?
-            .is_some()
-        {
+        if self.stored_chunk_exists(position)? {
             return Err(SessionError::ExistingChunk);
         }
         let editor = ChunkEditor::new(
@@ -290,17 +328,22 @@ impl WorldSession {
         }
         let editor = ChunkEditor::new(snapshot, self.limits.maximum_entries_per_chunk)
             .map_err(SessionError::Edit)?;
-        if self
-            .store
-            .read(position)
-            .map_err(SessionError::Host)?
-            .is_some()
-        {
+        if self.stored_chunk_exists(position)? {
             return Err(SessionError::ExistingChunk);
         }
         self.residents.insert(index, Resident { editor, entries });
         self.total_entries = total;
         Ok(())
+    }
+
+    fn stored_chunk_exists(&self, position: ChunkPos) -> Result<bool, SessionError> {
+        match &self.store {
+            Some(store) => store
+                .read(position)
+                .map(|entry| entry.is_some())
+                .map_err(SessionError::Host),
+            None => Ok(false),
+        }
     }
 
     fn apply_one(&mut self, command: BlockCommand) -> Result<BlockEvent, SessionError> {
@@ -410,8 +453,14 @@ impl WorldSession {
         if previous_entries != resident.entries || candidate_entries != entries {
             return Err(SessionError::Invariant);
         }
+        let (neighbors_before, edited_and_after) = self.residents.split_at_mut(index);
+        let (resident, neighbors_after) = edited_and_after
+            .split_first_mut()
+            .ok_or(SessionError::Invariant)?;
         Ok(PreparedSessionEdit {
-            resident: &mut self.residents[index],
+            resident,
+            neighbors_before,
+            neighbors_after,
             total: &mut self.total_entries,
             step: &mut self.step,
             candidate,
@@ -450,6 +499,9 @@ impl WorldSession {
         &self,
         position: ChunkPos,
     ) -> Result<PreparedCheckpoint, SessionError> {
+        if self.store.is_none() {
+            return Err(SessionError::PersistenceDisabled);
+        }
         self.resident(position)
             .ok_or(SessionError::NotLoaded)?
             .prepare_checkpoint()
@@ -462,7 +514,11 @@ impl WorldSession {
         prepared: &PreparedCheckpoint,
     ) -> Result<CommitReport, SessionError> {
         let index = self.index(position).map_err(|_| SessionError::NotLoaded)?;
-        checkpoint::checkpoint(&mut self.residents[index].editor, prepared, &mut self.store)
+        let store = self
+            .store
+            .as_mut()
+            .ok_or(SessionError::PersistenceDisabled)?;
+        checkpoint::checkpoint(&mut self.residents[index].editor, prepared, store)
             .map_err(SessionError::Checkpoint)
     }
 
@@ -507,7 +563,7 @@ impl WorldSession {
 
     /// Return the complete dirty owner inline, without a shutdown allocation.
     #[allow(clippy::result_large_err)]
-    pub fn finish(self) -> Result<HostStore, SessionFinishBlocked> {
+    pub fn finish(mut self) -> Result<HostStore, SessionFinishBlocked> {
         if self
             .residents
             .iter()
@@ -515,6 +571,8 @@ impl WorldSession {
         {
             return Err(SessionFinishBlocked { session: self });
         }
-        Ok(self.store)
+        self.store
+            .take()
+            .ok_or(SessionFinishBlocked { session: self })
     }
 }

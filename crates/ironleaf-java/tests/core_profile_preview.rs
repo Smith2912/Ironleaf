@@ -163,9 +163,14 @@ fn exact_offer_and_all_registry_omissions_plus_initialization_tag_bindings() -> 
                 assert!(
                     !find("minecraft:damage_type", "minecraft:bypasses_shield")?.contains(&spear)
                 );
-                for tag in ["minecraft:causes_suffocation", "minecraft:mineable/pickaxe"] {
-                    assert_eq!(find("minecraft:block", tag)?, &[334, 729]);
-                }
+                assert_eq!(
+                    find("minecraft:block", "minecraft:causes_suffocation")?,
+                    &[334, 729]
+                );
+                assert_eq!(
+                    find("minecraft:block", "minecraft:mineable/pickaxe")?,
+                    &[334, 729, 1, 12]
+                );
                 // Finite observed eager-reference key set, independently stated
                 // here rather than consuming the production plan constants.
                 for (registry, names) in [

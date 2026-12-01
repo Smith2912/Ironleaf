@@ -11,12 +11,20 @@ pub const WORKER_LIMIT: Duration = Duration::from_secs(210);
 pub struct RailwayConfig {
     membership: UuidAllowlist,
     gameplay: crate::gameplay_mode::GameplayMode,
+    preview: NormalPreview,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NormalPreview {
+    Off,
+    Surface,
+    Region,
 }
 impl RailwayConfig {
     pub fn new(uuid: &str) -> Result<Self, MembershipError> {
         Ok(Self {
             membership: UuidAllowlist::single(uuid)?,
             gameplay: Default::default(),
+            preview: NormalPreview::Off,
         })
     }
     pub fn gameplay(&self) -> crate::gameplay_mode::GameplayMode {
@@ -27,6 +35,21 @@ impl RailwayConfig {
     pub fn with_gameplay(mut self, gameplay: crate::gameplay_mode::GameplayMode) -> Self {
         self.gameplay = gameplay;
         self
+    }
+    /// Explicit one-chunk preview. The worker refuses persistence for this mode.
+    pub fn with_normal_surface_preview(mut self) -> Self {
+        self.preview = NormalPreview::Surface;
+        self
+    }
+    pub(crate) fn normal_surface_preview(&self) -> bool {
+        self.preview == NormalPreview::Surface
+    }
+    pub fn with_normal_region_preview(mut self) -> Self {
+        self.preview = NormalPreview::Region;
+        self
+    }
+    pub(crate) fn normal_region_preview(&self) -> bool {
+        self.preview == NormalPreview::Region
     }
     pub fn bind(&self) -> SocketAddr {
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 25565))
@@ -52,8 +75,14 @@ mod tests {
         let uuid = "01010101-0101-0101-0101-010101010101";
         let config = RailwayConfig::new(uuid)?;
         assert_eq!(config.bind().to_string(), "0.0.0.0:25565");
+        assert!(!config.normal_surface_preview());
         assert!(config.membership().contains(&[1; 16]));
         assert!(!format!("{config:?}").contains(uuid));
+        assert!(
+            config
+                .with_normal_surface_preview()
+                .normal_surface_preview()
+        );
         for invalid in ["", "00000000-0000-0000-0000-000000000000", "*"] {
             assert!(RailwayConfig::new(invalid).is_err());
         }

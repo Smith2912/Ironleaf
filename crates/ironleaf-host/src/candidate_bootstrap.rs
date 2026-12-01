@@ -12,6 +12,10 @@ use crate::{
     },
     slice::{NetworkRefusal, SliceHost},
 };
+use ironleaf_integration::normal_region::{
+    NormalRegionError, REGION_CHUNKS, StagedRegionChunk, group_chunk_payloads,
+    stage_disposable_editor_chunk_batch,
+};
 use ironleaf_integration::peer_inventory::EncodedPacket as OutputPacket;
 use ironleaf_integration::section_projection::ProjectionCredits;
 use ironleaf_java::{
@@ -21,9 +25,12 @@ use ironleaf_java::{
     level_setup::{LevelError, LevelLimits},
     packed_position,
 };
+use std::collections::VecDeque;
 
 pub const MAXIMUM_BOOTSTRAP_BYTES: usize = 262_144;
 pub const BOOTSTRAP_PACKETS: usize = 24;
+pub const MAXIMUM_REGION_LOADING_BYTES: usize = 768 * 1024;
+const REGION_GROUP_PAYLOAD_BYTES: usize = 200_000;
 /// An owning refusal; no authority extraction or release operation is exposed.
 #[must_use = "the exact controlled authority remains in this failure"]
 pub struct ControlledBootstrapFailure<A: SessionAuthority> {
@@ -85,6 +92,7 @@ pub enum BootstrapError {
     Gameplay(GameplaySliceError),
     State(BootstrapStateError),
     Level(LevelError),
+    Region(NormalRegionError),
 }
 #[derive(Debug)]
 pub struct BootstrapPacket {
@@ -147,6 +155,13 @@ pub struct CandidateBootstrap<A: SessionAuthority = OwnedSliceAuthority> {
     health_ready: bool,
     batch_received: bool,
     loaded: bool,
+    region_loading: Option<RegionLoading>,
+}
+
+#[derive(Debug)]
+struct RegionLoading {
+    pending: VecDeque<Vec<BootstrapPacket>>,
+    waiting_for_ack: bool,
 }
 #[derive(Clone, Copy)]
 enum BootstrapMode {
@@ -358,6 +373,26 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
         let packed_spawn = packed_position::pack(spawn.x, spawn.y, spawn.z)
             .map_err(|_| BootstrapError::Context)?;
         let center = host.editor().position();
+        let generated_region = if host.editor().is_disposable_region() {
+            if controlled.is_some()
+                || mapping.fill_state != ironleaf_integration::normal_region::SURFACE
+                || mapping.fill_id != 14
+                || mapping.default_state != ironleaf_integration::normal_region::AIR
+                || host.policy() != ironleaf_session_policy::SessionPolicy::Railway60
+            {
+                return Err(BootstrapError::Context);
+            }
+            Some(
+                stage_disposable_editor_chunk_batch(
+                    host.editor(),
+                    &profile,
+                    MAXIMUM_REGION_LOADING_BYTES,
+                )
+                .map_err(BootstrapError::Region)?,
+            )
+        } else {
+            None
+        };
         let ironleaf_integration::loading_level::CandidateLevel {
             difficulty,
             border,
@@ -365,7 +400,7 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             default_spawn,
             tick_rate,
             tick_steps,
-        } = ironleaf_integration::loading_level::encode_candidate_level(
+        } = ironleaf_integration::loading_level::encode_candidate_level_with_region(
             &profile,
             center.x,
             center.z,
@@ -373,6 +408,7 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             LevelLimits {
                 maximum_payload_bytes: 256,
             },
+            generated_region.is_some(),
         )
         .map_err(|error| match error {
             ironleaf_integration::loading_level::CandidateLevelError::Context => {
@@ -386,43 +422,53 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             }
         })?;
         let mut staged_credits = *credits;
-        let chunk = if let Some((bindings, _, finite)) = controlled.as_ref() {
-            crate::candidate_chunk::render_candidate_chunk_with_catalogue(
-                host.editor(),
-                CandidateChunkContext {
-                    minimum_y: -64,
-                    height: 384,
-                    dimension,
-                    biome,
-                    fill_state: mapping.fill_state,
-                },
-                bindings,
-                *finite,
-                &mut staged_credits,
-            )
+        let chunk = if generated_region.is_some() {
+            None
         } else {
-            render_candidate_chunk_with_fill_id(
-                host.editor(),
-                CandidateChunkContext {
-                    minimum_y: -64,
-                    height: 384,
-                    dimension,
-                    biome,
-                    fill_state: mapping.fill_state,
-                },
-                mapping.fill_id,
-                limits.chunk,
-                &mut staged_credits,
+            Some(
+                if let Some((bindings, _, finite)) = controlled.as_ref() {
+                    crate::candidate_chunk::render_candidate_chunk_with_catalogue(
+                        host.editor(),
+                        CandidateChunkContext {
+                            minimum_y: -64,
+                            height: 384,
+                            dimension,
+                            biome,
+                            fill_state: mapping.fill_state,
+                        },
+                        bindings,
+                        *finite,
+                        &mut staged_credits,
+                    )
+                } else {
+                    render_candidate_chunk_with_fill_id(
+                        host.editor(),
+                        CandidateChunkContext {
+                            minimum_y: -64,
+                            height: 384,
+                            dimension,
+                            biome,
+                            fill_state: mapping.fill_state,
+                        },
+                        mapping.fill_id,
+                        limits.chunk,
+                        &mut staged_credits,
+                    )
+                }
+                .map_err(BootstrapError::Chunk)?,
             )
-        }
-        .map_err(BootstrapError::Chunk)?;
-        let neighbors =
-            render_loading_neighbors(center, limits.chunk).map_err(BootstrapError::Chunk)?;
-        let join = ironleaf_integration::loading_join::encode_candidate_join(
+        };
+        let neighbors = if generated_region.is_some() {
+            Vec::new()
+        } else {
+            render_loading_neighbors(center, limits.chunk).map_err(BootstrapError::Chunk)?
+        };
+        let join = ironleaf_integration::loading_join::encode_candidate_join_with_region(
             spec.player_id,
             spec.seed,
             spec.sea_level,
             dimension,
+            generated_region.is_some(),
         )
         .map_err(BootstrapError::Join)?;
         let mut gameplay = if let Some((bindings, wire, _)) = controlled {
@@ -488,8 +534,9 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
                 inventory.as_bytes().len(),
                 open.as_ref().map_or(0, |packet| packet.as_bytes().len()),
                 0,
-                chunk.payload().len(),
-                finish.len(),
+                chunk
+                    .as_ref()
+                    .map_or(0, |chunk| chunk.payload().len() + finish.len()),
             ],
             limits.maximum_bytes,
         )?;
@@ -523,17 +570,18 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             packets.push(BootstrapPacket::copy(open.id, open.as_bytes())?);
         }
         packets.push(BootstrapPacket::copy(0x12, inventory.as_bytes())?);
-        packets.push(BootstrapPacket::copy(0x0c, &[])?);
-        packets.push(BootstrapPacket {
-            id: 0x2e,
-            bytes: chunk.into_payload(),
-        });
-        for bytes in neighbors {
-            packets.push(BootstrapPacket { id: 0x2e, bytes });
+        if let Some(chunk) = chunk {
+            packets.push(BootstrapPacket::copy(0x0c, &[])?);
+            packets.push(BootstrapPacket {
+                id: 0x2e,
+                bytes: chunk.into_payload(),
+            });
+            for bytes in neighbors {
+                packets.push(BootstrapPacket { id: 0x2e, bytes });
+            }
+            packets.push(BootstrapPacket::copy(0x0b, &finish)?);
         }
-        packets.push(BootstrapPacket::copy(0x0b, &finish)?);
-        *credits = staged_credits;
-        Ok(Self {
+        let mut bootstrap = Self {
             player_entity_id: spec.player_id,
             gameplay,
             initial_packet_count: packets.len(),
@@ -544,7 +592,22 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             health_ready: false,
             batch_received: false,
             loaded: false,
-        })
+            region_loading: None,
+        };
+        if let Some(region) = generated_region {
+            let halo = ironleaf_integration::loading_chunk::render_region_display_halo(
+                center,
+                limits.chunk,
+            )
+            .map_err(BootstrapError::Chunk)?;
+            bootstrap.stage_region_loading_from_prefix(
+                region,
+                halo,
+                bootstrap.initial_packet_count,
+            )?;
+        }
+        *credits = staged_credits;
+        Ok(bootstrap)
     }
     /// Controlled construction that retains the exact authority or built gameplay on refusal.
     pub fn new_controlled_motion_lossless(
@@ -811,6 +874,7 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
                 health_ready: false,
                 batch_received: false,
                 loaded: false,
+                region_loading: None,
             })
         })();
         match outcome {
@@ -852,8 +916,167 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
     pub fn staged_bytes(&self) -> usize {
         self.staged_bytes
     }
+    pub fn has_ordered_region_loading(&self) -> bool {
+        self.region_loading.is_some()
+    }
+
+    /// Diagnostic transport fixture for separately supplied payloads.
+    /// Native region construction captures its own gameplay editor.
+    pub fn stage_ordered_region_loading(
+        &mut self,
+        chunks: Vec<StagedRegionChunk>,
+    ) -> Result<(), BootstrapError> {
+        if self.policy() != ironleaf_session_policy::SessionPolicy::Diagnostic {
+            return Err(BootstrapError::Context);
+        }
+        let original_start = self
+            .packets
+            .iter()
+            .position(|packet| packet.id == 0x0c)
+            .ok_or(BootstrapError::Mapping)?;
+        if self.packets.len() != original_start + REGION_CHUNKS + 2
+            || self.packets.last().is_none_or(|packet| packet.id != 0x0b)
+        {
+            return Err(BootstrapError::Mapping);
+        }
+        self.stage_region_loading_from_prefix(chunks, Vec::new(), original_start)
+    }
+
+    fn stage_region_loading_from_prefix(
+        &mut self,
+        chunks: Vec<StagedRegionChunk>,
+        halo: Vec<Vec<u8>>,
+        original_start: usize,
+    ) -> Result<(), BootstrapError> {
+        if self.region_loading.is_some()
+            || self.packets.len() != self.initial_packet_count
+            || self.loaded
+            || self.batch_received
+            || self.initial_bytes > self.staged_bytes
+        {
+            return Err(BootstrapError::OutputPending);
+        }
+        let center = self.gameplay.world_center();
+        if chunks.first().is_none_or(|chunk| chunk.position != center)
+            || chunks.len() != REGION_CHUNKS
+        {
+            return Err(BootstrapError::Context);
+        }
+        for (index, chunk) in chunks.iter().enumerate() {
+            if (i64::from(chunk.position.x) - i64::from(center.x)).abs() > 1
+                || (i64::from(chunk.position.z) - i64::from(center.z)).abs() > 1
+                || chunks[..index]
+                    .iter()
+                    .any(|old| old.position == chunk.position)
+                || chunk.payload.get(..4) != Some(&chunk.position.x.to_be_bytes())
+                || chunk.payload.get(4..8) != Some(&chunk.position.z.to_be_bytes())
+                || chunk.payload.len() > ironleaf_integration::loading_chunk::MAXIMUM_CHUNK_BYTES
+            {
+                return Err(BootstrapError::Context);
+            }
+        }
+        let groups = group_chunk_payloads(&chunks, REGION_GROUP_PAYLOAD_BYTES)
+            .map_err(|_| BootstrapError::OutputLimit)?;
+        let group_lengths = groups.iter().map(|group| group.len()).collect::<Vec<_>>();
+        let halo_bytes = halo.iter().map(Vec::len).sum::<usize>();
+        if !halo.is_empty() && (halo.len() != 16 || halo_bytes > REGION_GROUP_PAYLOAD_BYTES) {
+            return Err(BootstrapError::OutputLimit);
+        }
+        let initial_bytes = self.packets[..original_start]
+            .iter()
+            .map(|packet| packet.bytes.len())
+            .sum::<usize>()
+            + chunks
+                .iter()
+                .map(|chunk| chunk.payload.len())
+                .sum::<usize>()
+            + group_lengths.len()
+            + halo_bytes
+            + usize::from(!halo.is_empty()); // Each batch count is a single-byte VarInt.
+        let staged_bytes = initial_bytes + self.staged_bytes - self.initial_bytes;
+        if staged_bytes > MAXIMUM_REGION_LOADING_BYTES {
+            return Err(BootstrapError::OutputLimit);
+        }
+
+        let mut initial = Vec::new();
+        initial
+            .try_reserve_exact(original_start + group_lengths[0] + 2)
+            .map_err(|_| BootstrapError::AllocationCapacity)?;
+        let mut pending = VecDeque::new();
+        pending
+            .try_reserve_exact(group_lengths.len() - 1 + usize::from(!halo.is_empty()))
+            .map_err(|_| BootstrapError::AllocationCapacity)?;
+        let mut chunks = chunks.into_iter();
+        for (index, count) in group_lengths.into_iter().enumerate() {
+            let mut packets = Vec::new();
+            packets
+                .try_reserve_exact(count + 2)
+                .map_err(|_| BootstrapError::AllocationCapacity)?;
+            packets.push(BootstrapPacket::copy(0x0c, &[])?);
+            for chunk in chunks.by_ref().take(count) {
+                packets.push(BootstrapPacket {
+                    id: 0x2e,
+                    bytes: chunk.payload,
+                });
+            }
+            packets.push(BootstrapPacket::copy(0x0b, &[count as u8])?);
+            if index == 0 {
+                initial.extend(packets);
+            } else {
+                pending.push_back(packets);
+            }
+        }
+        if !halo.is_empty() {
+            let count = halo.len();
+            let mut packets = Vec::new();
+            packets
+                .try_reserve_exact(count + 2)
+                .map_err(|_| BootstrapError::AllocationCapacity)?;
+            packets.push(BootstrapPacket::copy(0x0c, &[])?);
+            for bytes in halo {
+                packets.push(BootstrapPacket { id: 0x2e, bytes });
+            }
+            packets.push(BootstrapPacket::copy(0x0b, &[count as u8])?);
+            pending.push_back(packets);
+        }
+        // The prefix, retained groups and counters publish together.
+        self.packets
+            .try_reserve_exact((original_start + initial.len()).saturating_sub(self.packets.len()))
+            .map_err(|_| BootstrapError::AllocationCapacity)?;
+        self.packets.truncate(original_start);
+        self.packets.append(&mut initial);
+        self.initial_packet_count =
+            self.packets.len() + pending.iter().map(Vec::len).sum::<usize>();
+        self.initial_bytes = initial_bytes;
+        self.staged_bytes = staged_bytes;
+        self.region_loading = Some(RegionLoading {
+            pending,
+            waiting_for_ack: true,
+        });
+        Ok(())
+    }
+
+    /// The transport calls this with no previously read input or pending
+    /// frame bytes. A same-read second ACK cannot open another batch.
+    pub(crate) fn release_next_loading_group(&mut self) {
+        if let Some(loading) = self.region_loading.as_mut()
+            && !loading.waiting_for_ack
+            && let Some(group) = loading.pending.pop_front()
+        {
+            debug_assert!(self.packets.is_empty());
+            self.packets = group;
+            loading.waiting_for_ack = true;
+        }
+    }
     pub fn queued_bootstrap(&self) -> usize {
         self.packets.len() + usize::from(self.health_ready)
+    }
+    /// Includes future groups that are still waiting for an acknowledgement.
+    pub fn retained_bootstrap(&self) -> usize {
+        self.queued_bootstrap()
+            + self.region_loading.as_ref().map_or(0, |loading| {
+                loading.pending.iter().map(Vec::len).sum::<usize>()
+            })
     }
     pub fn batch_received(&self) -> bool {
         self.batch_received
@@ -932,7 +1155,15 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
                 if self.batch_received {
                     return Err(BootstrapError::DuplicateControl);
                 }
-                self.batch_received = true;
+                if let Some(loading) = self.region_loading.as_mut() {
+                    if !loading.waiting_for_ack {
+                        return Err(BootstrapError::DuplicateControl);
+                    }
+                    loading.waiting_for_ack = false;
+                    self.batch_received = loading.pending.is_empty();
+                } else {
+                    self.batch_received = true;
+                }
                 Ok(BootstrapReport::BatchReceived(rate))
             }
             0x2c => {

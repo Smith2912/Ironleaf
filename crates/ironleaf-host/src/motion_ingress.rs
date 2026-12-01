@@ -15,6 +15,7 @@ use ironleaf_sim::ground_locomotion::GroundControls;
 
 const RECENT_HEIGHTS: usize = 8;
 const VERTICAL_TOLERANCE: f64 = 1e-7;
+const JUMP_FLOOR_TICKS: u8 = 16;
 const EMPTY_CONTROLS: GroundControls = GroundControls {
     crouching: false,
     sprinting: false,
@@ -47,6 +48,9 @@ pub(crate) struct MotionIngress {
     position_controls: [GroundControls; 4],
     position_count: u8,
     deferred_controls: Option<GroundControls>,
+    height_diagnostics: u8,
+    jump_floor_y: f64,
+    jump_floor_remaining: u8,
     // Minted only by GameplaySlice::tick after its resource output commits.
     // This is a single reserved server interval, never accumulated peer credit.
     owed_tick: Option<u64>,
@@ -66,6 +70,9 @@ impl MotionIngress {
             position_controls: [EMPTY_CONTROLS; 4],
             position_count: 0,
             deferred_controls: None,
+            height_diagnostics: 0,
+            jump_floor_y: 0.0,
+            jump_floor_remaining: 0,
             owed_tick: None,
         }
     }
@@ -94,13 +101,36 @@ impl MotionIngress {
             return false;
         }
         let advances = stamp.tick > self.last.tick;
+        let elapsed = stamp.tick - self.last.tick;
         self.last = stamp;
+        self.jump_floor_remaining -= elapsed.min(u64::from(self.jump_floor_remaining)) as u8;
+        if stamp.snapshot.grounded {
+            self.jump_floor_remaining = 0;
+        }
         if advances {
             self.heights[usize::from(self.next_height)] = stamp.snapshot.position[1];
             self.next_height = (self.next_height + 1) % RECENT_HEIGHTS as u8;
             self.height_count = (self.height_count + 1).min(RECENT_HEIGHTS as u8);
         }
         true
+    }
+
+    pub(crate) fn remember_step(&mut self, stamp: MotionStamp, jumped: bool) {
+        let origin = self.last.snapshot;
+        if self.remember(stamp) && jumped && origin.grounded && !stamp.snapshot.grounded {
+            self.jump_floor_y = origin.position[1];
+            self.jump_floor_remaining = JUMP_FLOOR_TICKS;
+        }
+    }
+
+    /// A confirmed jump can outlast the ordinary recent-height window.
+    /// The caller must still check support at the reported footprint.
+    pub(crate) fn matching_jump_floor(&self, reported_y: f64) -> Option<f64> {
+        (self.jump_floor_remaining != 0
+            && !self.last.snapshot.grounded
+            && self.last.snapshot.vertical_velocity < 0.0
+            && (reported_y - self.jump_floor_y).abs() <= VERTICAL_TOLERANCE)
+            .then_some(self.jump_floor_y)
     }
 
     /// Match a finite report to finite predicted or recent authoritative Y.
@@ -116,6 +146,58 @@ impl MotionIngress {
                 .iter()
                 .copied()
                 .any(matches)
+    }
+
+    /// A position can precede its jump input. Recognize only the first ascent
+    /// from current trusted support, without granting the impulse or accepting Y.
+    pub(crate) fn awaits_jump_input(&self, reported_y: f64, impulse: f64) -> bool {
+        let snapshot = self.last.snapshot;
+        let height = snapshot.position[1];
+        snapshot.grounded
+            && !snapshot.controls.jump_requested
+            && snapshot.jump_delay <= 1
+            && reported_y > height
+            && (reported_y - (height + impulse)).abs() <= VERTICAL_TOLERANCE
+    }
+
+    /// Associate a newly admitted jump with the first matching queued report.
+    /// Preserve the stance and horizontal bounds captured with that report.
+    pub(crate) fn pair_jump_input(&mut self, impulse: f64) {
+        if let Some(index) = self.positions[..usize::from(self.position_count)]
+            .iter()
+            .position(|position| self.awaits_jump_input(position[1], impulse))
+        {
+            self.position_controls[index].jump_requested = true;
+        }
+    }
+
+    /// Two bounded records for the disposable yard. Heights are deltas from
+    /// authoritative position in thousandths of a block.
+    pub(crate) fn report_height_refusal(
+        &mut self,
+        stage: &'static str,
+        reported_y: f64,
+        predicted_y: f64,
+        step_controls: GroundControls,
+    ) {
+        use std::io::Write;
+
+        if self.height_diagnostics >= 2 {
+            return;
+        }
+        self.height_diagnostics += 1;
+        let snapshot = self.last.snapshot;
+        let delta = |y: f64| ((y - snapshot.position[1]) * 1000.0).round() as i16;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "Original motion diagnostic stage={stage} grounded={} jump={} step_jump={} queued={} reported_milli={} predicted_milli={}",
+            snapshot.grounded,
+            snapshot.controls.jump_requested,
+            step_controls.jump_requested,
+            self.position_count,
+            delta(reported_y),
+            delta(predicted_y)
+        );
     }
 
     /// Retain finite ordered intent without changing physics or overwriting a
@@ -183,6 +265,7 @@ impl MotionIngress {
         self.positions = [[0.0; 3]; 4];
         self.position_controls = [EMPTY_CONTROLS; 4];
         self.position_count = 0;
+        self.jump_floor_remaining = 0;
     }
 
     pub(crate) fn defer_controls(&mut self, controls: GroundControls) {
@@ -244,6 +327,31 @@ mod tests {
         }
         assert!(ingress.accepts_vertical(100.0, 100.0));
         assert!(!ingress.accepts_vertical(25.0, 100.0));
+    }
+
+    #[test]
+    fn jumped_floor_is_descent_only_and_does_not_survive_correction_or_expiry() {
+        let mut grounded = stamp(1.0, 0);
+        grounded.snapshot.grounded = true;
+        grounded.snapshot.vertical_velocity = 0.0;
+        let mut descent = stamp(2.0244240882136801, 8);
+        descent.snapshot.vertical_velocity = -0.22768848754498797;
+        for correction in [true, false] {
+            let mut ingress = MotionIngress::new(grounded);
+            ingress.remember_step(stamp(1.41999998688697815, 1), true);
+            assert_eq!(ingress.matching_jump_floor(1.0), None);
+            assert!(ingress.remember(descent));
+            assert_eq!(ingress.matching_jump_floor(1.0), Some(1.0));
+            assert_eq!(ingress.matching_jump_floor(0.875), None);
+            if correction {
+                ingress.clear_horizontal();
+            } else {
+                let mut expired = descent;
+                expired.tick = 17;
+                assert!(ingress.remember(expired));
+            }
+            assert_eq!(ingress.matching_jump_floor(1.0), None);
+        }
     }
 
     #[test]

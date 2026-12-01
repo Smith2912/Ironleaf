@@ -182,7 +182,7 @@ pub(crate) struct CheckedConfigAckParts<'a, 'r> {
     pub(crate) session: ironleaf_auth_admission_candidate::BoundedSessionOwner<'a>,
     pub(crate) configuration: ConfigurationExchange,
     pub(crate) plan: crate::assembly::ControlledConnectionPlan,
-    pub(crate) reservations: session_pipeline::ConfigOnlyReservations<'a, 'r>,
+    pub(crate) reservations: session_pipeline::ReadyConfigReservations<'a, 'r>,
     pub(crate) ack: Box<session_pipeline::AckTransfer>,
     pub(crate) arm: crate::controlled_resident_loop::ReleaseArm,
     pub(crate) resident: &'r mut crate::survival_session::ResidentSurvivalSession,
@@ -211,16 +211,16 @@ fn captured_window_matches(
 
 /// Only the capsule can construct this checked install request. It carries
 /// structural custody references, not identity or authentication evidence.
-pub(crate) struct CheckedAdmissionInstall<'s> {
-    source: &'s mut CallerOwnedAdmission,
+pub(crate) struct CheckedAdmissionInstall<'s, S: AdmissionStorage = Vec<AdmissionPhase>> {
+    source: &'s mut CallerOwnedAdmission<S>,
     arm: &'s crate::controlled_resident_loop::ReleaseArm,
     stop: Option<&'s Cancellation>,
 }
-impl<'s> CheckedAdmissionInstall<'s> {
+impl<'s,S: AdmissionStorage> CheckedAdmissionInstall<'s,S> {
     pub(crate) fn into_parts(
         self,
     ) -> (
-        &'s mut CallerOwnedAdmission,
+        &'s mut CallerOwnedAdmission<S>,
         &'s crate::controlled_resident_loop::ReleaseArm,
         Option<&'s Cancellation>,
     ) {
@@ -242,7 +242,7 @@ pub(crate) struct ConfigOnlyPreAuthCapsule<'a, 'r> {
     policy: ironleaf_session_policy::SessionPolicy,
     configuration: Option<ironleaf_java::configuration_exchange::ConfigurationExchange>,
     plan: Option<crate::assembly::ControlledConnectionPlan>,
-    reservations: Option<crate::session_pipeline::ConfigOnlyReservations<'a, 'r>>,
+    reservations: Option<crate::session_pipeline::PairedConfigReservations<'a, 'r>>,
     ack: Option<Box<crate::session_pipeline::AckTransfer>>,
     phase: Option<crate::session_pipeline::ConfigOnlyPhaseSlot<'a, 'r>>,
     arm: Option<crate::controlled_resident_loop::ReleaseArm>,
@@ -260,12 +260,9 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
         policy: ironleaf_session_policy::SessionPolicy,
         binding: crate::session_loop::ControlledPlanBinding,
         phase: crate::session_pipeline::ConfigOnlyPhaseSlot<'a, 'r>,
-        host: ironleaf_host::diagnostic_connection::VacantFencedCore<
-            session_pipeline::BoundedEncryptedTransport<'a>,
-        >,
     ) -> Self {
         let (receiver, arm) = crate::controlled_resident_loop::channel(whole_deadline);
-        let (reservations, ack) = crate::session_pipeline::reserve_config_only_parts(host);
+        let (reservations, ack) = crate::session_pipeline::reserve_config_only_parts_with_host(None);
         Self {
             binding,
             resident_reservation: Some(ResidentReservationAvailable),
@@ -311,12 +308,15 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
     /// Install the actual completed admission only after this capsule has
     /// successfully reserved a resident. No raw arm escapes the capsule.
     pub(crate) fn install_admission(
-        &self,
+        &mut self,
         slot: &mut session_pipeline::AdmissionSlot,
-        source: &mut CallerOwnedAdmission,
+        source: &mut ControlledCallerAdmission<'a>,
         stop: Option<&Cancellation>,
     ) -> bool {
-        if self.resident_reservation.is_some()
+        if self.capture_error.is_some()
+            || self.reservations.as_ref().is_none_or(|parts| parts.host.is_some())
+            || !source.phase.carrier.as_ref().is_some_and(AdmissionCarrier::is_stage)
+            || self.resident_reservation.is_some()
             || !source
                 .binding
                 .as_ref()
@@ -335,7 +335,17 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
         {
             return false;
         }
-        slot.install_completed(CheckedAdmissionInstall { source, arm, stop })
+        if !slot.install_completed(CheckedAdmissionInstall { source, arm, stop }) { return false; }
+        // Synchronous transfer before the external admission may be borrowed.
+        let Some(parts) = self.reservations.as_mut() else {
+            self.capture_error.get_or_insert(AdmissionError::Refused);
+            return false;
+        };
+        if transfer_completed_carrier(&mut source.phase, &mut parts.host).is_err() {
+            self.capture_error.get_or_insert(AdmissionError::Refused);
+            return false;
+        }
+        true
     }
     pub(crate) fn matches_binding(
         &self,
@@ -383,7 +393,7 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
             || self.session.is_none()
             || self.configuration.is_none()
             || self.plan.is_none()
-            || self.reservations.is_none()
+            || self.reservations.as_ref().is_none_or(|parts| parts.host.is_none())
             || self.ack.is_none()
             || self.arm.is_none()
             || self.receiver.is_none()
@@ -429,11 +439,13 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
             return Err(AdmissionError::Expired);
         }
         session.check()?;
+        // Missing host refuses while session/configuration/ACK/arm stay in capsule.
+        let reservations = session_pipeline::take_ready_config_reservations(&mut self.reservations)?;
         let parts = (
             self.session.take(),
             self.configuration.take(),
             self.plan.take(),
-            self.reservations.take(),
+            Some(reservations),
             self.ack.take(),
             self.arm.take(),
         );
@@ -450,7 +462,7 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
                     self.session = Some(session);
                     self.configuration = Some(configuration);
                     self.plan = Some(plan);
-                    self.reservations = Some(reservations);
+                    self.reservations = Some(session_pipeline::restore_pending_config_reservations(reservations));
                     self.ack = Some(ack);
                     self.arm = Some(arm);
                     return Err(AdmissionError::Refused);
@@ -459,7 +471,7 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
                     self.session = Some(session);
                     self.configuration = Some(configuration);
                     self.plan = Some(plan);
-                    self.reservations = Some(reservations);
+                    self.reservations = Some(session_pipeline::restore_pending_config_reservations(reservations));
                     self.ack = Some(ack);
                     self.arm = Some(arm);
                     return Err(AdmissionError::Refused);
@@ -489,7 +501,7 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
                 self.session = session;
                 self.configuration = configuration;
                 self.plan = plan;
-                self.reservations = reservations;
+                self.reservations = reservations.map(session_pipeline::restore_pending_config_reservations);
                 self.ack = ack;
                 self.arm = arm;
                 Err(AdmissionError::Refused)
@@ -549,7 +561,7 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
                 .as_ref()
                 .is_some_and(|configuration| configuration.is_initial_output_boundary())
             && self.plan.is_some()
-            && self.reservations.is_some()
+            && self.reservations.as_ref().is_some_and(|parts| parts.host.is_some())
             && self.ack.is_some()
     }
 }
@@ -867,14 +879,82 @@ pub(crate) enum RetainedAdmissionStage {
     Empty,
 }
 
+// The fields are private: only checked constructors can lend a vacant place.
+// The borrow excludes resize, removal, or occupation until insertion consumes it.
+pub(crate) struct VacantAdmissionPlace<'s, T> { backing: AdmissionPlace<'s, T> }
+enum AdmissionPlace<'s, T> {
+    Vector(&'s mut Vec<T>),
+    Inline(&'s mut Option<T>),
+}
+impl<'s, T> VacantAdmissionPlace<'s, T> {
+    fn vector(values: &'s mut Vec<T>) -> Option<Self> {
+        if !values.is_empty() || values.capacity() == 0 { return None; }
+        Some(Self { backing: AdmissionPlace::Vector(values) })
+    }
+    fn inline(value: &'s mut Option<T>) -> Option<Self> {
+        if value.is_some() { return None; }
+        Some(Self { backing: AdmissionPlace::Inline(value) })
+    }
+    fn insert(self, value: T) {
+        match self.backing {
+            AdmissionPlace::Vector(values) => values.push(value),
+            AdmissionPlace::Inline(place) => *place = Some(value),
+        }
+    }
+}
+pub(crate) trait AdmissionStorage {
+    fn first(&self) -> Option<&AdmissionPhase>;
+    fn first_mut(&mut self) -> Option<&mut AdmissionPhase>;
+    fn vacant(&mut self) -> Option<VacantAdmissionPlace<'_, AdmissionPhase>>;
+    fn take(&mut self) -> Option<(AdmissionPhase, VacantAdmissionPlace<'_, AdmissionPhase>)>;
+}
+impl AdmissionStorage for Vec<AdmissionPhase> {
+    fn first(&self) -> Option<&AdmissionPhase> { self.as_slice().first() }
+    fn first_mut(&mut self) -> Option<&mut AdmissionPhase> { self.as_mut_slice().first_mut() }
+    fn vacant(&mut self) -> Option<VacantAdmissionPlace<'_, AdmissionPhase>> {
+        VacantAdmissionPlace::vector(self)
+    }
+    fn take(&mut self) -> Option<(AdmissionPhase, VacantAdmissionPlace<'_, AdmissionPhase>)> {
+        // Only one active element is valid. Refuse before moving any owner.
+        if self.len() != 1 { return None; }
+        let value = self.pop()?;
+        Some((value, VacantAdmissionPlace { backing: AdmissionPlace::Vector(self) }))
+    }
+}
+pub(crate) type AdmissionCarrier<'a> = ironleaf_host::diagnostic_connection::PreAuthCarrier<AdmissionPhase, session_pipeline::BoundedEncryptedTransport<'a>>;
+pub(crate) type ControlledCallerAdmission<'a> = CallerOwnedAdmission<ControlledAdmissionStorage<'a>>;
+pub(crate) struct ControlledAdmissionStorage<'a> { carrier: Option<AdmissionCarrier<'a>> }
+// Invoke synchronously only after the real AdmissionSlot installation.
+// This function transfers storage, never authentication or readiness authority.
+fn transfer_completed_carrier<'a>(source: &mut ControlledAdmissionStorage<'a>, destination: &mut Option<session_pipeline::PairedHostReservation<'a>>) -> Result<(), ()> {
+    if destination.is_some() { return Err(()); }
+    let carrier = source.carrier.take().ok_or(())?;
+    match carrier.into_host() {
+        Ok(host) => { *destination = Some(host); Ok(()) }
+        Err(carrier) => { source.carrier = Some(carrier); Err(()) }
+    }
+}
+impl AdmissionStorage for ControlledAdmissionStorage<'_> {
+    fn first(&self) -> Option<&AdmissionPhase> { self.carrier.as_ref()?.stage() }
+    fn first_mut(&mut self) -> Option<&mut AdmissionPhase> { self.carrier.as_mut()?.stage_mut() }
+    fn vacant(&mut self) -> Option<VacantAdmissionPlace<'_, AdmissionPhase>> {
+        VacantAdmissionPlace::inline(self.carrier.as_mut()?.staging_place()?)
+    }
+    fn take(&mut self) -> Option<(AdmissionPhase, VacantAdmissionPlace<'_, AdmissionPhase>)> {
+        let place = self.carrier.as_mut()?.staging_place()?;
+        let value = place.take()?;
+        Some((value, VacantAdmissionPlace { backing: AdmissionPlace::Inline(place) }))
+    }
+}
+
 /// The actual socket/login and each subsequent admission owner stay here while
 /// a caller awaits between `poll_step` calls. Dropping this owner is not settlement.
 #[must_use = "caller-owned admission state remains unresolved"]
-pub(crate) struct CallerOwnedAdmission {
+pub(crate) struct CallerOwnedAdmission<S: AdmissionStorage = Vec<AdmissionPhase>> {
     input: Option<AdmissionInput>,
     binding: Option<ControlledPlanBinding>,
     declared: Option<OriginalSessionContext>,
-    phase: Vec<AdmissionPhase>,
+    phase: S,
     pump: Option<HandshakePump>,
     hello_polls: usize,
     complete: bool,
@@ -884,7 +964,7 @@ pub(crate) struct CallerOwnedAdmission {
 // The one-element vector is reserved before input split and remains stable
 // while a handshake owner can be borrowed. No variant is rebuilt on refusal.
 #[must_use = "the active admission phase retains the actual owner"]
-enum AdmissionPhase {
+pub(crate) enum AdmissionPhase {
     Hello(ironleaf_auth_admission_candidate::RetainedAuthTransition),
     SetupFailure(ironleaf_auth_admission_candidate::RetainedPendingSetupFailure),
     Context(DeclaredAdmission),
@@ -917,17 +997,12 @@ impl AdmissionStageStorage {
     }
 }
 impl CallerOwnedAdmission {
-    fn new(input: AdmissionInput, stages: AdmissionStageStorage) -> Self {
-        Self {
-            input: Some(input),
-            binding: None,
-            declared: None,
-            phase: stages.phase,
-            pump: None,
-            hello_polls: 0,
-            complete: false,
-            error: None,
-        }
+    fn new(input: AdmissionInput, stages: AdmissionStageStorage) -> Self { Self::with_storage(input, stages.phase) }
+}
+impl<S: AdmissionStorage> CallerOwnedAdmission<S> {
+    fn with_storage(input: AdmissionInput, phase: S) -> Self {
+        Self { input: Some(input), binding: None, declared: None, phase, pump: None,
+            hello_polls: 0, complete: false, error: None }
     }
     fn refuse(&mut self, error: LaunchError) -> OwnedAdmissionProgress {
         self.error = Some(error);
@@ -972,10 +1047,14 @@ impl CallerOwnedAdmission {
                 "original auth deadline or cancellation refused readiness",
             ));
         }
-        if self.input.is_some() && (!self.phase.is_empty() || self.phase.capacity() == 0) {
-            return self.refuse(LaunchError::Runtime("admission storage unavailable"));
-        }
-        if let Some(input) = self.input.take() {
+        if self.input.is_some() {
+            let Some(place) = self.phase.vacant() else {
+                return self.refuse(LaunchError::Runtime("admission storage unavailable"));
+            };
+            let Some(input) = self.input.take() else {
+                // No input owner was consumed and the vacant place is untouched.
+                return self.refuse(LaunchError::Runtime("admission input unavailable"));
+            };
             let declared = match OriginalSessionContext::new(
                 input.started,
                 input.auth_deadline,
@@ -1015,11 +1094,11 @@ impl CallerOwnedAdmission {
                 ),
             };
             match pending {
-                Ok(pending) => self.phase.push(AdmissionPhase::Hello(
+                Ok(pending) => place.insert(AdmissionPhase::Hello(
                     ironleaf_auth_admission_candidate::RetainedAuthTransition::new(pending),
                 )),
                 Err(failure) => {
-                    self.phase.push(AdmissionPhase::SetupFailure(failure));
+                    place.insert(AdmissionPhase::SetupFailure(failure));
                     self.declared = Some(declared);
                     return self.refuse(LaunchError::Runtime("same-socket login custody rejected"));
                 }
@@ -1049,26 +1128,24 @@ impl CallerOwnedAdmission {
                 Err(_) => return self.refuse(LaunchError::Runtime("login introduction rejected")),
                 Ok(HelloStep::Parsed) => {}
             }
-            let owner = match self.phase.first_mut() {
-                Some(AdmissionPhase::Hello(hello)) => match hello.into_auth_once() {
+            // Hold the existing place before into_auth_once creates the next owner.
+            // Its exclusive borrow permits nonrejecting replacement of the transferred Hello.
+            let Some(phase) = self.phase.first_mut() else {
+                return self.refuse(LaunchError::Runtime("hello owner unavailable"));
+            };
+            let owner = match phase {
+                AdmissionPhase::Hello(hello) => match hello.into_auth_once() {
                     Ok(owner) => owner,
-                    Err(_) => {
-                        return self
-                            .refuse(LaunchError::Runtime("same-socket auth transfer rejected"));
-                    }
+                    Err(_) => return self.refuse(LaunchError::Runtime("same-socket auth transfer rejected")),
                 },
                 _ => return self.refuse(LaunchError::Runtime("hello owner unavailable")),
             };
-            // Exact transport moved into owner; completed Hello has no authority.
-            // Vec capacity is retained, so publishing the next owner cannot allocate.
-            self.phase.clear();
             let Some(declared) = self.declared.take() else {
-                self.phase.push(AdmissionPhase::Orphan(owner));
+                *phase = AdmissionPhase::Orphan(owner);
                 return self.refuse(LaunchError::Runtime("declared owner unavailable"));
             };
             self.pump = Some(HandshakePump::new(declared.window.auth_deadline()));
-            self.phase
-                .push(AdmissionPhase::Context(declared.complete(owner)));
+            *phase = AdmissionPhase::Context(declared.complete(owner));
             return OwnedAdmissionProgress::Pending;
         }
         let (Some(AdmissionPhase::Context(context)), Some(pump)) =
@@ -1158,10 +1235,11 @@ impl CallerOwnedAdmission {
             return None;
         }
         self.complete = false;
-        let mut context = match self.phase.pop()? {
+        let (phase, vacant) = self.phase.take()?;
+        let mut context = match phase {
             AdmissionPhase::Context(context) => context,
             other => {
-                self.phase.push(other);
+                vacant.insert(other);
                 return None;
             }
         };
@@ -1725,7 +1803,7 @@ impl<'a> SharedConfigPreAuth<'a> {
 #[must_use = "refused input and prepared admission require custody"]
 pub(crate) enum PairedControlledPreparation<'a, 'r> {
     Ready {
-        admission: CallerOwnedAdmission,
+        admission: ControlledCallerAdmission<'a>,
         capsule: crate::controlled_resident_loop::ConfigOnlyPreAuthCapsule<'a, 'r>,
     },
     Refused {
@@ -1742,6 +1820,21 @@ fn reserve_before_input_split<I, R>(
         Err(()) => Err(input),
     }
 }
+fn reserve_paired_storage<'a,'r>() -> Result<(session_pipeline::ConfigOnlyPhaseSlot<'a,'r>, ironleaf_cipher_cutover_candidate::CipherBufferReservation, AdmissionCarrier<'a>),String> {
+    let phase=session_pipeline::ConfigPhaseSlot::try_reserve().map_err(|_| "configuration storage reservation refused")?;
+    let remaining=phase.remaining_core_bytes();
+    let buffers=ironleaf_cipher_cutover_candidate::CipherBufferReservation::try_reserve(remaining)
+        .map_err(|error| format!("cipher reservation refused: {error:?}"))?;
+    let cipher=buffers.reserved_bytes().ok_or("cipher capacity overflow")?;
+    let budget=remaining.checked_sub(cipher).ok_or("cipher capacity budget")?;
+    let carrier=AdmissionCarrier::try_reserve(budget).map_err(|error| format!(
+        "carrier reservation refused: cap=65536 phase_prepared={} cipher={cipher} carrier_budget={budget} carrier_element_bytes={} (not allocated capacity) error={error:?}",65536usize-remaining,AdmissionCarrier::element_bytes()))?;
+    let bytes=carrier.reserved_bytes().ok_or("carrier capacity overflow")?;
+    let total=(65536usize-remaining).checked_add(cipher).and_then(|value| value.checked_add(bytes)).ok_or("combined capacity overflow")?;
+    if total>65536 { return Err(format!("combined paired reservation refused: {total}")); }
+    Ok((phase,buffers,carrier))
+}
+
 pub(crate) fn prepare_paired_controlled<'a, 'r>(
     input: crate::session_pipeline::ControlledSocketInput,
 ) -> PairedControlledPreparation<'a, 'r> {
@@ -1764,53 +1857,9 @@ pub(crate) fn prepare_paired_controlled<'a, 'r>(
             };
         }
     };
-    let (input, phase) =
-        match reserve_before_input_split(input, session_pipeline::ConfigPhaseSlot::try_reserve) {
-            Ok(parts) => parts,
-            Err(input) => {
-                return PairedControlledPreparation::Refused {
-                    input,
-                    error: std::borrow::Cow::Borrowed("configuration storage reservation refused"),
-                };
-            }
-        };
-    let host = match ironleaf_host::diagnostic_connection::VacantFencedCore::try_reserve(
-        phase.remaining_core_bytes(),
-    ) {
-        Ok(host) => host,
-        Err(_) => {
-            return PairedControlledPreparation::Refused {
-                input,
-                error: std::borrow::Cow::Borrowed("configuration host core reservation refused"),
-            };
-        }
-    };
-    let buffer_budget = phase
-        .remaining_core_bytes()
-        .checked_sub(host.reserved_core_bytes().unwrap_or(usize::MAX))
-        .unwrap_or(0);
-    let buffers = match ironleaf_cipher_cutover_candidate::CipherBufferReservation::try_reserve(
-        buffer_budget,
-    ) {
-        Ok(buffers) => buffers,
-        Err(_) => {
-            return PairedControlledPreparation::Refused {
-                input,
-                error: std::borrow::Cow::Borrowed("cipher storage reservation refused"),
-            };
-        }
-    };
-    let stage_budget = buffer_budget
-        .checked_sub(buffers.reserved_bytes().unwrap_or(usize::MAX))
-        .unwrap_or(0);
-    let stages = match AdmissionStageStorage::try_reserve(stage_budget) {
-        Ok(stages) => stages,
-        Err(()) => {
-            return PairedControlledPreparation::Refused {
-                input,
-                error: std::borrow::Cow::Borrowed("admission storage reservation refused"),
-            };
-        }
+    let (phase,buffers,carrier)=match reserve_paired_storage() {
+        Ok(parts)=>parts,
+        Err(error)=>return PairedControlledPreparation::Refused { input,error:std::borrow::Cow::Owned(error) },
     };
     let crate::session_pipeline::ControlledSocketInput {
         stream,
@@ -1822,7 +1871,7 @@ pub(crate) fn prepare_paired_controlled<'a, 'r>(
         plan,
     } = *input;
     let binding = ControlledPlanBinding(std::rc::Rc::new(()));
-    let mut admission = CallerOwnedAdmission::new(
+    let mut admission = CallerOwnedAdmission::with_storage(
         AdmissionInput {
             stream,
             login,
@@ -1833,7 +1882,7 @@ pub(crate) fn prepare_paired_controlled<'a, 'r>(
             whole_deadline,
             buffers: Some(buffers),
         },
-        stages,
+        ControlledAdmissionStorage { carrier:Some(carrier) },
     );
     admission.binding = Some(binding.clone());
     let capsule = crate::controlled_resident_loop::ConfigOnlyPreAuthCapsule::new(
@@ -1844,7 +1893,6 @@ pub(crate) fn prepare_paired_controlled<'a, 'r>(
         policy,
         binding,
         phase,
-        host,
     );
     PairedControlledPreparation::Ready { admission, capsule }
 }
@@ -1982,6 +2030,159 @@ mod admission_preparation_tests {
     use ironleaf_cipher_cutover_candidate::{CompressionPolicy, SessionPlan, StageSegments};
     use ironleaf_session_policy::SessionPolicy;
 
+// Inserted as a child of session_loop::admission_preparation_tests.
+// Test-only instrumentation; sizes and assembly anchors are NOT stack high water.
+mod native64_measurement_fixture {
+    use super::*;
+    use ironleaf_host::diagnostic_connection as host;
+    use std::{hint::black_box, mem::{align_of, align_of_val, size_of, size_of_val}};
+
+    type Native = session_pipeline::BoundedEncryptedTransport<'static>;
+    type Carrier = AdmissionCarrier<'static>;
+    type Vacant = host::CarrierVacant<AdmissionPhase, Native>;
+    type Filled = host::CarrierFilled<AdmissionPhase, Native>;
+    type Prepared = host::CarrierConfigurationOnly<AdmissionPhase, Native>;
+    type Failure = host::CarrierBuildFailure<AdmissionPhase, Native>;
+    type Phase = session_pipeline::ConfigOnlyPhaseSlot<'static, 'static>;
+    type Reservations = (Phase, ironleaf_cipher_cutover_candidate::CipherBufferReservation, Carrier);
+
+    fn layout<T>(name: &str) {
+        eprintln!("N64_LAYOUT name={name} size={} align={}", size_of::<T>(), align_of::<T>());
+    }
+
+    // These concrete out-of-line wrappers make assembly lookup possible without
+    // requiring an authentication/factory bypass to create a native host input.
+    // Retaining a function address is not proof that its path executed.
+    #[inline(never)]
+    fn reserve_frame() -> Result<Reservations, String> {
+        black_box(reserve_paired_storage())
+    }
+
+    #[inline(never)]
+    fn into_host_frame(carrier: Carrier) -> Result<Vacant, Carrier> {
+        black_box(carrier).into_host()
+    }
+
+    #[inline(never)]
+    fn fill_frame(vacant: Vacant, input: host::FencedCoreInputs<Native>) -> Filled {
+        black_box(vacant).fill(black_box(input))
+    }
+
+    #[inline(never)]
+    fn prepare_frame(filled: Filled) -> Result<Prepared, Failure> {
+        black_box(filled).prepare()
+    }
+
+    #[inline(never)]
+    fn take_completed_frame(owner: &mut ControlledCallerAdmission<'static>) -> Option<DeclaredAdmission> {
+        black_box(owner).take_completed(None)
+    }
+
+    #[inline(never)]
+    fn poll_frame(owner: &mut ControlledCallerAdmission<'static>, stop: Option<&Cancellation>) -> OwnedAdmissionProgress {
+        black_box(owner).poll_step(stop)
+    }
+
+    #[test]
+    fn concrete_layout_selected_capacity_and_native_frame_anchors() -> Result<(), String> {
+        layout::<AdmissionPhase>("AdmissionPhase");
+        layout::<Native>("BoundedEncryptedTransport");
+        layout::<Carrier>("AdmissionCarrier_descriptor");
+        layout::<ControlledCallerAdmission<'static>>("ControlledCallerAdmission");
+        layout::<session_pipeline::AdmissionSlot>("external_AdmissionSlot_not_in_selected_total");
+        layout::<Phase>("ConfigOnlyPhaseSlot_descriptor");
+        layout::<session_pipeline::ConfigOnlyPhase<'static, Native>>("ConfigOnlyPhase_payload");
+        layout::<Option<session_pipeline::ConfigOnlyPhase<'static, Native>>>("phase_allocated_element");
+        layout::<session_pipeline::ReadyConfigReservations<'static, 'static>>("ReadyConfigReservations");
+        layout::<Vacant>("CarrierVacant");
+        layout::<Filled>("CarrierFilled");
+        layout::<Prepared>("CarrierConfigurationOnly");
+        layout::<Failure>("CarrierBuildFailure");
+        layout::<Result<Prepared, Failure>>("prepare_return");
+        layout::<Option<DeclaredAdmission>>("take_completed_return");
+        eprintln!("N64_CELL element_bytes={} align=UNEXPOSED", Carrier::element_bytes());
+        // Keep native monomorphizations addressable, even for held success paths.
+        black_box(fill_frame as fn(Vacant, host::FencedCoreInputs<Native>) -> Filled);
+        black_box(prepare_frame as fn(Filled) -> Result<Prepared, Failure>);
+        let (phase, buffers, carrier) = reserve_frame().inspect_err(|error| {
+            eprintln!("N64_RESERVATION_REFUSED {error}");
+        })?;
+        let phase_prepared = 65536usize.checked_sub(phase.remaining_core_bytes()).ok_or("phase accounting")?;
+        let cipher = buffers.reserved_bytes().ok_or("cipher accounting")?;
+        let carrier_bytes = carrier.reserved_bytes().ok_or("carrier accounting")?;
+        let total = phase_prepared.checked_add(cipher).and_then(|v| v.checked_add(carrier_bytes)).ok_or("total overflow")?;
+        eprintln!("N64_SELECTED cap=65536 phase_prepared={phase_prepared} cipher={cipher} carrier={carrier_bytes} total={total} carrier_capacity={}", carrier_bytes / Carrier::element_bytes());
+        assert_eq!(carrier_bytes % Carrier::element_bytes(), 0);
+        assert!(total <= 65536);
+        assert!(Carrier::try_reserve(0).is_err());
+        // Empty-storage conversion only: no completed admission is asserted.
+        let host = into_host_frame(carrier).map_err(|_| "empty storage transition refused")?;
+        black_box(&host);
+        Ok(())
+    }
+
+    #[test]
+    fn real_hello_take_restore_refusal_cancel_and_first_error_frames() -> Result<(), String> {
+        // Requires the existing native/loopback allocation; never run by default
+        // in a source-only review. No new ignore or factory activation is added.
+        let (mut original, peer) = owned_admission_fixture()?;
+        let mut input = original.input.take().ok_or("missing original input")?;
+        drop(original);
+        let (_phase, buffers, carrier) = reserve_frame()?;
+        input.buffers = Some(buffers);
+        let mut owner = CallerOwnedAdmission::with_storage(input, ControlledAdmissionStorage { carrier: Some(carrier) });
+        assert!(take_completed_frame(&mut owner).is_none());
+        assert_eq!(poll_frame(&mut owner, None), OwnedAdmissionProgress::Pending);
+        assert_eq!(owner.retained_stage(), RetainedAdmissionStage::Hello);
+        let address = owner.phase.first().ok_or("missing Hello")? as *const AdmissionPhase;
+        assert!(owner.phase.vacant().is_none());
+        // Exact real Hello moves through the same take/restore capability.
+        // This does not claim the authenticated Context branch of take_completed.
+        let (hello, place) = owner.phase.take().ok_or("take Hello")?;
+        assert!(matches!(&hello, AdmissionPhase::Hello(_)));
+        black_box(&hello);
+        place.insert(hello);
+        assert_eq!(owner.phase.first().ok_or("lost Hello")? as *const AdmissionPhase, address);
+        let carrier = owner.phase.carrier.take().ok_or("missing carrier")?;
+        let carrier = match into_host_frame(carrier) {
+            Err(retained) => retained,
+            Ok(_) => return Err("occupied carrier accepted".into()),
+        };
+        owner.phase.carrier = Some(carrier);
+        let stop = Cancellation::new();
+        stop.cancel();
+        assert_eq!(poll_frame(&mut owner, Some(&stop)), OwnedAdmissionProgress::Refused);
+        let first = format!("{:?}", owner.error());
+        assert_eq!(poll_frame(&mut owner, None), OwnedAdmissionProgress::Refused);
+        assert_eq!(format!("{:?}", owner.error()), first);
+        assert!(take_completed_frame(&mut owner).is_none());
+        assert_eq!(owner.phase.first().ok_or("lost retained Hello")? as *const AdmissionPhase, address);
+        eprintln!("N64_PATH real_Hello_take_restore occupied_into_host refusal cancelled_poll first_error take_completed_refusal");
+        drop(peer);
+        Ok(())
+    }
+
+    #[test]
+    fn actual_ack_future_layout_and_empty_phase_refusal() -> Result<(), String> {
+        use std::{future::Future, sync::Arc, task::{Context, Poll, Wake, Waker}};
+        struct Noop;
+        impl Wake for Noop { fn wake(self: Arc<Self>) {} }
+        let mut phase: Phase = session_pipeline::ConfigPhaseSlot::try_reserve().map_err(|_| "phase reservation")?;
+        {
+            // This is the actual production ACK future, constructed on an empty
+            // real reservation. Only its early refusal path is polled.
+            let future = session_pipeline::drive_config_ack_phase(&mut phase, None);
+            eprintln!("N64_FUTURE name=drive_config_ack_phase size={} align={} state=empty_phase", size_of_val(&future), align_of_val(&future));
+            let mut future = std::pin::pin!(future);
+            let waker = Waker::from(Arc::new(Noop));
+            let mut context = Context::from_waker(&waker);
+            assert!(matches!(future.as_mut().poll(&mut context), Poll::Ready(Err(ironleaf_auth_admission_candidate::AdmissionError::Refused))));
+        }
+        assert!(phase.is_none());
+        Ok(())
+    }
+}
+
     fn admission_reservation_error(
         cap: usize,
         after_phase: usize,
@@ -2041,49 +2242,15 @@ mod admission_preparation_tests {
 
     #[test]
     fn controlled_native_type_combined_prehello_reservations_fit_64k() -> Result<(), String> {
-        type Transport = crate::session_pipeline::BoundedEncryptedTransport<'static>;
-        let phase = crate::session_pipeline::ConfigPhaseSlot::<'static, Transport>::try_reserve()
-            .map_err(|_| "phase reservation")?;
-        let after_phase = phase.remaining_core_bytes();
-        let host =
-            ironleaf_host::diagnostic_connection::VacantFencedCore::<Transport>::try_reserve(
-                after_phase,
-            )
-            .map_err(|e| format!("{e:?}"))?;
-        let host_bytes = host.reserved_core_bytes().ok_or("host overflow")?;
-        let after_host = after_phase.checked_sub(host_bytes).ok_or("host budget")?;
-        let buffers =
-            ironleaf_cipher_cutover_candidate::CipherBufferReservation::try_reserve(after_host)
-                .map_err(|e| format!("{e:?}"))?;
-        let cipher_bytes = buffers.reserved_bytes().ok_or("cipher overflow")?;
-        let after_cipher = after_host
-            .checked_sub(cipher_bytes)
-            .ok_or("cipher budget")?;
-        let stages = AdmissionStageStorage::try_reserve(after_cipher).map_err(|_| {
-            admission_reservation_error(
-                64 * 1024,
-                after_phase,
-                0,
-                host_bytes,
-                cipher_bytes,
-                after_cipher,
-            )
-        })?;
-        let stage_bytes = stages.reserved_bytes().ok_or("stage overflow")?;
-        let phase_bytes = (64usize * 1024)
-            .checked_sub(after_phase)
-            .ok_or("phase budget")?;
-        let total = phase_bytes
-            .checked_add(host_bytes)
-            .and_then(|v| v.checked_add(cipher_bytes))
-            .and_then(|v| v.checked_add(stage_bytes))
-            .ok_or("total overflow")?;
+        let (phase,buffers,carrier): (session_pipeline::ConfigOnlyPhaseSlot<'static,'static>, _, AdmissionCarrier<'static>) = reserve_paired_storage()?;
+        let total=(65536usize-phase.remaining_core_bytes()).checked_add(buffers.reserved_bytes().ok_or("cipher overflow")?)
+            .and_then(|bytes| bytes.checked_add(carrier.reserved_bytes()?)).ok_or("total overflow")?;
         assert!(total <= 64 * 1024);
-        assert!(AdmissionStageStorage::try_reserve(0).is_err());
+        assert!(AdmissionCarrier::<'static>::try_reserve(0).is_err());
         let input = Box::new([3u8, 5]);
         let original = &*input as *const _;
         let retained = match reserve_before_input_split(input, || {
-            ironleaf_host::diagnostic_connection::VacantFencedCore::<Transport>::try_reserve(0)
+            AdmissionCarrier::<'static>::try_reserve(0)
                 .map_err(|_| ())
         }) {
             Err(input) => input,
@@ -2175,6 +2342,148 @@ mod admission_preparation_tests {
         };
         assert!(std::ptr::eq(pointer, &*retained));
         assert_eq!(*retained, [3, 5, 8]);
+        Ok(())
+    }
+
+    #[test]
+    fn vacant_insertion_capability_excludes_occupied_and_unreserved_places_without_drops() -> Result<(), String> {
+        use std::{cell::Cell, rc::Rc};
+        struct Custody { identity: Rc<()>, drops: Rc<Cell<usize>> }
+        impl Drop for Custody { fn drop(&mut self) { self.drops.set(self.drops.get()+1); } }
+        let drops = Rc::new(Cell::new(0));
+        let existing_id = Rc::new(());
+        let incoming_id = Rc::new(());
+        let existing = Custody { identity: existing_id.clone(), drops: drops.clone() };
+        let incoming = Custody { identity: incoming_id.clone(), drops: drops.clone() };
+        let mut values = Vec::new();
+        // A rejected token request never receives custody of either input.
+        assert!(VacantAdmissionPlace::vector(&mut values).is_none());
+        assert!(Rc::ptr_eq(&incoming.identity,&incoming_id));
+        values.try_reserve_exact(1).map_err(|e|e.to_string())?;
+        let capacity = values.capacity();
+        let place = VacantAdmissionPlace::vector(&mut values).ok_or("vacant vector refused")?;
+        place.insert(existing);
+        assert!(VacantAdmissionPlace::vector(&mut values).is_none());
+        assert!(Rc::ptr_eq(&values[0].identity,&existing_id));
+        assert!(Rc::ptr_eq(&incoming.identity,&incoming_id));
+        assert_eq!(values.capacity(),capacity);
+        assert_eq!(drops.get(),0);
+        let mut inline = None;
+        VacantAdmissionPlace::inline(&mut inline).ok_or("vacant inline refused")?.insert(incoming);
+        assert!(VacantAdmissionPlace::inline(&mut inline).is_none());
+        assert!(Rc::ptr_eq(&inline.as_ref().ok_or("lost incoming")?.identity,&incoming_id));
+        assert_eq!(drops.get(),0);
+        drop(values); assert_eq!(drops.get(),1);
+        drop(inline); assert_eq!(drops.get(),2);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_adapter_refuses_before_input_split_and_latches_first_error() -> Result<(), String> {
+        let (mut original, peer) = owned_admission_fixture()?;
+        let input = original.input.take().ok_or("missing actual input")?;
+        let address = input.stream.local_addr().map_err(|e|e.to_string())?;
+        let mut source = CallerOwnedAdmission::with_storage(input,ControlledAdmissionStorage { carrier:None });
+        assert_eq!(source.poll_step(None),OwnedAdmissionProgress::Refused);
+        let error = format!("{:?}",source.error());
+        assert!(error.contains("admission storage unavailable"));
+        assert_eq!(source.poll_step(None),OwnedAdmissionProgress::Refused);
+        assert_eq!(format!("{:?}",source.error()),error);
+        assert_eq!(source.retained_stage(),RetainedAdmissionStage::Input);
+        assert_eq!(source.input.as_ref().ok_or("lost actual input")?.stream.local_addr().map_err(|e|e.to_string())?,address);
+        assert!(source.phase.carrier.is_none());
+        drop(peer);
+        Ok(())
+    }
+
+    #[test]
+    fn controlled_missing_place_excludes_consumption_and_hello_place_survives_cancel() -> Result<(), String> {
+        let mut missing = ControlledAdmissionStorage::<'static> { carrier: None };
+        assert!(missing.vacant().is_none());
+        assert!(missing.take().is_none());
+        // Reuse actual native input; never manufacture a completed admission.
+        let (mut original, peer) = owned_admission_fixture()?;
+        let input = original.input.take().ok_or("missing original input")?;
+        let carrier = AdmissionCarrier::try_reserve(64*1024).map_err(|e|format!("{e:?}"))?;
+        let mut source = CallerOwnedAdmission::with_storage(input,ControlledAdmissionStorage { carrier:Some(carrier) });
+        assert_eq!(source.poll_step(None),OwnedAdmissionProgress::Pending);
+        assert_eq!(source.retained_stage(),RetainedAdmissionStage::Hello);
+        let before = source.phase.first().ok_or("missing Hello")? as *const AdmissionPhase;
+        assert!(source.phase.vacant().is_none());
+        assert_eq!(source.phase.first().ok_or("lost Hello")? as *const AdmissionPhase,before);
+        let stop = Cancellation::new(); stop.cancel();
+        assert_eq!(source.poll_step(Some(&stop)),OwnedAdmissionProgress::Refused);
+        let error = format!("{:?}",source.error());
+        assert_eq!(source.poll_step(None),OwnedAdmissionProgress::Refused);
+        assert_eq!(format!("{:?}",source.error()),error);
+        assert_eq!(source.phase.first().ok_or("lost cancelled Hello")? as *const AdmissionPhase,before);
+        drop(peer);
+        Ok(())
+    }
+
+    #[test]
+    fn paired_carrier_missing_duplicate_and_occupied_destination_refuse_without_owner_loss() -> Result<(), String> {
+        let carrier = AdmissionCarrier::<'static>::try_reserve(64 * 1024).map_err(|e| format!("{e:?}"))?;
+        let bytes = carrier.reserved_bytes();
+        let mut source = ControlledAdmissionStorage { carrier: Some(carrier) };
+        let mut destination = None;
+        // Storage-only fixture: no session/admission/authentication is manufactured.
+        transfer_completed_carrier(&mut source, &mut destination).map_err(|_| "first storage transfer")?;
+        assert!(source.carrier.is_none());
+        assert!(destination.is_some());
+        assert!(transfer_completed_carrier(&mut source, &mut destination).is_err());
+        let another = AdmissionCarrier::<'static>::try_reserve(64 * 1024).map_err(|e| format!("{e:?}"))?;
+        source.carrier = Some(another);
+        assert!(transfer_completed_carrier(&mut source, &mut destination).is_err());
+        assert_eq!(source.carrier.as_ref().and_then(AdmissionCarrier::reserved_bytes), bytes);
+        let retained = destination.take().ok_or("lost destination")?;
+        source.carrier = None;
+        assert!(transfer_completed_carrier(&mut source, &mut destination).is_err());
+        assert!(destination.is_none());
+        drop(retained);
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_carrier_install_refuses_repeatedly_and_keeps_actual_input() -> Result<(), String> {
+        let (mut original, peer) = owned_admission_fixture()?;
+        let input = original.input.take().ok_or("missing real input")?;
+        let address = input.stream.local_addr().map_err(|e|e.to_string())?;
+        let whole = input.whole_deadline;
+        let carrier = AdmissionCarrier::try_reserve(64*1024).map_err(|e|format!("{e:?}"))?;
+        let mut source = CallerOwnedAdmission::with_storage(input,ControlledAdmissionStorage { carrier:Some(carrier) });
+        let mut slot = session_pipeline::AdmissionSlot::new();
+        let (_receiver,arm) = crate::controlled_resident_loop::channel(whole);
+        for _ in 0..2 {
+            assert!(!slot.install_completed(CheckedAdmissionInstall { source:&mut source,arm:&arm,stop:None }));
+            assert!(source.phase.carrier.as_ref().is_some_and(AdmissionCarrier::is_stage));
+            assert!(source.phase.first().is_none());
+            assert_eq!(source.input.as_ref().ok_or("lost actual input")?.stream.local_addr().map_err(|e|e.to_string())?,address);
+        }
+        drop(peer);
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_carrier_admission_retains_original_unsplit_input_and_first_error() -> Result<(), String> {
+        // Reuse the existing real native/loopback fixture, without fabricating a completed owner.
+        // This test needs the same separately admitted native/loopback execution as that fixture.
+        let (mut original, peer) = owned_admission_fixture()?;
+        let input = original.input.take().ok_or("missing real input")?;
+        let address = input.stream.local_addr().map_err(|e| e.to_string())?;
+        let carrier = AdmissionCarrier::try_reserve(64 * 1024).map_err(|e| format!("{e:?}"))?;
+        let bytes = carrier.reserved_bytes();
+        let mut source = CallerOwnedAdmission::with_storage(input, ControlledAdmissionStorage { carrier: Some(carrier) });
+        let stop = Cancellation::new(); stop.cancel();
+        assert_eq!(source.poll_step(Some(&stop)), OwnedAdmissionProgress::Refused);
+        let error = format!("{:?}", source.error());
+        assert_eq!(source.poll_step(None), OwnedAdmissionProgress::Refused);
+        assert_eq!(format!("{:?}",source.error()),error);
+        assert!(source.take_completed(None).is_none());
+        assert_eq!(source.input.as_ref().ok_or("lost real input")?.stream.local_addr().map_err(|e|e.to_string())?,address);
+        assert_eq!(source.phase.carrier.as_ref().and_then(AdmissionCarrier::reserved_bytes),bytes);
+        assert_eq!(source.retained_stage(),RetainedAdmissionStage::Input);
+        drop(peer);
         Ok(())
     }
 
@@ -2456,6 +2765,7 @@ pub(crate) async fn run(
     };
     // Clone readonly witnesses before poll can fail closed and drop the transport.
     let Some(transport) = connection.transport() else {
+        session_pipeline::log_login_diagnostic(format_args!("stage=transport-missing category=unavailable"));
         *result_slot = Some(LaunchError::Runtime("transport missing"));
         let host = connection.detach_closed();
         let closed_slot = closed_slot.retain(session_pipeline::ClosedNativeCustody::new(
@@ -2471,6 +2781,7 @@ pub(crate) async fn run(
     // once from this exact transport and is never authentication evidence.
     let taken = transport.take_terminal_custody();
     if taken.is_none() {
+        session_pipeline::log_login_diagnostic(format_args!("stage=terminal-custody-missing category=unavailable"));
         *result_slot = Some(LaunchError::Runtime("native terminal custody unavailable"));
         let host = connection.detach_closed();
         let closed_slot = closed_slot.retain(session_pipeline::ClosedNativeCustody::new(

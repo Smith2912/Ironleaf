@@ -141,6 +141,17 @@ pub fn project_snapshot_section(
     {
         return Err(ProjectionError::InvalidLimits);
     }
+    project_sorted_snapshot_section(snapshot, map, base_y, limits, credits)
+}
+
+/// The renderer validates shape and its entry ceiling once for all sections.
+pub(crate) fn project_sorted_snapshot_section(
+    snapshot: &ironleaf_world::ChunkSnapshot,
+    map: &StateRegistryMap,
+    base_y: i32,
+    limits: ProjectionLimits,
+    credits: &mut ProjectionCredits,
+) -> Result<Vec<ProjectedStateId>, ProjectionError> {
     if limits.maximum_cells > SECTION_CELLS
         || limits.maximum_comparisons > MAXIMUM_PROJECTION_COMPARISONS
     {

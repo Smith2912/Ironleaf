@@ -113,8 +113,19 @@ pub fn assemble_resource_yard_with_policy(
     profile: MotionProfile,
     yard_policy: YardPolicy,
 ) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
-    let config = resource_yard_config_for(yard_policy)?;
-    let mut parts = host()?.into_motion_session_parts().map_err(show)?;
+    let bootstrap = stage_resource_yard(host()?, policy, profile, yard_policy, 0)?;
+    Ok((exchange()?, bootstrap))
+}
+
+pub(super) fn stage_resource_yard(
+    host: SliceHost,
+    policy: ironleaf_session_policy::SessionPolicy,
+    profile: MotionProfile,
+    yard_policy: YardPolicy,
+    seed: i64,
+) -> Result<CandidateBootstrap, String> {
+    let config = resource_yard_config_for(yard_policy)?.for_full_depth_region(host.editor());
+    let mut parts = host.into_motion_session_parts().map_err(show)?;
     // Fresh construction only: retain the original eight starter units while
     // choosing the qualified material capacity before deriving source budgets.
     // This path never upgrades a saved profile or creates a resume ledger.
@@ -155,20 +166,19 @@ pub fn assemble_resource_yard_with_policy(
         .map_err(show)?
         .with_policy(policy)
         .map_err(show)?;
-    let bootstrap = CandidateBootstrap::new_resource_motion(
+    CandidateBootstrap::new_resource_motion(
         host,
         yard_mapping(),
         tool(),
         BootstrapSpec {
             player_id: 1,
-            seed: 0,
+            seed,
             sea_level: 63,
         },
         limits(),
         &mut budget(),
     )
-    .map_err(show)?;
-    Ok((exchange()?, bootstrap))
+    .map_err(show)
 }
 pub(super) fn bootstrap_from_resource_yard_session(
     saved: &ironleaf_host::session_custody::SessionCustody,

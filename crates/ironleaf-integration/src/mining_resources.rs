@@ -10,8 +10,6 @@ use ironleaf_sim::{
 };
 use ironleaf_world::{SnapshotCaptureError, chunk_position};
 
-const MAXIMUM_WORLD_ENTRIES: usize = 4096;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MiningResourceProfile {
     material: BlockState,
@@ -53,6 +51,22 @@ impl MiningResourceProfile {
     }
     pub fn tool_durability(self) -> u32 {
         self.tool_durability
+    }
+
+    /// Bind a generated regional block to the same finite resource owner.
+    pub(crate) fn for_region_target(self, editor: &ChunkEditor, state: BlockState) -> Self {
+        use crate::normal_region::{GRASS, STONE, SURFACE};
+        if self.material == SURFACE
+            && editor.entry_ceiling() == crate::edit_owner::FULL_DEPTH_REGION_ENTRIES
+            && matches!(state, GRASS | STONE)
+        {
+            Self {
+                material: state,
+                ..self
+            }
+        } else {
+            self
+        }
     }
 }
 
@@ -145,16 +159,29 @@ fn actual(
     if view.editor.default_state() == profile.material {
         return Err(MiningResourceError::DefaultMaterial);
     }
-    let world = view
+    let mut world = view
         .editor
-        .count_state_entries(profile.material, MAXIMUM_WORLD_ENTRIES)
+        .count_state_entries(profile.material, view.editor.entry_ceiling())
         .map_err(MiningResourceError::World)?;
+    // A native stone block can become one cobblestone item, and grass
+    // removal spends one terrain unit. This scope has no saved-world route.
+    for state in [crate::normal_region::STONE, crate::normal_region::GRASS] {
+        if profile.for_region_target(view.editor, state) != profile {
+            let count = view
+                .editor
+                .count_state_entries(state, view.editor.entry_ceiling())
+                .map_err(MiningResourceError::World)?;
+            world = world
+                .checked_add(count)
+                .ok_or(MiningResourceError::ArithmeticOverflow)?;
+        }
+    }
     let mut result = ActualResources {
         material: u64::try_from(world).map_err(|_| MiningResourceError::ArithmeticOverflow)?,
         ..ActualResources::default()
     };
     for item in view.ground {
-        if chunk_position(item.position) != view.editor.position() {
+        if !view.editor.contains_chunk(chunk_position(item.position)) {
             return Err(MiningResourceError::GroundChunk);
         }
     }

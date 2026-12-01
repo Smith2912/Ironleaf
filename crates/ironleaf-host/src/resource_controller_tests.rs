@@ -70,6 +70,9 @@ fn config() -> Result<ResourceModeConfig, String> {
     .map_err(show)
 }
 fn host(tool: bool, drop: bool) -> Result<SliceHost, String> {
+    host_with_motion(tool, drop, physics()?)
+}
+fn host_with_motion(tool: bool, drop: bool, profile: MotionProfile) -> Result<SliceHost, String> {
     let mut entries = Vec::new();
     for x in 0..16 {
         for z in 0..16 {
@@ -87,6 +90,15 @@ fn host(tool: bool, drop: bool) -> Result<SliceHost, String> {
         512,
     )
     .map_err(show)?;
+    resource_host_from_editor(tool, drop, profile, editor)
+}
+
+fn resource_host_from_editor(
+    tool: bool,
+    drop: bool,
+    profile: MotionProfile,
+    editor: ChunkEditor,
+) -> Result<SliceHost, String> {
     let mut inventory = Inventory::new(41, 41, 8).map_err(show)?;
     for (slot, count) in [(0, 4), (1, 2), (36, 1), (40, 1)] {
         inventory
@@ -139,7 +151,7 @@ fn host(tool: bool, drop: bool) -> Result<SliceHost, String> {
         },
         CONTEXT,
         config,
-        Some((physics()?, 0)),
+        Some((profile, 0)),
     )
     .map_err(show)
 }
@@ -161,6 +173,282 @@ fn send(
         .map_err(GameplaySliceError::Gameplay)?;
     owner.trusted_payload(value.id(), payload.as_bytes())
 }
+#[test]
+fn resource_hotbar_scroll_updates_mining_without_stale_client_echoes() -> Result<(), String> {
+    let mut owner = owner()?;
+    for slot in [1_u8, 8, 0, 2, 7, 0] {
+        let result = send(&mut owner, ServerboundGameplay::SelectedSlot(i16::from(slot)))
+            .map_err(show)?;
+        assert!(matches!(result, GameplayReport::Selected(value) if value == slot));
+        assert_eq!(owner.selected(), slot);
+        assert_eq!(progress(&owner)?.selected_slot(), slot);
+        assert_eq!(owner.queued_outputs(), 0);
+    }
+    assert!(matches!(
+        owner.trusted_payload(ServerboundGameplay::SelectedSlot(0).id(), &[0, 9]),
+        Err(GameplaySliceError::Gameplay(gameplay::GameplayError::InvalidSlot(9)))
+    ));
+    assert_eq!(owner.selected(), 0);
+    assert_eq!(progress(&owner)?.selected_slot(), 0);
+    Ok(())
+}
+
+#[test]
+fn resource_jump_accepts_the_first_ascent_on_either_side_of_its_input() -> Result<(), String> {
+    let impulse = 0.41999998688697815;
+    let profile = MotionProfile::new(impulse, 0.08, 0.9800000190734863, 4.0).map_err(show)?;
+    for (position_first, queued_ground, request_jump) in
+        [(false, false, true), (true, false, true), (true, true, true), (true, false, false)]
+    {
+        let mut owner = GameplaySlice::new_resource_hand_motion(
+            host_with_motion(false, false, profile)?,
+            mapping(),
+            limits(),
+        )
+        .map_err(show)?;
+        drain(&mut owner);
+        let initial = owner.host().motion_snapshot().ok_or("motion")?;
+        assert!(initial.grounded);
+        let mut ascent = initial.position;
+        ascent[1] += impulse;
+        let movement = |position| {
+            ServerboundGameplay::Move(gameplay::Movement {
+                position: Some(position),
+                rotation: None,
+                flags: 0,
+            })
+        };
+        if queued_ground {
+            send(&mut owner, movement(initial.position)).map_err(show)?;
+        }
+        if !position_first {
+            owner.trusted_ground_input(0x10).map_err(show)?;
+        }
+        assert!(matches!(
+            send(&mut owner, movement(ascent)).map_err(show)?,
+            GameplayReport::MotionQueued { .. }
+        ));
+        if position_first && request_jump {
+            owner.trusted_ground_input(0x10).map_err(show)?;
+        }
+        assert_eq!(owner.ground_tick(), 0);
+        assert_eq!(owner.host().motion_snapshot().ok_or("motion")?.position, initial.position);
+        if queued_ground {
+            assert!(tick(&mut owner)?.is_empty());
+            assert_eq!(owner.host().motion_snapshot().ok_or("motion")?.position, initial.position);
+        }
+        let outputs = tick(&mut owner)?;
+        let after = owner.host().motion_snapshot().ok_or("motion")?;
+        if request_jump {
+            assert!(outputs.is_empty());
+            assert!(owner.pending_teleport().is_none());
+            assert_eq!(owner.ground_tick(), if queued_ground { 2 } else { 1 });
+            assert_eq!(after.position, ascent);
+            assert!(!after.grounded);
+        } else {
+            assert_eq!(owner.last_movement_refusal(), Some(MovementRefusal::GroundHeight));
+            assert!(owner.pending_teleport().is_some());
+            assert_eq!(owner.ground_tick(), 0);
+            assert_eq!(after, initial);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn resource_sprint_jump_accepts_early_report_of_last_floor_without_landing() -> Result<(), String> {
+    let profile = MotionProfile::new(0.41999998688697815, 0.08, 0.9800000190734863, 4.0)
+        .map_err(show)?;
+    for (offset, release_jump, supported) in [
+        (0.0, false, true),
+        (f64::EPSILON, true, true),
+        (-f64::EPSILON, true, true),
+        (-0.125, false, false),
+    ] {
+        let mut owner = GameplaySlice::new_resource_hand_motion(
+            host_with_motion(false, false, profile)?,
+            mapping(),
+            limits(),
+        )
+        .map_err(show)?;
+        drain(&mut owner);
+        let floor = owner.host().motion_snapshot().ok_or("motion")?.position[1];
+        owner.trusted_ground_input(0x50).map_err(show)?;
+        for _ in 0..8 {
+            assert!(tick(&mut owner)?.is_empty());
+        }
+        if release_jump {
+            owner.trusted_ground_input(0x40).map_err(show)?;
+        }
+        let descending = owner.host().motion_snapshot().ok_or("motion")?;
+        assert!((descending.position[1] - floor - 1.0244240882136801).abs() < 1e-9);
+        assert!(descending.vertical_velocity < 0.0 && !descending.grounded);
+        assert!(!owner.matches_supported_landing(
+            [16.5, floor, descending.position[2]],
+            descending.controls,
+        ));
+        let target = [descending.position[0] + 0.2, floor + offset, descending.position[2]];
+        let received = send(
+            &mut owner,
+            ServerboundGameplay::Move(gameplay::Movement {
+                position: Some(target),
+                rotation: None,
+                flags: 1,
+            }),
+        )
+        .map_err(show)?;
+        assert_eq!(owner.ground_tick(), 8);
+        assert_eq!(owner.host().motion_snapshot(), Some(descending));
+        if !supported {
+            assert!(owner.pending_teleport().is_some());
+            assert_eq!(owner.last_movement_refusal(), Some(MovementRefusal::GroundHeight));
+            continue;
+        }
+        assert!(matches!(received, GameplayReport::MotionQueued { .. }));
+        assert!(tick(&mut owner)?.is_empty());
+        let advanced = owner.host().motion_snapshot().ok_or("motion")?;
+        assert_eq!(owner.ground_tick(), 9);
+        assert_eq!(advanced.position[0], target[0]);
+        assert!((advanced.position[1] - floor - 0.7967356006686922).abs() < 1e-9);
+        assert!(!advanced.grounded);
+        assert!(owner.pending_teleport().is_none());
+        for _ in 0..3 {
+            assert!(tick(&mut owner)?.is_empty());
+        }
+        let landed = owner.host().motion_snapshot().ok_or("motion")?;
+        assert_eq!(owner.ground_tick(), 12);
+        assert_eq!(landed.position[1], floor);
+        assert!(landed.grounded);
+        assert!(owner.pending_teleport().is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn resource_vegetation_is_passable_and_cannot_supply_jump_support() -> Result<(), String> {
+    use ironleaf_integration::normal_region::{AIR, GRASS, SHORT_GRASS};
+    let center = ChunkPos { x: 0, z: 0 };
+    let chunks = (-1..=1).flat_map(|z| (-1..=1).map(move |x| ChunkPos { x, z }));
+    let editor = ChunkEditor::new_disposable_region(
+        center,
+        chunks
+            .map(|position| ChunkSnapshot {
+                position,
+                default_state: AIR,
+                entries: if position == center {
+                    vec![
+                        (LocalBlockPos { x: 8, y: 0, z: 8 }, GRASS),
+                        (LocalBlockPos { x: 9, y: 0, z: 8 }, GRASS),
+                        (LocalBlockPos { x: 9, y: 1, z: 8 }, SHORT_GRASS),
+                        (LocalBlockPos { x: 11, y: 0, z: 8 }, SHORT_GRASS),
+                    ]
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect(),
+        512,
+    )
+    .map_err(show)?;
+    let impulse = 0.41999998688697815;
+    let profile = MotionProfile::new(impulse, 0.08, 0.9800000190734863, 4.0).map_err(show)?;
+    let mut owner = GameplaySlice::new_resource_hand_motion(
+        resource_host_from_editor(false, false, profile, editor)?,
+        mapping(),
+        limits(),
+    )
+    .map_err(show)?;
+    drain(&mut owner);
+    owner.trusted_ground_input(0x50).map_err(show)?;
+    for _ in 0..11 {
+        assert!(tick(&mut owner)?.is_empty());
+    }
+    let controls = owner.host().motion_snapshot().ok_or("motion")?.controls;
+    assert!(owner.matches_supported_landing([9.1, 1.0, 8.5], controls));
+    assert!(!owner.matches_supported_landing([11.5, 1.0, 8.5], controls));
+    let actor = owner.host().actor().map_err(show)?.revision;
+    assert!(owner.can_defer_repeat_jump([8.9, 1.0 + impulse, 8.5], controls, (actor, 0), 12));
+    Ok(())
+}
+
+#[test]
+fn resource_sprint_repeat_keeps_early_ascent_queued_through_landing() -> Result<(), String> {
+    let impulse = 0.41999998688697815;
+    let drag = 0.9800000190734863;
+    let profile = MotionProfile::new(impulse, 0.08, drag, 4.0).map_err(show)?;
+    for (offset, held, queued) in
+        [(0.0, true, true), (0.125, true, true), (0.0, false, true), (0.0, true, false)]
+    {
+        let mut owner = GameplaySlice::new_resource_hand_motion(
+            host_with_motion(false, false, profile)?,
+            mapping(),
+            limits(),
+        )
+        .map_err(show)?;
+        drain(&mut owner);
+        let [x, floor, z] = owner.host().position();
+        owner.trusted_ground_input(0x50).map_err(show)?;
+        for _ in 0..10 {
+            assert!(tick(&mut owner)?.is_empty());
+        }
+        let penultimate_y = owner.host().position()[1];
+        if !held {
+            owner.trusted_ground_input(0x40).map_err(show)?;
+        }
+        let first = [x - 0.4, floor + impulse + offset, z];
+        let second = [x - 0.6, floor + impulse + (impulse - 0.08) * drag, z];
+        let queue = |owner: &mut GameplaySlice, target| -> Result<(), String> {
+            let received = send(
+                owner,
+                ServerboundGameplay::Move(gameplay::Movement {
+                    position: Some(target),
+                    rotation: None,
+                    flags: 0,
+                }),
+            )
+            .map_err(show)?;
+            assert!(matches!(received, GameplayReport::MotionQueued { .. }));
+            Ok(())
+        };
+        queue(&mut owner, [x - 0.2, penultimate_y, z])?;
+        if queued {
+            queue(&mut owner, first)?;
+            queue(&mut owner, second)?;
+        }
+        assert!(tick(&mut owner)?.is_empty());
+        let descending = owner.host().motion_snapshot().ok_or("motion")?;
+        assert_eq!(owner.ground_tick(), 11);
+        assert_eq!(((first[1] - offset - descending.position[1]) * 1000.0).round(), 299.0);
+        if !queued {
+            queue(&mut owner, first)?;
+            queue(&mut owner, second)?;
+        }
+        let landing_output = tick(&mut owner)?;
+        if offset != 0.0 || !held {
+            assert!(owner.pending_teleport().is_some());
+            assert_eq!(owner.last_movement_refusal(), Some(MovementRefusal::GroundHeight));
+            assert_eq!(owner.ground_tick(), 11);
+            continue;
+        }
+        assert!(landing_output.is_empty());
+        assert!(owner.pending_teleport().is_none());
+        let landed = owner.host().motion_snapshot().ok_or("landing")?;
+        assert_eq!(owner.ground_tick(), 12);
+        assert_eq!(landed.position, [x - 0.2, floor, z]);
+        assert!(landed.grounded);
+        for target in [first, second] {
+            assert!(tick(&mut owner)?.is_empty());
+            assert!(owner.pending_teleport().is_none());
+            let airborne = owner.host().motion_snapshot().ok_or("ascent")?;
+            assert_eq!(airborne.position[0], target[0]);
+            assert!((airborne.position[1] - target[1]).abs() < 1e-9);
+            assert!(!airborne.grounded);
+        }
+        assert_eq!(owner.ground_tick(), 14);
+    }
+    Ok(())
+}
+
 fn action(status: u8, sequence: i32) -> Result<ServerboundGameplay, String> {
     Ok(ServerboundGameplay::Action(gameplay::PlayerAction {
         action: status,

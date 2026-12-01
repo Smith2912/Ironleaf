@@ -20,6 +20,40 @@ use ironleaf_sim::{
     inventory::PreparedInventoryRevision,
 };
 
+fn terrain_timing(state: BlockState) -> Result<MiningTiming, FractionalError> {
+    use crate::mining_rates::{CobblestoneTool, MiningInterval, grass_block_hand_rate, stone_rate};
+    let timing = |grounded| {
+        let (hand, tool) = if state == crate::normal_region::GRASS {
+            let rate = grass_block_hand_rate(grounded);
+            (rate, rate)
+        } else {
+            (
+                stone_rate(CobblestoneTool::Hand, grounded),
+                stone_rate(CobblestoneTool::StonePickaxe, grounded),
+            )
+        };
+        let intervals = |rate: Result<crate::mining_rates::MiningRate, _>| {
+            rate.and_then(|rate| rate.intervals(1000))
+                .map_err(|_| FractionalError::InvalidStarter)
+        };
+        let delta = |interval| match interval {
+            MiningInterval::Reached {
+                start_tick_delta, ..
+            } => Ok(start_tick_delta),
+            _ => Err(FractionalError::InvalidStarter),
+        };
+        let (hand, tool) = (intervals(hand)?, intervals(tool)?);
+        let ready = MiningTiming::new(delta(hand.stop_acceptance)?, delta(tool.stop_acceptance)?)
+            .map_err(|_| FractionalError::InvalidStarter)?;
+        ready
+            .with_delayed_completion(delta(hand.full)?, delta(tool.full)?)
+            .map_err(|_| FractionalError::InvalidStarter)
+    };
+    timing(true)?
+        .with_airborne_timing(timing(false)?)
+        .map_err(|_| FractionalError::InvalidStarter)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResourceModeConfig {
     profile: MiningResourceProfile,
@@ -64,6 +98,14 @@ impl ResourceModeConfig {
     }
     pub fn harvest(self) -> HarvestPolicy {
         self.harvest
+    }
+
+    /// Use the expanded staging allowance only with its disposable editor.
+    pub fn for_full_depth_region(mut self, editor: &ChunkEditor) -> Self {
+        if editor.entry_ceiling() == crate::edit_owner::FULL_DEPTH_REGION_ENTRIES {
+            self.harvest.maximum_staged_entries = editor.entry_ceiling();
+        }
+        self
     }
 }
 #[derive(Debug)]
@@ -172,6 +214,9 @@ impl FractionalSurvival {
         config: ResourceModeConfig,
         motion: Option<(MotionProfile, u64)>,
     ) -> Result<Self, FractionalError> {
+        if config.harvest.maximum_staged_entries > parts.editor.entry_ceiling() {
+            return Err(FractionalError::InvalidStarter);
+        }
         let saved = parts
             .resources
             .as_ref()
@@ -291,8 +336,19 @@ impl FractionalSurvival {
         }
         let revision = self.actor().map_err(FractionalError::Actor)?.revision;
         self.target(revision, self.editor.revision(), target)?;
-        progress
-            .prepare_start_in_motion(
+        let grounded = self
+            .motion_snapshot()
+            .is_none_or(|snapshot| snapshot.grounded);
+        let state = self
+            .editor
+            .block(target)
+            .map_err(|_| FractionalError::Boundary)?;
+        let profile = resource
+            .config
+            .profile
+            .for_region_target(&self.editor, state);
+        let prepared = if profile != resource.config.profile {
+            progress.prepare_bound_start_in_motion(
                 sequence,
                 target,
                 &self.actors,
@@ -300,12 +356,26 @@ impl FractionalSurvival {
                 &self.editor,
                 &resource.ground,
                 self.context,
-                self.motion_snapshot()
-                    .is_none_or(|snapshot| snapshot.grounded),
+                profile,
+                terrain_timing(state)?,
+                false,
+                grounded,
             )
-            .map_err(|value| {
-                FractionalError::Harvest(crate::mining_harvest::HarvestError::Sequence(value))
-            })
+        } else {
+            progress.prepare_start_in_motion(
+                sequence,
+                target,
+                &self.actors,
+                self.handle,
+                &self.editor,
+                &resource.ground,
+                self.context,
+                grounded,
+            )
+        };
+        prepared.map_err(|value| {
+            FractionalError::Harvest(crate::mining_harvest::HarvestError::Sequence(value))
+        })
     }
     pub fn prepare_mining_cancel<'a>(
         &mut self,
@@ -511,6 +581,11 @@ impl FractionalSurvival {
         .map_err(|value| {
             FractionalError::Harvest(crate::mining_harvest::HarvestError::Pickup(value))
         })?;
+        let policy = if self.editor.is_disposable_region() {
+            policy.with_region()
+        } else {
+            policy
+        };
         let resource_revision = resource.ledger.revision();
         let pickup = prepare_accounted_pickup(
             &mut self.actors,

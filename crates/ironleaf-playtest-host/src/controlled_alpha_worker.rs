@@ -5,7 +5,7 @@ use crate::{
     controlled_resident_loop::{ConfigOnlyPreAuthCapsule, ConfigOnlyResultSlot},
     launch::LaunchError,
     session_loop::{
-        self, CallerOwnedAdmission, OwnedAdmissionProgress, PairedControlledPreparation,
+        self, ControlledCallerAdmission, OwnedAdmissionProgress, PairedControlledPreparation,
     },
     session_pipeline::{
         AdmissionSlot, BoundedEncryptedTransport, ConfigAckOutcome, ControlledSocketInput,
@@ -31,7 +31,7 @@ pub(crate) enum ControlledWorkerPreparation<'a, 'r> {
 /// External admission slot and resident must outlive any returned custody.
 #[must_use = "worker custody remains unresolved on drop"]
 pub(crate) struct ControlledAlphaWorker<'a, 'r> {
-    admission: CallerOwnedAdmission,
+    admission: ControlledCallerAdmission<'a>,
     capsule: ConfigOnlyPreAuthCapsule<'a, 'r>,
 }
 impl<'a, 'r> ControlledAlphaWorker<'a, 'r> {

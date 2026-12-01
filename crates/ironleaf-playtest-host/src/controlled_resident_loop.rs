@@ -362,7 +362,7 @@ pub(crate) use crate::session_loop::ConfigOnlyPreAuthCapsule;
 /// the admission owner remains borrowed by the actual transport in `core`.
 #[must_use = "configuration and native terminal custody remain unresolved"]
 pub struct ConfigOnlyPreattached<'r, T: ironleaf_java::driver::BoundedTransport> {
-    pub(crate) core: ironleaf_host::diagnostic_connection::ConfigurationOnly<T>,
+    pub(crate) core: crate::session_pipeline::ConfigCore<T>,
     pub(crate) native: crate::session_pipeline::TakenNativeCustody,
     pub(crate) arm: ReleaseArm,
     pub(crate) resident: &'r mut ResidentSurvivalSession,
@@ -436,7 +436,7 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T>
         if state.poll_error.is_some() {
             return RetainedConfigPoll::Faulted;
         }
-        if !state.native.matches_configuration(&state.core)
+        if !state.native.matches_config_core(&state.core)
             || !state.native.matches_resident(state.resident)
             || !state.resident.matches_reserved_release_arm(&state.arm)
             || !receiver.matches_arm(&state.arm)
@@ -462,6 +462,13 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T>
             _ => None,
         }
     }
+    /// Observe a retained preparation refusal without taking transport or terminal custody.
+    pub fn host_preparation_error(&self) -> Option<&ironleaf_host::diagnostic_connection::DiagnosticError> {
+        match self.slot.as_ref() {
+            Some(crate::session_pipeline::ConfigOnlyPhase::HostBuildFailed(failure)) => Some(failure.host.error()),
+            _ => None,
+        }
+    }
     /// Only a prepared core with matching retained identities may be cancelled.
     /// A failure, missing or duplicate receiver remains held and unchanged.
     pub fn cancel_unattached(&mut self) -> bool {
@@ -478,7 +485,7 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T>
         let Some(state) = storage.get_mut() else {
             return false;
         };
-        if !state.native.matches_configuration(&state.core)
+        if !state.native.matches_config_core(&state.core)
             || !state.native.matches_resident(state.resident)
             || !state.resident.matches_reserved_release_arm(&state.arm)
             || !receiver.matches_arm(&state.arm)

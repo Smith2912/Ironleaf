@@ -852,7 +852,7 @@ impl FractionalSurvival {
         } else {
             InventoryLayout::player_storage()
         };
-        check_survival_boundary(editor.position(), context, actor.position)
+        check_editor_boundary(&editor, context, actor.position)
             .map_err(|_| FractionalError::Boundary)?;
         let offset = if centered { 0.5 } else { 0.0 };
         let legacy_position = [
@@ -1275,7 +1275,7 @@ impl FractionalSurvival {
             y: self.ground_y,
             z: p[2].floor() as i32,
         };
-        check_survival_boundary(self.editor.position(), self.context, cell)
+        check_editor_boundary(&self.editor, self.context, cell)
             .map_err(|_| FractionalError::Boundary)?;
         Ok(cell)
     }
@@ -1305,11 +1305,14 @@ impl FractionalSurvival {
             .editor
             .block(below)
             .map_err(|_| FractionalError::Boundary)?;
-        if !self
-            .controlled
-            .as_ref()
-            .map_or(support == self.fill, |value| value.profile().solid(support))
-        {
+        if !self.controlled.as_ref().map_or_else(
+            || {
+                support == self.fill
+                    || (self.editor.is_disposable_region()
+                        && crate::normal_region::protected_terrain_state_id(support).is_some())
+            },
+            |value| value.profile().solid(support),
+        ) {
             return Err(FractionalError::Unsupported);
         }
         Ok(())
@@ -1387,7 +1390,7 @@ impl FractionalSurvival {
         if self.editor.revision() != expected_world {
             return Err(FractionalError::StaleWorld);
         }
-        check_survival_boundary(self.editor.position(), self.context, p)
+        check_editor_boundary(&self.editor, self.context, p)
             .map_err(|_| FractionalError::Boundary)?;
         if !fractional_target_in_reach(self.position, p) {
             return Err(FractionalError::Reach);
@@ -1585,9 +1588,25 @@ pub(crate) fn motion_cell(
         y: position[1].floor() as i32,
         z: position[2].floor() as i32,
     };
-    check_survival_boundary(editor.position(), context, cell)
-        .map_err(|_| FractionalError::Boundary)?;
+    check_editor_boundary(editor, context, cell).map_err(|_| FractionalError::Boundary)?;
     Ok(cell)
+}
+
+pub(crate) fn check_editor_boundary(
+    editor: &ChunkEditor,
+    context: FlatContext,
+    cell: BlockPos,
+) -> Result<(), crate::survival_slice::SurvivalSliceError> {
+    let chunk = if editor.is_disposable_region() {
+        let chunk = ironleaf_world::chunk_position(cell);
+        if !editor.contains_chunk(chunk) {
+            return Err(crate::survival_slice::SurvivalSliceError::OutsideChunk);
+        }
+        chunk
+    } else {
+        editor.position()
+    };
+    check_survival_boundary(chunk, context, cell)
 }
 
 /// Reuse the original controlled collision classifier for an owner-bound
@@ -1601,7 +1620,9 @@ pub(crate) fn shared_controlled_occupancy(
     controlled::controlled_occupancy(editor, context, profile, cell)
 }
 
-fn motion_occupancy(
+/// The same bounded legacy/preview collision query used by authoritative steps.
+/// An absent, out-of-height, or unsupported cell is unavailable.
+pub fn motion_occupancy(
     editor: &ChunkEditor,
     context: FlatContext,
     fill: BlockState,
@@ -1613,6 +1634,13 @@ fn motion_occupancy(
     match editor.block(cell).ok()? {
         state if state == editor.default_state() => Some(false),
         state if state == fill => Some(true),
+        crate::normal_region::SHORT_GRASS if editor.is_disposable_region() => Some(false),
+        state
+            if editor.is_disposable_region()
+                && crate::normal_region::protected_terrain_state_id(state).is_some() =>
+        {
+            Some(true)
+        }
         _ => None,
     }
 }
@@ -1628,4 +1656,61 @@ fn motion_occupancy_policy(
         Some(profile) => controlled::controlled_occupancy(editor, context, profile, cell),
         None => motion_occupancy(editor, context, fill, cell),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn vegetation_collision_keeps_short_grass_passable_across_the_seam() -> Result<(), String> {
+    use crate::normal_region::{AIR, GRASS, OAK_LEAVES, OAK_LOG, SHORT_GRASS, SURFACE};
+    use ironleaf_model::ChunkPos;
+    use ironleaf_world::{ChunkSnapshot, local_position};
+    let show = |error: &dyn std::fmt::Debug| format!("{error:?}");
+    let center = ChunkPos { x: 0, z: 0 };
+    let floor = (14..=18).map(|x| (BlockPos { x, y: 0, z: 8 }, GRASS));
+    let log = BlockPos { x: 18, y: 1, z: 8 };
+    let leaves = BlockPos { x: 17, y: 2, z: 8 };
+    let grass = BlockPos { x: 16, y: 1, z: 8 };
+    let cells: Vec<_> = floor
+        .chain([(log, OAK_LOG), (leaves, OAK_LEAVES), (grass, SHORT_GRASS)])
+        .collect();
+    let snapshots = (-1..=1)
+        .flat_map(|z| (-1..=1).map(move |x| ChunkPos { x, z }))
+        .map(|position| ChunkSnapshot {
+            position,
+            default_state: AIR,
+            entries: cells
+                .iter()
+                .filter(|(pos, _)| ironleaf_world::chunk_position(*pos) == position)
+                .map(|&(pos, state)| (local_position(pos), state))
+                .collect(),
+        })
+        .collect();
+    let editor = ChunkEditor::new_disposable_region(center, snapshots, 16).map_err(|e| show(&e))?;
+    let context = FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    };
+    let occupies = |pos| motion_occupancy(&editor, context, SURFACE, pos);
+    assert_eq!(occupies(grass), Some(false));
+    assert_eq!(occupies(log), Some(true));
+    assert_eq!(occupies(leaves), Some(true));
+    let profile = MotionProfile::new(0.42, 0.08, 0.98, 4.0).map_err(|e| show(&e))?;
+    let mut player =
+        PlayerMotionState::new(profile, [15.5, 1.0, 8.5], 0, occupies).map_err(|e| show(&e))?;
+    for tick in 1..=6 {
+        player
+            .prepare_step(tick, [0.3, 0.0], 256, occupies)
+            .map_err(|e| show(&e))?
+            .commit();
+    }
+    let position = player.snapshot().position;
+    assert!(position[0] > 16.5, "short grass stopped the player");
+    assert!(
+        position[0] <= 16.7 + f64::EPSILON * 16.0,
+        "leaves did not block the player"
+    );
+    assert_eq!(position[1], 1.0);
+    Ok(())
 }

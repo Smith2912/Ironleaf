@@ -232,3 +232,20 @@ fn blend(alpha: f32, first: f32, second: f32) -> f32 {
     let scaled = alpha * difference;
     first + scaled
 }
+
+impl PerlinNoise {
+    /// One point of the unsmeared volume arithmetic, not the scalar dot path.
+    /// Pure corner lookups can be recomputed without changing float grouping.
+    pub(crate) fn sample_unsmeared_volume_point(&self, point: [f64; 3]) -> Result<f32, NoiseError> {
+        admit(point)?;
+        let mut cell = [0_i32; 3];
+        let mut fraction = [0.0_f32; 3];
+        for axis in 0..3 {
+            let shifted = normal_wrap(point[axis]) + self.offsets[axis];
+            let floor = shifted.floor();
+            cell[axis] = floor as i32;
+            fraction[axis] = (shifted - floor) as f32;
+        }
+        Ok(self.sample_cell(cell, fraction, fraction[1], true))
+    }
+}

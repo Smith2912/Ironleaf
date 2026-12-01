@@ -29,7 +29,9 @@ use ironleaf_java::{
 use ironleaf_model::BlockPos;
 #[cfg(test)]
 use ironleaf_model::BlockState;
-use ironleaf_sim::ground_locomotion::{GroundControls, GroundMotionError, GroundMotionState};
+use ironleaf_sim::ground_locomotion::{
+    GroundControls, GroundMotionError, GroundMotionState, resolve_full_block_motion,
+};
 #[cfg(test)]
 use ironleaf_sim::inventory::Inventory;
 #[cfg(test)]
@@ -546,6 +548,10 @@ impl GameplaySlice {
     }
 }
 impl<A: SessionAuthority> GameplaySlice<A> {
+    pub(crate) fn world_center(&self) -> ironleaf_model::ChunkPos {
+        self.host.editor().position()
+    }
+
     /// Trusted lower composition only. All external IDs remain explicit
     /// declarations; the native factory must separately qualify its bindings.
     pub fn new_controlled_motion(
@@ -995,6 +1001,13 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                         .prepare_motion_controls(controls)
                         .map_err(authority_motion)?
                         .commit();
+                    if controls.jump_requested
+                        && self.controlled.is_none()
+                        && self.host.resource_config().is_some()
+                        && let Some(profile) = self.host.motion_profile()
+                    {
+                        owner.pair_jump_input(profile.jump_impulse());
+                    }
                     owner.remember(MotionStamp {
                         snapshot: report.snapshot,
                         tick: report.tick,
@@ -1283,6 +1296,121 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             }
         }
     }
+    fn matches_supported_landing(&self, target: [f64; 3], controls: GroundControls) -> bool {
+        if self.controlled.is_some() || self.host.resource_config().is_none() {
+            return false;
+        }
+        let Locomotion::Motion(ingress) = &self.locomotion else {
+            return false;
+        };
+        let Some(floor) = ingress.matching_jump_floor(target[1]) else {
+            return false;
+        };
+        // Contact needs the exact trusted floor. A peer report that matched
+        // within the input tolerance may still sit slightly above or below it.
+        let footprint = [target[0], floor, target[2]];
+        resolve_full_block_motion(footprint, [0.0; 3], controls, 64, |cell| {
+            ironleaf_integration::fractional_survival::motion_occupancy(
+                self.host.editor(),
+                self.host.context(),
+                self.host.fill_state(),
+                cell,
+            )
+        })
+        .is_ok_and(|geometry| geometry.grounded)
+    }
+    fn can_defer_repeat_jump(
+        &mut self,
+        target: [f64; 3],
+        controls: GroundControls,
+        (actor_revision, world_revision): (u64, u64),
+        next_tick: u64,
+    ) -> bool {
+        if self.controlled.is_some()
+            || self.host.resource_config().is_none()
+            || !controls.jump_requested
+        {
+            return false;
+        }
+        let Some(profile) = self.host.motion_profile() else {
+            return false;
+        };
+        let Locomotion::Motion(ingress) = &self.locomotion else {
+            return false;
+        };
+        let impulse = profile.jump_impulse();
+        let Some(floor) = ingress.matching_jump_floor(target[1] - impulse) else {
+            return false;
+        };
+        // A held-hop sample can arrive up to two earned steps before landing.
+        // Only the live tick path commits time; this prediction leaves the
+        // pending horizontal intent in the queue for the actual next jump.
+        let Ok(mut landing) = self
+            .host
+            .prepare_ordered_motion_step(
+                actor_revision,
+                world_revision,
+                next_tick,
+                [0.0; 2],
+                256,
+                controls,
+            )
+            .map(|prepared| prepared.preview().motion.snapshot)
+        else {
+            return false;
+        };
+        let occupied = |cell| {
+            ironleaf_integration::fractional_survival::motion_occupancy(
+                self.host.editor(),
+                self.host.context(),
+                self.host.fill_state(),
+                cell,
+            )
+        };
+        if !landing.grounded {
+            if landing.vertical_velocity >= 0.0 || landing.position[1] <= floor {
+                return false;
+            }
+            let Some(following_tick) = next_tick.checked_add(1) else {
+                return false;
+            };
+            // Use the same owned physics on a copy of the first staged
+            // snapshot, including the latest stance and the queued controls.
+            let Ok(mut trial) = ironleaf_sim::player_motion::PlayerMotionState::restore(
+                profile, landing, next_tick, occupied,
+            ) else {
+                return false;
+            };
+            let Ok(step) =
+                trial.prepare_ordered_step(following_tick, [0.0; 2], controls, 256, occupied)
+            else {
+                return false;
+            };
+            landing = step.preview().snapshot;
+        }
+        if !landing.grounded
+            || landing.jump_delay > 1
+            || (landing.position[1] - floor).abs() > 1e-7
+            || (target[1] - (landing.position[1] + impulse)).abs() > 1e-7
+        {
+            return false;
+        }
+        let travel = [
+            target[0] - landing.position[0],
+            impulse,
+            target[2] - landing.position[2],
+        ];
+        resolve_full_block_motion(landing.position, travel, controls, 64, occupied).is_ok_and(
+            |result| {
+                result
+                    .position
+                    .iter()
+                    .zip(target)
+                    .all(|(predicted, reported)| (*predicted - reported).abs() <= 1e-7)
+            },
+        )
+    }
+
     fn motion_movement(
         &mut self,
         value: gameplay::Movement,
@@ -1362,16 +1490,46 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     let position = report.motion.snapshot.position;
                     let horizontal_matches = (target[0] - position[0]).abs() <= 1e-7
                         && (target[2] - position[2]).abs() <= 1e-7;
-                    let vertical_matches = match &self.locomotion {
-                        Locomotion::Motion(ingress) => {
-                            ingress.accepts_vertical(target[1], position[1])
-                        }
-                        Locomotion::Ground(_) => false,
-                    };
+                    let vertical_matches = self
+                        .matches_supported_landing(target, stamp.snapshot.controls)
+                        || match &self.locomotion {
+                            Locomotion::Motion(ingress) => {
+                                ingress.accepts_vertical(target[1], position[1])
+                            }
+                            Locomotion::Ground(_) => false,
+                        };
                     if !horizontal_matches {
                         Some(MovementRefusal::Collision)
                     } else if !vertical_matches {
-                        Some(MovementRefusal::GroundHeight)
+                        let awaits_jump_input = ordered
+                            && self.controlled.is_none()
+                            && self.host.motion_profile().is_some_and(|profile| {
+                                matches!(&self.locomotion, Locomotion::Motion(ingress)
+                                    if ingress.awaits_jump_input(target[1], profile.jump_impulse()))
+                            });
+                        if awaits_jump_input
+                            || self.can_defer_repeat_jump(
+                                target,
+                                stamp.snapshot.controls,
+                                (ar, wr),
+                                next_tick,
+                            )
+                        {
+                            None
+                        } else {
+                            if ordered
+                                && self.controlled.is_none()
+                                && let Locomotion::Motion(ingress) = &mut self.locomotion
+                            {
+                                ingress.report_height_refusal(
+                                    "ingress",
+                                    target[1],
+                                    position[1],
+                                    stamp.snapshot.controls,
+                                );
+                            }
+                            Some(MovementRefusal::GroundHeight)
+                        }
                     } else {
                         None
                     }
@@ -1491,6 +1649,22 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .tick
             .checked_add(1)
             .ok_or(GameplaySliceError::CounterOverflow)?;
+        let defer_ascent = requested.is_some_and(|target| {
+            self.can_defer_repeat_jump(
+                target,
+                retained_controls.unwrap_or(stamp.snapshot.controls),
+                (ar, wr),
+                next_tick,
+            )
+        });
+        let requested = requested.filter(|_| !defer_ascent);
+        let horizontal = if defer_ascent { [0.0; 2] } else { horizontal };
+        let matches_landing = requested.is_some_and(|target| {
+            self.matches_supported_landing(
+                target,
+                retained_controls.unwrap_or(stamp.snapshot.controls),
+            )
+        });
         let movement = match &mut self.sequence {
             ActionTracking::Resource(progress) if self.controlled.is_some() => self
                 .host
@@ -1521,14 +1695,27 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         }
         .map_err(authority_motion)?;
         let report = movement.preview();
-        let vertical_matches = requested.is_none_or(|target| match &self.locomotion {
-            Locomotion::Motion(ingress) => {
-                ingress.accepts_vertical(target[1], report.motion.snapshot.position[1])
-            }
-            Locomotion::Ground(_) => false,
-        });
+        let vertical_matches = matches_landing
+            || requested.is_none_or(|target| match &self.locomotion {
+                Locomotion::Motion(ingress) => {
+                    ingress.accepts_vertical(target[1], report.motion.snapshot.position[1])
+                }
+                Locomotion::Ground(_) => false,
+            });
         if !vertical_matches {
             movement.discard();
+            if self.controlled.is_none()
+                && self.host.resource_config().is_some()
+                && let Some(target) = requested
+                && let Locomotion::Motion(ingress) = &mut self.locomotion
+            {
+                ingress.report_height_refusal(
+                    "earned-step",
+                    target[1],
+                    report.motion.snapshot.position[1],
+                    retained_controls.unwrap_or(stamp.snapshot.controls),
+                );
+            }
             self.last_movement_refusal = Some(MovementRefusal::GroundHeight);
             self.current_motion_correction(CurrentCorrection::Initial)?;
             return Ok(true);
@@ -1574,10 +1761,13 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             self.last_movement_refusal = Some(MovementRefusal::Collision);
         }
         if let Locomotion::Motion(ingress) = &mut self.locomotion {
-            ingress.remember(MotionStamp {
-                snapshot: report.motion.snapshot,
-                tick: report.motion.tick,
-            });
+            ingress.remember_step(
+                MotionStamp {
+                    snapshot: report.motion.snapshot,
+                    tick: report.motion.tick,
+                },
+                self.controlled.is_none() && report.motion.jumped,
+            );
             if corrected {
                 ingress.clear_horizontal();
             } else if requested.is_some() {
@@ -1779,6 +1969,9 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         match self.host.editor().block(target).ok()? {
             state if state == self.mapping.default_state => Some(self.mapping.default_id),
             state if state == self.mapping.fill_state => Some(self.mapping.fill_id),
+            state if self.host.editor().is_disposable_region() => {
+                ironleaf_integration::normal_region::region_terrain_state_id(state)
+            }
             _ => None,
         }
     }
@@ -2378,6 +2571,8 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .map(|((x, y), z)| BlockPos { x, y, z });
         let packed = adjacent.and_then(|p| packed_position::pack(p.x, p.y, p.z).ok());
         let hit_id = self.block_id(hit);
+        let hit_ground_cover = self.host.editor().is_disposable_region()
+            && hit_id == Some(ironleaf_integration::normal_region::SHORT_GRASS_WIRE_ID);
         let adjacent_id = adjacent.and_then(|p| self.block_id(p));
         let hit_packet =
             hit_id.map(
@@ -2505,7 +2700,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             Some(ActionRefusal::PlayerBody)
         } else if value.world_border_hit {
             Some(ActionRefusal::WorldBorder)
-        } else if hit_id != Some(self.mapping.fill_id) || adjacent_id.is_none() || packed.is_none()
+        } else if hit_ground_cover
+            || !hit_id.is_some_and(|id| id != self.mapping.default_id)
+            || adjacent_id.is_none()
+            || packed.is_none()
         {
             Some(ActionRefusal::TargetUnavailable)
         } else {
@@ -2912,15 +3110,26 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 ServerboundGameplay::Move(value) => self.movement(value)?,
                 ServerboundGameplay::SelectedSlot(slot) => {
                     let selected = slot as u8;
-                    let publication = self
-                        .peer
-                        .prepare_selected(selected, self.limits.inventory)
-                        .map_err(publication_error)?;
+                    // The resource-yard client already selected this slot locally.
+                    // An echo can overwrite a newer selection while it is in flight.
+                    let publication = if self.controlled.is_none()
+                        && matches!(self.sequence, ActionTracking::Resource(_))
+                    {
+                        None
+                    } else {
+                        Some(
+                            self.peer
+                                .prepare_selected(selected, self.limits.inventory)
+                                .map_err(publication_error)?,
+                        )
+                    };
                     self.sequence
                         .select(selected)
                         .map_err(|_| GameplaySliceError::Unsupported)?;
                     self.selected = selected;
-                    publication.publish();
+                    if let Some(publication) = publication {
+                        publication.publish();
+                    }
                     GameplayReport::Selected(selected)
                 }
                 ServerboundGameplay::Action(value) => self.action(value)?,

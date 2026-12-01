@@ -1,0 +1,470 @@
+//! Bounded resident Normal region and private chunk payload staging.
+//! Staging uses the qualified Plains-only configuration.
+mod vegetation;
+
+use crate::{
+    edit_owner::{ChunkEditor, EditError, MAXIMUM_STAGED_WORLD_ENTRIES},
+    lifecycle::{UnloadPolicy, UnloadReport},
+    loading_chunk::{
+        CHUNK_CELLS, CandidateChunkError, MAXIMUM_CHUNK_BYTES, MappedChunkLimits,
+        render_mapped_snapshot_chunk,
+    },
+    section_projection::{
+        MapLimits, ProjectionCredits, ProjectionError, StateMapping, StateRegistryMap,
+    },
+    session::{
+        PreparedSessionEdit, SessionCommandResult, SessionError, SessionLimits, WorldSession,
+    },
+};
+use ironleaf_java::{
+    core_profile::{CandidateCoreProfile, CoreProfileError},
+    section_wire::{FiniteBlockCatalogue, SectionError},
+};
+use ironleaf_model::{BlockPos, BlockState, ChunkPos};
+use ironleaf_sim::{BlockCommand, BlockEvent};
+use ironleaf_world::{
+    ChunkSnapshot, SnapshotCaptureError,
+    normal_surface_preview::{
+        NormalDepthMaterials, NormalSurfacePreviewError, materialize_normal_depth_preview,
+        materialize_normal_surface_preview,
+    },
+};
+
+pub const REGION_CHUNKS: usize = 9;
+pub const REGION_CHUNK_BIOMES: usize = 24 * 64;
+pub const AIR: BlockState = BlockState(2);
+pub const SURFACE: BlockState = BlockState(9);
+pub const STONE: BlockState = BlockState(10);
+pub const GRASS: BlockState = BlockState(11);
+pub const DIRT: BlockState = BlockState(12);
+pub const BEDROCK: BlockState = BlockState(13);
+pub const OAK_LOG: BlockState = BlockState(14);
+pub const OAK_LEAVES: BlockState = BlockState(15);
+pub const SHORT_GRASS: BlockState = BlockState(16);
+const OAK_LEAVES_WIRE_ID: i32 = 294;
+pub const SHORT_GRASS_WIRE_ID: i32 = 2363;
+
+// Exact Java 26.3 global block state IDs. Grass uses snowy=false.
+const PROTECTED_TERRAIN: [(BlockState, i32); 6] = [
+    (STONE, 1),
+    (GRASS, 9),
+    (DIRT, 10),
+    (BEDROCK, 88),
+    (OAK_LOG, 140),
+    (OAK_LEAVES, OAK_LEAVES_WIRE_ID),
+];
+
+/// Solid placement supports outside the finite cobblestone harvest policy.
+pub fn protected_terrain_state_id(state: BlockState) -> Option<i32> {
+    PROTECTED_TERRAIN
+        .iter()
+        .find(|(material, _)| *material == state)
+        .map(|&(_, id)| id)
+}
+
+pub fn region_terrain_state_id(state: BlockState) -> Option<i32> {
+    if state == SHORT_GRASS {
+        Some(SHORT_GRASS_WIRE_ID)
+    } else {
+        protected_terrain_state_id(state)
+    }
+}
+
+#[derive(Debug)]
+pub enum NormalRegionError {
+    CoordinateOverflow,
+    UnavailableResident(ChunkPos),
+    MissingBiomes(ChunkPos),
+    InvalidEdit,
+    OutputBudget,
+    AllocationCapacity,
+    Generation(NormalSurfacePreviewError),
+    Session(SessionError),
+    Editor(EditError),
+    Capture(SnapshotCaptureError),
+    Profile(CoreProfileError),
+    Mapping(ProjectionError),
+    Catalogue(SectionError),
+    Chunk(CandidateChunkError),
+}
+
+#[derive(Debug)]
+pub struct NormalRegion {
+    center: ChunkPos,
+    world: WorldSession,
+}
+
+#[derive(Debug)]
+pub struct StagedRegionChunk {
+    pub position: ChunkPos,
+    pub revision: u64,
+    pub payload: Vec<u8>,
+}
+
+#[must_use = "commit the accepted edit or drop the candidate without publishing"]
+pub struct PreparedRegionEdit<'a> {
+    edit: PreparedSessionEdit<'a>,
+}
+
+impl PreparedRegionEdit<'_> {
+    pub fn event(&self) -> BlockEvent {
+        self.edit.event()
+    }
+
+    pub fn occupied_after(&self, position: BlockPos) -> Option<bool> {
+        occupancy(position, |pos| self.edit.block_after(pos).ok())
+    }
+
+    pub fn commit(self) -> SessionCommandResult {
+        self.edit.commit()
+    }
+}
+
+/// Split the staged chunks at packet boundaries for an ordered loading exchange.
+/// The byte allowance covers chunk payloads. The caller still owns framing,
+/// any bootstrap packets and the per-batch acknowledgement.
+pub fn group_chunk_payloads(
+    chunks: &[StagedRegionChunk],
+    maximum_payload_bytes: usize,
+) -> Result<Vec<&[StagedRegionChunk]>, NormalRegionError> {
+    if chunks.len() != REGION_CHUNKS
+        || chunks
+            .iter()
+            .any(|chunk| chunk.payload.len() > maximum_payload_bytes)
+    {
+        return Err(NormalRegionError::OutputBudget);
+    }
+    let mut groups = Vec::new();
+    groups
+        .try_reserve_exact(chunks.len())
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    let mut first = 0;
+    let mut remaining = maximum_payload_bytes;
+    for (index, chunk) in chunks.iter().enumerate() {
+        if chunk.payload.len() > remaining {
+            groups.push(&chunks[first..index]);
+            first = index;
+            remaining = maximum_payload_bytes;
+        }
+        remaining -= chunk.payload.len();
+    }
+    groups.push(&chunks[first..]);
+    Ok(groups)
+}
+
+impl NormalRegion {
+    /// Explicit all-or-nothing generation and admission of the nine residents.
+    /// No store is opened and no read triggers generation.
+    pub fn generate(seed: i64, center: ChunkPos) -> Result<Self, NormalRegionError> {
+        let positions = positions(center)?;
+        let mut world = WorldSession::new_disposable(SessionLimits {
+            maximum_resident_chunks: REGION_CHUNKS,
+            maximum_entries_per_chunk: MAXIMUM_STAGED_WORLD_ENTRIES,
+            maximum_total_entries: REGION_CHUNKS * MAXIMUM_STAGED_WORLD_ENTRIES,
+            maximum_commands_per_step: 1,
+        })
+        .map_err(NormalRegionError::Session)?;
+        for position in positions {
+            let mut snapshot = materialize_normal_surface_preview(seed, position, AIR, SURFACE)
+                .map_err(NormalRegionError::Generation)?;
+            let mut tops = [[i32::MIN; 16]; 16];
+            for (cell, _) in &snapshot.entries {
+                let top = &mut tops[usize::from(cell.z)][usize::from(cell.x)];
+                *top = (*top).max(cell.y);
+            }
+            for (cell, state) in &mut snapshot.entries {
+                if cell.y < tops[usize::from(cell.z)][usize::from(cell.x)] {
+                    *state = STONE;
+                }
+            }
+            world
+                .create_snapshot(snapshot)
+                .map_err(NormalRegionError::Session)?;
+        }
+        Ok(Self { center, world })
+    }
+
+    pub fn world(&self) -> &WorldSession {
+        &self.world
+    }
+
+    /// Move generation custody into the editor used by the private player.
+    /// The staging world is consumed before a session can use the editor.
+    pub fn into_editor(self, maximum_entries: usize) -> Result<ChunkEditor, NormalRegionError> {
+        let mut snapshots = Vec::new();
+        snapshots
+            .try_reserve_exact(REGION_CHUNKS)
+            .map_err(|_| NormalRegionError::AllocationCapacity)?;
+        for position in positions(self.center)? {
+            let resident = self
+                .world
+                .resident(position)
+                .ok_or(NormalRegionError::UnavailableResident(position))?;
+            snapshots.push(
+                resident
+                    .capture_projection_source(maximum_entries)
+                    .map_err(NormalRegionError::Capture)?,
+            );
+        }
+        ChunkEditor::new_disposable_region(self.center, snapshots, maximum_entries)
+            .map_err(NormalRegionError::Editor)
+    }
+
+    pub fn apply_step(
+        &mut self,
+        commands: &[BlockCommand],
+    ) -> Result<Vec<SessionCommandResult>, NormalRegionError> {
+        if commands.len() > 1 || commands.iter().any(|command| !valid_command(command)) {
+            return Err(NormalRegionError::InvalidEdit);
+        }
+        self.world
+            .apply_step(commands)
+            .map_err(NormalRegionError::Session)
+    }
+
+    /// Stage a single changed terrain edit and hold the exact resident set.
+    /// The actor, material ledger and output must be prepared before commit.
+    pub fn prepare_edit(
+        &mut self,
+        command: BlockCommand,
+    ) -> Result<PreparedRegionEdit<'_>, NormalRegionError> {
+        if !valid_command(&command) {
+            return Err(NormalRegionError::InvalidEdit);
+        }
+        let edit = self
+            .world
+            .prepare_changed(command, MAXIMUM_STAGED_WORLD_ENTRIES)
+            .map_err(NormalRegionError::Session)?;
+        Ok(PreparedRegionEdit { edit })
+    }
+
+    /// End custody for one chunk. Subsequent full-region staging refuses the
+    /// missing resident until a new region is generated.
+    pub fn unload(&mut self, position: ChunkPos) -> Result<UnloadReport, NormalRegionError> {
+        self.world
+            .unload(position, UnloadPolicy::DiscardDirty)
+            .map_err(NormalRegionError::Session)
+    }
+
+    pub fn occupied(&self, position: BlockPos) -> Option<bool> {
+        occupancy(position, |pos| self.world.block(pos).ok())
+    }
+
+    /// Prepare all nine real chunk-data payloads under the exact current biome
+    /// profile. The batch remains private until every resident is rendered.
+    pub fn stage_chunk_batch(
+        &self,
+        profile: &CandidateCoreProfile,
+        maximum_bytes: usize,
+    ) -> Result<Vec<StagedRegionChunk>, NormalRegionError> {
+        let plains = ["minecraft:plains"; REGION_CHUNK_BIOMES];
+        self.stage_chunk_batch_with_biomes(profile, maximum_bytes, |_| Some(&plains))
+    }
+
+    /// Accept semantic names in section order, each section x-fastest, then z,
+    /// then quart y. Resolve against this exact configuration's ordered family.
+    /// Every resident must supply all quart cells; missing names are errors.
+    pub fn stage_chunk_batch_with_biomes<'a>(
+        &self,
+        profile: &CandidateCoreProfile,
+        maximum_bytes: usize,
+        biomes: impl Fn(ChunkPos) -> Option<&'a [&'a str; REGION_CHUNK_BIOMES]>,
+    ) -> Result<Vec<StagedRegionChunk>, NormalRegionError> {
+        stage_region_chunk_batch(
+            self.center,
+            profile,
+            MAXIMUM_STAGED_WORLD_ENTRIES,
+            maximum_bytes,
+            biomes,
+            |position| {
+                let editor = self
+                    .world
+                    .resident(position)
+                    .ok_or(NormalRegionError::UnavailableResident(position))?;
+                let snapshot = editor
+                    .capture_projection_source(MAXIMUM_STAGED_WORLD_ENTRIES)
+                    .map_err(NormalRegionError::Capture)?;
+                Ok((snapshot, editor.revision()))
+            },
+        )
+    }
+}
+
+/// Generate and admit full-height density for the nine disposable residents.
+/// The client renderer and all player actions borrow the returned editor.
+pub fn generate_full_depth_region(
+    seed: i64,
+    center: ChunkPos,
+) -> Result<ChunkEditor, NormalRegionError> {
+    let mut snapshots = Vec::new();
+    snapshots
+        .try_reserve_exact(REGION_CHUNKS)
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    for position in positions(center)? {
+        let snapshot = materialize_normal_depth_preview(
+            seed,
+            position,
+            NormalDepthMaterials {
+                air: AIR,
+                stone: STONE,
+                grass: GRASS,
+                dirt: DIRT,
+                bedrock: BEDROCK,
+            },
+        )
+        .map_err(NormalRegionError::Generation)?;
+        snapshots.push(snapshot);
+    }
+    vegetation::decorate(seed, center, &mut snapshots)?;
+    ChunkEditor::new_full_depth_region(center, snapshots).map_err(NormalRegionError::Editor)
+}
+
+/// Stage from the same editor that will own private player actions.
+pub fn stage_disposable_editor_chunk_batch(
+    editor: &ChunkEditor,
+    profile: &CandidateCoreProfile,
+    maximum_bytes: usize,
+) -> Result<Vec<StagedRegionChunk>, NormalRegionError> {
+    if !editor.is_disposable_region() {
+        return Err(NormalRegionError::UnavailableResident(editor.position()));
+    }
+    let plains = ["minecraft:plains"; REGION_CHUNK_BIOMES];
+    stage_region_chunk_batch(
+        editor.position(),
+        profile,
+        editor.entry_ceiling(),
+        maximum_bytes,
+        |_| Some(&plains),
+        |position| {
+            let snapshot = editor
+                .capture_resident_projection_source(position, editor.entry_ceiling())
+                .map_err(NormalRegionError::Capture)?;
+            Ok((snapshot, editor.revision()))
+        },
+    )
+}
+
+fn stage_region_chunk_batch<'a>(
+    center: ChunkPos,
+    profile: &CandidateCoreProfile,
+    maximum_entries: usize,
+    maximum_bytes: usize,
+    biomes: impl Fn(ChunkPos) -> Option<&'a [&'a str; REGION_CHUNK_BIOMES]>,
+    capture: impl Fn(ChunkPos) -> Result<(ChunkSnapshot, u64), NormalRegionError>,
+) -> Result<Vec<StagedRegionChunk>, NormalRegionError> {
+    if maximum_bytes > REGION_CHUNKS * MAXIMUM_CHUNK_BYTES {
+        return Err(NormalRegionError::OutputBudget);
+    }
+    let [stone, grass, dirt, bedrock, log, leaves] = PROTECTED_TERRAIN;
+    let states = [
+        (AIR, 0),
+        (SURFACE, 14),
+        stone,
+        grass,
+        dirt,
+        bedrock,
+        log,
+        leaves,
+        (SHORT_GRASS, SHORT_GRASS_WIRE_ID),
+    ]
+    .map(|(state, external_id)| StateMapping { state, external_id });
+    let map = StateRegistryMap::new(
+        &states,
+        MapLimits {
+            maximum_entries: states.len(),
+        },
+    )
+    .map_err(NormalRegionError::Mapping)?;
+    let catalogue = FiniteBlockCatalogue::new(0, &states.map(|entry| entry.external_id))
+        .map_err(NormalRegionError::Catalogue)?;
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(REGION_CHUNKS)
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    let mut remaining = maximum_bytes;
+    for position in positions(center)? {
+        let (snapshot, revision) = capture(position)?;
+        let names = biomes(position).ok_or(NormalRegionError::MissingBiomes(position))?;
+        let mut biome_sections = [[0; 64]; 24];
+        for (id, name) in biome_sections.iter_mut().flatten().zip(names) {
+            *id = profile
+                .id("minecraft:worldgen/biome", name)
+                .map_err(NormalRegionError::Profile)?
+                .wire_id();
+        }
+        let payload = render_mapped_snapshot_chunk(
+            &snapshot,
+            &map,
+            &catalogue,
+            &biome_sections,
+            MappedChunkLimits {
+                maximum_entries,
+                maximum_output_bytes: remaining.min(MAXIMUM_CHUNK_BYTES),
+                ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
+                leaves_id: Some(OAK_LEAVES_WIRE_ID),
+            },
+            &mut ProjectionCredits {
+                cells: CHUNK_CELLS,
+                comparisons: CHUNK_CELLS * map.len(),
+            },
+        )
+        .map_err(NormalRegionError::Chunk)?;
+        remaining -= payload.len();
+        result.push(StagedRegionChunk {
+            position,
+            revision,
+            payload,
+        });
+    }
+    Ok(result)
+}
+
+fn valid_command(command: &BlockCommand) -> bool {
+    (-64..320).contains(&command.position.y)
+        && matches!(command.expected, AIR | STONE | SURFACE)
+        && matches!(command.replacement, AIR | STONE | SURFACE)
+}
+
+fn occupancy(
+    position: BlockPos,
+    block: impl FnOnce(BlockPos) -> Option<BlockState>,
+) -> Option<bool> {
+    if !(-64..320).contains(&position.y) {
+        return None;
+    }
+    match block(position)? {
+        AIR => Some(false),
+        STONE | SURFACE => Some(true),
+        _ => None,
+    }
+}
+
+fn positions(center: ChunkPos) -> Result<[ChunkPos; REGION_CHUNKS], NormalRegionError> {
+    let mut positions = [center; REGION_CHUNKS];
+    let mut index = 1;
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            let x = center
+                .x
+                .checked_add(dx)
+                .ok_or(NormalRegionError::CoordinateOverflow)?;
+            let z = center
+                .z
+                .checked_add(dz)
+                .ok_or(NormalRegionError::CoordinateOverflow)?;
+            positions[index] = ChunkPos { x, z };
+            index += 1;
+        }
+    }
+    for coord in positions {
+        for axis in [coord.x, coord.z] {
+            axis.checked_mul(16)
+                .and_then(|origin| origin.checked_add(19))
+                .ok_or(NormalRegionError::CoordinateOverflow)?;
+        }
+    }
+    Ok(positions)
+}

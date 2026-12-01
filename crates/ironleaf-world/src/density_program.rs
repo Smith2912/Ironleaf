@@ -980,3 +980,19 @@ impl BoundDensityProgram<'_> {
         Ok(value)
     }
 }
+
+pub(crate) type NativeSplineTables<'a> = (
+    &'a NormalTerrainOffsetSpline,
+    &'a NormalTerrainShapeSpline,
+    &'a NormalTerrainShapeSpline,
+);
+impl DensityProgram {
+    /// The canonical declarations already own these immutable original tables.
+    pub(crate) fn native_spline_tables(&self) -> Option<NativeSplineTables<'_>> {
+        Some((
+            self.terrain_offset.as_ref()?,
+            self.terrain_factor.as_ref()?,
+            self.terrain_jaggedness.as_ref()?,
+        ))
+    }
+}

@@ -6,6 +6,424 @@ mod playable_legacy_journey_tests;
 use super::*;
 use ironleaf_host::tick_scheduler::{SessionTickDriver, TickDecision};
 
+fn ready_normal_region() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    let (exchange, bootstrap) =
+        crate::assembly::assemble_normal_region_preview(SessionPolicy::Railway60)?;
+    let expected_staged_bytes = bootstrap.staged_bytes();
+    let frames = bootstrap.initial_packet_count() + 1;
+    let configuration = exchange.output_plan();
+    let framed_bytes = expected_staged_bytes + 10 * frames;
+    assert!(configuration.total_bytes + framed_bytes + 4096 <= 768 * 1024);
+    assert!(
+        framed_bytes.div_ceil(4096)
+            + frames
+            + configuration.maximum_cipher_updates(4096).map_err(show)?
+            + 1
+            <= 256
+    );
+    assert!(bootstrap.has_ordered_region_loading());
+    assert!(bootstrap.gameplay().host().editor().is_disposable_region());
+    let trace = Rc::new(RefCell::new(Trace {
+        cap: 4096,
+        ..Trace::default()
+    }));
+    let now = Instant::now();
+    let mut connection = BoundedConnection::new_bounded(
+        Script(trace.clone()),
+        exchange,
+        bootstrap,
+        now + Duration::from_secs(77),
+    )
+    .map_err(show)?;
+    pump(&mut connection)?;
+    inject(
+        &mut connection,
+        &trace,
+        7,
+        b"\x01\x09minecraft\x04core\x0426.3",
+        true,
+    )?;
+    inject(&mut connection, &trace, 3, &[], true)?;
+    let pending = connection
+        .bootstrap()
+        .gameplay()
+        .pending_teleport()
+        .ok_or("initial teleport")?;
+    let ack = teleport::encode_accept(
+        TeleportAccept {
+            id: pending.id(),
+            position: pending.position(),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    inject(&mut connection, &trace, 0, ack.as_bytes(), true)?;
+    inject(&mut connection, &trace, 0x2c, &[], true)?;
+    assert!(!connection.bootstrap().ready_for_actions());
+    let mut count = 0;
+    while !connection.bootstrap().batch_received() && count < 9 {
+        assert!(!connection.observation().play_started);
+        inject(&mut connection, &trace, 0x0b, &1_f32.to_be_bytes(), true)?;
+        count += 1;
+    }
+    assert!(count > 1);
+    assert!(connection.scheduling_ready());
+    assert_eq!(connection.bootstrap().staged_bytes(), expected_staged_bytes);
+    Ok((connection, trace))
+}
+
+#[test]
+fn normal_region_private_assembly_acks_then_moves_and_places_across_east_seam() -> Result<(), String>
+{
+    use ironleaf_integration::{
+        edit_owner::FULL_DEPTH_REGION_ENTRIES,
+        normal_region::{AIR, GRASS, SURFACE},
+    };
+    use ironleaf_model::{BlockPos, ChunkPos};
+    let (mut connection, trace) = ready_normal_region()?;
+    {
+        use ironleaf_integration::normal_region::{
+            OAK_LEAVES, stage_disposable_editor_chunk_batch,
+        };
+        use ironleaf_java::core_profile::CandidateCoreProfile;
+        use ironleaf_java::join::{JoinLimits, decode_join};
+        use ironleaf_wire::frame::decode_uncompressed;
+        let editor = connection.bootstrap().gameplay().host().editor();
+        // Two exposed east-side leaf faces for a reproducible client check.
+        for y in [61, 62] {
+            assert_eq!(
+                editor.block(BlockPos { x: 16, y, z: 7 }).map_err(show)?,
+                OAK_LEAVES
+            );
+            assert_eq!(
+                editor.block(BlockPos { x: 17, y, z: 7 }).map_err(show)?,
+                AIR
+            );
+        }
+        let expected = stage_disposable_editor_chunk_batch(
+            editor,
+            &CandidateCoreProfile::new().map_err(show)?,
+            768 * 1024,
+        )
+        .map_err(show)?;
+        let trace = trace.borrow();
+        let mut input = trace.output.as_slice();
+        let mut columns = std::collections::BTreeSet::new();
+        let mut joined = false;
+        let mut centered = false;
+        while !input.is_empty() {
+            let frame = decode_uncompressed(
+                input,
+                FrameLimits {
+                    maximum_body_bytes: 131_072,
+                    maximum_length_prefix_bytes: 5,
+                },
+            )
+            .map_err(show)?
+            .ok_or("partial output")?;
+            input = &input[frame.consumed..];
+            if frame.id == 0x32 {
+                let join = decode_join(
+                    frame.payload,
+                    JoinLimits {
+                        maximum_payload_bytes: 1024,
+                        maximum_dimensions: 4,
+                        maximum_identifier_bytes: 128,
+                    },
+                )
+                .map_err(show)?;
+                assert_eq!(join.fields().chunk_radius, 2);
+                assert_eq!(join.fields().simulation_distance, 1);
+                joined = true;
+            } else if frame.id == 0x60 {
+                assert!(joined && columns.is_empty());
+                assert_eq!(frame.payload, &[0, 0]);
+                centered = true;
+            } else if frame.id == 0x2e {
+                assert!(centered);
+                let x = i32::from_be_bytes(frame.payload[..4].try_into().map_err(show)?);
+                let z = i32::from_be_bytes(frame.payload[4..8].try_into().map_err(show)?);
+                assert!(columns.insert((x, z)));
+                let position = ChunkPos { x, z };
+                assert_eq!(editor.contains_chunk(position), x.abs().max(z.abs()) <= 1);
+                if let Some(resident) = expected.iter().find(|chunk| chunk.position == position) {
+                    assert_eq!(
+                        frame.payload, resident.payload,
+                        "resident packet {position:?}"
+                    );
+                }
+            }
+        }
+        assert!(joined);
+        assert_eq!(
+            columns,
+            (-2..=2)
+                .flat_map(|x| (-2..=2).map(move |z| (x, z)))
+                .collect()
+        );
+    }
+    let [x, y, z] = connection.bootstrap().gameplay().host().position();
+    assert_eq!(x, 15.5);
+    for step in 1..=2 {
+        let event = ServerboundGameplay::Move(gameplay::Movement {
+            position: Some([x + 0.3 * f64::from(step), y, z]),
+            rotation: None,
+            flags: 1,
+        });
+        let payload = gameplay::encode_serverbound(
+            &event,
+            GameplayLimits {
+                maximum_payload_bytes: 64,
+            },
+        )
+        .map_err(show)?;
+        inject(
+            &mut connection,
+            &trace,
+            event.id(),
+            payload.as_bytes(),
+            true,
+        )?;
+        connection.tick().map_err(show)?;
+        pump(&mut connection)?;
+    }
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(host.motion_tick(), Some(2));
+    assert!(host.position()[0] > 16.0);
+    assert!(host.motion_snapshot().ok_or("motion")?.grounded);
+    let floor = y as i32 - 1;
+    let z = z.floor() as i32;
+    let (support, target) = (17..=18)
+        .flat_map(|x| (-1..=1).flat_map(move |dz| (-2..=2).map(move |dy| (x, dz, dy))))
+        .find_map(|(x, dz, dy)| {
+            let target = BlockPos {
+                x,
+                y: floor + dy + 1,
+                z: z + dz,
+            };
+            let support = BlockPos {
+                y: floor + dy,
+                ..target
+            };
+            (host.editor().block(target) == Ok(AIR) && host.editor().block(support) == Ok(GRASS))
+                .then_some((support, target))
+        })
+        .ok_or("placement cell in east resident")?;
+    let event = ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+        hand: 0,
+        sequence: 1,
+        packed_position: ironleaf_java::packed_position::pack(support.x, support.y, support.z)
+            .map_err(show)?,
+        face: 1,
+        relative_hit: [0.5; 3],
+        inside: false,
+        world_border_hit: false,
+    });
+    let payload = gameplay::encode_serverbound(
+        &event,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    inject(
+        &mut connection,
+        &trace,
+        event.id(),
+        payload.as_bytes(),
+        true,
+    )?;
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(host.editor().block(target), Ok(SURFACE));
+    assert_eq!(host.editor().revision(), 1);
+    assert_eq!(
+        host.actor().map_err(show)?.inventory.slots()[0]
+            .ok_or("starter stack")?
+            .count(),
+        7
+    );
+    assert!(
+        host.editor()
+            .capture_resident_projection_source(ChunkPos { x: 1, z: 0 }, FULL_DEPTH_REGION_ENTRIES)
+            .map_err(show)?
+            .entries
+            .iter()
+            .any(|(pos, state)| {
+                i32::from(pos.x) == target.x - 16
+                    && pos.y == target.y
+                    && i32::from(pos.z) == target.z
+                    && *state == SURFACE
+            })
+    );
+    Ok(())
+}
+
+#[test]
+fn normal_region_held_sprint_jump_queues_the_second_ascent_two_ticks_early() -> Result<(), String> {
+    for release_at in [9, 10, 11] {
+        let (mut connection, trace) = ready_normal_region()?;
+        let [x, y, z] = connection.bootstrap().gameplay().host().position();
+        inject(&mut connection, &trace, 0x2b, &[0x51], true)?;
+        for _ in 0..release_at {
+            connection.tick().map_err(show)?;
+            pump(&mut connection)?;
+        }
+        let impulse = 0.41999998688697815;
+        let second_y = y + impulse + (impulse - 0.08) * 0.9800000190734863;
+        if release_at == 9 {
+            send(
+                &mut connection,
+                &trace,
+                ServerboundGameplay::Move(gameplay::Movement {
+                    position: Some([x + 0.4, y + impulse, z]),
+                    rotation: None,
+                    flags: 0,
+                }),
+            )?;
+            let gameplay = connection.bootstrap().gameplay();
+            assert!(gameplay.pending_teleport().is_some());
+            assert_eq!(gameplay.host().motion_tick(), Some(9));
+            continue;
+        }
+        for position in [[x + 0.4, y + impulse, z], [x + 0.7, second_y, z]] {
+            send(
+                &mut connection,
+                &trace,
+                ServerboundGameplay::Move(gameplay::Movement {
+                    position: Some(position),
+                    rotation: None,
+                    flags: 0,
+                }),
+            )?;
+            assert!(
+                connection
+                    .bootstrap()
+                    .gameplay()
+                    .pending_teleport()
+                    .is_none(),
+                "early ascent was corrected at server tick {release_at}"
+            );
+        }
+        for tick in (release_at + 1)..=14 {
+            connection.tick().map_err(show)?;
+            pump(&mut connection)?;
+            let gameplay = connection.bootstrap().gameplay();
+            let host = gameplay.host();
+            assert_eq!(host.motion_tick(), Some(tick));
+            assert!(
+                gameplay.pending_teleport().is_none(),
+                "corrected on tick {tick}"
+            );
+            let position = host.position();
+            if tick <= 12 {
+                assert_eq!(position[0], x);
+                assert_eq!(host.motion_snapshot().ok_or("motion")?.grounded, tick == 12);
+            } else if tick == 13 {
+                assert_eq!(position, [x + 0.4, y + impulse, z]);
+            } else {
+                assert_eq!(position, [x + 0.7, second_y, z]);
+                assert!(position[0] >= 16.0);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn normal_region_breaks_grass_and_harvests_generated_stone() -> Result<(), String> {
+    use ironleaf_integration::normal_region::{AIR, GRASS, STONE};
+    use ironleaf_model::BlockPos;
+    let (mut connection, trace) = ready_normal_region()?;
+    let grass = BlockPos { x: 16, y: 55, z: 4 };
+    let stone = BlockPos { x: 18, y: 56, z: 3 };
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(host.editor().block(grass), Ok(GRASS));
+    assert_eq!(host.editor().block(stone), Ok(STONE));
+    assert_eq!(host.editor().block(BlockPos { z: 4, ..stone }), Ok(AIR));
+    let start = host
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or("resources")?
+        .ledger;
+    let dig = |at: BlockPos, action, sequence| {
+        Ok::<_, String>(ServerboundGameplay::Action(gameplay::PlayerAction {
+            action,
+            sequence,
+            packed_position: ironleaf_java::packed_position::pack(at.x, at.y, at.z)
+                .map_err(show)?,
+            face: 3,
+        }))
+    };
+    send(&mut connection, &trace, dig(grass, 0, 1)?)?;
+    send(&mut connection, &trace, dig(grass, 3, 2)?)?;
+    let (_, attempt) = connection
+        .bootstrap()
+        .gameplay()
+        .pending_mining_finish()
+        .ok_or("delayed grass finish")?;
+    assert_eq!(attempt.completion_at(), Some(17));
+    for _ in 0..17 {
+        step(&mut connection)?;
+    }
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(grass),
+        Ok(GRASS)
+    );
+    step(&mut connection)?;
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(host.editor().block(grass), Ok(AIR));
+    assert!(host.ground_items().is_empty());
+
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(1),
+    )?;
+    send(&mut connection, &trace, dig(stone, 0, 3)?)?;
+    for _ in 0..11 {
+        step(&mut connection)?;
+    }
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(stone),
+        Ok(STONE)
+    );
+    send(&mut connection, &trace, dig(stone, 3, 4)?)?;
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(host.editor().block(stone), Ok(AIR));
+    assert_eq!(host.editor().revision(), 2);
+    let [drop] = host.ground_items() else {
+        return Err("one cobblestone drop expected".into());
+    };
+    assert_eq!(drop.position, stone);
+    assert_eq!(drop.stack.item(), ItemId(23));
+    assert_eq!(drop.stack.count(), 1);
+    let pickaxe = host.actor().map_err(show)?.inventory.slots()[1].ok_or("pickaxe")?;
+    assert_eq!(pickaxe.wear().ok_or("tool wear")?.damage(), 1);
+    let after = host
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or("resources")?
+        .ledger;
+    assert_eq!(after.material_budget, start.material_budget);
+    assert_eq!(after.destroyed_material, start.destroyed_material + 1);
+    assert_eq!(after.spent_wear, start.spent_wear + 1);
+    Ok(())
+}
+
 fn legacy_ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
     legacy_ready_with_initial_input(&[])
 }

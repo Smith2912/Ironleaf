@@ -1,18 +1,21 @@
 //! Original bounded chunk rendering helpers; no authentication or output grant.
 #[cfg(feature = "shared-snapshot-renderer")]
 use crate::edit_owner::MAXIMUM_STAGED_WORLD_ENTRIES;
-use crate::section_projection::ProjectionError;
+use crate::section_projection::{
+    ProjectionCredits, ProjectionError, ProjectionLimits, StateRegistryMap,
+};
 #[cfg(feature = "shared-snapshot-renderer")]
-use crate::section_projection::{ProjectionCredits, ProjectionLimits};
-#[cfg(feature = "shared-snapshot-renderer")]
-use ironleaf_java::{chunk_semantics::encode_uniform_light, core_profile::CandidateCoreProfile};
+use ironleaf_java::core_profile::CandidateCoreProfile;
 use ironleaf_java::{
     chunk_semantics::{
         ChunkGeometry, LightInput, SemanticError, SemanticLimits, encode_heightmaps, encode_light,
-        pack_heightmap,
+        encode_uniform_light, pack_heightmap,
     },
     core_profile::{CoreProfileError, ScopedId},
-    section_wire::{SectionError, SectionInput, SectionLimits, encode_section},
+    section_wire::{
+        FiniteBlockCatalogue, MAXIMUM_FINITE_SECTION_BYTES, SectionError, SectionInput,
+        SectionLimits, encode_section, encode_section_with_catalogue,
+    },
 };
 use ironleaf_model::{BlockState, ChunkPos};
 use ironleaf_world::SnapshotCaptureError;
@@ -87,14 +90,6 @@ fn append_length(output: &mut Vec<u8>, mut value: usize) {
     }
 }
 #[cfg(feature = "shared-snapshot-renderer")]
-struct StagedChunk {
-    sections: Vec<u8>,
-    heights: [u16; 256],
-    light: Vec<u8>,
-    credits: ProjectionCredits,
-}
-
-#[cfg(feature = "shared-snapshot-renderer")]
 pub fn render_shared_snapshot_chunk(
     snapshot: &ironleaf_world::ChunkSnapshot,
     context: CandidateChunkContext,
@@ -102,9 +97,6 @@ pub fn render_shared_snapshot_chunk(
     limits: FiniteCandidateChunkLimits,
     credits: &mut ProjectionCredits,
 ) -> Result<Vec<u8>, CandidateChunkError> {
-    use ironleaf_java::section_wire::{
-        MAXIMUM_FINITE_SECTION_BYTES, encode_section_with_catalogue,
-    };
     if limits.maximum_output_bytes > MAXIMUM_CHUNK_BYTES
         || limits.maximum_cells > CHUNK_CELLS
         || limits.maximum_comparisons > FINITE_CHUNK_COMPARISONS
@@ -143,12 +135,44 @@ pub fn render_shared_snapshot_chunk(
     {
         return Err(CandidateChunkError::Mapping);
     }
+    render_mapped_snapshot_chunk(
+        snapshot,
+        bindings.map(),
+        bindings.section_catalogue(),
+        &[[0; 64]; 24],
+        MappedChunkLimits {
+            maximum_entries: MAXIMUM_STAGED_WORLD_ENTRIES,
+            maximum_output_bytes: limits.maximum_output_bytes,
+            ground_cover_id: None,
+            leaves_id: None,
+        },
+        credits,
+    )
+}
+
+pub(crate) struct MappedChunkLimits {
+    pub maximum_entries: usize,
+    pub maximum_output_bytes: usize,
+    pub ground_cover_id: Option<i32>,
+    pub leaves_id: Option<i32>,
+}
+
+/// Caller verifies material and scoped biome membership before rendering.
+/// Credits are charged only after the complete chunk payload exists.
+pub(crate) fn render_mapped_snapshot_chunk(
+    snapshot: &ironleaf_world::ChunkSnapshot,
+    map: &StateRegistryMap,
+    catalogue: &FiniteBlockCatalogue,
+    biome_sections: &[[i32; 64]; 24],
+    limits: MappedChunkLimits,
+    credits: &mut ProjectionCredits,
+) -> Result<Vec<u8>, CandidateChunkError> {
     for axis in [snapshot.position.x, snapshot.position.z] {
         axis.checked_mul(16)
             .and_then(|base| base.checked_add(15))
             .ok_or(CandidateChunkError::CoordinateOverflow)?;
     }
-    if snapshot.entries.len() > MAXIMUM_STAGED_WORLD_ENTRIES
+    if snapshot.entries.len() > limits.maximum_entries
         || snapshot
             .entries
             .windows(2)
@@ -160,9 +184,9 @@ pub fn render_shared_snapshot_chunk(
         if pos.x >= 16 || pos.z >= 16 || !(-64..320).contains(&pos.y) {
             return Err(CandidateChunkError::SourceOutsideDimension);
         }
-        bindings
-            .block_id(*state)
-            .map_err(|_| CandidateChunkError::UnmappedState(*state))?;
+        if map.get(*state).is_none() {
+            return Err(CandidateChunkError::UnmappedState(*state));
+        }
     }
     let geometry = ChunkGeometry::new(-64, 384).map_err(CandidateChunkError::Semantic)?;
     let light = encode_uniform_light(
@@ -177,37 +201,45 @@ pub fn render_shared_snapshot_chunk(
         .try_reserve_exact(24 * MAXIMUM_FINITE_SECTION_BYTES)
         .map_err(|_| CandidateChunkError::AllocationCapacity)?;
     let mut staged_credits = *credits;
-    let mut heights = [0_u16; 256];
-    let biomes = [0_i32; 64];
-    for section in 0..24 {
-        let projected = crate::editor_section_projection::project_snapshot_section(
+    let mut heights = [[0_u16; 256]; 3];
+    for (section, biomes) in biome_sections.iter().enumerate() {
+        let projected = crate::editor_section_projection::project_sorted_snapshot_section(
             snapshot,
-            bindings.map(),
+            map,
             -64 + section as i32 * 16,
             ProjectionLimits {
                 maximum_cells: 4096,
-                maximum_comparisons: 4096 * bindings.map().len(),
+                maximum_comparisons: 4096 * map.len(),
             },
             &mut staged_credits,
         )
         .map_err(CandidateChunkError::Projection)?;
         let mut blocks = [0_i32; 4096];
         for (index, state) in projected.iter().enumerate() {
-            blocks[index] = state.value();
-            if state.value() != bindings.section_catalogue().air() {
-                heights[index % 256] = (section * 16 + index / 256 + 1) as u16;
+            let id = state.value();
+            blocks[index] = id;
+            if id != catalogue.air() {
+                let height = (section * 16 + index / 256 + 1) as u16;
+                let column = index % 256;
+                heights[0][column] = height;
+                if limits.ground_cover_id != Some(id) {
+                    heights[1][column] = height;
+                    if limits.leaves_id != Some(id) {
+                        heights[2][column] = height;
+                    }
+                }
             }
         }
         let encoded = encode_section_with_catalogue(
             SectionInput {
                 blocks: &blocks,
-                biomes: &biomes,
+                biomes,
             },
-            bindings.section_catalogue(),
+            catalogue,
             SectionLimits {
                 maximum_bytes: MAXIMUM_FINITE_SECTION_BYTES,
                 maximum_cells: 4160,
-                maximum_comparisons: bindings.section_catalogue().comparison_ceiling(),
+                maximum_comparisons: catalogue.comparison_ceiling(),
             },
         )
         .map_err(CandidateChunkError::Section)?;
@@ -216,38 +248,30 @@ pub fn render_shared_snapshot_chunk(
         }
         sections.extend_from_slice(&encoded);
     }
-    assemble_chunk_payload(
+    let payload = assemble_chunk_payload(
         snapshot.position,
         limits.maximum_output_bytes,
-        credits,
-        StagedChunk {
-            sections,
-            heights,
-            light,
-            credits: staged_credits,
-        },
-    )
+        &sections,
+        &heights,
+        &light,
+    )?;
+    *credits = staged_credits;
+    Ok(payload)
 }
-#[cfg(feature = "shared-snapshot-renderer")]
 fn assemble_chunk_payload(
     chunk: ChunkPos,
     maximum_output_bytes: usize,
-    credits: &mut ProjectionCredits,
-    staged: StagedChunk,
+    sections: &[u8],
+    heights: &[[u16; 256]; 3],
+    light: &[u8],
 ) -> Result<Vec<u8>, CandidateChunkError> {
-    let StagedChunk {
-        sections,
-        heights,
-        light,
-        credits: staged_credits,
-    } = staged;
     let geometry = ChunkGeometry::new(-64, 384).map_err(CandidateChunkError::Semantic)?;
     let semantic_limits = SemanticLimits {
         maximum_bytes: MAXIMUM_CHUNK_BYTES,
     };
-    // For this air/solid-only original model all three no-fluid/no-leaves maps
-    // share the same first-available solid height, normalized against minY.
-    let maps = [1, 4, 5].map(|kind| pack_heightmap(kind, &heights, geometry));
+    let [surface, motion, motion_without_leaves] = heights;
+    let maps = [(1, surface), (4, motion), (5, motion_without_leaves)]
+        .map(|(kind, columns)| pack_heightmap(kind, columns, geometry));
     let [a, b, c] = maps;
     let heightmaps = encode_heightmaps(
         &[
@@ -272,10 +296,9 @@ fn assemble_chunk_payload(
     payload.extend_from_slice(&chunk.z.to_be_bytes());
     payload.extend_from_slice(&heightmaps);
     append_length(&mut payload, sections.len());
-    payload.extend_from_slice(&sections);
+    payload.extend_from_slice(sections);
     payload.push(0); // no block entities in the restricted original air/stone model
-    payload.extend_from_slice(&light);
-    *credits = staged_credits;
+    payload.extend_from_slice(light);
     Ok(payload)
 }
 
@@ -284,6 +307,23 @@ fn assemble_chunk_payload(
 /// One original singleton-air section is encoded once and repeated 24 times.
 pub fn render_loading_neighbors(
     center: ChunkPos,
+    limits: CandidateChunkLimits,
+) -> Result<Vec<Vec<u8>>, CandidateChunkError> {
+    render_display_ring(center, 1, limits)
+}
+
+/// Display-only padding outside the nine resident chunks. These empty,
+/// light-enabled columns support compiling the outer playable sections.
+pub fn render_region_display_halo(
+    center: ChunkPos,
+    limits: CandidateChunkLimits,
+) -> Result<Vec<Vec<u8>>, CandidateChunkError> {
+    render_display_ring(center, 2, limits)
+}
+
+fn render_display_ring(
+    center: ChunkPos,
+    radius: i32,
     limits: CandidateChunkLimits,
 ) -> Result<Vec<Vec<u8>>, CandidateChunkError> {
     let geometry = ChunkGeometry::new(-64, 384).map_err(CandidateChunkError::Semantic)?;
@@ -333,11 +373,11 @@ pub fn render_loading_neighbors(
     }
     let mut neighbors = Vec::new();
     neighbors
-        .try_reserve_exact(8)
+        .try_reserve_exact((8 * radius) as usize)
         .map_err(|_| CandidateChunkError::AllocationCapacity)?;
-    for dz in -1_i32..=1 {
-        for dx in -1_i32..=1 {
-            if dx == 0 && dz == 0 {
+    for dz in -radius..=radius {
+        for dx in -radius..=radius {
+            if dx.abs().max(dz.abs()) != radius {
                 continue;
             }
             let x = center

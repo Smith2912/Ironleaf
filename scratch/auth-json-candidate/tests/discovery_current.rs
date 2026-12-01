@@ -59,3 +59,25 @@ fn current_shape_never_weakens_identity_destination_or_complete_family_checks() 
     }
     Ok(())
 }
+
+#[test]
+fn current_signaling_is_validated_but_cannot_select_verification() -> Result<(), String> {
+    let source = std::str::from_utf8(CURRENT).map_err(|error| error.to_string())?;
+    let with_signaling = source.replacen(
+        "\"discovery\" : {",
+        r#""discovery" : {"signaling":{"endpoints":{"connect":{"uri":"{signalingUri}/example"}}},"#,
+        1,
+    );
+    assert_ne!(with_signaling, source);
+    let selected = parse_discovery(with_signaling.as_bytes(), JsonLimits::default())
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(selected.uri(), VERIFY);
+
+    let malformed = with_signaling.replace("\"signaling\":{\"endpoints\":", "\"signaling\":{\"invalid\":");
+    let substituted = with_signaling.replace(VERIFY, "https://untrusted.invalid/hasJoined");
+    for refused in [malformed, substituted] {
+        assert_ne!(refused, with_signaling);
+        assert!(parse_discovery(refused.as_bytes(), JsonLimits::default()).is_err());
+    }
+    Ok(())
+}

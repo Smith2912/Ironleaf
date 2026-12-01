@@ -291,6 +291,10 @@ impl TakenNativeCustody {
             && self.identity.is_some()
             && core.matches_terminal_resolver(&self.resolver)
     }
+    pub(crate) fn matches_config_core<T: ironleaf_java::driver::BoundedTransport>(&self, core: &ConfigCore<T>) -> bool {
+        self.generation.is_some_and(|generation| generation != 0) && self.identity.is_some()
+            && core.matches_terminal_resolver(&self.resolver)
+    }
     pub(crate) fn matches_resident(
         &self,
         resident: &crate::survival_session::ResidentSurvivalSession,
@@ -1145,8 +1149,8 @@ struct HostTerminalPair<A: ironleaf_host::session_authority::SessionAuthority> {
 
 /// Vacant allocations are made before the controlled entry starts hello.
 /// They contain no transport or resident until a later real ACK handoff.
-pub(crate) struct ConfigOnlyReservations<'a, 'r> {
-    host: ironleaf_host::diagnostic_connection::VacantFencedCore<BoundedEncryptedTransport<'a>>,
+pub(crate) struct ConfigOnlyReservations<'a, 'r, H = ironleaf_host::diagnostic_connection::VacantFencedCore<BoundedEncryptedTransport<'a>>> {
+    pub(crate) host: H,
     owner: Option<ConfigOnlyPhaseSlot<'a, 'r>>,
     writer: native_output_custody::NativeOutputWriter,
     receiver: native_output_custody::NativeOutputReceiver,
@@ -1271,6 +1275,32 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> std::ops::DerefMut for Conf
 pub(crate) fn reserve_config_only_parts<'a, 'r>(
     host: ironleaf_host::diagnostic_connection::VacantFencedCore<BoundedEncryptedTransport<'a>>,
 ) -> (ConfigOnlyReservations<'a, 'r>, Box<AckTransfer>) {
+    reserve_config_only_parts_with_host(host)
+}
+pub(crate) type PairedHostReservation<'a> = ironleaf_host::diagnostic_connection::CarrierVacant<
+    crate::session_loop::AdmissionPhase, BoundedEncryptedTransport<'a>>;
+pub(crate) type PairedConfigReservations<'a, 'r> = ConfigOnlyReservations<'a, 'r, Option<PairedHostReservation<'a>>>;
+pub(crate) type ReadyConfigReservations<'a, 'r> = ConfigOnlyReservations<'a, 'r, PairedHostReservation<'a>>;
+pub(crate) fn take_ready_config_reservations<'a, 'r>(
+    storage: &mut Option<PairedConfigReservations<'a, 'r>>,
+) -> Result<ReadyConfigReservations<'a, 'r>, AdmissionError> {
+    if storage.as_ref().is_none_or(|parts| parts.host.is_none()) {
+        return Err(AdmissionError::Refused);
+    }
+    let Some(parts) = storage.take() else { return Err(AdmissionError::Refused); };
+    match parts {
+        ConfigOnlyReservations { host: Some(host), owner, writer, receiver, fence, resolver, usage, failure } =>
+            Ok(ConfigOnlyReservations { host, owner, writer, receiver, fence, resolver, usage, failure }),
+        parts => { *storage = Some(parts); Err(AdmissionError::Refused) }
+    }
+}
+pub(crate) fn restore_pending_config_reservations<'a, 'r>(
+    parts: ReadyConfigReservations<'a, 'r>,
+) -> PairedConfigReservations<'a, 'r> {
+    let ConfigOnlyReservations { host, owner, writer, receiver, fence, resolver, usage, failure } = parts;
+    ConfigOnlyReservations { host: Some(host), owner, writer, receiver, fence, resolver, usage, failure }
+}
+pub(crate) fn reserve_config_only_parts_with_host<'a, 'r, H>(host: H) -> (ConfigOnlyReservations<'a, 'r, H>, Box<AckTransfer>) {
     let (writer, receiver) = native_output_custody::pair();
     let (fence, resolver) = ironleaf_host::diagnostic_connection::host_terminal_pair();
     (
@@ -1393,10 +1423,11 @@ pub async fn run_bounded<'a>(
     let unstarted_slot = NativeCustodyReservation::reserve();
     let (fence, resolver) = ironleaf_host::diagnostic_connection::host_terminal_pair();
     if !configuration.is_initial_output_boundary()
-        || bootstrap.queued_bootstrap() != bootstrap.initial_packet_count()
+        || bootstrap.retained_bootstrap() != bootstrap.initial_packet_count()
         || bootstrap.loaded()
         || bootstrap.batch_received()
     {
+        log_login_diagnostic(format_args!("stage=initial-boundary category=input"));
         return Err(retain_pre_auth(
             configuration,
             bootstrap,
@@ -1410,6 +1441,8 @@ pub async fn run_bounded<'a>(
     let evidence = match capture_session(owner, stop, auth_deadline).await {
         Ok(evidence) => evidence,
         Err(error) => {
+            log_login_diagnostic(format_args!("stage=session-service-evidence category={}",
+                admission_category(error)));
             return Err(retain_pre_auth(
                 configuration,
                 bootstrap,
@@ -1422,6 +1455,8 @@ pub async fn run_bounded<'a>(
         }
     };
     if let Err(error) = evidence.check() {
+        log_login_diagnostic(format_args!("stage=session-evidence-check category={}",
+            admission_category(error)));
         return Err(retain_pre_auth(
             configuration,
             bootstrap,
@@ -1435,6 +1470,8 @@ pub async fn run_bounded<'a>(
     let uuid = match evidence.uuid() {
         Ok(value) => value,
         Err(error) => {
+            log_login_diagnostic(format_args!("stage=verified-uuid category={}",
+                admission_category(error)));
             return Err(retain_pre_auth(
                 configuration,
                 bootstrap,
@@ -1447,6 +1484,7 @@ pub async fn run_bounded<'a>(
         }
     };
     if !membership.contains(&uuid) {
+        log_login_diagnostic(format_args!("stage=allowlist-membership category=refused"));
         return Err(retain_pre_auth(
             configuration,
             bootstrap,
@@ -1504,7 +1542,14 @@ pub async fn run_bounded<'a>(
         },
     )
     .await
-    .map_err(NativeFinishFailure::Unstarted)
+    .map_err(|custody| {
+        let category = custody
+            .retained()
+            .and_then(|retained| retained.reason)
+            .map_or("host-construction", admission_category);
+        log_login_diagnostic(format_args!("stage=login-finished-handoff category={category}"));
+        NativeFinishFailure::Unstarted(custody)
+    })
 }
 
 /// Select the constructor explicitly at the original LoginFinished ACK.
@@ -1565,6 +1610,57 @@ struct NativeAckOwner<T: CandidateTransport> {
 }
 /// Internal phases stored in the one pre-ACK allocation. No variant implies
 /// that native output was delivered or that a shared session is ready.
+pub(crate) enum ConfigHostSlot<T: ironleaf_java::driver::BoundedTransport> {
+    Legacy(ironleaf_host::diagnostic_connection::VacantFencedCore<T>),
+    Carrier(ironleaf_host::diagnostic_connection::CarrierVacant<crate::session_loop::AdmissionPhase,T>),
+}
+pub(crate) enum ConfigFilledHost<T: ironleaf_java::driver::BoundedTransport> {
+    Legacy(ironleaf_host::diagnostic_connection::FilledFencedCore<T>),
+    Carrier(ironleaf_host::diagnostic_connection::CarrierFilled<crate::session_loop::AdmissionPhase,T>),
+}
+pub(crate) enum ConfigBuildFailure<T: ironleaf_java::driver::BoundedTransport> {
+    Legacy(ironleaf_host::diagnostic_connection::CoreOnlyBuildFailure<T>),
+    Carrier(ironleaf_host::diagnostic_connection::CarrierBuildFailure<crate::session_loop::AdmissionPhase,T>),
+}
+/// The staging type remains private behind the configuration result interface.
+pub struct ConfigCore<T: ironleaf_java::driver::BoundedTransport> { inner: ConfigCoreInner<T> }
+enum ConfigCoreInner<T: ironleaf_java::driver::BoundedTransport> {
+    Legacy(ironleaf_host::diagnostic_connection::ConfigurationOnly<T>),
+    Carrier(ironleaf_host::diagnostic_connection::CarrierConfigurationOnly<crate::session_loop::AdmissionPhase,T>),
+}
+impl<T: ironleaf_java::driver::BoundedTransport> ConfigHostSlot<T> {
+    fn fill(self, input: ironleaf_host::diagnostic_connection::FencedCoreInputs<T>) -> ConfigFilledHost<T> {
+        match self { Self::Legacy(host) => ConfigFilledHost::Legacy(host.fill(input)), Self::Carrier(host) => ConfigFilledHost::Carrier(host.fill(input)) }
+    }
+}
+impl<T: ironleaf_java::driver::BoundedTransport> ConfigFilledHost<T> {
+    fn prepare(self) -> Result<ConfigCore<T>, ConfigBuildFailure<T>> {
+        match self {
+            Self::Legacy(host) => host.prepare().map(|core| ConfigCore { inner: ConfigCoreInner::Legacy(core) }).map_err(ConfigBuildFailure::Legacy),
+            Self::Carrier(host) => host.prepare().map(|core| ConfigCore { inner: ConfigCoreInner::Carrier(core) }).map_err(ConfigBuildFailure::Carrier),
+        }
+    }
+}
+impl<T: ironleaf_java::driver::BoundedTransport> ConfigBuildFailure<T> {
+    pub(crate) fn error(&self) -> &ironleaf_host::diagnostic_connection::DiagnosticError {
+        match self {
+            Self::Legacy(failure) => failure.error(),
+            Self::Carrier(failure) => failure.error(),
+        }
+    }
+}
+impl<T: ironleaf_java::driver::BoundedTransport> ConfigCore<T> {
+    pub(crate) fn matches_terminal_resolver(&self, resolver: &ironleaf_host::diagnostic_connection::HostTerminalResolver) -> bool {
+        match &self.inner { ConfigCoreInner::Legacy(core) => core.matches_terminal_resolver(resolver), ConfigCoreInner::Carrier(core) => core.matches_terminal_resolver(resolver) }
+    }
+    pub(crate) fn poll(&mut self) -> Result<ironleaf_host::diagnostic_connection::ConfigurationOnlyProgress, ironleaf_host::diagnostic_connection::DiagnosticError> {
+        match &mut self.inner { ConfigCoreInner::Legacy(core) => core.poll(), ConfigCoreInner::Carrier(core) => core.poll() }
+    }
+    pub(crate) fn stop_local(&mut self) {
+        match &mut self.inner { ConfigCoreInner::Legacy(core) => core.stop_local(), ConfigCoreInner::Carrier(core) => core.stop_local() }
+    }
+}
+
 pub(crate) enum ConfigOnlyPhase<'r, T: ironleaf_java::driver::BoundedTransport> {
     /// Actual owned session while the ACK operation borrows it.
     AckPending(ConfigOnlyAckFailure<'r, T>),
@@ -1577,7 +1673,7 @@ pub(crate) struct ConfigOnlyAckFailure<'r, T: ironleaf_java::driver::BoundedTran
     configuration: ConfigurationExchange,
     expected: GuardedConfigurationPlan,
     fence: ironleaf_host::diagnostic_connection::HostTerminalFence,
-    host_slot: ironleaf_host::diagnostic_connection::VacantFencedCore<T>,
+    host_slot: ConfigHostSlot<T>,
     arm: crate::controlled_resident_loop::ReleaseArm,
     resident: &'r mut crate::survival_session::ResidentSurvivalSession,
     plan: crate::assembly::ControlledConnectionPlan,
@@ -1592,7 +1688,7 @@ pub(crate) struct ConfigOnlyAckFailure<'r, T: ironleaf_java::driver::BoundedTran
     credits_comparisons: usize,
 }
 pub(crate) struct ConfigOnlyHostBuildFailure<'r, T: ironleaf_java::driver::BoundedTransport> {
-    host: ironleaf_host::diagnostic_connection::CoreOnlyBuildFailure<T>,
+    pub(crate) host: ConfigBuildFailure<T>,
     native: TakenNativeCustody,
     arm: crate::controlled_resident_loop::ReleaseArm,
     resident: &'r mut crate::survival_session::ResidentSurvivalSession,
@@ -1650,7 +1746,7 @@ pub(crate) fn into_checked_ack_phase<'a, 'r>(
         configuration,
         expected,
         fence,
-        host_slot: host,
+        host_slot: ConfigHostSlot::Carrier(host),
         arm,
         resident,
         plan,
@@ -2415,7 +2511,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
             configuration,
             expected: expected_configuration,
             fence,
-            host_slot: host,
+            host_slot: ConfigHostSlot::Legacy(host),
             arm,
             resident,
             plan,
@@ -3040,9 +3136,9 @@ impl AdmissionSlot {
     /// Install only the exact completed owner after its current deadline and
     /// cancellation checks. An occupied slot or refused handoff leaves both
     /// this slot and the caller-owned admission unchanged.
-    pub(crate) fn install_completed(
+    pub(crate) fn install_completed<S: crate::session_loop::AdmissionStorage>(
         &mut self,
-        checked: crate::session_loop::CheckedAdmissionInstall<'_>,
+        checked: crate::session_loop::CheckedAdmissionInstall<'_, S>,
     ) -> bool {
         let (source, arm, stop) = checked.into_parts();
         if self.admission.is_some() || self.bound.is_some() || !arm.is_reserved() {
@@ -3306,6 +3402,12 @@ async fn run_controlled_socket_inner<'a, 'r>(
     .await)
 }
 
+/// Diagnostic delivery must not replace a retained refusal if stderr is closed.
+pub(crate) fn log_login_diagnostic(details: core::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "Original login diagnostic {details}");
+}
+
 /// Only fixed category labels; never format an owner, identity, HTTP error or body.
 pub(crate) fn admission_category(error: AdmissionError) -> &'static str {
     match error {
@@ -3547,5 +3649,56 @@ impl ironleaf_host::diagnostic_connection::SharedTransportShutdown
     type Error = ironleaf_auth_admission_candidate::NativeCloseError;
     fn shutdown_checked(&mut self) -> Result<Self::Receipt, Self::Error> {
         self.session.close_checked()
+    }
+}
+
+#[cfg(test)]
+mod checked_ack_host_tests {
+    use super::*;
+
+    #[test]
+    fn missing_host_refuses_before_moving_reservations_and_retains_ack_and_pairs() -> Result<(),String> {
+        let (parts, ack): (PairedConfigReservations<'static,'static>, _) = reserve_config_only_parts_with_host(None);
+        let mut storage=Some(parts);
+        let before=storage.as_ref().ok_or("missing reservation")? as *const _;
+        let writer=&storage.as_ref().ok_or("missing writer")?.writer as *const _;
+        let ack_pointer=&*ack as *const _;
+        for _ in 0..2 {
+            assert!(take_ready_config_reservations(&mut storage).is_err());
+            let retained=storage.as_ref().ok_or("lost reservation on missing host")?;
+            assert_eq!(retained as *const _,before);
+            assert_eq!(&retained.writer as *const _,writer);
+            assert!(retained.host.is_none());
+            assert_eq!(&*ack as *const _,ack_pointer);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ready_seed_has_nonoptional_host_and_restore_keeps_native_pair_and_ack() -> Result<(),String> {
+        // Only a vacant storage fixture, not an authentication or ACK receipt.
+        let carrier=crate::session_loop::AdmissionCarrier::<'static>::try_reserve(64*1024).map_err(|e|format!("{e:?}"))?;
+        let host=carrier.into_host().map_err(|_| "empty storage refused")?;
+        let (mut parts, ack): (PairedConfigReservations<'static,'static>, _) = reserve_config_only_parts_with_host(Some(host));
+        // Unit output-pair generation, not a fabricated authenticated session.
+        parts.writer.bind(17).map_err(|e|format!("{e:?}"))?;
+        parts.writer.stage(&[2,3,5]).map_err(|e|format!("{e:?}"))?;
+        parts.writer.staged().map_err(|e|format!("{e:?}"))?;
+        let mut storage=Some(parts);
+        let ack_pointer=&*ack as *const _;
+        let ready=take_ready_config_reservations(&mut storage).map_err(|e|format!("{e:?}"))?;
+        assert!(storage.is_none());
+        assert!(take_ready_config_reservations(&mut storage).is_err());
+        storage=Some(restore_pending_config_reservations(ready));
+        assert!(storage.as_ref().is_some_and(|parts|parts.host.is_some()));
+        assert_eq!(&*ack as *const _,ack_pointer);
+        // Recover the same concrete writer/receiver pair after round-trip storage moves.
+        let ready=take_ready_config_reservations(&mut storage).map_err(|e|format!("{e:?}"))?;
+        assert_eq!(ready.writer.remaining().map_err(|e|format!("{e:?}"))?,3);
+        drop(ready.writer);
+        let terminal=ready.receiver.take(17).map_err(|_| "original pair not recoverable")?;
+        assert!(terminal.matches_retained_segment(&[2,3,5]));
+        assert_eq!(terminal.identity_and_attempt().0,Some(17));
+        Ok(())
     }
 }
