@@ -99,8 +99,10 @@ jobs:
             --skip cancelled_carrier_admission_retains_original_unsplit_input_and_first_error
           RUSTC="$rustc" "$cargo" build --locked --release --offline -j1 --target x86_64-unknown-linux-gnu -p ironleaf-playtest-host --features railway-playtest --bin ironleaf-railway-playtest
           test "$(du -s -B1 "$CARGO_TARGET_DIR" | cut -f1)" -le 10737418240
-          "$rustc" --edition=2024 --test deploy/disposable/expiry_control.rs -o "$STORAGE_OWNED/expiry_control_test"
-          "$STORAGE_OWNED/expiry_control_test"
+          "$rustc" --edition=2024 --test deploy/disposable/expiry_control.rs -o /tmp/ironleaf-expiry-control-test
+          chmod 0755 /tmp/ironleaf-expiry-control-test
+          sudo -n setpriv --reuid 2626 --regid 2626 --clear-groups env -i TMPDIR=/tmp PATH=/usr/bin:/bin /tmp/ironleaf-expiry-control-test
+          rm -f /tmp/ironleaf-expiry-control-test
           python3 -m unittest discover -s deploy/railway-original/tests -v
           env -i \
             "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" \
