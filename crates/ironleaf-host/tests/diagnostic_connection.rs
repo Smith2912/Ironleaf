@@ -2843,4 +2843,105 @@ mod resource_framed {
         assert_eq!(parts.actor.inventory, committed.inventory);
         Ok(())
     }
+
+    #[test]
+    fn harmless_play_packets_are_discarded_without_closing_or_mutating_state() -> Result<(), String>
+    {
+        use ironleaf_java::play_controls::{
+            ATTACK_ID, CHAT_ACK_ID, CHAT_COMMAND_ID, CHAT_COMMAND_SIGNED_ID, CHAT_ID,
+            PICK_ITEM_FROM_BLOCK_ID, PICK_ITEM_FROM_ENTITY_ID, PLAYER_COMMAND_ID,
+            RECIPE_BOOK_SEEN_RECIPE_ID,
+        };
+        let (mut c, t) = ready(1)?;
+        let before = state(&c)?;
+        let start_actions = t.borrow().actions;
+        let entity = c.bootstrap().player_entity_id();
+
+        let mut chat_signed = vec![4, b'l', b'i', b's', b't'];
+        chat_signed.extend_from_slice(&0_i64.to_be_bytes());
+        chat_signed.extend_from_slice(&0_i64.to_be_bytes());
+        chat_signed.push(0);
+        chat_signed.extend_from_slice(&[0, 0, 0, 0, 0]);
+
+        let mut chat = vec![2, b'h', b'i'];
+        chat.extend_from_slice(&0_i64.to_be_bytes());
+        chat.extend_from_slice(&0_i64.to_be_bytes());
+        chat.push(0);
+        chat.extend_from_slice(&[0, 0, 0, 0, 0]);
+
+        let mut pick_block = vec![0; 8];
+        pick_block.push(0);
+
+        let packets: Vec<(i32, Vec<u8>)> = vec![
+            (ATTACK_ID, vec![1]),
+            (CHAT_ACK_ID, vec![0]),
+            (CHAT_COMMAND_ID, vec![4, b'h', b'e', b'l', b'p']),
+            (CHAT_COMMAND_SIGNED_ID, chat_signed),
+            (CHAT_ID, chat),
+            (PICK_ITEM_FROM_BLOCK_ID, pick_block),
+            (PICK_ITEM_FROM_ENTITY_ID, vec![1, 1]),
+            (RECIPE_BOOK_SEEN_RECIPE_ID, vec![3]),
+            (PLAYER_COMMAND_ID, vec![entity as u8, 0, 0]),
+            (PLAYER_COMMAND_ID, vec![entity as u8, 3, 50]),
+            (PLAYER_COMMAND_ID, vec![entity as u8, 4, 0]),
+            (PLAYER_COMMAND_ID, vec![entity as u8, 5, 0]),
+            (PLAYER_COMMAND_ID, vec![entity as u8, 6, 0]),
+        ];
+        let count = packets.len();
+        for (id, body) in packets {
+            inject(&mut c, &t, frame(id, &body)?)?;
+        }
+        assert!(!c.is_closed());
+        assert_eq!(state(&c)?, before);
+        assert_eq!(t.borrow().actions, start_actions + count);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_and_oversized_harmless_play_packets_fail_closed() -> Result<(), String> {
+        use ironleaf_java::play_controls::{
+            ATTACK_ID, CHAT_ID, PICK_ITEM_FROM_BLOCK_ID, PLAYER_COMMAND_ID,
+        };
+        let oversized_chat = vec![0x81, 0x02];
+        let bad_cases: [(i32, Vec<u8>); 4] = [
+            (ATTACK_ID, vec![1, 0]),
+            (PICK_ITEM_FROM_BLOCK_ID, vec![0, 0, 0, 0, 0, 0, 0, 0, 2]),
+            (CHAT_ID, oversized_chat),
+            (PLAYER_COMMAND_ID, vec![1, 3, 101]),
+        ];
+        for (id, body) in bad_cases {
+            let (mut c, t) = ready(1)?;
+            let wire = frame(id, &body)?;
+            t.borrow_mut().injected.push_back(wire);
+            let mut failed = false;
+            for _ in 0..32 {
+                if c.poll().is_err() {
+                    failed = true;
+                    break;
+                }
+            }
+            assert!(failed, "expected failure for id={id}");
+            assert!(c.is_closed(), "expected closed connection for id={id}");
+        }
+        // Oversized frame (>4096 bytes) also fails closed.
+        let (mut c, t) = ready(1)?;
+        let (len_bytes, len_n) = ironleaf_wire::primitive::encode_varint(4097);
+        let (id_bytes, id_n) =
+            ironleaf_wire::primitive::encode_varint(ironleaf_java::play_controls::CHAT_COMMAND_ID);
+        let mut oversized_wire = Vec::with_capacity(len_n + id_n + 4096);
+        oversized_wire.extend_from_slice(&len_bytes[..len_n]);
+        oversized_wire.extend_from_slice(&id_bytes[..id_n]);
+        oversized_wire.resize(len_n + id_n + 4096, 0);
+        t.borrow_mut().injected.push_back(oversized_wire);
+        let mut failed = false;
+        for _ in 0..32 {
+            if c.poll().is_err() {
+                failed = true;
+                break;
+            }
+        }
+        assert!(failed);
+        assert!(c.is_closed());
+        Ok(())
+    }
 }

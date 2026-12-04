@@ -334,6 +334,17 @@ impl SliceHost {
         self.owner
             .prepare_delayed_resource_harvest(progress, intent)
     }
+    pub fn prepare_instant_resource_harvest<'a>(
+        &'a mut self,
+        progress: &'a mut ironleaf_integration::mining_progress::MiningProgress,
+        intent: ironleaf_integration::mining_harvest::HarvestIntent,
+    ) -> Result<
+        ironleaf_integration::fractional_survival::PreparedResourceHarvest<'a>,
+        FractionalError,
+    > {
+        self.owner
+            .prepare_instant_resource_harvest(progress, intent)
+    }
     /// Capture this owner's actor/menu/ground revisions for a resource pickup.
     /// Packet data cannot substitute an actor handle or supply clock credit.
     pub fn pickup_intent(

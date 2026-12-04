@@ -5,8 +5,9 @@ use crate::{
     actors::PreparedActorDebit,
     ground_pickup::{PickupIntent, PickupPolicy, PickupReport},
     mining_harvest::{
-        HarvestIntent, HarvestPolicy, HarvestReport, PreparedAccountedPickup, PreparedHarvest,
-        prepare_accounted_pickup, prepare_delayed_harvest, prepare_harvest,
+        HarvestIntent, HarvestPolicy, HarvestReport, InstantHarvestTarget, PreparedAccountedPickup,
+        PreparedHarvest, prepare_accounted_pickup, prepare_delayed_harvest, prepare_harvest,
+        prepare_instant_harvest,
     },
     mining_progress::{MiningProgress, MiningTiming, PreparedMiningChange},
     mining_resources::{
@@ -21,10 +22,23 @@ use ironleaf_sim::{
 };
 
 fn terrain_timing(state: BlockState) -> Result<MiningTiming, FractionalError> {
-    use crate::mining_rates::{CobblestoneTool, MiningInterval, grass_block_hand_rate, stone_rate};
+    use crate::mining_rates::{
+        CobblestoneTool, MiningInterval, OrdinaryHardness, hand_mining_rate, stone_rate,
+    };
+    use crate::normal_region::{DIRT, GRASS, OAK_LEAVES, OAK_LOG, SHORT_GRASS};
+    if state == SHORT_GRASS {
+        return Ok(MiningTiming::instant());
+    }
+    let hand_hardness = match state {
+        s if s == GRASS => Some(0.6),
+        s if s == DIRT => Some(0.5),
+        s if s == OAK_LOG => Some(2.0),
+        s if s == OAK_LEAVES => Some(0.2),
+        _ => None,
+    };
     let timing = |grounded| {
-        let (hand, tool) = if state == crate::normal_region::GRASS {
-            let rate = grass_block_hand_rate(grounded);
+        let (hand, tool) = if let Some(hardness) = hand_hardness {
+            let rate = hand_mining_rate(OrdinaryHardness::Timed(hardness), grounded);
             (rate, rate)
         } else {
             (
@@ -204,6 +218,11 @@ impl PreparedResourcePlacement<'_> {
         *self.actions = self.next_actions;
         self.report
     }
+}
+enum ResourceHarvestKind {
+    Standard,
+    Delayed,
+    Instant,
 }
 impl FractionalSurvival {
     /// Explicit private staging only. Absence of saved resource custody is not a
@@ -436,20 +455,27 @@ impl FractionalSurvival {
         progress: &'a mut MiningProgress,
         intent: HarvestIntent,
     ) -> Result<PreparedResourceHarvest<'a>, FractionalError> {
-        self.prepare_resource_harvest_inner(progress, intent, false)
+        self.prepare_resource_harvest_inner(progress, intent, ResourceHarvestKind::Standard)
     }
     pub fn prepare_delayed_resource_harvest<'a>(
         &'a mut self,
         progress: &'a mut MiningProgress,
         intent: HarvestIntent,
     ) -> Result<PreparedResourceHarvest<'a>, FractionalError> {
-        self.prepare_resource_harvest_inner(progress, intent, true)
+        self.prepare_resource_harvest_inner(progress, intent, ResourceHarvestKind::Delayed)
+    }
+    pub fn prepare_instant_resource_harvest<'a>(
+        &'a mut self,
+        progress: &'a mut MiningProgress,
+        intent: HarvestIntent,
+    ) -> Result<PreparedResourceHarvest<'a>, FractionalError> {
+        self.prepare_resource_harvest_inner(progress, intent, ResourceHarvestKind::Instant)
     }
     fn prepare_resource_harvest_inner<'a>(
         &'a mut self,
         progress: &'a mut MiningProgress,
         intent: HarvestIntent,
-        delayed: bool,
+        kind: ResourceHarvestKind,
     ) -> Result<PreparedResourceHarvest<'a>, FractionalError> {
         let revision = self.actor().map_err(FractionalError::Actor)?.revision;
         self.target(revision, self.editor.revision(), intent.target)?;
@@ -465,6 +491,9 @@ impl FractionalSurvival {
             .actions
             .checked_add(1)
             .ok_or(FractionalError::ActionLimit)?;
+        let grounded = self
+            .motion_snapshot()
+            .is_none_or(|snapshot| snapshot.grounded);
         let resource = self
             .resources
             .as_mut()
@@ -474,21 +503,64 @@ impl FractionalSurvival {
         {
             return Err(FractionalError::InvalidStarter);
         }
-        let prepare = if delayed {
-            prepare_delayed_harvest
-        } else {
-            prepare_harvest
-        };
-        let harvest = prepare(
-            progress,
-            &mut self.actors,
-            &mut self.editor,
-            &mut resource.ground,
-            &mut self.inventory_session,
-            &mut resource.ledger,
-            intent,
-            resource.config.harvest,
-        )
+        let harvest = match kind {
+            ResourceHarvestKind::Delayed => prepare_delayed_harvest(
+                progress,
+                &mut self.actors,
+                &mut self.editor,
+                &mut resource.ground,
+                &mut self.inventory_session,
+                &mut resource.ledger,
+                intent,
+                resource.config.harvest,
+            ),
+            ResourceHarvestKind::Standard => prepare_harvest(
+                progress,
+                &mut self.actors,
+                &mut self.editor,
+                &mut resource.ground,
+                &mut self.inventory_session,
+                &mut resource.ledger,
+                intent,
+                resource.config.harvest,
+            ),
+            ResourceHarvestKind::Instant => {
+                let state = self
+                    .editor
+                    .block(intent.target)
+                    .map_err(|_| FractionalError::Boundary)?;
+                let profile = resource
+                    .config
+                    .profile
+                    .for_region_target(&self.editor, state);
+                let timing = terrain_timing(state)?;
+                if !timing.is_instant() || profile == resource.config.profile {
+                    return Err(FractionalError::Harvest(
+                        crate::mining_harvest::HarvestError::Mining(
+                            crate::mining_progress::MiningRefusal::Target,
+                        ),
+                    ));
+                }
+                prepare_instant_harvest(
+                    progress,
+                    &mut self.actors,
+                    &mut self.editor,
+                    &mut resource.ground,
+                    &mut self.inventory_session,
+                    &mut resource.ledger,
+                    intent,
+                    resource.config.harvest,
+                    InstantHarvestTarget {
+                        actor: self.handle,
+                        context: self.context,
+                        profile,
+                        timing,
+                        other_held_materials: false,
+                        grounded,
+                    },
+                )
+            }
+        }
         .map_err(FractionalError::Harvest)?;
         let motion = self
             .motion
@@ -693,11 +765,18 @@ impl FractionalSurvival {
                 resource.config.harvest.maximum_staged_slots,
             )
             .map_err(FractionalError::Debit)?;
+        let effect = if expected == self.editor.default_state() {
+            ResourceEffect::Conserve
+        } else {
+            // Replacing SHORT_GRASS destroys one accounted ground-cover unit
+            // while debiting one placement block from inventory.
+            ResourceEffect::HandBreak
+        };
         let ledger = resource
             .ledger
             .prepare_transition(
                 resource.ledger.revision(),
-                ResourceEffect::Conserve,
+                effect,
                 ResourceView {
                     editor: &candidate,
                     inventory: debit.preview_inventory(),

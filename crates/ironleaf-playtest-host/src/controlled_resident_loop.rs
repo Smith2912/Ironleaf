@@ -463,9 +463,13 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T>
         }
     }
     /// Observe a retained preparation refusal without taking transport or terminal custody.
-    pub fn host_preparation_error(&self) -> Option<&ironleaf_host::diagnostic_connection::DiagnosticError> {
+    pub fn host_preparation_error(
+        &self,
+    ) -> Option<&ironleaf_host::diagnostic_connection::DiagnosticError> {
         match self.slot.as_ref() {
-            Some(crate::session_pipeline::ConfigOnlyPhase::HostBuildFailed(failure)) => Some(failure.host.error()),
+            Some(crate::session_pipeline::ConfigOnlyPhase::HostBuildFailed(failure)) => {
+                Some(failure.host.error())
+            }
             _ => None,
         }
     }

@@ -5,7 +5,9 @@ use ironleaf_model::BlockPos;
 
 pub const WALK_DISTANCE_PER_TICK: f64 = 0.35;
 pub const CROUCH_DISTANCE_PER_TICK: f64 = 0.12;
-pub const SPRINT_DISTANCE_PER_TICK: f64 = 0.45;
+// Permits MC 26.3 LivingEntity.jumpFromGround() +0.2 sprint-jump boost (~0.57/tick)
+// while keeping anti-speedhack horizontal bounds tight.
+pub const SPRINT_DISTANCE_PER_TICK: f64 = 0.62;
 pub const MAXIMUM_OCCUPANCY_QUERIES: usize = 27;
 /// Separate finite work bound for fractional full-block contact resolution.
 pub const MAXIMUM_FULL_BLOCK_QUERIES: usize = 256;

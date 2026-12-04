@@ -1391,6 +1391,16 @@ mod connection_authority {
             self.check_mutation()?;
             Err(AE::Mode)
         }
+        fn prepare_instant_resource_harvest<'a>(
+            &'a mut self,
+            progress: &'a mut MP::MiningProgress,
+            intent: MH::HarvestIntent,
+        ) -> Result<F::PreparedResourceHarvest<'a>, AE> {
+            let _ = progress;
+            let _ = intent;
+            self.check_mutation()?;
+            Err(AE::Mode)
+        }
         fn pickup_intent(&self, id: u64) -> Result<GP::PickupIntent, AE> {
             let _ = id;
             self.check_mutation()?;

@@ -10,6 +10,7 @@ use ironleaf_wire::frame::FrameLimits;
 pub(crate) const FIRST_NS: u64 = 5_000_000_000;
 const CADENCE_NS: u64 = 10_000_000_000;
 const TIMEOUT_NS: u64 = 3_000_000_000;
+const ALPHA30_TIMEOUT_NS: u64 = 15_000_000_000;
 #[derive(Debug)]
 pub enum ControlError {
     Correlation(CorrelationError),
@@ -45,6 +46,7 @@ pub(crate) struct KeepAlive {
     issued: u8,
     maximum: u8,
     accepted: u8,
+    timeout_ns: u64,
 }
 impl KeepAlive {
     #[cfg(test)]
@@ -65,6 +67,11 @@ impl KeepAlive {
         .map_err(ControlError::Delivery)?;
         let correlation =
             CorrelationOwner::new(&mut delivery).map_err(ControlError::Correlation)?;
+        let timeout_ns = match policy {
+            ironleaf_session_policy::SessionPolicy::Alpha30 => ALPHA30_TIMEOUT_NS,
+            ironleaf_session_policy::SessionPolicy::Railway60
+            | ironleaf_session_policy::SessionPolicy::Diagnostic => TIMEOUT_NS,
+        };
         Ok(Self {
             delivery,
             correlation,
@@ -72,6 +79,7 @@ impl KeepAlive {
             issued: 0,
             maximum: policy.keepalives(),
             accepted: 0,
+            timeout_ns,
         })
     }
     pub(crate) fn begin(&mut self, now: u64) {
@@ -119,7 +127,7 @@ impl KeepAlive {
                     &mut self.delivery,
                     id,
                     now,
-                    TIMEOUT_NS.min(remaining_ns),
+                    self.timeout_ns.min(remaining_ns),
                     limits(),
                 )
                 .map_err(ControlError::Correlation)?;
@@ -265,6 +273,41 @@ mod tests {
         ));
         stalled.close(FIRST_NS + 1_000_000_000);
         assert!(stalled.output().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn alpha30_accepts_reply_through_15s_and_expires_past_15s() -> Result<(), ControlError> {
+        let mut control = KeepAlive::with_policy(ironleaf_session_policy::SessionPolicy::Alpha30)?;
+        control.begin(0);
+        control.poll(FIRST_NS, 60_000_000_000, true)?;
+        let length = control.output().ok_or(ControlError::Expired)?.len();
+        control.written(length, FIRST_NS)?;
+        // Reply after >3s (5s) and before 15s succeeds in Alpha30.
+        let reply_5s = FIRST_NS + 5_000_000_000;
+        control.poll(reply_5s, 55_000_000_000, true)?;
+        control.accept(&1_i64.to_be_bytes(), reply_5s)?;
+        assert_eq!(control.accepted(), 1);
+
+        // Second request at FIRST_NS + CADENCE_NS, accepted just inside 15s.
+        let second = FIRST_NS + CADENCE_NS;
+        control.poll(second, 50_000_000_000, true)?;
+        let length = control.output().ok_or(ControlError::Expired)?.len();
+        control.written(length, second)?;
+        let reply_just_before_15s = second + ALPHA30_TIMEOUT_NS - 1;
+        control.poll(reply_just_before_15s, 35_000_000_000, true)?;
+        control.accept(&2_i64.to_be_bytes(), reply_just_before_15s)?;
+        assert_eq!(control.accepted(), 2);
+
+        // Third request expires once elapsed reaches/exceeds 15s.
+        let third = FIRST_NS + 2 * CADENCE_NS + 10_000_000_000;
+        control.poll(third, 30_000_000_000, true)?;
+        let length = control.output().ok_or(ControlError::Expired)?.len();
+        control.written(length, third)?;
+        assert!(matches!(
+            control.poll(third + ALPHA30_TIMEOUT_NS + 1, 15_000_000_000, true),
+            Err(ControlError::Expired)
+        ));
         Ok(())
     }
 }

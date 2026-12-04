@@ -10,6 +10,26 @@ set -eu
 persistence=0
 session_root=${IRONLEAF_SESSION_ROOT-}
 session_epoch=${IRONLEAF_SESSION_EPOCH-}
+# Finite allowlisted operator selectors; missing values preserve existing defaults.
+world_mode=${IRONLEAF_WORLD_MODE-yard}
+case "$world_mode" in
+    yard) serve_flag=--serve ;;
+    normal-surface-preview) serve_flag=--serve-normal-surface-preview ;;
+    normal-region-preview) serve_flag=--serve-normal-region-preview ;;
+    *) echo 'Controlled world mode configuration refused' >&2; exit 78 ;;
+esac
+session_policy=${IRONLEAF_SESSION_POLICY-railway60}
+case "$session_policy" in
+    railway60)
+        worker_timeout=215s
+        worker_cpu=30:30
+        ;;
+    alpha30)
+        worker_timeout=2000s
+        worker_cpu=180:180
+        ;;
+    *) echo 'Controlled session policy configuration refused' >&2; exit 78 ;;
+esac
 # The parent forwards only one exact authored profile. Missing configuration
 # preserves existing8 custody; records and peers never choose the profile.
 yard_profile=${IRONLEAF_YARD_PROFILE-legacy8}
@@ -20,18 +40,30 @@ esac
 if [ "${IRONLEAF_SESSION_ROOT+x}" = x ] || [ "${IRONLEAF_SESSION_EPOCH+x}" = x ]; then
     persistence=1
 fi
+case "$world_mode" in
+    normal-surface-preview|normal-region-preview)
+        if [ "$persistence" -eq 1 ]; then
+            echo 'Preview world mode requires in-memory session configuration' >&2
+            exit 78
+        fi
+        ;;
+esac
 # This function is invoked only in a subshell: exec preserves the timeout PID and
 # its signal forwarding. No ambient loader/proxy or command override is passed.
 exec_clean() {
     if [ "$persistence" -eq 1 ]; then
         exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
             IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
+            IRONLEAF_WORLD_MODE="$world_mode" \
+            IRONLEAF_SESSION_POLICY="$session_policy" \
             IRONLEAF_YARD_PROFILE="$yard_profile" \
             IRONLEAF_SESSION_ROOT="$session_root" \
             IRONLEAF_SESSION_EPOCH="$session_epoch" "$@"
     else
         exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
             IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
+            IRONLEAF_WORLD_MODE="$world_mode" \
+            IRONLEAF_SESSION_POLICY="$session_policy" \
             IRONLEAF_YARD_PROFILE="$yard_profile" "$@"
     fi
 }
@@ -49,10 +81,10 @@ trap stop TERM INT
 while :; do
     # Platform remains 1 CPU/2GB; per-worker limits are lower, not expanded.
     (exec_clean \
-        /usr/bin/timeout --signal=TERM --kill-after=2s 215s \
-        /usr/bin/prlimit --as=1073741824:1073741824 --cpu=30:30 \
+        /usr/bin/timeout --signal=TERM --kill-after=2s "$worker_timeout" \
+        /usr/bin/prlimit --as=1073741824:1073741824 --cpu="$worker_cpu" \
         --nofile=128:128 --core=0:0 \
-        /usr/local/bin/ironleaf-railway-playtest --serve) &
+        /usr/local/bin/ironleaf-railway-playtest "$serve_flag") &
     worker=$!
     if wait "$worker"; then status=0; else status=$?; fi
     worker=''

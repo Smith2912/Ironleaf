@@ -72,9 +72,7 @@ impl PickupPolicy {
         } else {
             chunk == self.chunk
         };
-        inside
-            && position.y >= self.minimum_y
-            && position.y <= self.maximum_y
+        inside && position.y >= self.minimum_y && position.y <= self.maximum_y
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

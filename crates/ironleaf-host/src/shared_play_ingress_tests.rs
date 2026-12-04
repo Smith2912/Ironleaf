@@ -137,7 +137,8 @@ fn original_ingress_queue_failure_and_prep_retry_preserve_reports_look_and_contr
 -> Result<(), String> {
     let original = stamp(9, [0.5, 1.0, 0.5]);
     let mut ingress = SharedMotionIngress::new(original, [1.0, 2.0]).map_err(show)?;
-    for x in [0.6, 0.7, 0.8, 0.9] {
+    for step in 1..=16 {
+        let x = 0.5 + f64::from(step) * 0.1;
         ingress
             .queue_movement(gameplay::Movement {
                 position: Some([x, 1.0, 0.5]),
@@ -150,7 +151,7 @@ fn original_ingress_queue_failure_and_prep_retry_preserve_reports_look_and_contr
     assert!((first.horizontal[0] - 0.1).abs() < 1e-7);
     assert!(matches!(
         ingress.queue_movement(gameplay::Movement {
-            position: Some([1.0, 1.0, 0.5]),
+            position: Some([2.2, 1.0, 0.5]),
             rotation: Some([90.0, 20.0]),
             flags: 1,
         }),

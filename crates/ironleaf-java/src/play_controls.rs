@@ -5,11 +5,20 @@ use ironleaf_wire::{
     primitive::{Reader, encode_varint},
 };
 
+pub const ATTACK_ID: i32 = 0x01;
+pub const CHAT_ACK_ID: i32 = 0x06;
+pub const CHAT_COMMAND_ID: i32 = 0x07;
+pub const CHAT_COMMAND_SIGNED_ID: i32 = 0x08;
+pub const CHAT_ID: i32 = 0x09;
+pub const PICK_ITEM_FROM_BLOCK_ID: i32 = 0x24;
+pub const PICK_ITEM_FROM_ENTITY_ID: i32 = 0x25;
 pub const PLAYER_COMMAND_ID: i32 = 42;
 pub const CONTAINER_CLOSE_ID: i32 = 19;
 pub const PLAYER_ABILITIES_ID: i32 = 40;
 pub const PUNCH_ID: i32 = 46;
 pub const RECIPE_BOOK_SETTINGS_ID: i32 = 47;
+pub const RECIPE_BOOK_SEEN_RECIPE_ID: i32 = 0x30;
+pub const MAXIMUM_PAYLOAD_BYTES: usize = 4095;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlError {
@@ -34,6 +43,7 @@ pub enum AdvisoryControl {
     Sprint {
         active: bool,
     },
+    OtherPlayerCommand,
     CloseDefaultInventory,
     GroundAbilities,
     Punch,
@@ -63,6 +73,24 @@ fn boolean(reader: &mut Reader<'_>) -> Result<bool, ControlError> {
         _ => Err(ControlError::InvalidBoolean),
     }
 }
+fn bounded_utf8(reader: &mut Reader<'_>, max_utf16_units: usize) -> Result<(), ControlError> {
+    let length = usize::try_from(varint(reader)?).map_err(|_| WireError::NegativeLength)?;
+    let bytes = reader.take(length, max_utf16_units.saturating_mul(3))?;
+    let text = core::str::from_utf8(bytes).map_err(|_| WireError::InvalidUtf8)?;
+    let mut available = max_utf16_units;
+    for character in text.chars() {
+        available = available
+            .checked_sub(character.len_utf16())
+            .ok_or(WireError::LimitExceeded)?;
+    }
+    Ok(())
+}
+fn discard_last_seen_update(reader: &mut Reader<'_>) -> Result<(), ControlError> {
+    let _offset = varint(reader)?;
+    let _acknowledged = reader.take(3, 3)?;
+    let _checksum = byte(reader)?;
+    Ok(())
+}
 
 /// Inspect a complete borrowed payload, with no allocation or state mutation.
 /// The owner must supply its server-issued entity identity, not a client value.
@@ -89,14 +117,20 @@ pub fn decode(
             if entity < 0 || expected_entity < 0 || entity != expected_entity {
                 return Err(ControlError::InvalidEntity);
             }
-            if !matches!(action, 1 | 2) {
-                return Err(ControlError::OutsideScope);
-            }
-            if data != 0 {
+            let valid_data = if action == 3 {
+                (0..=100).contains(&data)
+            } else {
+                data == 0
+            };
+            if !valid_data {
                 return Err(ControlError::InvalidCommandData);
             }
-            AdvisoryControl::Sprint {
-                active: action == 1,
+            if matches!(action, 1 | 2) {
+                AdvisoryControl::Sprint {
+                    active: action == 1,
+                }
+            } else {
+                AdvisoryControl::OtherPlayerCommand
             }
         }
         CONTAINER_CLOSE_ID => {
@@ -140,4 +174,61 @@ pub fn decode(
         return Err(ControlError::TrailingPayload);
     }
     Ok(result)
+}
+
+/// Validate the exact bounded 26.3 wire layout of harmless client Play packets
+/// and discard them without allocating or granting gameplay/chat authority.
+pub fn discard_notification(id: i32, payload: &[u8]) -> Result<(), ControlError> {
+    if payload.len() > MAXIMUM_PAYLOAD_BYTES {
+        return Err(ControlError::Wire(WireError::LimitExceeded));
+    }
+    let mut reader = Reader::new(payload);
+    match id {
+        ATTACK_ID | RECIPE_BOOK_SEEN_RECIPE_ID => {
+            let _ = varint(&mut reader)?;
+        }
+        CHAT_ACK_ID => {
+            let _offset = varint(&mut reader)?;
+        }
+        CHAT_COMMAND_ID => {
+            bounded_utf8(&mut reader, 32_767)?;
+        }
+        CHAT_COMMAND_SIGNED_ID => {
+            bounded_utf8(&mut reader, 32_767)?;
+            let _timestamp = reader.i64_be()?;
+            let _salt = reader.i64_be()?;
+            let count =
+                usize::try_from(varint(&mut reader)?).map_err(|_| WireError::NegativeLength)?;
+            if count > 8 {
+                return Err(ControlError::Wire(WireError::LimitExceeded));
+            }
+            for _ in 0..count {
+                bounded_utf8(&mut reader, 16)?;
+                let _signature = reader.take(256, 256)?;
+            }
+            discard_last_seen_update(&mut reader)?;
+        }
+        CHAT_ID => {
+            bounded_utf8(&mut reader, 256)?;
+            let _timestamp = reader.i64_be()?;
+            let _salt = reader.i64_be()?;
+            if boolean(&mut reader)? {
+                let _signature = reader.take(256, 256)?;
+            }
+            discard_last_seen_update(&mut reader)?;
+        }
+        PICK_ITEM_FROM_BLOCK_ID => {
+            let _pos = reader.i64_be()?;
+            let _include_data = boolean(&mut reader)?;
+        }
+        PICK_ITEM_FROM_ENTITY_ID => {
+            let _id = varint(&mut reader)?;
+            let _include_data = boolean(&mut reader)?;
+        }
+        _ => return Err(ControlError::UnknownPacketId(id)),
+    }
+    if !reader.remaining().is_empty() {
+        return Err(ControlError::TrailingPayload);
+    }
+    Ok(())
 }

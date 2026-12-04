@@ -55,10 +55,11 @@ impl MiningResourceProfile {
 
     /// Bind a generated regional block to the same finite resource owner.
     pub(crate) fn for_region_target(self, editor: &ChunkEditor, state: BlockState) -> Self {
-        use crate::normal_region::{GRASS, STONE, SURFACE};
+        use crate::normal_region::{SURFACE, is_region_breakable};
         if self.material == SURFACE
             && editor.entry_ceiling() == crate::edit_owner::FULL_DEPTH_REGION_ENTRIES
-            && matches!(state, GRASS | STONE)
+            && state != SURFACE
+            && is_region_breakable(state)
         {
             Self {
                 material: state,
@@ -163,9 +164,16 @@ fn actual(
         .editor
         .count_state_entries(profile.material, view.editor.entry_ceiling())
         .map_err(MiningResourceError::World)?;
-    // A native stone block can become one cobblestone item, and grass
-    // removal spends one terrain unit. This scope has no saved-world route.
-    for state in [crate::normal_region::STONE, crate::normal_region::GRASS] {
+    // A native stone block can become one cobblestone item, and non-stone
+    // region terrain removal spends one terrain unit. No saved-world route.
+    for state in [
+        crate::normal_region::STONE,
+        crate::normal_region::GRASS,
+        crate::normal_region::DIRT,
+        crate::normal_region::OAK_LOG,
+        crate::normal_region::OAK_LEAVES,
+        crate::normal_region::SHORT_GRASS,
+    ] {
         if profile.for_region_target(view.editor, state) != profile {
             let count = view
                 .editor

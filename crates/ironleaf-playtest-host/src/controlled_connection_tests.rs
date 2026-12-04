@@ -2131,6 +2131,13 @@ mod fault_authority {
         ) -> Result<F::PreparedResourceHarvest<'a>, AE> {
             SessionAuthority::prepare_delayed_resource_harvest(&mut self.inner, progress, intent)
         }
+        fn prepare_instant_resource_harvest<'a>(
+            &'a mut self,
+            progress: &'a mut MP::MiningProgress,
+            intent: MH::HarvestIntent,
+        ) -> Result<F::PreparedResourceHarvest<'a>, AE> {
+            SessionAuthority::prepare_instant_resource_harvest(&mut self.inner, progress, intent)
+        }
         fn pickup_intent(&self, id: u64) -> Result<GP::PickupIntent, AE> {
             SessionAuthority::pickup_intent(&self.inner, id)
         }

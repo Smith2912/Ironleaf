@@ -378,7 +378,11 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
                 || mapping.fill_state != ironleaf_integration::normal_region::SURFACE
                 || mapping.fill_id != 14
                 || mapping.default_state != ironleaf_integration::normal_region::AIR
-                || host.policy() != ironleaf_session_policy::SessionPolicy::Railway60
+                || !matches!(
+                    host.policy(),
+                    ironleaf_session_policy::SessionPolicy::Railway60
+                        | ironleaf_session_policy::SessionPolicy::Alpha30
+                )
             {
                 return Err(BootstrapError::Context);
             }

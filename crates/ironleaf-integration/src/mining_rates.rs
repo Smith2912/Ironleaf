@@ -342,9 +342,12 @@ fn stone_material_rate(
     )
 }
 
-pub(crate) fn grass_block_hand_rate(grounded: bool) -> Result<MiningRate, MiningRateError> {
+pub(crate) fn hand_mining_rate(
+    hardness: OrdinaryHardness,
+    grounded: bool,
+) -> Result<MiningRate, MiningRateError> {
     ordinary_profile_mining_rate(
-        OrdinaryHardness::Timed(0.6),
+        hardness,
         HeldTool::Hand,
         MiningTarget {
             behavior: BlockMiningBehavior::Ordinary,

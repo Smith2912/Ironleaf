@@ -1,4 +1,5 @@
 //! Isolated synthetic roots only; no live saves or real authentication.
+#![cfg(unix)]
 #[path = "shared_alpha_v2.rs"]
 mod data;
 use ironleaf_storage::{

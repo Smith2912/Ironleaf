@@ -134,7 +134,10 @@ fn use_on(hand: u8, sequence: i32) -> Result<ServerboundGameplay, String> {
 
 #[test]
 fn normal_surface_preview_projects_generated_cells_and_a_clear_sprint_lane() -> Result<(), String> {
-    let (_, mut bootstrap) = crate::assembly::assemble_normal_surface_preview(POLICY)?;
+    let (_, mut bootstrap) = crate::assembly::assemble_normal_surface_preview(
+        POLICY,
+        crate::yard_policy::YardPolicy::Legacy8,
+    )?;
     let host = bootstrap.gameplay().host();
     let [x, y, z] = host.position();
     let spawn = BlockPos {

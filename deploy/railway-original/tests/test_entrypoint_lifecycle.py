@@ -41,18 +41,33 @@ paired = root is not None or epoch is not None
 valid = not paired or (root and epoch and
     (epoch == 'fresh' or (epoch.isascii() and epoch.isdecimal() and
      not epoch.startswith('0') and int(epoch) <= 2**64-1)))
+world_mode = os.environ.get('IRONLEAF_WORLD_MODE', 'yard')
+session_policy = os.environ.get('IRONLEAF_SESSION_POLICY', 'railway60')
+yard_profile = os.environ.get('IRONLEAF_YARD_PROFILE', 'legacy8')
+preview = world_mode in ('normal-surface-preview', 'normal-region-preview')
+expected_serve = {
+    'yard': ['--serve'],
+    'normal-surface-preview': ['--serve-normal-surface-preview'],
+    'normal-region-preview': ['--serve-normal-region-preview'],
+}.get(world_mode)
+valid_mode = (
+    expected_serve is not None
+    and session_policy in ('railway60', 'alpha30')
+    and yard_profile in ('legacy8', 'material64')
+    and not (preview and paired)
+)
 if command == ['--check-config']:
     writable = not paired or epoch != str(2**64-1)
-    sys.exit(0 if valid and writable else 78)
+    sys.exit(0 if valid and valid_mode and writable else 78)
 if command == ['--advance-session-epoch']:
-    if not valid or not paired:
+    if not valid or not valid_mode or not paired:
         sys.exit(78)
     value = 1 if epoch == 'fresh' else int(epoch) + 1
     if value > 2**64-1:
         sys.exit(78)
     print(value)
     sys.exit(0)
-if command != ['--serve'] or not valid or (paired and epoch == str(2**64-1)):
+if command != expected_serve or not valid or not valid_mode or (paired and epoch == str(2**64-1)):
     sys.exit(78)
 counter = stage / 'counter'
 index = int(counter.read_text()) if counter.exists() else 0
@@ -61,15 +76,21 @@ codes = plan['codes']
 sys.exit(codes[index] if index < len(codes) else 78)
 ''')
         self.worker.chmod(0o700)
+        self.limits = self.stage / 'limits.jsonl'
         self.timeout = self.stage / 'timeout'
         self.timeout.write_text('#!/bin/sh\n[ "$1" = --signal=TERM ] && '
-                                '[ "$2" = --kill-after=2s ] && [ "$3" = 215s ] || exit 91\n'
+                                '[ "$2" = --kill-after=2s ] || exit 91\n'
+                                'case "$3" in 215s|2000s) ;; *) exit 91 ;; esac\n'
+                                'printf "timeout=%s\\n" "$3" >> ' + shlex.quote(str(self.limits)) + '\n'
                                 'shift 3\nexec "$@"\n')
         self.timeout.chmod(0o700)
         self.prlimit = self.stage / 'prlimit'
         self.prlimit.write_text('#!/bin/sh\n[ "$1" = --as=1073741824:1073741824 ] && '
-                               '[ "$2" = --cpu=30:30 ] && [ "$3" = --nofile=128:128 ] && '
-                               '[ "$4" = --core=0:0 ] || exit 92\nshift 4\nexec "$@"\n')
+                                '[ "$3" = --nofile=128:128 ] && '
+                                '[ "$4" = --core=0:0 ] || exit 92\n'
+                                'case "$2" in --cpu=30:30|--cpu=180:180) ;; *) exit 92 ;; esac\n'
+                                'printf "prlimit=%s\\n" "$2" >> ' + shlex.quote(str(self.limits)) + '\n'
+                                'shift 4\nexec "$@"\n')
         self.prlimit.chmod(0o700)
         source_bytes = SOURCE.read_bytes()
         self.assertNotIn(b'\r', source_bytes, 'container shell input must use LF')
@@ -85,8 +106,11 @@ sys.exit(codes[index] if index < len(codes) else 78)
         self.entry = self.stage / 'entrypoint.sh'
         self.entry.write_text(source)
 
-    def run_entry(self, codes, root=None, epoch=None, yard_profile=None):
+    def run_entry(self, codes, root=None, epoch=None, yard_profile=None,
+                  world_mode=None, session_policy=None):
         self.plan.write_text(json.dumps({'codes': codes}))
+        if self.limits.exists():
+            self.limits.unlink()
         environment = {
             'PATH': '/usr/bin:/bin',
             'IRONLEAF_ALLOWED_UUID': '01010101-0101-0101-0101-010101010101',
@@ -100,15 +124,31 @@ sys.exit(codes[index] if index < len(codes) else 78)
             environment['IRONLEAF_SESSION_EPOCH'] = epoch
         if yard_profile is not None:
             environment['IRONLEAF_YARD_PROFILE'] = yard_profile
+        if world_mode is not None:
+            environment['IRONLEAF_WORLD_MODE'] = world_mode
+        if session_policy is not None:
+            environment['IRONLEAF_SESSION_POLICY'] = session_policy
         result = subprocess.run(['/bin/sh', str(self.entry)], env=environment,
                                 capture_output=True, text=True, timeout=10)
         events = ([json.loads(line) for line in self.events.read_text().splitlines()]
                   if self.events.exists() else [])
+        expected_policy = 'railway60' if session_policy is None else session_policy
+        expected_timeout = '2000s' if expected_policy == 'alpha30' else '215s'
+        expected_cpu = '--cpu=180:180' if expected_policy == 'alpha30' else '--cpu=30:30'
+        limits = (self.limits.read_text().splitlines() if self.limits.exists() else [])
+        for entry in limits:
+            if entry.startswith('timeout='):
+                self.assertEqual(entry, f'timeout={expected_timeout}')
+            elif entry.startswith('prlimit='):
+                self.assertEqual(entry, f'prlimit={expected_cpu}')
         for event in events:
             for key in ('IRONLEAF_TEST_SECRET', 'HTTPS_PROXY', 'OPENSSL_CONF'):
                 self.assertNotIn(key, event['environment'])
             self.assertEqual(event['environment']['PATH'], '/usr/bin:/bin')
             self.assertEqual(event['environment']['LANG'], 'C')
+            self.assertEqual(event['environment']['IRONLEAF_WORLD_MODE'],
+                             'yard' if world_mode is None else world_mode)
+            self.assertEqual(event['environment']['IRONLEAF_SESSION_POLICY'], expected_policy)
             self.assertEqual(event['environment']['IRONLEAF_YARD_PROFILE'],
                              'legacy8' if yard_profile is None else yard_profile)
         return result, events
@@ -187,6 +227,58 @@ sys.exit(codes[index] if index < len(codes) else 78)
                 self.assertEqual(result.returncode, 78)
                 self.assertEqual(events, [])
                 self.assertFalse(self.counter.exists())
+
+    def test_normal_region_preview_with_alpha30_and_material64(self):
+        result, events = self.run_entry(
+            [0, 78],
+            yard_profile='material64',
+            world_mode='normal-region-preview',
+            session_policy='alpha30',
+        )
+        self.assertEqual(result.returncode, 78, result.stderr)
+        self.assertEqual(
+            [e['command'][0] for e in events],
+            ['--check-config', '--serve-normal-region-preview', '--serve-normal-region-preview'],
+        )
+        for event in events:
+            self.assertNotIn('IRONLEAF_SESSION_ROOT', event['environment'])
+            self.assertNotIn('IRONLEAF_SESSION_EPOCH', event['environment'])
+        self.assertEqual(
+            self.limits.read_text().splitlines(),
+            ['timeout=2000s', 'prlimit=--cpu=180:180', 'timeout=2000s', 'prlimit=--cpu=180:180'],
+        )
+
+    def test_normal_surface_preview_defaults_to_railway60_limits(self):
+        result, events = self.run_entry([78], world_mode='normal-surface-preview')
+        self.assertEqual(result.returncode, 78, result.stderr)
+        self.assertEqual([e['command'][0] for e in events],
+                         ['--check-config', '--serve-normal-surface-preview'])
+        self.assertEqual(
+            self.limits.read_text().splitlines(),
+            ['timeout=215s', 'prlimit=--cpu=30:30'],
+        )
+
+    def test_preview_mode_refuses_session_persistence_before_worker(self):
+        for mode in ('normal-region-preview', 'normal-surface-preview'):
+            with self.subTest(mode=mode):
+                result, events = self.run_entry(
+                    [0], root=str(self.stage / 'owned'), epoch='fresh', world_mode=mode
+                )
+                self.assertEqual(result.returncode, 78)
+                self.assertEqual(events, [])
+                self.assertFalse(self.counter.exists())
+
+    def test_invalid_world_mode_or_session_policy_stops_before_worker(self):
+        for bad_mode in ('', 'region', 'normal_region_preview', '../yard'):
+            with self.subTest(world_mode=bad_mode):
+                result, events = self.run_entry([0], world_mode=bad_mode)
+                self.assertEqual(result.returncode, 78)
+                self.assertEqual(events, [])
+        for bad_policy in ('', 'Alpha30', 'railway30', 'alpha60'):
+            with self.subTest(session_policy=bad_policy):
+                result, events = self.run_entry([0], session_policy=bad_policy)
+                self.assertEqual(result.returncode, 78)
+                self.assertEqual(events, [])
 
 
 if __name__ == '__main__':

@@ -96,7 +96,7 @@ pub fn encode_candidate_level_with_region(
         &LevelSetup::DefaultSpawn {
             dimension: "minecraft:overworld",
             packed_position: packed_spawn,
-            yaw: 0.0,
+            yaw: if region { -90.0 } else { 0.0 },
             pitch: 0.0,
         },
         limits,
@@ -120,4 +120,51 @@ pub fn encode_candidate_level_with_region(
         tick_rate,
         tick_steps,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_candidate_level_with_region;
+    use ironleaf_java::{
+        core_profile::CandidateCoreProfile,
+        level_setup::{LevelLimits, LevelSetup, decode_level},
+    };
+
+    #[test]
+    fn default_spawn_yaw_faces_east_in_region_and_south_in_yard() -> Result<(), String> {
+        let profile = CandidateCoreProfile::new().map_err(|error| format!("{error:?}"))?;
+        let limits = LevelLimits {
+            maximum_payload_bytes: 256,
+        };
+
+        let yard = encode_candidate_level_with_region(&profile, 0, 0, 0, limits, false)
+            .map_err(|error| format!("{error:?}"))?;
+        let region = encode_candidate_level_with_region(&profile, 0, 0, 0, limits, true)
+            .map_err(|error| format!("{error:?}"))?;
+
+        let yard_spawn = decode_level(0x63, yard.default_spawn.as_bytes(), limits)
+            .map_err(|error| format!("{error:?}"))?;
+        let region_spawn = decode_level(0x63, region.default_spawn.as_bytes(), limits)
+            .map_err(|error| format!("{error:?}"))?;
+
+        assert_eq!(
+            yard_spawn,
+            LevelSetup::DefaultSpawn {
+                dimension: "minecraft:overworld",
+                packed_position: 0,
+                yaw: 0.0,
+                pitch: 0.0,
+            }
+        );
+        assert_eq!(
+            region_spawn,
+            LevelSetup::DefaultSpawn {
+                dimension: "minecraft:overworld",
+                packed_position: 0,
+                yaw: -90.0,
+                pitch: 0.0,
+            }
+        );
+        Ok(())
+    }
 }

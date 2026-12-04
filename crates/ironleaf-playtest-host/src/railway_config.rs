@@ -1,16 +1,79 @@
 //! Pure configuration/timing for the original Railway playtest worker.
+use crate::yard_policy::YardPolicy;
 use ironleaf_host::uuid_allowlist::{MembershipError, UuidAllowlist};
+use ironleaf_session_policy::SessionPolicy;
 use std::{
+    ffi::OsStr,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     time::{Duration, Instant},
 };
+
 pub const STARTUP_LIMIT: Duration = Duration::from_secs(10);
 pub const IDLE_LIMIT: Duration = Duration::from_secs(120);
 pub const WORKER_LIMIT: Duration = Duration::from_secs(210);
+pub const ALPHA30_WORKER_LIMIT: Duration = Duration::from_secs(1970);
+pub const SESSION_POLICY_ENV: &str = "IRONLEAF_SESSION_POLICY";
+pub const WORLD_MODE_ENV: &str = "IRONLEAF_WORLD_MODE";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RailwayConfigError;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RailwayWorldMode {
+    #[default]
+    Yard,
+    NormalSurfacePreview,
+    NormalRegionPreview,
+}
+
+impl RailwayWorldMode {
+    pub const ALL: [Self; 3] = [
+        Self::Yard,
+        Self::NormalSurfacePreview,
+        Self::NormalRegionPreview,
+    ];
+
+    pub fn from_option(value: Option<&OsStr>) -> Result<Self, RailwayConfigError> {
+        match value {
+            None => Ok(Self::Yard),
+            Some(v) if v == "yard" => Ok(Self::Yard),
+            Some(v) if v == "normal-surface-preview" => Ok(Self::NormalSurfacePreview),
+            Some(v) if v == "normal-region-preview" => Ok(Self::NormalRegionPreview),
+            Some(_) => Err(RailwayConfigError),
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Yard => "yard",
+            Self::NormalSurfacePreview => "normal-surface-preview",
+            Self::NormalRegionPreview => "normal-region-preview",
+        }
+    }
+
+    pub const fn is_preview(self) -> bool {
+        !matches!(self, Self::Yard)
+    }
+}
+
+/// Finite operator session policy choice; missing defaults to `Railway60`.
+pub fn session_policy_from_option(
+    value: Option<&OsStr>,
+) -> Result<SessionPolicy, RailwayConfigError> {
+    match value {
+        None => Ok(SessionPolicy::Railway60),
+        Some(v) if v == "railway60" => Ok(SessionPolicy::Railway60),
+        Some(v) if v == "alpha30" => Ok(SessionPolicy::Alpha30),
+        Some(_) => Err(RailwayConfigError),
+    }
+}
+
 #[derive(Debug)]
 pub struct RailwayConfig {
     membership: UuidAllowlist,
     gameplay: crate::gameplay_mode::GameplayMode,
+    yard_policy: YardPolicy,
+    session_policy: SessionPolicy,
     preview: NormalPreview,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,31 +87,68 @@ impl RailwayConfig {
         Ok(Self {
             membership: UuidAllowlist::single(uuid)?,
             gameplay: Default::default(),
+            yard_policy: YardPolicy::default(),
+            session_policy: SessionPolicy::Railway60,
             preview: NormalPreview::Off,
         })
     }
     pub fn gameplay(&self) -> crate::gameplay_mode::GameplayMode {
         self.gameplay
     }
-    /// Pure source configuration; this does not change the fixed Railway
-    /// session policy, membership, process resources or deployment permission.
+    /// Pure source configuration; this does not change membership, process
+    /// resources or deployment permission.
     pub fn with_gameplay(mut self, gameplay: crate::gameplay_mode::GameplayMode) -> Self {
         self.gameplay = gameplay;
         self
+    }
+    pub fn yard_policy(&self) -> YardPolicy {
+        self.yard_policy
+    }
+    pub fn with_yard_policy(mut self, yard_policy: YardPolicy) -> Self {
+        self.yard_policy = yard_policy;
+        self
+    }
+    pub fn session_policy(&self) -> SessionPolicy {
+        self.session_policy
+    }
+    pub fn with_session_policy(
+        mut self,
+        policy: SessionPolicy,
+    ) -> Result<Self, RailwayConfigError> {
+        if !matches!(policy, SessionPolicy::Railway60 | SessionPolicy::Alpha30) {
+            return Err(RailwayConfigError);
+        }
+        self.session_policy = policy;
+        Ok(self)
+    }
+    pub fn with_world_mode(mut self, mode: RailwayWorldMode) -> Self {
+        self.preview = match mode {
+            RailwayWorldMode::Yard => NormalPreview::Off,
+            RailwayWorldMode::NormalSurfacePreview => NormalPreview::Surface,
+            RailwayWorldMode::NormalRegionPreview => NormalPreview::Region,
+        };
+        self
+    }
+    pub fn world_mode(&self) -> RailwayWorldMode {
+        match self.preview {
+            NormalPreview::Off => RailwayWorldMode::Yard,
+            NormalPreview::Surface => RailwayWorldMode::NormalSurfacePreview,
+            NormalPreview::Region => RailwayWorldMode::NormalRegionPreview,
+        }
     }
     /// Explicit one-chunk preview. The worker refuses persistence for this mode.
     pub fn with_normal_surface_preview(mut self) -> Self {
         self.preview = NormalPreview::Surface;
         self
     }
-    pub(crate) fn normal_surface_preview(&self) -> bool {
+    pub fn normal_surface_preview(&self) -> bool {
         self.preview == NormalPreview::Surface
     }
     pub fn with_normal_region_preview(mut self) -> Self {
         self.preview = NormalPreview::Region;
         self
     }
-    pub(crate) fn normal_region_preview(&self) -> bool {
+    pub fn normal_region_preview(&self) -> bool {
         self.preview == NormalPreview::Region
     }
     pub fn bind(&self) -> SocketAddr {
@@ -58,13 +158,27 @@ impl RailwayConfig {
         &self.membership
     }
 }
+pub const fn worker_limit(policy: SessionPolicy) -> Duration {
+    match policy {
+        SessionPolicy::Alpha30 => ALPHA30_WORKER_LIMIT,
+        _ => WORKER_LIMIT,
+    }
+}
 /// Scheduling only, never authentication or launch authority. All connection
 /// budgets are declared at accept, before challenge/cipher/service I/O.
 pub fn accept_deadline(started: Instant, ready: Instant) -> Option<Instant> {
+    accept_deadline_for_policy(SessionPolicy::Railway60, started, ready)
+}
+pub fn accept_deadline_for_policy(
+    policy: SessionPolicy,
+    started: Instant,
+    ready: Instant,
+) -> Option<Instant> {
     if ready < started || ready >= started + STARTUP_LIMIT {
         return None;
     }
-    Some((ready + IDLE_LIMIT).min(started + WORKER_LIMIT - Duration::from_secs(78)))
+    let whole = Duration::from_secs(policy.whole_seconds());
+    Some((ready + IDLE_LIMIT).min(started + worker_limit(policy) - whole))
 }
 #[cfg(test)]
 mod tests {
@@ -111,6 +225,56 @@ mod tests {
             crate::config::FinitePolicy::FIXED.maximum_play_envelopes,
             16
         );
+        Ok(())
+    }
+
+    #[test]
+    fn alpha30_accept_bounds_and_finite_env_parsers() -> Result<(), String> {
+        let started = Instant::now();
+        for offset in [0, 1, 9] {
+            let ready = started + Duration::from_secs(offset);
+            let accept = accept_deadline_for_policy(SessionPolicy::Alpha30, started, ready)
+                .ok_or("alpha30 ready refused")?;
+            assert_eq!(accept, ready + IDLE_LIMIT);
+            assert!(
+                accept + Duration::from_secs(SessionPolicy::Alpha30.whole_seconds())
+                    <= started + ALPHA30_WORKER_LIMIT
+            );
+        }
+        assert_eq!(
+            session_policy_from_option(None),
+            Ok(SessionPolicy::Railway60)
+        );
+        assert_eq!(
+            session_policy_from_option(Some(OsStr::new("railway60"))),
+            Ok(SessionPolicy::Railway60)
+        );
+        assert_eq!(
+            session_policy_from_option(Some(OsStr::new("alpha30"))),
+            Ok(SessionPolicy::Alpha30)
+        );
+        for invalid in ["", "diagnostic", "ALPHA30", "railway60 "] {
+            assert_eq!(
+                session_policy_from_option(Some(OsStr::new(invalid))),
+                Err(RailwayConfigError)
+            );
+        }
+        assert_eq!(
+            RailwayWorldMode::from_option(None),
+            Ok(RailwayWorldMode::Yard)
+        );
+        for mode in RailwayWorldMode::ALL {
+            assert_eq!(
+                RailwayWorldMode::from_option(Some(OsStr::new(mode.label()))),
+                Ok(mode)
+            );
+        }
+        for invalid in ["", "yard ", "YARD", "preview"] {
+            assert_eq!(
+                RailwayWorldMode::from_option(Some(OsStr::new(invalid))),
+                Err(RailwayConfigError)
+            );
+        }
         Ok(())
     }
 }

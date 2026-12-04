@@ -177,8 +177,11 @@ fn send(
 fn resource_hotbar_scroll_updates_mining_without_stale_client_echoes() -> Result<(), String> {
     let mut owner = owner()?;
     for slot in [1_u8, 8, 0, 2, 7, 0] {
-        let result = send(&mut owner, ServerboundGameplay::SelectedSlot(i16::from(slot)))
-            .map_err(show)?;
+        let result = send(
+            &mut owner,
+            ServerboundGameplay::SelectedSlot(i16::from(slot)),
+        )
+        .map_err(show)?;
         assert!(matches!(result, GameplayReport::Selected(value) if value == slot));
         assert_eq!(owner.selected(), slot);
         assert_eq!(progress(&owner)?.selected_slot(), slot);
@@ -186,7 +189,9 @@ fn resource_hotbar_scroll_updates_mining_without_stale_client_echoes() -> Result
     }
     assert!(matches!(
         owner.trusted_payload(ServerboundGameplay::SelectedSlot(0).id(), &[0, 9]),
-        Err(GameplaySliceError::Gameplay(gameplay::GameplayError::InvalidSlot(9)))
+        Err(GameplaySliceError::Gameplay(
+            gameplay::GameplayError::InvalidSlot(9)
+        ))
     ));
     assert_eq!(owner.selected(), 0);
     assert_eq!(progress(&owner)?.selected_slot(), 0);
@@ -197,9 +202,12 @@ fn resource_hotbar_scroll_updates_mining_without_stale_client_echoes() -> Result
 fn resource_jump_accepts_the_first_ascent_on_either_side_of_its_input() -> Result<(), String> {
     let impulse = 0.41999998688697815;
     let profile = MotionProfile::new(impulse, 0.08, 0.9800000190734863, 4.0).map_err(show)?;
-    for (position_first, queued_ground, request_jump) in
-        [(false, false, true), (true, false, true), (true, true, true), (true, false, false)]
-    {
+    for (position_first, queued_ground, request_jump) in [
+        (false, false, true),
+        (true, false, true),
+        (true, true, true),
+        (true, false, false),
+    ] {
         let mut owner = GameplaySlice::new_resource_hand_motion(
             host_with_motion(false, false, profile)?,
             mapping(),
@@ -232,10 +240,16 @@ fn resource_jump_accepts_the_first_ascent_on_either_side_of_its_input() -> Resul
             owner.trusted_ground_input(0x10).map_err(show)?;
         }
         assert_eq!(owner.ground_tick(), 0);
-        assert_eq!(owner.host().motion_snapshot().ok_or("motion")?.position, initial.position);
+        assert_eq!(
+            owner.host().motion_snapshot().ok_or("motion")?.position,
+            initial.position
+        );
         if queued_ground {
             assert!(tick(&mut owner)?.is_empty());
-            assert_eq!(owner.host().motion_snapshot().ok_or("motion")?.position, initial.position);
+            assert_eq!(
+                owner.host().motion_snapshot().ok_or("motion")?.position,
+                initial.position
+            );
         }
         let outputs = tick(&mut owner)?;
         let after = owner.host().motion_snapshot().ok_or("motion")?;
@@ -246,7 +260,10 @@ fn resource_jump_accepts_the_first_ascent_on_either_side_of_its_input() -> Resul
             assert_eq!(after.position, ascent);
             assert!(!after.grounded);
         } else {
-            assert_eq!(owner.last_movement_refusal(), Some(MovementRefusal::GroundHeight));
+            assert_eq!(
+                owner.last_movement_refusal(),
+                Some(MovementRefusal::GroundHeight)
+            );
             assert!(owner.pending_teleport().is_some());
             assert_eq!(owner.ground_tick(), 0);
             assert_eq!(after, initial);
@@ -257,8 +274,8 @@ fn resource_jump_accepts_the_first_ascent_on_either_side_of_its_input() -> Resul
 
 #[test]
 fn resource_sprint_jump_accepts_early_report_of_last_floor_without_landing() -> Result<(), String> {
-    let profile = MotionProfile::new(0.41999998688697815, 0.08, 0.9800000190734863, 4.0)
-        .map_err(show)?;
+    let profile =
+        MotionProfile::new(0.41999998688697815, 0.08, 0.9800000190734863, 4.0).map_err(show)?;
     for (offset, release_jump, supported) in [
         (0.0, false, true),
         (f64::EPSILON, true, true),
@@ -283,11 +300,17 @@ fn resource_sprint_jump_accepts_early_report_of_last_floor_without_landing() -> 
         let descending = owner.host().motion_snapshot().ok_or("motion")?;
         assert!((descending.position[1] - floor - 1.0244240882136801).abs() < 1e-9);
         assert!(descending.vertical_velocity < 0.0 && !descending.grounded);
-        assert!(!owner.matches_supported_landing(
-            [16.5, floor, descending.position[2]],
-            descending.controls,
-        ));
-        let target = [descending.position[0] + 0.2, floor + offset, descending.position[2]];
+        assert!(
+            !owner.matches_supported_landing(
+                [16.5, floor, descending.position[2]],
+                descending.controls,
+            )
+        );
+        let target = [
+            descending.position[0] + 0.2,
+            floor + offset,
+            descending.position[2],
+        ];
         let received = send(
             &mut owner,
             ServerboundGameplay::Move(gameplay::Movement {
@@ -301,7 +324,10 @@ fn resource_sprint_jump_accepts_early_report_of_last_floor_without_landing() -> 
         assert_eq!(owner.host().motion_snapshot(), Some(descending));
         if !supported {
             assert!(owner.pending_teleport().is_some());
-            assert_eq!(owner.last_movement_refusal(), Some(MovementRefusal::GroundHeight));
+            assert_eq!(
+                owner.last_movement_refusal(),
+                Some(MovementRefusal::GroundHeight)
+            );
             continue;
         }
         assert!(matches!(received, GameplayReport::MotionQueued { .. }));
@@ -376,9 +402,12 @@ fn resource_sprint_repeat_keeps_early_ascent_queued_through_landing() -> Result<
     let impulse = 0.41999998688697815;
     let drag = 0.9800000190734863;
     let profile = MotionProfile::new(impulse, 0.08, drag, 4.0).map_err(show)?;
-    for (offset, held, queued) in
-        [(0.0, true, true), (0.125, true, true), (0.0, false, true), (0.0, true, false)]
-    {
+    for (offset, held, queued) in [
+        (0.0, true, true),
+        (0.125, true, true),
+        (0.0, false, true),
+        (0.0, true, false),
+    ] {
         let mut owner = GameplaySlice::new_resource_hand_motion(
             host_with_motion(false, false, profile)?,
             mapping(),
@@ -418,7 +447,10 @@ fn resource_sprint_repeat_keeps_early_ascent_queued_through_landing() -> Result<
         assert!(tick(&mut owner)?.is_empty());
         let descending = owner.host().motion_snapshot().ok_or("motion")?;
         assert_eq!(owner.ground_tick(), 11);
-        assert_eq!(((first[1] - offset - descending.position[1]) * 1000.0).round(), 299.0);
+        assert_eq!(
+            ((first[1] - offset - descending.position[1]) * 1000.0).round(),
+            299.0
+        );
         if !queued {
             queue(&mut owner, first)?;
             queue(&mut owner, second)?;
@@ -426,7 +458,10 @@ fn resource_sprint_repeat_keeps_early_ascent_queued_through_landing() -> Result<
         let landing_output = tick(&mut owner)?;
         if offset != 0.0 || !held {
             assert!(owner.pending_teleport().is_some());
-            assert_eq!(owner.last_movement_refusal(), Some(MovementRefusal::GroundHeight));
+            assert_eq!(
+                owner.last_movement_refusal(),
+                Some(MovementRefusal::GroundHeight)
+            );
             assert_eq!(owner.ground_tick(), 11);
             continue;
         }

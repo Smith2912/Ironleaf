@@ -20,7 +20,7 @@ fn controls(crouching: bool, sprinting: bool) -> GroundControls {
 fn mode_allowances_change_real_accepted_travel_and_crouch_overrides_sprint() -> Result<(), Error> {
     for (mode, distance, too_far) in [
         (controls(false, false), 0.216, 0.36),
-        (controls(false, true), 0.281, 0.46),
+        (controls(false, true), 0.57, 0.63),
         (controls(true, false), 0.065, 0.13),
         (controls(true, true), 0.065, 0.13),
     ] {
@@ -56,13 +56,13 @@ fn same_tick_spam_modes_and_idle_ticks_cannot_replenish_or_bank_credit() -> Resu
     owner.set_controls(controls(true, false));
     owner.set_controls(controls(false, true));
     assert!(matches!(
-        owner.stage_move(10, [1.0, 1.0, 0.5], floor),
+        owner.stage_move(10, [1.15, 1.0, 0.5], floor),
         Err(Error::TravelAllowance)
     ));
     owner.advance_server_tick(1_000_000)?;
     assert_eq!(owner.spent_distance(), 0.0);
     assert!(matches!(
-        owner.stage_move(1_000_000, [1.4, 1.0, 0.5], floor),
+        owner.stage_move(1_000_000, [1.6, 1.0, 0.5], floor),
         Err(Error::TravelAllowance)
     ));
     assert_eq!(owner.advance_server_tick(12), Err(Error::StaleTick));
@@ -153,7 +153,7 @@ fn conservative_diagonal_rectangle_refuses_corner_and_diagonal_distance_is_not_p
         Err(Error::BodyCollision)
     ));
     assert!(matches!(
-        owner.stage_move(0, [1.05, 1.0, 1.05], floor),
+        owner.stage_move(0, [1.15, 1.0, 1.15], floor),
         Err(Error::TravelAllowance)
     ));
     assert_eq!(owner.spent_distance(), 0.0);

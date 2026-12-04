@@ -7,14 +7,17 @@ use crate::ground_pickup::{
 use crate::{
     action_sequence::SequenceError,
     actors::{
-        ActorError, ActorToolWearError, ActorToolWearReport, ActorView, Actors,
+        ActorError, ActorHandle, ActorToolWearError, ActorToolWearReport, ActorView, Actors,
         PreparedActorToolWear,
     },
     edit_owner::{ChunkEditor, StagedEditError},
-    mining_progress::{MiningProgress, MiningProof, MiningRefusal, PreparedMiningChange},
+    flat_initialization::FlatContext,
+    mining_progress::{
+        MiningProgress, MiningProof, MiningRefusal, MiningTiming, PreparedMiningChange,
+    },
     mining_resources::{
-        MiningResourceError, MiningResourceSnapshot, MiningResources, PreparedResourceTransition,
-        ResourceEffect, ResourceView,
+        MiningResourceError, MiningResourceProfile, MiningResourceSnapshot, MiningResources,
+        PreparedResourceTransition, ResourceEffect, ResourceView,
     },
 };
 use ironleaf_model::BlockPos;
@@ -226,6 +229,20 @@ impl PreparedHarvest<'_> {
 }
 const _: () = assert!(core::mem::size_of::<PreparedHarvest<'static>>() <= 4096);
 
+pub(crate) struct InstantHarvestTarget {
+    pub(crate) actor: ActorHandle,
+    pub(crate) context: FlatContext,
+    pub(crate) profile: MiningResourceProfile,
+    pub(crate) timing: MiningTiming,
+    pub(crate) other_held_materials: bool,
+    pub(crate) grounded: bool,
+}
+enum HarvestStart {
+    Standard,
+    Delayed,
+    Instant(InstantHarvestTarget),
+}
+
 /// One material block is replaced by the editor's explicit default. The matching
 /// tool spends its configured cost and creates exactly one resource; hand mining
 /// destroys exactly one material unit and creates none. This is an original
@@ -242,7 +259,15 @@ pub fn prepare_harvest<'a>(
     policy: HarvestPolicy,
 ) -> Result<PreparedHarvest<'a>, HarvestError> {
     prepare_harvest_inner(
-        progress, actors, editor, ground, menu, resources, intent, policy, false,
+        progress,
+        actors,
+        editor,
+        ground,
+        menu,
+        resources,
+        intent,
+        policy,
+        HarvestStart::Standard,
     )
 }
 /// The same harvest guards, using only an already-received pending finish.
@@ -258,7 +283,40 @@ pub fn prepare_delayed_harvest<'a>(
     policy: HarvestPolicy,
 ) -> Result<PreparedHarvest<'a>, HarvestError> {
     prepare_harvest_inner(
-        progress, actors, editor, ground, menu, resources, intent, policy, true,
+        progress,
+        actors,
+        editor,
+        ground,
+        menu,
+        resources,
+        intent,
+        policy,
+        HarvestStart::Delayed,
+    )
+}
+/// Atomic instant break on START for zero-hardness targets (e.g. SHORT_GRASS).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_instant_harvest<'a>(
+    progress: &'a mut MiningProgress,
+    actors: &'a mut Actors,
+    editor: &'a mut ChunkEditor,
+    ground: &'a mut GroundItems,
+    menu: &'a mut InventorySession,
+    resources: &'a mut MiningResources,
+    intent: HarvestIntent,
+    policy: HarvestPolicy,
+    target: InstantHarvestTarget,
+) -> Result<PreparedHarvest<'a>, HarvestError> {
+    prepare_harvest_inner(
+        progress,
+        actors,
+        editor,
+        ground,
+        menu,
+        resources,
+        intent,
+        policy,
+        HarvestStart::Instant(target),
     )
 }
 #[allow(clippy::too_many_arguments)]
@@ -271,7 +329,7 @@ fn prepare_harvest_inner<'a>(
     resources: &'a mut MiningResources,
     intent: HarvestIntent,
     policy: HarvestPolicy,
-    delayed: bool,
+    start: HarvestStart,
 ) -> Result<PreparedHarvest<'a>, HarvestError> {
     if policy.wear_cost == 0
         || policy.maximum_staged_slots > ironleaf_sim::inventory::MAXIMUM_TRANSACTION_SLOTS
@@ -291,21 +349,37 @@ fn prepare_harvest_inner<'a>(
         ));
     }
     let cursor = menu.cursor();
-    let prepared_progress = if delayed {
-        if progress
-            .pending_finish()
-            .map(|(sequence, attempt)| (sequence, attempt.custody().target))
-            != Some((intent.sequence, intent.target))
-        {
-            return Err(HarvestError::Mining(MiningRefusal::MissingAttempt));
+    let prepared_progress = match start {
+        HarvestStart::Delayed => {
+            if progress
+                .pending_finish()
+                .map(|(sequence, attempt)| (sequence, attempt.custody().target))
+                != Some((intent.sequence, intent.target))
+            {
+                return Err(HarvestError::Mining(MiningRefusal::MissingAttempt));
+            }
+            progress
+                .prepare_delayed_completion(actors, editor, ground)
+                .map_err(HarvestError::Mining)?
         }
-        progress
-            .prepare_delayed_completion(actors, editor, ground)
-            .map_err(HarvestError::Mining)?
-    } else {
-        progress
+        HarvestStart::Standard => progress
             .prepare_finish(intent.sequence, intent.target, actors, editor, ground)
-            .map_err(HarvestError::Sequence)?
+            .map_err(HarvestError::Sequence)?,
+        HarvestStart::Instant(target) => progress
+            .prepare_bound_instant_finish(
+                intent.sequence,
+                intent.target,
+                actors,
+                target.actor,
+                editor,
+                ground,
+                target.context,
+                target.profile,
+                target.timing,
+                target.other_held_materials,
+                target.grounded,
+            )
+            .map_err(HarvestError::Sequence)?,
     };
     let proof = prepared_progress
         .outcome()

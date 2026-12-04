@@ -374,3 +374,31 @@ fn generated_residents_supply_the_same_mixed_materials_to_motion_and_packets() -
     assert_eq!(actor.tick(), 2);
     Ok(())
 }
+
+#[test]
+fn region_breakable_and_replaceable_predicates_match_plains_scope() {
+    use ironleaf_integration::normal_region::{is_region_breakable, is_region_replaceable};
+    for breakable in [
+        SURFACE,
+        STONE,
+        GRASS,
+        DIRT,
+        OAK_LOG,
+        OAK_LEAVES,
+        SHORT_GRASS,
+    ] {
+        assert!(
+            is_region_breakable(breakable),
+            "{breakable:?} should be breakable"
+        );
+        assert_eq!(
+            is_region_replaceable(breakable),
+            breakable == SHORT_GRASS,
+            "{breakable:?} replaceability mismatch"
+        );
+    }
+    assert!(!is_region_breakable(AIR));
+    assert!(!is_region_breakable(BEDROCK));
+    assert!(!is_region_replaceable(AIR));
+    assert!(!is_region_replaceable(BEDROCK));
+}

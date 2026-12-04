@@ -753,3 +753,98 @@ fn initial_mesh_has_eight_unique_full_empty_light_enabled_neighbors_without_load
     );
     Ok(())
 }
+
+#[test]
+fn initial_player_position_yaw_matches_east_in_region_and_south_in_yard() -> Result<(), String> {
+    let mut non_region = fixture()?;
+    let yard_packets = drain(&mut non_region);
+    let yard_pos = yard_packets
+        .iter()
+        .find(|p| p.id() == 0x49)
+        .ok_or("missing yard PlayerPosition")?;
+    let yard_correction = teleport::decode_correction(
+        yard_pos.as_bytes(),
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    assert_eq!(
+        (yard_correction.state.yaw, yard_correction.state.pitch),
+        (0.0, 0.0)
+    );
+
+    let context = FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    };
+    let snapshots: Vec<_> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| ChunkPos { x, z }))
+        .map(|position| ironleaf_world::ChunkSnapshot {
+            position,
+            default_state: ironleaf_integration::normal_region::AIR,
+            entries: vec![(
+                ironleaf_world::LocalBlockPos { x: 8, y: 0, z: 8 },
+                ironleaf_integration::normal_region::SURFACE,
+            )],
+        })
+        .collect();
+    let editor = ironleaf_integration::edit_owner::ChunkEditor::new_disposable_region(
+        ChunkPos { x: 0, z: 0 },
+        snapshots,
+        256,
+    )
+    .map_err(show)?;
+    let mut inventory = ironleaf_sim::inventory::Inventory::new(36, 36, 8).map_err(show)?;
+    inventory
+        .set_slot(
+            0,
+            Some(ironleaf_sim::inventory::Stack::new(ItemId(23), 1).map_err(show)?),
+        )
+        .map_err(show)?;
+    let actor = ironleaf_integration::actors::ActorState {
+        position: ironleaf_model::BlockPos { x: 8, y: 1, z: 8 },
+        inventory,
+    };
+    let host = SliceHost::restore(
+        (
+            editor,
+            actor,
+            ironleaf_sim::inventory::InventorySession::new(),
+        ),
+        context,
+        ironleaf_integration::normal_region::SURFACE,
+        ItemId(23),
+    )
+    .map_err(show)?
+    .with_policy(ironleaf_session_policy::SessionPolicy::Alpha30)
+    .map_err(show)?;
+    let region_mapping = GameplayMapping {
+        default_state: ironleaf_integration::normal_region::AIR,
+        fill_state: ironleaf_integration::normal_region::SURFACE,
+        default_id: 0,
+        fill_id: 14,
+        item: ItemId(23),
+        item_id: 62,
+    };
+    let mut region = GameplaySlice::new(host, region_mapping, limits().gameplay).map_err(show)?;
+    while region.pop_output().is_some() {}
+    region.queue_initial_position().map_err(show)?;
+    let region_pos = std::iter::from_fn(|| region.pop_output())
+        .find(|p| p.id == 0x49)
+        .ok_or("missing region PlayerPosition")?;
+    let region_correction = teleport::decode_correction(
+        region_pos.as_bytes(),
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    assert_eq!(
+        (region_correction.state.yaw, region_correction.state.pitch),
+        (-90.0, 0.0)
+    );
+    Ok(())
+}

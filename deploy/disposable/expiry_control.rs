@@ -28,9 +28,11 @@ struct Context<'a> {
     environment: &'a str,
     actual_service: &'a str,
     approved_service: &'a str,
-    root: &'a str,
-    epoch: &'a str,
+    root: Option<&'a str>,
+    epoch: Option<&'a str>,
     profile: &'a str,
+    world_mode: &'a str,
+    session_policy: &'a str,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -211,14 +213,23 @@ fn environment_grant() -> Result<Vec<u8>, Refusal> {
 }
 
 fn plan(context: &Context<'_>, issued: &str, expires: &str, now: u64) -> Result<ExecPlan, Refusal> {
+    let valid_profile = matches!(context.profile, "legacy8" | "material64");
+    let valid_policy = matches!(context.session_policy, "railway60" | "alpha30");
+    let valid_persistence = match context.world_mode {
+        "yard" => context.root == Some("/app") && context.epoch == Some("fresh"),
+        "normal-surface-preview" | "normal-region-preview" => {
+            context.root.is_none() && context.epoch.is_none()
+        }
+        _ => false,
+    };
     if context.project != PROJECT
         || context.environment != ENVIRONMENT
         || !uuid(context.actual_service)
         || context.actual_service != context.approved_service
         || context.actual_service == ORIGINAL_SERVICE
-        || context.root != "/app"
-        || context.epoch != "fresh"
-        || context.profile != "legacy8"
+        || !valid_profile
+        || !valid_policy
+        || !valid_persistence
     {
         return Err(Refusal::Configuration);
     }
@@ -250,14 +261,20 @@ fn plan(context: &Context<'_>, issued: &str, expires: &str, now: u64) -> Result<
     })
 }
 
+fn optional_env(name: &str) -> Result<Option<String>, Refusal> {
+    match std::env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(Refusal::Configuration),
+    }
+}
+
 fn environment_plan() -> Result<ExecPlan, Refusal> {
     let names = [
         "RAILWAY_PROJECT_ID",
         "RAILWAY_ENVIRONMENT_ID",
         "RAILWAY_SERVICE_ID",
         "IRONLEAF_DISPOSABLE_SERVICE_ID",
-        "IRONLEAF_SESSION_ROOT",
-        "IRONLEAF_SESSION_EPOCH",
         "IRONLEAF_YARD_PROFILE",
         "IRONLEAF_DISPOSABLE_ISSUED_UNIX",
         "IRONLEAF_DISPOSABLE_EXPIRES_UNIX",
@@ -266,6 +283,10 @@ fn environment_plan() -> Result<ExecPlan, Refusal> {
         .iter()
         .map(|name| std::env::var(name).map_err(|_| Refusal::Configuration))
         .collect::<Result<Vec<_>, _>>()?;
+    let root = optional_env("IRONLEAF_SESSION_ROOT")?;
+    let epoch = optional_env("IRONLEAF_SESSION_EPOCH")?;
+    let world_mode = optional_env("IRONLEAF_WORLD_MODE")?;
+    let session_policy = optional_env("IRONLEAF_SESSION_POLICY")?;
     let now = unix_now()?;
     plan(
         &Context {
@@ -273,12 +294,14 @@ fn environment_plan() -> Result<ExecPlan, Refusal> {
             environment: &values[1],
             actual_service: &values[2],
             approved_service: &values[3],
-            root: &values[4],
-            epoch: &values[5],
-            profile: &values[6],
+            root: root.as_deref(),
+            epoch: epoch.as_deref(),
+            profile: &values[4],
+            world_mode: world_mode.as_deref().unwrap_or("yard"),
+            session_policy: session_policy.as_deref().unwrap_or("railway60"),
         },
-        &values[7],
-        &values[8],
+        &values[5],
+        &values[6],
         now,
     )
 }
@@ -387,9 +410,11 @@ mod tests {
             environment: ENVIRONMENT,
             actual_service: NEW_SERVICE,
             approved_service: NEW_SERVICE,
-            root: "/app",
-            epoch: "fresh",
+            root: Some("/app"),
+            epoch: Some("fresh"),
             profile: "legacy8",
+            world_mode: "yard",
+            session_policy: "railway60",
         }
     }
     fn at(now: u64) -> Result<ExecPlan, Refusal> {
@@ -475,12 +500,10 @@ mod tests {
             actual.arguments,
             ["--signal=TERM", "--kill-after=2s", "1763s", ENTRYPOINT]
         );
-        assert!(
-            !actual
-                .arguments
-                .iter()
-                .any(|value| value == "--foreground" || value == "--preserve-status")
-        );
+        assert!(!actual
+            .arguments
+            .iter()
+            .any(|value| value == "--foreground" || value == "--preserve-status"));
     }
     #[test]
     fn wrong_project_environment_or_service_cannot_target_original() {
@@ -518,8 +541,14 @@ mod tests {
         );
     }
     #[test]
-    fn only_explicit_fresh_owned_root_and_legacy_policy_are_admitted() {
-        for root in ["/pumpkin", "/app/other", "", "."] {
+    fn only_explicit_finite_modes_profiles_and_session_policies_are_admitted() {
+        for root in [
+            Some("/pumpkin"),
+            Some("/app/other"),
+            Some(""),
+            Some("."),
+            None,
+        ] {
             let mut value = context();
             value.root = root;
             assert_eq!(
@@ -527,14 +556,49 @@ mod tests {
                 Err(Refusal::Configuration)
             );
         }
+        for epoch in [Some("7"), None] {
+            let mut value = context();
+            value.epoch = epoch;
+            assert_eq!(
+                plan(&value, "1700000000", "1700001800", ISSUED),
+                Err(Refusal::Configuration)
+            );
+        }
+        for profile in ["legacy8", "material64"] {
+            let mut value = context();
+            value.profile = profile;
+            assert!(plan(&value, "1700000000", "1700001800", ISSUED).is_ok());
+        }
         let mut value = context();
-        value.epoch = "7";
+        value.profile = "other";
         assert_eq!(
             plan(&value, "1700000000", "1700001800", ISSUED),
             Err(Refusal::Configuration)
         );
         let mut value = context();
-        value.profile = "material64";
+        value.session_policy = "alpha30";
+        assert!(plan(&value, "1700000000", "1700001800", ISSUED).is_ok());
+        let mut value = context();
+        value.session_policy = "other";
+        assert_eq!(
+            plan(&value, "1700000000", "1700001800", ISSUED),
+            Err(Refusal::Configuration)
+        );
+        for world_mode in ["normal-region-preview", "normal-surface-preview"] {
+            let mut value = context();
+            value.world_mode = world_mode;
+            assert_eq!(
+                plan(&value, "1700000000", "1700001800", ISSUED),
+                Err(Refusal::Configuration)
+            );
+            value.root = None;
+            value.epoch = None;
+            value.profile = "material64";
+            value.session_policy = "alpha30";
+            assert!(plan(&value, "1700000000", "1700001800", ISSUED).is_ok());
+        }
+        let mut value = context();
+        value.world_mode = "unknown";
         assert_eq!(
             plan(&value, "1700000000", "1700001800", ISSUED),
             Err(Refusal::Configuration)
@@ -579,16 +643,14 @@ mod tests {
     fn bounded_grant_is_exact_instance_and_fixed_total() {
         let value = bounded_grant();
         assert_eq!(value, b"ironleaf-disposable-v1\n11111111-2222-3333-4444-555555555555\n22222222-2222-3333-4444-555555555555\n33333333-2222-3333-4444-555555555555\n1700000000\n1700001800\n32\n");
-        assert!(
-            grant(
-                ORIGINAL_SERVICE,
-                NEW_SERVICE,
-                NEW_SERVICE,
-                "1700000000",
-                "1700001800"
-            )
-            .is_err()
-        );
+        assert!(grant(
+            ORIGINAL_SERVICE,
+            NEW_SERVICE,
+            NEW_SERVICE,
+            "1700000000",
+            "1700001800"
+        )
+        .is_err());
         assert!(grant(NEW_SERVICE, "bad", NEW_SERVICE, "1700000000", "1700001800").is_err());
     }
     #[test]

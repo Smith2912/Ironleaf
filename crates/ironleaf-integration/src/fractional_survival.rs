@@ -1420,7 +1420,10 @@ impl FractionalSurvival {
         if overlaps {
             return Err(FractionalError::Occupied);
         }
-        if expected != self.editor.default_state() {
+        let replaceable = self.editor.entry_ceiling()
+            == crate::edit_owner::FULL_DEPTH_REGION_ENTRIES
+            && crate::normal_region::is_region_replaceable(expected);
+        if expected != self.editor.default_state() && !replaceable {
             return Err(FractionalError::InvalidStarter);
         }
         Ok(())

@@ -336,6 +336,28 @@ impl ActionSequence {
             },
         })
     }
+    /// Atomic instant break on START without creating an ongoing attempt.
+    pub(crate) fn stage_instant_break(
+        &mut self,
+        sequence: i32,
+        target: BlockPos,
+        actor_revision: u64,
+        world_revision: u64,
+    ) -> Result<PreparedAction<'_>, SequenceError> {
+        self.validate_sequence(sequence)?;
+        Ok(PreparedAction {
+            owner: self,
+            candidate: Candidate {
+                sequence,
+                attempt: None,
+                decision: ActionDecision::Break(BreakAttempt {
+                    target,
+                    actor_revision,
+                    world_revision,
+                }),
+            },
+        })
+    }
     /// Record a parsed, sequence-valid request that host policy refuses (for
     /// example an unsupported action or stale break target/revision). It changes
     /// no attempt and proves no acceptance. Negative/stale sequences still fail.

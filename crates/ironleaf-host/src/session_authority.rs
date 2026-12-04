@@ -174,6 +174,11 @@ pub trait SessionAuthority: core::fmt::Debug {
         progress: &'a mut MP::MiningProgress,
         intent: MH::HarvestIntent,
     ) -> Result<F::PreparedResourceHarvest<'a>, AE>;
+    fn prepare_instant_resource_harvest<'a>(
+        &'a mut self,
+        progress: &'a mut MP::MiningProgress,
+        intent: MH::HarvestIntent,
+    ) -> Result<F::PreparedResourceHarvest<'a>, AE>;
     fn pickup_intent(&self, id: u64) -> Result<GP::PickupIntent, AE>;
     fn prepare_resource_pickup(
         &mut self,
@@ -471,6 +476,14 @@ impl SessionAuthority for SliceHost {
     ) -> Result<F::PreparedResourceHarvest<'a>, AE> {
         self.check_mutation()?;
         SliceHost::prepare_delayed_resource_harvest(self, progress, intent).map_err(AE::Model)
+    }
+    fn prepare_instant_resource_harvest<'a>(
+        &'a mut self,
+        progress: &'a mut MP::MiningProgress,
+        intent: MH::HarvestIntent,
+    ) -> Result<F::PreparedResourceHarvest<'a>, AE> {
+        self.check_mutation()?;
+        SliceHost::prepare_instant_resource_harvest(self, progress, intent).map_err(AE::Model)
     }
     fn pickup_intent(&self, id: u64) -> Result<GP::PickupIntent, AE> {
         self.check_mutation()?;

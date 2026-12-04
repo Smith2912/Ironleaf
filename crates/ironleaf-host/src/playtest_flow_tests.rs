@@ -301,7 +301,7 @@ fn normal_flow_every_frame_split_preserves_results() -> Result<(), String> {
 fn malformed_flow_controls_refuse_without_world_or_inventory_authority() -> Result<(), String> {
     let mut malformed = vec![
         (42, vec![]),
-        (42, vec![1, 0, 0]),
+        (42, vec![1, 7, 0]),
         (42, vec![2, 1, 0]),
         (0x28, vec![2]),
         (0x2f, vec![0, 2, 0]),

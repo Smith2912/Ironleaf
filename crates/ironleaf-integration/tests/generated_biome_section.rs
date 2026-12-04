@@ -125,7 +125,8 @@ fn mixed_biome_draft_round_trips_through_the_section_codec() -> Result<(), Strin
             projection_limits,
             &mut remaining,
         )
-        .unwrap_err();
+        .err()
+        .ok_or("expected biome section projection error")?;
         match cell {
             Cell::Missing => assert!(matches!(
                 result,

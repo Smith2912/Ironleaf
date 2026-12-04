@@ -70,6 +70,25 @@ pub fn region_terrain_state_id(state: BlockState) -> Option<i32> {
     }
 }
 
+/// Finite breakable block set in the disposable Plains region preview.
+pub const fn is_region_breakable(state: BlockState) -> bool {
+    matches!(
+        state.0,
+        v if v == SURFACE.0
+            || v == STONE.0
+            || v == GRASS.0
+            || v == DIRT.0
+            || v == OAK_LOG.0
+            || v == OAK_LEAVES.0
+            || v == SHORT_GRASS.0
+    )
+}
+
+/// Blocks that may be replaced in place during placement in the Plains region.
+pub const fn is_region_replaceable(state: BlockState) -> bool {
+    state.0 == SHORT_GRASS.0
+}
+
 #[derive(Debug)]
 pub enum NormalRegionError {
     CoordinateOverflow,

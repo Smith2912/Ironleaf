@@ -254,24 +254,17 @@ fn legacy_transport_failure_retains_committed_wear_drop_and_exact_profile() -> R
         .map_err(show)?
         .ok_or("resources")?;
     t.borrow_mut().fail = true;
-    // A selection echo uses actual output admission and the scripted write fault.
+    // An action packet produces BlockChangedAck/BlockUpdate output without
+    // mutating resource custody before the scripted transport write fault hits.
+    let packet = action(0, 5)?;
     let bytes = gameplay::encode_serverbound(
-        &ServerboundGameplay::SelectedSlot(0),
+        &packet,
         GameplayLimits {
             maximum_payload_bytes: 64,
         },
     )
     .map_err(show)?;
-    assert!(
-        inject(
-            &mut c,
-            &t,
-            ServerboundGameplay::SelectedSlot(0).id(),
-            bytes.as_bytes(),
-            false
-        )
-        .is_err()
-    );
+    assert!(inject(&mut c, &t, packet.id(), bytes.as_bytes(), false).is_err());
     assert!(c.is_closed());
     let saved = SessionCustody::from_motion_parts(c.into_session_parts().map_err(show)?, ID);
     assert_eq!(saved.resource_snapshot(), Some(&before));

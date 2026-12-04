@@ -709,9 +709,14 @@ impl<T: BoundedTransport> FilledFencedCore<T> {
         match prepare_configuration_core(&mut self.slot) {
             Ok(core) => {
                 self.core_slot.push(core);
-                Ok(ConfigurationOnly { core: StableCore(self.core_slot) })
+                Ok(ConfigurationOnly {
+                    core: StableCore(self.core_slot),
+                })
             }
-            Err(error) => Err(CoreOnlyBuildFailure { slot: self.slot, error }),
+            Err(error) => Err(CoreOnlyBuildFailure {
+                slot: self.slot,
+                error,
+            }),
         }
     }
 }
@@ -721,8 +726,7 @@ fn prepare_configuration_core<T: BoundedTransport>(
     slot: &mut Option<CoreOnlyBuildState<T>>,
 ) -> Result<ConnectionCore<T>, DiagnosticError> {
     let prepared = (|| {
-        let state = slot.as_mut()
-            .ok_or(DiagnosticError::InvalidInitialState)?;
+        let state = slot.as_mut().ok_or(DiagnosticError::InvalidInitialState)?;
         let bytes = state.tail.slice().ok_or(DiagnosticError::Budget)?;
         if bytes.len() > INPUT || bytes.len() > state.policy.io_bytes() {
             return Err(DiagnosticError::Budget);
@@ -919,6 +923,9 @@ impl<T: BoundedTransport> ConfigurationOnly<T> {
 pub struct PreAuthCarrier<S, T: BoundedTransport> {
     cells: Vec<PreAuthCell<S, T>>,
 }
+// PreAuthCarrier reserves one inline PreAuthCell upfront so Stage -> Host
+// transitions without a post-authentication heap allocation.
+#[allow(clippy::large_enum_variant)]
 enum PreAuthCell<S, T: BoundedTransport> {
     Stage(Option<S>),
     Host {
@@ -932,14 +939,22 @@ impl<S, T: BoundedTransport> PreAuthCarrier<S, T> {
             return Err(DiagnosticError::Budget);
         }
         let mut cells = Vec::new();
-        cells.try_reserve_exact(1).map_err(|_| DiagnosticError::AllocationCapacity)?;
-        let bytes = cells.capacity().checked_mul(std::mem::size_of::<PreAuthCell<S, T>>())
+        cells
+            .try_reserve_exact(1)
+            .map_err(|_| DiagnosticError::AllocationCapacity)?;
+        let bytes = cells
+            .capacity()
+            .checked_mul(std::mem::size_of::<PreAuthCell<S, T>>())
             .ok_or(DiagnosticError::Budget)?;
-        if bytes > limit { return Err(DiagnosticError::Budget); }
+        if bytes > limit {
+            return Err(DiagnosticError::Budget);
+        }
         cells.push(PreAuthCell::Stage(None));
         Ok(Self { cells })
     }
-    pub fn element_bytes() -> usize { std::mem::size_of::<PreAuthCell<S, T>>() }
+    pub fn element_bytes() -> usize {
+        std::mem::size_of::<PreAuthCell<S, T>>()
+    }
     pub fn reserved_bytes(&self) -> Option<usize> {
         self.cells.capacity().checked_mul(Self::element_bytes())
     }
@@ -947,10 +962,16 @@ impl<S, T: BoundedTransport> PreAuthCarrier<S, T> {
         matches!(self.cells.first(), Some(PreAuthCell::Stage(_)))
     }
     pub fn stage(&self) -> Option<&S> {
-        match self.cells.first()? { PreAuthCell::Stage(value) => value.as_ref(), _ => None }
+        match self.cells.first()? {
+            PreAuthCell::Stage(value) => value.as_ref(),
+            _ => None,
+        }
     }
     pub fn stage_mut(&mut self) -> Option<&mut S> {
-        match self.cells.first_mut()? { PreAuthCell::Stage(value) => value.as_mut(), _ => None }
+        match self.cells.first_mut()? {
+            PreAuthCell::Stage(value) => value.as_mut(),
+            _ => None,
+        }
     }
     /// Borrow only the staging place; never exposes host internals or permits growth.
     /// A caller may bind a checked vacant-slot capability to this exclusive borrow.
@@ -962,68 +983,122 @@ impl<S, T: BoundedTransport> PreAuthCarrier<S, T> {
     }
     pub fn insert_stage(&mut self, value: S) -> Result<(), S> {
         match self.cells.first_mut() {
-            Some(PreAuthCell::Stage(slot)) if slot.is_none() => { *slot = Some(value); Ok(()) }
+            Some(PreAuthCell::Stage(slot)) if slot.is_none() => {
+                *slot = Some(value);
+                Ok(())
+            }
             _ => Err(value),
         }
     }
     pub fn take_stage(&mut self) -> Option<S> {
-        match self.cells.first_mut()? { PreAuthCell::Stage(value) => value.take(), _ => None }
+        match self.cells.first_mut()? {
+            PreAuthCell::Stage(value) => value.take(),
+            _ => None,
+        }
     }
     pub fn into_host(mut self) -> Result<CarrierVacant<S, T>, Self> {
-        if !matches!(self.cells.first(), Some(PreAuthCell::Stage(None))) { return Err(self); }
-        self.cells[0] = PreAuthCell::Host { build: None, core: None };
+        if !matches!(self.cells.first(), Some(PreAuthCell::Stage(None))) {
+            return Err(self);
+        }
+        self.cells[0] = PreAuthCell::Host {
+            build: None,
+            core: None,
+        };
         Ok(CarrierVacant { carrier: self })
     }
 }
 #[must_use = "vacant carrier has not transferred custody"]
-pub struct CarrierVacant<S, T: BoundedTransport> { carrier: PreAuthCarrier<S, T> }
+pub struct CarrierVacant<S, T: BoundedTransport> {
+    carrier: PreAuthCarrier<S, T>,
+}
 #[must_use = "filled carrier retains the exact transport"]
-pub struct CarrierFilled<S, T: BoundedTransport> { carrier: PreAuthCarrier<S, T> }
+pub struct CarrierFilled<S, T: BoundedTransport> {
+    carrier: PreAuthCarrier<S, T>,
+}
 #[must_use = "carrier failure retains unresolved transport and fence"]
 pub struct CarrierBuildFailure<S, T: BoundedTransport> {
     carrier: PreAuthCarrier<S, T>,
     error: DiagnosticError,
 }
 #[must_use = "carrier core custody is not settled by dropping"]
-pub struct CarrierConfigurationOnly<S, T: BoundedTransport> { carrier: PreAuthCarrier<S, T> }
+pub struct CarrierConfigurationOnly<S, T: BoundedTransport> {
+    carrier: PreAuthCarrier<S, T>,
+}
 #[must_use = "frozen carrier retains unresolved custody"]
-pub struct CarrierFrozenConfiguration<S, T: BoundedTransport> { carrier: PreAuthCarrier<S, T> }
+pub struct CarrierFrozenConfiguration<S, T: BoundedTransport> {
+    carrier: PreAuthCarrier<S, T>,
+}
 impl<S, T: BoundedTransport> CarrierVacant<S, T> {
     pub fn fill(mut self, input: FencedCoreInputs<T>) -> CarrierFilled<S, T> {
-        let FencedCoreInputs { transport, configuration, policy, deadline, tail, plan, fence } = input;
+        let FencedCoreInputs {
+            transport,
+            configuration,
+            policy,
+            deadline,
+            tail,
+            plan,
+            fence,
+        } = input;
         if let PreAuthCell::Host { build, .. } = &mut self.carrier.cells[0] {
             *build = Some(CoreOnlyBuildState {
-                transport: Some(transport), configuration, policy, deadline, tail, plan, fence,
-                input: Vec::new(), output: Vec::new(), control: None,
+                transport: Some(transport),
+                configuration,
+                policy,
+                deadline,
+                tail,
+                plan,
+                fence,
+                input: Vec::new(),
+                output: Vec::new(),
+                control: None,
             });
-        } else { unreachable!("private vacant carrier invariant"); }
-        CarrierFilled { carrier: self.carrier }
+        } else {
+            unreachable!("private vacant carrier invariant");
+        }
+        CarrierFilled {
+            carrier: self.carrier,
+        }
     }
 }
 impl<S, T: BoundedTransport> CarrierFilled<S, T> {
     pub fn prepare(mut self) -> Result<CarrierConfigurationOnly<S, T>, CarrierBuildFailure<S, T>> {
         let result = match &mut self.carrier.cells[0] {
-            PreAuthCell::Host { build, core } => prepare_configuration_core(build).map(|value| *core = Some(value)),
+            PreAuthCell::Host { build, core } => {
+                prepare_configuration_core(build).map(|value| *core = Some(value))
+            }
             _ => Err(DiagnosticError::InvalidInitialState),
         };
         match result {
-            Ok(()) => Ok(CarrierConfigurationOnly { carrier: self.carrier }),
-            Err(error) => Err(CarrierBuildFailure { carrier: self.carrier, error }),
+            Ok(()) => Ok(CarrierConfigurationOnly {
+                carrier: self.carrier,
+            }),
+            Err(error) => Err(CarrierBuildFailure {
+                carrier: self.carrier,
+                error,
+            }),
         }
     }
 }
 impl<S, T: BoundedTransport> CarrierBuildFailure<S, T> {
-    pub fn error(&self) -> &DiagnosticError { &self.error }
+    pub fn error(&self) -> &DiagnosticError {
+        &self.error
+    }
     pub fn matches_terminal_resolver(&self, resolver: &HostTerminalResolver) -> bool {
         match &self.carrier.cells[0] {
-            PreAuthCell::Host { build: Some(state), .. } => Arc::ptr_eq(&state.fence.identity, &resolver.identity),
+            PreAuthCell::Host {
+                build: Some(state), ..
+            } => Arc::ptr_eq(&state.fence.identity, &resolver.identity),
             _ => false,
         }
     }
     pub fn stop_local(&mut self, resolver: &HostTerminalResolver) -> bool {
-        if !self.matches_terminal_resolver(resolver) { return false; }
+        if !self.matches_terminal_resolver(resolver) {
+            return false;
+        }
         match &mut self.carrier.cells[0] {
-            PreAuthCell::Host { build: Some(state), .. } => state.transport.take().is_some(),
+            PreAuthCell::Host {
+                build: Some(state), ..
+            } => state.transport.take().is_some(),
             _ => false,
         }
     }
@@ -1031,13 +1106,17 @@ impl<S, T: BoundedTransport> CarrierBuildFailure<S, T> {
 impl<S, T: BoundedTransport> CarrierConfigurationOnly<S, T> {
     fn core(&self) -> &ConnectionCore<T> {
         match &self.carrier.cells[0] {
-            PreAuthCell::Host { core: Some(core), .. } => core,
+            PreAuthCell::Host {
+                core: Some(core), ..
+            } => core,
             _ => unreachable!("private prepared carrier invariant"),
         }
     }
     fn core_mut(&mut self) -> &mut ConnectionCore<T> {
         match &mut self.carrier.cells[0] {
-            PreAuthCell::Host { core: Some(core), .. } => core,
+            PreAuthCell::Host {
+                core: Some(core), ..
+            } => core,
             _ => unreachable!("private prepared carrier invariant"),
         }
     }
@@ -1045,30 +1124,48 @@ impl<S, T: BoundedTransport> CarrierConfigurationOnly<S, T> {
         poll_configuration_core(self.core_mut())
     }
     pub fn matches_terminal_resolver(&self, resolver: &HostTerminalResolver) -> bool {
-        self.core().terminal_fence.as_ref().is_some_and(|fence| Arc::ptr_eq(&fence.identity, &resolver.identity))
+        self.core()
+            .terminal_fence
+            .as_ref()
+            .is_some_and(|fence| Arc::ptr_eq(&fence.identity, &resolver.identity))
     }
-    pub fn stop_local(&mut self) { stop_configuration_core(self.core_mut()); }
+    pub fn stop_local(&mut self) {
+        stop_configuration_core(self.core_mut());
+    }
     pub fn freeze(self) -> CarrierFrozenConfiguration<S, T> {
-        CarrierFrozenConfiguration { carrier: self.carrier }
+        CarrierFrozenConfiguration {
+            carrier: self.carrier,
+        }
     }
 }
 impl<S, T: BoundedTransport> CarrierFrozenConfiguration<S, T> {
     pub fn matches_terminal_resolver(&self, resolver: &HostTerminalResolver) -> bool {
         match &self.carrier.cells[0] {
-            PreAuthCell::Host { core: Some(core), .. } => core.terminal_fence.as_ref()
+            PreAuthCell::Host {
+                core: Some(core), ..
+            } => core
+                .terminal_fence
+                .as_ref()
                 .is_some_and(|fence| Arc::ptr_eq(&fence.identity, &resolver.identity)),
             _ => false,
         }
     }
 }
-fn poll_configuration_core<T: BoundedTransport>(core: &mut ConnectionCore<T>) -> Result<ConfigurationOnlyProgress, DiagnosticError> {
+fn poll_configuration_core<T: BoundedTransport>(
+    core: &mut ConnectionCore<T>,
+) -> Result<ConfigurationOnlyProgress, DiagnosticError> {
     core.begin_poll()?;
     core.poll_control(false)?;
-    if core.configuration.phase() == ExchangePhase::CandidateComplete { return Ok(ConfigurationOnlyProgress::Held); }
-    core.poll_configuration(true).map(ConfigurationOnlyProgress::Poll)
+    if core.configuration.phase() == ExchangePhase::CandidateComplete {
+        return Ok(ConfigurationOnlyProgress::Held);
+    }
+    core.poll_configuration(true)
+        .map(ConfigurationOnlyProgress::Poll)
 }
 fn stop_configuration_core<T: BoundedTransport>(core: &mut ConnectionCore<T>) {
-    if core.transport.is_some() { core.input_bytes_at_close = Some(core.input.len()); }
+    if core.transport.is_some() {
+        core.input_bytes_at_close = Some(core.input.len());
+    }
     core.transport.take();
 }
 
@@ -2600,6 +2697,21 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                         *flags = (*flags & !64) | if active { 64 } else { 0 };
                     }
                 }
+            } else if matches!(
+                packet.id,
+                ironleaf_java::play_controls::ATTACK_ID
+                    | ironleaf_java::play_controls::CHAT_ACK_ID
+                    | ironleaf_java::play_controls::CHAT_COMMAND_ID
+                    | ironleaf_java::play_controls::CHAT_COMMAND_SIGNED_ID
+                    | ironleaf_java::play_controls::CHAT_ID
+                    | ironleaf_java::play_controls::PICK_ITEM_FROM_BLOCK_ID
+                    | ironleaf_java::play_controls::PICK_ITEM_FROM_ENTITY_ID
+                    | ironleaf_java::play_controls::RECIPE_BOOK_SEEN_RECIPE_ID
+            ) {
+                // Bounded-validate and discard standard harmless Play packets
+                // while preserving normal frame and post-ready envelope charges.
+                ironleaf_java::play_controls::discard_notification(packet.id, packet.payload)
+                    .map_err(DiagnosticError::PlayControl)?;
             } else if packet.id == 0x0d {
                 // End of the client's tick is an empty notification, never an
                 // instruction to tick our model, grant credit or finish loading.
@@ -2802,155 +2914,220 @@ mod carrier_tests {
     use super::*;
     use std::{cell::Cell, rc::Rc};
     struct CountingTransport(Rc<Cell<usize>>);
-    impl Drop for CountingTransport { fn drop(&mut self) { self.0.set(self.0.get()+1); } }
+    impl Drop for CountingTransport {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
     impl CandidateTransport for CountingTransport {
-        fn read(&mut self, _: &mut [u8]) -> Result<ReadResult, TransportFault> { Ok(ReadResult::Pending) }
-        fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> { Ok(WriteResult::Pending) }
+        fn read(&mut self, _: &mut [u8]) -> Result<ReadResult, TransportFault> {
+            Ok(ReadResult::Pending)
+        }
+        fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> {
+            Ok(WriteResult::Pending)
+        }
     }
     impl BoundedTransport for CountingTransport {
-        fn begin_play(&mut self) -> Result<(),TransportFault> { Ok(()) }
-        fn before_action(&mut self) -> Result<(),TransportFault> { Ok(()) }
+        fn begin_play(&mut self) -> Result<(), TransportFault> {
+            Ok(())
+        }
+        fn before_action(&mut self) -> Result<(), TransportFault> {
+            Ok(())
+        }
     }
-    fn carrier() -> Result<PreAuthCarrier<Rc<Cell<usize>>,CountingTransport>,String> {
-        PreAuthCarrier::try_reserve(64*1024).map_err(|e| format!("{e:?}"))
+    fn carrier() -> Result<PreAuthCarrier<Rc<Cell<usize>>, CountingTransport>, String> {
+        PreAuthCarrier::try_reserve(64 * 1024).map_err(|e| format!("{e:?}"))
     }
     #[test]
-    fn staging_place_is_unavailable_in_host_mode_before_incoming_custody_moves() -> Result<(),String> {
-        let mut owner=carrier()?;
-        let identity=Rc::new(Cell::new(7));
-        let incoming=identity.clone();
+    fn staging_place_is_unavailable_in_host_mode_before_incoming_custody_moves()
+    -> Result<(), String> {
+        let mut owner = carrier()?;
+        let identity = Rc::new(Cell::new(7));
+        let incoming = identity.clone();
         assert!(owner.staging_place().is_some());
-        let vacant=owner.into_host().map_err(|_| "host transition refused")?;
-        let mut host=vacant.carrier;
-        let pointer=host.cells.as_ptr();
+        let vacant = owner.into_host().map_err(|_| "host transition refused")?;
+        let mut host = vacant.carrier;
+        let pointer = host.cells.as_ptr();
         assert!(host.staging_place().is_none());
         assert!(host.staging_place().is_none());
-        assert!(Rc::ptr_eq(&incoming,&identity));
-        assert_eq!(host.cells.as_ptr(),pointer);
+        assert!(Rc::ptr_eq(&incoming, &identity));
+        assert_eq!(host.cells.as_ptr(), pointer);
         Ok(())
     }
     #[test]
-    fn occupied_stage_and_nonstage_conversion_preserve_exact_allocation_and_value() -> Result<(),String> {
-        let mut owner=carrier()?;
-        let pointer=owner.cells.as_ptr();
-        let bytes=owner.reserved_bytes();
-        let first=Rc::new(Cell::new(3));
-        let second=Rc::new(Cell::new(5));
-        owner.insert_stage(first.clone()).map_err(|_| "first insert")?;
-        let refused=owner.insert_stage(second.clone()).err().ok_or("occupied insert accepted")?;
-        assert!(Rc::ptr_eq(&refused,&second));
-        let mut owner=owner.into_host().err().ok_or("occupied conversion accepted")?;
-        assert_eq!(pointer,owner.cells.as_ptr());
-        assert!(Rc::ptr_eq(owner.stage().ok_or("lost first")?,&first));
-        assert!(Rc::ptr_eq(&owner.take_stage().ok_or("missing first")?,&first));
+    fn occupied_stage_and_nonstage_conversion_preserve_exact_allocation_and_value()
+    -> Result<(), String> {
+        let mut owner = carrier()?;
+        let pointer = owner.cells.as_ptr();
+        let bytes = owner.reserved_bytes();
+        let first = Rc::new(Cell::new(3));
+        let second = Rc::new(Cell::new(5));
+        owner
+            .insert_stage(first.clone())
+            .map_err(|_| "first insert")?;
+        let refused = owner
+            .insert_stage(second.clone())
+            .err()
+            .ok_or("occupied insert accepted")?;
+        assert!(Rc::ptr_eq(&refused, &second));
+        let mut owner = owner
+            .into_host()
+            .err()
+            .ok_or("occupied conversion accepted")?;
+        assert_eq!(pointer, owner.cells.as_ptr());
+        assert!(Rc::ptr_eq(owner.stage().ok_or("lost first")?, &first));
+        assert!(Rc::ptr_eq(
+            &owner.take_stage().ok_or("missing first")?,
+            &first
+        ));
         assert!(owner.take_stage().is_none());
-        let vacant=owner.into_host().map_err(|_| "empty conversion refused")?;
-        assert_eq!(pointer,vacant.carrier.cells.as_ptr());
-        assert_eq!(bytes,vacant.carrier.reserved_bytes());
+        let vacant = owner.into_host().map_err(|_| "empty conversion refused")?;
+        assert_eq!(pointer, vacant.carrier.cells.as_ptr());
+        assert_eq!(bytes, vacant.carrier.reserved_bytes());
         // Even a private malformed repeated conversion must return its storage.
-        let owner=vacant.carrier.into_host().err().ok_or("duplicate conversion accepted")?;
-        assert_eq!(pointer,owner.cells.as_ptr());
-        assert!(PreAuthCarrier::<u8,CountingTransport>::try_reserve(0).is_err());
+        let owner = vacant
+            .carrier
+            .into_host()
+            .err()
+            .ok_or("duplicate conversion accepted")?;
+        assert_eq!(pointer, owner.cells.as_ptr());
+        assert!(PreAuthCarrier::<u8, CountingTransport>::try_reserve(0).is_err());
         Ok(())
     }
     #[test]
-    fn refusal_retains_partial_buffers_and_transport_until_matching_local_stop() -> Result<(), String> {
+    fn refusal_retains_partial_buffers_and_transport_until_matching_local_stop()
+    -> Result<(), String> {
         let drops = Rc::new(Cell::new(0));
         let owner = carrier()?;
         let pointer = owner.cells.as_ptr();
         let (fence, resolver) = host_terminal_pair();
-        let mut filled = owner.into_host().map_err(|_| "conversion")?.fill(FencedCoreInputs {
-            transport: CountingTransport(drops.clone()),
-            configuration: configuration_only_core_tests::exchange()?,
-            policy: SessionPolicy::Diagnostic,
-            deadline: Instant::now() + Duration::from_secs(10),
-            tail: RetainedLoginTail::new([7; 4096], 9, 2),
-            plan: None,
-            fence,
-        });
+        let mut filled = owner
+            .into_host()
+            .map_err(|_| "conversion")?
+            .fill(FencedCoreInputs {
+                transport: CountingTransport(drops.clone()),
+                configuration: configuration_only_core_tests::exchange()?,
+                policy: SessionPolicy::Diagnostic,
+                deadline: Instant::now() + Duration::from_secs(10),
+                tail: RetainedLoginTail::new([7; 4096], 9, 2),
+                plan: None,
+                fence,
+            });
         let input_pointer;
         let input_capacity;
-        if let PreAuthCell::Host { build: Some(state), .. } = &mut filled.carrier.cells[0] {
+        if let PreAuthCell::Host {
+            build: Some(state), ..
+        } = &mut filled.carrier.cells[0]
+        {
             // A legitimate partial build owner; no allocator-failure simulation is claimed.
-            state.input.try_reserve_exact(16).map_err(|e|e.to_string())?;
+            state
+                .input
+                .try_reserve_exact(16)
+                .map_err(|e| e.to_string())?;
             state.input.extend_from_slice(&[2, 3]);
             input_pointer = state.input.as_ptr();
             input_capacity = state.input.capacity();
-        } else { return Err("missing build".into()); }
-        let mut failure = filled.prepare().err().ok_or("invalid tail accepted")?;
-        assert!(matches!(failure.error(),DiagnosticError::Budget));
-        assert_eq!(pointer,failure.carrier.cells.as_ptr());
-        match &failure.carrier.cells[0] {
-            PreAuthCell::Host { build: Some(state), core: None } => {
-                assert_eq!(state.input.as_ptr(),input_pointer);
-                assert_eq!(state.input.capacity(),input_capacity);
-                assert_eq!(state.input,[2,3]);
-            }
-            _=>return Err("lost partial buffers".into()),
+        } else {
+            return Err("missing build".into());
         }
-        assert_eq!(drops.get(),0);
+        let mut failure = filled.prepare().err().ok_or("invalid tail accepted")?;
+        assert!(matches!(failure.error(), DiagnosticError::Budget));
+        assert_eq!(pointer, failure.carrier.cells.as_ptr());
+        match &failure.carrier.cells[0] {
+            PreAuthCell::Host {
+                build: Some(state),
+                core: None,
+            } => {
+                assert_eq!(state.input.as_ptr(), input_pointer);
+                assert_eq!(state.input.capacity(), input_capacity);
+                assert_eq!(state.input, [2, 3]);
+            }
+            _ => return Err("lost partial buffers".into()),
+        }
+        assert_eq!(drops.get(), 0);
         assert!(failure.stop_local(&resolver));
         assert!(!failure.stop_local(&resolver));
-        assert!(matches!(failure.error(),DiagnosticError::Budget));
-        assert_eq!(drops.get(),1);
+        assert!(matches!(failure.error(), DiagnosticError::Budget));
+        assert_eq!(drops.get(), 1);
         Ok(())
     }
     #[test]
-    fn same_allocation_survives_core_freeze_and_build_refusal_with_exact_fence_and_drop() -> Result<(),String> {
-        for valid in [false,true] {
-            let drops=Rc::new(Cell::new(0));
-            let owner=carrier()?;
-            let pointer=owner.cells.as_ptr();
-            let bytes=owner.reserved_bytes();
-            let (fence,resolver)=host_terminal_pair();
-            let (_,wrong)=host_terminal_pair();
-            let filled=owner.into_host().map_err(|_| "host conversion")?.fill(FencedCoreInputs {
-                transport:CountingTransport(drops.clone()),
-                configuration:configuration_only_core_tests::exchange()?,
-                policy:SessionPolicy::Diagnostic,
-                deadline:Instant::now()+Duration::from_secs(10),
-                tail:RetainedLoginTail::new([5;4096],4,7),
-                plan:if valid { Some(GuardedConfigurationPlan::new(vec![],vec![]).map_err(|e|format!("{e:?}"))?) } else { None },
-                fence,
-            });
+    fn same_allocation_survives_core_freeze_and_build_refusal_with_exact_fence_and_drop()
+    -> Result<(), String> {
+        for valid in [false, true] {
+            let drops = Rc::new(Cell::new(0));
+            let owner = carrier()?;
+            let pointer = owner.cells.as_ptr();
+            let bytes = owner.reserved_bytes();
+            let (fence, resolver) = host_terminal_pair();
+            let (_, wrong) = host_terminal_pair();
+            let filled = owner
+                .into_host()
+                .map_err(|_| "host conversion")?
+                .fill(FencedCoreInputs {
+                    transport: CountingTransport(drops.clone()),
+                    configuration: configuration_only_core_tests::exchange()?,
+                    policy: SessionPolicy::Diagnostic,
+                    deadline: Instant::now() + Duration::from_secs(10),
+                    tail: RetainedLoginTail::new([5; 4096], 4, 7),
+                    plan: if valid {
+                        Some(
+                            GuardedConfigurationPlan::new(vec![], vec![])
+                                .map_err(|e| format!("{e:?}"))?,
+                        )
+                    } else {
+                        None
+                    },
+                    fence,
+                });
             match filled.prepare() {
                 Ok(mut core) => {
                     assert!(valid);
-                    assert_eq!(pointer,core.carrier.cells.as_ptr());
-                    assert_eq!(bytes,core.carrier.reserved_bytes());
-                    assert_eq!(core.core().input,[5,5,5]);
+                    assert_eq!(pointer, core.carrier.cells.as_ptr());
+                    assert_eq!(bytes, core.carrier.reserved_bytes());
+                    assert_eq!(core.core().input, [5, 5, 5]);
                     assert!(core.matches_terminal_resolver(&resolver));
                     assert!(!core.matches_terminal_resolver(&wrong));
-                    assert_eq!(drops.get(),0);
-                    core.stop_local(); core.stop_local();
-                    assert_eq!(drops.get(),1);
-                    let frozen=core.freeze();
-                    assert_eq!(pointer,frozen.carrier.cells.as_ptr());
-                    assert_eq!(bytes,frozen.carrier.reserved_bytes());
+                    assert_eq!(drops.get(), 0);
+                    core.stop_local();
+                    core.stop_local();
+                    assert_eq!(drops.get(), 1);
+                    let frozen = core.freeze();
+                    assert_eq!(pointer, frozen.carrier.cells.as_ptr());
+                    assert_eq!(bytes, frozen.carrier.reserved_bytes());
                     assert!(frozen.matches_terminal_resolver(&resolver));
                     assert!(!frozen.matches_terminal_resolver(&wrong));
                     drop(frozen);
                 }
                 Err(mut failure) => {
                     assert!(!valid);
-                    assert!(matches!(failure.error(),DiagnosticError::ConfigurationPlanUnavailable));
-                    assert_eq!(pointer,failure.carrier.cells.as_ptr());
-                    assert_eq!(bytes,failure.carrier.reserved_bytes());
+                    assert!(matches!(
+                        failure.error(),
+                        DiagnosticError::ConfigurationPlanUnavailable
+                    ));
+                    assert_eq!(pointer, failure.carrier.cells.as_ptr());
+                    assert_eq!(bytes, failure.carrier.reserved_bytes());
                     assert!(failure.matches_terminal_resolver(&resolver));
                     assert!(!failure.stop_local(&wrong));
-                    assert_eq!(drops.get(),0);
+                    assert_eq!(drops.get(), 0);
                     assert!(failure.stop_local(&resolver));
                     assert!(!failure.stop_local(&resolver));
-                    assert_eq!(drops.get(),1);
-                    assert!(matches!(failure.error(),DiagnosticError::ConfigurationPlanUnavailable));
+                    assert_eq!(drops.get(), 1);
+                    assert!(matches!(
+                        failure.error(),
+                        DiagnosticError::ConfigurationPlanUnavailable
+                    ));
                     match &failure.carrier.cells[0] {
-                        PreAuthCell::Host { build:Some(state),core:None } => assert_eq!(state.tail.slice(),Some(&[5,5,5][..])),
-                        _=>return Err("lost failed build or destination".into()),
+                        PreAuthCell::Host {
+                            build: Some(state),
+                            core: None,
+                        } => assert_eq!(state.tail.slice(), Some(&[5, 5, 5][..])),
+                        _ => return Err("lost failed build or destination".into()),
                     }
                     drop(failure);
                 }
             }
-            assert_eq!(drops.get(),1);
+            assert_eq!(drops.get(), 1);
         }
         Ok(())
     }

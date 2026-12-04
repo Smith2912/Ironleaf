@@ -430,14 +430,14 @@ impl SharedAlphaOwner {
 
 // Synthetic held-state composition only. Production V2 advancement remains
 // frozen: P2/P4 must supply the reviewed cadence/output transaction first.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) struct PreparedHeldGroundTick<'a> {
     ground: ironleaf_sim::ground_items::PreparedGroundTick<'a>,
     state: &'a mut shared_motion::SharedV2Motion,
     committed: &'a mut Option<SharedCommittedEpoch>,
     candidate: SharedCommittedEpoch,
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl PreparedHeldGroundTick<'_> {
     pub(super) fn commit(self) {
         self.ground.commit();
@@ -445,7 +445,7 @@ impl PreparedHeldGroundTick<'_> {
         *self.committed = Some(self.candidate);
     }
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl SharedAlphaOwner {
     pub(super) fn exhaust_epoch_for_test(&mut self) {
         if let Some(committed) = &mut self.committed {

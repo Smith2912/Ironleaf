@@ -184,7 +184,7 @@ impl GameplaySlice {
             host,
             mapping,
             limits,
-            Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
+            Locomotion::Motion(Box::new(MotionIngress::new(MotionStamp { snapshot, tick }))),
             Some(progress),
             Some(tool),
             BuildControlled {
@@ -373,12 +373,19 @@ impl GameplaySlice {
             host,
             mapping,
             limits,
-            Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
+            Locomotion::Motion(Box::new(MotionIngress::new(MotionStamp { snapshot, tick }))),
             Some(progress),
             None,
         )
     }
 }
+#[derive(Clone, Copy)]
+enum ResourceHarvestMode {
+    Normal,
+    Delayed,
+    Instant,
+}
+
 impl<A: SessionAuthority> GameplaySlice<A> {
     /// Both packet and trusted-tick finishes publish the same completely
     /// encoded transaction. Output admission precedes every world/item effect.
@@ -401,14 +408,19 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             selected: self.selected,
         };
         let mut sink = ResourceSink::Direct(&mut self.peer);
-        Self::publish_resource_harvest_with(&mut f, &mut sink, sequence, target, delayed)
+        let mode = if delayed {
+            ResourceHarvestMode::Delayed
+        } else {
+            ResourceHarvestMode::Normal
+        };
+        Self::publish_resource_harvest_with(&mut f, &mut sink, sequence, target, mode)
     }
     fn publish_resource_harvest_with(
         f: &mut ResourceFields<'_, A>,
         sink: &mut ResourceSink<'_, '_>,
         sequence: i32,
         target: BlockPos,
-        delayed: bool,
+        mode: ResourceHarvestMode,
     ) -> Result<ironleaf_integration::fractional_survival::FractionalAction, GameplaySliceError>
     {
         let intent = f
@@ -443,10 +455,14 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let ActionTracking::Resource(progress) = &mut *f.sequence else {
             return Err(GameplaySliceError::Unsupported);
         };
-        let candidate = if delayed {
-            f.host.prepare_delayed_resource_harvest(progress, intent)
-        } else {
-            f.host.prepare_resource_harvest(progress, intent)
+        let candidate = match mode {
+            ResourceHarvestMode::Normal => f.host.prepare_resource_harvest(progress, intent),
+            ResourceHarvestMode::Delayed => {
+                f.host.prepare_delayed_resource_harvest(progress, intent)
+            }
+            ResourceHarvestMode::Instant => {
+                f.host.prepare_instant_resource_harvest(progress, intent)
+            }
         }
         .map_err(authority_motion)?;
         let report = candidate.report();
@@ -708,7 +724,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     &mut sink,
                     value.sequence,
                     target,
-                    false,
+                    ResourceHarvestMode::Normal,
                 )
             };
             match effect {
@@ -754,7 +770,43 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             let ActionTracking::Resource(progress) = &mut self.sequence else {
                 return Err(GameplaySliceError::Unsupported);
             };
+            let instant_region_target = self.host.editor().is_disposable_region()
+                && self.host.editor().block(target)
+                    == Ok(ironleaf_integration::normal_region::SHORT_GRASS);
             match value.action {
+                0 if instant_region_target => {
+                    let effect = {
+                        let mut f = ResourceFields {
+                            host: &mut self.host,
+                            controlled: &mut self.controlled,
+                            locomotion: &mut self.locomotion,
+                            sequence: &mut self.sequence,
+                            visible: &mut self.visible,
+                            mapping: self.mapping,
+                            tool: self.tool,
+                            limits: self.limits,
+                            selected: self.selected,
+                        };
+                        let mut sink = ResourceSink::Nested(&mut action);
+                        Self::publish_resource_harvest_with(
+                            &mut f,
+                            &mut sink,
+                            value.sequence,
+                            target,
+                            ResourceHarvestMode::Instant,
+                        )
+                    };
+                    match effect {
+                        Ok(report) => Ok(Some(SliceOutcome::Broken(report))),
+                        Err(GameplaySliceError::Motion(error)) => {
+                            Err(ActionRefusal::Model(FractionalFailure {
+                                error,
+                                correction: position,
+                            }))
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
                 0 => match self
                     .host
                     .prepare_mining_start(progress, value.sequence, target)

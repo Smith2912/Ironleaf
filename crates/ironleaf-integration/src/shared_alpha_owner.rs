@@ -5,7 +5,7 @@
 //! retained checkpoint is an immutable historical snapshot, never a second live
 //! world or a rollback source. Model permits can stage a structural peer; they
 //! do not establish authentication, readiness or a native frontend.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use crate::actors::PreparedActorExtraction;
 use crate::{
     actors::{
@@ -24,7 +24,7 @@ use ironleaf_sim::inventory::{
     ClickButton, CollectionDirection, InventoryAction, InventoryError, InventoryLayout,
     InventorySession, ItemId, Stack, ToolWear,
 };
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use ironleaf_sim::inventory::{InventoryExtraction, InventorySource};
 #[cfg(all(test, unix))]
 use ironleaf_storage::resources::StoredGroundItem;
@@ -172,7 +172,7 @@ pub use shared_v2_play::{
     SharedPlayInput, SharedPlayInventoryOutcome,
 };
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 enum SharedDropError {
     Frozen,
     Binding(BindingError),
@@ -189,7 +189,7 @@ enum SharedDropError {
     MiningOwnerUnavailable,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl std::fmt::Debug for SharedDropError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -219,7 +219,7 @@ pub enum SharedMotionReadError {
 
 /// This owner-bound candidate has no commit operation until both recipients'
 /// visibility and output reservations can be held by the same compositor.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[must_use = "dropping the candidate leaves live custody unchanged"]
 struct PreparedSharedDrop<'a> {
     extraction: PreparedActorExtraction<'a>,
@@ -231,7 +231,7 @@ struct PreparedSharedDrop<'a> {
     item: ironleaf_sim::ground_items::GroundItem,
     _world: &'a ChunkEditor,
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 struct SharedDropOwners<'a> {
     actors: &'a mut Actors,
     cursor: &'a mut InventorySession,
@@ -240,7 +240,7 @@ struct SharedDropOwners<'a> {
     ledger: &'a mut SurvivalLedger,
     world: &'a ChunkEditor,
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 struct SharedDropRequest {
     candidate: SharedAlphaRecord,
     player: HostPlayerKey,
@@ -249,7 +249,7 @@ struct SharedDropRequest {
     position: ironleaf_model::BlockPos,
     extraction: InventoryExtraction,
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl PreparedSharedDrop<'_> {
     fn commit_private(self) {
         let report = self.extraction.commit();
@@ -394,7 +394,7 @@ impl PreparedSharedInventoryClick<'_> {
     }
     /// This synthetic publication is unavailable to production callers. A
     /// real compositor must reserve all output before any state mutation.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn commit_model_only(self) -> SharedInventoryIntent {
         self.commit_private()
     }
@@ -553,7 +553,7 @@ impl SharedAlphaOwner {
 
     /// Synthetic ingress exercises the original selection state only; no
     /// production peer issuer or selected-item policy has been admitted.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn synthetic_select(
         &mut self,
         player: HostPlayerKey,
@@ -607,7 +607,7 @@ impl SharedAlphaOwner {
 
     /// Synthetic fixed-subscriber exercise only. Production has no admitted
     /// player entity identities, subscriber set or connection generations.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn synthetic_drop_to_subscribers(
         &mut self,
         player: HostPlayerKey,
@@ -872,7 +872,7 @@ impl SharedAlphaOwner {
     /// Resolve two different resident positions without aliasing. This is only
     /// an in-owner borrow split; identities and connection generations must be
     /// validated independently before either recipient can be reserved.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn split_residents(
         players: &mut [PlayerCustody],
         first: usize,
@@ -892,7 +892,7 @@ impl SharedAlphaOwner {
 
     /// Stage a conserving extraction and stationary ground spawn. This private
     /// source slice grants neither admission nor permission to publish it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn prepare_shared_drop(
         &mut self,
         player: HostPlayerKey,
@@ -953,7 +953,7 @@ impl SharedAlphaOwner {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn prepare_shared_drop_fields<'a>(
         owners: SharedDropOwners<'a>,
         request: SharedDropRequest,

@@ -1,0 +1,79 @@
+name: Ironleaf alpha Linux qualification
+on:
+  push:
+    branches: [codex/alpha-test-candidate-20261203]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ironleaf-alpha-qualification-${{ github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: ${{ github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ace4854e0521d2fcb4497851bd274a294733784a
+          path: native-controls
+          persist-credentials: false
+      - name: Bootstrap Rust 1.99.0 and OpenSSL 3.5.9 and run alpha qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git -C native-controls rev-parse HEAD)" = ace4854e0521d2fcb4497851bd274a294733784a
+          native="$PWD/native-controls/.github/ironleaf-m2-fresh-cefb0a"
+          printf '%s  %s\n' \
+            '0a5a0bd8db2a50eb312dd3dc0f6de5f7abb3444d81eb6e4d0a915a0753527726' "$native/bootstrap_openssl359.sh" \
+            '1ad6ca0369a581d48943f0a8caa42cf6c41ca3737276640905813435e561f994' "$native/bootstrap_storage693886.sh" \
+            | sha256sum --strict --check
+          export SOURCE_DIR="$PWD/source"
+          export STORAGE_OWNED
+          STORAGE_OWNED=$(mktemp -d "$RUNNER_TEMP/ironleaf-alpha.XXXXXXXX")
+          test "$(df -PB1 "$STORAGE_OWNED" | awk 'NR==2 {print $4}')" -ge 10737418240
+          export RUSTUP_HOME="$STORAGE_OWNED/rustup"
+          export CARGO_HOME="$STORAGE_OWNED/cargo"
+          export CARGO_TARGET_DIR="$STORAGE_OWNED/target"
+          export CARGO_INCREMENTAL=0
+          export CARGO_PROFILE_DEV_DEBUG=0
+          export CARGO_PROFILE_TEST_DEBUG=0
+          export STORAGE_RUSTUP_LAUNCHER
+          STORAGE_RUSTUP_LAUNCHER=$(command -v rustup)
+          bash "$native/bootstrap_storage693886.sh"
+          bash "$native/bootstrap_openssl359.sh" build
+          bash "$native/bootstrap_openssl359.sh" install
+          export IRONLEAF_OPENSSL_359_PREFIX="$STORAGE_OWNED/openssl"
+          export OPENSSL_DIR="$IRONLEAF_OPENSSL_359_PREFIX"
+          export OPENSSL_NO_VENDOR=1
+          export LD_LIBRARY_PATH="$IRONLEAF_OPENSSL_359_PREFIX/lib"
+          export OPENSSL_CONF=/dev/null
+          export OPENSSL_MODULES="$LD_LIBRARY_PATH/ossl-modules"
+          cargo="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin/cargo"
+          rustc="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin/rustc"
+          cd "$SOURCE_DIR"
+          RUSTC="$rustc" "$cargo" fmt --all -- --check
+          RUSTC="$rustc" "$cargo" clippy --workspace --all-targets --offline --locked -j1 -- -D warnings
+          RUSTC="$rustc" "$cargo" test --workspace --offline --locked -j1
+          RUSTC="$rustc" "$cargo" test --locked --offline -j1 -p ironleaf-playtest-host --features railway-playtest
+          RUSTC="$rustc" "$cargo" build --locked --release --offline -j1 --target x86_64-unknown-linux-gnu -p ironleaf-playtest-host --features railway-playtest --bin ironleaf-railway-playtest
+          test "$(du -s -B1 "$CARGO_TARGET_DIR" | cut -f1)" -le 10737418240
+          "$rustc" --edition=2024 --test deploy/disposable/expiry_control.rs -o "$STORAGE_OWNED/expiry_control_test"
+          "$STORAGE_OWNED/expiry_control_test"
+          python3 -m unittest discover -s deploy/railway-original/tests -v
+          env -i \
+            "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" \
+            "OPENSSL_CONF=$OPENSSL_CONF" \
+            "OPENSSL_MODULES=$OPENSSL_MODULES" \
+            IRONLEAF_ALLOWED_UUID="01010101-0101-0101-0101-010101010101" \
+            IRONLEAF_WORLD_MODE="normal-region-preview" \
+            IRONLEAF_SESSION_POLICY="alpha30" \
+            IRONLEAF_YARD_PROFILE="material64" \
+            "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/ironleaf-railway-playtest" --check-config

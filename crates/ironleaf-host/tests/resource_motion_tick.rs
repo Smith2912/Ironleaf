@@ -316,11 +316,25 @@ fn flat_walk_and_sprint_keep_one_bounded_step_per_trusted_interval() -> Result<(
             }
         }
         let before = owner.host().motion_snapshot();
-        // Both original0.35/0.45 allowances still refuse a0.5-block step.
-        movement(&mut owner, 9.0)?;
+        // Walk (0.35) refuses a 0.50-block step; sprint (0.62) permits 0.57-block sprint-jump
+        // while still refusing a 0.70-block step.
+        let too_far = if sprint { 9.2 } else { 9.0 };
+        movement(&mut owner, too_far)?;
         assert!(owner.pending_teleport().is_some());
         assert_eq!(owner.host().motion_snapshot(), before);
         assert_eq!(owner.host().motion_tick(), Some(interval));
     }
+    Ok(())
+}
+
+#[test]
+fn sprint_jump_allows_057_horizontal_step_without_rubber_band() -> Result<(), String> {
+    let mut owner = fixture_with_sprint(true)?;
+    movement(&mut owner, 9.07)?;
+    assert!(owner.pending_teleport().is_none());
+    owner.tick().map_err(show)?;
+    finish(&mut owner)?;
+    assert!(owner.pending_teleport().is_none());
+    assert_eq!(owner.host().position(), [9.07, 1.0, 8.5]);
     Ok(())
 }

@@ -103,6 +103,23 @@ impl SessionPlan {
             ],
         })
     }
+    fn region_loading_usage(
+        outgoing_bytes: usize,
+        outgoing_updates: usize,
+    ) -> Result<Usage, CutoverError> {
+        if outgoing_bytes == 0
+            || outgoing_bytes > 768 * 1024
+            || outgoing_updates == 0
+            || outgoing_updates > 256
+        {
+            return Err(CutoverError::Policy);
+        }
+        Ok(Usage {
+            updates: outgoing_updates,
+            bytes: outgoing_bytes,
+        })
+    }
+
     /// One explicitly staged disposable region. Login, incoming bootstrap,
     /// Play and shutdown retain Railway60 reservations and deadlines.
     pub fn railway60_region_loading(
@@ -111,18 +128,9 @@ impl SessionPlan {
         outgoing_bytes: usize,
         outgoing_updates: usize,
     ) -> Result<Self, CutoverError> {
-        if outgoing_bytes == 0
-            || outgoing_bytes > 768 * 1024
-            || outgoing_updates == 0
-            || outgoing_updates > 256
-        {
-            return Err(CutoverError::Policy);
-        }
+        let outgoing = Self::region_loading_usage(outgoing_bytes, outgoing_updates)?;
         let mut plan = Self::railway60(auth_deadline, whole_deadline)?;
-        plan.reservations[1][1] = Usage {
-            updates: outgoing_updates,
-            bytes: outgoing_bytes,
-        };
+        plan.reservations[1][1] = outgoing;
         Ok(plan)
     }
 
@@ -150,6 +158,20 @@ impl SessionPlan {
                 [u(0, 0), u(1, 512)],
             ],
         })
+    }
+
+    /// One explicitly staged disposable region under Alpha30. Login, incoming
+    /// bootstrap, Play and shutdown retain Alpha30 reservations and deadlines.
+    pub fn alpha30_region_loading(
+        auth_deadline: Instant,
+        whole_deadline: Instant,
+        outgoing_bytes: usize,
+        outgoing_updates: usize,
+    ) -> Result<Self, CutoverError> {
+        let outgoing = Self::region_loading_usage(outgoing_bytes, outgoing_updates)?;
+        let mut plan = Self::alpha30(auth_deadline, whole_deadline)?;
+        plan.reservations[1][1] = outgoing;
+        Ok(plan)
     }
     pub fn profile(&self) -> SessionPolicy {
         self.profile
@@ -668,6 +690,41 @@ mod tests {
             assert_eq!(ledger.action(), Err(CutoverError::Expired));
             assert_eq!(snapshot(&ledger), before);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn alpha30_region_loading_retains_alpha30_limits_and_bounds_bootstrap()
+    -> Result<(), CutoverError> {
+        let now = Instant::now();
+        let auth = now + Duration::from_secs(10);
+        let whole = now + Duration::from_secs(1830);
+        let plan = SessionPlan::alpha30_region_loading(auth, whole, 512 * 1024, 192)?;
+        assert_eq!(plan.profile(), SessionPolicy::Alpha30);
+        assert_eq!(plan.auth_deadline(), auth);
+        assert_eq!(plan.whole_deadline(), whole);
+        assert_eq!(
+            plan.reservations[1][1],
+            Usage {
+                updates: 192,
+                bytes: 512 * 1024
+            }
+        );
+        assert_eq!(
+            plan.reservations[2][1],
+            Usage {
+                updates: 6400 * 30,
+                bytes: 4 * 1024 * 1024 * 30
+            }
+        );
+        assert!(SessionPlan::alpha30_region_loading(auth, whole, 0, 1).is_err());
+        assert!(SessionPlan::alpha30_region_loading(auth, whole, 768 * 1024 + 1, 1).is_err());
+        assert!(SessionPlan::alpha30_region_loading(auth, whole, 1024, 0).is_err());
+        assert!(SessionPlan::alpha30_region_loading(auth, whole, 1024, 257).is_err());
+        assert!(
+            SessionPlan::alpha30_region_loading(auth, now + Duration::from_secs(1831), 1024, 1)
+                .is_err()
+        );
         Ok(())
     }
 }

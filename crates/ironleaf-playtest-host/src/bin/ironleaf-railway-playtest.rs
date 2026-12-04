@@ -1,6 +1,9 @@
 //! Fixed headless worker; the existing service's source entrypoint owns restart.
 use ironleaf_playtest_host::{
-    railway_config::RailwayConfig,
+    railway_config::{
+        RailwayConfig, RailwayWorldMode, SESSION_POLICY_ENV, WORLD_MODE_ENV,
+        session_policy_from_option,
+    },
     railway_playtest::{self, RailwayError, RailwayOutcome},
     session_lifecycle::{EPOCH_ENV, ROOT_ENV, SessionPersistence},
     yard_policy::{YARD_POLICY_ENV, YardPolicy},
@@ -12,7 +15,8 @@ fn main() -> ExitCode {
     let advancing = arguments == ["--advance-session-epoch"];
     let preview = arguments == ["--serve-normal-surface-preview"];
     let region = arguments == ["--serve-normal-region-preview"];
-    if !checking && !advancing && !preview && !region && arguments != ["--serve"] {
+    let serving_yard = arguments == ["--serve"];
+    if !checking && !advancing && !preview && !region && !serving_yard {
         eprintln!(
             "Use --check-config, --advance-session-epoch, --serve, --serve-normal-surface-preview or --serve-normal-region-preview."
         );
@@ -47,37 +51,68 @@ fn main() -> ExitCode {
         eprintln!("Eligible UUID configuration refused");
         return ExitCode::from(78);
     };
-    // Trusted operator choice is finite and precedes template construction.
-    // Missing configuration preserves legacy8; saved data never selects it.
-    // Neither choice changes authentication, limits, registry or source budgets.
+    // Trusted operator choices are finite and precede template construction.
+    // Missing configuration preserves legacy8/railway60/yard; saved data never selects them.
     let Ok(yard_policy) = YardPolicy::from_option(std::env::var_os(YARD_POLICY_ENV).as_deref())
     else {
         eprintln!("Controlled yard profile configuration refused");
         return ExitCode::from(78);
     };
-    // Generic config constructors remain ground-only. Peers cannot choose a
-    // mode. The surface preview has a single fixed resource profile.
+    let Ok(session_policy) =
+        session_policy_from_option(std::env::var_os(SESSION_POLICY_ENV).as_deref())
+    else {
+        eprintln!("Explicit session policy configuration refused");
+        return ExitCode::from(78);
+    };
+    let env_world_mode = std::env::var_os(WORLD_MODE_ENV);
+    let Ok(parsed_world_mode) = RailwayWorldMode::from_option(env_world_mode.as_deref()) else {
+        eprintln!("Explicit world mode configuration refused");
+        return ExitCode::from(78);
+    };
+    let world_mode = if checking {
+        parsed_world_mode
+    } else if region {
+        if env_world_mode.is_some() && parsed_world_mode != RailwayWorldMode::NormalRegionPreview {
+            eprintln!("World mode disagrees with --serve-normal-region-preview");
+            return ExitCode::from(78);
+        }
+        RailwayWorldMode::NormalRegionPreview
+    } else if preview {
+        if env_world_mode.is_some() && parsed_world_mode != RailwayWorldMode::NormalSurfacePreview {
+            eprintln!("World mode disagrees with --serve-normal-surface-preview");
+            return ExitCode::from(78);
+        }
+        RailwayWorldMode::NormalSurfacePreview
+    } else {
+        if env_world_mode.is_some() && parsed_world_mode != RailwayWorldMode::Yard {
+            eprintln!("World mode disagrees with --serve");
+            return ExitCode::from(78);
+        }
+        RailwayWorldMode::Yard
+    };
+    if world_mode.is_preview() && persistence.epoch().is_some() {
+        eprintln!("Normal region/surface preview requires in-memory mode");
+        return ExitCode::from(78);
+    }
     let Ok(profile) = ironleaf_playtest_host::assembly::resource_yard_motion_profile() else {
         eprintln!("Controlled resource movement profile refused");
         return ExitCode::from(78);
     };
-    let config = config.with_gameplay(yard_policy.gameplay(profile));
-    let config = if preview || region {
-        if yard_policy != YardPolicy::Legacy8 {
-            eprintln!("Normal surface preview requires the legacy8 inventory policy");
-            return ExitCode::from(78);
-        }
-        if region {
-            config.with_normal_region_preview()
-        } else {
-            config.with_normal_surface_preview()
-        }
-    } else {
-        config
+    let Ok(config) = config
+        .with_gameplay(yard_policy.gameplay(profile))
+        .with_yard_policy(yard_policy)
+        .with_world_mode(world_mode)
+        .with_session_policy(session_policy)
+    else {
+        eprintln!("Explicit session policy configuration refused");
+        return ExitCode::from(78);
     };
     if checking {
         println!(
-            "Original Railway worker config valid: TCP25565; fixed 60-second Play profile; controlled cobblestone/resource yard; explicit session policy; no storage/runtime/native/network started."
+            "Original Railway worker config valid: TCP25565; world mode {}; session policy {} ({}-second Play); controlled cobblestone/resource yard; no storage/runtime/native/network started.",
+            world_mode.label(),
+            session_policy.label(),
+            session_policy.play_seconds().unwrap_or(0),
         );
         println!("Original controlled yard profile: {}", yard_policy.label());
         return ExitCode::SUCCESS;

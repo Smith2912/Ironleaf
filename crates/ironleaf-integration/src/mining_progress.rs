@@ -38,6 +38,22 @@ impl MiningTiming {
             airborne: None,
         })
     }
+    /// Instant-break timing: completes immediately on START (0 elapsed ticks).
+    pub const fn instant() -> Self {
+        Self {
+            hand: 0,
+            tool: 0,
+            delayed: Some((0, 0)),
+            airborne: Some(AirborneTiming {
+                hand: 0,
+                tool: 0,
+                delayed: Some((0, 0)),
+            }),
+        }
+    }
+    pub const fn is_instant(self) -> bool {
+        self.hand == 0 && self.tool == 0
+    }
     /// Explicit full-progress intervals for a finish received before its stop
     /// gate. Existing policies remain refusal-only unless this is selected.
     pub fn with_delayed_completion(mut self, hand: u32, tool: u32) -> Result<Self, MiningRefusal> {
@@ -727,6 +743,91 @@ impl MiningProgress {
         )
     }
     #[allow(clippy::too_many_arguments)]
+    fn validate_bound_start(
+        &self,
+        target: BlockPos,
+        actors: &Actors,
+        actor: ActorHandle,
+        editor: &ChunkEditor,
+        ground: &GroundItems,
+        context: FlatContext,
+        profile: MiningResourceProfile,
+        timing: MiningTiming,
+        other_held_materials: bool,
+        grounded: bool,
+    ) -> Result<TimedAttempt, MiningRefusal> {
+        let actor_view = actors
+            .view(actor)
+            .map_err(|_| MiningRefusal::ActorUnavailable)?;
+        check_editor_boundary(editor, context, actor_view.position)
+            .map_err(|_| MiningRefusal::Boundary)?;
+        check_editor_boundary(editor, context, target).map_err(|_| MiningRefusal::Boundary)?;
+        let distance = [
+            i64::from(target.x) - i64::from(actor_view.position.x),
+            i64::from(target.y) - i64::from(actor_view.position.y),
+            i64::from(target.z) - i64::from(actor_view.position.z),
+        ];
+        if distance.iter().any(|value| value.abs() > 3) {
+            return Err(MiningRefusal::Reach);
+        }
+        if editor.default_state() == profile.material()
+            || editor.block(target).ok() != Some(profile.material())
+        {
+            return Err(MiningRefusal::Target);
+        }
+        let held = actor_view
+            .inventory
+            .slots()
+            .get(usize::from(self.selected))
+            .copied()
+            .ok_or(MiningRefusal::SelectedSlot)?;
+        let suitable_tool = match held {
+            None => false,
+            Some(stack)
+                if stack.item() == profile.resource()
+                    && stack.wear().is_none()
+                    && stack.count() <= profile.resource_stack_limit() =>
+            {
+                false
+            }
+            Some(stack)
+                if stack.item() == profile.tool()
+                    && stack.count() == 1
+                    && stack
+                        .wear()
+                        .is_some_and(|wear| wear.maximum() == profile.tool_durability()) =>
+            {
+                // A pickaxe speeds up stone and cobblestone. Non-stone blocks in
+                // the disposable Plains region follow the hand rule.
+                editor.entry_ceiling() != crate::edit_owner::FULL_DEPTH_REGION_ENTRIES
+                    || matches!(
+                        profile.material(),
+                        crate::normal_region::SURFACE | crate::normal_region::STONE
+                    )
+            }
+            Some(_) if other_held_materials => false,
+            _ => return Err(MiningRefusal::HeldItem),
+        };
+        let started = ground.tick();
+        let (ready, completion) = timing.deadlines(started, suitable_tool, grounded)?;
+        Ok(TimedAttempt {
+            profile,
+            timing,
+            actor,
+            custody: BreakAttempt {
+                target,
+                actor_revision: actor_view.revision,
+                world_revision: editor.revision(),
+            },
+            selected: self.selected,
+            held,
+            started,
+            ready,
+            completion,
+            suitable_tool,
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_bound_start_in_motion(
         &mut self,
         sequence: i32,
@@ -743,76 +844,18 @@ impl MiningProgress {
     ) -> Result<PreparedMiningChange<'_>, SequenceError> {
         // Negative/replayed predictions refuse before world, inventory or clock work.
         drop(self.sequence.stage_receipt(sequence)?);
-        let candidate = (|| {
-            let actor_view = actors
-                .view(actor)
-                .map_err(|_| MiningRefusal::ActorUnavailable)?;
-            check_editor_boundary(editor, context, actor_view.position)
-                .map_err(|_| MiningRefusal::Boundary)?;
-            check_editor_boundary(editor, context, target).map_err(|_| MiningRefusal::Boundary)?;
-            let distance = [
-                i64::from(target.x) - i64::from(actor_view.position.x),
-                i64::from(target.y) - i64::from(actor_view.position.y),
-                i64::from(target.z) - i64::from(actor_view.position.z),
-            ];
-            if distance.iter().any(|value| value.abs() > 3) {
-                return Err(MiningRefusal::Reach);
-            }
-            if editor.default_state() == profile.material()
-                || editor.block(target).ok() != Some(profile.material())
-            {
-                return Err(MiningRefusal::Target);
-            }
-            let held = actor_view
-                .inventory
-                .slots()
-                .get(usize::from(self.selected))
-                .copied()
-                .ok_or(MiningRefusal::SelectedSlot)?;
-            let suitable_tool = match held {
-                None => false,
-                Some(stack)
-                    if stack.item() == profile.resource()
-                        && stack.wear().is_none()
-                        && stack.count() <= profile.resource_stack_limit() =>
-                {
-                    false
-                }
-                Some(stack)
-                    if stack.item() == profile.tool()
-                        && stack.count() == 1
-                        && stack
-                            .wear()
-                            .is_some_and(|wear| wear.maximum() == profile.tool_durability()) =>
-                {
-                    // A pickaxe speeds up stone and cobblestone. Grass in
-                    // the disposable terrain pass follows the hand rule.
-                    profile.material() != crate::normal_region::GRASS
-                        || editor.entry_ceiling() != crate::edit_owner::FULL_DEPTH_REGION_ENTRIES
-                }
-                Some(_) if other_held_materials => false,
-                _ => return Err(MiningRefusal::HeldItem),
-            };
-            let started = ground.tick();
-            let (ready, completion) = timing.deadlines(started, suitable_tool, grounded)?;
-            Ok(TimedAttempt {
-                profile,
-                timing,
-                actor,
-                custody: BreakAttempt {
-                    target,
-                    actor_revision: actor_view.revision,
-                    world_revision: editor.revision(),
-                },
-                selected: self.selected,
-                held,
-                started,
-                ready,
-                completion,
-                suitable_tool,
-            })
-        })();
-        let candidate = match candidate {
+        let candidate = match self.validate_bound_start(
+            target,
+            actors,
+            actor,
+            editor,
+            ground,
+            context,
+            profile,
+            timing,
+            other_held_materials,
+            grounded,
+        ) {
             Ok(candidate) => candidate,
             Err(reason) => return self.refuse(sequence, reason),
         };
@@ -830,6 +873,61 @@ impl MiningProgress {
             pending_finish: &mut self.pending_finish,
             next_pending: None,
             outcome: Ok(None),
+        })
+    }
+    /// Atomic instant break on START for zero-hardness blocks (e.g. SHORT_GRASS).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_bound_instant_finish(
+        &mut self,
+        sequence: i32,
+        target: BlockPos,
+        actors: &Actors,
+        actor: ActorHandle,
+        editor: &ChunkEditor,
+        ground: &GroundItems,
+        context: FlatContext,
+        profile: MiningResourceProfile,
+        timing: MiningTiming,
+        other_held_materials: bool,
+        grounded: bool,
+    ) -> Result<PreparedMiningChange<'_>, SequenceError> {
+        drop(self.sequence.stage_receipt(sequence)?);
+        if !timing.is_instant() {
+            return self.refuse(sequence, MiningRefusal::InvalidTiming);
+        }
+        let candidate = match self.validate_bound_start(
+            target,
+            actors,
+            actor,
+            editor,
+            ground,
+            context,
+            profile,
+            timing,
+            other_held_materials,
+            grounded,
+        ) {
+            Ok(candidate) => candidate,
+            Err(reason) => return self.refuse(sequence, reason),
+        };
+        let proof = MiningProof {
+            attempt: candidate,
+            profile,
+            observed_tick: candidate.started,
+        };
+        let guard = self.sequence.stage_instant_break(
+            sequence,
+            target,
+            candidate.custody.actor_revision,
+            candidate.custody.world_revision,
+        )?;
+        Ok(PreparedMiningChange {
+            sequence: SequenceGuard::Action(guard),
+            active: &mut self.active,
+            next: None,
+            pending_finish: &mut self.pending_finish,
+            next_pending: None,
+            outcome: Ok(Some(proof)),
         })
     }
     fn checked_attempt(

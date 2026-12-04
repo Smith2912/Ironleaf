@@ -4,23 +4,29 @@
 #[path = "playable_legacy_journey_tests.rs"]
 mod playable_legacy_journey_tests;
 use super::*;
+use crate::yard_policy::YardPolicy;
 use ironleaf_host::tick_scheduler::{SessionTickDriver, TickDecision};
 
 fn ready_normal_region() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    ready_normal_region_with(SessionPolicy::Railway60, YardPolicy::Legacy8)
+}
+
+fn ready_normal_region_with(
+    policy: SessionPolicy,
+    yard_policy: YardPolicy,
+) -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
     let (exchange, bootstrap) =
-        crate::assembly::assemble_normal_region_preview(SessionPolicy::Railway60)?;
+        crate::assembly::assemble_normal_region_preview(policy, yard_policy)?;
     let expected_staged_bytes = bootstrap.staged_bytes();
     let frames = bootstrap.initial_packet_count() + 1;
     let configuration = exchange.output_plan();
     let framed_bytes = expected_staged_bytes + 10 * frames;
     assert!(configuration.total_bytes + framed_bytes + 4096 <= 768 * 1024);
-    assert!(
-        framed_bytes.div_ceil(4096)
-            + frames
-            + configuration.maximum_cipher_updates(4096).map_err(show)?
-            + 1
-            <= 256
-    );
+    let updates = framed_bytes.div_ceil(4096)
+        + frames
+        + configuration.maximum_cipher_updates(4096).map_err(show)?
+        + 1;
+    assert!(updates <= 256);
     assert!(bootstrap.has_ordered_region_loading());
     assert!(bootstrap.gameplay().host().editor().is_disposable_region());
     let trace = Rc::new(RefCell::new(Trace {
@@ -32,7 +38,7 @@ fn ready_normal_region() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>
         Script(trace.clone()),
         exchange,
         bootstrap,
-        now + Duration::from_secs(77),
+        now + Duration::from_secs(policy.whole_seconds().saturating_sub(1)),
     )
     .map_err(show)?;
     pump(&mut connection)?;
@@ -1560,6 +1566,369 @@ fn framed_held_jump_repeats_across_landings_without_packet_time_credit() -> Resu
             .and_then(|s| s.wear())
             .map(|w| w.damage()),
         Some(0)
+    );
+    Ok(())
+}
+
+#[test]
+fn alpha30_material64_region_preview_assembly_sets_cap_64_and_alpha30_policy() -> Result<(), String>
+{
+    let (_, bootstrap) = crate::assembly::assemble_normal_region_preview(
+        SessionPolicy::Alpha30,
+        YardPolicy::Material64,
+    )?;
+    assert_eq!(bootstrap.policy(), SessionPolicy::Alpha30);
+    assert!(bootstrap.has_ordered_region_loading());
+    let host = bootstrap.gameplay().host();
+    let actor = host.actor().map_err(show)?;
+    assert_eq!(actor.inventory.max_count(), 64);
+    assert_eq!(actor.inventory.slots()[0].map(|s| s.count()), Some(8));
+    assert!(actor.inventory.slots()[1].and_then(|s| s.wear()).is_some());
+    let snapshot = host.resource_snapshot().map_err(show)?.ok_or("resources")?;
+    assert_eq!(snapshot.ledger.profile.resource_stack_limit(), 64);
+    let (_, surface_bootstrap) = crate::assembly::assemble_normal_surface_preview(
+        SessionPolicy::Alpha30,
+        YardPolicy::Material64,
+    )?;
+    assert_eq!(surface_bootstrap.policy(), SessionPolicy::Alpha30);
+    assert_eq!(
+        surface_bootstrap
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .max_count(),
+        64
+    );
+    Ok(())
+}
+
+#[test]
+fn normal_region_breaks_dirt_log_leaves_short_grass_and_replaces_short_grass() -> Result<(), String>
+{
+    use ironleaf_integration::normal_region::{
+        AIR, DIRT, GRASS, OAK_LEAVES, OAK_LOG, SHORT_GRASS, SURFACE,
+    };
+    let (mut connection, trace) =
+        ready_normal_region_with(SessionPolicy::Alpha30, YardPolicy::Material64)?;
+    let [sx, sy, sz] = connection.bootstrap().gameplay().host().position();
+    let spawn_x = sx.floor() as i32;
+    let spawn_y = sy as i32;
+    let spawn_z = sz.floor() as i32;
+
+    // Select the stone pickaxe (slot 1): non-stone blocks must still use hand-rule (0 wear, 0 drops).
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(1),
+    )?;
+    let mut next_seq = 1_i32;
+    fn break_timed(
+        connection: &mut BoundedConnection<Script>,
+        trace: &Rc<RefCell<Trace>>,
+        next_seq: &mut i32,
+        pos: BlockPos,
+        ticks: u32,
+    ) -> Result<(), String> {
+        let start_seq = *next_seq;
+        *next_seq += 1;
+        let start = ServerboundGameplay::Action(gameplay::PlayerAction {
+            action: 0,
+            packed_position: ironleaf_java::packed_position::pack(pos.x, pos.y, pos.z)
+                .map_err(show)?,
+            face: 1,
+            sequence: start_seq,
+        });
+        send(connection, trace, start)?;
+        for _ in 0..ticks {
+            step(connection)?;
+        }
+        let stop_seq = *next_seq;
+        *next_seq += 1;
+        let stop = ServerboundGameplay::Action(gameplay::PlayerAction {
+            action: 3,
+            packed_position: ironleaf_java::packed_position::pack(pos.x, pos.y, pos.z)
+                .map_err(show)?,
+            face: 1,
+            sequence: stop_seq,
+        });
+        send(connection, trace, stop)?;
+        Ok(())
+    }
+
+    // 1. Break GRASS at (spawn_x + 1, spawn_y - 1, spawn_z) and then DIRT directly below it.
+    let grass_pos = BlockPos {
+        x: spawn_x + 1,
+        y: spawn_y - 1,
+        z: spawn_z,
+    };
+    let dirt_pos = BlockPos {
+        y: spawn_y - 2,
+        ..grass_pos
+    };
+    {
+        let editor = connection.bootstrap().gameplay().host().editor();
+        assert_eq!(editor.block(grass_pos), Ok(GRASS));
+        assert_eq!(editor.block(dirt_pos), Ok(DIRT));
+    }
+    break_timed(&mut connection, &trace, &mut next_seq, grass_pos, 18)?;
+    break_timed(&mut connection, &trace, &mut next_seq, dirt_pos, 15)?;
+    {
+        let host = connection.bootstrap().gameplay().host();
+        assert_eq!(host.editor().block(grass_pos), Ok(AIR));
+        assert_eq!(host.editor().block(dirt_pos), Ok(AIR));
+    }
+
+    // 2. Walk cleanly (<= 0.25/tick) to reach east-seam OAK_LEAVES, OAK_LOG, and SHORT_GRASS.
+    fn step_toward(
+        connection: &mut BoundedConnection<Script>,
+        trace: &Rc<RefCell<Trace>>,
+        tx: f64,
+        tz: f64,
+    ) -> Result<(), String> {
+        for _ in 0..32 {
+            let [px, py, pz] = connection.bootstrap().gameplay().host().position();
+            let dx = (tx - px).clamp(-0.25, 0.25);
+            let dz = (tz - pz).clamp(-0.25, 0.25);
+            if dx.abs() < 1e-6 && dz.abs() < 1e-6 {
+                break;
+            }
+            let move_pkt = ServerboundGameplay::Move(gameplay::Movement {
+                position: Some([px + dx, py, pz + dz]),
+                rotation: None,
+                flags: 1,
+            });
+            send(connection, trace, move_pkt)?;
+            step(connection)?;
+        }
+        Ok(())
+    }
+    let in_reach = |pos: BlockPos, actor: [f64; 3]| -> bool {
+        (f64::from(pos.x) - actor[0]).abs() <= 3.0
+            && (f64::from(pos.y) - actor[1]).abs() <= 3.0
+            && (f64::from(pos.z) - actor[2]).abs() <= 3.0
+    };
+    step_toward(&mut connection, &trace, 15.5, 6.5)?;
+    let pos_now = connection.bootstrap().gameplay().host().position();
+    let leaves_pos = (14..=18)
+        .flat_map(|x| (4..=12).flat_map(move |z| (54..=66).map(move |y| BlockPos { x, y, z })))
+        .find(|&pos| {
+            connection.bootstrap().gameplay().host().editor().block(pos) == Ok(OAK_LEAVES)
+                && in_reach(pos, pos_now)
+        })
+        .ok_or("expected in-reach OAK_LEAVES near seam")?;
+    break_timed(&mut connection, &trace, &mut next_seq, leaves_pos, 6)?;
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(leaves_pos),
+        Ok(AIR)
+    );
+    let log_pos = (14..=18)
+        .flat_map(|x| (4..=12).flat_map(move |z| (54..=66).map(move |y| BlockPos { x, y, z })))
+        .find(|&pos| {
+            connection.bootstrap().gameplay().host().editor().block(pos) == Ok(OAK_LOG)
+                && in_reach(pos, pos_now)
+        })
+        .ok_or("expected in-reach OAK_LOG near seam")?;
+    break_timed(&mut connection, &trace, &mut next_seq, log_pos, 60)?;
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(log_pos),
+        Ok(AIR)
+    );
+
+    // 3. Walk along a verified flat collision-free path to reach SHORT_GRASS cells
+    // and test instant break on START + direct & adjacent UseItemOn replacement.
+    let walk_flat_to_reach =
+        |connection: &mut BoundedConnection<Script>, target: BlockPos| -> Result<(), String> {
+            use std::collections::{BTreeMap, VecDeque};
+            let path = {
+                let host = connection.bootstrap().gameplay().host();
+                let editor = host.editor();
+                let [px, py, pz] = host.position();
+                let start = (px.floor() as i32, pz.floor() as i32);
+                let cy = py.floor() as i32;
+                let walkable = |x: i32, z: i32| {
+                    let below = editor.block(BlockPos { x, y: cy - 1, z });
+                    below.is_ok_and(ironleaf_integration::normal_region::is_region_breakable)
+                        && below != Ok(SHORT_GRASS)
+                        && matches!(
+                            editor.block(BlockPos { x, y: cy, z }),
+                            Ok(AIR | SHORT_GRASS)
+                        )
+                        && matches!(
+                            editor.block(BlockPos { x, y: cy + 1, z }),
+                            Ok(AIR | SHORT_GRASS)
+                        )
+                };
+                let mut prev = BTreeMap::new();
+                let mut queue = VecDeque::new();
+                prev.insert(start, None);
+                queue.push_back(start);
+                let mut goal = None;
+                while let Some(cur) = queue.pop_front() {
+                    let center = [f64::from(cur.0) + 0.5, py, f64::from(cur.1) + 0.5];
+                    if in_reach(target, center) && (cur.0 != target.x || cur.1 != target.z) {
+                        goal = Some(cur);
+                        break;
+                    }
+                    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        let next = (cur.0 + dx, cur.1 + dz);
+                        if !prev.contains_key(&next)
+                            && (next.0 - start.0).abs() <= 12
+                            && (next.1 - start.1).abs() <= 12
+                            && walkable(next.0, next.1)
+                        {
+                            prev.insert(next, Some(cur));
+                            queue.push_back(next);
+                        }
+                    }
+                }
+                let mut cur = goal.ok_or_else(|| format!("no flat path to {target:?}"))?;
+                let mut path = Vec::new();
+                while let Some(Some(parent)) = prev.get(&cur) {
+                    path.push(cur);
+                    cur = *parent;
+                }
+                path.reverse();
+                path
+            };
+            for (cx, cz) in path {
+                step_toward(connection, &trace, f64::from(cx) + 0.5, f64::from(cz) + 0.5)?;
+            }
+            Ok(())
+        };
+
+    let short_a = BlockPos { x: 20, y: 56, z: 7 };
+    let short_b = BlockPos {
+        x: 19,
+        y: 57,
+        z: 12,
+    };
+    let short_c = BlockPos {
+        x: 20,
+        y: 56,
+        z: 12,
+    };
+    {
+        let editor = connection.bootstrap().gameplay().host().editor();
+        assert_eq!(editor.block(short_a), Ok(SHORT_GRASS));
+        assert_eq!(editor.block(short_b), Ok(SHORT_GRASS));
+        assert_eq!(editor.block(short_c), Ok(SHORT_GRASS));
+    }
+    walk_flat_to_reach(&mut connection, short_a)?;
+    let before = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or("resources")?;
+    // Instant break on START (action=0) without STOP!
+    let instant_seq = next_seq;
+    next_seq += 1;
+    let start_instant = ServerboundGameplay::Action(gameplay::PlayerAction {
+        action: 0,
+        packed_position: ironleaf_java::packed_position::pack(short_a.x, short_a.y, short_a.z)
+            .map_err(show)?,
+        face: 1,
+        sequence: instant_seq,
+    });
+    send(&mut connection, &trace, start_instant)?;
+    let after_instant = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or("resources")?;
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(short_a),
+        Ok(AIR)
+    );
+    assert_eq!(
+        after_instant.ledger.destroyed_material,
+        before.ledger.destroyed_material + 1
+    );
+    assert_eq!(after_instant.ledger.spent_wear, 0);
+    assert!(after_instant.ground.entries.is_empty());
+
+    walk_flat_to_reach(&mut connection, short_b)?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(0),
+    )?;
+    let replace_seq = next_seq;
+    next_seq += 1;
+    let replace_direct = ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+        hand: 0,
+        sequence: replace_seq,
+        packed_position: ironleaf_java::packed_position::pack(short_b.x, short_b.y, short_b.z)
+            .map_err(show)?,
+        face: 1,
+        relative_hit: [0.5; 3],
+        inside: false,
+        world_border_hit: false,
+    });
+    send(&mut connection, &trace, replace_direct)?;
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(short_b),
+        Ok(SURFACE)
+    );
+    walk_flat_to_reach(&mut connection, short_c)?;
+    let support_c = BlockPos {
+        y: short_c.y - 1,
+        ..short_c
+    };
+    let replace_adj = ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+        hand: 0,
+        sequence: next_seq,
+        packed_position: ironleaf_java::packed_position::pack(
+            support_c.x,
+            support_c.y,
+            support_c.z,
+        )
+        .map_err(show)?,
+        face: 1,
+        relative_hit: [0.5; 3],
+        inside: false,
+        world_border_hit: false,
+    });
+    send(&mut connection, &trace, replace_adj)?;
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(host.editor().block(short_c), Ok(SURFACE));
+    assert_eq!(
+        host.actor().map_err(show)?.inventory.slots()[0].map(|s| s.count()),
+        Some(6)
+    );
+    let after_replace = host.resource_snapshot().map_err(show)?.ok_or("resources")?;
+    assert_eq!(
+        after_replace.ledger.material_budget,
+        before.ledger.material_budget
+    );
+    assert_eq!(
+        after_replace.ledger.destroyed_material,
+        after_instant.ledger.destroyed_material + 2
     );
     Ok(())
 }

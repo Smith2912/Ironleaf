@@ -451,7 +451,7 @@ pub struct GameplaySlice<A: SessionAuthority = OwnedSliceAuthority> {
 #[derive(Debug)]
 enum Locomotion {
     Ground(GroundMotionState),
-    Motion(MotionIngress),
+    Motion(Box<MotionIngress>),
 }
 impl Locomotion {
     fn tick(&self) -> u64 {
@@ -538,7 +538,7 @@ impl GameplaySlice {
             host,
             mapping,
             limits,
-            Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
+            Locomotion::Motion(Box::new(MotionIngress::new(MotionStamp { snapshot, tick }))),
             None,
             None,
         )
@@ -649,7 +649,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             host,
             mapping,
             limits,
-            Locomotion::Motion(MotionIngress::new(MotionStamp { snapshot, tick })),
+            Locomotion::Motion(Box::new(MotionIngress::new(MotionStamp { snapshot, tick }))),
             Some(progress),
             None,
             BuildControlled {
@@ -860,6 +860,11 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 });
             }
         };
+        let initial_yaw = if host.editor().is_disposable_region() {
+            -90.0
+        } else {
+            0.0
+        };
         let owner = Self {
             host,
             controlled,
@@ -876,7 +881,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             last_movement_refusal: None,
             last_mining_action: None,
             mining_actions: 0,
-            rotation: [0.0; 2],
+            rotation: [initial_yaw, 0.0],
             flags: 0,
             selected: 0,
             peer,
@@ -2570,18 +2575,40 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .zip(hit.z.checked_add(delta[2]))
             .map(|((x, y), z)| BlockPos { x, y, z });
         let packed = adjacent.and_then(|p| packed_position::pack(p.x, p.y, p.z).ok());
+        let full_depth_region = self.host.editor().is_disposable_region();
+        let hit_state = self.host.editor().block(hit).ok();
+        let hit_replaceable = full_depth_region
+            && hit_state.is_some_and(ironleaf_integration::normal_region::is_region_replaceable);
         let hit_id = self.block_id(hit);
-        let hit_ground_cover = self.host.editor().is_disposable_region()
-            && hit_id == Some(ironleaf_integration::normal_region::SHORT_GRASS_WIRE_ID);
         let adjacent_id = adjacent.and_then(|p| self.block_id(p));
-        let hit_packet =
-            hit_id.map(
-                |state_id| ironleaf_integration::peer_inventory::BlockProjection {
-                    packed_position: value.packed_position,
-                    state_id,
-                },
-            );
-        let actual_packet = packed.zip(adjacent_id).map(|(packed_position, state_id)| {
+        let (target_cell, packed, target_id, expected, hit_packet) = if hit_replaceable {
+            (
+                Some(hit),
+                Some(value.packed_position),
+                hit_id,
+                hit_state.unwrap_or(self.mapping.default_state),
+                None,
+            )
+        } else {
+            let adjacent_state = adjacent.and_then(|p| self.host.editor().block(p).ok());
+            let adjacent_replaceable = full_depth_region
+                && adjacent_state
+                    .is_some_and(ironleaf_integration::normal_region::is_region_replaceable);
+            let expected = if adjacent_replaceable {
+                adjacent_state.unwrap_or(self.mapping.default_state)
+            } else {
+                self.mapping.default_state
+            };
+            let hit_packet =
+                hit_id.map(
+                    |state_id| ironleaf_integration::peer_inventory::BlockProjection {
+                        packed_position: value.packed_position,
+                        state_id,
+                    },
+                );
+            (adjacent, packed, adjacent_id, expected, hit_packet)
+        };
+        let actual_packet = packed.zip(target_id).map(|(packed_position, state_id)| {
             ironleaf_integration::peer_inventory::BlockProjection {
                 packed_position,
                 state_id,
@@ -2696,13 +2723,12 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             Some(ActionRefusal::UnsupportedPlacementItem)
         } else if count == 0 {
             Some(ActionRefusal::SelectedEmptySlot)
-        } else if adjacent.is_some_and(|target| self.body_overlaps(target)) {
+        } else if target_cell.is_some_and(|target| self.body_overlaps(target)) {
             Some(ActionRefusal::PlayerBody)
         } else if value.world_border_hit {
             Some(ActionRefusal::WorldBorder)
-        } else if hit_ground_cover
-            || !hit_id.is_some_and(|id| id != self.mapping.default_id)
-            || adjacent_id.is_none()
+        } else if !hit_id.is_some_and(|id| id != self.mapping.default_id)
+            || target_id.is_none()
             || packed.is_none()
         {
             Some(ActionRefusal::TargetUnavailable)
@@ -2719,7 +2745,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let mapping = self.mapping;
         let tool = self.tool;
         let cursor = self.host.cursor();
-        let placement_target = adjacent.unwrap_or(hit); // Unavailable branch refuses before use.
+        let placement_target = target_cell.unwrap_or(hit); // Unavailable branch refuses before use.
         let candidate = self
             .sequence
             .stage_placement(value.sequence)
@@ -2753,7 +2779,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 actor_revision,
                 world_revision,
                 placement_target,
-                self.mapping.default_state,
+                expected,
                 source_slot.ok_or(GameplaySliceError::Mapping)?,
             ) {
                 Ok(prepared) => {
@@ -2803,7 +2829,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 actor_revision,
                 world_revision,
                 placement_target,
-                self.mapping.default_state,
+                expected,
                 source_slot.ok_or(GameplaySliceError::Mapping)?,
             ) {
                 Ok(prepared) => {
@@ -2821,7 +2847,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                     actor_revision,
                     world_revision,
                     placement_target,
-                    self.mapping.default_state,
+                    expected,
                     usize::from(self.selected),
                 )
                 .map(SliceOutcome::Placed)

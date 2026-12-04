@@ -5,7 +5,7 @@
 //! height are checked by the actual prepared trusted step before publication.
 //! The recent-height window
 //! tolerates asynchronous reports; accepting a height never adopts that report as
-//! the owned position. Four ordered positions preserve ordinary delivery bursts;
+//! the owned position. Sixteen ordered positions preserve ordinary TCP jitter bursts;
 //! they grant neither a server interval nor an allowance. Callers commit the
 //! corresponding transaction before removing one position. Correction discards
 //! pending intent only, preserving the current authoritative stamp and history.
@@ -14,6 +14,7 @@ use ironleaf_integration::teleport_pending::MotionStamp;
 use ironleaf_sim::ground_locomotion::GroundControls;
 
 const RECENT_HEIGHTS: usize = 8;
+const QUEUED_POSITIONS: usize = 16;
 const VERTICAL_TOLERANCE: f64 = 1e-7;
 const JUMP_FLOOR_TICKS: u8 = 16;
 const EMPTY_CONTROLS: GroundControls = GroundControls {
@@ -44,8 +45,8 @@ pub(crate) struct MotionIngress {
     heights: [f64; RECENT_HEIGHTS],
     height_count: u8,
     next_height: u8,
-    positions: [[f64; 3]; 4],
-    position_controls: [GroundControls; 4],
+    positions: [[f64; 3]; QUEUED_POSITIONS],
+    position_controls: [GroundControls; QUEUED_POSITIONS],
     position_count: u8,
     deferred_controls: Option<GroundControls>,
     height_diagnostics: u8,
@@ -66,8 +67,8 @@ impl MotionIngress {
             heights,
             height_count: 1,
             next_height: 1,
-            positions: [[0.0; 3]; 4],
-            position_controls: [EMPTY_CONTROLS; 4],
+            positions: [[0.0; 3]; QUEUED_POSITIONS],
+            position_controls: [EMPTY_CONTROLS; QUEUED_POSITIONS],
             position_count: 0,
             deferred_controls: None,
             height_diagnostics: 0,
@@ -237,9 +238,9 @@ impl MotionIngress {
         if target.iter().any(|value| !value.is_finite()) {
             return false;
         }
-        self.positions = [[0.0; 3]; 4];
+        self.positions = [[0.0; 3]; QUEUED_POSITIONS];
         self.positions[0] = target;
-        self.position_controls = [EMPTY_CONTROLS; 4];
+        self.position_controls = [EMPTY_CONTROLS; QUEUED_POSITIONS];
         self.position_controls[0] = self.last.snapshot.controls;
         self.position_count = 1;
         true
@@ -262,8 +263,8 @@ impl MotionIngress {
     }
 
     pub(crate) fn clear_horizontal(&mut self) {
-        self.positions = [[0.0; 3]; 4];
-        self.position_controls = [EMPTY_CONTROLS; 4];
+        self.positions = [[0.0; 3]; QUEUED_POSITIONS];
+        self.position_controls = [EMPTY_CONTROLS; QUEUED_POSITIONS];
         self.position_count = 0;
         self.jump_floor_remaining = 0;
     }
@@ -281,7 +282,7 @@ impl MotionIngress {
     }
 }
 
-const _: () = assert!(core::mem::size_of::<MotionIngress>() <= 256);
+const _: () = assert!(core::mem::size_of::<MotionIngress>() <= 640);
 
 #[cfg(test)]
 mod tests {
@@ -334,11 +335,11 @@ mod tests {
         let mut grounded = stamp(1.0, 0);
         grounded.snapshot.grounded = true;
         grounded.snapshot.vertical_velocity = 0.0;
-        let mut descent = stamp(2.0244240882136801, 8);
+        let mut descent = stamp(2.02442408821368, 8);
         descent.snapshot.vertical_velocity = -0.22768848754498797;
         for correction in [true, false] {
             let mut ingress = MotionIngress::new(grounded);
-            ingress.remember_step(stamp(1.41999998688697815, 1), true);
+            ingress.remember_step(stamp(1.4199999868869781, 1), true);
             assert_eq!(ingress.matching_jump_floor(1.0), None);
             assert!(ingress.remember(descent));
             assert_eq!(ingress.matching_jump_floor(1.0), Some(1.0));
@@ -440,20 +441,17 @@ mod tests {
     fn full_or_nonfinite_position_refuses_without_overwriting_any_retained_intent() {
         let original = stamp(5.0, 42);
         let mut ingress = MotionIngress::new(original);
-        for index in 0..4 {
-            assert!(ingress.queue_position([f64::from(index), 5.0, 3.0]));
+        for index in 0..QUEUED_POSITIONS {
+            assert!(ingress.queue_position([index as f64, 5.0, 3.0]));
         }
         let before = (ingress.positions, ingress.position_count);
-        assert!(ingress.queue_position([3.0, 5.0, 3.0])); // Exact duplicate.
-        assert!(!ingress.queue_position([4.0, 5.0, 3.0]));
+        assert!(ingress.queue_position([15.0, 5.0, 3.0])); // Exact duplicate.
+        assert!(!ingress.queue_position([16.0, 5.0, 3.0]));
         assert!(!ingress.queue_position([f64::NAN, 5.0, 3.0]));
         assert_eq!((ingress.positions, ingress.position_count), before);
         assert_eq!(ingress.stamp(), original);
-        for index in 0..4 {
-            assert_eq!(
-                ingress.pending_position(),
-                Some([f64::from(index), 5.0, 3.0])
-            );
+        for index in 0..QUEUED_POSITIONS {
+            assert_eq!(ingress.pending_position(), Some([index as f64, 5.0, 3.0]));
             ingress.pop_position();
         }
         assert!(ingress.pending_position().is_none());

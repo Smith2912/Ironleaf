@@ -24,10 +24,12 @@ use ironleaf_nbt::NbtLimits;
 use ironleaf_sim::inventory::ItemId;
 use ironleaf_wire::frame::FrameLimits;
 use ironleaf_world::flat::{FlatCredits, FlatLimits, FlatSpec};
+#[cfg(any(feature = "railway-playtest", test))]
 #[path = "normal_surface_playtest.rs"]
 mod normal_surface_playtest;
 #[path = "resource_yard.rs"]
 mod resource_yard;
+#[cfg(any(feature = "railway-playtest", test))]
 pub(crate) use normal_surface_playtest::{
     assemble_normal_region_preview, assemble_normal_surface_preview,
 };
@@ -615,22 +617,30 @@ pub fn session_plan(
 ) -> Result<ironleaf_cipher_cutover_candidate::SessionPlan, String> {
     use ironleaf_cipher_cutover_candidate::{CompressionPolicy, SessionPlan, StageSegments};
     if bootstrap.has_ordered_region_loading() {
-        if bootstrap.policy() != ironleaf_session_policy::SessionPolicy::Railway60 {
-            return Err("ordered region loading requires the private Railway60 policy".into());
-        }
         let configuration = configuration.output_plan();
         let packets = bootstrap.initial_packet_count() + 1; // includes held health
         let framed = bootstrap.staged_bytes() + 10 * packets;
         // At most a partial update at the end of each frame. Reserve one
         // bounded update separately for the authenticated LoginFinished.
-        let updates = framed.div_ceil(4096) + packets
-            + configuration.maximum_cipher_updates(4096).map_err(show)? + 1;
-        return SessionPlan::railway60_region_loading(
-            auth_deadline,
-            whole_deadline,
-            configuration.total_bytes + framed + 4096,
-            updates,
-        ).map_err(show);
+        let updates = framed.div_ceil(4096)
+            + packets
+            + configuration.maximum_cipher_updates(4096).map_err(show)?
+            + 1;
+        let bytes = configuration.total_bytes + framed + 4096;
+        return match bootstrap.policy() {
+            ironleaf_session_policy::SessionPolicy::Railway60 => {
+                SessionPlan::railway60_region_loading(auth_deadline, whole_deadline, bytes, updates)
+            }
+            ironleaf_session_policy::SessionPolicy::Alpha30 => {
+                SessionPlan::alpha30_region_loading(auth_deadline, whole_deadline, bytes, updates)
+            }
+            ironleaf_session_policy::SessionPolicy::Diagnostic => {
+                return Err(
+                    "ordered region loading requires the Railway60 or Alpha30 policy".into(),
+                );
+            }
+        }
+        .map_err(show);
     }
     if matches!(
         bootstrap.policy(),

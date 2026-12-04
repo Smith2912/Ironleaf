@@ -127,7 +127,7 @@ pub struct SharedV2LoadingHandle {
     generation: u64,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl SharedV2LoadingHandle {
     pub(super) fn duplicate_for_stale_test(&self) -> Self {
         Self {
@@ -364,7 +364,7 @@ impl GuardedInitialPlan<'_> {
     pub fn remaining_credits(&self) -> crate::section_projection::ProjectionCredits {
         self.plan.remaining_credits()
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn frames_for_test(&self) -> &[Vec<u8>] {
         self.plan.frames()
     }
@@ -508,7 +508,7 @@ impl PreparedV2LoadingGuard<'_> {
         })
     }
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl PreparedV2InitialCorrection<'_> {
     pub(super) fn candidate_for_test(&self) -> crate::teleport_pending::PendingTeleport {
         self._prepared.pending()
@@ -613,7 +613,7 @@ impl PreparedV2LoadingFrames<'_, '_> {
         self.frames.each_ref().map(Vec::len)
     }
     /// Test-only prototype view; no production frame transfer is available.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn frame(&self, index: usize) -> Option<&[u8]> {
         self.frames
             .get(..self.frame_count())?
@@ -659,7 +659,7 @@ pub enum PreparedV2CombinedError {
     Correction(SharedOperationError),
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl PreparedV2Combined<'_> {
     pub(super) fn candidate_for_test(&self) -> crate::teleport_pending::PendingTeleport {
         self._correction.candidate_for_test()
@@ -701,7 +701,7 @@ impl PreparedV2LoadingGuard<'_> {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn prepare_combined_with_limits_for_test(
         &mut self,
         limits: ironleaf_wire::frame::FrameLimits,
@@ -2812,7 +2812,7 @@ impl SharedAlphaOwner {
     }
     /// Internal model test seam. No native drainer bridge is admitted yet, so
     /// this cannot be used as proof that bytes were written or delivered.
-    #[cfg(test)]
+    #[cfg(all(test, unix, feature = "shared-snapshot-renderer"))]
     pub(crate) fn pop_output(
         &mut self,
         permit: &mut SharedResidentPermit,

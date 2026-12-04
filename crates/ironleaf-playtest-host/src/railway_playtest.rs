@@ -97,7 +97,9 @@ pub fn run(
     persistence: &crate::session_lifecycle::SessionPersistence,
 ) -> Result<RailwayOutcome, RailwayError> {
     if config.normal_region_preview() && persistence.epoch().is_some() {
-        return Err(RailwayError::Setup("Normal region preview requires in-memory mode"));
+        return Err(RailwayError::Setup(
+            "Normal region preview requires in-memory mode",
+        ));
     }
     if config.normal_surface_preview() && persistence.epoch().is_some() {
         return Err(RailwayError::Setup(
@@ -108,12 +110,12 @@ pub fn run(
         .require_writable_epoch()
         .map_err(|_| RailwayError::Setup("persistent epoch exhausted; writable session refused"))?;
     let process_started = Instant::now();
-    let policy = ironleaf_session_policy::SessionPolicy::Railway60;
+    let policy = config.session_policy();
     let (configuration, bootstrap) = if config.normal_region_preview() {
-        assembly::assemble_normal_region_preview(policy)
+        assembly::assemble_normal_region_preview(policy, config.yard_policy())
             .map_err(|_| RailwayError::Setup("Normal region preview assembly failed"))?
     } else if config.normal_surface_preview() {
-        assembly::assemble_normal_surface_preview(policy)
+        assembly::assemble_normal_surface_preview(policy, config.yard_policy())
             .map_err(|_| RailwayError::Setup("Normal surface preview assembly failed"))?
     } else {
         assembly::assemble_gameplay(policy, config.gameplay())
@@ -134,18 +136,15 @@ pub fn run(
         return Err(RailwayError::Setup("startup deadline expired"));
     }
     // First native demand in this fresh worker, before any HTTP client/runtime.
-    let login = NativeLogin::new_with_policy(
-        KeyMode::LegacyLogin1024,
-        ironleaf_session_policy::SessionPolicy::Railway60,
-    )
-    .map_err(|_| RailwayError::Setup("native initialization refused"))?;
+    let login = NativeLogin::new_with_policy(KeyMode::LegacyLogin1024, policy)
+        .map_err(|_| RailwayError::Setup("native initialization refused"))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| RailwayError::Setup("runtime initialization failed"))?;
     let mut session_deadline = None;
     let result=runtime.block_on(async {
-        let idle_deadline=railway_config::accept_deadline(process_started,Instant::now()).ok_or(RailwayError::Setup("startup deadline expired"))?;
+        let idle_deadline=railway_config::accept_deadline_for_policy(policy, process_started, Instant::now()).ok_or(RailwayError::Setup("startup deadline expired"))?;
         let listener=TcpListener::bind(config.bind()).map_err(|_|RailwayError::Setup("TCP25565 bind failed"))?;
         listener.set_nonblocking(true).map_err(|_|RailwayError::Setup("nonblocking listener failed"))?;
         println!("Original Ironleaf Railway worker listening on TCP25565; explicit session policy, online authentication, one attempt.");
@@ -157,7 +156,7 @@ pub fn run(
                     let started=Instant::now();
                     if started>=idle_deadline { return Ok(None); }
                     let auth_deadline=started+FinitePolicy::FIXED.auth_limit;
-                    let whole_deadline=started+Duration::from_secs(78);
+                    let whole_deadline=started+Duration::from_secs(policy.whole_seconds());
                     session_deadline=Some(whole_deadline);
                     match initial_kind(&stream,auth_deadline).await? {
                         InitialKind::Status=>{

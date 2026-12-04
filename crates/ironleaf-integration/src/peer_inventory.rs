@@ -5,7 +5,7 @@ mod controlled;
 mod drop;
 #[path = "peer_inventory_shared.rs"]
 mod shared;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use shared::SharedDropInitiator;
 pub(crate) use shared::{
     InitialLoadingPackets, PreparedSharedDropOutput, PreparedSharedHarvestOutput,

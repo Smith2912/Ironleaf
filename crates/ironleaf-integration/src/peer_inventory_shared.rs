@@ -185,12 +185,12 @@ pub(crate) struct RecoveryDragInput<'a> {
     pub menu_revision: u64,
     pub tick: u64,
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) struct PreparedSharedSelection<'a> {
     peer: &'a mut PeerState,
     plan: crate::peer_publication::PacketPlan,
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl PreparedSharedSelection<'_> {
     pub(crate) fn commit(self) {
         let packets = self.plan.packets();
@@ -201,7 +201,7 @@ impl PreparedSharedSelection<'_> {
 }
 
 /// Fixed item visibility and packet reservation for one synthetic recipient.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) struct SharedDropInitiator<'a> {
     pub(crate) request: &'a InventoryRequest,
     pub(crate) source: ironleaf_sim::inventory::InventorySource,
@@ -267,7 +267,7 @@ impl PreparedSharedPeerOutput<'_> {
 }
 
 impl SharedPeerProtocol {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn test_set_inventory_payload_limit(&mut self, limit: usize) {
         self.limits.maximum_payload_bytes = limit;
     }
@@ -540,11 +540,11 @@ impl SharedPeerProtocol {
             history,
         })
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn test_set_output_publication(&mut self, publication: u64) {
         self.output_publication = publication;
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn test_set_generation(&mut self, generation: u64) {
         self.generation = generation;
     }
@@ -595,7 +595,7 @@ impl SharedPeerProtocol {
     }
     /// Private setup only: caller must separately establish any actual session
     /// admission and source-qualified profile. This does neither.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn new(
         profile: SharedPeerProfile,
         generation: u64,
@@ -782,7 +782,7 @@ impl SharedPeerProtocol {
     ) -> bool {
         self.profile.matches_profile(profile)
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn output_pending(&self) -> bool {
         self.state.queued != 0
     }
@@ -1196,7 +1196,7 @@ impl SharedPeerProtocol {
             inventory_state,
         })
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn prepare_selection(
         &mut self,
         generation: u64,
@@ -1231,7 +1231,7 @@ impl SharedPeerProtocol {
             .ok_or(SharedPeerError::CounterOverflow)?;
         Ok(())
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn prepare_drop<'a>(
         &'a mut self,
         generation: u64,
@@ -1337,7 +1337,7 @@ impl SharedPeerProtocol {
             inventory,
         })
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn prepare_zero_drop<'a>(
         &'a mut self,
         generation: u64,
@@ -1533,7 +1533,7 @@ impl SharedPeerProtocol {
             policy,
         }))
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn pop(&mut self) -> Option<EncodedPacket> {
         if self.state.queued == 0 {
             return None;

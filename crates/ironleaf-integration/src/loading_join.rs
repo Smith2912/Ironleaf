@@ -42,7 +42,7 @@ pub fn encode_candidate_join_with_region(
                     current_mode: 0,
                     previous_mode: None,
                     debug: false,
-                    flat: true,
+                    flat: !region,
                     last_death: None,
                     portal_cooldown: 0,
                     sea_level,
@@ -57,4 +57,40 @@ pub fn encode_candidate_join_with_region(
             maximum_identifier_bytes: 128,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_candidate_join_with_region;
+    use ironleaf_java::{
+        core_profile::CandidateCoreProfile,
+        join::{JoinLimits, decode_join},
+    };
+
+    #[test]
+    fn region_flag_clears_flat_world_for_normal_sky_and_keeps_yard_flat() -> Result<(), String> {
+        let profile = CandidateCoreProfile::new().map_err(|error| format!("{error:?}"))?;
+        let dimension = profile
+            .id("minecraft:dimension_type", "minecraft:overworld")
+            .map_err(|error| format!("{error:?}"))?;
+        let limits = JoinLimits {
+            maximum_payload_bytes: 1024,
+            maximum_dimensions: 4,
+            maximum_identifier_bytes: 128,
+        };
+
+        let yard_raw = encode_candidate_join_with_region(9, 123, 63, dimension, false)
+            .map_err(|error| format!("{error:?}"))?;
+        let region_raw = encode_candidate_join_with_region(9, 123, 63, dimension, true)
+            .map_err(|error| format!("{error:?}"))?;
+
+        let yard = decode_join(&yard_raw, limits).map_err(|error| format!("{error:?}"))?;
+        let region = decode_join(&region_raw, limits).map_err(|error| format!("{error:?}"))?;
+
+        assert!(yard.fields().spawn.flat);
+        assert_eq!(yard.fields().chunk_radius, 1);
+        assert!(!region.fields().spawn.flat);
+        assert_eq!(region.fields().chunk_radius, 2);
+        Ok(())
+    }
 }

@@ -1,9 +1,18 @@
-use ironleaf_java::play_controls::{AdvisoryControl as C, ControlError as E, decode};
+use ironleaf_java::play_controls::{
+    ATTACK_ID, AdvisoryControl as C, CHAT_ACK_ID, CHAT_COMMAND_ID, CHAT_COMMAND_SIGNED_ID, CHAT_ID,
+    ControlError as E, PICK_ITEM_FROM_BLOCK_ID, PICK_ITEM_FROM_ENTITY_ID,
+    RECIPE_BOOK_SEEN_RECIPE_ID, decode, discard_notification,
+};
+use ironleaf_wire::WireError;
 
 #[test]
 fn canonical_controls_validate_without_granting_state() {
     assert_eq!(decode(42, &[1, 1, 0], 1), Ok(C::Sprint { active: true }));
     assert_eq!(decode(42, &[1, 2, 0], 1), Ok(C::Sprint { active: false }));
+    assert_eq!(decode(42, &[1, 3, 50], 1), Ok(C::OtherPlayerCommand));
+    for action in [0, 4, 5, 6] {
+        assert_eq!(decode(42, &[1, action, 0], 1), Ok(C::OtherPlayerCommand));
+    }
     assert_eq!(
         decode(42, &[0xac, 2, 1, 0], 300),
         Ok(C::Sprint { active: true })
@@ -45,8 +54,9 @@ fn incomplete_and_trailing_controls_are_malformed() {
 }
 #[test]
 fn malformed_and_scoped_out_requests_remain_distinct() {
-    for action in [0, 3, 4, 5, 6] {
-        assert_eq!(decode(42, &[1, action, 0], 1), Err(E::OutsideScope));
+    assert_eq!(decode(42, &[1, 3, 101], 1), Err(E::InvalidCommandData));
+    for action in [0, 4, 5, 6] {
+        assert_eq!(decode(42, &[1, action, 1], 1), Err(E::InvalidCommandData));
     }
     for action in 7..=127 {
         assert_eq!(decode(42, &[1, action, 0], 1), Err(E::InvalidEnum));
@@ -73,4 +83,82 @@ fn malformed_and_scoped_out_requests_remain_distinct() {
     for id in [-1, 0, 18, 48, 69, i32::MAX] {
         assert_eq!(decode(id, &[], 1), Err(E::UnknownPacketId(id)));
     }
+}
+
+#[test]
+fn harmless_play_notifications_validate_wire_layout_and_reject_malformed() {
+    let mut chat_signed_cmd = vec![2, b'h', b'i'];
+    chat_signed_cmd.extend_from_slice(&0_i64.to_be_bytes());
+    chat_signed_cmd.extend_from_slice(&0_i64.to_be_bytes());
+    chat_signed_cmd.push(1);
+    chat_signed_cmd.extend_from_slice(&[1, b'a']);
+    chat_signed_cmd.extend_from_slice(&[0xaa; 256]);
+    chat_signed_cmd.extend_from_slice(&[0, 0, 0, 0, 1]);
+
+    let mut chat_msg = vec![2, b'h', b'i'];
+    chat_msg.extend_from_slice(&0_i64.to_be_bytes());
+    chat_msg.extend_from_slice(&0_i64.to_be_bytes());
+    chat_msg.push(1);
+    chat_msg.extend_from_slice(&[0xbb; 256]);
+    chat_msg.extend_from_slice(&[0, 0, 0, 0, 1]);
+
+    let mut pick_block = vec![0; 8];
+    pick_block.push(1);
+
+    let cases: [(i32, Vec<u8>); 8] = [
+        (ATTACK_ID, vec![5]),
+        (CHAT_ACK_ID, vec![0]),
+        (CHAT_COMMAND_ID, vec![4, b'h', b'e', b'l', b'p']),
+        (CHAT_COMMAND_SIGNED_ID, chat_signed_cmd),
+        (CHAT_ID, chat_msg),
+        (PICK_ITEM_FROM_BLOCK_ID, pick_block),
+        (PICK_ITEM_FROM_ENTITY_ID, vec![7, 0]),
+        (RECIPE_BOOK_SEEN_RECIPE_ID, vec![12]),
+    ];
+
+    for (id, body) in cases {
+        assert_eq!(discard_notification(id, &body), Ok(()), "id={id}");
+        for n in 0..body.len() {
+            assert!(
+                discard_notification(id, &body[..n]).is_err(),
+                "id={id} n={n}"
+            );
+        }
+        let mut extra = body;
+        extra.push(0);
+        assert_eq!(
+            discard_notification(id, &extra),
+            Err(E::TrailingPayload),
+            "id={id}"
+        );
+    }
+
+    assert_eq!(
+        discard_notification(CHAT_COMMAND_ID, &[0; 4096]),
+        Err(E::Wire(WireError::LimitExceeded))
+    );
+    assert_eq!(
+        discard_notification(PICK_ITEM_FROM_BLOCK_ID, &[0, 0, 0, 0, 0, 0, 0, 0, 2]),
+        Err(E::InvalidBoolean)
+    );
+    assert_eq!(
+        discard_notification(PICK_ITEM_FROM_ENTITY_ID, &[7, 2]),
+        Err(E::InvalidBoolean)
+    );
+    assert_eq!(
+        discard_notification(CHAT_ID, &[0x81, 0, 0]),
+        Err(E::NonCanonicalVarInt)
+    );
+    let mut too_many_args = vec![1, b'c'];
+    too_many_args.extend_from_slice(&0_i64.to_be_bytes());
+    too_many_args.extend_from_slice(&0_i64.to_be_bytes());
+    too_many_args.push(9);
+    assert_eq!(
+        discard_notification(CHAT_COMMAND_SIGNED_ID, &too_many_args),
+        Err(E::Wire(WireError::LimitExceeded))
+    );
+    assert_eq!(
+        discard_notification(0x7f, &[]),
+        Err(E::UnknownPacketId(0x7f))
+    );
 }

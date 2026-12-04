@@ -73,7 +73,7 @@ impl AssociationHandle {
         self.record.association_generation
     }
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl AssociationHandle {
     pub(super) fn duplicate_for_stale_test(&self) -> Self {
         Self {
@@ -295,7 +295,7 @@ impl SharedAlphaOwner {
     /// Roll back only an association that has not acquired a peer or tracking
     /// custody. This is not connection closure, output settlement or retirement.
     /// On failure the caller's option retains the same handle unchanged.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn rollback_unpublished(
         &mut self,
         custody: &mut Option<AssociationHandle>,
@@ -307,7 +307,7 @@ impl SharedAlphaOwner {
 
     /// Roll back only the actual unpublished V2 association. No connection
     /// closure, output settlement, or authentication follows from this.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn rollback_v2_unpublished(
         &mut self,
         issuer: &shared_model_api::SharedV2LoadingIssuer,

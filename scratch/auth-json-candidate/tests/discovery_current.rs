@@ -73,7 +73,10 @@ fn current_signaling_is_validated_but_cannot_select_verification() -> Result<(),
         .map_err(|error| format!("{error:?}"))?;
     assert_eq!(selected.uri(), VERIFY);
 
-    let malformed = with_signaling.replace("\"signaling\":{\"endpoints\":", "\"signaling\":{\"invalid\":");
+    let malformed = with_signaling.replace(
+        "\"signaling\":{\"endpoints\":",
+        "\"signaling\":{\"invalid\":",
+    );
     let substituted = with_signaling.replace(VERIFY, "https://untrusted.invalid/hasJoined");
     for refused in [malformed, substituted] {
         assert_ne!(refused, with_signaling);
