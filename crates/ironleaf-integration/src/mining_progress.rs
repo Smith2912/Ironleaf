@@ -772,7 +772,8 @@ impl MiningProgress {
             i64::from(target.y) - i64::from(actor_view.position.y),
             i64::from(target.z) - i64::from(actor_view.position.z),
         ];
-        if distance.iter().any(|value| value.abs() > 3) {
+        let max_axis = if editor.is_disposable_region() { 7 } else { 3 };
+        if distance.iter().any(|value| value.abs() > max_axis) {
             return Err(MiningRefusal::Reach);
         }
         if editor.default_state() == profile.material()

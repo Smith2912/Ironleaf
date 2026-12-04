@@ -8,6 +8,8 @@ pub(crate) enum Members {
     EnvironmentDamage,
     Blocks,
     Pickaxe,
+    Axe,
+    Shovel,
 }
 pub(crate) struct Tag {
     pub name: &'static str,
@@ -120,13 +122,19 @@ pub(crate) const GROUPS: &[Group] = &[
             empty!("incorrect_for_netherite_tool"),
             empty!("incorrect_for_stone_tool"),
             empty!("incorrect_for_wooden_tool"),
-            empty!("mineable/axe"),
+            Tag {
+                name: "minecraft:mineable/axe",
+                members: Members::Axe,
+            },
             empty!("mineable/hoe"),
             Tag {
                 name: "minecraft:mineable/pickaxe",
                 members: Members::Pickaxe,
             },
-            empty!("mineable/shovel"),
+            Tag {
+                name: "minecraft:mineable/shovel",
+                members: Members::Shovel,
+            },
             empty!("sword_efficient"),
             empty!("sword_instantly_mines"),
             // Nested tag keys named by the selected transformer definitions.
@@ -161,6 +169,12 @@ impl Tag {
                 "minecraft:stone",
                 "minecraft:cobblestone",
             ]),
+            Members::Axe => Ok(&[
+                "minecraft:oak_planks",
+                "minecraft:oak_log",
+                "minecraft:crafting_table",
+            ]),
+            Members::Shovel => Ok(&["minecraft:grass_block", "minecraft:dirt"]),
             Members::Damage(names) => Ok(names),
             Members::EnvironmentDamage => {
                 let names = profile
@@ -205,6 +219,20 @@ impl Tag {
                     result.ids[2..4].copy_from_slice(&[1, 12]);
                     result.len = 4;
                 }
+            }
+            Members::Axe => {
+                if registry != "minecraft:block" {
+                    return Err(());
+                }
+                result.ids[..3].copy_from_slice(&[13, 51, 250]);
+                result.len = 3;
+            }
+            Members::Shovel => {
+                if registry != "minecraft:block" {
+                    return Err(());
+                }
+                result.ids[..2].copy_from_slice(&[8, 9]);
+                result.len = 2;
             }
             members => {
                 if registry != "minecraft:damage_type" {

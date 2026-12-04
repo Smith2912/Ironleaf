@@ -559,7 +559,15 @@ impl PreparedSurvivalMotion<'_> {
                 && report.snapshot.grounded
                 && !report.jumped
                 && !report.blocked_axes.iter().any(|blocked| *blocked)))
-            && fractional_target_in_reach(report.snapshot.position, target)
+            && if self.world.is_disposable_region() {
+                region_target_in_reach(
+                    report.snapshot.position,
+                    report.snapshot.controls.crouching,
+                    target,
+                )
+            } else {
+                fractional_target_in_reach(report.snapshot.position, target)
+            }
     }
     pub fn preview(&self) -> SurvivalMotionReport {
         self.report
@@ -606,6 +614,35 @@ pub(crate) fn fractional_target_in_reach(position: [f64; 3], target: BlockPos) -
         .into_iter()
         .zip(position)
         .all(|(cell, actual)| actual.is_finite() && (f64::from(cell) - actual).abs() <= 3.0)
+}
+
+pub(crate) fn region_target_in_reach(
+    position: [f64; 3],
+    crouching: bool,
+    target: BlockPos,
+) -> bool {
+    if !position.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let eye = [
+        position[0],
+        position[1] + if crouching { 1.27 } else { 1.62 },
+        position[2],
+    ];
+    let mins = [
+        f64::from(target.x),
+        f64::from(target.y),
+        f64::from(target.z),
+    ];
+    let dist_sq: f64 = eye
+        .into_iter()
+        .zip(mins)
+        .map(|(coord, min)| {
+            let delta = coord - coord.clamp(min, min + 1.0);
+            delta * delta
+        })
+        .sum();
+    dist_sq <= 5.5 * 5.5
 }
 
 struct MotionRestore {
@@ -1552,7 +1589,18 @@ impl FractionalSurvival {
         }
         check_editor_boundary(&self.editor, self.context, p)
             .map_err(|_| FractionalError::Boundary)?;
-        if !fractional_target_in_reach(self.position, p) {
+        let in_reach = if self.editor.is_disposable_region() {
+            region_target_in_reach(
+                self.position,
+                self.motion
+                    .as_ref()
+                    .is_some_and(|m| m.snapshot().controls.crouching),
+                p,
+            )
+        } else {
+            fractional_target_in_reach(self.position, p)
+        };
+        if !in_reach {
             return Err(FractionalError::Reach);
         }
         Ok(())

@@ -1866,3 +1866,263 @@ fn region_survival_crafting_all_recipes_tools_and_spills() -> Result<(), String>
 
     Ok(())
 }
+
+#[test]
+fn region_reach_supports_five_tall_tree_logs_and_blocks_far_targets() -> Result<(), String> {
+    use ironleaf_integration::{
+        actors::ActorState,
+        edit_owner::ChunkEditor,
+        flat_initialization::FlatContext,
+        fractional_survival::{
+            FractionalError, FractionalFailure, FractionalSessionParts, FractionalSurvival,
+            ResourceModeConfig,
+        },
+        mining_harvest::HarvestPolicy,
+        mining_progress::{MiningProgress, MiningTiming},
+        mining_resources::{MiningResourceProfile, MiningResources, ResourceView},
+        normal_region::{COBBLESTONE_ITEM, OAK_LOG_ITEM, STONE_PICKAXE_ITEM},
+        resource_custody::ResourceSessionSnapshot,
+    };
+    use ironleaf_model::BlockState;
+    use ironleaf_sim::{
+        ground_items::{GroundItems, GroundItemsSnapshot},
+        inventory::{Inventory, InventorySession, ItemId, Stack},
+    };
+    use ironleaf_world::{ChunkSnapshot, LocalBlockPos};
+
+    let center = ChunkPos { x: 0, z: 0 };
+    let editor = generate_full_depth_region(0, center).map_err(show)?;
+    // Find a stand spot (x=8..22, z=4..12) with 6 vertical AIR blocks next to it and clear AIR at dx=5..=7.
+    let stand = (8..=22)
+        .flat_map(|x| (4..=12).flat_map(move |z| (54..=72).map(move |y| BlockPos { x, y, z })))
+        .find(|&st| {
+            let below = BlockPos { y: st.y - 1, ..st };
+            if editor.block(st) != Ok(AIR)
+                || editor.block(BlockPos { y: st.y + 1, ..st }) != Ok(AIR)
+                || !matches!(editor.block(below), Ok(GRASS | DIRT | STONE))
+            {
+                return false;
+            }
+            let tree_clear = (0..=5).all(|dy| {
+                editor.block(BlockPos {
+                    x: st.x + 1,
+                    y: st.y + dy,
+                    z: st.z,
+                }) == Ok(AIR)
+            });
+            let horiz_clear = editor.block(BlockPos {
+                x: st.x + 5,
+                y: st.y,
+                z: st.z,
+            }) == Ok(AIR)
+                && editor.block(BlockPos {
+                    x: st.x + 7,
+                    y: st.y,
+                    z: st.z,
+                }) == Ok(AIR);
+            tree_clear && horiz_clear
+        })
+        .ok_or("expected open stand cell for 5-tall tree reach test")?;
+
+    let profile =
+        MiningResourceProfile::new(SURFACE, COBBLESTONE_ITEM, 64, STONE_PICKAXE_ITEM, 131)
+            .map_err(show)?;
+    let timing = MiningTiming::new(30, 15)
+        .map_err(show)?
+        .with_delayed_completion(30, 15)
+        .map_err(show)?;
+    let config = ResourceModeConfig::new(
+        profile,
+        timing,
+        HarvestPolicy {
+            wear_cost: 1,
+            pickup_delay: 2,
+            maximum_staged_slots: 41,
+            maximum_staged_entries: 512,
+        },
+        64,
+        1024,
+        2.0,
+    )
+    .map_err(show)?
+    .for_full_depth_region(&editor);
+    let mut inv = Inventory::new(41, 41, 64).map_err(show)?;
+    inv.set_slot(0, Some(Stack::new(OAK_LOG_ITEM, 10).map_err(show)?))
+        .map_err(show)?;
+    let ground = GroundItems::from_snapshot(
+        &GroundItemsSnapshot {
+            revision: 0,
+            tick: 0,
+            next_id: 1,
+            entries: Vec::new(),
+        },
+        64,
+        1024,
+    )
+    .map_err(show)?;
+    let cursor = InventorySession::new();
+    let ledger = MiningResources::fresh(
+        profile,
+        ResourceView {
+            editor: &editor,
+            inventory: &inv,
+            cursor: cursor.cursor(),
+            ground: ground.items(),
+        },
+    )
+    .map_err(show)?;
+    let resources = ResourceSessionSnapshot::capture(&ground, &ledger).map_err(show)?;
+    let context = FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    };
+    let mut survival = FractionalSurvival::restore_resource_mode(
+        FractionalSessionParts {
+            editor,
+            actor: ActorState {
+                position: stand,
+                inventory: inv,
+            },
+            cursor,
+            motion: None,
+            resources: Some(resources),
+        },
+        context,
+        config,
+        None,
+    )
+    .map_err(show)?;
+
+    // Build a 6-tall oak log column (y = stand.y..=stand.y+5, covering 5-tall top at +4 and +5) and an in-reach dx=5 target.
+    for dy in 0..=5 {
+        let pos = BlockPos {
+            x: stand.x + 1,
+            y: stand.y + dy,
+            z: stand.z,
+        };
+        let a_rev = survival.actor().map_err(show)?.revision;
+        let w_rev = survival.editor().revision();
+        survival
+            .prepare_resource_placement(a_rev, w_rev, pos, AIR, 0)
+            .map_err(show)?
+            .commit();
+        assert_eq!(survival.editor().block(pos), Ok(OAK_LOG));
+    }
+    let horiz_45 = BlockPos {
+        x: stand.x + 5,
+        y: stand.y,
+        z: stand.z,
+    };
+    let a_rev = survival.actor().map_err(show)?.revision;
+    let w_rev = survival.editor().revision();
+    survival
+        .prepare_resource_placement(a_rev, w_rev, horiz_45, AIR, 0)
+        .map_err(show)?
+        .commit();
+
+    // Break top logs (+4 and +5) and 4.5-block horizontal log (dx=+5) using hand mining!
+    let mut progress = MiningProgress::new(profile, timing);
+    progress.select_slot(1).map_err(show)?;
+    let mut seq = 1_i32;
+    for target in [
+        BlockPos {
+            x: stand.x + 1,
+            y: stand.y + 4,
+            z: stand.z,
+        },
+        BlockPos {
+            x: stand.x + 1,
+            y: stand.y + 5,
+            z: stand.z,
+        },
+        horiz_45,
+    ] {
+        let s1 = seq;
+        seq += 1;
+        survival
+            .prepare_mining_start(&mut progress, s1, target)
+            .map_err(show)?
+            .commit()
+            .map_err(show)?;
+        for _ in 0..60 {
+            let next = survival.resource_tick().ok_or("tick")? + 1;
+            survival.prepare_resource_tick(next).map_err(show)?.commit();
+        }
+        let s2 = seq;
+        seq += 1;
+        let intent = survival.harvest_intent(s2, target).map_err(show)?;
+        survival
+            .prepare_resource_harvest(&mut progress, intent)
+            .map_err(show)?
+            .commit();
+        assert_eq!(survival.editor().block(target), Ok(AIR));
+    }
+
+    // Distance >= 7.0 (dx=+7, eye-to-AABB = 6.5 > 5.5) must still refuse with Reach.
+    let too_far = BlockPos {
+        x: stand.x + 7,
+        y: stand.y,
+        z: stand.z,
+    };
+    let a_rev = survival.actor().map_err(show)?.revision;
+    let w_rev = survival.editor().revision();
+    assert!(matches!(
+        survival.prepare_resource_placement(a_rev, w_rev, too_far, AIR, 0),
+        Err(FractionalError::Reach)
+    ));
+    assert!(matches!(
+        survival.prepare_mining_start(&mut progress, seq, too_far),
+        Err(FractionalError::Reach)
+    ));
+
+    // Non-region flat worlds still enforce <= 3.0 Chebyshev reach.
+    let mut flat_entries = Vec::new();
+    for x in 0..16 {
+        for z in 0..16 {
+            flat_entries.push((LocalBlockPos { x, y: 0, z }, BlockState(9)));
+        }
+    }
+    flat_entries.sort_by_key(|e| (e.0.x, e.0.y, e.0.z));
+    let flat_editor = ChunkEditor::new(
+        ChunkSnapshot {
+            position: ChunkPos { x: 0, z: 0 },
+            default_state: BlockState(2),
+            entries: flat_entries,
+        },
+        264,
+    )
+    .map_err(show)?;
+    let mut flat_inv = Inventory::new(1, 1, 8).map_err(show)?;
+    flat_inv
+        .set_slot(0, Some(Stack::new(ItemId(23), 8).map_err(show)?))
+        .map_err(show)?;
+    let mut flat = FractionalSurvival::new(
+        flat_editor,
+        ActorState {
+            position: BlockPos { x: 8, y: 1, z: 8 },
+            inventory: flat_inv,
+        },
+        FlatContext {
+            dimension_id: 0,
+            biome_id: 0,
+            minimum_y: 0,
+            maximum_y: 16,
+        },
+        BlockState(9),
+        ItemId(23),
+    )
+    .map_err(show)?;
+    let fa = flat.actor().map_err(show)?.revision;
+    let fw = flat.editor().revision();
+    assert!(matches!(
+        flat.place(fa, fw, BlockPos { x: 12, y: 1, z: 8 }, BlockState(2)),
+        Err(FractionalFailure {
+            error: FractionalError::Reach,
+            ..
+        })
+    ));
+
+    Ok(())
+}

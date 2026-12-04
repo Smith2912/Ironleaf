@@ -171,6 +171,14 @@ fn exact_offer_and_all_registry_omissions_plus_initialization_tag_bindings() -> 
                     find("minecraft:block", "minecraft:mineable/pickaxe")?,
                     &[334, 729, 1, 12]
                 );
+                assert_eq!(
+                    find("minecraft:block", "minecraft:mineable/axe")?,
+                    &[13, 51, 250]
+                );
+                assert_eq!(
+                    find("minecraft:block", "minecraft:mineable/shovel")?,
+                    &[8, 9]
+                );
                 // Finite observed eager-reference key set, independently stated
                 // here rather than consuming the production plan constants.
                 for (registry, names) in [
@@ -199,9 +207,7 @@ fn exact_offer_and_all_registry_omissions_plus_initialization_tag_bindings() -> 
                             "incorrect_for_netherite_tool",
                             "incorrect_for_stone_tool",
                             "incorrect_for_wooden_tool",
-                            "mineable/axe",
                             "mineable/hoe",
-                            "mineable/shovel",
                             "sword_efficient",
                             "sword_instantly_mines",
                             "air",
