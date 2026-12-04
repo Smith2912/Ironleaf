@@ -727,6 +727,15 @@ impl FractionalSurvival {
             .copied()
             .flatten()
             .ok_or(FractionalError::InvalidStarter)?;
+        let (replacement, debit_item) = if stack.item() == self.item {
+            (self.fill, self.item)
+        } else if self.editor.is_disposable_region() {
+            let (state, _) = crate::normal_region::region_placeable_block(stack.item())
+                .ok_or(FractionalError::InvalidStarter)?;
+            (state, stack.item())
+        } else {
+            return Err(FractionalError::InvalidStarter);
+        };
         let resource = self
             .resources
             .as_mut()
@@ -737,7 +746,7 @@ impl FractionalSurvival {
                 BlockCommand {
                     position: p,
                     expected,
-                    replacement: self.fill,
+                    replacement,
                 },
                 resource.config.harvest.maximum_staged_entries,
             )
@@ -760,7 +769,7 @@ impl FractionalSurvival {
                 actor_revision,
                 slot,
                 stack,
-                self.item,
+                debit_item,
                 1,
                 resource.config.harvest.maximum_staged_slots,
             )

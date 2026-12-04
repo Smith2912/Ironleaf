@@ -1413,6 +1413,21 @@ fn legacy_project_stack(
             }))
         }
         Some(s)
+            if mapping.fill_id == 14
+                && mapping.item_id == 62
+                && s.count() <= u32::from(MAXIMUM_STACK_COUNT)
+                && s.wear().is_none()
+                && crate::normal_region::region_wire_item_id(s.item()).is_some() =>
+        {
+            let item_id = crate::normal_region::region_wire_item_id(s.item())
+                .ok_or(LegacyPeerError::Mapping)?;
+            Ok(Some(InventoryStack {
+                count: s.count() as u8,
+                item_id,
+                damage: None,
+            }))
+        }
+        Some(s)
             if tool.is_some_and(|tool| {
                 s.item() == tool.item
                     && s.count() == 1

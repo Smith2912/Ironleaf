@@ -470,7 +470,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             return Err(GameplaySliceError::Mapping);
         }
         let mut published = None;
-        let (content, drop_projection) = if report.tool.is_some() {
+        let content = if report.tool.is_some() {
             let state = sink.next_inventory_state()?;
             let mut content = ironleaf_integration::peer_inventory::project_legacy_inventory(
                 f.mapping,
@@ -485,33 +485,33 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 f.limits.inventory,
             )
             .map_err(publication_error)?;
-            let drop_projection = if let Some(drop) = report.drop {
-                if f.visible.is_full() || f.visible.contains(drop.id) {
-                    return Err(GameplaySliceError::Mapping);
-                }
-                let (id, uuid) = f
-                    .visible
-                    .identity(drop.id)
-                    .map_err(|_| GameplaySliceError::Mapping)?;
-                let stack = Self::project_stack(f.mapping, f.tool, Some(drop.stack))?
-                    .ok_or(GameplaySliceError::Mapping)?;
-                published = Some(drop.id);
-                Some(ironleaf_integration::peer_inventory::SpawnProjection {
-                    id,
-                    uuid,
-                    position: [
-                        f64::from(drop.position.x) + 0.5,
-                        f64::from(drop.position.y) + 0.25,
-                        f64::from(drop.position.z) + 0.5,
-                    ],
-                    stack,
-                })
-            } else {
-                None
-            };
-            (Some(content), drop_projection)
+            Some(content)
         } else {
-            (None, None)
+            None
+        };
+        let drop_projection = if let Some(drop) = report.drop {
+            if f.visible.is_full() || f.visible.contains(drop.id) {
+                return Err(GameplaySliceError::Mapping);
+            }
+            let (id, uuid) = f
+                .visible
+                .identity(drop.id)
+                .map_err(|_| GameplaySliceError::Mapping)?;
+            let stack = Self::project_stack(f.mapping, f.tool, Some(drop.stack))?
+                .ok_or(GameplaySliceError::Mapping)?;
+            published = Some(drop.id);
+            Some(ironleaf_integration::peer_inventory::SpawnProjection {
+                id,
+                uuid,
+                position: [
+                    f64::from(drop.position.x) + 0.5,
+                    f64::from(drop.position.y) + 0.25,
+                    f64::from(drop.position.z) + 0.5,
+                ],
+                stack,
+            })
+        } else {
+            None
         };
         let output = sink.harvest(
             block,

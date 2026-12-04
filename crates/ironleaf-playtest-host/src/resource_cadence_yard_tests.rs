@@ -387,7 +387,15 @@ fn normal_region_breaks_grass_and_harvests_generated_stone() -> Result<(), Strin
     step(&mut connection)?;
     let host = connection.bootstrap().gameplay().host();
     assert_eq!(host.editor().block(grass), Ok(AIR));
-    assert!(host.ground_items().is_empty());
+    let [grass_drop] = host.ground_items() else {
+        return Err("one dirt drop expected after breaking grass".into());
+    };
+    assert_eq!(grass_drop.position, grass);
+    assert_eq!(
+        grass_drop.stack.item(),
+        ironleaf_integration::normal_region::DIRT_ITEM
+    );
+    assert_eq!(grass_drop.stack.count(), 1);
 
     send(
         &mut connection,
@@ -411,12 +419,17 @@ fn normal_region_breaks_grass_and_harvests_generated_stone() -> Result<(), Strin
     let host = connection.bootstrap().gameplay().host();
     assert_eq!(host.editor().block(stone), Ok(AIR));
     assert_eq!(host.editor().revision(), 2);
-    let [drop] = host.ground_items() else {
-        return Err("one cobblestone drop expected".into());
+    let [grass_drop, stone_drop] = host.ground_items() else {
+        return Err("grass dirt drop and stone cobblestone drop expected".into());
     };
-    assert_eq!(drop.position, stone);
-    assert_eq!(drop.stack.item(), ItemId(23));
-    assert_eq!(drop.stack.count(), 1);
+    assert_eq!(grass_drop.position, grass);
+    assert_eq!(
+        grass_drop.stack.item(),
+        ironleaf_integration::normal_region::DIRT_ITEM
+    );
+    assert_eq!(stone_drop.position, stone);
+    assert_eq!(stone_drop.stack.item(), ItemId(23));
+    assert_eq!(stone_drop.stack.count(), 1);
     let pickaxe = host.actor().map_err(show)?.inventory.slots()[1].ok_or("pickaxe")?;
     assert_eq!(pickaxe.wear().ok_or("tool wear")?.damage(), 1);
     let after = host
@@ -425,7 +438,7 @@ fn normal_region_breaks_grass_and_harvests_generated_stone() -> Result<(), Strin
         .ok_or("resources")?
         .ledger;
     assert_eq!(after.material_budget, start.material_budget);
-    assert_eq!(after.destroyed_material, start.destroyed_material + 1);
+    assert_eq!(after.destroyed_material, start.destroyed_material);
     assert_eq!(after.spent_wear, start.spent_wear + 1);
     Ok(())
 }
@@ -1617,7 +1630,7 @@ fn normal_region_breaks_dirt_log_leaves_short_grass_and_replaces_short_grass() -
     let spawn_y = sy as i32;
     let spawn_z = sz.floor() as i32;
 
-    // Select the stone pickaxe (slot 1): non-stone blocks must still use hand-rule (0 wear, 0 drops).
+    // Select the stone pickaxe (slot 1): non-stone blocks must still use hand-rule (0 wear).
     send(
         &mut connection,
         &trace,
@@ -1865,7 +1878,10 @@ fn normal_region_breaks_dirt_log_leaves_short_grass_and_replaces_short_grass() -
         before.ledger.destroyed_material + 1
     );
     assert_eq!(after_instant.ledger.spent_wear, 0);
-    assert!(after_instant.ground.entries.is_empty());
+    assert_eq!(
+        after_instant.ground.entries.len(),
+        before.ground.entries.len()
+    );
 
     walk_flat_to_reach(&mut connection, short_b)?;
     send(
@@ -1930,5 +1946,344 @@ fn normal_region_breaks_dirt_log_leaves_short_grass_and_replaces_short_grass() -
         after_replace.ledger.destroyed_material,
         after_instant.ledger.destroyed_material + 2
     );
+    Ok(())
+}
+
+#[test]
+fn normal_region_drops_picks_up_places_dirt_log_and_q_drops_region_items() -> Result<(), String> {
+    use ironleaf_integration::normal_region::{
+        AIR, DIRT, DIRT_ITEM, GRASS, OAK_LEAVES, OAK_LOG, OAK_LOG_ITEM, region_harvest_drop,
+    };
+    let (mut connection, trace) =
+        ready_normal_region_with(SessionPolicy::Alpha30, YardPolicy::Material64)?;
+    let [sx, sy, sz] = connection.bootstrap().gameplay().host().position();
+    let spawn_x = sx.floor() as i32;
+    let spawn_y = sy as i32;
+    let spawn_z = sz.floor() as i32;
+    let initial_budget = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or("resources")?
+        .ledger
+        .material_budget;
+
+    let mut next_seq = 1_i32;
+    let break_timed = |connection: &mut BoundedConnection<Script>,
+                       trace: &Rc<RefCell<Trace>>,
+                       next_seq: &mut i32,
+                       pos: BlockPos,
+                       ticks: u32|
+     -> Result<(), String> {
+        let start_seq = *next_seq;
+        *next_seq += 1;
+        let start = ServerboundGameplay::Action(gameplay::PlayerAction {
+            action: 0,
+            packed_position: ironleaf_java::packed_position::pack(pos.x, pos.y, pos.z)
+                .map_err(show)?,
+            face: 1,
+            sequence: start_seq,
+        });
+        send(connection, trace, start)?;
+        for _ in 0..ticks {
+            step(connection)?;
+        }
+        let stop_seq = *next_seq;
+        *next_seq += 1;
+        let stop = ServerboundGameplay::Action(gameplay::PlayerAction {
+            action: 3,
+            packed_position: ironleaf_java::packed_position::pack(pos.x, pos.y, pos.z)
+                .map_err(show)?,
+            face: 1,
+            sequence: stop_seq,
+        });
+        send(connection, trace, stop)?;
+        Ok(())
+    };
+
+    // 1. Break GRASS at (spawn_x + 1, spawn_y - 1, spawn_z) -> spawns DIRT_ITEM, wait 2 ticks to pick up.
+    let grass_pos = BlockPos {
+        x: spawn_x + 1,
+        y: spawn_y - 1,
+        z: spawn_z,
+    };
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(grass_pos),
+        Ok(GRASS)
+    );
+    break_timed(&mut connection, &trace, &mut next_seq, grass_pos, 18)?;
+    assert!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .ground_items()
+            .iter()
+            .any(|g| g.position == grass_pos && g.stack.item() == DIRT_ITEM)
+    );
+    for _ in 0..11 {
+        step(&mut connection)?;
+    }
+    let dirt_slot = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .position(|s| s.is_some_and(|st| st.item() == DIRT_ITEM && st.count() == 1))
+        .ok_or("expected DIRT_ITEM x1 picked up into hotbar")?;
+
+    // 2. Select DIRT_ITEM and mine DIRT beneath grass_pos while holding DIRT_ITEM.
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(dirt_slot as i16),
+    )?;
+    let dirt_pos = BlockPos {
+        y: spawn_y - 2,
+        ..grass_pos
+    };
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(dirt_pos),
+        Ok(DIRT)
+    );
+    break_timed(&mut connection, &trace, &mut next_seq, dirt_pos, 15)?;
+    assert!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .ground_items()
+            .iter()
+            .any(|g| g.position == dirt_pos && g.stack.item() == DIRT_ITEM)
+    );
+
+    // 3. Place DIRT_ITEM -> DIRT at grass_pos against (spawn_x, spawn_y - 1, spawn_z) face +X (5).
+    let support = BlockPos {
+        x: spawn_x,
+        y: spawn_y - 1,
+        z: spawn_z,
+    };
+    let place_seq = next_seq;
+    next_seq += 1;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+            hand: 0,
+            sequence: place_seq,
+            packed_position: ironleaf_java::packed_position::pack(support.x, support.y, support.z)
+                .map_err(show)?,
+            face: 5,
+            relative_hit: [0.5; 3],
+            inside: false,
+            world_border_hit: false,
+        }),
+    )?;
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(grass_pos),
+        Ok(DIRT)
+    );
+    assert!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()[dirt_slot]
+            .is_none()
+    );
+
+    // 4. Break placed DIRT at grass_pos, pick up DIRT_ITEM, and Q-drop it (action = 5).
+    break_timed(&mut connection, &trace, &mut next_seq, grass_pos, 15)?;
+    for _ in 0..11 {
+        step(&mut connection)?;
+    }
+    assert!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()[dirt_slot]
+            .is_some_and(|st| st.item() == DIRT_ITEM && st.count() == 1)
+    );
+    let ground_before_q = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .ground_items()
+        .len();
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::Action(gameplay::PlayerAction {
+            action: 5,
+            packed_position: 0,
+            face: 0,
+            sequence: 0,
+        }),
+    )?;
+    {
+        let host = connection.bootstrap().gameplay().host();
+        assert!(host.actor().map_err(show)?.inventory.slots()[dirt_slot].is_none());
+        assert_eq!(host.ground_items().len(), ground_before_q + 1);
+        assert!(host.ground_items().iter().any(|g| g.position
+            == BlockPos {
+                x: spawn_x,
+                y: spawn_y,
+                z: spawn_z
+            }
+            && g.stack.item() == DIRT_ITEM));
+    }
+
+    // 5. Walk toward east-seam OAK_LOG & OAK_LEAVES, break both, pick up OAK_LOG_ITEM, and place OAK_LOG.
+    for _ in 0..24 {
+        let [px, py, pz] = connection.bootstrap().gameplay().host().position();
+        let dx = (15.5 - px).clamp(-0.25, 0.25);
+        let dz = (6.5 - pz).clamp(-0.25, 0.25);
+        if dx.abs() < 1e-6 && dz.abs() < 1e-6 {
+            break;
+        }
+        send(
+            &mut connection,
+            &trace,
+            ServerboundGameplay::Move(gameplay::Movement {
+                position: Some([px + dx, py, pz + dz]),
+                rotation: None,
+                flags: 1,
+            }),
+        )?;
+        step(&mut connection)?;
+    }
+    let pos_now = connection.bootstrap().gameplay().host().position();
+    let leaves_pos = (14..=18)
+        .flat_map(|x| (4..=12).flat_map(move |z| (54..=66).map(move |y| BlockPos { x, y, z })))
+        .find(|&pos| {
+            connection.bootstrap().gameplay().host().editor().block(pos) == Ok(OAK_LEAVES)
+                && (f64::from(pos.x) - pos_now[0]).abs() <= 3.0
+                && (f64::from(pos.y) - pos_now[1]).abs() <= 3.0
+                && (f64::from(pos.z) - pos_now[2]).abs() <= 3.0
+        })
+        .ok_or("expected in-reach OAK_LEAVES")?;
+    let snap_before_leaves = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or("resources")?;
+    let expected_leaf_drop =
+        region_harvest_drop(OAK_LEAVES, leaves_pos, snap_before_leaves.ledger.revision);
+    break_timed(&mut connection, &trace, &mut next_seq, leaves_pos, 6)?;
+    let snap_after_leaves = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or("resources")?;
+    assert_eq!(
+        snap_after_leaves.ledger.destroyed_material,
+        snap_before_leaves.ledger.destroyed_material + u64::from(expected_leaf_drop.is_none())
+    );
+
+    let log_pos = (14..=18)
+        .flat_map(|x| (4..=12).flat_map(move |z| (54..=66).map(move |y| BlockPos { x, y, z })))
+        .find(|&pos| {
+            let editor = connection.bootstrap().gameplay().host().editor();
+            editor.block(pos) == Ok(OAK_LOG)
+                && editor.block(BlockPos {
+                    y: pos.y - 1,
+                    ..pos
+                }) != Ok(AIR)
+                && (f64::from(pos.x) - pos_now[0]).powi(2)
+                    + (f64::from(pos.y) - pos_now[1]).powi(2)
+                    + (f64::from(pos.z) - pos_now[2]).powi(2)
+                    <= 4.0
+        })
+        .ok_or("expected OAK_LOG within pickup radius")?;
+    break_timed(&mut connection, &trace, &mut next_seq, log_pos, 60)?;
+    assert!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .ground_items()
+            .iter()
+            .any(|g| g.position == log_pos && g.stack.item() == OAK_LOG_ITEM)
+    );
+    for _ in 0..11 {
+        step(&mut connection)?;
+    }
+    let log_slot = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .position(|s| s.is_some_and(|st| st.item() == OAK_LOG_ITEM && st.count() == 1))
+        .ok_or("expected OAK_LOG_ITEM picked up into hotbar")?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(log_slot as i16),
+    )?;
+    let log_support = BlockPos {
+        y: log_pos.y - 1,
+        ..log_pos
+    };
+    let place_log_seq = next_seq;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+            hand: 0,
+            sequence: place_log_seq,
+            packed_position: ironleaf_java::packed_position::pack(
+                log_support.x,
+                log_support.y,
+                log_support.z,
+            )
+            .map_err(show)?,
+            face: 1,
+            relative_hit: [0.5; 3],
+            inside: false,
+            world_border_hit: false,
+        }),
+    )?;
+    let host = connection.bootstrap().gameplay().host();
+    assert_eq!(host.editor().block(log_pos), Ok(OAK_LOG));
+    assert!(host.actor().map_err(show)?.inventory.slots()[log_slot].is_none());
+    let final_snap = host.resource_snapshot().map_err(show)?.ok_or("resources")?;
+    assert_eq!(final_snap.ledger.material_budget, initial_budget);
+    assert_eq!(final_snap.ledger.spent_wear, 0);
     Ok(())
 }

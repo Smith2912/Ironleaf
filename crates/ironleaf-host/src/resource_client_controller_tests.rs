@@ -627,3 +627,459 @@ fn raw_tool_resource_item_alias_is_refused_at_explicit_projection_admission() ->
     ));
     Ok(())
 }
+
+mod plains_region_drops_and_placement_tests {
+    use super::*;
+    use ironleaf_integration::normal_region::{
+        AIR, APPLE_ITEM, DIRT, DIRT_ITEM, GRASS, OAK_LEAVES, OAK_LOG, OAK_LOG_ITEM,
+        OAK_SAPLING_ITEM, SHORT_GRASS, STICK_ITEM, SURFACE, generate_full_depth_region,
+        region_harvest_drop,
+    };
+    use ironleaf_java::{
+        gameplay::{ClientboundGameplay, decode_clientbound},
+        item_entities::{self, ItemEntityPacket},
+    };
+
+    fn region_mapping() -> GameplayMapping {
+        GameplayMapping {
+            default_state: AIR,
+            fill_state: SURFACE,
+            default_id: 0,
+            fill_id: 14,
+            item: ItemId(23),
+            item_id: 62,
+        }
+    }
+
+    fn region_tool() -> ToolProjection {
+        ToolProjection {
+            item: ItemId(24),
+            item_id: ToolProjection::STONE_PICKAXE_26_3_ITEM_ID,
+            durability: 131,
+        }
+    }
+
+    fn region_config(editor: &ChunkEditor) -> Result<ResourceModeConfig, String> {
+        ResourceModeConfig::new(
+            MiningResourceProfile::new(SURFACE, ItemId(23), 64, ItemId(24), 131).map_err(show)?,
+            MiningTiming::new(4, 2).map_err(show)?,
+            HarvestPolicy {
+                wear_cost: 1,
+                pickup_delay: 2,
+                maximum_staged_slots: 41,
+                maximum_staged_entries: 512,
+            },
+            8,
+            64,
+            2.0,
+        )
+        .map(|config| config.for_full_depth_region(editor))
+        .map_err(show)
+    }
+
+    fn find_stand_and_target(
+        editor: &ChunkEditor,
+        mut predicate: impl FnMut(BlockPos, BlockState) -> bool,
+    ) -> Option<(BlockPos, BlockPos)> {
+        for x in -14..30 {
+            for z in -14..30 {
+                for y in 55..110 {
+                    let stand = BlockPos { x, y, z };
+                    let below = BlockPos { x, y: y - 1, z };
+                    let head = BlockPos { x, y: y + 1, z };
+                    if editor.block(below) != Ok(GRASS)
+                        || editor.block(stand) != Ok(AIR)
+                        || editor.block(head) != Ok(AIR)
+                    {
+                        continue;
+                    }
+                    for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            for dz in -1..=1 {
+                                if dx * dx + dy * dy + dz * dz > 2 {
+                                    continue;
+                                }
+                                let target = BlockPos {
+                                    x: x + dx,
+                                    y: y + dy,
+                                    z: z + dz,
+                                };
+                                if target == stand || target == head || target == below {
+                                    continue;
+                                }
+                                if let Ok(state) = editor.block(target)
+                                    && predicate(target, state)
+                                {
+                                    return Some((stand, target));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn build_region_slice(
+        editor: ChunkEditor,
+        stand: BlockPos,
+        revision: u64,
+        extra_slots: &[(usize, Stack)],
+    ) -> Result<GameplaySlice, String> {
+        let mut inventory = Inventory::new(41, 41, 64).map_err(show)?;
+        inventory
+            .set_slot(
+                0,
+                Some(Stack::tool(
+                    ItemId(24),
+                    ToolWear::new(0, 131).map_err(show)?,
+                )),
+            )
+            .map_err(show)?;
+        for &(slot, stack) in extra_slots {
+            inventory.set_slot(slot, Some(stack)).map_err(show)?;
+        }
+        let cursor = InventorySession::new();
+        let ground = GroundItems::new(8, 64).map_err(show)?;
+        let config = region_config(&editor)?;
+        let ledger = MiningResources::fresh(
+            config.profile(),
+            ResourceView {
+                editor: &editor,
+                inventory: &inventory,
+                cursor: cursor.cursor(),
+                ground: ground.items(),
+            },
+        )
+        .map_err(show)?;
+        let mut snapshot = ledger.snapshot();
+        snapshot.revision = revision;
+        let ledger = MiningResources::restore(
+            config.profile(),
+            &snapshot,
+            ResourceView {
+                editor: &editor,
+                inventory: &inventory,
+                cursor: cursor.cursor(),
+                ground: ground.items(),
+            },
+        )
+        .map_err(show)?;
+        let resources = ResourceSessionSnapshot::capture(&ground, &ledger).map_err(show)?;
+        let host = SliceHost::restore_resource_mode(
+            FractionalSessionParts {
+                editor,
+                actor: ActorState {
+                    position: stand,
+                    inventory,
+                },
+                cursor,
+                motion: None,
+                resources: Some(resources),
+            },
+            FlatContext {
+                dimension_id: 0,
+                biome_id: 0,
+                minimum_y: -64,
+                maximum_y: 319,
+            },
+            config,
+            Some((physics()?, 0)),
+        )
+        .map_err(show)?;
+        let mut owner =
+            GameplaySlice::new_resource_motion(host, region_mapping(), region_tool(), limits(), 1)
+                .map_err(show)?;
+        drain(&mut owner);
+        Ok(owner)
+    }
+
+    fn break_target_and_check_wire(
+        target_block: BlockState,
+        desired_drop: Option<ItemId>,
+        expected_wire_item: Option<i32>,
+    ) -> Result<(), String> {
+        let editor = generate_full_depth_region(0, ChunkPos { x: 0, z: 0 }).map_err(show)?;
+        let mut chosen_rev = None;
+        let (stand, target) = find_stand_and_target(&editor, |pos, state| {
+            if state != target_block {
+                return false;
+            }
+            if target_block == OAK_LEAVES {
+                for rev in 0..600_u64 {
+                    if region_harvest_drop(OAK_LEAVES, pos, rev) == desired_drop {
+                        chosen_rev = Some(rev);
+                        return true;
+                    }
+                }
+                false
+            } else {
+                chosen_rev = Some(0);
+                true
+            }
+        })
+        .ok_or_else(|| format!("missing reachable {target_block:?} for {desired_drop:?}"))?;
+        let rev = chosen_rev.ok_or("missing revision")?;
+        let mut owner = build_region_slice(editor, stand, rev, &[])?;
+        send(&mut owner, ServerboundGameplay::SelectedSlot(2)).map_err(show)?;
+        drain(&mut owner);
+
+        let packed = packed_position::pack(target.x, target.y, target.z).map_err(show)?;
+        let start = ServerboundGameplay::Action(gameplay::PlayerAction {
+            action: 0,
+            packed_position: packed,
+            face: 1,
+            sequence: 1,
+        });
+        success(send(&mut owner, start).map_err(show)?)?;
+        drain(&mut owner);
+        let finish = ServerboundGameplay::Action(gameplay::PlayerAction {
+            action: 3,
+            packed_position: packed,
+            face: 1,
+            sequence: 2,
+        });
+        success(send(&mut owner, finish).map_err(show)?)?;
+        let mut packets = drain(&mut owner);
+        for _ in 0..100 {
+            if packets.iter().any(|p| p.id == 0x08) {
+                break;
+            }
+            packets.extend(tick(&mut owner)?);
+        }
+        let block_update = packets
+            .iter()
+            .find(|p| p.id == 0x08)
+            .ok_or("missing BlockUpdate")?;
+        assert_eq!(
+            decode_clientbound(0x08, block_update.as_bytes(), limits().gameplay).map_err(show)?,
+            ClientboundGameplay::BlockUpdate {
+                packed_position: packed,
+                state_id: 0,
+            }
+        );
+        assert!(packets.iter().all(|p| p.id != 0x12));
+
+        if let Some(wire_item_id) = expected_wire_item {
+            assert!(packets.iter().any(|p| p.id == 1), "missing AddEntity");
+            let data_pkt = packets
+                .iter()
+                .find(|p| p.id == 0x65)
+                .ok_or("missing SetEntityData")?;
+            let (entity_id, _) =
+                ironleaf_wire::primitive::decode_varint(data_pkt.as_bytes()).map_err(show)?;
+            let expected_data = item_entities::encode(
+                ItemEntityPacket::Stack {
+                    id: entity_id,
+                    stack: InventoryStack {
+                        count: 1,
+                        item_id: wire_item_id,
+                        damage: None,
+                    },
+                },
+                item_entities::MAXIMUM_PAYLOAD_BYTES,
+            )
+            .map_err(show)?;
+            assert_eq!(data_pkt.as_bytes(), expected_data.as_slice());
+
+            let mut collected_packets = Vec::new();
+            for _ in 0..10 {
+                collected_packets.extend(tick(&mut owner)?);
+                if collected_packets.iter().any(|p| p.id == 0x12) {
+                    break;
+                }
+            }
+            let content = full_inventory(&collected_packets)?;
+            assert_eq!(
+                content.slots[37],
+                Some(InventoryStack {
+                    count: 1,
+                    item_id: wire_item_id,
+                    damage: None,
+                })
+            );
+        } else {
+            assert!(packets.iter().all(|p| p.id != 1 && p.id != 0x65));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn plains_hand_break_emits_drop_entities_and_picks_up_region_items_into_hotbar()
+    -> Result<(), String> {
+        break_target_and_check_wire(GRASS, Some(DIRT_ITEM), Some(55))?;
+        break_target_and_check_wire(DIRT, Some(DIRT_ITEM), Some(55))?;
+        break_target_and_check_wire(OAK_LOG, Some(OAK_LOG_ITEM), Some(163))?;
+        break_target_and_check_wire(OAK_LEAVES, Some(OAK_SAPLING_ITEM), Some(77))?;
+        break_target_and_check_wire(OAK_LEAVES, Some(STICK_ITEM), Some(1060))?;
+        break_target_and_check_wire(OAK_LEAVES, Some(APPLE_ITEM), Some(1007))?;
+        break_target_and_check_wire(OAK_LEAVES, None, None)?;
+        Ok(())
+    }
+
+    #[test]
+    fn plains_place_dirt_and_oak_log_into_air_and_short_grass_and_refuse_nonplaceable()
+    -> Result<(), String> {
+        let editor = generate_full_depth_region(0, ChunkPos { x: 0, z: 0 }).map_err(show)?;
+        let (stand, grass_target) = find_stand_and_target(&editor, |pos, state| {
+            let below = BlockPos {
+                x: pos.x,
+                y: pos.y - 1,
+                z: pos.z,
+            };
+            state == SHORT_GRASS && editor.block(below) == Ok(GRASS)
+        })
+        .ok_or("missing reachable SHORT_GRASS")?;
+        let air_support = find_stand_and_target(&editor, |pos, state| {
+            let above = BlockPos {
+                x: pos.x,
+                y: pos.y + 1,
+                z: pos.z,
+            };
+            state == GRASS
+                && editor.block(above) == Ok(AIR)
+                && above != stand
+                && above
+                    != BlockPos {
+                        x: stand.x,
+                        y: stand.y + 1,
+                        z: stand.z,
+                    }
+        })
+        .map(|(_, pos)| pos)
+        .filter(|pos| {
+            (pos.x - stand.x).abs() <= 2
+                && (pos.y - stand.y).abs() <= 2
+                && (pos.z - stand.z).abs() <= 2
+        });
+
+        let mut owner = build_region_slice(
+            editor,
+            stand,
+            0,
+            &[
+                (1, Stack::new(DIRT_ITEM, 2).map_err(show)?),
+                (2, Stack::new(OAK_LOG_ITEM, 2).map_err(show)?),
+                (3, Stack::new(OAK_SAPLING_ITEM, 1).map_err(show)?),
+                (4, Stack::new(STICK_ITEM, 1).map_err(show)?),
+                (5, Stack::new(APPLE_ITEM, 1).map_err(show)?),
+            ],
+        )?;
+
+        // Place DIRT_ITEM into SHORT_GRASS.
+        send(&mut owner, ServerboundGameplay::SelectedSlot(1)).map_err(show)?;
+        drain(&mut owner);
+        let grass_packed =
+            packed_position::pack(grass_target.x, grass_target.y, grass_target.z).map_err(show)?;
+        let place_dirt = ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+            hand: 0,
+            packed_position: grass_packed,
+            face: 1,
+            relative_hit: [0.5; 3],
+            inside: false,
+            world_border_hit: false,
+            sequence: 1,
+        });
+        assert!(matches!(
+            send(&mut owner, place_dirt).map_err(show)?,
+            GameplayReport::Action {
+                result: Ok(Some(SliceOutcome::Placed(_))),
+                ..
+            }
+        ));
+        let packets = drain(&mut owner);
+        let update = packets
+            .iter()
+            .find(|p| p.id == 0x08)
+            .ok_or("missing DIRT BlockUpdate")?;
+        assert_eq!(
+            decode_clientbound(0x08, update.as_bytes(), limits().gameplay).map_err(show)?,
+            ClientboundGameplay::BlockUpdate {
+                packed_position: grass_packed,
+                state_id: 10,
+            }
+        );
+        assert_eq!(
+            owner.host().editor().block(grass_target).map_err(show)?,
+            DIRT
+        );
+
+        // Place OAK_LOG_ITEM onto the newly placed DIRT (into AIR above it) or air_support.
+        send(&mut owner, ServerboundGameplay::SelectedSlot(2)).map_err(show)?;
+        drain(&mut owner);
+        let support = air_support.unwrap_or(grass_target);
+        let above = BlockPos {
+            x: support.x,
+            y: support.y + 1,
+            z: support.z,
+        };
+        let support_packed =
+            packed_position::pack(support.x, support.y, support.z).map_err(show)?;
+        let above_packed = packed_position::pack(above.x, above.y, above.z).map_err(show)?;
+        let place_log = ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+            hand: 0,
+            packed_position: support_packed,
+            face: 1,
+            relative_hit: [0.5; 3],
+            inside: false,
+            world_border_hit: false,
+            sequence: 2,
+        });
+        assert!(matches!(
+            send(&mut owner, place_log).map_err(show)?,
+            GameplayReport::Action {
+                result: Ok(Some(SliceOutcome::Placed(_))),
+                ..
+            }
+        ));
+        let packets = drain(&mut owner);
+        let log_update = packets
+            .iter()
+            .filter(|p| p.id == 0x08)
+            .filter_map(|p| decode_clientbound(0x08, p.as_bytes(), limits().gameplay).ok())
+            .find(|msg| {
+                matches!(
+                    msg,
+                    ClientboundGameplay::BlockUpdate {
+                        packed_position,
+                        ..
+                    } if *packed_position == above_packed
+                )
+            })
+            .ok_or("missing OAK_LOG BlockUpdate")?;
+        assert_eq!(
+            log_update,
+            ClientboundGameplay::BlockUpdate {
+                packed_position: above_packed,
+                state_id: 140,
+            }
+        );
+        assert_eq!(owner.host().editor().block(above).map_err(show)?, OAK_LOG);
+
+        // Non-placeable region items (sapling, stick, apple) refuse cleanly without mutating.
+        for (seq, slot) in [(3, 3_i16), (4, 4), (5, 5)] {
+            send(&mut owner, ServerboundGameplay::SelectedSlot(slot)).map_err(show)?;
+            drain(&mut owner);
+            let try_place = ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+                hand: 0,
+                packed_position: support_packed,
+                face: 1,
+                relative_hit: [0.5; 3],
+                inside: false,
+                world_border_hit: false,
+                sequence: seq,
+            });
+            assert!(matches!(
+                send(&mut owner, try_place).map_err(show)?,
+                GameplayReport::Action {
+                    result: Err(ActionRefusal::UnsupportedPlacementItem),
+                    ..
+                }
+            ));
+            drain(&mut owner);
+        }
+        assert_eq!(owner.host().editor().block(above).map_err(show)?, OAK_LOG);
+        Ok(())
+    }
+}

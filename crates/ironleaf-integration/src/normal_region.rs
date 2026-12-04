@@ -21,7 +21,7 @@ use ironleaf_java::{
     section_wire::{FiniteBlockCatalogue, SectionError},
 };
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
-use ironleaf_sim::{BlockCommand, BlockEvent};
+use ironleaf_sim::{BlockCommand, BlockEvent, inventory::ItemId};
 use ironleaf_world::{
     ChunkSnapshot, SnapshotCaptureError,
     normal_surface_preview::{
@@ -43,6 +43,11 @@ pub const OAK_LEAVES: BlockState = BlockState(15);
 pub const SHORT_GRASS: BlockState = BlockState(16);
 const OAK_LEAVES_WIRE_ID: i32 = 294;
 pub const SHORT_GRASS_WIRE_ID: i32 = 2363;
+pub const DIRT_ITEM: ItemId = ItemId(25);
+pub const OAK_LOG_ITEM: ItemId = ItemId(26);
+pub const OAK_SAPLING_ITEM: ItemId = ItemId(27);
+pub const STICK_ITEM: ItemId = ItemId(28);
+pub const APPLE_ITEM: ItemId = ItemId(29);
 
 // Exact Java 26.3 global block state IDs. Grass uses snowy=false.
 const PROTECTED_TERRAIN: [(BlockState, i32); 6] = [
@@ -87,6 +92,71 @@ pub const fn is_region_breakable(state: BlockState) -> bool {
 /// Blocks that may be replaced in place during placement in the Plains region.
 pub const fn is_region_replaceable(state: BlockState) -> bool {
     state.0 == SHORT_GRASS.0
+}
+
+/// Non-cobblestone resource items admitted in the disposable Plains region.
+pub const fn is_region_resource_item(item: ItemId) -> bool {
+    matches!(
+        item.0,
+        v if v == DIRT_ITEM.0
+            || v == OAK_LOG_ITEM.0
+            || v == OAK_SAPLING_ITEM.0
+            || v == STICK_ITEM.0
+            || v == APPLE_ITEM.0
+    )
+}
+
+/// Exact MC 26.3 wire item IDs for disposable Plains region drops.
+pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
+    match item.0 {
+        v if v == DIRT_ITEM.0 => Some(55),
+        v if v == OAK_LOG_ITEM.0 => Some(163),
+        v if v == OAK_SAPLING_ITEM.0 => Some(77),
+        v if v == STICK_ITEM.0 => Some(1060),
+        v if v == APPLE_ITEM.0 => Some(1007),
+        _ => None,
+    }
+}
+
+/// Plains region items that place a block (model state + MC 26.3 block state ID).
+pub const fn region_placeable_block(item: ItemId) -> Option<(BlockState, i32)> {
+    match item.0 {
+        v if v == DIRT_ITEM.0 => Some((DIRT, 10)),
+        v if v == OAK_LOG_ITEM.0 => Some((OAK_LOG, 140)),
+        _ => None,
+    }
+}
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Deterministic Plains block-drop selection for hand-mined region blocks.
+pub fn region_harvest_drop(
+    block: BlockState,
+    pos: BlockPos,
+    resource_revision: u64,
+) -> Option<ItemId> {
+    match block {
+        b if b == DIRT || b == GRASS => Some(DIRT_ITEM),
+        b if b == OAK_LOG => Some(OAK_LOG_ITEM),
+        b if b == OAK_LEAVES => {
+            let mut state = resource_revision;
+            for component in [pos.x, pos.y, pos.z] {
+                state = splitmix64(state ^ (i64::from(component) as u64));
+            }
+            match splitmix64(state) % 1000 {
+                0..50 => Some(OAK_SAPLING_ITEM),
+                50..70 => Some(STICK_ITEM),
+                70..75 => Some(APPLE_ITEM),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 #[derive(Debug)]

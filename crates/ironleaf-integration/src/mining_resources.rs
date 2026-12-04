@@ -202,7 +202,10 @@ fn actual(
         .chain(view.ground.iter().map(|item| Some(item.stack)))
         .flatten()
     {
-        if stack.item() == profile.resource {
+        if stack.item() == profile.resource
+            || (view.editor.is_disposable_region()
+                && crate::normal_region::is_region_resource_item(stack.item()))
+        {
             if stack.wear().is_some() {
                 return Err(MiningResourceError::ResourceWear);
             }

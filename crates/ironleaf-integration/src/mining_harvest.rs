@@ -431,14 +431,27 @@ fn prepare_harvest_inner<'a>(
         ActorStage::Hand(actors.view(attempt.actor()).map_err(HarvestError::Actor)?)
     };
     let tool = actor.tool();
-    let ground = if tool.is_some() {
+    let hand_drop = if tool.is_none() && editor.is_disposable_region() {
+        crate::normal_region::region_harvest_drop(
+            proof.profile().material(),
+            intent.target,
+            intent.resource_revision,
+        )
+    } else {
+        None
+    };
+    let drop_item = if tool.is_some() {
+        Some(proof.profile().resource())
+    } else {
+        hand_drop
+    };
+    let ground = if let Some(item) = drop_item {
         GroundStage::Drop(
             ground
                 .prepare_spawn(
                     intent.ground_revision,
                     intent.target,
-                    Stack::new(proof.profile().resource(), 1)
-                        .map_err(|_| HarvestError::Invariant)?,
+                    Stack::new(item, 1).map_err(|_| HarvestError::Invariant)?,
                     policy.pickup_delay,
                 )
                 .map_err(HarvestError::Ground)?,
@@ -458,6 +471,7 @@ fn prepare_harvest_inner<'a>(
             spent: tool.spent,
             broke: tool.after.is_none(),
         },
+        None if hand_drop.is_some() => ResourceEffect::Conserve,
         None => ResourceEffect::HandBreak,
     };
     let resources = resources

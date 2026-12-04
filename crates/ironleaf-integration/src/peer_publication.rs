@@ -554,7 +554,7 @@ impl PacketPlan {
         plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
         Ok(plan)
     }
-    /// Inventory is present precisely when the original tool-update branch is used.
+    /// Bundles when either inventory (tool update) or a ground drop is emitted.
     pub(crate) fn harvest(
         block: BlockProjection,
         inventory: Option<&ContainerContent>,
@@ -563,18 +563,18 @@ impl PacketPlan {
         il: InventoryLimits,
     ) -> Result<Self, PlanError> {
         let mut plan = Self::new();
-        if inventory.is_none() && drop.is_some() {
-            return Err(PlanError::InvalidCombination);
-        }
-        if inventory.is_some() {
+        let bundled = inventory.is_some() || drop.is_some();
+        if bundled {
             plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
         }
         plan.put_block(block, gl)?;
         if let Some(inventory) = inventory {
             plan.put_inventory(&PlacementInventory::Content(inventory), il)?;
-            if let Some(item) = drop {
-                plan.put_ground(GroundDelta::Spawned(item))?;
-            }
+        }
+        if let Some(item) = drop {
+            plan.put_ground(GroundDelta::Spawned(item))?;
+        }
+        if bundled {
             plan.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?)?;
         }
         Ok(plan)

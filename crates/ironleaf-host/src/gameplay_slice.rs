@@ -1153,6 +1153,20 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 }))
             }
             Some(s)
+                if mapping.fill_id == 14
+                    && mapping.item_id == 62
+                    && s.count() <= u32::from(gameplay_inventory::MAXIMUM_STACK_COUNT)
+                    && s.wear().is_none() =>
+            {
+                let item_id = ironleaf_integration::normal_region::region_wire_item_id(s.item())
+                    .ok_or(GameplaySliceError::Mapping)?;
+                Ok(Some(InventoryStack {
+                    count: s.count() as u8,
+                    item_id,
+                    damage: None,
+                }))
+            }
+            Some(s)
                 if tool.is_some_and(|tool| {
                     s.item() == tool.item
                         && s.count() == 1
@@ -2608,29 +2622,6 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 );
             (adjacent, packed, adjacent_id, expected, hit_packet)
         };
-        let actual_packet = packed.zip(target_id).map(|(packed_position, state_id)| {
-            ironleaf_integration::peer_inventory::BlockProjection {
-                packed_position,
-                state_id,
-            }
-        });
-        let success_packet =
-            packed.map(
-                |packed_position| ironleaf_integration::peer_inventory::BlockProjection {
-                    packed_position,
-                    state_id: self.mapping.fill_id,
-                },
-            );
-        for block in [hit_packet, actual_packet, success_packet]
-            .into_iter()
-            .flatten()
-        {
-            ironleaf_integration::peer_inventory::preflight_block_update(
-                block,
-                self.limits.gameplay,
-            )
-            .map_err(publication_error)?;
-        }
         let selected_count = self.count()?;
         let resource_mode = self.host.resource_config().is_some();
         let complete_resource = resource_mode && self.tool.is_some();
@@ -2650,9 +2641,47 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .map_err(|_| GameplaySliceError::ActorUnavailable)?;
         let source_stack =
             source_slot.and_then(|slot| actor.inventory.slots().get(slot).copied().flatten());
-        let count = source_stack
-            .filter(|stack| stack.item() == self.mapping.item && stack.wear().is_none())
-            .map_or(0, Stack::count);
+        let (placed_block_id, placed_item_id, count) = match source_stack {
+            Some(stack) if stack.wear().is_none() && stack.item() == self.mapping.item => {
+                (self.mapping.fill_id, self.mapping.item_id, stack.count())
+            }
+            Some(stack) if full_depth_region && stack.wear().is_none() => {
+                if let Some((_, block_wire_id)) =
+                    ironleaf_integration::normal_region::region_placeable_block(stack.item())
+                {
+                    let item_wire_id =
+                        ironleaf_integration::normal_region::region_wire_item_id(stack.item())
+                            .unwrap_or(self.mapping.item_id);
+                    (block_wire_id, item_wire_id, stack.count())
+                } else {
+                    (self.mapping.fill_id, self.mapping.item_id, 0)
+                }
+            }
+            _ => (self.mapping.fill_id, self.mapping.item_id, 0),
+        };
+        let actual_packet = packed.zip(target_id).map(|(packed_position, state_id)| {
+            ironleaf_integration::peer_inventory::BlockProjection {
+                packed_position,
+                state_id,
+            }
+        });
+        let success_packet =
+            packed.map(
+                |packed_position| ironleaf_integration::peer_inventory::BlockProjection {
+                    packed_position,
+                    state_id: placed_block_id,
+                },
+            );
+        for block in [hit_packet, actual_packet, success_packet]
+            .into_iter()
+            .flatten()
+        {
+            ironleaf_integration::peer_inventory::preflight_block_update(
+                block,
+                self.limits.gameplay,
+            )
+            .map_err(publication_error)?;
+        }
         let next_state = self
             .peer
             .next_inventory_state()
@@ -2696,13 +2725,18 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let success_inventory = if complete_resource {
             current_slot.clone()
         } else {
-            let count = selected_count.saturating_sub(1);
+            let slot_count = if value.hand == 0 && count != 0 {
+                u8::try_from(count).unwrap_or(selected_count)
+            } else {
+                selected_count
+            };
+            let count = slot_count.saturating_sub(1);
             let inventory = PlacementInventory::Slot(ContainerSlot {
                 state_id: next_state,
                 slot: 36 + i16::from(self.selected),
                 stack: (count != 0).then_some(InventoryStack {
                     count,
-                    item_id: self.mapping.item_id,
+                    item_id: placed_item_id,
                     damage: None,
                 }),
             });
@@ -2719,7 +2753,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             Some(ActionRefusal::DeferredClose)
         } else if value.hand == 1 && source_stack.is_none() {
             Some(ActionRefusal::OffhandEmptySlot)
-        } else if value.hand == 1 && count == 0 {
+        } else if source_stack.is_some() && count == 0 {
             Some(ActionRefusal::UnsupportedPlacementItem)
         } else if count == 0 {
             Some(ActionRefusal::SelectedEmptySlot)

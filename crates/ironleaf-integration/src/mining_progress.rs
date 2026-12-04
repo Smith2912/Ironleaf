@@ -205,6 +205,7 @@ pub(crate) struct PickupWitness {
     sequence: Option<i32>,
     acknowledgement: Option<i32>,
     pending_finish: Option<i32>,
+    disposable_region: bool,
 }
 pub(crate) struct PreparedMiningPickup<'a> {
     sequence: crate::action_sequence::PreparedPickupAttempt<'a>,
@@ -417,6 +418,7 @@ impl MiningProgress {
             sequence: self.sequence.last_sequence(),
             acknowledgement: self.sequence.pending_ack(),
             pending_finish: self.pending_finish,
+            disposable_region: editor.is_disposable_region(),
         })
     }
     pub(crate) fn prepare_pickup_rebase<'a>(
@@ -430,7 +432,10 @@ impl MiningProgress {
         let report = pickup.report();
         // Rebase eligibility is not pickup permission. Existing legitimate tool
         // pickup commits without refreshing the attempt, as the old API does.
-        if report.removed.item() != self.profile.resource() || report.removed.wear().is_some() {
+        let resource_item = report.removed.item() == self.profile.resource()
+            || (witness.disposable_region
+                && crate::normal_region::is_region_resource_item(report.removed.item()));
+        if !resource_item || report.removed.wear().is_some() {
             return Ok(None);
         }
         // A pickup which merges into the held stack legitimately invalidates
@@ -784,7 +789,9 @@ impl MiningProgress {
         let suitable_tool = match held {
             None => false,
             Some(stack)
-                if stack.item() == profile.resource()
+                if (stack.item() == profile.resource()
+                    || (editor.is_disposable_region()
+                        && crate::normal_region::is_region_resource_item(stack.item())))
                     && stack.wear().is_none()
                     && stack.count() <= profile.resource_stack_limit() =>
             {
