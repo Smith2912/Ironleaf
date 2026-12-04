@@ -62,7 +62,41 @@ jobs:
           RUSTC="$rustc" "$cargo" fmt --all -- --check
           RUSTC="$rustc" "$cargo" clippy --workspace --all-targets --offline --locked -j1 -- -D warnings
           RUSTC="$rustc" "$cargo" test --workspace --offline --locked -j1
-          RUSTC="$rustc" "$cargo" test --locked --offline -j1 -p ironleaf-playtest-host --features railway-playtest
+          RUSTC="$rustc" "$cargo" test --locked --offline -j1 -p ironleaf-playtest-host --features railway-playtest --lib --no-run --message-format=json > "$STORAGE_OWNED/playtest_lib.json"
+          playtest_lib=$(python3 -I -S -B - "$STORAGE_OWNED/playtest_lib.json" "$CARGO_TARGET_DIR" "$SOURCE_DIR" <<'PY'
+          import json, sys
+          from pathlib import Path
+          rows = [json.loads(line) for line in Path(sys.argv[1]).open()]
+          target = Path(sys.argv[2]).resolve(strict=True)
+          manifest = Path(sys.argv[3]).resolve(strict=True) / "crates/ironleaf-playtest-host/Cargo.toml"
+          matches = [
+              Path(row["executable"]).resolve(strict=True)
+              for row in rows
+              if row["reason"] == "compiler-artifact"
+              and row["target"]["name"] == "ironleaf_playtest_host"
+              and "lib" in row["target"]["kind"]
+              and row["executable"] is not None
+              and Path(row["manifest_path"]).resolve(strict=True) == manifest
+          ]
+          assert len(matches) == 1 and matches[0].is_file() and matches[0].is_relative_to(target), matches
+          print(matches[0])
+          PY
+          )
+          for native_test in \
+            session_loop::admission_preparation_tests::native64_measurement_fixture::real_hello_take_restore_refusal_cancel_and_first_error_frames \
+            session_loop::admission_preparation_tests::missing_adapter_refuses_before_input_split_and_latches_first_error \
+            session_loop::admission_preparation_tests::controlled_missing_place_excludes_consumption_and_hello_place_survives_cancel \
+            session_loop::admission_preparation_tests::incomplete_carrier_install_refuses_repeatedly_and_keeps_actual_input \
+            session_loop::admission_preparation_tests::cancelled_carrier_admission_retains_original_unsplit_input_and_first_error
+          do
+            "$playtest_lib" --exact "$native_test"
+          done
+          RUSTC="$rustc" "$cargo" test --locked --offline -j1 -p ironleaf-playtest-host --features railway-playtest -- \
+            --skip real_hello_take_restore_refusal_cancel_and_first_error_frames \
+            --skip missing_adapter_refuses_before_input_split_and_latches_first_error \
+            --skip controlled_missing_place_excludes_consumption_and_hello_place_survives_cancel \
+            --skip incomplete_carrier_install_refuses_repeatedly_and_keeps_actual_input \
+            --skip cancelled_carrier_admission_retains_original_unsplit_input_and_first_error
           RUSTC="$rustc" "$cargo" build --locked --release --offline -j1 --target x86_64-unknown-linux-gnu -p ironleaf-playtest-host --features railway-playtest --bin ironleaf-railway-playtest
           test "$(du -s -B1 "$CARGO_TARGET_DIR" | cut -f1)" -le 10737418240
           "$rustc" --edition=2024 --test deploy/disposable/expiry_control.rs -o "$STORAGE_OWNED/expiry_control_test"
