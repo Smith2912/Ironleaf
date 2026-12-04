@@ -114,6 +114,11 @@ pub const fn is_region_breakable(state: BlockState) -> bool {
     )
 }
 
+/// Complete valid block state set for disposable Plains region persistence deltas.
+pub const fn is_valid_region_block_state(state: BlockState) -> bool {
+    state.0 == AIR.0 || state.0 == BEDROCK.0 || is_region_breakable(state)
+}
+
 /// Blocks that may be replaced in place during placement in the Plains region.
 pub const fn is_region_replaceable(state: BlockState) -> bool {
     state.0 == SHORT_GRASS.0

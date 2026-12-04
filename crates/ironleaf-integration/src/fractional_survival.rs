@@ -722,6 +722,9 @@ impl FractionalSurvival {
                 error: FractionalRetirementError::ControlledCustodyRequired,
             });
         }
+        if let Err(error) = resources::drain_region_table_for_retirement(&mut self) {
+            return Err(FractionalRetirementFailure { owner: self, error });
+        }
         let resources = match self.resource_snapshot() {
             Ok(value) => value,
             Err(error) => {
@@ -1324,6 +1327,7 @@ impl FractionalSurvival {
                         &mut candidate_inv,
                         &self.inventory_session,
                         &resource.ground,
+                        resource.config,
                         anchor,
                         expected_menu_revision,
                         layout,

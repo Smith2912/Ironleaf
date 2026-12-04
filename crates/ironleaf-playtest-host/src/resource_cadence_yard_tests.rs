@@ -2445,3 +2445,1019 @@ fn normal_region_drops_picks_up_places_dirt_log_and_q_drops_region_items() -> Re
     assert_eq!(final_snap.ledger.spent_wear, 0);
     Ok(())
 }
+
+#[test]
+fn plains_region_checkpoint_persists_world_inventory_wear_table_view_and_ground_items()
+-> Result<(), String> {
+    use ironleaf_integration::normal_region::{
+        AIR, CRAFTING_TABLE, CRAFTING_TABLE_ITEM, DIRT, DIRT_ITEM, GRASS, OAK_LOG, OAK_LOG_ITEM,
+        OAK_PLANKS_ITEM, STICK_ITEM, STONE, WOODEN_PICKAXE_ITEM, region_wire_item_id,
+    };
+    use ironleaf_java::{
+        gameplay_inventory::InventoryStack,
+        menu_lifecycle::{CloseContainer, MenuLifecycleLimits, encode_close_container},
+        play_inventory_request,
+    };
+    use ironleaf_storage::host::region::RegionStore;
+    use ironleaf_wire::primitive::encode_varint;
+
+    fn push_varint(out: &mut Vec<u8>, value: i32) {
+        let (bytes, n) = encode_varint(value);
+        out.extend_from_slice(&bytes[..n]);
+    }
+    fn push_hashed_stack(out: &mut Vec<u8>, stack: Option<InventoryStack>) {
+        let Some(stack) = stack else {
+            out.push(0);
+            return;
+        };
+        out.push(1);
+        push_varint(out, stack.item_id);
+        push_varint(out, i32::from(stack.count));
+        if let Some(damage) = stack.damage {
+            push_varint(out, 1);
+            push_varint(out, 3);
+            out.extend_from_slice(&play_inventory_request::damage_hash(damage).to_be_bytes());
+            push_varint(out, 0);
+        } else {
+            push_varint(out, 0);
+            push_varint(out, 0);
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn click(
+        connection: &mut BoundedConnection<Script>,
+        trace: &Rc<RefCell<Trace>>,
+        container_id: i32,
+        slot: i16,
+        button: i8,
+        mode: i32,
+        changed: &[(i16, Option<InventoryStack>)],
+        carried: Option<InventoryStack>,
+    ) -> Result<(), String> {
+        let state_id = connection.bootstrap().gameplay().inventory_state();
+        let mut payload = Vec::new();
+        push_varint(&mut payload, container_id);
+        push_varint(&mut payload, state_id);
+        payload.extend_from_slice(&slot.to_be_bytes());
+        payload.push(button as u8);
+        push_varint(&mut payload, mode);
+        push_varint(&mut payload, changed.len() as i32);
+        for (idx, stack) in changed {
+            payload.extend_from_slice(&idx.to_be_bytes());
+            push_hashed_stack(&mut payload, *stack);
+        }
+        push_hashed_stack(&mut payload, carried);
+        inject(
+            connection,
+            trace,
+            play_inventory_request::PACKET_ID,
+            &payload,
+            true,
+        )?;
+        Ok(())
+    }
+    fn break_timed(
+        connection: &mut BoundedConnection<Script>,
+        trace: &Rc<RefCell<Trace>>,
+        next_seq: &mut i32,
+        pos: BlockPos,
+        ticks: u32,
+    ) -> Result<(), String> {
+        let start_seq = *next_seq;
+        *next_seq += 1;
+        let start = ServerboundGameplay::Action(gameplay::PlayerAction {
+            action: 0,
+            packed_position: ironleaf_java::packed_position::pack(pos.x, pos.y, pos.z)
+                .map_err(show)?,
+            face: 1,
+            sequence: start_seq,
+        });
+        send(connection, trace, start)?;
+        for _ in 0..ticks {
+            step(connection)?;
+        }
+        let stop_seq = *next_seq;
+        *next_seq += 1;
+        let stop = ServerboundGameplay::Action(gameplay::PlayerAction {
+            action: 3,
+            packed_position: ironleaf_java::packed_position::pack(pos.x, pos.y, pos.z)
+                .map_err(show)?,
+            face: 1,
+            sequence: stop_seq,
+        });
+        send(connection, trace, stop)?;
+        Ok(())
+    }
+    fn stack_wire(item_id: i32, count: u8) -> InventoryStack {
+        InventoryStack {
+            count,
+            item_id,
+            damage: None,
+        }
+    }
+
+    let save_dir =
+        std::env::temp_dir().join(format!("ironleaf-plains-region-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&save_dir);
+    std::fs::create_dir_all(&save_dir).map_err(|e| e.to_string())?;
+
+    let log_wire = region_wire_item_id(OAK_LOG_ITEM).ok_or("log wire id")?;
+    let planks_wire = region_wire_item_id(OAK_PLANKS_ITEM).ok_or("planks wire id")?;
+    let stick_wire = region_wire_item_id(STICK_ITEM).ok_or("stick wire id")?;
+
+    let (mut connection, trace) =
+        ready_normal_region_with(SessionPolicy::Alpha30, YardPolicy::Material64)?;
+    let mut next_seq = 1_i32;
+
+    // 1. Walk to (15.5, py, 6.5) beside the east-seam oak tree and harvest 3 OAK_LOG blocks.
+    for _ in 0..24 {
+        let [px, py, pz] = connection.bootstrap().gameplay().host().position();
+        let dx = (15.5 - px).clamp(-0.25, 0.25);
+        let dz = (6.5 - pz).clamp(-0.25, 0.25);
+        if dx.abs() < 1e-6 && dz.abs() < 1e-6 {
+            break;
+        }
+        send(
+            &mut connection,
+            &trace,
+            ServerboundGameplay::Move(gameplay::Movement {
+                position: Some([px + dx, py, pz + dz]),
+                rotation: None,
+                flags: 1,
+            }),
+        )?;
+        step(&mut connection)?;
+    }
+    let pos_now = connection.bootstrap().gameplay().host().position();
+    let log_base = (14..=18)
+        .flat_map(|x| (4..=12).flat_map(move |z| (54..=66).map(move |y| BlockPos { x, y, z })))
+        .find(|&pos| {
+            let editor = connection.bootstrap().gameplay().host().editor();
+            editor.block(pos) == Ok(OAK_LOG)
+                && editor.block(BlockPos {
+                    y: pos.y - 1,
+                    ..pos
+                }) != Ok(AIR)
+                && editor.block(BlockPos {
+                    y: pos.y + 1,
+                    ..pos
+                }) == Ok(OAK_LOG)
+                && editor.block(BlockPos {
+                    y: pos.y + 2,
+                    ..pos
+                }) == Ok(OAK_LOG)
+                && (f64::from(pos.x) - pos_now[0]).powi(2)
+                    + (f64::from(pos.y) - pos_now[1]).powi(2)
+                    + (f64::from(pos.z) - pos_now[2]).powi(2)
+                    <= 4.0
+        })
+        .ok_or("expected 3-tall OAK_LOG trunk within pickup radius")?;
+    let broken_logs = [
+        log_base,
+        BlockPos {
+            y: log_base.y + 1,
+            ..log_base
+        },
+        BlockPos {
+            y: log_base.y + 2,
+            ..log_base
+        },
+    ];
+    for pos in broken_logs {
+        break_timed(&mut connection, &trace, &mut next_seq, pos, 60)?;
+        assert_eq!(
+            connection.bootstrap().gameplay().host().editor().block(pos),
+            Ok(AIR)
+        );
+        for _ in 0..11 {
+            step(&mut connection)?;
+        }
+    }
+    // Clear the grass block under the trunk, walk into (log_base.x + 0.5, log_base.z + 0.5),
+    // jump to collect the second log, pillar 1 DIRT underneath, and jump to collect the third log.
+    let under_log = BlockPos {
+        y: log_base.y - 1,
+        ..log_base
+    };
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(under_log),
+        Ok(GRASS)
+    );
+    break_timed(&mut connection, &trace, &mut next_seq, under_log, 18)?;
+    for _ in 0..11 {
+        step(&mut connection)?;
+    }
+    for _ in 0..16 {
+        let [px, py, pz] = connection.bootstrap().gameplay().host().position();
+        let dx = (f64::from(log_base.x) + 0.5 - px).clamp(-0.15, 0.15);
+        let dz = (f64::from(log_base.z) + 0.5 - pz).clamp(-0.15, 0.15);
+        if dx.abs() < 1e-6 && dz.abs() < 1e-6 {
+            break;
+        }
+        send(
+            &mut connection,
+            &trace,
+            ServerboundGameplay::Move(gameplay::Movement {
+                position: Some([px + dx, py, pz + dz]),
+                rotation: None,
+                flags: 1,
+            }),
+        )
+        .map_err(|e| format!("step1 into_log move: {e}"))?;
+        step(&mut connection).map_err(|e| format!("step1 into_log step: {e}"))?;
+    }
+    inject(&mut connection, &trace, 0x2b, &[0x10], true)?;
+    for _ in 0..4 {
+        step(&mut connection)?;
+    }
+    inject(&mut connection, &trace, 0x2b, &[0], true)?;
+    let pillar_dirt_slot = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .position(|s| s.is_some_and(|st| st.item() == DIRT_ITEM))
+        .ok_or("expected DIRT_ITEM to pillar")?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(pillar_dirt_slot as i16),
+    )?;
+    let pillar_support = BlockPos {
+        y: under_log.y - 1,
+        ..under_log
+    };
+    let pillar_seq = next_seq;
+    next_seq += 1;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+            hand: 0,
+            sequence: pillar_seq,
+            packed_position: ironleaf_java::packed_position::pack(
+                pillar_support.x,
+                pillar_support.y,
+                pillar_support.z,
+            )
+            .map_err(show)?,
+            face: 1,
+            relative_hit: [0.5, 1.0, 0.5],
+            inside: false,
+            world_border_hit: false,
+        }),
+    )?;
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(under_log),
+        Ok(DIRT)
+    );
+    for _ in 0..10 {
+        step(&mut connection)?;
+    }
+    inject(&mut connection, &trace, 0x2b, &[0x10], true)?;
+    for _ in 0..4 {
+        step(&mut connection)?;
+    }
+    inject(&mut connection, &trace, 0x2b, &[0], true)?;
+    for _ in 0..12 {
+        step(&mut connection)?;
+    }
+    let pos_now = connection.bootstrap().gameplay().host().position();
+    let log_slot = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .position(|s| s.is_some_and(|st| st.item() == OAK_LOG_ITEM && st.count() >= 3))
+        .ok_or_else(|| {
+            format!(
+                "expected >= 3 OAK_LOG_ITEM in hotbar (log_base={log_base:?}, pos={pos_now:?}, ground={:?})",
+                connection.bootstrap().gameplay().host().ground_items()
+            )
+        })?;
+    let collected_logs = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()[log_slot]
+        .ok_or("log_slot")?
+        .count();
+
+    // 2. Break 1 GRASS block beside player to obtain 1 DIRT_ITEM (later Q-dropped as ground item).
+    let player_cell = BlockPos {
+        x: pos_now[0].floor() as i32,
+        y: pos_now[1].floor() as i32,
+        z: pos_now[2].floor() as i32,
+    };
+    let grass_break_pos = [
+        BlockPos {
+            x: player_cell.x + 1,
+            y: player_cell.y - 1,
+            z: player_cell.z,
+        },
+        BlockPos {
+            x: player_cell.x - 1,
+            y: player_cell.y - 1,
+            z: player_cell.z,
+        },
+        BlockPos {
+            x: player_cell.x,
+            y: player_cell.y - 1,
+            z: player_cell.z + 1,
+        },
+    ]
+    .into_iter()
+    .find(|&p| {
+        let editor = connection.bootstrap().gameplay().host().editor();
+        editor.block(p) == Ok(GRASS) && editor.block(BlockPos { y: p.y + 1, ..p }) == Ok(AIR)
+    })
+    .ok_or("expected adjacent exposed GRASS")?;
+    break_timed(&mut connection, &trace, &mut next_seq, grass_break_pos, 18)?;
+    for _ in 0..11 {
+        step(&mut connection)?;
+    }
+
+    // 3. Craft collected OAK_LOG -> OAK_PLANKS -> CRAFTING_TABLE + 4 STICKs in 2x2 inventory.
+    let logs_u8 = u8::try_from(collected_logs).map_err(|_| "logs_u8")?;
+    let expected_planks = logs_u8 * 4;
+    let log_wire_slot = (36 + log_slot) as i16;
+    click(
+        &mut connection,
+        &trace,
+        0,
+        log_wire_slot,
+        0,
+        0,
+        &[(log_wire_slot, None)],
+        Some(stack_wire(log_wire, logs_u8)),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        0,
+        1,
+        0,
+        0,
+        &[(1, Some(stack_wire(log_wire, logs_u8)))],
+        None,
+    )?;
+    for _ in 0..collected_logs {
+        click(&mut connection, &trace, 0, 0, 0, 1, &[], None)?;
+    }
+    let planks_slot = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .position(|s| {
+            s.is_some_and(|st| {
+                st.item() == OAK_PLANKS_ITEM && st.count() == u32::from(expected_planks)
+            })
+        })
+        .ok_or("expected crafted OAK_PLANKS_ITEM")?;
+    let planks_inv_wire = (36 + planks_slot) as i16;
+    click(
+        &mut connection,
+        &trace,
+        0,
+        planks_inv_wire,
+        0,
+        0,
+        &[(planks_inv_wire, None)],
+        Some(stack_wire(planks_wire, expected_planks)),
+    )?;
+    for (idx, craft_slot) in [1_i16, 2, 3, 4].into_iter().enumerate() {
+        let left = expected_planks - 1 - idx as u8;
+        click(
+            &mut connection,
+            &trace,
+            0,
+            craft_slot,
+            1,
+            0,
+            &[(craft_slot, Some(stack_wire(planks_wire, 1)))],
+            Some(stack_wire(planks_wire, left)),
+        )?;
+    }
+    let mut rem_planks = expected_planks - 4;
+    click(
+        &mut connection,
+        &trace,
+        0,
+        planks_inv_wire,
+        0,
+        0,
+        &[(planks_inv_wire, Some(stack_wire(planks_wire, rem_planks)))],
+        None,
+    )?;
+    click(&mut connection, &trace, 0, 0, 0, 1, &[], None)?;
+    click(
+        &mut connection,
+        &trace,
+        0,
+        planks_inv_wire,
+        0,
+        0,
+        &[(planks_inv_wire, None)],
+        Some(stack_wire(planks_wire, rem_planks)),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        0,
+        1,
+        1,
+        0,
+        &[(1, Some(stack_wire(planks_wire, 1)))],
+        Some(stack_wire(planks_wire, rem_planks - 1)),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        0,
+        3,
+        1,
+        0,
+        &[(3, Some(stack_wire(planks_wire, 1)))],
+        Some(stack_wire(planks_wire, rem_planks - 2)),
+    )?;
+    rem_planks -= 2;
+    click(
+        &mut connection,
+        &trace,
+        0,
+        planks_inv_wire,
+        0,
+        0,
+        &[(planks_inv_wire, Some(stack_wire(planks_wire, rem_planks)))],
+        None,
+    )?;
+    click(&mut connection, &trace, 0, 0, 0, 1, &[], None)?;
+
+    // 4. Place CRAFTING_TABLE in the world beside the player.
+    let table_slot = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .position(|s| s.is_some_and(|st| st.item() == CRAFTING_TABLE_ITEM))
+        .ok_or("expected CRAFTING_TABLE_ITEM")?;
+    let table_support = (-1..=1)
+        .flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)))
+        .filter(|&(dx, dz)| (dx, dz) != (0, 0))
+        .map(|(dx, dz)| BlockPos {
+            x: player_cell.x + dx,
+            y: player_cell.y - 1,
+            z: player_cell.z + dz,
+        })
+        .find(|&p| {
+            let above = BlockPos { y: p.y + 1, ..p };
+            let editor = connection.bootstrap().gameplay().host().editor();
+            p != grass_break_pos && editor.block(p) == Ok(GRASS) && editor.block(above) == Ok(AIR)
+        })
+        .ok_or("expected adjacent grass support for crafting table")?;
+    let table_pos = BlockPos {
+        y: table_support.y + 1,
+        ..table_support
+    };
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(table_slot as i16),
+    )?;
+    let place_table_seq = next_seq;
+    next_seq += 1;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+            hand: 0,
+            sequence: place_table_seq,
+            packed_position: ironleaf_java::packed_position::pack(
+                table_support.x,
+                table_support.y,
+                table_support.z,
+            )
+            .map_err(show)?,
+            face: 1,
+            relative_hit: [0.5, 1.0, 0.5],
+            inside: false,
+            world_border_hit: false,
+        }),
+    )?;
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(table_pos),
+        Ok(CRAFTING_TABLE)
+    );
+
+    // 5. Open 3x3 CRAFTING_TABLE, craft WOODEN_PICKAXE, then close table.
+    let open_table_seq = next_seq;
+    next_seq += 1;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+            hand: 0,
+            sequence: open_table_seq,
+            packed_position: ironleaf_java::packed_position::pack(
+                table_pos.x,
+                table_pos.y,
+                table_pos.z,
+            )
+            .map_err(show)?,
+            face: 1,
+            relative_hit: [0.5, 1.0, 0.5],
+            inside: false,
+            world_border_hit: false,
+        }),
+    )?;
+    let stick_slot = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .position(|s| s.is_some_and(|st| st.item() == STICK_ITEM && st.count() == 4))
+        .ok_or("expected 4 STICK_ITEM")?;
+    let planks_table_wire = (37 + planks_slot) as i16;
+    let stick_table_wire = (37 + stick_slot) as i16;
+    click(
+        &mut connection,
+        &trace,
+        1,
+        planks_table_wire,
+        0,
+        0,
+        &[(planks_table_wire, None)],
+        Some(stack_wire(planks_wire, rem_planks)),
+    )?;
+    for (idx, gslot) in [1_i16, 2, 3].into_iter().enumerate() {
+        let left = rem_planks - 1 - idx as u8;
+        click(
+            &mut connection,
+            &trace,
+            1,
+            gslot,
+            1,
+            0,
+            &[(gslot, Some(stack_wire(planks_wire, 1)))],
+            Some(stack_wire(planks_wire, left)),
+        )?;
+    }
+    let planks_after_pick = rem_planks - 3;
+    click(
+        &mut connection,
+        &trace,
+        1,
+        planks_table_wire,
+        0,
+        0,
+        &[(
+            planks_table_wire,
+            Some(stack_wire(planks_wire, planks_after_pick)),
+        )],
+        None,
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        1,
+        stick_table_wire,
+        0,
+        0,
+        &[(stick_table_wire, None)],
+        Some(stack_wire(stick_wire, 4)),
+    )?;
+    for (idx, gslot) in [5_i16, 8].into_iter().enumerate() {
+        let left = 3 - idx as u8;
+        click(
+            &mut connection,
+            &trace,
+            1,
+            gslot,
+            1,
+            0,
+            &[(gslot, Some(stack_wire(stick_wire, 1)))],
+            Some(stack_wire(stick_wire, left)),
+        )?;
+    }
+    click(
+        &mut connection,
+        &trace,
+        1,
+        stick_table_wire,
+        0,
+        0,
+        &[(stick_table_wire, Some(stack_wire(stick_wire, 2)))],
+        None,
+    )?;
+    click(&mut connection, &trace, 1, 0, 0, 1, &[], None)?;
+    let close_payload = encode_close_container(
+        CloseContainer { container_id: 1 },
+        MenuLifecycleLimits {
+            maximum_payload_bytes: 512,
+        },
+    )
+    .map_err(show)?;
+    inject(&mut connection, &trace, 0x13, &close_payload, true)?;
+
+    // 6. Break through DIRT at grass_break_pos column to STONE, then mine STONE once with WOODEN_PICKAXE.
+    let pick_slot = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .position(|s| s.is_some_and(|st| st.item() == WOODEN_PICKAXE_ITEM))
+        .ok_or("expected WOODEN_PICKAXE_ITEM")?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(pick_slot as i16),
+    )?;
+    let stone_col = (-2..=2)
+        .flat_map(|dx| (-2..=2).map(move |dz| (player_cell.x + dx, player_cell.z + dz)))
+        .find_map(|(sx, sz)| {
+            (1..=4).find_map(|depth| {
+                let candidate = BlockPos {
+                    x: sx,
+                    y: player_cell.y - depth,
+                    z: sz,
+                };
+                (connection
+                    .bootstrap()
+                    .gameplay()
+                    .host()
+                    .editor()
+                    .block(candidate)
+                    == Ok(STONE)
+                    && (0..depth).all(|above| {
+                        matches!(
+                            connection
+                                .bootstrap()
+                                .gameplay()
+                                .host()
+                                .editor()
+                                .block(BlockPos {
+                                    x: sx,
+                                    y: player_cell.y - above,
+                                    z: sz,
+                                }),
+                            Ok(AIR | GRASS | DIRT)
+                        )
+                    }))
+                .then_some((sx, sz, candidate))
+            })
+        })
+        .ok_or("expected shallow STONE column within reach")?;
+    let (sx, sz, stone_pos) = stone_col;
+    for y in ((stone_pos.y + 1)..=player_cell.y).rev() {
+        let cell = BlockPos { x: sx, y, z: sz };
+        let state = connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(cell)
+            .map_err(show)?;
+        if state == GRASS || state == DIRT {
+            break_timed(&mut connection, &trace, &mut next_seq, cell, 18)?;
+            assert_eq!(
+                connection
+                    .bootstrap()
+                    .gameplay()
+                    .host()
+                    .editor()
+                    .block(cell),
+                Ok(AIR)
+            );
+        }
+    }
+    break_timed(&mut connection, &trace, &mut next_seq, stone_pos, 50)?;
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(stone_pos),
+        Ok(AIR)
+    );
+    assert_eq!(
+        connection
+            .bootstrap()
+            .gameplay()
+            .host()
+            .resource_wear_totals(),
+        Some((59, 0))
+    );
+
+    // 7. Q-drop 1 DIRT_ITEM (stays on ground since we do not advance 40 ticks).
+    let dirt_slot = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .position(|s| s.is_some_and(|st| st.item() == DIRT_ITEM))
+        .ok_or("expected DIRT_ITEM to drop")?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(dirt_slot as i16),
+    )?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::Action(gameplay::PlayerAction {
+            action: 5,
+            packed_position: 0,
+            face: 0,
+            sequence: 0,
+        }),
+    )?;
+
+    // 8. Re-select pickaxe slot, rotate player view, then open 3x3 table and leave 1 STICK_ITEM in grid slot 1!
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::SelectedSlot(pick_slot as i16),
+    )?;
+    let expected_rotation = [42.5_f32, -12.0_f32];
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::Move(gameplay::Movement {
+            position: None,
+            rotation: Some(expected_rotation),
+            flags: 1,
+        }),
+    )?;
+    send(
+        &mut connection,
+        &trace,
+        ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+            hand: 0,
+            sequence: next_seq,
+            packed_position: ironleaf_java::packed_position::pack(
+                table_pos.x,
+                table_pos.y,
+                table_pos.z,
+            )
+            .map_err(show)?,
+            face: 1,
+            relative_hit: [0.5, 1.0, 0.5],
+            inside: false,
+            world_border_hit: false,
+        }),
+    )?;
+    let (reopened_cid, _, _) = connection
+        .bootstrap()
+        .gameplay()
+        .host()
+        .region_table()
+        .ok_or("reopened region_table")?;
+    click(
+        &mut connection,
+        &trace,
+        reopened_cid,
+        stick_table_wire,
+        0,
+        0,
+        &[(stick_table_wire, None)],
+        Some(stack_wire(stick_wire, 2)),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        reopened_cid,
+        1,
+        1,
+        0,
+        &[(1, Some(stack_wire(stick_wire, 1)))],
+        Some(stack_wire(stick_wire, 1)),
+    )?;
+    click(
+        &mut connection,
+        &trace,
+        reopened_cid,
+        stick_table_wire,
+        0,
+        0,
+        &[(stick_table_wire, Some(stack_wire(stick_wire, 1)))],
+        None,
+    )?;
+
+    // 9. Retire closed session -> extract parts -> capture RegionCheckpointV1 -> atomic RegionStore::commit.
+    let closed = connection.detach_closed();
+    let (parts, selected_slot, rotation, wear_totals) =
+        closed.into_region_parts().map_err(|e| format!("{e:?}"))?;
+    assert_eq!(selected_slot, pick_slot as u8);
+    assert_eq!(rotation, expected_rotation);
+    assert_eq!(wear_totals, (59, 0));
+    let expected_wear = parts.actor.inventory.slots()[pick_slot]
+        .and_then(|s| s.wear())
+        .ok_or("expected worn wooden pickaxe")?;
+    assert!(expected_wear.damage() >= 1);
+    let expected_spent_wear = parts
+        .resources
+        .as_ref()
+        .ok_or("resources")?
+        .ledger
+        .spent_wear;
+    assert_eq!(expected_spent_wear, u64::from(expected_wear.damage()));
+    let expected_ground_len = parts
+        .resources
+        .as_ref()
+        .ok_or("resources")?
+        .ground
+        .entries
+        .len();
+    assert!(expected_ground_len >= 1);
+
+    let player_uuid = [0xAB; 16];
+    let saved_generation = {
+        let (mut store, existing) = RegionStore::open_or_init(&save_dir).map_err(show)?;
+        assert!(existing.is_none());
+        let next_gen = store.next_generation().map_err(show)?;
+        assert_eq!(next_gen, 1);
+        let checkpoint = crate::assembly::capture_region_checkpoint(
+            next_gen,
+            player_uuid,
+            &parts,
+            selected_slot,
+            rotation,
+            wear_totals,
+        )?;
+        store.commit(&checkpoint).map_err(show)?
+    };
+    assert_eq!(saved_generation, 1);
+
+    // 10. Reopen RegionStore in a fresh process/worker lifecycle and assemble from saved checkpoint.
+    let (mut store2, loaded) = RegionStore::open_or_init(&save_dir).map_err(show)?;
+    let loaded = loaded.ok_or("expected saved RegionCheckpointV1 on reopen")?;
+    assert_eq!(loaded.generation, 1);
+    assert_eq!(loaded.player_uuid, player_uuid);
+
+    let (exchange2, bootstrap2) = crate::assembly::assemble_normal_region_from_checkpoint(
+        &loaded,
+        SessionPolicy::Alpha30,
+        YardPolicy::Material64,
+    )?;
+    assert_eq!(bootstrap2.policy(), SessionPolicy::Alpha30);
+    assert_eq!(bootstrap2.gameplay().selected_slot(), pick_slot as u8);
+    assert_eq!(bootstrap2.gameplay().rotation(), expected_rotation);
+    {
+        let host2 = bootstrap2.gameplay().host();
+        assert_eq!(host2.editor().block(table_pos), Ok(CRAFTING_TABLE));
+        assert_eq!(host2.editor().block(stone_pos), Ok(AIR));
+        for pos in broken_logs {
+            assert_eq!(host2.editor().block(pos), Ok(AIR));
+        }
+        let actor2 = host2.actor().map_err(show)?;
+        assert_eq!(actor2.inventory.max_count(), 64);
+        assert_eq!(
+            actor2.inventory.slots()[pick_slot].and_then(|s| s.wear()),
+            Some(expected_wear)
+        );
+        // Both sticks (1 left in slot + 1 drained from open 3x3 crafting table) are preserved!
+        let total_sticks: u32 = actor2
+            .inventory
+            .slots()
+            .iter()
+            .flatten()
+            .filter(|s| s.item() == STICK_ITEM)
+            .map(|s| s.count())
+            .sum();
+        assert_eq!(total_sticks, 2);
+        assert_eq!(host2.ground_items().len(), expected_ground_len);
+        assert_eq!(host2.resource_wear_totals(), Some((59, 0)));
+        assert_eq!(
+            host2
+                .resource_snapshot()
+                .map_err(show)?
+                .ok_or("snap2")?
+                .ledger
+                .spent_wear,
+            expected_spent_wear
+        );
+    }
+
+    // 11. Pump restored session through KnownPacks -> Finish -> TeleportAccept -> ClientLoaded -> Play,
+    //     commit generation 2 cleanly, and verify atomic generation increment.
+    let trace2 = Rc::new(RefCell::new(Trace {
+        cap: 4096,
+        ..Trace::default()
+    }));
+    let mut conn2 = BoundedConnection::new_bounded(
+        Script(trace2.clone()),
+        exchange2,
+        bootstrap2,
+        Instant::now()
+            + Duration::from_secs(SessionPolicy::Alpha30.whole_seconds().saturating_sub(1)),
+    )
+    .map_err(show)?;
+    pump(&mut conn2).map_err(|e| format!("conn2 pump: {e}"))?;
+    inject(
+        &mut conn2,
+        &trace2,
+        7,
+        b"\x01\x09minecraft\x04core\x0426.3",
+        true,
+    )
+    .map_err(|e| format!("conn2 known_packs: {e}"))?;
+    inject(&mut conn2, &trace2, 3, &[], true).map_err(|e| format!("conn2 finish: {e}"))?;
+    let pending2 = conn2
+        .bootstrap()
+        .gameplay()
+        .pending_teleport()
+        .ok_or("resumed initial teleport")?;
+    let ack2 = teleport::encode_accept(
+        TeleportAccept {
+            id: pending2.id(),
+            position: pending2.position(),
+            yaw: expected_rotation[0],
+            pitch: expected_rotation[1],
+        },
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    inject(&mut conn2, &trace2, 0, ack2.as_bytes(), true).map_err(|e| format!("conn2 ack: {e}"))?;
+    inject(&mut conn2, &trace2, 0x2c, &[], true).map_err(|e| format!("conn2 loaded: {e}"))?;
+    for _ in 0..9 {
+        if conn2.bootstrap().batch_received() {
+            break;
+        }
+        inject(&mut conn2, &trace2, 0x0b, &1_f32.to_be_bytes(), true)
+            .map_err(|e| format!("conn2 batch: {e}"))?;
+    }
+    assert!(conn2.bootstrap().ready_for_actions());
+    step(&mut conn2).map_err(|e| format!("conn2 step: {e}"))?;
+    assert!(conn2.observation().play_started);
+    assert_eq!(
+        conn2.bootstrap().gameplay().selected_slot(),
+        pick_slot as u8
+    );
+
+    let closed2 = conn2.detach_closed();
+    let (parts2, sel2, rot2, wear2) = closed2.into_region_parts().map_err(|e| format!("{e:?}"))?;
+    let next_gen2 = store2.next_generation().map_err(show)?;
+    assert_eq!(next_gen2, 2);
+    let checkpoint2 = crate::assembly::capture_region_checkpoint(
+        next_gen2,
+        player_uuid,
+        &parts2,
+        sel2,
+        rot2,
+        wear2,
+    )?;
+    assert_eq!(store2.commit(&checkpoint2).map_err(show)?, 2);
+    drop(store2);
+    let _ = std::fs::remove_dir_all(&save_dir);
+    Ok(())
+}

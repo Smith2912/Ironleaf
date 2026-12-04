@@ -15,14 +15,14 @@ use ironleaf_sim::{
     player_motion::MotionProfile,
 };
 
-fn tool() -> ToolProjection {
+pub(super) fn tool() -> ToolProjection {
     ToolProjection {
         item: ItemId(24),
         item_id: ToolProjection::STONE_PICKAXE_26_3_ITEM_ID,
         durability: 131,
     }
 }
-fn yard_mapping() -> GameplayMapping {
+pub(super) fn yard_mapping() -> GameplayMapping {
     GameplayMapping {
         fill_id: 14,
         item_id: 62,
@@ -161,7 +161,8 @@ pub(super) fn stage_resource_yard_with_mode(
             .map_err(show)?;
     }
     parts.actor.inventory = inventory;
-    let ground = GroundItems::new(16, 128).map_err(show)?;
+    let ground = GroundItems::new(config.maximum_ground_items(), config.maximum_ground_units())
+        .map_err(show)?;
     let ledger = MiningResources::fresh(
         config.profile(),
         ResourceView {

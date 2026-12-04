@@ -402,6 +402,11 @@ impl MenuWireDeclaration {
         .map_err(|_| GameplaySliceError::Mapping)
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RestoredPlayerView {
+    pub selected: u8,
+    pub rotation: [f32; 2],
+}
 #[derive(Debug)]
 struct ControlledProtocol {
     binding: ControlledMenuBinding,
@@ -412,6 +417,7 @@ struct BuildControlled {
     controlled: Option<ControlledProtocol>,
     recovery_open: Option<ironleaf_integration::peer_inventory::RecoveryOpen>,
     player_entity: i32,
+    restored_view: Option<RestoredPlayerView>,
 }
 /// Internal construction refusal retains the exact authority. No public
 /// authority extraction or release is provided by this stage.
@@ -660,6 +666,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 }),
                 recovery_open,
                 player_entity,
+                restored_view: None,
             },
         )
     }
@@ -769,6 +776,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 controlled: None,
                 recovery_open: None,
                 player_entity: 1,
+                restored_view: None,
             },
         )
     }
@@ -805,8 +813,19 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             controlled,
             recovery_open,
             player_entity,
+            restored_view,
         } = configuration;
         let prepared = (|| -> Result<PeerProtocol, GameplaySliceError> {
+            if let Some(view) = restored_view {
+                let [yaw, pitch] = view.rotation;
+                if view.selected >= 9
+                    || !yaw.is_finite()
+                    || !pitch.is_finite()
+                    || !(-90.0..=90.0).contains(&pitch)
+                {
+                    return Err(GameplaySliceError::Mapping);
+                }
+            }
             Self::validate_mapping(&host, mapping)?;
             let initialization =
                 ironleaf_integration::peer_inventory::HostPeerInitialization::reserve(
@@ -865,6 +884,24 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         } else {
             0.0
         };
+        let (rotation, selected) = match restored_view {
+            Some(view) => (view.rotation, view.selected),
+            None => ([initial_yaw, 0.0], 0),
+        };
+        let mut sequence = mining.map_or_else(
+            || ActionTracking::Legacy(ActionSequence::new()),
+            ActionTracking::Resource,
+        );
+        if let Some(view) = restored_view
+            && let Err(error) = sequence
+                .select(view.selected)
+                .map_err(|_| GameplaySliceError::Unsupported)
+        {
+            return Err(GameplayBuildFailure {
+                authority: host,
+                error,
+            });
+        }
         let owner = Self {
             host,
             controlled,
@@ -873,17 +910,14 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             tool,
             visible: ironleaf_integration::peer_inventory::VisibleItems::new(player_entity),
             limits,
-            sequence: mining.map_or_else(
-                || ActionTracking::Legacy(ActionSequence::new()),
-                ActionTracking::Resource,
-            ),
+            sequence,
             teleport: TeleportPending::new(),
             last_movement_refusal: None,
             last_mining_action: None,
             mining_actions: 0,
-            rotation: [initial_yaw, 0.0],
+            rotation,
             flags: 0,
-            selected: 0,
+            selected,
             peer,
             close_pending: false,
             inputs: 0,
@@ -1048,6 +1082,18 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     }
     pub fn selected(&self) -> u8 {
         self.selected
+    }
+    pub fn selected_slot(&self) -> u8 {
+        self.selected
+    }
+    pub(crate) fn queue_selected_slot(&mut self) -> Result<(), GameplaySliceError> {
+        self.host.check_mutation().map_err(authority_motion)?;
+        let publication = self
+            .peer
+            .prepare_selected(self.selected, self.limits.inventory)
+            .map_err(publication_error)?;
+        publication.publish();
+        Ok(())
     }
     pub fn inventory_state(&self) -> i32 {
         self.peer.inventory_state()

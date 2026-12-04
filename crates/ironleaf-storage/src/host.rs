@@ -3,6 +3,7 @@
 mod checkpoint_io;
 pub mod observation;
 pub mod playable;
+pub mod region;
 pub mod shared_alpha;
 pub mod survival;
 
@@ -474,14 +475,14 @@ fn check_file_bound(metadata: &fs::Metadata, maximum_file_bytes: usize) -> Resul
 }
 
 #[cfg(unix)]
-fn directory_durability(root: &Path) -> Durability {
+pub(super) fn directory_durability(root: &Path) -> Durability {
     match File::open(root).and_then(|directory| directory.sync_all()) {
         Ok(()) => Durability::FileAndDirectorySynced,
         Err(_) => Durability::DirectoryUnconfirmed,
     }
 }
 #[cfg(not(unix))]
-fn directory_durability(_root: &Path) -> Durability {
+pub(super) fn directory_durability(_root: &Path) -> Durability {
     Durability::DirectoryUnconfirmed
 }
 

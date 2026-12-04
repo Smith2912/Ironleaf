@@ -344,6 +344,18 @@ impl MiningResources {
         }
         let issued_wear = multiply(snapshot.tool_budget, u64::from(profile.tool_durability))?;
         let broken_wear = multiply(snapshot.broken_tools, u64::from(profile.tool_durability))?;
+        Self::restore_with_wear(profile, snapshot, issued_wear, broken_wear, view)
+    }
+    pub fn restore_with_wear(
+        profile: MiningResourceProfile,
+        snapshot: &MiningResourceSnapshot,
+        issued_wear: u64,
+        broken_wear: u64,
+        view: ResourceView<'_>,
+    ) -> Result<Self, MiningResourceError> {
+        if snapshot.profile != profile {
+            return Err(MiningResourceError::ProfileMismatch);
+        }
         let actual = actual_with_table(profile, view, &[])?;
         validate_actual(*snapshot, issued_wear, broken_wear, actual)?;
         Ok(Self {
@@ -351,6 +363,12 @@ impl MiningResources {
             issued_wear,
             broken_wear,
         })
+    }
+    pub fn issued_wear(&self) -> u64 {
+        self.issued_wear
+    }
+    pub fn broken_wear(&self) -> u64 {
+        self.broken_wear
     }
     pub fn snapshot(&self) -> MiningResourceSnapshot {
         self.snapshot

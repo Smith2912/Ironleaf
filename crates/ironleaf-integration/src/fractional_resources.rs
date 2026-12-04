@@ -157,11 +157,19 @@ impl ResourceModeConfig {
     pub fn harvest(self) -> HarvestPolicy {
         self.harvest
     }
+    pub fn maximum_ground_items(self) -> usize {
+        self.maximum_ground_items
+    }
+    pub fn maximum_ground_units(self) -> u64 {
+        self.maximum_ground_units
+    }
 
     /// Use the expanded staging allowance only with its disposable editor.
     pub fn for_full_depth_region(mut self, editor: &ChunkEditor) -> Self {
         if editor.entry_ceiling() == crate::edit_owner::FULL_DEPTH_REGION_ENTRIES {
             self.harvest.maximum_staged_entries = editor.entry_ceiling();
+            self.maximum_ground_items = 64;
+            self.maximum_ground_units = 2048;
         }
         self
     }
@@ -367,6 +375,35 @@ impl FractionalSurvival {
         config: ResourceModeConfig,
         motion: Option<(MotionProfile, u64)>,
     ) -> Result<Self, FractionalError> {
+        Self::restore_resource_mode_inner(parts, context, config, motion, None)
+    }
+
+    /// Restore full disposable-region session custody with explicit issued/broken
+    /// wear totals for wooden/stone survival tools.
+    pub fn restore_region_resource_mode(
+        parts: FractionalSessionParts,
+        context: FlatContext,
+        config: ResourceModeConfig,
+        motion: Option<(MotionProfile, u64)>,
+        issued_wear: u64,
+        broken_wear: u64,
+    ) -> Result<Self, FractionalError> {
+        Self::restore_resource_mode_inner(
+            parts,
+            context,
+            config,
+            motion,
+            Some((issued_wear, broken_wear)),
+        )
+    }
+
+    fn restore_resource_mode_inner(
+        parts: FractionalSessionParts,
+        context: FlatContext,
+        config: ResourceModeConfig,
+        motion: Option<(MotionProfile, u64)>,
+        wear: Option<(u64, u64)>,
+    ) -> Result<Self, FractionalError> {
         if config.harvest.maximum_staged_entries > parts.editor.entry_ceiling() {
             return Err(FractionalError::InvalidStarter);
         }
@@ -374,16 +411,27 @@ impl FractionalSurvival {
             .resources
             .as_ref()
             .ok_or(FractionalError::ResourceModeRequired)?;
-        let (ground, ledger) = saved
-            .restore_owners(
+        let (ground, ledger) = match wear {
+            None => saved.restore_owners(
                 &parts.editor,
                 &parts.actor.inventory,
                 parts.cursor.cursor(),
                 config.profile,
                 config.maximum_ground_items,
                 config.maximum_ground_units,
-            )
-            .map_err(FractionalError::ResourceCustody)?;
+            ),
+            Some((issued_wear, broken_wear)) => saved.restore_owners_with_wear(
+                &parts.editor,
+                &parts.actor.inventory,
+                parts.cursor.cursor(),
+                config.profile,
+                config.maximum_ground_items,
+                config.maximum_ground_units,
+                issued_wear,
+                broken_wear,
+            ),
+        }
+        .map_err(FractionalError::ResourceCustody)?;
         if parts.motion.is_some() && motion.is_none() {
             return Err(FractionalError::Unsupported);
         }
@@ -425,6 +473,11 @@ impl FractionalSurvival {
     }
     pub fn resource_config(&self) -> Option<ResourceModeConfig> {
         self.resources.as_ref().map(|value| value.config)
+    }
+    pub fn resource_wear_totals(&self) -> Option<(u64, u64)> {
+        self.resources
+            .as_ref()
+            .map(|value| (value.ledger.issued_wear(), value.ledger.broken_wear()))
     }
     pub fn resource_tick(&self) -> Option<u64> {
         self.resources.as_ref().map(|value| value.ground.tick())
@@ -1078,6 +1131,7 @@ impl FractionalSurvival {
             &mut candidate_inv,
             &self.inventory_session,
             &resource.ground,
+            resource.config,
             anchor,
             menu_rev,
             layout,
@@ -1125,7 +1179,7 @@ impl FractionalSurvival {
             .map_err(FractionalError::Actor)?
             .inventory
             .clone();
-        let mut next_ground = clone_ground(&resource.ground)?;
+        let mut next_ground = clone_ground(&resource.ground, resource.config)?;
         let mut dropped = Vec::new();
         if let Some(carried) = self.inventory_session.cursor() {
             return_or_spill_stack(
@@ -1254,7 +1308,7 @@ impl FractionalSurvival {
 
         if request.slot == -999 && matches!(request.mode, 0 | 1) && matches!(request.button, 0 | 1)
         {
-            let mut ground = clone_ground(&resource.ground)?;
+            let mut ground = clone_ground(&resource.ground, resource.config)?;
             if let Some(carried) = candidate_session.cursor() {
                 let amount = if request.button == 0 {
                     carried.count()
@@ -1329,7 +1383,7 @@ impl FractionalSurvival {
             if request.mode == 4 && matches!(request.button, 0 | 1) {
                 let mut logical = build_logical_table_inventory(&candidate_inv, &candidate_table)?;
                 let layout = region_table_layout()?;
-                let mut ground = clone_ground(&resource.ground)?;
+                let mut ground = clone_ground(&resource.ground, resource.config)?;
                 if let Some(stack) = logical.slots()[logical_slot] {
                     let count = if request.button == 1 {
                         stack.count()
@@ -1770,9 +1824,17 @@ fn apply_region_craft_take(
     Ok(())
 }
 
-fn clone_ground(ground: &GroundItems) -> Result<GroundItems, FractionalError> {
+fn clone_ground(
+    ground: &GroundItems,
+    config: ResourceModeConfig,
+) -> Result<GroundItems, FractionalError> {
     let snap = ground.try_snapshot().map_err(FractionalError::Ground)?;
-    GroundItems::from_snapshot(&snap, 64, 1024).map_err(FractionalError::Ground)
+    GroundItems::from_snapshot(
+        &snap,
+        config.maximum_ground_items,
+        config.maximum_ground_units,
+    )
+    .map_err(FractionalError::Ground)
 }
 
 fn return_or_spill_stack(
@@ -1838,11 +1900,12 @@ pub(super) fn spill_player_close(
     inv: &mut Inventory,
     session: &InventorySession,
     ground: &GroundItems,
+    config: ResourceModeConfig,
     anchor: BlockPos,
     menu_rev: u64,
     layout: InventoryLayout,
 ) -> Result<(InventorySession, GroundItems, Vec<GroundItem>), FractionalError> {
-    let mut next_ground = clone_ground(ground)?;
+    let mut next_ground = clone_ground(ground, config)?;
     let mut dropped = Vec::new();
     if let Some(carried) = session.cursor() {
         return_or_spill_stack(inv, carried, &mut next_ground, anchor, &mut dropped)?;
@@ -1856,6 +1919,107 @@ pub(super) fn spill_player_close(
     }
     let next_session = advance_cleared_session(session, menu_rev)?;
     Ok((next_session, next_ground, dropped))
+}
+
+pub(super) fn drain_region_table_for_retirement(
+    owner: &mut FractionalSurvival,
+) -> Result<(), FractionalRetirementError> {
+    if owner.region_table().is_none() {
+        return Ok(());
+    }
+    let anchor = owner.cell(owner.position).map_err(|_| {
+        FractionalRetirementError::ResourceSnapshot(ResourceCustodyError::Ledger(
+            crate::mining_resources::MiningResourceError::InventoryShape,
+        ))
+    })?;
+    let actor_view = owner.actor().map_err(FractionalRetirementError::Actor)?;
+    let actor_rev = actor_view.revision;
+    let mut candidate_inv = actor_view.inventory.clone();
+    let menu_rev = owner.inventory_session.revision();
+    let mut candidate_session = owner.inventory_session.clone();
+    let resource = owner
+        .resources
+        .as_ref()
+        .ok_or(FractionalRetirementError::ResourceCustodyRequired)?;
+    let table = resource
+        .region_table
+        .as_ref()
+        .ok_or(FractionalRetirementError::ResourceCustodyRequired)?;
+    let mut next_ground = GroundItems::from_snapshot(
+        &resource.ground.try_snapshot().map_err(|e| {
+            FractionalRetirementError::ResourceSnapshot(ResourceCustodyError::Ground(e))
+        })?,
+        resource.config.maximum_ground_items,
+        resource.config.maximum_ground_units,
+    )
+    .map_err(|e| FractionalRetirementError::ResourceSnapshot(ResourceCustodyError::Ground(e)))?;
+    let mut dropped = Vec::new();
+    for stack in table.cells.cells().iter().copied().flatten() {
+        return_or_spill_stack(
+            &mut candidate_inv,
+            stack,
+            &mut next_ground,
+            anchor,
+            &mut dropped,
+        )
+        .map_err(|e| match e {
+            FractionalError::Ground(g) => {
+                FractionalRetirementError::ResourceSnapshot(ResourceCustodyError::Ground(g))
+            }
+            FractionalError::Actor(a) => FractionalRetirementError::Actor(a),
+            _ => FractionalRetirementError::ResourceSnapshot(ResourceCustodyError::Ledger(
+                crate::mining_resources::MiningResourceError::InventoryShape,
+            )),
+        })?;
+    }
+    candidate_session.advance_revision(menu_rev).map_err(|_| {
+        FractionalRetirementError::Actor(ActorError::Inventory(
+            ironleaf_sim::inventory::InventoryError::AllocationCapacity,
+        ))
+    })?;
+    let slot_count = owner.inventory_layout.slot_count();
+    let prepared_actor = owner
+        .actors
+        .prepare_replacement(
+            owner.handle,
+            actor_rev,
+            &mut owner.inventory_session,
+            menu_rev,
+            candidate_inv,
+            candidate_session,
+            slot_count,
+        )
+        .map_err(|e| match e {
+            ActorInventoryError::Actor(a) => FractionalRetirementError::Actor(a),
+            ActorInventoryError::Transaction(_) => FractionalRetirementError::Actor(
+                ActorError::Inventory(ironleaf_sim::inventory::InventoryError::AllocationCapacity),
+            ),
+        })?;
+    let resource = owner
+        .resources
+        .as_mut()
+        .ok_or(FractionalRetirementError::ResourceCustodyRequired)?;
+    let prepared_ledger = resource
+        .ledger
+        .prepare_transition_with_table(
+            resource.ledger.revision(),
+            ResourceEffect::Conserve,
+            ResourceView {
+                editor: &owner.editor,
+                inventory: prepared_actor.inventory(),
+                cursor: prepared_actor.cursor(),
+                ground: next_ground.items(),
+            },
+            &[],
+        )
+        .map_err(|e| {
+            FractionalRetirementError::ResourceSnapshot(ResourceCustodyError::Ledger(e))
+        })?;
+    prepared_actor.commit();
+    prepared_ledger.commit();
+    resource.ground = next_ground;
+    resource.region_table = None;
+    Ok(())
 }
 
 fn region_table_layout() -> Result<InventoryLayout, FractionalError> {

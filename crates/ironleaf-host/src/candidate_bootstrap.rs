@@ -168,7 +168,10 @@ enum BootstrapMode {
     Ground,
     Motion,
     ResourceHandMotion,
-    ResourceMotion(crate::gameplay_slice::ToolProjection),
+    ResourceMotion(
+        crate::gameplay_slice::ToolProjection,
+        Option<crate::gameplay_slice::RestoredPlayerView>,
+    ),
 }
 impl CandidateBootstrap {
     pub fn new_resource_motion(
@@ -179,13 +182,24 @@ impl CandidateBootstrap {
         limits: BootstrapLimits,
         credits: &mut ProjectionCredits,
     ) -> Result<Self, BootstrapError> {
+        Self::new_resource_motion_with_view(host, mapping, tool, spec, limits, credits, None)
+    }
+    pub fn new_resource_motion_with_view(
+        host: SliceHost,
+        mapping: GameplayMapping,
+        tool: crate::gameplay_slice::ToolProjection,
+        spec: BootstrapSpec,
+        limits: BootstrapLimits,
+        credits: &mut ProjectionCredits,
+        view: Option<crate::gameplay_slice::RestoredPlayerView>,
+    ) -> Result<Self, BootstrapError> {
         Self::build(
             host,
             mapping,
             spec,
             limits,
             credits,
-            BootstrapMode::ResourceMotion(tool),
+            BootstrapMode::ResourceMotion(tool, view),
         )
     }
     #[allow(clippy::result_large_err)]
@@ -259,7 +273,7 @@ impl CandidateBootstrap {
         mode: BootstrapMode,
     ) -> Result<Self, BootstrapError> {
         let qualified = match mode {
-            BootstrapMode::ResourceMotion(tool) => {
+            BootstrapMode::ResourceMotion(tool, _) => {
                 mapping.fill_id == 14
                     && mapping.item_id == 62
                     && tool.item_id == ToolProjection::STONE_PICKAXE_26_3_ITEM_ID
@@ -283,13 +297,16 @@ impl CandidateBootstrap {
                 BootstrapMode::ResourceHandMotion => {
                     GameplaySlice::new_resource_hand_motion(host, mapping, limits.gameplay)
                 }
-                BootstrapMode::ResourceMotion(tool) => GameplaySlice::new_resource_motion(
-                    host,
-                    mapping,
-                    tool,
-                    limits.gameplay,
-                    spec.player_id,
-                ),
+                BootstrapMode::ResourceMotion(tool, view) => {
+                    GameplaySlice::new_resource_motion_with_view(
+                        host,
+                        mapping,
+                        tool,
+                        limits.gameplay,
+                        spec.player_id,
+                        view,
+                    )
+                }
             },
         )
     }
@@ -500,6 +517,18 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
         if inventory.id != 0x12 || selected.id != 0x6b || gameplay.queued_outputs() != 0 {
             return Err(BootstrapError::Mapping);
         }
+        let selected = if gameplay.selected_slot() != 0 {
+            gameplay
+                .queue_selected_slot()
+                .map_err(BootstrapError::Gameplay)?;
+            let restored = gameplay.pop_output().ok_or(BootstrapError::Mapping)?;
+            if restored.id != 0x6b || gameplay.queued_outputs() != 0 {
+                return Err(BootstrapError::Mapping);
+            }
+            restored
+        } else {
+            selected
+        };
         gameplay
             .queue_initial_position()
             .map_err(BootstrapError::Gameplay)?;

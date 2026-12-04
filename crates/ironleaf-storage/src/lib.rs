@@ -5,6 +5,7 @@ pub mod fresh_root;
 pub mod host;
 pub mod journal;
 pub mod playable;
+pub mod region_checkpoint;
 pub mod resources;
 pub mod resume_root;
 pub mod shared_alpha_record;

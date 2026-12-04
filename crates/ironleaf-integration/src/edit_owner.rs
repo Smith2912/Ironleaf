@@ -521,6 +521,136 @@ impl ChunkEditor {
         self.dirty = !durable;
         Ok(())
     }
+
+    /// Compute canonical sparse deltas across all 9 chunks against a generated base region.
+    pub fn diff_region_from_base(
+        &self,
+        base: &ChunkEditor,
+    ) -> Result<Vec<(BlockPos, BlockState)>, EditError> {
+        const MAX_REGION_DELTAS: usize = 262_144;
+        if !self.disposable_region
+            || !base.disposable_region
+            || self.position != base.position
+            || self.default_state() != base.default_state()
+        {
+            return Err(EditError::InvalidRegion);
+        }
+        let default_state = self.default_state();
+        let mut deltas = Vec::new();
+        let push_delta = |out: &mut Vec<(BlockPos, BlockState)>,
+                          chunk: ChunkPos,
+                          local: ironleaf_world::LocalBlockPos,
+                          state: BlockState|
+         -> Result<(), EditError> {
+            if out.len() >= MAX_REGION_DELTAS {
+                return Err(EditError::SnapshotCapture(SnapshotCaptureError::Capacity));
+            }
+            out.push((
+                BlockPos {
+                    x: chunk.x * 16 + i32::from(local.x),
+                    y: local.y,
+                    z: chunk.z * 16 + i32::from(local.z),
+                },
+                state,
+            ));
+            Ok(())
+        };
+        for chunk in self.resident_positions() {
+            let current = self
+                .world
+                .snapshot_chunk(chunk)
+                .ok_or(EditError::SnapshotUnavailable)?;
+            let original = base
+                .world
+                .snapshot_chunk(chunk)
+                .ok_or(EditError::SnapshotUnavailable)?;
+            let mut i = 0;
+            let mut j = 0;
+            while i < current.entries.len() && j < original.entries.len() {
+                let (cp, cs) = current.entries[i];
+                let (bp, bs) = original.entries[j];
+                match cp.cmp(&bp) {
+                    std::cmp::Ordering::Less => {
+                        push_delta(&mut deltas, chunk, cp, cs)?;
+                        i += 1;
+                    }
+                    std::cmp::Ordering::Greater => {
+                        push_delta(&mut deltas, chunk, bp, default_state)?;
+                        j += 1;
+                    }
+                    std::cmp::Ordering::Equal => {
+                        if cs != bs {
+                            push_delta(&mut deltas, chunk, cp, cs)?;
+                        }
+                        i += 1;
+                        j += 1;
+                    }
+                }
+            }
+            while i < current.entries.len() {
+                let (cp, cs) = current.entries[i];
+                push_delta(&mut deltas, chunk, cp, cs)?;
+                i += 1;
+            }
+            while j < original.entries.len() {
+                let (bp, _) = original.entries[j];
+                push_delta(&mut deltas, chunk, bp, default_state)?;
+                j += 1;
+            }
+        }
+        deltas.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+        Ok(deltas)
+    }
+
+    /// Atomically apply canonical saved deltas onto a base region and bind its generation.
+    pub fn apply_region_deltas(
+        &mut self,
+        deltas: &[(BlockPos, BlockState)],
+        generation: u64,
+    ) -> Result<(), EditError> {
+        const MAX_REGION_DELTAS: usize = 262_144;
+        if !self.disposable_region {
+            return Err(EditError::InvalidRegion);
+        }
+        if generation == 0 {
+            return Err(EditError::InvalidGeneration);
+        }
+        if deltas.len() > MAX_REGION_DELTAS {
+            return Err(EditError::SnapshotCapture(SnapshotCaptureError::Capacity));
+        }
+        let default_state = self.default_state();
+        let mut prev_key: Option<(i32, i32, i32)> = None;
+        for &(pos, state) in deltas {
+            let key = (pos.x, pos.y, pos.z);
+            if prev_key.is_some_and(|prev| prev >= key) {
+                return Err(EditError::InvalidRegion);
+            }
+            prev_key = Some(key);
+            let chunk = chunk_position(pos);
+            if self.position.x.abs_diff(chunk.x) > 1
+                || self.position.z.abs_diff(chunk.z) > 1
+                || !self.contains_chunk(chunk)
+            {
+                return Err(EditError::WrongChunk);
+            }
+            if !(-64..320).contains(&pos.y)
+                || (state != default_state
+                    && !crate::normal_region::is_valid_region_block_state(state))
+            {
+                return Err(EditError::InvalidRegion);
+            }
+        }
+        let mut candidate_world = self.world.clone();
+        for &(pos, state) in deltas {
+            candidate_world
+                .set_block(pos, state)
+                .map_err(|_| EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+        }
+        self.world = candidate_world;
+        self.persisted_generation = Some(generation);
+        self.dirty = false;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

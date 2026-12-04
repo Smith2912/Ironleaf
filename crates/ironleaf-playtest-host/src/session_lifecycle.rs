@@ -9,6 +9,7 @@ use std::{
 
 pub const ROOT_ENV: &str = "IRONLEAF_SESSION_ROOT";
 pub const EPOCH_ENV: &str = "IRONLEAF_SESSION_EPOCH";
+pub const REGION_SAVE_DIR_ENV: &str = "IRONLEAF_REGION_SAVE_DIR";
 pub const MAXIMUM_ROOT_BYTES: usize = 4096;
 pub const MAXIMUM_EPOCH_BYTES: usize = 20;
 
@@ -204,6 +205,17 @@ impl SessionPersistence {
     pub fn after_confirmed_save(&self, generation: u64) -> Result<Self, LifecycleConfigError> {
         self.after_attempt(Some(generation))
     }
+}
+
+pub fn parse_region_save_dir(
+    value: Option<OsString>,
+) -> Result<Option<PathBuf>, LifecycleConfigError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(raw);
+    validate_root(&path)?;
+    Ok(Some(path))
 }
 
 fn validate_root(root: &Path) -> Result<(), LifecycleConfigError> {
@@ -485,6 +497,30 @@ mod tests {
             Err(LifecycleConfigError::EpochOverflow)
         );
         assert_eq!(final_epoch.after_attempt(None)?, final_epoch);
+        Ok(())
+    }
+
+    #[test]
+    fn region_save_dir_validates_root_and_refuses_protected_or_traversal_paths()
+    -> Result<(), LifecycleConfigError> {
+        assert_eq!(parse_region_save_dir(None)?, None);
+        assert_eq!(
+            parse_region_save_dir(Some(root().into_os_string()))?,
+            Some(root())
+        );
+        let protected = if cfg!(windows) {
+            r"C:\pumpkin\region"
+        } else {
+            "/pumpkin/region"
+        };
+        assert_eq!(
+            parse_region_save_dir(Some(OsString::from(protected))),
+            Err(LifecycleConfigError::RootProtected)
+        );
+        assert_eq!(
+            parse_region_save_dir(Some(OsString::from("relative/region"))),
+            Err(LifecycleConfigError::RootAbsolute)
+        );
         Ok(())
     }
 

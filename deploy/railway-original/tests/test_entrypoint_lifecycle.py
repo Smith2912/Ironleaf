@@ -44,17 +44,31 @@ valid = not paired or (root and epoch and
 world_mode = os.environ.get('IRONLEAF_WORLD_MODE', 'yard')
 session_policy = os.environ.get('IRONLEAF_SESSION_POLICY', 'railway60')
 yard_profile = os.environ.get('IRONLEAF_YARD_PROFILE', 'legacy8')
+region_save_dir = os.environ.get('IRONLEAF_REGION_SAVE_DIR')
 preview = world_mode in ('normal-surface-preview', 'normal-region-preview')
 expected_serve = {
     'yard': ['--serve'],
     'normal-surface-preview': ['--serve-normal-surface-preview'],
     'normal-region-preview': ['--serve-normal-region-preview'],
 }.get(world_mode)
+valid_region_save = region_save_dir is None or (
+    world_mode == 'normal-region-preview'
+    and not paired
+    and bool(region_save_dir)
+    and region_save_dir.startswith('/')
+    and '/./' not in region_save_dir
+    and '/../' not in region_save_dir
+    and not region_save_dir.endswith('/.')
+    and not region_save_dir.endswith('/..')
+    and region_save_dir != '/pumpkin'
+    and not region_save_dir.startswith('/pumpkin/')
+)
 valid_mode = (
     expected_serve is not None
     and session_policy in ('railway60', 'alpha30')
     and yard_profile in ('legacy8', 'material64')
     and not (preview and paired)
+    and valid_region_save
 )
 if command == ['--check-config']:
     writable = not paired or epoch != str(2**64-1)
@@ -107,7 +121,7 @@ sys.exit(codes[index] if index < len(codes) else 78)
         self.entry.write_text(source)
 
     def run_entry(self, codes, root=None, epoch=None, yard_profile=None,
-                  world_mode=None, session_policy=None):
+                  world_mode=None, session_policy=None, region_save_dir=None):
         self.plan.write_text(json.dumps({'codes': codes}))
         if self.limits.exists():
             self.limits.unlink()
@@ -128,6 +142,8 @@ sys.exit(codes[index] if index < len(codes) else 78)
             environment['IRONLEAF_WORLD_MODE'] = world_mode
         if session_policy is not None:
             environment['IRONLEAF_SESSION_POLICY'] = session_policy
+        if region_save_dir is not None:
+            environment['IRONLEAF_REGION_SAVE_DIR'] = region_save_dir
         result = subprocess.run(['/bin/sh', str(self.entry)], env=environment,
                                 capture_output=True, text=True, timeout=10)
         events = ([json.loads(line) for line in self.events.read_text().splitlines()]
@@ -151,6 +167,10 @@ sys.exit(codes[index] if index < len(codes) else 78)
             self.assertEqual(event['environment']['IRONLEAF_SESSION_POLICY'], expected_policy)
             self.assertEqual(event['environment']['IRONLEAF_YARD_PROFILE'],
                              'legacy8' if yard_profile is None else yard_profile)
+            if region_save_dir is None:
+                self.assertNotIn('IRONLEAF_REGION_SAVE_DIR', event['environment'])
+            else:
+                self.assertEqual(event['environment']['IRONLEAF_REGION_SAVE_DIR'], region_save_dir)
         return result, events
 
     def test_default_is_disposable_and_status_or_refusal_never_advances(self):
@@ -279,6 +299,74 @@ sys.exit(codes[index] if index < len(codes) else 78)
                 result, events = self.run_entry([0], session_policy=bad_policy)
                 self.assertEqual(result.returncode, 78)
                 self.assertEqual(events, [])
+
+    def test_normal_region_preview_forwards_region_save_dir_cleanly(self):
+        save_dir = '/var/lib/ironleaf-region/plains'
+        result, events = self.run_entry(
+            [0, 78],
+            yard_profile='material64',
+            world_mode='normal-region-preview',
+            session_policy='alpha30',
+            region_save_dir=save_dir,
+        )
+        self.assertEqual(result.returncode, 78, result.stderr)
+        self.assertEqual(
+            [e['command'][0] for e in events],
+            ['--check-config', '--serve-normal-region-preview', '--serve-normal-region-preview'],
+        )
+        for event in events:
+            self.assertEqual(event['environment']['IRONLEAF_REGION_SAVE_DIR'], save_dir)
+            self.assertNotIn('IRONLEAF_SESSION_ROOT', event['environment'])
+            self.assertNotIn('IRONLEAF_SESSION_EPOCH', event['environment'])
+
+    def test_region_save_dir_refused_for_yard_and_surface_preview(self):
+        for mode in (None, 'yard', 'normal-surface-preview'):
+            with self.subTest(world_mode=mode):
+                result, events = self.run_entry(
+                    [0],
+                    world_mode=mode,
+                    region_save_dir='/var/lib/ironleaf-region/plains',
+                )
+                self.assertEqual(result.returncode, 78)
+                self.assertEqual(events, [])
+                self.assertFalse(self.counter.exists())
+
+    def test_region_save_dir_refused_when_paired_with_session_persistence(self):
+        result, events = self.run_entry(
+            [0],
+            root=str(self.stage / 'owned'),
+            epoch='fresh',
+            world_mode='normal-region-preview',
+            region_save_dir='/var/lib/ironleaf-region/plains',
+        )
+        self.assertEqual(result.returncode, 78)
+        self.assertEqual(events, [])
+        self.assertFalse(self.counter.exists())
+
+    def test_region_save_dir_refuses_pumpkin_and_relative_or_traversal_paths(self):
+        for bad_path in (
+            '',
+            'relative/path',
+            './relative',
+            '/.',
+            '/..',
+            '/var/lib/.',
+            '/var/lib/..',
+            '/var/./lib',
+            '/var/../lib',
+            '/pumpkin',
+            '/pumpkin/',
+            '/pumpkin/plains',
+        ):
+            with self.subTest(region_save_dir=bad_path):
+                result, events = self.run_entry(
+                    [0],
+                    world_mode='normal-region-preview',
+                    region_save_dir=bad_path,
+                )
+                self.assertEqual(result.returncode, 78)
+                self.assertEqual(events, [])
+                self.assertFalse(self.counter.exists())
 
 
 if __name__ == '__main__':

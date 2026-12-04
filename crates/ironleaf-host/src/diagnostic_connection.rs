@@ -1597,7 +1597,48 @@ impl std::fmt::Debug for FrozenClosedHost {
             .finish_non_exhaustive()
     }
 }
+#[derive(Debug)]
+pub enum RegionPartsError {
+    Unsupported(Box<FrozenClosedHost>),
+    Retirement(Box<ironleaf_integration::fractional_survival::FractionalRetirementFailure>),
+}
 impl FrozenClosedHost {
+    pub fn play_started(&self) -> bool {
+        self.play_started
+    }
+    #[allow(clippy::type_complexity)]
+    pub fn into_region_parts(
+        self,
+    ) -> Result<
+        (
+            ironleaf_integration::fractional_survival::FractionalSessionParts,
+            u8,
+            [f32; 2],
+            (u64, u64),
+        ),
+        RegionPartsError,
+    > {
+        if !self.play_started
+            || !self
+                .bootstrap
+                .gameplay()
+                .host()
+                .editor()
+                .is_disposable_region()
+        {
+            return Err(RegionPartsError::Unsupported(Box::new(self)));
+        }
+        let Some(wear) = self.bootstrap.gameplay().host().resource_wear_totals() else {
+            return Err(RegionPartsError::Unsupported(Box::new(self)));
+        };
+        let selected = self.bootstrap.gameplay().selected_slot();
+        let rotation = self.bootstrap.gameplay().rotation();
+        let parts = self
+            .bootstrap
+            .into_session_parts()
+            .map_err(|err| RegionPartsError::Retirement(Box::new(err)))?;
+        Ok((parts, selected, rotation, wear))
+    }
     pub fn matches_terminal_resolver(&self, resolver: &HostTerminalResolver) -> bool {
         self.terminal_fence
             .as_ref()

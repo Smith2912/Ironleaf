@@ -1,0 +1,594 @@
+//! Atomic single-region checkpoint host persistence (`region.ilrg`).
+//! Enforces strict root validation, non-blocking exclusive writer locking,
+//! orphaned temp cleanup, fail-closed corruption handling, and atomic rename.
+
+use crate::region_checkpoint::{
+    MAX_REGION_CHECKPOINT_BYTES, RegionCheckpointError, RegionCheckpointV1,
+    decode_region_checkpoint, encode_region_checkpoint,
+};
+use std::{
+    fs::{self, File, OpenOptions, TryLockError},
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
+};
+
+const LOCK_FILENAME: &str = ".ironleaf-region-writer.lock";
+const TARGET_FILENAME: &str = "region.ilrg";
+const TEMP_FILENAME: &str = "region.ilrg.tmp";
+const HEADER_BYTES: usize = 21;
+const MAX_REGION_FILE_BYTES: usize = MAX_REGION_CHECKPOINT_BYTES + HEADER_BYTES;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionIoStage {
+    RootMetadata,
+    RootParentMetadata,
+    RootParentCanonicalize,
+    RootCreate,
+    RootCanonicalize,
+    LockMetadata,
+    LockOpen,
+    LockAcquire,
+    TempMetadata,
+    TempRemove,
+    TempCreate,
+    TempWrite,
+    TempFlush,
+    TempSync,
+    TargetMetadata,
+    TargetOpen,
+    TargetOpenedMetadata,
+    TargetRead,
+    TargetRename,
+}
+
+#[derive(Debug)]
+pub enum RegionStoreError {
+    Io {
+        stage: RegionIoStage,
+        error: io::Error,
+    },
+    InvalidRoot,
+    UnsafePath,
+    AlreadyLocked,
+    TempExists,
+    GenerationOverflow,
+    GenerationConflict {
+        expected: u64,
+        actual: u64,
+    },
+    AllocationCapacity,
+    Codec(RegionCheckpointError),
+    Corrupt(RegionCheckpointError),
+}
+
+impl From<RegionCheckpointError> for RegionStoreError {
+    fn from(error: RegionCheckpointError) -> Self {
+        Self::Codec(error)
+    }
+}
+
+fn io_err(stage: RegionIoStage, error: io::Error) -> RegionStoreError {
+    RegionStoreError::Io { stage, error }
+}
+
+fn is_pumpkin_bytes(segment: &[u8]) -> bool {
+    segment.eq_ignore_ascii_case(b"pumpkin")
+}
+
+fn has_dot_or_pumpkin_encoded_bytes(path: &Path) -> (bool, bool) {
+    let mut has_dot = false;
+    let mut has_pumpkin = false;
+    for segment in path
+        .as_os_str()
+        .as_encoded_bytes()
+        .split(|&byte| byte == b'/' || byte == b'\\')
+    {
+        if segment == b"." || segment == b".." {
+            has_dot = true;
+        }
+        if is_pumpkin_bytes(segment) {
+            has_pumpkin = true;
+        }
+    }
+    (has_dot, has_pumpkin)
+}
+
+fn has_pumpkin_component(path: &Path) -> bool {
+    let (_, bytes_pumpkin) = has_dot_or_pumpkin_encoded_bytes(path);
+    if bytes_pumpkin {
+        return true;
+    }
+    path.components().any(|component| match component {
+        Component::Normal(part) => part
+            .to_str()
+            .is_some_and(|text| text.eq_ignore_ascii_case("pumpkin")),
+        _ => false,
+    })
+}
+
+fn validate_lexical_root(root: &Path) -> Result<(), RegionStoreError> {
+    let (bytes_dot, bytes_pumpkin) = has_dot_or_pumpkin_encoded_bytes(root);
+    if bytes_dot || bytes_pumpkin {
+        return Err(RegionStoreError::UnsafePath);
+    }
+    if root
+        .components()
+        .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+    {
+        return Err(RegionStoreError::UnsafePath);
+    }
+    if has_pumpkin_component(root) {
+        return Err(RegionStoreError::UnsafePath);
+    }
+    if !root.is_absolute() {
+        return Err(RegionStoreError::InvalidRoot);
+    }
+    Ok(())
+}
+
+fn verify_regular_non_symlink(
+    metadata: &fs::Metadata,
+    check_nlink: bool,
+) -> Result<(), RegionStoreError> {
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(RegionStoreError::UnsafePath);
+    }
+    #[cfg(unix)]
+    if check_nlink {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return Err(RegionStoreError::UnsafePath);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = check_nlink;
+    Ok(())
+}
+
+fn read_bounded_region_file(target_path: &Path) -> Result<Option<Vec<u8>>, RegionStoreError> {
+    let metadata = match fs::symlink_metadata(target_path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_err(RegionIoStage::TargetMetadata, error)),
+    };
+    verify_regular_non_symlink(&metadata, true)?;
+    if metadata.len() > MAX_REGION_FILE_BYTES as u64 {
+        return Err(RegionStoreError::Corrupt(RegionCheckpointError::ByteLimit));
+    }
+
+    let mut file =
+        File::open(target_path).map_err(|error| io_err(RegionIoStage::TargetOpen, error))?;
+    let opened = file
+        .metadata()
+        .map_err(|error| io_err(RegionIoStage::TargetOpenedMetadata, error))?;
+    verify_regular_non_symlink(&opened, true)?;
+    if opened.len() > MAX_REGION_FILE_BYTES as u64 {
+        return Err(RegionStoreError::Corrupt(RegionCheckpointError::ByteLimit));
+    }
+
+    let initial_cap = usize::try_from(opened.len())
+        .unwrap_or(MAX_REGION_FILE_BYTES)
+        .min(MAX_REGION_FILE_BYTES);
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(initial_cap)
+        .map_err(|_| RegionStoreError::AllocationCapacity)?;
+
+    let mut buf = [0u8; 8192];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(read) => {
+                if bytes.len().saturating_add(read) > MAX_REGION_FILE_BYTES {
+                    return Err(RegionStoreError::Corrupt(RegionCheckpointError::ByteLimit));
+                }
+                bytes.extend_from_slice(&buf[..read]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(io_err(RegionIoStage::TargetRead, error)),
+        }
+    }
+    Ok(Some(bytes))
+}
+
+#[derive(Debug)]
+pub struct RegionStore {
+    root: PathBuf,
+    _lock: File,
+    current_generation: u64,
+}
+
+impl RegionStore {
+    pub fn open_or_init(
+        root: &Path,
+    ) -> Result<(Self, Option<RegionCheckpointV1>), RegionStoreError> {
+        validate_lexical_root(root)?;
+
+        match fs::symlink_metadata(root) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(RegionStoreError::InvalidRoot);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let parent = root.parent().ok_or(RegionStoreError::InvalidRoot)?;
+                if has_pumpkin_component(parent) {
+                    return Err(RegionStoreError::UnsafePath);
+                }
+                let parent_meta = fs::symlink_metadata(parent)
+                    .map_err(|err| io_err(RegionIoStage::RootParentMetadata, err))?;
+                if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+                    return Err(RegionStoreError::InvalidRoot);
+                }
+                let canonical_parent = fs::canonicalize(parent)
+                    .map_err(|err| io_err(RegionIoStage::RootParentCanonicalize, err))?;
+                if has_pumpkin_component(&canonical_parent) {
+                    return Err(RegionStoreError::UnsafePath);
+                }
+                match fs::create_dir(root) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                        let meta = fs::symlink_metadata(root)
+                            .map_err(|e| io_err(RegionIoStage::RootMetadata, e))?;
+                        if meta.file_type().is_symlink() || !meta.is_dir() {
+                            return Err(RegionStoreError::InvalidRoot);
+                        }
+                    }
+                    Err(err) => return Err(io_err(RegionIoStage::RootCreate, err)),
+                }
+            }
+            Err(error) => return Err(io_err(RegionIoStage::RootMetadata, error)),
+        }
+
+        let post_meta = fs::symlink_metadata(root)
+            .map_err(|error| io_err(RegionIoStage::RootMetadata, error))?;
+        if post_meta.file_type().is_symlink() || !post_meta.is_dir() {
+            return Err(RegionStoreError::InvalidRoot);
+        }
+        let canonical_root = fs::canonicalize(root)
+            .map_err(|error| io_err(RegionIoStage::RootCanonicalize, error))?;
+        if has_pumpkin_component(&canonical_root) {
+            return Err(RegionStoreError::UnsafePath);
+        }
+
+        let lock_path = canonical_root.join(LOCK_FILENAME);
+        if let Ok(lock_meta) = fs::symlink_metadata(&lock_path) {
+            verify_regular_non_symlink(&lock_meta, false)?;
+        }
+        let lock_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|error| io_err(RegionIoStage::LockOpen, error))?;
+        let lock_meta = fs::symlink_metadata(&lock_path)
+            .map_err(|error| io_err(RegionIoStage::LockMetadata, error))?;
+        verify_regular_non_symlink(&lock_meta, false)?;
+        #[allow(clippy::incompatible_msrv)]
+        match lock_file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(RegionStoreError::AlreadyLocked),
+            Err(TryLockError::Error(error)) => {
+                return Err(io_err(RegionIoStage::LockAcquire, error));
+            }
+        }
+
+        let temp_path = canonical_root.join(TEMP_FILENAME);
+        match fs::symlink_metadata(&temp_path) {
+            Ok(temp_meta) => {
+                verify_regular_non_symlink(&temp_meta, false)?;
+                fs::remove_file(&temp_path)
+                    .map_err(|error| io_err(RegionIoStage::TempRemove, error))?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_err(RegionIoStage::TempMetadata, error)),
+        }
+
+        let target_path = canonical_root.join(TARGET_FILENAME);
+        let Some(bytes) = read_bounded_region_file(&target_path)? else {
+            return Ok((
+                Self {
+                    root: canonical_root,
+                    _lock: lock_file,
+                    current_generation: 0,
+                },
+                None,
+            ));
+        };
+
+        let checkpoint = decode_region_checkpoint(&bytes).map_err(RegionStoreError::Corrupt)?;
+        let current_generation = checkpoint.generation;
+        Ok((
+            Self {
+                root: canonical_root,
+                _lock: lock_file,
+                current_generation,
+            },
+            Some(checkpoint),
+        ))
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn current_generation(&self) -> u64 {
+        self.current_generation
+    }
+
+    pub fn next_generation(&self) -> Result<u64, RegionStoreError> {
+        self.current_generation
+            .checked_add(1)
+            .ok_or(RegionStoreError::GenerationOverflow)
+    }
+
+    pub fn commit(&mut self, checkpoint: &RegionCheckpointV1) -> Result<u64, RegionStoreError> {
+        let expected = self.next_generation()?;
+        if checkpoint.generation != expected {
+            return Err(RegionStoreError::GenerationConflict {
+                expected,
+                actual: checkpoint.generation,
+            });
+        }
+        let encoded = encode_region_checkpoint(checkpoint)?;
+
+        let temp_path = self.root.join(TEMP_FILENAME);
+        let target_path = self.root.join(TARGET_FILENAME);
+        match fs::symlink_metadata(&temp_path) {
+            Ok(meta) => {
+                verify_regular_non_symlink(&meta, false)?;
+                return Err(RegionStoreError::TempExists);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_err(RegionIoStage::TempMetadata, error)),
+        }
+
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    RegionStoreError::TempExists
+                } else {
+                    io_err(RegionIoStage::TempCreate, error)
+                }
+            })?;
+        let write_result = (|| {
+            file.write_all(&encoded)
+                .map_err(|error| io_err(RegionIoStage::TempWrite, error))?;
+            file.flush()
+                .map_err(|error| io_err(RegionIoStage::TempFlush, error))?;
+            file.sync_all()
+                .map_err(|error| io_err(RegionIoStage::TempSync, error))?;
+            Ok::<(), RegionStoreError>(())
+        })();
+        drop(file);
+        write_result?;
+
+        fs::rename(&temp_path, &target_path)
+            .map_err(|error| io_err(RegionIoStage::TargetRename, error))?;
+        // Commit point passed: never turn directory sync uncertainty into failure
+        // (and Windows reports DirectoryUnconfirmed), matching HostStore::replace_record.
+        let _durability = super::directory_durability(&self.root);
+        self.current_generation = checkpoint.generation;
+        Ok(checkpoint.generation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actors::{StoredStack, StoredToolWear};
+    use crate::region_checkpoint::{
+        REGION_INVENTORY_SLOTS, StoredRegionGround, StoredRegionGroundItem, StoredRegionLedger,
+        StoredRegionMotion,
+    };
+    use ironleaf_model::{BlockPos, BlockState, ChunkPos};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Result<Self, String> {
+            let parent = fs::canonicalize(std::env::temp_dir()).map_err(|e| e.to_string())?;
+            for _ in 0..32 {
+                let candidate = parent.join(format!(
+                    "ironleaf-region-test-{label}-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                match fs::create_dir(&candidate) {
+                    Ok(()) => return Ok(Self(candidate)),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            Err("exhausted unique temp directory attempts".into())
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sample_checkpoint(generation: u64) -> RegionCheckpointV1 {
+        let mut slots = [None; REGION_INVENTORY_SLOTS];
+        slots[0] = Some(StoredStack {
+            item: 100,
+            count: 1,
+            wear: Some(StoredToolWear {
+                damage: 2,
+                maximum: 32,
+            }),
+        });
+        RegionCheckpointV1 {
+            generation,
+            seed: 42,
+            center: ChunkPos { x: 0, z: 0 },
+            world_revision: generation * 10,
+            player_uuid: [7u8; 16],
+            actor_position: BlockPos { x: 1, y: 64, z: 2 },
+            selected_slot: 0,
+            rotation: [90.0, -15.0],
+            motion: Some(StoredRegionMotion {
+                position: [1.5, 64.0, 2.5],
+                vertical_velocity: 0.0,
+                grounded: true,
+                jump_held: false,
+                jump_delay: 0,
+                crouching: false,
+                sprinting: false,
+                jump_requested: false,
+            }),
+            inventory_max_count: 64,
+            slots,
+            cursor: None,
+            ground: StoredRegionGround {
+                revision: generation,
+                tick: 120,
+                next_id: 2,
+                entries: vec![StoredRegionGroundItem {
+                    id: 1,
+                    position: BlockPos { x: 3, y: 64, z: 4 },
+                    stack: StoredStack {
+                        item: 55,
+                        count: 1,
+                        wear: None,
+                    },
+                    available_at: 130,
+                }],
+            },
+            ledger: StoredRegionLedger {
+                material_state: 5,
+                resource_item: 55,
+                resource_stack_limit: 64,
+                tool_item: 100,
+                tool_durability: 32,
+                revision: generation,
+                material_budget: 20,
+                destroyed_material: 1,
+                tool_budget: 32,
+                spent_wear: 2,
+                broken_tools: 0,
+                issued_wear: 32,
+                broken_wear: 0,
+            },
+            block_deltas: vec![(BlockPos { x: 0, y: 64, z: 0 }, BlockState(0))],
+        }
+    }
+
+    #[test]
+    fn rejects_relative_dot_and_pumpkin_paths() -> Result<(), String> {
+        assert!(matches!(
+            RegionStore::open_or_init(Path::new("relative/world")),
+            Err(RegionStoreError::InvalidRoot)
+        ));
+        let dir = TempDir::new("paths")?;
+        let dot_path = PathBuf::from(format!("{}/./sub", dir.0.display()));
+        assert!(matches!(
+            RegionStore::open_or_init(&dot_path),
+            Err(RegionStoreError::UnsafePath)
+        ));
+        let parent_path = PathBuf::from(format!("{}/../sub", dir.0.display()));
+        assert!(matches!(
+            RegionStore::open_or_init(&parent_path),
+            Err(RegionStoreError::UnsafePath)
+        ));
+        assert!(matches!(
+            RegionStore::open_or_init(Path::new("/pumpkin")),
+            Err(RegionStoreError::UnsafePath)
+        ));
+        assert!(matches!(
+            RegionStore::open_or_init(Path::new("/pumpkin/plains")),
+            Err(RegionStoreError::UnsafePath)
+        ));
+        assert!(matches!(
+            RegionStore::open_or_init(&dir.0.join("Pumpkin").join("plains")),
+            Err(RegionStoreError::UnsafePath)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn open_commit_reopen_roundtrip_and_single_level_create() -> Result<(), String> {
+        let base = TempDir::new("roundtrip")?;
+        let root = base.0.join("region-save");
+        let (mut store, loaded) = RegionStore::open_or_init(&root).map_err(|e| format!("{e:?}"))?;
+        assert!(loaded.is_none());
+        assert_eq!(store.current_generation(), 0);
+        assert_eq!(store.next_generation().map_err(|e| format!("{e:?}"))?, 1);
+
+        let cp1 = sample_checkpoint(1);
+        assert_eq!(store.commit(&cp1).map_err(|e| format!("{e:?}"))?, 1);
+        assert_eq!(store.current_generation(), 1);
+        assert!(matches!(
+            store.commit(&cp1),
+            Err(RegionStoreError::GenerationConflict {
+                expected: 2,
+                actual: 1
+            })
+        ));
+        let cp2 = sample_checkpoint(2);
+        assert_eq!(store.commit(&cp2).map_err(|e| format!("{e:?}"))?, 2);
+        drop(store);
+
+        let (reopened, loaded) = RegionStore::open_or_init(&root).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(reopened.current_generation(), 2);
+        assert_eq!(loaded.as_ref(), Some(&cp2));
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_open_returns_already_locked() -> Result<(), String> {
+        let dir = TempDir::new("lock")?;
+        let (store, _) = RegionStore::open_or_init(&dir.0).map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            RegionStore::open_or_init(&dir.0),
+            Err(RegionStoreError::AlreadyLocked)
+        ));
+        drop(store);
+        let (_reopened, _) = RegionStore::open_or_init(&dir.0).map_err(|e| format!("{e:?}"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn orphaned_temp_cleanup_preserves_valid_target() -> Result<(), String> {
+        let dir = TempDir::new("temp-cleanup")?;
+        let (mut store, _) = RegionStore::open_or_init(&dir.0).map_err(|e| format!("{e:?}"))?;
+        let cp1 = sample_checkpoint(1);
+        store.commit(&cp1).map_err(|e| format!("{e:?}"))?;
+        drop(store);
+
+        let temp_path = dir.0.join(TEMP_FILENAME);
+        fs::write(&temp_path, b"partial orphaned temp").map_err(|e| e.to_string())?;
+        assert!(temp_path.exists());
+
+        let (reopened, loaded) = RegionStore::open_or_init(&dir.0).map_err(|e| format!("{e:?}"))?;
+        assert!(!temp_path.exists());
+        assert_eq!(reopened.current_generation(), 1);
+        assert_eq!(loaded, Some(cp1));
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_target_fails_closed_without_deleting_file() -> Result<(), String> {
+        let dir = TempDir::new("corrupt")?;
+        let target_path = dir.0.join(TARGET_FILENAME);
+        let garbage = b"corrupted region checkpoint payload";
+        fs::write(&target_path, garbage).map_err(|e| e.to_string())?;
+
+        assert!(matches!(
+            RegionStore::open_or_init(&dir.0),
+            Err(RegionStoreError::Corrupt(_))
+        ));
+        let preserved = fs::read(&target_path).map_err(|e| e.to_string())?;
+        assert_eq!(preserved, garbage);
+        Ok(())
+    }
+}

@@ -152,6 +152,17 @@ impl GameplaySlice {
         limits: GameplaySliceLimits,
         player_entity: i32,
     ) -> Result<Self, GameplaySliceError> {
+        Self::new_resource_motion_with_view(host, mapping, tool, limits, player_entity, None)
+    }
+    /// Resource controller initialized with an optional persisted hotbar slot and rotation.
+    pub fn new_resource_motion_with_view(
+        host: SliceHost,
+        mapping: GameplayMapping,
+        tool: ToolProjection,
+        limits: GameplaySliceLimits,
+        player_entity: i32,
+        view: Option<RestoredPlayerView>,
+    ) -> Result<Self, GameplaySliceError> {
         let config = host
             .resource_config()
             .ok_or(GameplaySliceError::Unsupported)?;
@@ -191,6 +202,7 @@ impl GameplaySlice {
                 controlled: None,
                 recovery_open: None,
                 player_entity,
+                restored_view: view,
             },
         )
     }

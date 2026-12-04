@@ -721,12 +721,12 @@ mod plains_region_drops_and_placement_tests {
         None
     }
 
-    fn build_region_slice(
+    fn build_region_host(
         editor: ChunkEditor,
         stand: BlockPos,
         revision: u64,
         extra_slots: &[(usize, Stack)],
-    ) -> Result<GameplaySlice, String> {
+    ) -> Result<SliceHost, String> {
         let mut inventory = Inventory::new(41, 41, 64).map_err(show)?;
         inventory
             .set_slot(
@@ -767,7 +767,7 @@ mod plains_region_drops_and_placement_tests {
         )
         .map_err(show)?;
         let resources = ResourceSessionSnapshot::capture(&ground, &ledger).map_err(show)?;
-        let host = SliceHost::restore_resource_mode(
+        SliceHost::restore_resource_mode(
             FractionalSessionParts {
                 editor,
                 actor: ActorState {
@@ -787,7 +787,16 @@ mod plains_region_drops_and_placement_tests {
             config,
             Some((physics()?, 0)),
         )
-        .map_err(show)?;
+        .map_err(show)
+    }
+
+    fn build_region_slice(
+        editor: ChunkEditor,
+        stand: BlockPos,
+        revision: u64,
+        extra_slots: &[(usize, Stack)],
+    ) -> Result<GameplaySlice, String> {
+        let host = build_region_host(editor, stand, revision, extra_slots)?;
         let mut owner =
             GameplaySlice::new_resource_motion(host, region_mapping(), region_tool(), limits(), 1)
                 .map_err(show)?;
@@ -1080,6 +1089,129 @@ mod plains_region_drops_and_placement_tests {
             drain(&mut owner);
         }
         assert_eq!(owner.host().editor().block(above).map_err(show)?, OAK_LOG);
+        Ok(())
+    }
+
+    #[test]
+    fn resource_motion_with_view_restores_slot_rotation_and_validates() -> Result<(), String> {
+        let initial_editor =
+            generate_full_depth_region(0, ChunkPos { x: 0, z: 0 }).map_err(show)?;
+        let (stand, _) = find_stand_and_target(&initial_editor, |_, state| state == GRASS)
+            .ok_or("missing grass stand position")?;
+        let slice = GameplaySlice::new_resource_motion_with_view(
+            build_region_host(initial_editor, stand, 1, &[])?,
+            region_mapping(),
+            region_tool(),
+            limits(),
+            1,
+            Some(RestoredPlayerView {
+                selected: 3,
+                rotation: [125.5, -18.25],
+            }),
+        )
+        .map_err(show)?;
+        assert_eq!(slice.selected_slot(), 3);
+        assert_eq!(slice.selected(), 3);
+        assert_eq!(slice.rotation(), [125.5, -18.25]);
+        assert_eq!(progress(&slice)?.selected_slot(), 3);
+        let (issued_wear, broken_wear) = slice
+            .host()
+            .resource_wear_totals()
+            .ok_or("missing resource wear totals")?;
+        let parts = slice.into_session_parts().map_err(show)?;
+        let config_editor = generate_full_depth_region(0, ChunkPos { x: 0, z: 0 }).map_err(show)?;
+        let restored = SliceHost::restore_region_resource_mode(
+            parts,
+            FlatContext {
+                dimension_id: 0,
+                biome_id: 0,
+                minimum_y: -64,
+                maximum_y: 319,
+            },
+            region_config(&config_editor)?,
+            Some((physics()?, 0)),
+            issued_wear,
+            broken_wear,
+        )
+        .map_err(show)?;
+        assert_eq!(
+            restored.resource_wear_totals(),
+            Some((issued_wear, broken_wear))
+        );
+
+        for bad_view in [
+            RestoredPlayerView {
+                selected: 9,
+                rotation: [0.0, 0.0],
+            },
+            RestoredPlayerView {
+                selected: 0,
+                rotation: [0.0, 91.0],
+            },
+            RestoredPlayerView {
+                selected: 0,
+                rotation: [f32::NAN, 0.0],
+            },
+        ] {
+            let editor = generate_full_depth_region(0, ChunkPos { x: 0, z: 0 }).map_err(show)?;
+            let err = GameplaySlice::new_resource_motion_with_view(
+                build_region_host(editor, stand, 1, &[])?,
+                region_mapping(),
+                region_tool(),
+                limits(),
+                1,
+                Some(bad_view),
+            );
+            assert!(matches!(err, Err(GameplaySliceError::Mapping)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resource_bootstrap_with_view_emits_restored_slot_and_rotation() -> Result<(), String> {
+        use crate::candidate_bootstrap::{BootstrapSpec, CandidateBootstrap};
+        let editor = generate_full_depth_region(0, ChunkPos { x: 0, z: 0 }).map_err(show)?;
+        let (stand, _) = find_stand_and_target(&editor, |_, state| state == GRASS)
+            .ok_or("missing grass stand position")?;
+        let host = build_region_host(editor, stand, 1, &[])?
+            .with_policy(ironleaf_session_policy::SessionPolicy::Railway60)
+            .map_err(show)?;
+        let mut credits = projection_credits();
+        let mut bootstrap = CandidateBootstrap::new_resource_motion_with_view(
+            host,
+            region_mapping(),
+            region_tool(),
+            BootstrapSpec {
+                player_id: 1,
+                seed: 0,
+                sea_level: -64,
+            },
+            bootstrap_limits(),
+            &mut credits,
+            Some(RestoredPlayerView {
+                selected: 4,
+                rotation: [-45.0, 12.5],
+            }),
+        )
+        .map_err(show)?;
+        assert_eq!(bootstrap.gameplay().selected_slot(), 4);
+        assert_eq!(bootstrap.gameplay().rotation(), [-45.0, 12.5]);
+        assert_eq!(progress(bootstrap.gameplay())?.selected_slot(), 4);
+        let pending = bootstrap
+            .gameplay()
+            .pending_teleport()
+            .ok_or("missing initial pending teleport")?;
+        assert_eq!(pending.rotation(), [-45.0, 12.5]);
+
+        let mut packets = Vec::new();
+        while let Some(packet) = bootstrap.pop_output() {
+            packets.push(packet);
+        }
+        let selected_pkt = packets
+            .iter()
+            .find(|pkt| pkt.id() == 0x6b)
+            .ok_or("missing selected slot packet")?;
+        assert_eq!(selected_pkt.as_bytes(), &[4]);
         Ok(())
     }
 }

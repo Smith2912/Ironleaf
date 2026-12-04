@@ -283,6 +283,28 @@ impl SliceHost {
             owner: FractionalSurvival::restore_resource_mode(parts, context, config, motion)?,
         })
     }
+    pub fn restore_region_resource_mode(
+        parts: FractionalSessionParts,
+        context: FlatContext,
+        config: ironleaf_integration::fractional_survival::ResourceModeConfig,
+        motion: Option<(MotionProfile, u64)>,
+        issued_wear: u64,
+        broken_wear: u64,
+    ) -> Result<Self, FractionalError> {
+        Ok(Self {
+            owner: FractionalSurvival::restore_region_resource_mode(
+                parts,
+                context,
+                config,
+                motion,
+                issued_wear,
+                broken_wear,
+            )?,
+        })
+    }
+    pub fn resource_wear_totals(&self) -> Option<(u64, u64)> {
+        self.owner.resource_wear_totals()
+    }
     pub fn resource_config(
         &self,
     ) -> Option<ironleaf_integration::fractional_survival::ResourceModeConfig> {

@@ -271,6 +271,9 @@ impl<T> NativeCustodySlot<T> {
     pub fn retained(&self) -> Option<&T> {
         self.value.as_ref().as_ref()
     }
+    pub(crate) fn into_inner(mut self) -> Option<T> {
+        self.value.take()
+    }
 }
 
 /// Moved once from the exact transport; metadata is historical, not authority.
@@ -589,6 +592,19 @@ pub struct ClosedNativeCustody {
     result: Box<Option<crate::launch::LaunchError>>,
     pair_matches: bool,
 }
+pub(crate) struct RegionCheckpointParts {
+    pub(crate) parts: ironleaf_integration::fractional_survival::FractionalSessionParts,
+    pub(crate) selected_slot: u8,
+    pub(crate) rotation: [f32; 2],
+    pub(crate) wear_totals: (u64, u64),
+    pub(crate) player_uuid: [u8; 16],
+    pub(crate) session_error: Option<crate::launch::LaunchError>,
+}
+#[derive(Debug)]
+pub(crate) enum RegionCheckpointExtractError {
+    Unsupported(Box<ClosedNativeCustody>),
+    Retirement(Box<ironleaf_integration::fractional_survival::FractionalRetirementFailure>),
+}
 impl ClosedNativeCustody {
     pub(crate) fn new(
         host: ironleaf_host::diagnostic_connection::FrozenClosedHost,
@@ -639,6 +655,54 @@ impl ClosedNativeCustody {
             _identity: identity,
             result,
             pair_matches,
+        }
+    }
+    pub(crate) fn into_region_checkpoint_parts(
+        self,
+    ) -> Result<RegionCheckpointParts, RegionCheckpointExtractError> {
+        if !self.pair_matches || self._identity.is_none() || !self.host.play_started() {
+            return Err(RegionCheckpointExtractError::Unsupported(Box::new(self)));
+        }
+        let Self {
+            host,
+            native,
+            _resolver,
+            _identity,
+            result,
+            pair_matches,
+        } = self;
+        let Some(player_uuid) = _identity else {
+            return Err(RegionCheckpointExtractError::Unsupported(Box::new(Self {
+                host,
+                native,
+                _resolver,
+                _identity,
+                result,
+                pair_matches,
+            })));
+        };
+        match host.into_region_parts() {
+            Ok((parts, selected_slot, rotation, wear_totals)) => Ok(RegionCheckpointParts {
+                parts,
+                selected_slot,
+                rotation,
+                wear_totals,
+                player_uuid,
+                session_error: *result,
+            }),
+            Err(ironleaf_host::diagnostic_connection::RegionPartsError::Unsupported(host)) => {
+                Err(RegionCheckpointExtractError::Unsupported(Box::new(Self {
+                    host: *host,
+                    native,
+                    _resolver,
+                    _identity: Some(player_uuid),
+                    result,
+                    pair_matches,
+                })))
+            }
+            Err(ironleaf_host::diagnostic_connection::RegionPartsError::Retirement(error)) => {
+                Err(RegionCheckpointExtractError::Retirement(error))
+            }
         }
     }
 }

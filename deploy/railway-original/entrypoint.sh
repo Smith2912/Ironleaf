@@ -10,6 +10,8 @@ set -eu
 persistence=0
 session_root=${IRONLEAF_SESSION_ROOT-}
 session_epoch=${IRONLEAF_SESSION_EPOCH-}
+has_region_save=0
+region_save_dir=${IRONLEAF_REGION_SAVE_DIR-}
 # Finite allowlisted operator selectors; missing values preserve existing defaults.
 world_mode=${IRONLEAF_WORLD_MODE-yard}
 case "$world_mode" in
@@ -40,6 +42,9 @@ esac
 if [ "${IRONLEAF_SESSION_ROOT+x}" = x ] || [ "${IRONLEAF_SESSION_EPOCH+x}" = x ]; then
     persistence=1
 fi
+if [ "${IRONLEAF_REGION_SAVE_DIR+x}" = x ]; then
+    has_region_save=1
+fi
 case "$world_mode" in
     normal-surface-preview|normal-region-preview)
         if [ "$persistence" -eq 1 ]; then
@@ -48,6 +53,33 @@ case "$world_mode" in
         fi
         ;;
 esac
+if [ "$has_region_save" -eq 1 ]; then
+    [ "$world_mode" = normal-region-preview ] || {
+        echo 'Region save directory requires normal-region-preview mode' >&2
+        exit 78
+    }
+    [ "$persistence" -eq 0 ] || {
+        echo 'Region save directory cannot be paired with session persistence' >&2
+        exit 78
+    }
+    case "$region_save_dir" in
+        '') echo 'Region save directory cannot be empty' >&2; exit 78 ;;
+        /*) ;;
+        *) echo 'Region save directory must be absolute' >&2; exit 78 ;;
+    esac
+    case "$region_save_dir" in
+        */./*|*/../*|*/.|*/..)
+            echo 'Region save directory cannot contain dot traversal segments' >&2
+            exit 78
+            ;;
+    esac
+    case "$region_save_dir" in
+        /pumpkin|/pumpkin/*)
+            echo 'Region save directory cannot target /pumpkin' >&2
+            exit 78
+            ;;
+    esac
+fi
 # This function is invoked only in a subshell: exec preserves the timeout PID and
 # its signal forwarding. No ambient loader/proxy or command override is passed.
 exec_clean() {
@@ -59,6 +91,13 @@ exec_clean() {
             IRONLEAF_YARD_PROFILE="$yard_profile" \
             IRONLEAF_SESSION_ROOT="$session_root" \
             IRONLEAF_SESSION_EPOCH="$session_epoch" "$@"
+    elif [ "$has_region_save" -eq 1 ]; then
+        exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
+            IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
+            IRONLEAF_WORLD_MODE="$world_mode" \
+            IRONLEAF_SESSION_POLICY="$session_policy" \
+            IRONLEAF_YARD_PROFILE="$yard_profile" \
+            IRONLEAF_REGION_SAVE_DIR="$region_save_dir" "$@"
     else
         exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
             IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \

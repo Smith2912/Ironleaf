@@ -31,7 +31,8 @@ mod normal_surface_playtest;
 mod resource_yard;
 #[cfg(any(feature = "railway-playtest", test))]
 pub(crate) use normal_surface_playtest::{
-    assemble_normal_region_preview, assemble_normal_surface_preview,
+    assemble_normal_region_from_checkpoint, assemble_normal_region_preview,
+    assemble_normal_surface_preview, capture_region_checkpoint,
 };
 pub use resource_yard::{
     assemble_resource_yard, assemble_resource_yard_with_policy, resource_yard_config,

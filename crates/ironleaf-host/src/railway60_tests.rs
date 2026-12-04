@@ -168,12 +168,17 @@ fn fenced_empty_queue_cannot_release_or_extract() -> Result<(), String> {
         _ => return Err("fenced model extraction unexpectedly succeeded".into()),
     };
     let retained = connection.detach_closed();
+    assert!(retained.play_started());
     assert!(retained.terminal_fence.is_some());
     assert!(retained.matches_terminal_resolver(&resolver));
     let (_other_fence, other_resolver) = host_terminal_pair();
     assert!(!retained.matches_terminal_resolver(&other_resolver));
     drop(resolver);
     assert!(retained.terminal_fence.is_some());
+    assert!(matches!(
+        retained.into_region_parts(),
+        Err(RegionPartsError::Unsupported(_))
+    ));
     Ok(())
 }
 

@@ -106,14 +106,45 @@ pub fn run(
             "Normal surface preview requires in-memory mode",
         ));
     }
+    if config.region_save_dir().is_some()
+        && (!config.normal_region_preview() || persistence.epoch().is_some())
+    {
+        return Err(RailwayError::Setup(
+            "Region save directory requires normal-region-preview in-memory mode",
+        ));
+    }
     persistence
         .require_writable_epoch()
         .map_err(|_| RailwayError::Setup("persistent epoch exhausted; writable session refused"))?;
+    let (region_store, saved_region) = match config.region_save_dir() {
+        Some(save_dir) => {
+            let (store, saved) =
+                ironleaf_storage::host::region::RegionStore::open_or_init(save_dir)
+                    .map_err(|_| RailwayError::Setup("region store initialization failed"))?;
+            if let Some(ref checkpoint) = saved
+                && !config.membership().contains(&checkpoint.player_uuid)
+            {
+                return Err(RailwayError::Setup(
+                    "region checkpoint player UUID disagrees with allowlist",
+                ));
+            }
+            (Some(store), saved)
+        }
+        None => (None, None),
+    };
     let process_started = Instant::now();
     let policy = config.session_policy();
     let (configuration, bootstrap) = if config.normal_region_preview() {
-        assembly::assemble_normal_region_preview(policy, config.yard_policy())
-            .map_err(|_| RailwayError::Setup("Normal region preview assembly failed"))?
+        match saved_region.as_ref() {
+            Some(checkpoint) => assembly::assemble_normal_region_from_checkpoint(
+                checkpoint,
+                policy,
+                config.yard_policy(),
+            )
+            .map_err(|_| RailwayError::Setup("Normal region checkpoint assembly failed"))?,
+            None => assembly::assemble_normal_region_preview(policy, config.yard_policy())
+                .map_err(|_| RailwayError::Setup("Normal region preview assembly failed"))?,
+        }
     } else if config.normal_surface_preview() {
         assembly::assemble_normal_surface_preview(policy, config.yard_policy())
             .map_err(|_| RailwayError::Setup("Normal surface preview assembly failed"))?
@@ -181,6 +212,50 @@ pub fn run(
     drop(runtime); // external process timeout also bounds residual teardown
     let terminal = match result {
         Ok(terminal) => terminal,
+        Err(RailwayError::Session(crate::launch::LaunchError::ClosedNative(slot)))
+            if region_store.is_some() =>
+        {
+            let Some(mut region_store) = region_store else {
+                return Err(RailwayError::Setup("region store missing after session"));
+            };
+            let Some(closed) = slot.into_inner() else {
+                return Err(RailwayError::Setup("closed region custody slot empty"));
+            };
+            match closed.into_region_checkpoint_parts() {
+                Ok(extracted) => {
+                    let generation = region_store
+                        .next_generation()
+                        .map_err(|_| RailwayError::Setup("region save next generation failed"))?;
+                    let checkpoint = assembly::capture_region_checkpoint(
+                        generation,
+                        extracted.player_uuid,
+                        &extracted.parts,
+                        extracted.selected_slot,
+                        extracted.rotation,
+                        extracted.wear_totals,
+                    )
+                    .map_err(|_| RailwayError::Setup("region checkpoint capture failed"))?;
+                    let committed = region_store
+                        .commit(&checkpoint)
+                        .map_err(|_| RailwayError::Setup("region checkpoint commit failed"))?;
+                    eprintln!("Private Plains region checkpoint committed generation={committed}");
+                    if let Some(session_err) = extracted.session_error {
+                        return Err(RailwayError::Session(session_err));
+                    }
+                    return Ok(RailwayOutcome::NoCheckpoint);
+                }
+                Err(crate::session_pipeline::RegionCheckpointExtractError::Unsupported(closed)) => {
+                    let slot = crate::session_pipeline::NativeCustodyReservation::reserve()
+                        .retain(*closed);
+                    return Err(RailwayError::Session(
+                        crate::launch::LaunchError::ClosedNative(slot),
+                    ));
+                }
+                Err(crate::session_pipeline::RegionCheckpointExtractError::Retirement(_)) => {
+                    return Err(RailwayError::Setup("region session retirement failed"));
+                }
+            }
+        }
         Err(error) => {
             if let RailwayError::Session(ref inner) = error {
                 if let Some(mut store) = store {
@@ -346,6 +421,81 @@ mod tests {
                 .any(|s| s == b"Original Ironleaf")
         );
         assert!(output.ends_with(&frame(1, &token)?));
+        Ok(())
+    }
+
+    #[test]
+    fn region_save_dir_refuses_corrupt_store_protected_path_and_uuid_mismatch() -> Result<(), String>
+    {
+        let base = std::env::temp_dir().join(format!(
+            "ironleaf-railway-region-failclosed-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+        std::fs::write(base.join("region.ilrg"), b"corrupt").map_err(|e| e.to_string())?;
+
+        let persistence = crate::session_lifecycle::SessionPersistence::Disabled;
+        let corrupt_config = RailwayConfig::new("01010101-0101-0101-0101-010101010101")
+            .map_err(|_| "membership fixture")?
+            .with_normal_region_preview()
+            .with_region_save_dir(Some(base.clone()));
+        assert!(matches!(
+            run(corrupt_config, &persistence),
+            Err(RailwayError::Setup("region store initialization failed"))
+        ));
+
+        let protected = if cfg!(windows) {
+            std::path::PathBuf::from(r"C:\pumpkin\region-save")
+        } else {
+            std::path::PathBuf::from("/pumpkin/region-save")
+        };
+        let protected_config = RailwayConfig::new("01010101-0101-0101-0101-010101010101")
+            .map_err(|_| "membership fixture")?
+            .with_normal_region_preview()
+            .with_region_save_dir(Some(protected));
+        assert!(matches!(
+            run(protected_config, &persistence),
+            Err(RailwayError::Setup("region store initialization failed"))
+        ));
+
+        let mismatched_dir = base.join("mismatched");
+        std::fs::create_dir_all(&mismatched_dir).map_err(|e| e.to_string())?;
+        let (_, bootstrap) = assembly::assemble_normal_region_preview(
+            ironleaf_session_policy::SessionPolicy::Alpha30,
+            crate::yard_policy::YardPolicy::Material64,
+        )?;
+        let selected = bootstrap.gameplay().selected_slot();
+        let rotation = bootstrap.gameplay().rotation();
+        let wear = bootstrap
+            .gameplay()
+            .host()
+            .resource_wear_totals()
+            .ok_or("wear totals")?;
+        let parts = bootstrap
+            .into_session_parts()
+            .map_err(|e| format!("{e:?}"))?;
+        let checkpoint =
+            assembly::capture_region_checkpoint(1, [0x22; 16], &parts, selected, rotation, wear)?;
+        {
+            let (mut store, loaded) =
+                ironleaf_storage::host::region::RegionStore::open_or_init(&mismatched_dir)
+                    .map_err(|e| format!("{e:?}"))?;
+            assert!(loaded.is_none());
+            store.commit(&checkpoint).map_err(|e| format!("{e:?}"))?;
+        }
+        let wrong_uuid_config = RailwayConfig::new("01010101-0101-0101-0101-010101010101")
+            .map_err(|_| "membership fixture")?
+            .with_normal_region_preview()
+            .with_region_save_dir(Some(mismatched_dir));
+        assert!(matches!(
+            run(wrong_uuid_config, &persistence),
+            Err(RailwayError::Setup(
+                "region checkpoint player UUID disagrees with allowlist"
+            ))
+        ));
+
+        let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }
 }

@@ -68,13 +68,28 @@ pub fn session_policy_from_option(
     }
 }
 
-#[derive(Debug)]
 pub struct RailwayConfig {
     membership: UuidAllowlist,
     gameplay: crate::gameplay_mode::GameplayMode,
     yard_policy: YardPolicy,
     session_policy: SessionPolicy,
     preview: NormalPreview,
+    region_save_dir: Option<std::path::PathBuf>,
+}
+impl std::fmt::Debug for RailwayConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RailwayConfig")
+            .field("membership", &self.membership)
+            .field("gameplay", &self.gameplay)
+            .field("yard_policy", &self.yard_policy)
+            .field("session_policy", &self.session_policy)
+            .field("preview", &self.preview)
+            .field(
+                "region_save_dir",
+                &self.region_save_dir.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NormalPreview {
@@ -90,6 +105,7 @@ impl RailwayConfig {
             yard_policy: YardPolicy::default(),
             session_policy: SessionPolicy::Railway60,
             preview: NormalPreview::Off,
+            region_save_dir: None,
         })
     }
     pub fn gameplay(&self) -> crate::gameplay_mode::GameplayMode {
@@ -150,6 +166,13 @@ impl RailwayConfig {
     }
     pub fn normal_region_preview(&self) -> bool {
         self.preview == NormalPreview::Region
+    }
+    pub fn with_region_save_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
+        self.region_save_dir = dir;
+        self
+    }
+    pub fn region_save_dir(&self) -> Option<&std::path::Path> {
+        self.region_save_dir.as_deref()
     }
     pub fn bind(&self) -> SocketAddr {
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 25565))
@@ -275,6 +298,24 @@ mod tests {
                 Err(RailwayConfigError)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn region_save_dir_redacts_path_in_debug_output() -> Result<(), String> {
+        let secret = std::path::PathBuf::from(if cfg!(windows) {
+            r"C:\owned\secret-region-save"
+        } else {
+            "/owned/secret-region-save"
+        });
+        let config = RailwayConfig::new("00000000-0000-4000-8000-000000000001")
+            .map_err(|_| "valid uuid")?
+            .with_normal_region_preview()
+            .with_region_save_dir(Some(secret));
+        assert!(config.region_save_dir().is_some());
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("secret-region-save"));
+        assert!(rendered.contains("[redacted]"));
         Ok(())
     }
 }

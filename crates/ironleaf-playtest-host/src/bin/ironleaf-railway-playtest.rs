@@ -5,7 +5,9 @@ use ironleaf_playtest_host::{
         session_policy_from_option,
     },
     railway_playtest::{self, RailwayError, RailwayOutcome},
-    session_lifecycle::{EPOCH_ENV, ROOT_ENV, SessionPersistence},
+    session_lifecycle::{
+        EPOCH_ENV, REGION_SAVE_DIR_ENV, ROOT_ENV, SessionPersistence, parse_region_save_dir,
+    },
     yard_policy::{YARD_POLICY_ENV, YardPolicy},
 };
 use std::process::ExitCode;
@@ -90,8 +92,20 @@ fn main() -> ExitCode {
         }
         RailwayWorldMode::Yard
     };
+    let Ok(region_save_dir) = parse_region_save_dir(std::env::var_os(REGION_SAVE_DIR_ENV)) else {
+        eprintln!("Explicit region save directory configuration refused");
+        return ExitCode::from(78);
+    };
     if world_mode.is_preview() && persistence.epoch().is_some() {
         eprintln!("Normal region/surface preview requires in-memory mode");
+        return ExitCode::from(78);
+    }
+    if region_save_dir.is_some() && world_mode != RailwayWorldMode::NormalRegionPreview {
+        eprintln!("Region save directory requires normal-region-preview mode");
+        return ExitCode::from(78);
+    }
+    if region_save_dir.is_some() && persistence.epoch().is_some() {
+        eprintln!("Region save directory cannot combine with session epoch persistence");
         return ExitCode::from(78);
     }
     let Ok(profile) = ironleaf_playtest_host::assembly::resource_yard_motion_profile() else {
@@ -103,6 +117,7 @@ fn main() -> ExitCode {
         .with_yard_policy(yard_policy)
         .with_world_mode(world_mode)
         .with_session_policy(session_policy)
+        .map(|config| config.with_region_save_dir(region_save_dir))
     else {
         eprintln!("Explicit session policy configuration refused");
         return ExitCode::from(78);
@@ -115,6 +130,9 @@ fn main() -> ExitCode {
             session_policy.play_seconds().unwrap_or(0),
         );
         println!("Original controlled yard profile: {}", yard_policy.label());
+        if config.region_save_dir().is_some() {
+            println!("Original persistent Plains region save enabled.");
+        }
         return ExitCode::SUCCESS;
     }
     match railway_playtest::run(config, &persistence) {

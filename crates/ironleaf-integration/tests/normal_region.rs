@@ -2126,3 +2126,605 @@ fn region_reach_supports_five_tall_tree_logs_and_blocks_far_targets() -> Result<
 
     Ok(())
 }
+
+#[test]
+fn region_deltas_roundtrip_and_fail_closed_on_invalid_input() -> Result<(), String> {
+    use ironleaf_integration::{
+        actors::ActorState,
+        edit_owner::EditError,
+        flat_initialization::FlatContext,
+        fractional_survival::{FractionalSessionParts, FractionalSurvival, ResourceModeConfig},
+        mining_harvest::HarvestPolicy,
+        mining_progress::{MiningProgress, MiningTiming},
+        mining_resources::{MiningResourceProfile, MiningResources, ResourceView},
+        normal_region::{
+            COBBLESTONE_ITEM, CRAFTING_TABLE, CRAFTING_TABLE_ITEM, OAK_PLANKS, OAK_PLANKS_ITEM,
+            STONE_PICKAXE_ITEM,
+        },
+        resource_custody::ResourceSessionSnapshot,
+    };
+    use ironleaf_model::BlockState;
+    use ironleaf_sim::{
+        ground_items::{GroundItems, GroundItemsSnapshot},
+        inventory::{Inventory, InventorySession, Stack},
+    };
+
+    let center = ChunkPos { x: 0, z: 0 };
+    let base = generate_full_depth_region(0, center).map_err(show)?;
+    let editor = generate_full_depth_region(0, center).map_err(show)?;
+    let (stand, grass_pos, stone_pos, log_pos, planks_pos, table_pos) = (12..=24)
+        .flat_map(|x| (2..=12).flat_map(move |z| (50..=72).map(move |y| BlockPos { x, y, z })))
+        .find_map(|st| {
+            let below = BlockPos { y: st.y - 1, ..st };
+            if editor.block(st) != Ok(AIR)
+                || editor.block(BlockPos { y: st.y + 1, ..st }) != Ok(AIR)
+                || editor.block(below) != Ok(GRASS)
+            {
+                return None;
+            }
+            let grass_p = (-2..=2)
+                .flat_map(|dx| (-1..=1).flat_map(move |dy| (-2..=2).map(move |dz| (dx, dy, dz))))
+                .map(|(dx, dy, dz)| BlockPos {
+                    x: st.x + dx,
+                    y: st.y + dy,
+                    z: st.z + dz,
+                })
+                .find(|&p| p != below && editor.block(p) == Ok(GRASS))?;
+            let stone_p = (-2..=2)
+                .flat_map(|dx| (-2..=2).flat_map(move |dy| (-2..=2).map(move |dz| (dx, dy, dz))))
+                .map(|(dx, dy, dz)| BlockPos {
+                    x: st.x + dx,
+                    y: st.y + dy,
+                    z: st.z + dz,
+                })
+                .find(|&p| editor.block(p) == Ok(STONE))?;
+            let log_p = (-2..=2)
+                .flat_map(|dx| (-2..=2).flat_map(move |dy| (-2..=2).map(move |dz| (dx, dy, dz))))
+                .map(|(dx, dy, dz)| BlockPos {
+                    x: st.x + dx,
+                    y: st.y + dy,
+                    z: st.z + dz,
+                })
+                .find(|&p| editor.block(p) == Ok(OAK_LOG))?;
+            let planks_p = BlockPos { x: st.x + 1, ..st };
+            let table_p = BlockPos { x: st.x - 1, ..st };
+            if editor.block(planks_p) == Ok(AIR)
+                && editor.block(table_p) == Ok(AIR)
+                && planks_p != stone_p
+                && table_p != stone_p
+                && planks_p != log_p
+                && table_p != log_p
+            {
+                Some((st, grass_p, stone_p, log_p, planks_p, table_p))
+            } else {
+                None
+            }
+        })
+        .ok_or("expected test cell for region_deltas_roundtrip")?;
+
+    let profile =
+        MiningResourceProfile::new(SURFACE, COBBLESTONE_ITEM, 64, STONE_PICKAXE_ITEM, 131)
+            .map_err(show)?;
+    let timing = MiningTiming::new(30, 15)
+        .map_err(show)?
+        .with_delayed_completion(30, 15)
+        .map_err(show)?;
+    let config = ResourceModeConfig::new(
+        profile,
+        timing,
+        HarvestPolicy {
+            wear_cost: 1,
+            pickup_delay: 2,
+            maximum_staged_slots: 41,
+            maximum_staged_entries: 512,
+        },
+        64,
+        1024,
+        2.0,
+    )
+    .map_err(show)?
+    .for_full_depth_region(&editor);
+    assert_eq!(config.maximum_ground_items(), 64);
+    assert_eq!(config.maximum_ground_units(), 2048);
+
+    let mut inv = Inventory::new(41, 41, 64).map_err(show)?;
+    inv.set_slot(0, Some(Stack::new(OAK_PLANKS_ITEM, 2).map_err(show)?))
+        .map_err(show)?;
+    inv.set_slot(1, Some(Stack::new(CRAFTING_TABLE_ITEM, 1).map_err(show)?))
+        .map_err(show)?;
+    let ground = GroundItems::from_snapshot(
+        &GroundItemsSnapshot {
+            revision: 0,
+            tick: 0,
+            next_id: 1,
+            entries: Vec::new(),
+        },
+        config.maximum_ground_items(),
+        config.maximum_ground_units(),
+    )
+    .map_err(show)?;
+    let cursor = InventorySession::new();
+    let ledger = MiningResources::fresh(
+        profile,
+        ResourceView {
+            editor: &editor,
+            inventory: &inv,
+            cursor: cursor.cursor(),
+            ground: ground.items(),
+        },
+    )
+    .map_err(show)?;
+    let resources = ResourceSessionSnapshot::capture(&ground, &ledger).map_err(show)?;
+    let context = FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    };
+    let mut survival = FractionalSurvival::restore_resource_mode(
+        FractionalSessionParts {
+            editor,
+            actor: ActorState {
+                position: stand,
+                inventory: inv,
+            },
+            cursor,
+            motion: None,
+            resources: Some(resources),
+        },
+        context,
+        config,
+        None,
+    )
+    .map_err(show)?;
+
+    // Place planks and crafting_table, then break stone, grass, and log to AIR.
+    for (pos, slot) in [(planks_pos, 0_usize), (table_pos, 1_usize)] {
+        let a_rev = survival.actor().map_err(show)?.revision;
+        let w_rev = survival.editor().revision();
+        survival
+            .prepare_resource_placement(a_rev, w_rev, pos, AIR, slot)
+            .map_err(show)?
+            .commit();
+    }
+    let mut progress = MiningProgress::new(profile, timing);
+    progress.select_slot(2).map_err(show)?;
+    let mut seq = 1_i32;
+    for target in [grass_pos, stone_pos, log_pos] {
+        let s1 = seq;
+        seq += 1;
+        survival
+            .prepare_mining_start(&mut progress, s1, target)
+            .map_err(show)?
+            .commit()
+            .map_err(show)?;
+        for _ in 0..160 {
+            let next = survival.resource_tick().ok_or("tick")? + 1;
+            survival.prepare_resource_tick(next).map_err(show)?.commit();
+        }
+        let s2 = seq;
+        seq += 1;
+        let intent = survival.harvest_intent(s2, target).map_err(show)?;
+        survival
+            .prepare_resource_harvest(&mut progress, intent)
+            .map_err(show)?
+            .commit();
+    }
+
+    let deltas = survival
+        .editor()
+        .diff_region_from_base(&base)
+        .map_err(show)?;
+    assert_eq!(deltas.len(), 5);
+    assert!(
+        deltas
+            .windows(2)
+            .all(|w| { (w[0].0.x, w[0].0.y, w[0].0.z) < (w[1].0.x, w[1].0.y, w[1].0.z) })
+    );
+    assert!(deltas.contains(&(planks_pos, OAK_PLANKS)));
+    assert!(deltas.contains(&(table_pos, CRAFTING_TABLE)));
+    assert!(deltas.contains(&(grass_pos, AIR)));
+    assert!(deltas.contains(&(stone_pos, AIR)));
+    assert!(deltas.contains(&(log_pos, AIR)));
+
+    let mut restored_editor = generate_full_depth_region(0, center).map_err(show)?;
+    restored_editor
+        .apply_region_deltas(&deltas, 4)
+        .map_err(show)?;
+    assert_eq!(restored_editor.persisted_generation(), Some(4));
+    assert!(!restored_editor.is_dirty());
+    assert_eq!(restored_editor.block(planks_pos), Ok(OAK_PLANKS));
+    assert_eq!(restored_editor.block(table_pos), Ok(CRAFTING_TABLE));
+    assert_eq!(restored_editor.block(grass_pos), Ok(AIR));
+    assert_eq!(restored_editor.block(stone_pos), Ok(AIR));
+    assert_eq!(restored_editor.block(log_pos), Ok(AIR));
+    assert_eq!(
+        restored_editor.diff_region_from_base(&base).map_err(show)?,
+        deltas
+    );
+    let neighbor = BlockPos {
+        y: planks_pos.y + 1,
+        ..planks_pos
+    };
+    assert_eq!(restored_editor.block(neighbor), base.block(neighbor));
+
+    // Reject duplicate / unsorted / wrong-chunk / invalid block states atomically.
+    let mut bad_editor = generate_full_depth_region(0, center).map_err(show)?;
+    assert!(matches!(
+        bad_editor.apply_region_deltas(&[(planks_pos, OAK_PLANKS)], 0),
+        Err(EditError::InvalidGeneration)
+    ));
+    assert!(matches!(
+        bad_editor.apply_region_deltas(&[(planks_pos, BlockState(9999))], 1),
+        Err(EditError::InvalidRegion)
+    ));
+    assert!(matches!(
+        bad_editor.apply_region_deltas(&[(planks_pos, OAK_PLANKS), (planks_pos, OAK_PLANKS)], 1),
+        Err(EditError::InvalidRegion)
+    ));
+    assert!(matches!(
+        bad_editor.apply_region_deltas(
+            &[(
+                BlockPos {
+                    x: 500,
+                    y: 60,
+                    z: 0
+                },
+                AIR
+            )],
+            1
+        ),
+        Err(EditError::WrongChunk)
+    ));
+    assert!(
+        bad_editor
+            .diff_region_from_base(&base)
+            .map_err(show)?
+            .is_empty()
+    );
+
+    Ok(())
+}
+
+#[test]
+fn region_restore_with_wear_and_table_retirement_preserve_custody() -> Result<(), String> {
+    use ironleaf_integration::{
+        actors::ActorState,
+        flat_initialization::FlatContext,
+        fractional_survival::{FractionalSessionParts, FractionalSurvival, ResourceModeConfig},
+        mining_harvest::HarvestPolicy,
+        mining_progress::MiningTiming,
+        mining_resources::{
+            MiningResourceError, MiningResourceProfile, MiningResources, ResourceView,
+        },
+        normal_region::{
+            COBBLESTONE_ITEM, CRAFTING_TABLE_ITEM, OAK_PLANKS_ITEM, STICK_ITEM, STONE_AXE_ITEM,
+            STONE_PICKAXE_ITEM, WOODEN_PICKAXE_ITEM,
+        },
+        peer_inventory::{
+            GameplayMapping, HostPeerInitialization, LegacyInventoryInput, LegacyWireContext,
+            ToolProjection, VisibleItems,
+        },
+        resource_custody::ResourceSessionSnapshot,
+    };
+    use ironleaf_java::{
+        gameplay::GameplayLimits,
+        gameplay_inventory::InventoryLimits,
+        play_inventory_request::{InventoryRequest, PredictedStack},
+    };
+    use ironleaf_sim::{
+        ground_items::{GroundItems, GroundItemsSnapshot},
+        inventory::{Inventory, InventorySession, Stack, ToolWear},
+    };
+
+    let center = ChunkPos { x: 0, z: 0 };
+    let editor = generate_full_depth_region(0, center).map_err(show)?;
+    let (stand, table_pos) = (10..=24)
+        .flat_map(|x| (2..=12).flat_map(move |z| (50..=72).map(move |y| BlockPos { x, y, z })))
+        .find_map(|st| {
+            let tbl = BlockPos { x: st.x + 1, ..st };
+            (editor.block(st) == Ok(AIR)
+                && editor.block(BlockPos { y: st.y + 1, ..st }) == Ok(AIR)
+                && editor.block(BlockPos { y: st.y - 1, ..st }) == Ok(GRASS)
+                && editor.block(tbl) == Ok(AIR))
+            .then_some((st, tbl))
+        })
+        .ok_or("expected open cell for table retirement test")?;
+
+    let profile =
+        MiningResourceProfile::new(SURFACE, COBBLESTONE_ITEM, 64, STONE_PICKAXE_ITEM, 131)
+            .map_err(show)?;
+    let timing = MiningTiming::new(30, 15)
+        .map_err(show)?
+        .with_delayed_completion(30, 15)
+        .map_err(show)?;
+    let config = ResourceModeConfig::new(
+        profile,
+        timing,
+        HarvestPolicy {
+            wear_cost: 1,
+            pickup_delay: 2,
+            maximum_staged_slots: 41,
+            maximum_staged_entries: 512,
+        },
+        64,
+        1024,
+        2.0,
+    )
+    .map_err(show)?
+    .for_full_depth_region(&editor);
+
+    // 1. Verify restore_with_wear across partial wooden (59) + stone (131) tools + broken tool.
+    let mut wear_inv = Inventory::new(41, 41, 64).map_err(show)?;
+    wear_inv
+        .set_slot(
+            0,
+            Some(Stack::tool(
+                WOODEN_PICKAXE_ITEM,
+                ToolWear::new(5, 59).map_err(show)?,
+            )),
+        )
+        .map_err(show)?;
+    wear_inv
+        .set_slot(
+            1,
+            Some(Stack::tool(
+                STONE_AXE_ITEM,
+                ToolWear::new(10, 131).map_err(show)?,
+            )),
+        )
+        .map_err(show)?;
+    let empty_ground = GroundItems::from_snapshot(
+        &GroundItemsSnapshot {
+            revision: 0,
+            tick: 0,
+            next_id: 1,
+            entries: Vec::new(),
+        },
+        config.maximum_ground_items(),
+        config.maximum_ground_units(),
+    )
+    .map_err(show)?;
+    let base_ledger = MiningResources::fresh(
+        profile,
+        ResourceView {
+            editor: &editor,
+            inventory: &wear_inv,
+            cursor: None,
+            ground: empty_ground.items(),
+        },
+    )
+    .map_err(show)?;
+    let mut broken_snap = base_ledger.snapshot();
+    // Simulate one previously broken wooden pickaxe (59 wear): +1 broken tool, +59 issued/spent/broken_wear.
+    broken_snap.tool_budget += 1;
+    broken_snap.broken_tools += 1;
+    broken_snap.spent_wear += 59;
+    let issued_with_broken = base_ledger.issued_wear() + 59;
+    let broken_with_broken = base_ledger.broken_wear() + 59;
+    let restored_ledger = MiningResources::restore_with_wear(
+        profile,
+        &broken_snap,
+        issued_with_broken,
+        broken_with_broken,
+        ResourceView {
+            editor: &editor,
+            inventory: &wear_inv,
+            cursor: None,
+            ground: empty_ground.items(),
+        },
+    )
+    .map_err(show)?;
+    assert_eq!(restored_ledger.issued_wear(), issued_with_broken);
+    assert_eq!(restored_ledger.broken_wear(), broken_with_broken);
+    assert!(matches!(
+        MiningResources::restore_with_wear(
+            profile,
+            &broken_snap,
+            issued_with_broken + 1,
+            broken_with_broken,
+            ResourceView {
+                editor: &editor,
+                inventory: &wear_inv,
+                cursor: None,
+                ground: empty_ground.items(),
+            },
+        ),
+        Err(MiningResourceError::WearBudget)
+    ));
+
+    // 2. Open 3x3 crafting table, fill all 36 player storage slots + put items inside table cells,
+    // retire via into_motion_session_parts, verify overflow spilled to ground & restore succeeds!
+    let mut full_inv = Inventory::new(41, 41, 64).map_err(show)?;
+    full_inv
+        .set_slot(0, Some(Stack::new(CRAFTING_TABLE_ITEM, 1).map_err(show)?))
+        .map_err(show)?;
+    full_inv
+        .set_slot(1, Some(Stack::new(OAK_PLANKS_ITEM, 3).map_err(show)?))
+        .map_err(show)?;
+    full_inv
+        .set_slot(
+            2,
+            Some(Stack::tool(
+                WOODEN_PICKAXE_ITEM,
+                ToolWear::new(7, 59).map_err(show)?,
+            )),
+        )
+        .map_err(show)?;
+    for s in 3..36 {
+        full_inv
+            .set_slot(s, Some(Stack::new(STICK_ITEM, 1).map_err(show)?))
+            .map_err(show)?;
+    }
+    let cursor = InventorySession::new();
+    let full_ledger = MiningResources::fresh(
+        profile,
+        ResourceView {
+            editor: &editor,
+            inventory: &full_inv,
+            cursor: cursor.cursor(),
+            ground: empty_ground.items(),
+        },
+    )
+    .map_err(show)?;
+    let full_resources =
+        ResourceSessionSnapshot::capture(&empty_ground, &full_ledger).map_err(show)?;
+    let context = FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    };
+    let motion_profile = MotionProfile::new(0.5, 0.125, 1.0, 4.0).map_err(show)?;
+    let mut survival = FractionalSurvival::restore_region_resource_mode(
+        FractionalSessionParts {
+            editor,
+            actor: ActorState {
+                position: stand,
+                inventory: full_inv,
+            },
+            cursor,
+            motion: None,
+            resources: Some(full_resources),
+        },
+        context,
+        config,
+        Some((motion_profile, 0)),
+        full_ledger.issued_wear(),
+        full_ledger.broken_wear(),
+    )
+    .map_err(show)?;
+    let (iw, bw) = survival.resource_wear_totals().ok_or("wear totals")?;
+    assert_eq!((iw, bw), (59, 0));
+
+    // Place crafting table (frees slot 0), open it, place OAK_PLANKS_ITEM into table slot 1, and fill slot 0 again!
+    let a_rev = survival.actor().map_err(show)?.revision;
+    let w_rev = survival.editor().revision();
+    survival
+        .prepare_resource_placement(a_rev, w_rev, table_pos, AIR, 0)
+        .map_err(show)?
+        .commit();
+    let mapping = GameplayMapping {
+        default_state: AIR,
+        fill_state: STONE,
+        default_id: 0,
+        fill_id: 14,
+        item: COBBLESTONE_ITEM,
+        item_id: 62,
+    };
+    let tool = Some(ToolProjection {
+        item: STONE_PICKAXE_ITEM,
+        item_id: ToolProjection::STONE_PICKAXE_26_3_ITEM_ID,
+        durability: 131,
+    });
+    let inv_limits = InventoryLimits {
+        maximum_payload_bytes: 512,
+    };
+    let gp_limits = GameplayLimits {
+        maximum_payload_bytes: 64,
+    };
+    let wire = LegacyWireContext {
+        mapping,
+        tool,
+        limits: inv_limits,
+        tick: 0,
+    };
+    let mut visible = VisibleItems::new(1);
+    let mut peer = HostPeerInitialization::reserve(None)
+        .map_err(show)?
+        .initial_legacy(
+            mapping,
+            tool,
+            survival.actor().map_err(show)?.inventory,
+            survival.cursor(),
+            inv_limits,
+            gp_limits,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    peer.apply_region_table_open(&mut survival, &mut visible, table_pos, wire)
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    // Move all 3 planks (hotbar slot 38 -> table slot 1) then refill slot 37 (backing 0) with 1 stick from slot 40 (backing 3)?
+    // Even simpler: leave slot 38 empty? Moving 3 planks frees slot 1, wait: pick up 3 planks -> right-click 1 into table slot 1 -> put 2 back into slot 37 (backing 0)!
+    // Then table slot 1 holds 1 plank AND slots 0..36 are STILL NOT FULL unless we split sticks into slot 1!
+    // Split: move 3 planks -> table slot 1 (all 3 -> table slot 1 via left click), pick up 1 stick from slot 3, place in slot 0? No, 10..=36 all have 1 stick so 36 slots had 1 stick except slot 0 & 1!
+    // Put 1 plank in table slot 1, 1 plank in table slot 2, 1 plank in table slot 3 (leftover 0) -> no, then slot 0 & 1 are empty so retirement merges/fills into slot 0/1!
+    let mut r1 = InventoryRequest {
+        state_id: peer.inventory_state(),
+        slot: 38,
+        button: 0,
+        mode: 0,
+        changed_slots: 0,
+        changed_mask: 1 << 38,
+        predicted_slots: [None; 46],
+        carried: Some(PredictedStack {
+            item_id: 63,
+            count: 3,
+            damage_hash: None,
+        }),
+        opaque_components: false,
+    };
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r1),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    r1.state_id = peer.inventory_state();
+    r1.slot = 1;
+    r1.changed_mask = 1 << 1;
+    r1.predicted_slots[1] = Some(PredictedStack {
+        item_id: 63,
+        count: 3,
+        damage_hash: None,
+    });
+    r1.carried = None;
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r1),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    assert!(survival.region_table().is_some());
+
+    // Now retire with open table containing 3 OAK_PLANKS_ITEM!
+    let parts = survival
+        .into_motion_session_parts()
+        .map_err(|f| show(f.error))?;
+    assert!(
+        parts.actor.inventory.slots()[..36]
+            .iter()
+            .flatten()
+            .any(|s| s.item() == OAK_PLANKS_ITEM && s.count() == 3)
+            || parts.resources.as_ref().is_some_and(|r| r
+                .ground
+                .entries
+                .iter()
+                .any(|g| g.stack.item() == OAK_PLANKS_ITEM))
+    );
+    // Restore via restore_region_resource_mode with persisted wear totals.
+    let restored = FractionalSurvival::restore_region_resource_mode(
+        parts,
+        context,
+        config,
+        Some((motion_profile, 0)),
+        iw,
+        bw,
+    )
+    .map_err(show)?;
+    assert!(restored.region_table().is_none());
+    assert_eq!(restored.resource_wear_totals(), Some((iw, bw)));
+    restored
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or("snapshot")?;
+
+    Ok(())
+}

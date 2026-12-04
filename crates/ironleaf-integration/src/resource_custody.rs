@@ -65,4 +65,39 @@ impl ResourceSessionSnapshot {
         .map_err(ResourceCustodyError::Ledger)?;
         Ok((ground, ledger))
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_owners_with_wear(
+        &self,
+        editor: &ChunkEditor,
+        inventory: &Inventory,
+        cursor: Option<Stack>,
+        expected_profile: MiningResourceProfile,
+        maximum_items: usize,
+        maximum_total_count: u64,
+        issued_wear: u64,
+        broken_wear: u64,
+    ) -> Result<(GroundItems, MiningResources), ResourceCustodyError> {
+        if self.ledger.profile != expected_profile {
+            return Err(ResourceCustodyError::Ledger(
+                MiningResourceError::ProfileMismatch,
+            ));
+        }
+        let ground = GroundItems::from_snapshot(&self.ground, maximum_items, maximum_total_count)
+            .map_err(ResourceCustodyError::Ground)?;
+        let ledger = MiningResources::restore_with_wear(
+            expected_profile,
+            &self.ledger,
+            issued_wear,
+            broken_wear,
+            ResourceView {
+                editor,
+                inventory,
+                cursor,
+                ground: ground.items(),
+            },
+        )
+        .map_err(ResourceCustodyError::Ledger)?;
+        Ok((ground, ledger))
+    }
 }
